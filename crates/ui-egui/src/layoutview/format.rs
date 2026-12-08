@@ -244,9 +244,10 @@ pub(super) fn outline_rows(
 }
 
 /// The Format pane (#516): the selected layout element's properties, while its layout is on
-/// screen. On the map (no layout open) or under Model Designer, it waits for a selection.
+/// screen: in its own window, or in the view unless Model Designer is there. Otherwise it waits
+/// for a selection.
 pub fn format(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
-    let on_screen = app.session.active_layout.filter(|_| !app.mb.shown());
+    let on_screen = app.session.active_layout.filter(|_| !app.mb.shown() || super::window::detached(app));
     let layout = on_screen.and_then(|li| Some((li, shown_layout(app, li)?)));
     let selected = layout.as_ref().and_then(|(li, l)| Some((*li, app.layout.selected.filter(|id| l.element(*id).is_some())?)));
     match (layout, selected) {

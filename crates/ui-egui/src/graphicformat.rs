@@ -93,15 +93,20 @@ pub(crate) fn edit(app: &mut RustGisApp, layer: u32, row: usize) -> Result<(), S
     Ok(())
 }
 
-/// The Format pane: a layout's element while a layout is on screen, else the text selected on
-/// the map.
+/// The Format pane: a layout's element while a layout is in the view (Model Designer isn't), else
+/// the text selected on the map. A layout in its own window has its Format pane there, beside the sheet.
 pub fn show(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
-    if app.session.active_layout.is_some() && !app.mb.shown() {
+    if app.session.active_layout.is_some() && !app.mb.shown() && !crate::layoutview::detached(app) {
         crate::layoutview::format(app, ui, t);
         return;
     }
     let Some((layer, row)) = selected(app) else {
-        ui.label(egui::RichText::new(tl!("Select one text on the map, or a layout element, to format it.")).color(t.text_dim));
+        let hint = if app.session.active_layout.is_some() && crate::layoutview::detached(app) {
+            tl!("Select one text on the map to format it. The layout's elements are formatted in its window.")
+        } else {
+            tl!("Select one text on the map, or a layout element, to format it.")
+        };
+        ui.label(egui::RichText::new(hint).color(t.text_dim));
         return;
     };
     let Some(l) = app.session.map().layer(layer) else { return };

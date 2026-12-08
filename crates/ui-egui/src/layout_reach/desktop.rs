@@ -171,6 +171,13 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("layout window", vec![layout.clone(), ("ui.layout.window", json!({"detached": true}))], |a, _| {
         a.layout.window.out && a.session.active_layout.is_some()
     }));
+    // The window's Format pane, beside the sheet, on a legend: its rows, as in the right pane below.
+    let out = ("ui.layout.window", json!({"detached": true}));
+    let legend_steps = vec![("layout.new", json!({"page": "a4", "template": "blank"})), ("layout.addFrame", json!({})), out];
+    all.push(
+        Surface::new("layout window, legend format", legend_steps, |a, _| a.layout.window.out && a.layout.selected.is_some())
+            .then(select_legend),
+    );
     let open_assistant = || vec![("ui.pane.assistant", Value::Null)];
     all.push(Surface::new("assistant model and agents menu", open_assistant(), |a, _| {
         a.ui.right == Some(RightPane::Assistant) && !crate::agentthreads::in_pane(a)
@@ -233,12 +240,7 @@ fn surfaces() -> Vec<Surface> {
         Surface::new("view layout, legend format", vec![blank, frame, ("ui.pane.format", Value::Null)], |a, _| {
             a.ui.right == Some(RightPane::Format) && a.layout.selected.is_some()
         })
-        .then(|app, _| {
-            let legend = json!({"kind": "legend", "fit": "adjustColumnsAndSize", "sizes": "nested",
-                "wrapWidth": 22.5, "titleBold": false, "layerNameBold": false, "labelBold": false});
-            let added = app.run("layout.addElement", legend).expect("a legend is added");
-            app.layout.selected = added["element"].as_u64().map(|id| id as u32);
-        }),
+        .then(select_legend),
     );
     all.push(Surface::new("view designer", vec![designer.clone()], |a, _| a.mb.shown()));
     all.push(Surface::new("view designer, pane", vec![designer, cities, symbology], move |a, _| a.mb.shown() && with_pane(a)));
@@ -302,6 +304,15 @@ fn harness() -> Harness<'static> {
 /// Where the desktop's surfaces are tested.
 fn suite() -> Suite {
     Suite { sizes: SIZES.to_vec(), known: KNOWN, min_controls: MIN_CONTROLS, app }
+}
+
+/// Adds a legend and selects it, so its Format rows are checked: its Fit, Sizes and level weight
+/// lists show the value chosen, here the longest of each (#3757).
+fn select_legend(app: &mut RustGisApp, _: &egui::Context) {
+    let legend = json!({"kind": "legend", "fit": "adjustColumnsAndSize", "sizes": "nested",
+        "wrapWidth": 22.5, "titleBold": false, "layerNameBold": false, "labelBold": false});
+    let added = app.run("layout.addElement", legend).expect("a legend is added");
+    app.layout.selected = added["element"].as_u64().map(|id| id as u32);
 }
 
 /// Tests every [`PARTS`]th surface.

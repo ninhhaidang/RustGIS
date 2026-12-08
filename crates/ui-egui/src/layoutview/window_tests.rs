@@ -22,6 +22,8 @@ struct Window {
     size: Option<egui::Vec2>,
     /// What the frames asked of the windows.
     asked: Vec<(ViewportId, ViewportCommand)>,
+    /// Behind the main window, or another app.
+    unfocused: bool,
 }
 
 thread_local! {
@@ -40,20 +42,20 @@ fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
 fn system_windows() {
     egui::Context::set_immediate_viewport_renderer(|ctx, mut window| {
         let id = window.ids.this;
-        let (events, close) = WINDOW.with_borrow_mut(|w| {
+        let (events, close, focused) = WINDOW.with_borrow_mut(|w| {
             w.position = window.builder.position;
             w.size = window.builder.inner_size;
-            (std::mem::take(&mut w.events), std::mem::take(&mut w.close))
+            (std::mem::take(&mut w.events), std::mem::take(&mut w.close), !w.unfocused)
         });
         let size = window.builder.inner_size.unwrap_or(egui::vec2(900.0, 520.0));
         let mut input = egui::RawInput {
             viewport_id: id,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-            focused: true,
+            focused,
             events,
             ..Default::default()
         };
-        let mut info = egui::ViewportInfo { focused: Some(true), ..Default::default() };
+        let mut info = egui::ViewportInfo { focused: Some(focused), ..Default::default() };
         if close {
             info.events.push(ViewportEvent::Close);
         }
@@ -99,6 +101,7 @@ fn harness(system: bool) -> (Harness<'static, RustGisApp>, u32) {
             crate::chrome::shortcuts(app, &ctx);
             crate::mapview::show(app, ui);
             super::show_window(app, &ctx);
+            super::save_drafts(app);
             crate::detach::end_frame(app, &ctx);
         },
         app,
@@ -822,4 +825,172 @@ fn ctrl_d_held_in_model_designer_keeps_duplicating_beside_a_ctrl_y() {
     assert_eq!(h.state().mb.graph.nodes.len(), 3, "the repeat duplicated again");
     h.event(key(Key::D, false, false, Modifiers::COMMAND));
     steps(&mut h);
+}
+
+/// Whether the selected text's Format pane ("Layout: Text") was drawn in the system window's last
+/// pass.
+fn format_in_window() -> bool {
+    WINDOW.with_borrow(|w| w.texts.iter().any(|t| t == "Layout: Text"))
+}
+
+#[test]
+fn the_selected_elements_format_pane_is_beside_the_sheet_in_its_window() {
+    let (mut h, text) = harness(true);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    h.state_mut().ui.right = None;
+    h.state_mut().layout.selected = None;
+    steps(&mut h);
+    assert!(!format_in_window());
+    // Selected again: its properties are beside the sheet, and the main window's right pane, which
+    // shows the map's, stays as it was.
+    h.state_mut().layout.selected = Some(text);
+    steps(&mut h);
+    assert!(format_in_window(), "{:?}", WINDOW.with_borrow(|w| w.texts.clone()));
+    assert!(page_in_window());
+    assert_eq!(h.state().ui.right, None);
+    // With Model Designer in the main window's view too.
+    crate::modeldesigner::open(h.state_mut(), None).unwrap();
+    steps(&mut h);
+    assert!(h.state().mb.shown());
+    assert!(format_in_window());
+    // Back in the main window, still selected, it opens the right pane on it.
+    h.state_mut().mb.active = false;
+    run(&mut h, "ui.layout.window", json!({"detached": false}));
+    assert_eq!(h.state().layout.selected, Some(text));
+    assert_eq!(h.state().ui.right, Some(crate::RightPane::Format));
+}
+
+#[test]
+fn inside_the_app_the_windows_format_pane_edits_the_element() {
+    let (mut h, text) = harness(false);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Locked").click();
+    steps(&mut h);
+    let li = h.state().session.active_layout.unwrap();
+    assert!(h.state().session.project.layouts[li].element(text).unwrap().locked);
+}
+
+#[test]
+fn with_the_layout_out_the_main_windows_format_pane_leaves_it_to_its_window() {
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Sheet"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let p = json!({"layout": li, "kind": "text", "text": "Title", "x": 20, "y": 20, "w": 40, "h": 8});
+    app.layout.selected = app.run("layout.addElement", p).unwrap()["element"].as_u64().map(|id| id as u32);
+    let mut fonts = false;
+    let mut pane = Harness::builder().build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            let t = crate::theme::Tokens::get(ui.ctx());
+            crate::graphicformat::show(app, ui, &t);
+        },
+        app,
+    );
+    pane.run_steps(2);
+    pane.get_by_label("Layout: Text");
+    pane.state_mut().layout.window.out = true;
+    pane.run_steps(2);
+    assert!(pane.query_by_label("Layout: Text").is_none());
+    pane.get_by_label("Select one text on the map to format it. The layout's elements are formatted in its window.");
+}
+
+/// Inside the app, with the layout in its window: " page" typed after "Title" in the selected
+/// text's field there, the field still having the keys.
+fn typed_in_the_window(h: &mut Harness<'static, RustGisApp>) {
+    run(h, "ui.layout.window", json!({"detached": true}));
+    let role = egui::accesskit::Role::MultilineTextInput;
+    h.query_all_by_role(role).find(|n| n.value().as_deref() == Some("Title")).expect("the text's field, in the window").focus();
+    steps(h);
+    h.query_all_by_role(role).find(|n| n.is_focused()).unwrap().type_text(" page");
+    steps(h);
+}
+
+/// The text of element `id` of the open layout.
+fn text_of(h: &Harness<'static, RustGisApp>, id: u32) -> String {
+    let li = h.state().session.active_layout.unwrap();
+    match &h.state().session.project.layouts[li].element(id).unwrap().kind {
+        rustgis_engine::map::layout::ElementKind::Text { text, .. } => text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn inside_the_app_text_typed_in_the_windows_format_pane_is_saved() {
+    let (mut h, text) = harness(false);
+    typed_in_the_window(&mut h);
+    // Still in the field: kept there, not yet sent.
+    assert_eq!(text_of(&h, text), "Title");
+    // The selection cleared while the field has the keys: the text goes with it.
+    h.state_mut().layout.selected = None;
+    steps(&mut h);
+    assert_eq!(text_of(&h, text), "Title page");
+}
+
+/// The system window out, with " page" after "Title" in the draft of the selected text's field
+/// there, as typing leaves it (no field is focused here: one frame drawn would drop it).
+fn typed_in_the_system_window(h: &mut Harness<'static, RustGisApp>, text: u32) {
+    run(h, "ui.layout.window", json!({"detached": true}));
+    let li = h.state().session.active_layout.unwrap();
+    h.state_mut().layout.typing.insert((li, text, "text".into()), "Title page".into());
+    h.state_mut().layout.drawn = Some((li, text));
+}
+
+#[test]
+fn text_typed_in_the_windows_format_pane_is_saved_as_the_window_moves() {
+    use crate::detach::Part;
+    let (mut h, text) = harness(true);
+    typed_in_the_system_window(&mut h, text);
+    // Saved as the move is made, before the other window's pane draws the element: its field
+    // there is another one, without the keys, which would drop the text.
+    super::Window::moved(h.state_mut(), false);
+    assert_eq!(text_of(&h, text), "Title page");
+}
+
+#[test]
+fn text_being_typed_is_saved_as_another_window_comes_in_front() {
+    let (mut h, text) = harness(true);
+    typed_in_the_system_window(&mut h, text);
+    let undo = |h: &Harness<'static, RustGisApp>| h.state().session.undo_labels().count();
+    let before = undo(&h);
+    WINDOW.with_borrow_mut(|w| w.unfocused = true);
+    steps(&mut h);
+    assert_eq!(text_of(&h, text), "Title page");
+    // Sent once, over the frames the window stays behind.
+    assert_eq!(undo(&h), before + 1);
+}
+
+#[test]
+fn nothing_is_sent_while_the_system_window_has_the_keys() {
+    let (mut h, text) = harness(true);
+    typed_in_the_system_window(&mut h, text);
+    let undo = |h: &Harness<'static, RustGisApp>| h.state().session.undo_labels().count();
+    let before = undo(&h);
+    steps(&mut h);
+    // No command runs for the draft while the window is in front: the text isn't the element's.
+    assert_eq!(text_of(&h, text), "Title");
+    assert_eq!(undo(&h), before);
+}
+
+#[test]
+fn inside_the_app_a_click_on_the_selected_element_leaves_the_main_windows_pane() {
+    let (mut h, text) = harness(false);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    h.state_mut().ui.right = None;
+    // The page's area in the window: its widget that takes clicks and drags, the largest there.
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("detached_window", "layout")));
+    let area = h.ctx.viewport(|v| {
+        let page = v.this_pass.widgets.get_layer(layer).filter(|w| w.sense.senses_click() && w.sense.senses_drag());
+        page.map(|w| w.rect).max_by(|a, b| a.area().total_cmp(&b.area()))
+    });
+    let li = h.state().session.active_layout.unwrap();
+    let layout = h.state().session.project.layouts[li].clone();
+    let (page, s) = super::page_rect(&h.state().layout, area.expect("the page was drawn"), &layout);
+    // The middle of the text (20, 20, 40 by 8 mm).
+    click(&mut h, super::to_screen(page, s, (40.0, 24.0)));
+    assert_eq!(h.state().layout.selected, Some(text));
+    assert_eq!(h.state().ui.right, None, "its Format pane is the window's");
 }

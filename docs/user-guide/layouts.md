@@ -1036,7 +1036,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   page names, scales and a locator.
 - Click an element to select it, drag to move, drag its handles to resize, and edit it in the
   **Format** pane, which opens as a tab beside the other right-hand panes. Closing the pane keeps
-  the element selected; selecting an element, or clicking the selected one, opens it again. The
+  the element selected; selecting an element, or clicking the selected one, opens it again. With
+  the layout in a [window of its own](#a-layout-in-a-window-of-its-own), the pane is in that
+  window, beside the sheet, and stays there. The
   wheel zooms the page, and each layout keeps its own zoom and pan while the project is open.
   **Delete** (or **Backspace**, the delete key on a
   Mac) deletes the selected element, and **Ctrl+D** (**⌘D** on a Mac) duplicates it: the copy is
@@ -1347,9 +1349,16 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
 **Layout Window**, in the Publish tab's Export group, moves the open layout to a window of its own,
 for a second monitor: a system window on the desktop, a window inside the app in the browser. The
 main window's view shows the map again, so the map and the sheet are both in sight. It is the same
-layout, not a copy: the Publish tab, the Format pane (still in the main window) and the `layout.*`
-commands act on it, and its zoom and selected element come along. Clicking another map's tab leaves
-the layout open in its window; clicking the layout's tab brings the window forward. **Layout
+layout, not a copy: the Publish tab and the `layout.*` commands act on it, and its zoom and
+selected element come along. The selected element's Format pane is in the window, beside the
+sheet (drag its edge to widen it), also while Model Designer is in the main window's view; the
+main window's Format pane (and `ui.pane.format`) formats a text on the map meanwhile. Text being
+typed in the window's pane is saved when the layout moves, and when the system window loses the
+keys (the main window or another app is clicked); typed on after that, it is saved again as one
+more step to undo. Put back in the view with an element
+selected, the layout opens the main window's Format pane on it (once Model Designer, if it is in
+the view, is closed). Clicking another map's tab leaves the layout
+open in its window; clicking the layout's tab brings the window forward. **Layout
 Window** again, or closing the window, puts it back in the view, and `ui.layout.window` does either
 (`{"detached": true}` or `{"detached": false}`; the other of the two without it). Closing the layout
 leaves the window shut, and the next layout opened goes to it until it is put back. In the window,
