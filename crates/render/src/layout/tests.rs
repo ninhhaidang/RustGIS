@@ -4,6 +4,7 @@ mod colorbar_labels;
 mod element_rotation;
 mod grid_halo;
 mod grid_labels_outside;
+mod grid_step_y;
 mod legend_breaks;
 mod legend_flush;
 mod legend_font;

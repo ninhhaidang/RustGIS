@@ -71,6 +71,7 @@ pub(in crate::cmd::layout) fn grid_params(p: &Value, base: Grid) -> Result<Grid,
         if kind != g.kind {
             g.kind = kind;
             g.step = 0.0;
+            g.step_y = None;
             // (MGRS labels are a measured grid's; a graticule doesn't keep them.)
             if kind == GridKind::Graticule {
                 g.mgrs = false;
@@ -126,6 +127,27 @@ pub(in crate::cmd::layout) fn grid_params(p: &Value, base: Grid) -> Result<Grid,
             GridKind::Measured if v <= 0.0 => 0.0,
             GridKind::Measured => v.clamp(rustgis_map::layout::MIN_MEASURED_STEP, rustgis_map::layout::MAX_MEASURED_STEP),
         };
+    }
+    // The step between the lines across: 0 or null takes the first step's again.
+    if let Some(v) = p.get("stepY") {
+        g.step_y = if v.is_null() {
+            None
+        } else {
+            let v = given_num(p, "stepY", "a number of degrees or metres")?.unwrap_or(0.0);
+            if v < 0.0 {
+                return Err("stepY is a number of degrees or metres, 0 or more (0 or null: the same as step)".into());
+            }
+            match g.kind {
+                _ if v <= 0.0 => None,
+                GridKind::Graticule => Some(v.clamp(0.0, rustgis_map::layout::MAX_GRATICULE_STEP)),
+                GridKind::Measured => Some(v.clamp(rustgis_map::layout::MIN_MEASURED_STEP, rustgis_map::layout::MAX_MEASURED_STEP)),
+            }
+        };
+    }
+    // An MGRS grid has one step both ways: a step across asked for with it is a mistake. One
+    // already set is kept, not drawn while MGRS is on, and back when it is off (nothing is lost).
+    if g.mgrs && p.get("stepY").is_some_and(|v| !v.is_null()) && g.step_y.is_some() {
+        return Err("stepY: an MGRS grid has one step both ways".into());
     }
     g.color = color(p, "color", g.color)?;
     if let Some(v) = b(p, "labels") {

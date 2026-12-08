@@ -845,6 +845,11 @@ impl Layout {
                             GridKind::Measured if step <= 0.0 => 0.0,
                             GridKind::Measured => step.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
                         };
+                        // The step across too; one that isn't a positive number is the first's again.
+                        g.step_y = g.step_y.filter(|y| y.is_finite() && *y > 0.0).map(|y| match g.kind {
+                            GridKind::Graticule => y.clamp(0.0, MAX_GRATICULE_STEP),
+                            GridKind::Measured => y.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
+                        });
                         g.tick_length = finite_or(g.tick_length, tick_length()).clamp(0.0, MAX_TICK_MM);
                         if g.label_position == LabelPosition::Unread {
                             g.label_position = LabelPosition::Inside;

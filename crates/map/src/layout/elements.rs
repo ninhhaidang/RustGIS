@@ -1098,6 +1098,12 @@ impl ElementKind {
         matches!(self, ElementKind::MapFrame { grid: Some(g), .. } if g.has_own_halo())
     }
 
+    /// Whether this is a frame whose grid has a step across of its own (#4019): an older reader
+    /// would draw one step both ways and save the grid again without it.
+    pub fn grid_has_step_y(&self) -> bool {
+        matches!(self, ElementKind::MapFrame { grid: Some(g), .. } if g.step_y.is_some())
+    }
+
     /// Whether this is a frame whose grid's labels are set outside it, drawn or off (#3847): an
     /// older reader would draw them inside and save it again without.
     pub fn grid_has_outside_position(&self) -> bool {

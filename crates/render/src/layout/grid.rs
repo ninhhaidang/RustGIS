@@ -20,6 +20,8 @@ pub(super) fn graticule_lines(g: &Grid, ext: Extent, comma: bool, lines: &mut Ve
     } else {
         *[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 45.0].iter().find(|s| span / **s <= 8.0).unwrap_or(&60.0)
     };
+    // The lines across keep the same step unless a Y step is given.
+    let step_y = g.step_y.filter(|y| *y > 0.0).map_or(step, |y| y.max(0.001));
     // Lines run a little past the frame so they cross its edges rather than end on them.
     let pad = span * 0.02;
     let (lat0, lat1) = ((ext.min_y - pad).max(-89.9), (ext.max_y + pad).min(89.9));
@@ -32,14 +34,17 @@ pub(super) fn graticule_lines(g: &Grid, ext: Extent, comma: bool, lines: &mut Ve
         lon += step;
         n += 1;
     }
-    let mut lat = (ext.min_y / step).floor() * step;
-    while lat <= ext.max_y + step * 1e-9 && n < 400 {
+    // (A step across of its own has a count of its own, so the lines up don't cut it short; without
+    // one the lines share the budget, as they always have.)
+    let mut m = if g.step_y.is_some_and(|y| y > 0.0) { 0 } else { n };
+    let mut lat = (ext.min_y / step_y).floor() * step_y;
+    while lat <= ext.max_y + step_y * 1e-9 && m < 400 {
         if lat.abs() <= 90.0 {
             let pts = (0..=48).map(|i| Coord::new(lon0 + (lon1 - lon0) * i as f64 / 48.0, lat)).collect();
-            lines.push((pts, decimal(grid_label(g, lat, false, step), comma), false));
+            lines.push((pts, decimal(grid_label(g, lat, false, step_y), comma), false));
         }
-        lat += step;
-        n += 1;
+        lat += step_y;
+        m += 1;
     }
 }
 
@@ -76,15 +81,21 @@ pub(crate) fn measured_lines(
         nice_step(span, rustgis_map::layout::MIN_MEASURED_STEP)
     };
     // A step too fine for the frame (a 1 m grid over a country) is widened, not drawn as a blur.
-    let step = if span / step > MAX_MEASURED_LINES { nice_step(span * 8.0 / WIDENED_LINES, step) } else { step };
+    let widen = |step: f64| if span / step > MAX_MEASURED_LINES { nice_step(span * 8.0 / WIDENED_LINES, step) } else { step };
+    let step = widen(step);
+    // The northings keep the same step unless a Y step is given.
+    let step_y = match g.step_y.filter(|_| !g.mgrs).map(|y| y.clamp(0.0, rustgis_map::layout::MAX_MEASURED_STEP)) {
+        Some(y) if y > 0.0 => widen(y.max(rustgis_map::layout::MIN_MEASURED_STEP)),
+        _ => step,
+    };
     let pad = span * 0.02;
     let (x0, x1, y0, y1) = (ext.min_x - pad, ext.max_x + pad, ext.min_y - pad, ext.max_y + pad);
     let back = |x: f64, y: f64| tr.to_lonlat(Coord::new(x, y));
     // Counted too: at coordinates far larger than the step, adding it may not move a line on.
     let most = 2 * MAX_MEASURED_LINES as usize;
-    let first = |min: f64| (min / step).floor() * step;
+    let first = |min: f64, step: f64| (min / step).floor() * step;
     for (i, x) in
-        std::iter::successors(Some(first(ext.min_x)), |x| Some(x + step)).take_while(|x| *x <= ext.max_x + step * 1e-9).enumerate()
+        std::iter::successors(Some(first(ext.min_x, step)), |x| Some(x + step)).take_while(|x| *x <= ext.max_x + step * 1e-9).enumerate()
     {
         if i >= most {
             break;
@@ -93,14 +104,15 @@ pub(crate) fn measured_lines(
         let pts: Vec<Coord> = (0..=48).filter_map(|i| back(x, y0 + (y1 - y0) * f64::from(i) / 48.0)).collect();
         lines.push((pts, decimal(g.measured_label(x, step), comma), true));
     }
-    for (i, y) in
-        std::iter::successors(Some(first(ext.min_y)), |y| Some(y + step)).take_while(|y| *y <= ext.max_y + step * 1e-9).enumerate()
+    for (i, y) in std::iter::successors(Some(first(ext.min_y, step_y)), |y| Some(y + step_y))
+        .take_while(|y| *y <= ext.max_y + step_y * 1e-9)
+        .enumerate()
     {
         if i >= most {
             break;
         }
         let pts: Vec<Coord> = (0..=48).filter_map(|i| back(x0 + (x1 - x0) * f64::from(i) / 48.0, y)).collect();
-        lines.push((pts, decimal(g.measured_label(y, step), comma), false));
+        lines.push((pts, decimal(g.measured_label(y, step_y), comma), false));
     }
 }
 

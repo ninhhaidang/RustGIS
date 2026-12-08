@@ -292,6 +292,7 @@ pub fn commands() -> Vec<C> {
                 r##""descending"?: bool (table: the largest value of "sort" first; default false), "##,
                 r##""selectedOnly"?: bool (table: only the layer's selected features, none selected leaving it without rows; default false), "##,
                 r##""step"?: degrees, or a measured grid's units (metres) (0 picks one), "##,
+                r##""stepY"?: degrees or metres (grid: the step between the lines across, latitudes or northings, when not that of "step", which then is the one between the lines up; 0 or more; 0 or null: the same as "step"; an MGRS grid has one), "##,
                 r##""type"?: "graticule" (latitudes and longitudes, default) | "measured" (eastings and northings in a projected system), "##,
                 r##""crs"?: a measured grid's coordinate system: EPSG:25832, WKT or a PROJ string ("" or none: the map's when projected, else the UTM zone at the frame's centre), "##,
                 r##""short"?: bool (a measured grid's labels as their kilometres' last two digits, 43 for 543000), "##,

@@ -1259,6 +1259,7 @@ pub(in crate::cmd::layout) const GRID_OPTION_KEYS: &[&str] = &[
     "type",
     "crs",
     "step",
+    "stepY",
     "short",
     "mgrs",
     "color",
@@ -1293,6 +1294,7 @@ pub(in crate::cmd::layout) const ADD_GRID_KEYS: &[&str] = &[
     "type",
     "crs",
     "step",
+    "stepY",
     "short",
     "mgrs",
     "color",
@@ -1596,6 +1598,43 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::{Project, Session};
+
+    #[test]
+    fn a_grid_takes_a_step_across_apart_from_its_step() {
+        let (mut s, frame) = layout_session();
+        let grid = |s: &Session| {
+            let Some(ElementKind::MapFrame { grid: Some(g), .. }) = s.project.layouts[0].element(frame).map(|e| &e.kind) else {
+                panic!("expected grid on frame");
+            };
+            g.clone()
+        };
+        s.run("layout.addElement", &json!({"layout": 0, "kind": "grid", "frame": frame, "step": 10, "stepY": 5})).unwrap();
+        let g = grid(&s);
+        assert_eq!((g.step, g.step_y), (10.0, Some(5.0)));
+        // Past the limit it is held to it; 0 and null take the first step's again.
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 500}})).unwrap();
+        assert_eq!(grid(&s).step_y, Some(90.0));
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 0}})).unwrap();
+        assert_eq!(grid(&s).step_y, None);
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 4}})).unwrap();
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": null}})).unwrap();
+        assert_eq!(grid(&s).step_y, None);
+        // A new type of grid starts with no step of its own either way, and MGRS has one.
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 4}})).unwrap();
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"type": "measured"}})).unwrap();
+        assert_eq!((grid(&s).step, grid(&s).step_y), (0.0, None));
+        // MGRS turned on over a step across keeps it (not drawn then, back when MGRS is off), and
+        // says nothing as nothing is lost; both asked together is refused.
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 4000}})).unwrap();
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"mgrs": true}})).unwrap();
+        assert_eq!(grid(&s).step_y, Some(4000.0));
+        assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark));
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"mgrs": false}})).unwrap();
+        assert_eq!(grid(&s).step_y, Some(4000.0));
+        let err = s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"mgrs": true, "stepY": 4000}})).unwrap_err();
+        assert!(err.contains("one step both ways"), "{err}");
+    }
 
     fn layout_session() -> (Session, u32) {
         let mut s = Session::new(Project::default());
@@ -2056,7 +2095,7 @@ mod tests {
         assert_eq!(
             ignores(&s, mark),
             [
-                "layout.update grid ignores 'stpe' (it reads type, crs, step, short, mgrs, color, width, labels, labelSize, style, tickLength, format, hemisphere, edges, labelOrientation, labelPosition, halo, haloColor, haloWidth)"
+                "layout.update grid ignores 'stpe' (it reads type, crs, step, stepY, short, mgrs, color, width, labels, labelSize, style, tickLength, format, hemisphere, edges, labelOrientation, labelPosition, halo, haloColor, haloWidth)"
             ]
         );
 

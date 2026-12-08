@@ -241,6 +241,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         && p.get("scaleBar").and_then(|b| b.get("fit")).is_some_and(|v| !v.is_null());
     // The step of the frame's graticule: none without a grid, or with a measured one.
     let step = grid.as_ref().filter(|g| g.kind == GridKind::Graticule).map(|g| g.step);
+    // With a step across of its own (#4019), both: the one up, then the one across.
+    let step_y = grid.as_ref().filter(|g| g.kind == GridKind::Graticule).and_then(|g| g.step_y);
     // The edges that carry labels, and the strips they take inside the frame.
     let labelled =
         grid.as_ref().filter(|g| g.labels).map_or(GridEdges { top: false, bottom: false, left: false, right: false }, |g| g.edges);
@@ -248,7 +250,13 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let room_side = if labelled.left || labelled.right { LABEL_ROOM_SIDE * strip_scale } else { 0.0 };
     let room_end = if labelled.top || labelled.bottom { LABEL_ROOM_END * strip_scale } else { 0.0 };
     let reference = reference.unwrap_or_else(|| language.reference(step.is_some()).map(Into::into).to_vec());
-    let step_said = step.map_or_else(|| "—".to_string(), step_text);
+    let step_said = step.map_or_else(
+        || "—".to_string(),
+        |x| match step_y {
+            Some(y) => format!("{} × {}", step_text(x), step_text(y)),
+            None => step_text(x),
+        },
+    );
     let fill = |t: &str| t.replace("{projection}", &projection).replace("{datum}", &datum).replace("{grid}", &step_said);
     // Text is measured as it is drawn: bold as bold, and the tokens the layout fills only when it
     // draws (`{date}`, `{scale}`…) as wide as a typical value of theirs.

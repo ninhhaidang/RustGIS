@@ -328,6 +328,8 @@ mod layout_legend_halo;
 /// The halo behind a layout grid's labels.
 #[path = "tests/layout_grid_halo.rs"]
 mod layout_grid_halo;
+#[path = "tests/layout_grid_step_y.rs"]
+mod layout_grid_step_y;
 
 /// A layout grid's labels outside its map frame (#3847).
 #[path = "tests/layout_grid_labels_outside.rs"]

@@ -1656,6 +1656,25 @@ fn loaded_grids_and_scale_bars_are_limited() {
     assert_eq!((step("graticule", 1000.0), step("graticule", -1.0)), (MAX_GRATICULE_STEP, 0.0));
     assert_eq!((step("measured", 1000.0), step("measured", 1e12), step("measured", 0.25)), (1000.0, MAX_MEASURED_STEP, MIN_MEASURED_STEP));
     assert_eq!(step("measured", 0.0), 0.0, "Auto");
+    // The step across (#4019) is limited the same way; one that isn't above zero is the first's again.
+    let step_y = |kind: &str, y: &str| {
+        let text = text.replace(r#""step":10"#, &format!(r#""step":10,"step_y":{y},"kind":"{kind}""#));
+        let mut l: Layout = serde_json::from_str(&text).unwrap();
+        l.clamp();
+        let Some(ElementKind::MapFrame { grid: Some(g), .. }) = l.element(1).map(|e| &e.kind) else { panic!() };
+        g.step_y
+    };
+    assert_eq!((step_y("graticule", "1000"), step_y("graticule", "-1"), step_y("graticule", "0")), (Some(MAX_GRATICULE_STEP), None, None));
+    assert_eq!(
+        (step_y("measured", "1e12"), step_y("measured", "0.25"), step_y("measured", "null")),
+        (Some(MAX_MEASURED_STEP), Some(MIN_MEASURED_STEP), None)
+    );
+    // An MGRS grid's step across is kept, limited like any: not drawn while MGRS is on.
+    let mgrs = text.replace(r#""step":10"#, r#""step":1000,"step_y":7000,"kind":"measured","mgrs":true"#);
+    let mut l: Layout = serde_json::from_str(&mgrs).unwrap();
+    l.clamp();
+    let Some(ElementKind::MapFrame { grid: Some(g), .. }) = l.element(1).map(|e| &e.kind) else { panic!() };
+    assert!(g.mgrs && g.step_y == Some(MAX_MEASURED_STEP.min(7000.0)));
 }
 
 /// A background (#2257) is left out of a saved element that has none, so older layouts read and
@@ -2797,4 +2816,17 @@ fn percent_is_read_by_a_treemap_and_saved_only_when_on() {
     assert!(!off.chart_uses_percent());
     assert!(!serde_json::to_string(&off).unwrap().contains("percent"));
     assert!(serde_json::to_string(&on).unwrap().contains("\"percent\":true"));
+}
+
+#[test]
+fn a_grids_y_step_is_left_out_unless_set() {
+    use serde_json::json;
+    let plain = serde_json::to_value(Grid::default()).unwrap();
+    assert!(plain.get("step_y").is_none(), "{plain}");
+    let set = Grid { step_y: Some(2.5), ..Grid::default() };
+    let back: Grid = serde_json::from_value(serde_json::to_value(&set).unwrap()).unwrap();
+    assert_eq!(back.step_y, Some(2.5));
+    // A file saved before reads as the same step both ways.
+    let old: Grid = serde_json::from_value(json!({"step": 5.0, "color": [1, 2, 3, 255]})).unwrap();
+    assert_eq!(old.step_y, None);
 }
