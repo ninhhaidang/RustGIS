@@ -216,7 +216,7 @@ const PAD_FLOOR: usize = 1 << 24;
 
 /// The pixels a pad may add round a picture ([`try_padded`]), 4 bytes each, as the memory left
 /// allows ([`rustgis_data::memory::planned`]).
-fn pad_limit() -> usize {
+pub(crate) fn pad_limit() -> usize {
     #[cfg(test)]
     if let Some(n) = PAD_LIMIT.with(std::cell::Cell::get) {
         return n;
@@ -411,6 +411,222 @@ mod tests {
             let recorded = crate::render_drawing(&mut map, &view).unwrap().finish().2;
             assert!(holds_a_picture(&recorded), "turned {turned}: the recording keeps the shadow");
         }
+    }
+
+    /// `d` on a map 120 × 100 points around (0, 0) at 20 Mercator metres a point, its layer
+    /// styled by `make`: drawn without a shadow and with one 40 points to the left (no blur), and
+    /// whether a recording with the shadow keeps a picture of it.
+    fn with_and_without_a_shadow(d: rustgis_data::Dataset, make: impl Fn(&mut rustgis_map::Layer)) -> (Pixmap, Pixmap, bool) {
+        use rustgis_data::Coord;
+        use rustgis_map::{Basemap, Camera, Map};
+        let mut map = Map::new("Map");
+        map.basemap = Basemap::Blank;
+        map.graticule = false;
+        let id = map.add_dataset(d);
+        make(map.layer_mut(id).unwrap());
+        let camera = Camera { center: Coord::new(0.0, 0.0), res: 20.0, bearing: 0.0, pitch: 0.0 };
+        let view = crate::View { width: 120.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        let plain = crate::render_pixmap(&mut map, &view).unwrap();
+        map.layer_mut(id).unwrap().shadow = Some(DropShadow { dx: -40.0, dy: 0.0, blur: 0.0, opacity: 1.0, ..DropShadow::default() });
+        let shaded = crate::render_pixmap(&mut map, &view).unwrap();
+        let kept = holds_a_picture(&crate::render_drawing(&mut map, &view).unwrap().finish().2);
+        (shaded, plain, kept)
+    }
+
+    /// The point `x`, `y` points from the map's centre, as longitude and latitude.
+    fn from_centre(x: f64, y: f64) -> rustgis_data::Coord {
+        rustgis_geom::merc_to_lonlat(rustgis_data::Coord::new(x * 20.0, y * 20.0))
+    }
+
+    /// Points `(x, y)` points right of and above the map's centre (60 and 50 are its edges).
+    fn points_at_rows(at: &[(f64, f64)]) -> rustgis_data::Dataset {
+        use rustgis_data::{Dataset, Geometry, GeometryType};
+        let mut d = Dataset::new("points", GeometryType::Point, Vec::new());
+        for &(x, y) in at {
+            d.push(Some(Geometry::Point(from_centre(x, y))), Vec::new());
+        }
+        d
+    }
+
+    /// Points `xs` points right of the map's centre (60 is its right edge), on its middle row.
+    fn points_at(xs: &[f64]) -> rustgis_data::Dataset {
+        points_at_rows(&xs.iter().map(|&x| (x, 0.0)).collect::<Vec<_>>())
+    }
+
+    /// A column in the right half of the map, left of `x`, on the middle row is darker with the
+    /// shadow (no shadow of what is on the map falls there), and the map's column `same`, if
+    /// any, isn't, but for the rounding of the layer drawn on a picture of its own (2 levels).
+    fn shades_left_of(shaded: &Pixmap, plain: &Pixmap, x: u32, same: Option<u32>) -> bool {
+        let at = |pm: &Pixmap, x: u32| pm.pixel(x, 50).map_or(0, |p| i32::from(p.red()));
+        let darker = (x / 2..x).any(|x| at(shaded, x) + 8 < at(plain, x));
+        darker && same.is_none_or(|same| (at(shaded, same) - at(plain, same)).abs() <= 2)
+    }
+
+    /// Bins of points 30 points past the map's right edge cast their shadow onto it; a bin on the
+    /// map keeps its shade, though the bin past the edge holds more.
+    #[test]
+    fn bins_past_the_edge_cast_their_shadows_onto_the_map() {
+        use rustgis_map::effects::Aggregation;
+        let (shaded, plain, _) =
+            with_and_without_a_shadow(points_at(&[-40.0, 90.0, 90.5, 91.0]), |l| l.aggregation = Some(Aggregation::bins(false, 20.0)));
+        assert!(shades_left_of(&shaded, &plain, 120, Some(20)), "the bin past the edge shades the map; the one on it keeps its shade");
+    }
+
+    /// A hexagon whose points are all over a bin past the map's bottom edge, but which reaches
+    /// onto the map, is left out with a shadow as without: the map's bins are the same.
+    #[test]
+    fn a_hexagon_reaching_the_map_from_past_its_edge_is_drawn_as_without_a_shadow() {
+        use rustgis_map::effects::Aggregation;
+        // 24-point hexagons: the one centred 62.35 points from the left and 108 down spans 84 to
+        // 132 down, and its point 128 down is past the bin's reach (124).
+        let (shaded, plain, _) =
+            with_and_without_a_shadow(points_at_rows(&[(2.35, -78.0)]), |l| l.aggregation = Some(Aggregation::bins(true, 24.0)));
+        let (blank, inside) = (plain.pixel(5, 5), (62, 95));
+        assert_eq!(plain.pixel(inside.0, inside.1), blank, "not drawn without a shadow");
+        assert_eq!(shaded.pixel(inside.0, inside.1), blank, "nor with one");
+    }
+
+    /// A heat map's heat 30 points past the map's right edge casts its shadow onto it, on pixels;
+    /// the heat on the map keeps its shades, though more is past the edge.
+    #[test]
+    fn heat_past_the_edge_casts_its_shadow_onto_the_map() {
+        use rustgis_map::effects::{Aggregation, HeatMap};
+        let heat = Aggregation { heat: Some(HeatMap { radius: 10.0, ..HeatMap::default() }), ..Aggregation::bins(true, 24.0) };
+        let (shaded, plain, _) = with_and_without_a_shadow(points_at(&[-40.0, 90.0, 90.0, 90.0]), |l| l.aggregation = Some(heat.clone()));
+        assert!(shades_left_of(&shaded, &plain, 120, Some(20)), "the heat past the edge shades the map; the heat on it keeps its shades");
+    }
+
+    /// Heat only past the map's right edge casts its shadow onto it, shaded by the densest heat
+    /// there, as there is none on the map; with room for its grid, no shortfall is said.
+    #[test]
+    fn heat_only_past_the_edge_casts_its_shadow_onto_the_map() {
+        use rustgis_map::effects::{Aggregation, HeatMap};
+        let heat = Aggregation { heat: Some(HeatMap { radius: 10.0, ..HeatMap::default() }), ..Aggregation::bins(true, 24.0) };
+        crate::approximations::take();
+        let (shaded, plain, _) = with_and_without_a_shadow(points_at(&[90.0, 90.0, 90.0]), |l| l.aggregation = Some(heat.clone()));
+        let said = crate::approximations::take();
+        assert!(shades_left_of(&shaded, &plain, 120, None));
+        assert!(!format!("{said:?}").contains("casts no drop shadow"), "with room for its grid, nothing is said: {said:?}");
+    }
+
+    /// A heat map whose grid over the pad doesn't fit the pad's budget is worked out over the map
+    /// alone: its heat past the edge casts no shadow, and that is said.
+    #[test]
+    fn heat_past_the_edge_without_room_for_its_grid_casts_no_shadow_and_says_so() {
+        use rustgis_map::effects::{Aggregation, HeatMap};
+        let heat = Aggregation { heat: Some(HeatMap { radius: 10.0, ..HeatMap::default() }), ..Aggregation::bins(true, 24.0) };
+        crate::approximations::take();
+        // Room for the pad's 41 × 100 pixels, not with the 3 × 41 × 121 its grid's cells take.
+        PAD_LIMIT.with(|l| l.set(Some(5_000)));
+        let (shaded, plain, _) = with_and_without_a_shadow(points_at(&[90.0, 90.0, 90.0]), |l| l.aggregation = Some(heat.clone()));
+        let said = crate::approximations::take();
+        PAD_LIMIT.with(|l| l.set(None));
+        let at = |pm: &Pixmap, x: u32| pm.pixel(x, 50).map_or(0, |p| i32::from(p.red()));
+        assert!((60..120).all(|x| (at(&shaded, x) - at(&plain, x)).abs() <= 2), "no shadow from past the edge");
+        assert!(format!("{said:?}").contains("its heat just past the map's edge casts no drop shadow"), "{said:?}");
+        // Heat that doesn't reach the pad (20 points in from the left edge, the pad on the right)
+        // loses nothing: nothing is said.
+        PAD_LIMIT.with(|l| l.set(Some(5_000)));
+        with_and_without_a_shadow(points_at(&[-40.0]), |l| l.aggregation = Some(heat.clone()));
+        let said = crate::approximations::take();
+        PAD_LIMIT.with(|l| l.set(None));
+        assert!(!format!("{said:?}").contains("casts no drop shadow"), "{said:?}");
+    }
+
+    /// A point whose heat reaches the pad only once it is rounded to its cell (95.1 pixels from
+    /// the pad, a 95-pixel radius), on a grid without room for the pad, is said to cast no
+    /// shadow from past the edge.
+    #[test]
+    fn heat_rounded_into_the_pad_without_room_for_its_grid_is_said_short() {
+        use rustgis_data::Coord;
+        use rustgis_map::effects::{Aggregation, HeatMap};
+        use rustgis_map::{Basemap, Camera, Map};
+        let mut map = Map::new("Map");
+        map.basemap = Basemap::Blank;
+        map.graticule = false;
+        // 197.6 points right of and 2.5 above the centre of a 123 × 100 map: pixel (259.1, 47.5).
+        let id = map.add_dataset(points_at_rows(&[(197.6, 2.5)]));
+        let layer = map.layer_mut(id).unwrap();
+        layer.aggregation =
+            Some(Aggregation { heat: Some(HeatMap { radius: 95.0, ..HeatMap::default() }), ..Aggregation::bins(true, 24.0) });
+        layer.shadow = Some(DropShadow { dx: -40.0, dy: 0.0, blur: 0.0, opacity: 1.0, ..DropShadow::default() });
+        let camera = Camera { center: Coord::new(0.0, 0.0), res: 20.0, bearing: 0.0, pitch: 0.0 };
+        let view = crate::View { width: 123.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        crate::approximations::take();
+        PAD_LIMIT.with(|l| l.set(Some(4_500)));
+        crate::render_pixmap(&mut map, &view).unwrap();
+        let said = crate::approximations::take();
+        PAD_LIMIT.with(|l| l.set(None));
+        assert!(format!("{said:?}").contains("its heat just past the map's edge casts no drop shadow"), "{said:?}");
+    }
+
+    /// A cluster 30 points past the map's right edge casts its shadow onto it, on pixels and in a
+    /// recording.
+    #[test]
+    fn a_cluster_past_the_edge_casts_its_shadow_onto_the_map() {
+        use rustgis_map::effects::{Aggregation, Cluster};
+        let clusters = Aggregation { cluster: Some(Cluster::default()), ..Aggregation::bins(true, 24.0) };
+        let (shaded, plain, kept) = with_and_without_a_shadow(points_at(&[90.0, 91.0]), |l| l.aggregation = Some(clusters.clone()));
+        assert!(shades_left_of(&shaded, &plain, 120, None));
+        assert!(kept, "a recording keeps a picture of the shadow");
+    }
+
+    /// Markers along a line 30 points past the map's right edge cast their shadows onto it, on
+    /// pixels and in a recording.
+    #[test]
+    fn markers_along_a_line_past_the_edge_cast_their_shadows_onto_the_map() {
+        use rustgis_data::{Dataset, Geometry, GeometryType};
+        use rustgis_map::{LineMark, LineMarkers, LineStroke, Marker, Rgba};
+        let mut line = Dataset::new("line", GeometryType::Polyline, Vec::new());
+        line.push(Some(Geometry::Line(vec![(-60..=60).step_by(5).map(|y| from_centre(90.0, f64::from(y))).collect()])), Vec::new());
+        let marks = LineMarkers { mark: LineMark::Marker(Marker::Circle), size: 10.0, interval: 5.0, ..LineMarkers::default() };
+        let markers = LineStroke { color: Some(Rgba([200, 0, 0, 255])), width: Some(0.0), markers: Some(marks), ..LineStroke::default() };
+        let (shaded, plain, kept) = with_and_without_a_shadow(line, |l| l.line_strokes = vec![markers]);
+        assert!(shades_left_of(&shaded, &plain, 120, None));
+        assert!(kept, "a recording keeps a picture of the shadow");
+    }
+
+    /// A line with more marks past the map's right edge than a stroke draws, which then crosses
+    /// the map, keeps its marks on the map with a shadow: they come first.
+    #[test]
+    fn markers_past_the_edge_leave_room_for_those_on_the_map() {
+        use rustgis_data::{Dataset, Geometry, GeometryType};
+        use rustgis_map::{LineMark, LineMarkers, LineStroke, Marker, Rgba};
+        // 129 sweeps of 90 points past the edge, a mark every half point (over 23,000 marks, past
+        // the 20,000 a stroke draws), then across the map's middle row to 55 points left of its
+        // centre.
+        let mut pts: Vec<_> = (0..130).map(|i| from_centre(70.0 + f64::from(i) * 0.2, if i % 2 == 0 { -45.0 } else { 45.0 })).collect();
+        pts.extend([from_centre(70.0, 0.0), from_centre(-55.0, 0.0)]);
+        let mut line = Dataset::new("line", GeometryType::Polyline, Vec::new());
+        line.push(Some(Geometry::Line(vec![pts])), Vec::new());
+        let marks = LineMarkers { mark: LineMark::Marker(Marker::Circle), size: 2.0, interval: 0.5, ..LineMarkers::default() };
+        let markers = LineStroke { color: Some(Rgba([200, 0, 0, 255])), width: Some(0.0), markers: Some(marks), ..LineStroke::default() };
+        let (shaded, plain, _) = with_and_without_a_shadow(line, |l| l.line_strokes = vec![markers]);
+        // A mark is red (200, 0, 0); the blank map is white, its green 255.
+        let rgb = |pm: &Pixmap| pm.pixel(10, 50).map_or((0, 255), |p| (i32::from(p.red()), i32::from(p.green())));
+        let ((red, green), (shaded_red, shaded_green)) = (rgb(&plain), rgb(&shaded));
+        assert!(red > 150 && green < 60, "a mark on the map without a shadow: {:?}", (red, green));
+        assert!(shaded_green < 60 && (shaded_red - red).abs() <= 2, "and with one: {:?}", (shaded_red, shaded_green));
+    }
+
+    /// A graphic's picture 20 to 40 points past the map's right edge casts its shadow onto it, on
+    /// pixels and in a recording.
+    #[test]
+    fn a_picture_past_the_edge_casts_its_shadow_onto_the_map() {
+        use base64::Engine;
+        use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        let png = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let fields = vec![Field::new("kind", FieldType::Text), Field::new("image", FieldType::Text)];
+        let mut graphics = Dataset::new("graphics", GeometryType::Polygon, fields);
+        let ring = [(80.0, -10.0), (100.0, -10.0), (100.0, 10.0), (80.0, 10.0), (80.0, -10.0)].map(|(x, y)| from_centre(x, y)).to_vec();
+        graphics.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Text("picture".into()), Value::Text(png)]);
+        let (shaded, plain, kept) = with_and_without_a_shadow(graphics, |l| l.graphics = true);
+        assert!(shades_left_of(&shaded, &plain, 120, None));
+        assert!(kept, "a recording keeps a picture of the shadow");
     }
 
     /// A polygon past the box paths are clipped to (the image with a margin of half its size and

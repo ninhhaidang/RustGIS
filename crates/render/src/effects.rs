@@ -16,13 +16,21 @@ use crate::{Ctx, View, paint};
 #[derive(Default)]
 pub(crate) struct AggregationBins {
     bins: BTreeMap<(i64, i64), u32>,
+    /// With a drop shadow, the points further past the picture, as far as the shadow reaches onto
+    /// it: drawn, for their shadow, only where no bin above is and wholly off the picture. Only
+    /// their shadow shows, cast from their alpha, which is the same whatever their count.
+    past: BTreeMap<(i64, i64), u32>,
 }
 
 impl AggregationBins {
     pub fn add(&mut self, size: (u32, u32), ctx: &Ctx, geoms: &[Option<&Geometry>], rows: &[bool], a: &Aggregation) {
         let s = (a.size.clamp(4.0, 400.0) * ctx.ppp as f64) as f32;
+        // Points a bin past the picture, and with a drop shadow as far again as it reaches onto
+        // it: a hexagon's far side is up to twice its size from a point in it.
+        let far = if a.hexagons { 2.0 * s } else { s };
+        let reach = if ctx.past > 0.0 { far + ctx.past as f32 } else { s };
         let (w, h) = (size.0 as f32, size.1 as f32);
-        let bins = &mut self.bins;
+        let (bins, past) = (&mut self.bins, &mut self.past);
         let sqrt3 = 3f32.sqrt();
         for (row, g) in geoms.iter().enumerate() {
             let Some(g) = g else { continue };
@@ -36,9 +44,10 @@ impl AggregationBins {
             };
             for c in pts {
                 let (x, y) = ctx.px(c);
-                if !(x.is_finite() && y.is_finite()) || x < -s || y < -s || x > w + s || y > h + s {
+                if !(x.is_finite() && y.is_finite()) || x < -reach || y < -reach || x > w + reach || y > h + reach {
                     continue;
                 }
+                let near = x >= -s && y >= -s && x <= w + s && y <= h + s;
                 let key = if a.hexagons {
                     // Pointy-top hexagons in axial coordinates, rounded through cube coordinates.
                     let q = (sqrt3 / 3.0 * x - y / 3.0) / s;
@@ -56,7 +65,7 @@ impl AggregationBins {
                 } else {
                     ((x / s).floor() as i64, (y / s).floor() as i64)
                 };
-                let count = bins.entry(key).or_insert(0);
+                let count = if near { bins.entry(key) } else { past.entry(key) }.or_insert(0);
                 *count = count.saturating_add(1);
             }
         }
@@ -70,8 +79,22 @@ impl AggregationBins {
         let max = bins.values().copied().max().unwrap_or(1).max(1) as f64;
         let ramp = Ramp::Ember;
         let stroke = Stroke { width: 0.8 * ctx.ppp, ..Stroke::default() };
-        for (&(q, r), &n) in bins {
-            let t = if max > 1.0 { (n as f64).ln() / max.ln() } else { 1.0 };
+        // The bins past the edge only for their shadow, where no bin is: the bins on the map keep
+        // their counts and shades.
+        // Off the picture with its outline (half the stroke, and a pixel for its smoothing).
+        let (w, h, edge) = (pm.width() as f32, pm.height() as f32, stroke.width / 2.0 + 1.0);
+        let off = |&(q, r): &(i64, i64)| {
+            let (x0, y0, x1, y1) = if a.hexagons {
+                let (cx, cy) = (s * sqrt3 * (q as f32 + r as f32 / 2.0), s * 1.5 * r as f32);
+                (cx - s * sqrt3 / 2.0, cy - s, cx + s * sqrt3 / 2.0, cy + s)
+            } else {
+                (q as f32 * s, r as f32 * s, (q + 1) as f32 * s, (r + 1) as f32 * s)
+            };
+            x1 + edge <= 0.0 || y1 + edge <= 0.0 || x0 - edge >= w || y0 - edge >= h
+        };
+        let shadowed = self.past.iter().filter(|(k, _)| !bins.contains_key(k) && off(k));
+        for (&(q, r), &n) in bins.iter().chain(shadowed) {
+            let t = if max > 1.0 { ((n as f64).ln() / max.ln()).min(1.0) } else { 1.0 };
             let fill = ramp.at(0.15 + 0.85 * t).with_alpha(210);
             let mut pb = PathBuilder::new();
             if a.hexagons {
@@ -171,8 +194,7 @@ impl ClusterGroups {
     pub fn draw(&self, pm: &mut Canvas, ctx: &Ctx, c: &rustgis_map::effects::Cluster, base: Rgba, turn: f32) {
         let Some(grouping) = &self.grouping else { return };
         let (_, size) = c.drawn();
-        let reach = size as f32 * ctx.ppp;
-        let (w, h) = (pm.width() as f32, pm.height() as f32);
+        let reach = f64::from(size as f32 * ctx.ppp);
         for (k, gr) in grouping.groups().iter().enumerate().filter(|(_, g)| g.count > 1) {
             let (mx, my) = gr.middle();
             let m = rustgis_data::Coord::new(mx, my);
@@ -183,7 +205,8 @@ impl ClusterGroups {
                 continue;
             };
             let (x, y) = ctx.px(m);
-            if !(x.is_finite() && y.is_finite()) || x < -reach || y < -reach || x > w + reach || y > h + reach {
+            // As far past the map as a drop shadow reaches onto it.
+            if !(x.is_finite() && y.is_finite()) || crate::off_the_map(pm, f64::from(x), f64::from(y), reach) {
                 continue;
             }
             let fill = c.fill.or(self.fills.get(k).copied().flatten()).unwrap_or(base);
@@ -199,7 +222,8 @@ impl ClusterGroups {
 
 /// The most cells a heat map's grid holds: 4 Mi, with its margin. Drawing holds three arrays of
 /// that size at most (the weights, the densities and the colours, 4 bytes a cell each: 48 MB), so a
-/// larger picture (a big export) is worked out on coarser cells, drawn smoothed to its size.
+/// larger picture (a big export) is worked out on coarser cells, drawn smoothed to its size. A
+/// drop shadow's pad adds cells of its own, within the pad's budget ([`HeatGrid::padded`]).
 const HEAT_CELLS: usize = 4 << 20;
 /// How many cells a heat map's radius spans at most: finer adds nothing a reader sees.
 const HEAT_CELLS_PER_RADIUS: f32 = 10.0;
@@ -221,6 +245,17 @@ pub(crate) struct HeatGrid {
     reach: usize,
     /// The weights by cell, `cols + 2 × reach` across.
     weights: Vec<f32>,
+    /// How far the grid starts left of and above the picture's origin, in pixels: the pad round
+    /// a map a drop shadow is cast from, whole cells of it ([`HeatGrid::padded`]).
+    origin: (f32, f32),
+    /// The columns and rows over the map itself (first and past the last), where the densest
+    /// cell is looked for.
+    map: (usize, usize, usize, usize),
+    /// When the grid couldn't cover a drop shadow's pad round the map: the padded picture's
+    /// left, top, right and bottom edges, and the map's width and height, in pixels.
+    lacks_pad: Option<[f32; 6]>,
+    /// Whether a point's heat reached that pad, so it casts no shadow there.
+    heat_past: bool,
 }
 
 impl HeatGrid {
@@ -241,12 +276,58 @@ impl HeatGrid {
             (cols, rows, reach) = cells(step);
         }
         let n = (cols + 2 * reach) * (rows + 2 * reach);
-        Some(HeatGrid { step, cols, rows, radius: radius_px / step, reach, weights: vec![0.0; n] })
+        Some(HeatGrid {
+            step,
+            cols,
+            rows,
+            radius: radius_px / step,
+            reach,
+            weights: vec![0.0; n],
+            origin: (0.0, 0.0),
+            map: (0, 0, cols, rows),
+            lacks_pad: None,
+            heat_past: false,
+        })
+    }
+
+    /// [`HeatGrid::new`]'s grid over a `size` map, grown by whole cells over the `pad` round it
+    /// (a drop shadow's), so the map's cells, and the densest of them, are those without it. The
+    /// pad's cells come on top of [`HEAT_CELLS`], 12 bytes each as drawn, and with the pad's own
+    /// pixels within its budget (`shadow::pad_limit`, 4 bytes a pixel); past it, the grid is the
+    /// map's alone, and [`HeatGrid::heat_past`] tells whether a point's heat reached the pad.
+    pub(crate) fn padded(size: (u32, u32), radius_px: f32, pad: crate::shadow::Pad) -> Option<HeatGrid> {
+        let g = HeatGrid::new(size, radius_px)?;
+        if pad.is_none() {
+            return Some(g);
+        }
+        let whole = |p: u32| (p as f32 / g.step).ceil() as usize;
+        let (left, top) = (whole(pad.left), whole(pad.top));
+        let (cols, rows) = (g.cols + left + whole(pad.right), g.rows + top + whole(pad.bottom));
+        let pixels = pad.around(size.0, size.1).map_or(usize::MAX, |(pw, ph)| {
+            (pw as usize).saturating_mul(ph as usize).saturating_sub((size.0 as usize).saturating_mul(size.1 as usize))
+        });
+        let fits = (cols + 2 * g.reach)
+            .checked_mul(rows + 2 * g.reach)
+            .filter(|n| (n - g.weights.len()).saturating_mul(3).saturating_add(pixels) <= crate::shadow::pad_limit());
+        let Some(n) = fits else {
+            let (w, h) = (size.0 as f32, size.1 as f32);
+            let edges = [-(pad.left as f32), -(pad.top as f32), w + pad.right as f32, h + pad.bottom as f32, w, h];
+            return Some(HeatGrid { lacks_pad: Some(edges), ..g });
+        };
+        let origin = (left as f32 * g.step, top as f32 * g.step);
+        Some(HeatGrid { cols, rows, weights: vec![0.0; n], origin, map: (left, top, left + g.cols, top + g.rows), ..g })
+    }
+
+    /// Whether, on a grid that couldn't cover a drop shadow's pad ([`HeatGrid::padded`]), a
+    /// point's heat reached the pad: its heat just past the map's edge casts no shadow.
+    pub(crate) fn heat_past(&self) -> bool {
+        self.heat_past
     }
 
     /// Adds the points of the rows `rows` keeps, each by its weight (`weight(row)`; None, no
     /// number or below 0 adds nothing), to the cell it falls in. `weight` is asked only for rows
-    /// with a point on the grid (the view and a radius around it), once each.
+    /// with a point on the grid (the view, any drop shadow's pad round it, and a radius around
+    /// that), once each.
     pub fn add(&mut self, ctx: &Ctx, geoms: &[Option<&Geometry>], rows: &[bool], mut weight: impl FnMut(usize) -> Option<f32>) {
         let (step, m) = (self.step, self.reach as f32);
         let (across, down) = (self.cols + 2 * self.reach, self.rows + 2 * self.reach);
@@ -269,7 +350,32 @@ impl HeatGrid {
             let mut wt: Option<Option<f32>> = None;
             for &c in pts {
                 let (x, y) = ctx.px(c);
-                let (i, j) = ((x / step + m).round(), (y / step + m).round());
+                // The pad's whole cells added after rounding, so a point falls in the map's cell
+                // it does without the pad.
+                let (i, j) = ((x / step + m).round() + self.map.0 as f32, (y / step + m).round() + self.map.1 as f32);
+                // Without the pad: whether the point's heat (the radius round the centre of the
+                // cell it is rounded to, as the padded grid would, within a cell) reaches the pad,
+                // the padded picture past the map.
+                if let Some([x0, y0, x1, y1, w, h]) = self.lacks_pad
+                    && !self.heat_past
+                    && x.is_finite()
+                    && y.is_finite()
+                {
+                    let r = self.radius * step;
+                    let (x, y) = ((i - m - self.map.0 as f32) * step, (j - m - self.map.1 as f32) * step);
+                    // The pad's sides, each a rectangle (empty where it pads nothing).
+                    let sides = [(x0, y0, 0.0, y1), (w, y0, x1, y1), (0.0, y0, w, 0.0), (0.0, h, w, y1)];
+                    let near = |&(left, top, right, bottom): &(f32, f32, f32, f32)| {
+                        let (dx, dy) = ((left - x).max(x - right).max(0.0), (top - y).max(y - bottom).max(0.0));
+                        left < right && top < bottom && dx * dx + dy * dy < r * r
+                    };
+                    if sides.iter().any(near) {
+                        if wt.get_or_insert_with(|| weight(row).filter(|w| w.is_finite() && *w > 0.0)).is_none() {
+                            break;
+                        }
+                        self.heat_past = true;
+                    }
+                }
                 if !(i.is_finite() && j.is_finite()) || i < 0.0 || j < 0.0 || i >= across as f32 || j >= down as f32 {
                     continue;
                 }
@@ -349,12 +455,19 @@ impl HeatGrid {
         sums
     }
 
-    /// Draws the densities on `heat.ramp` from 0 to its `max` (else the densest cell), the lowest
-    /// fifth fading in from transparent; a cell with no heat stays clear.
+    /// Draws the densities on `heat.ramp` from 0 to its `max` (else the map's densest cell, or with
+    /// no heat on the map the densest past its edge), the lowest fifth fading in from transparent;
+    /// a cell with no heat stays clear.
     pub fn draw(&self, pm: &mut Canvas, heat: &HeatMap) {
         let sums = self.densities();
         // In f64: a fixed maximum below f32's range (1e-50) still reads as above 0.
-        let top = heat.drawn_max().unwrap_or_else(|| sums.iter().copied().fold(0.0, f32::max) as f64);
+        let (c0, r0, c1, r1) = self.map;
+        let on_map = sums.chunks_exact(self.cols).take(r1).skip(r0).flat_map(|row| row.get(c0..c1).unwrap_or_default());
+        // With no heat on the map, the densest cell past its edge: that heat casts its shadow.
+        let top = heat.drawn_max().unwrap_or_else(|| {
+            let most = on_map.copied().fold(0.0, f32::max);
+            if most > 0.0 { most as f64 } else { sums.iter().copied().fold(0.0, f32::max) as f64 }
+        });
         if !(top.is_finite() && top > 0.0) {
             return;
         }
@@ -378,7 +491,7 @@ impl HeatGrid {
         }
         let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..PixmapPaint::default() };
         // Cell centres sit on the picture's pixels at multiples of `step`: half a cell back.
-        let at = Transform::from_scale(self.step, self.step).pre_translate(-0.5, -0.5);
+        let at = Transform::from_scale(self.step, self.step).pre_translate(-0.5, -0.5).post_translate(-self.origin.0, -self.origin.1);
         pm.draw_pixmap(0, 0, cells.as_ref(), &paint, at, None);
     }
 }

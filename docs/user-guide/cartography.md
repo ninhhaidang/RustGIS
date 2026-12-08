@@ -1234,9 +1234,10 @@ none; a diagram's value or percent text, drawn with its chart, casts one with it
 polygon masked by the area around it shows only the shadow it casts there. A PNG draws the shadow
 at the export's resolution; a PDF or SVG keeps the layer as vectors over one picture of its shadow,
 unless something else already makes the layer a picture there (a mask, for one). Features just
-outside the map's edge cast their shadows onto it, except points drawn as bins, a heat map or
-clusters, markers along a line, and a graphic's picture, which cast none from there, and, in a PDF
-or SVG, what is drawn there as pixels (a shapeburst fill). A tilted view's extrusions cast none (the frame says so). `layer.shadow` sets it (`dx`, `dy`, `blur`, `color`, `opacity`; `"off": true` removes it,
+outside the map's edge cast their shadows onto it, except a water layer's shore band and, in a PDF
+or SVG, what is drawn there as pixels (a shapeburst fill, a heat map); a heat map without the memory
+for its heat past the edge casts none from there, and says so, and a hexagon bin that reaches onto
+the map with all its points past the edge is left out, as without a shadow, and casts none. A tilted view's extrusions cast none (the frame says so). `layer.shadow` sets it (`dx`, `dy`, `blur`, `color`, `opacity`; `"off": true` removes it,
 and clears one saved with a raster layer, which casts none).
 
 ## Graphics
