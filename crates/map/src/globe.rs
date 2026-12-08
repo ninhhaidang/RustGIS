@@ -382,19 +382,34 @@ impl Globe {
     }
 
     /// Whether any of a longitude/latitude extent can be on the visible side: a cap test on its
-    /// centre, widened by its angular radius.
+    /// centre, widened by its angular radius. Edges are drawn along great circles, which bow
+    /// toward the pole between two places of one latitude, so the box is first grown to where
+    /// they reach.
     pub fn may_see(&self, e: &rustgis_geom::Extent) -> bool {
         if e.is_empty() || e.width() > 180.0 || e.height() > 90.0 {
             return !e.is_empty();
         }
-        let c = self.to_view(e.center());
+        // A great circle through two places at latitude φ, a width apart, peaks at
+        // atan(tan φ / cos(width / 2)). An edge between places of two latitudes spans at most the
+        // box's width in longitude, and it peaks no higher than the bow of its endpoint farther
+        // from the equator, so the box's own latitudes bound every edge.
+        let k = (e.width() / 2.0).to_radians().cos();
+        let bow = |lat: f64| {
+            let t = lat.to_radians().tan();
+            // A width of 180° sends every edge over the pole (at latitude 0, either one will do);
+            // 1e-9 keeps `t / k` away from a cos(width / 2) too near zero to divide by.
+            if k > 1e-9 { (t / k).atan().to_degrees() } else { 90.0_f64.copysign(t) }
+        };
+        let (min_y, max_y) = (e.min_y.min(bow(e.min_y)), e.max_y.max(bow(e.max_y)));
+        let mid_y = (min_y + max_y) / 2.0;
+        let c = self.to_view(Coord::new(e.center().x, mid_y));
         let reach = [
-            Coord::new(e.min_x, e.min_y),
-            Coord::new(e.min_x, e.max_y),
-            Coord::new(e.max_x, e.min_y),
-            Coord::new(e.max_x, e.max_y),
-            Coord::new(e.min_x, e.center().y),
-            Coord::new(e.max_x, e.center().y),
+            Coord::new(e.min_x, min_y),
+            Coord::new(e.min_x, max_y),
+            Coord::new(e.max_x, min_y),
+            Coord::new(e.max_x, max_y),
+            Coord::new(e.min_x, mid_y),
+            Coord::new(e.max_x, mid_y),
         ]
         .iter()
         .map(|p| dot(self.to_view(*p), c).clamp(-1.0, 1.0).acos())
@@ -786,6 +801,62 @@ mod tests {
         assert!(g.may_see(&near) && !g.may_see(&far) && g.may_see(&limb));
         assert!(g.may_see(&rustgis_geom::Extent::new(-180.0, -90.0, 180.0, 90.0)));
         assert!(!g.may_see(&rustgis_geom::Extent::EMPTY));
+    }
+
+    #[test]
+    fn a_wide_features_edge_that_curves_into_view_is_not_culled() {
+        // The south edge from (-89, -15) to (89, -15) is a great circle through about 86° S.
+        let wide = Extent::new(-89.0, -15.0, 89.0, 75.0);
+        let seen_from = |lon: f64, lat: f64| at(lon, lat, 20_000.0).may_see(&wide);
+        assert!(seen_from(180.0, -30.0), "the edge's pole side is in view");
+        assert!(!seen_from(180.0, 0.0), "nothing of it is within the horizon");
+        // Kept as before: a view from which the box's own places are in view.
+        assert!(seen_from(160.0, -30.0), "its own places are in view");
+        // The edge's point nearest the pole is really on the visible side from there.
+        assert!(at(180.0, -30.0, 20_000.0).forward(Coord::new(0.0, -86.27)).is_some(), "the edge's peak is on the visible side");
+        // The same box mirrored to the north.
+        let north = Extent::new(-89.0, -75.0, 89.0, 15.0);
+        assert!(at(180.0, 30.0, 20_000.0).may_see(&north), "the north-side box is in view");
+        // Turned and tilted views, and a box 180° wide (its edges reach the pole), as before.
+        assert!(turned(180.0, -30.0, 40.0, 30.0).may_see(&wide), "a turned and tilted view sees it");
+        let half = Extent::new(-90.0, 0.0, 90.0, 40.0);
+        assert!(at(180.0, 60.0, 20_000.0).may_see(&half), "the pole is in view");
+        assert!(!at(0.0, -60.0, 20_000.0).may_see(&Extent::new(170.0, 0.0, 180.0, 1.0)), "a small box behind the globe is culled");
+    }
+
+    #[test]
+    fn no_edge_between_places_of_a_box_is_culled_while_in_view() {
+        let boxes = [
+            Extent::new(-89.0, -15.0, 89.0, 75.0),
+            Extent::new(-85.0, 10.0, 85.0, 60.0),
+            Extent::new(-120.0, -40.0, 30.0, 20.0),
+            Extent::new(10.0, -80.0, 170.0, -5.0),
+        ];
+        for e in boxes {
+            // Every edge between two corners or middles of sides, drawn as a great circle.
+            let places = [
+                Coord::new(e.min_x, e.min_y),
+                Coord::new(e.max_x, e.min_y),
+                Coord::new(e.min_x, e.max_y),
+                Coord::new(e.max_x, e.max_y),
+                Coord::new(e.min_x, e.center().y),
+                Coord::new(e.max_x, e.center().y),
+                Coord::new(e.center().x, e.min_y),
+                Coord::new(e.center().x, e.max_y),
+            ];
+            for lon in (-180..180).step_by(15) {
+                for lat in (-80..=80).step_by(10) {
+                    let g = at(f64::from(lon), f64::from(lat), 20_000.0);
+                    for a in places {
+                        for b in places {
+                            let from = g.to_view(a);
+                            let in_view = std::iter::once(from).chain(densify(from, g.to_view(b), 0.02)).any(|p| p[2] > g.horizon());
+                            assert!(!in_view || g.may_see(&e), "{e:?} from {lon}, {lat}: edge {a:?} to {b:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
