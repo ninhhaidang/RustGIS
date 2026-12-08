@@ -867,6 +867,8 @@ fn follow_capture(app: &mut RustGisApp, ctx: &egui::Context) {
             state.vertices.clear();
             state.photos.clear();
             state.entering = None;
+            // A replaced field's late text belongs to the saved feature, not the next one.
+            state.replaced = None;
         } else {
             // Selection may have moved while saving: retain this draft on its own layer.
             state.layer = Some(write.instance);
@@ -974,6 +976,8 @@ impl Form {
                         self.values.insert(open.field, text);
                     } else {
                         self.entering = None;
+                        // What follows it is let go: not said again once another field is opened.
+                        self.late_said = Some(id);
                         app.session.notify(
                             i18n::fmt(
                                 "What was typed for {field} wasn't kept: Capture no longer adds to its layer, or the layer no longer has the field.",
