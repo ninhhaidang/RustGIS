@@ -755,7 +755,7 @@ pub(crate) fn raster_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
     s.next_pending = s.next_pending.wrapping_add(1);
     let id = s.next_pending;
     s.raster_runs.push((id, continuation.clone()));
-    Ok(RasterRun { id, name, work, map: s.map().instance_id(), continuation, capture_inputs: s.log.on() })
+    Ok(RasterRun { id, name, work, map: s.map().instance_id(), continuation, capture_inputs: s.capture_project_inputs() })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

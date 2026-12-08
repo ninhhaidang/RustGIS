@@ -99,12 +99,22 @@ does. It is kept in the `recovery` folder of the app's
 [data folder](../installation.md#settings-data-and-cache-folders), not beside your project.
 Saving, opening or starting another project, and choosing **Don't Save** when you quit remove it.
 
-If RustGIS crashes, is closed by the system or loses power, the next launch asks **Recover unsaved
-work?** and says how old the copy is.
+The first edit after opening or saving a project starts a recovery copy right away. Between
+copies, the desktop keeps a record of each change as you make it, in the same folder. After a
+crash, RustGIS uses it to bring back the changes made since the last copy, up to the last one
+written to disk. The record holds no passwords. Saving clears it.
 
-- **Recover** opens the work unsaved, under its file's name, so **Save** writes it back to that
-  file. RustGIS warns you if the file was changed after the copy was made. A project that was never
-  saved stays untitled, and **Save** asks where to write it.
+If RustGIS crashes, is closed by the system or loses power, the next launch asks **Restore unsaved
+changes?**
+
+- **Restore** opens the work unsaved, under its file's name, so **Save** writes it back to that
+  file. RustGIS warns you if the file was changed since. A project that was never saved stays
+  untitled. **Cancel** while it restores keeps what is back so far, and **Undo** steps back
+  through the restored changes. If some changes can't be restored, do the step RustGIS names, and
+  any after it, again. If it names no step, do your last changes again. **Messages** says why,
+  such as a step that used a password or other private detail, or read or wrote outside the project.
+  Copies skipped because they are damaged or need a newer version stay on disk.
+  If the original file changes while restoring, **Save** asks for a new destination.
 - **Discard** deletes the copy.
 - **Later** keeps the copy for the next launch.
 

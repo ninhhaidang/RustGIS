@@ -26959,7 +26959,23 @@ fn session_plugins_ask_between_commands_and_hear_the_map() {
     let fc = json!({"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [3, 4]}}]});
     s.log.set_on(true);
     s.run("plugin:eng-sess/k", &json!({"op": "host.addLayer", "params": {"name": "Later", "geojson": fc}})).unwrap();
+    assert!(s.map().layer_by_name("Later").is_none());
+    let recovered = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let entries = recovered.clone();
+    s.on_journal = Some(Box::new(move |_, event| entries.lock().unwrap().push(event)));
+    let mut base = Session::new(s.project.clone());
+    let mut replay = crate::journal::Replay::new(s.state(), &base);
     poll_until(&mut s, &|s| s.map().layer_by_name("Later").is_some());
+    s.on_journal = None;
+    let edits = recovered.lock().unwrap();
+    let [crate::journal::Recorded::Entry { bytes, checkpoint: true, .. }] = edits.as_slice() else {
+        panic!("expected one recovery entry requesting a checkpoint");
+    };
+    let record: Value = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(record["caller"], "Plugin");
+    assert!(record["parameters"].is_null());
+    assert_eq!(replay.step(&mut base, bytes).err().unwrap().reason, "you didn't run it directly");
+    assert!(base.map().layer_by_name("Later").is_none());
     assert_eq!(s.undo_label(), Some("Test eng-sess"), "its own step");
     assert!(
         s.log.entries().any(|e| e.command == "host.addLayer" && e.plugin.as_deref() == Some("eng-sess")),

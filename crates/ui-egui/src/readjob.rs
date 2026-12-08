@@ -660,12 +660,12 @@ fn scan(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, Strin
         }
     }
     asked.params = params.clone();
-    let log_inputs = app.session.log.on();
+    let capture_inputs = app.session.capture_project_inputs();
     let diagnostics = app.session.diagnostics.capture();
     let spawn = || {
         std::thread::Builder::new().name(name.into()).spawn(move || {
             let _diagnostics = diagnostics.enter();
-            let scanned = reads::scan_import(&params, &ctl, log_inputs);
+            let scanned = reads::scan_import(&params, &ctl, capture_inputs);
             *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scanned);
         })
     };

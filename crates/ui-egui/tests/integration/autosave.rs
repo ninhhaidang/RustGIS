@@ -130,11 +130,11 @@ fn unsaved_work_is_kept_and_offered_back_after_a_crash() {
     assert!(file(&dir.0, PENDING).is_file() && !file(&dir.0, LIVE).exists(), "set aside to be offered");
     assert_eq!(h.state_mut().run("ui.autosave", json!({})).unwrap()["pending"]["name"], "Parcels");
     h.step();
-    h.get_by_label("Recover unsaved work?");
-    h.get_by_label("Parcels.rgis has changed since this copy was made.");
-    h.get_by_role_and_label(Role::Button, "Recover").click();
+    h.get_by_label("Restore unsaved changes?");
+    h.get_by_label("Parcels.rgis has been changed since. Saving will replace it.");
+    h.get_by_role_and_label(Role::Button, "Restore").click();
     settle(&mut h);
-    assert!(h.query_by_label("Recover unsaved work?").is_none());
+    assert!(h.query_by_label("Restore unsaved changes?").is_none());
     let app = h.state();
     assert!(app.session.map().layer_by_name("Inspections").is_some());
     assert_eq!(app.session.path.as_deref(), Some(std::path::absolute(&project).unwrap().as_path()), "Save writes back to its file");
@@ -174,7 +174,7 @@ fn unsaved_work_is_kept_and_offered_back_after_a_crash() {
 
     let mut h = launch(&dir.0, &prefs);
     h.step();
-    h.get_by_role_and_label(Role::Button, "Recover").click();
+    h.get_by_role_and_label(Role::Button, "Restore").click();
     settle(&mut h);
     let app = h.state();
     assert!(app.session.map().layer_by_name("Credential recovery").is_some());
@@ -201,13 +201,13 @@ fn a_clean_exit_leaves_nothing_to_recover() {
     drop(h);
     let mut h = launch(&dir.0, &prefs);
     h.step();
-    assert!(h.query_by_label("Recover unsaved work?").is_none());
+    assert!(h.query_by_label("Restore unsaved changes?").is_none());
     assert!(h.state_mut().run("ui.recover", json!({})).is_err(), "nothing to recover");
 }
 
 /// The app ended with unsaved work and the save prompt never answered (macOS's Quit, which
 /// skips the window's close request): the work is kept, though the exit was clean, and the next
-/// start offers it back, saying it was quit. With autosave off nothing is kept.
+/// start offers it back. With autosave off nothing is kept.
 #[test]
 fn quitting_unasked_keeps_the_work() {
     let dir = TempDir::new("unasked");
@@ -222,9 +222,8 @@ fn quitting_unasked_keeps_the_work() {
     drop(h);
     let mut h = launch(&dir.0, &prefs);
     h.step();
-    h.get_by_label("RustGIS was quit last time without saving your changes.");
-    assert!(h.query_by_label("RustGIS didn't close properly last time.").is_none());
-    h.get_by_role_and_label(Role::Button, "Recover").click();
+    assert!(h.query_by_label_contains("has changes that weren't saved").is_some());
+    h.get_by_role_and_label(Role::Button, "Restore").click();
     settle(&mut h);
     assert!(h.state().session.map().layer_by_name("Last").is_some() && h.state().session.dirty());
     // Autosave off: no copy to keep.
@@ -235,7 +234,7 @@ fn quitting_unasked_keeps_the_work() {
     drop(h);
     let mut h = launch(&dir.0, &prefs);
     h.step();
-    assert!(h.query_by_label("Recover unsaved work?").is_none());
+    assert!(h.query_by_label("Restore unsaved changes?").is_none());
 }
 
 #[test]
@@ -252,7 +251,7 @@ fn later_offers_it_again_and_discard_deletes_it() {
     h.step();
     h.get_by_role_and_label(Role::Button, "Later").click();
     frames(&mut h, 2);
-    assert!(h.query_by_label("Recover unsaved work?").is_none());
+    assert!(h.query_by_label("Restore unsaved changes?").is_none());
     assert!(h.state().session.map().layer_by_name("Kept").is_none());
     edit(&mut h, "Other");
     settle(&mut h);
@@ -263,7 +262,7 @@ fn later_offers_it_again_and_discard_deletes_it() {
     h.step();
     h.get_by_role_and_label(Role::Button, "Discard").click();
     settle(&mut h);
-    assert!(h.query_by_label("Recover unsaved work?").is_none());
+    assert!(h.query_by_label("Restore unsaved changes?").is_none());
     assert!(!file(&dir.0, PENDING).exists());
     assert!(h.state().session.map().layer_by_name("Kept").is_none());
 }
@@ -286,10 +285,10 @@ fn a_damaged_copy_is_refused_and_can_be_discarded() {
         std::fs::write(&pending, bytes).unwrap();
         let mut h = launch(&dir.0, &prefs);
         h.step();
-        h.get_by_role_and_label(Role::Button, "Recover").click();
+        h.get_by_role_and_label(Role::Button, "Restore").click();
         frames(&mut h, 4);
-        assert!(h.query_by_label_contains("It didn't open").is_some(), "{bytes:?}");
-        assert!(h.query_by_role_and_label(Role::Button, "Recover").is_none(), "a copy that didn't open isn't offered again");
+        assert!(h.query_by_label_contains("Couldn't restore").is_some(), "{bytes:?}");
+        assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none(), "a copy that didn't open isn't offered again");
         assert!(h.state().session.map().layer_by_name("Countries").is_some(), "the sample is still open");
         h.get_by_role_and_label(Role::Button, "Discard").click();
         settle(&mut h);
@@ -352,7 +351,7 @@ fn copies_from_two_crashes_are_both_offered_in_turn() {
     frames(&mut h, 2);
     edit(&mut h, "Second");
     let refused = h.state_mut().run("ui.recover", json!({})).unwrap_err();
-    assert!(refused.contains("unsaved changes"), "{refused}");
+    assert!(refused.contains("save the open project first"), "{refused}");
     assert!(h.state().session.map().layer_by_name("Second").is_some(), "the open work is kept");
     settle(&mut h);
     drop(h);
@@ -360,17 +359,17 @@ fn copies_from_two_crashes_are_both_offered_in_turn() {
     let mut h = launch(&dir.0, &prefs);
     assert!(h.state_mut().run("ui.autosave", json!({})).unwrap()["pending"].is_object());
     h.step();
-    h.get_by_label("Older copies waiting: 1.");
-    h.get_by_role_and_label(Role::Button, "Recover").click();
+    h.get_by_label("Older unsaved changes will be offered after this.");
+    h.get_by_role_and_label(Role::Button, "Restore").click();
     settle(&mut h);
     assert!(h.state().session.map().layer_by_name("Second").is_some(), "the newest first");
-    assert!(h.query_by_label("Recover unsaved work?").is_none(), "the other waits for the next start");
+    assert!(h.query_by_label("Restore unsaved changes?").is_none(), "the other waits for the next start");
     quit_without_saving(&mut h);
     drop(h);
 
     let mut h = launch(&dir.0, &prefs);
     h.step();
-    h.get_by_role_and_label(Role::Button, "Recover").click();
+    h.get_by_role_and_label(Role::Button, "Restore").click();
     settle(&mut h);
     assert!(h.state().session.map().layer_by_name("First").is_some());
     assert!(h.state_mut().run("ui.recover", json!({})).is_err(), "none left");
@@ -412,7 +411,7 @@ fn recovery_commands_take_junk_parameters() {
     settle(&mut h);
 }
 
-/// Work done before answering the dialog: Recover waits until it is saved, rather
+/// Work done before answering the dialog: Restore waits until it is saved, rather
 /// than failing and going for the rest of the session, and then recovers the copy.
 #[test]
 fn recover_returns_once_the_open_work_is_saved() {
@@ -425,16 +424,16 @@ fn recover_returns_once_the_open_work_is_saved() {
     let mut h = launch(&dir.0, &prefs);
     edit(&mut h, "Meanwhile");
     frames(&mut h, 2);
-    h.get_by_label("The open project has unsaved changes: save them, then recover this copy.");
-    assert!(h.query_by_role_and_label(Role::Button, "Recover").is_none());
+    h.get_by_label("Save the open project first.");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none());
     let saved = dir.0.join("Meanwhile.rgis");
     h.state_mut().run("project.saveAs", json!({"path": saved.display().to_string()})).unwrap();
     frames(&mut h, 2);
-    assert!(h.query_by_label_contains("unsaved changes: save them").is_none());
-    h.get_by_role_and_label(Role::Button, "Recover").click();
+    assert!(h.query_by_label("Save the open project first.").is_none());
+    h.get_by_role_and_label(Role::Button, "Restore").click();
     settle(&mut h);
     assert!(h.state().session.map().layer_by_name("Kept").is_some());
-    assert!(h.query_by_label("Recover unsaved work?").is_none());
+    assert!(h.query_by_label("Restore unsaved changes?").is_none());
 }
 
 /// A copy that fails in the background wakes the interface, so the failure is told

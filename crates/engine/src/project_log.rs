@@ -206,6 +206,71 @@ fn review_value(v: &Value, depth: usize) -> Result<Value, String> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum JournalPrivacy {
+    Checked,
+    Unchecked,
+    Credential,
+}
+
+/// Check a bounded recovery payload without using the display log's clipping.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn journal_privacy(id: &str, params: &Value) -> JournalPrivacy {
+    use JournalPrivacy::{Checked, Credential, Unchecked};
+    let (changed, report) = crate::roles::command(id, params, 0);
+    if changed.is_some() || redacted(params) != *params {
+        return Credential;
+    }
+    fn xml_privacy(text: &str) -> JournalPrivacy {
+        let text = text.trim_start_matches('\u{feff}').trim_start();
+        if !text.starts_with('<') {
+            return Checked;
+        }
+        // Use the same credential checks used for unchecked document text. Check
+        // decoded XML too, so character references cannot hide credential names.
+        let credential = |text: &str| crate::roles::holds_credential(&Value::String(text.into()));
+        if credential(text) {
+            return Credential;
+        }
+        let Ok(doc) = rustgis_data::xml::parse(text, Default::default()) else { return Unchecked };
+        if doc.descendants().any(|node| node.text().is_some_and(credential) || node.attributes().any(|attr| credential(attr.value()))) {
+            Credential
+        } else {
+            Checked
+        }
+    }
+    // In-memory text uploads can be inspected after decoding. Binary data can hide secrets
+    // from the shared text checks, so leave it to the recovery copy.
+    fn encoded(value: &Value, upload: bool) -> JournalPrivacy {
+        use base64::Engine as _;
+        match value {
+            Value::String(text) if upload || is_base64(text) => {
+                let body = text.strip_prefix("data:").and_then(|r| r.split_once(";base64,")).map_or(text.as_str(), |(_, body)| body);
+                let decoded =
+                    base64::engine::general_purpose::STANDARD.decode(body.trim()).ok().and_then(|bytes| String::from_utf8(bytes).ok());
+                let Some(decoded) = decoded.filter(|s| !s.contains('\0')) else { return Unchecked };
+                let v = Value::String(decoded);
+                if redacted(&v) != v { Credential } else { xml_privacy(v.as_str().unwrap_or_default()) }
+            }
+            Value::String(text) => xml_privacy(text),
+            Value::Object(values) => values.iter().map(|(key, v)| encoded(v, upload && key == "data")).max().unwrap_or(Checked),
+            Value::Array(values) => values.iter().map(|v| encoded(v, false)).max().unwrap_or(Checked),
+            _ => Checked,
+        }
+    }
+    let encoded = encoded(params, id == "layer.addDataBytes");
+    encoded.max(if report.unchecked > 0 { Unchecked } else { Checked })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn private_fingerprint(input: &rustgis_data::provenance::Fingerprint) -> bool {
+    [&input.path]
+        .into_iter()
+        .chain(input.incomplete.iter())
+        .any(|v| crate::durable::generated_text(v) != *v || crate::cmd::history::redacted_parameter(v) != *v)
+}
+
 fn redacted(v: &Value) -> Value {
     scrub_log_value(&crate::cmd::history::redacted(&embedded_redacted(v, 0)), 0, false)
 }

@@ -382,16 +382,16 @@ pub(crate) fn is_layer_calculation(command: &str, params: &Value) -> bool {
 /// before [`read_ahead_scanned`] (`control` stops it): its file read and parsed and the web
 /// addresses its layers name found, so that the window opens their logins and starts the import
 /// without reading the file. Its failure (a file that isn't a project, too large) is the import's.
-/// With `log_inputs` (the session's processing log on: `Session::log`), the files it reads (the
-/// project's, its markers' images) are kept for the import to log as its inputs.
+/// With `capture_inputs`, the files it reads (the project's, its markers' images) go to the
+/// session log or recovery journal.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn scan_import(
     p: &Value,
     control: &std::sync::Arc<rustgis_analysis::control::Control>,
-    log_inputs: bool,
+    capture_inputs: bool,
 ) -> Result<super::qgis::ImportScan, String> {
     let mut scanned = Err(String::new());
-    let capture = log_inputs.then(rustgis_data::provenance::Capture::start);
+    let capture = capture_inputs.then(rustgis_data::provenance::Capture::start);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         rustgis_analysis::run_under("Import QGIS Project", control, || {
             scanned = super::qgis::scan(p);
@@ -477,7 +477,7 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
         identify,
         table,
         preview: None,
-        capture_inputs: s.log.on(),
+        capture_inputs: s.capture_project_inputs(),
         room: None,
         reservation: None,
         rows,

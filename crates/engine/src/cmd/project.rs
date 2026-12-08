@@ -927,6 +927,20 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
     Ok(Value::Null)
 }
 
+/// Loads the private recovery base in an isolated session. Installation and connection
+/// activation belong to the live session, after the desktop accepts the replay result.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn recovery_base(text: &str, package: bool) -> Result<Session, String> {
+    let (project, named) = Project::from_import_json_within(text, None, crate::render::rustgis_tiles::address::Reach::Local, false)?;
+    let mut s = Session::new(project);
+    s.log.set_on(false);
+    let legacy_field = package && legacy_field_package(&s.project);
+    unlink_partial_copies(&mut s, legacy_field);
+    let title = s.project.name.clone();
+    named.say(&mut s, &format!("the project '{title}'"));
+    Ok(s)
+}
+
 /// Saves the project to `path` (`.rgis` added when it has no extension) and makes it the
 /// project's file. The project as it is now is the saved state undo can return to.
 ///

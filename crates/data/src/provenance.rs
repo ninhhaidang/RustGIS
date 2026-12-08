@@ -355,6 +355,36 @@ pub(crate) fn hashed(path: &Path, metadata: Option<&Metadata>, sha256: String) {
     }
 }
 
+/// Checks the metadata and, when observed, the digest of a recovery input.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn still_matches(expected: &Fingerprint) -> bool {
+    use std::io::Read as _;
+    if expected.incomplete.is_some() || expected.size.is_none() || expected.modified_ns.is_none() {
+        return false;
+    }
+    let path = Path::new(&expected.path);
+    let matches = |m: &Metadata| m.is_file() && Some(m.len()) == expected.size && modified_ns(Some(m)) == expected.modified_ns;
+    if !std::fs::metadata(path).is_ok_and(|m| matches(&m)) {
+        return false;
+    }
+    let Some(hash) = &expected.sha256 else { return true };
+    let Ok(mut file) = File::open(path) else { return false };
+    let mut digest = sha2::Sha256::new();
+    let mut buf = [0; 32 * 1024];
+    let mut remaining = expected.size.unwrap_or_default();
+    while remaining > 0 {
+        let n = usize::try_from(remaining).unwrap_or(usize::MAX).min(buf.len());
+        let Some(chunk) = buf.get_mut(..n) else { return false };
+        if crate::progress::check().is_err() || file.read_exact(chunk).is_err() {
+            return false;
+        }
+        digest.update(chunk);
+        remaining -= n as u64;
+    }
+    let actual: String = digest.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    file.metadata().is_ok_and(|m| matches(&m)) && actual == *hash
+}
+
 /// Opens a streamed or random-access input, retaining the original `File` API and I/O behavior.
 pub fn open(path: impl AsRef<Path>) -> std::io::Result<File> {
     let path = path.as_ref();

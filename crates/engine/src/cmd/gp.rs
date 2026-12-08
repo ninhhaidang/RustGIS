@@ -809,7 +809,15 @@ pub fn tool_start(s: &mut Session, tool: &str, params: &Value) -> Result<ToolRun
     if s.plugin_runs.len() > MAX_ASYNC_RUNS {
         s.plugin_runs.remove(0);
     }
-    Ok(ToolRun { id, tool: spec.id, snap: Snapshot::owned(s), params: resolved, pin, continuation, capture_inputs: s.log.on() })
+    Ok(ToolRun {
+        id,
+        tool: spec.id,
+        snap: Snapshot::owned(s),
+        params: resolved,
+        pin,
+        continuation,
+        capture_inputs: s.capture_project_inputs(),
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

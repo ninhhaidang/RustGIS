@@ -1269,7 +1269,7 @@ pub(crate) fn window_shortcuts(app: &mut RustGisApp, ctx: &egui::Context, pane: 
     run_keys(app, ctx, &run);
 }
 
-/// Whether the keys are a dialog's (Save changes?, Recover unsaved work?, Command Search…):
+/// Whether the keys are a dialog's (Save changes?, Restore unsaved changes?, Command Search…):
 /// Escape answers it rather than switching tools, and Ctrl+N can't start what it asks about.
 pub(crate) fn behind_a_dialog(app: &RustGisApp, ctx: &egui::Context) -> bool {
     app.ui.command_search.is_some()

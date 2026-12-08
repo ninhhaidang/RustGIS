@@ -256,6 +256,12 @@ A Shapefile had several spellings of a companion file and was read with just one
 
 **What to do:** Keep only the intended companion file beside the Shapefile before reading it again.
 
+### `dropped.recovery-commands` { #dropped.recovery-commands }
+
+Some unsaved changes couldn't be restored after RustGIS closed unexpectedly. Copies skipped because they are damaged or need a newer version stay on disk.
+
+**What to do:** Do the step the message names, and any after it, again. If no step is named, do your last changes again. If the copy needs a newer version, update RustGIS to restore it.
+
 ### `dropped.source-details` { #dropped.source-details }
 
 Unsupported details of a saved data source were left out when this session replaced its configuration.

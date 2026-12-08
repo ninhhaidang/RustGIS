@@ -224,6 +224,13 @@ fn surfaces() -> Vec<Surface> {
             }
         }),
     );
+    all.push(
+        Surface::new("recovery progress", vec![], |app, _| crate::autosave::replay_in_progress(app))
+            .then(|app, _| crate::autosave::show_replay_progress_for_layout_test(app)),
+    );
+    all.push(Surface::new("recovery result", vec![], |app, _| app.autosave.replay_summary.is_some()).then(|app, _| {
+        app.autosave.replay_summary = Some("Changes before “Add Feature” are back. Do that step and any after it again.".into());
+    }));
     all.push(Surface::new("assistant offer", vec![("ui.pane.assistant", Value::Null)], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.detected.as_ref().is_some_and(|names| !names.is_empty())
     }));

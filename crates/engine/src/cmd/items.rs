@@ -1230,16 +1230,8 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
 /// and tool classifier, including network, reserved and plugin actions, while retaining the
 /// conservative legacy prefix, verb and parameter checks. Undo/redo keep their existing behavior.
 pub(crate) fn touches_files(s: &Session, command: &str, params: &Value) -> bool {
-    use crate::policy::Effect;
     let e = s.registry.get(command).map(|spec| crate::policy::command_effects(spec, params)).unwrap_or(crate::policy::Effects::UNREVIEWED);
-    e.contains(Effect::Files)
-        || e.contains(Effect::Network)
-        || e.contains(Effect::Plugin)
-        || e.contains(Effect::Automation)
-        || e.contains(Effect::Reserved)
-        || e.contains(Effect::Replaces)
-        || e.contains(Effect::Unreviewed)
-        || crate::policy::imported_heuristic(command, params)
+    e.reaches_outside_project() || crate::policy::imported_heuristic(command, params)
 }
 
 /// Parameters without a built-in tool's output layer name, which stays in the session, so a task

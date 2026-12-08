@@ -17,6 +17,8 @@ pub mod extensions;
 pub mod geometry_calc;
 pub mod grids;
 pub mod image_grid;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod journal;
 pub mod model;
 mod notice_text;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1203,6 +1205,14 @@ pub struct Session {
     /// The top-level command running, as the messages it says remember it, and how many have run.
     run: Option<rustgis_data::diagnostics::Run>,
     runs: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub on_journal: Option<journal::Observe>,
+    #[cfg(not(target_arch = "wasm32"))]
+    journal_group: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    journal_replay: Option<journal::Check>,
+    #[cfg(not(target_arch = "wasm32"))]
+    journal_command_caller: Option<journal::Caller>,
     /// Told of each top-level command run as it starts, and with `None` as it ends: the desktop app
     /// notes it in its run marker, so a run that ends without closing can say what it was doing.
     pub on_run: Option<Box<dyn FnMut(Option<&rustgis_data::diagnostics::Run>) + Send>>,
@@ -1758,6 +1768,14 @@ impl Session {
             run: None,
             runs: 0,
             on_run: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            on_journal: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            journal_group: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            journal_replay: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            journal_command_caller: None,
             restorable: 0,
             published_syncs: Vec::new(),
             actor: None,
@@ -2236,11 +2254,31 @@ impl Session {
         })
     }
 
+    /// Background inputs must reach the journal even when the user turned the audit log off.
+    pub fn capture_project_inputs(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.on_journal.is_some() {
+            return true;
+        }
+        self.log.on()
+    }
+
     /// Shared command bookkeeping for ordinary dispatch and execution of an already pinned retry.
     /// Trims history once after both the command and its maintenance have recorded their steps.
     pub(crate) fn command_epilogue(&mut self, id: &str, params: &Value, run: impl FnOnce(&mut Self) -> CmdResult) -> CmdResult {
         let outermost = self.depth == 0;
-        let _inputs = (outermost && self.log.on()).then(rustgis_data::provenance::Capture::start);
+        #[cfg(not(target_arch = "wasm32"))]
+        let journal = outermost
+            .then(|| {
+                self.journal_command_caller = None;
+                journal::Before::capture(self, id, params)
+            })
+            .flatten();
+        #[cfg(not(target_arch = "wasm32"))]
+        let journal_inputs = journal.is_some() || self.journal_replay.as_ref().is_some_and(|check| check.inputs.is_some());
+        #[cfg(target_arch = "wasm32")]
+        let journal_inputs = false;
+        let _inputs = (outermost && (self.log.on() || journal_inputs)).then(rustgis_data::provenance::Capture::start);
         let _diagnostic_scope = self.requests_into.as_ref().map_or_else(|| self.diagnostics.enter(), |c| c.enter());
         let source = self.registry.get(id).map(|spec| spec.id).or_else(|| id.starts_with(rustgis_plugins::PREFIX).then_some("Plugin"));
         // Restored on every path, including panics outside `guarded`, so a later notice is not
@@ -2344,6 +2382,10 @@ impl Session {
                 if logged.is_err() {
                     log::warn!("the session log has no entry for {id}: writing it failed unexpectedly");
                 }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(journal) = journal {
+                journal.record(self, id, params, &res);
             }
             // A refused command is said once, without secrets, as the front ends show it.
             if let Err(error) = &res {

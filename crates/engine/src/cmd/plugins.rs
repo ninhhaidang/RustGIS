@@ -1132,7 +1132,15 @@ impl Host for Between<'_> {
         rustgis_data::provenance::without(|| {
             self.s
                 .as_session_plugin(plugin.clone(), |s| {
-                    let _inputs = s.log.on().then(rustgis_data::provenance::Capture::start);
+                    // A command that drains queued requests already records their effects. An
+                    // idle edit has no enclosing command and needs its own recovery entry.
+                    let journal = if mutates && s.run.is_none() {
+                        s.journal_command_caller = None;
+                        crate::journal::Before::capture(s, op, params)
+                    } else {
+                        None
+                    };
+                    let _inputs = s.capture_project_inputs().then(rustgis_data::provenance::Capture::start);
                     let (at, start) = (crate::project_log::now_ms(), web_time::Instant::now());
                     let res = s.guarded(leak(&plugin.manifest.name), mutates, |s| {
                         let (res, changed, requested) = bridge(s);
@@ -1151,6 +1159,9 @@ impl Host for Between<'_> {
                         let mut e = crate::project_log::entry(project, op, kept, partial, &res, at, start.elapsed());
                         e.plugin = Some(plugin.manifest.id.clone());
                         s.log_entry(e, false);
+                    }
+                    if let Some(journal) = journal {
+                        journal.record(s, op, params, &res);
                     }
                     res
                 })

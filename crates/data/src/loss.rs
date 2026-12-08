@@ -119,6 +119,12 @@ loss_codes! {
         "A raster band's scale or offset was not applied, so its values are as stored rather than in the units the file says they mean. Examples are a band read with its stored values, a band whose values are indexes or classes, and a scale or offset that is not a usable number.",
         "Multiply the values by the band's scale and add its offset (Raster Calculator), or fix the scale in the file's metadata or its .aux.xml sidecar.",
     ),
+    DroppedRecoveryCommands => (
+        "dropped.recovery-commands",
+        Dropped,
+        "Some unsaved changes couldn't be restored after RustGIS closed unexpectedly. Copies skipped because they are damaged or need a newer version stay on disk.",
+        "Do the step the message names, and any after it, again. If no step is named, do your last changes again. If the copy needs a newer version, update RustGIS to restore it.",
+    ),
     DroppedSourceDetails => (
         "dropped.source-details",
         Dropped,

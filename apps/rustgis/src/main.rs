@@ -805,7 +805,7 @@ impl App {
 /// `docs/installation.md`), or why there is none: the app then starts without autosave and says so.
 fn recovery_store(data: Option<std::path::PathBuf>) -> Result<Box<dyn rustgis_ui_egui::RecoveryStore>, String> {
     let dir = data.ok_or("this computer has no folder for RustGIS's app data")?.join("recovery");
-    let store = rustgis_ui_egui::FolderStore::open(&dir)?;
+    let store = rustgis_ui_egui::FolderStore::open_desktop(&dir)?;
     Ok(Box::new(store))
 }
 
@@ -990,6 +990,7 @@ fn main() -> eframe::Result {
         eprintln!("rustgis: {e}");
     }
     app.session.mark_saved();
+    app.start_recovery_journal();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RustGIS")
         .with_app_id("org.rustgis.RustGIS")

@@ -945,7 +945,7 @@ pub fn export_start(s: &mut Session, command: &str, p: &Value) -> Result<ExportR
 /// Prepares only a registered, admitted export and seals its initiating authority.
 pub(crate) fn export_start_raw(s: &mut Session, op: crate::policy::Authorized<crate::policy::CommandOp>) -> Result<ExportRun, String> {
     let crate::policy::CommandOp::Registered { spec, params } = op.op() else { return Err("not a registered export".into()) };
-    let inputs = s.log.on().then(rustgis_data::provenance::Capture::start);
+    let inputs = s.capture_project_inputs().then(rustgis_data::provenance::Capture::start);
     let (command, p) = (spec.id, params);
     let (_, name, start) = background_export(command).ok_or_else(|| format!("{command} doesn't run in the background"))?;
     let owner = s.continuation()?;
@@ -961,7 +961,7 @@ pub(crate) fn export_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
         owner,
         project,
         inputs: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        capture_inputs: s.log.on(),
+        capture_inputs: s.capture_project_inputs(),
     };
     let work = crate::render::rustgis_tiles::cache::with_still(still, || start(s, p))?;
     if let Some(inputs) = inputs {
@@ -984,7 +984,7 @@ pub fn export_land(s: &mut Session, started: Started, done: Result<Wrote, String
 /// [`export_land`], before field packages' id floors are kept.
 #[cfg(not(target_arch = "wasm32"))]
 fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, String>) -> CmdResult {
-    let _inputs = s.log.on().then(rustgis_data::provenance::Capture::start);
+    let _inputs = s.capture_project_inputs().then(rustgis_data::provenance::Capture::start);
     rustgis_data::provenance::record(started.inputs.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
     let Started { command, params, at, start, owner, project, .. } = started;
     let before = s.diagnostic_source.replace(command);
