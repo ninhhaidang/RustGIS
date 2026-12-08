@@ -578,10 +578,7 @@ pub(crate) fn use_builtin_from_command(app: &mut RustGisApp) {
 pub(crate) fn stop_unavailable_pane(app: &mut RustGisApp) {
     let Some(pane) = &mut app.assistant.threads.pane else { return };
     if pane.live()
-        && (pane.opened != app.session.opened
-            || app.ui.right != Some(crate::RightPane::Assistant)
-            || app.ui.backstage
-            || app.relay.is_none())
+        && (pane.opened != app.session.opened || !app.ui.shows(crate::RightPane::Assistant) || app.ui.backstage || app.relay.is_none())
     {
         pane.end(tl!("Agent stopped. Send a message to start a new session."));
         stop_relay_if_unused(app);
@@ -1278,6 +1275,25 @@ mod tests {
         h.run_steps(3);
         h.get_by_label("Your API key");
         assert!(h.query_by_label("Your Gemini API key").is_none(), "Gemini CLI isn't offered here");
+    }
+
+    #[test]
+    fn an_agent_whose_pane_is_in_its_window_goes_on() {
+        let mut app = RustGisApp::with_sample();
+        app.relay = Some(rustgis_assistant::relay::Relay::start(0).unwrap());
+        app.run("ui.pane.window", serde_json::json!({"pane": "Assistant", "detached": true})).unwrap();
+        app.ui.pane_windows[0].out = true;
+        let mut pane = Pane::new(AgentSpec::from_id("goose").unwrap(), app.session.opened);
+        let (_sender, receiver) = std::sync::mpsc::sync_channel(1);
+        pane.starting = Some(Starting { cancelled: Arc::default(), result: receiver, message: "Waiting".into() });
+        app.assistant.threads.pane = Some(pane);
+        assert_eq!(app.ui.right, None);
+        stop_unavailable_pane(&mut app);
+        assert!(app.assistant.threads.pane.as_ref().is_some_and(Pane::live), "the pane shows in its window");
+        // Back in no pane at all, it stops.
+        app.ui.pane_windows[0].out = false;
+        stop_unavailable_pane(&mut app);
+        assert!(!app.assistant.threads.pane.as_ref().is_some_and(Pane::live));
     }
 
     #[test]

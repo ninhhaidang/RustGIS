@@ -1,8 +1,9 @@
 //! A part of the main window in a window of its own (#3824, #3930): a system window where the app
-//! can open one, and a window inside it where it can't (the browser). The Script editor and the
-//! attribute table use it. Each part is a [`Part`]: what it draws, and what it does as it leaves
-//! the main window and comes back; this module does the rest, the same for each: the window, the
-//! wait for a question in the main window, the keys, going back, and remembering the window.
+//! can open one, and a window inside it where it can't (the browser). The Script editor, the
+//! attribute table, the layout and the right pane's tabs use it. Each part is a [`Part`]: what it
+//! draws, and what it does as it leaves the main window and comes back; this module does the
+//! rest, the same for each: the window, the wait for a question in the main window, the keys,
+//! going back, and remembering the window.
 //!
 //! Which parts are out, and where each system window was, are the user's settings
 //! ([`PREF`]), not the project's: the monitors belong to the computer.
@@ -82,6 +83,8 @@ pub(crate) struct Detached {
     pub(crate) forward: bool,
     /// Where the part's tab was among the right pane's, to put it back there.
     pub(crate) tab: Option<usize>,
+    /// The part comes back closed: its tab doesn't open again (a pane closed while in its window).
+    pub(crate) closing: bool,
     /// The part had the keys when it began to wait for the main window, which gives them back.
     refocus: bool,
     /// What the main window had up as the window's last pass ended: what comes up between two, a
@@ -155,6 +158,8 @@ pub(crate) fn command<P: Part>(app: &mut RustGisApp, params: &Value) -> Result<(
     let out = target::<P>(app, params)?;
     let w = P::state(app);
     w.asked = (out != w.out).then_some(out);
+    // Asked out again: a close asked for before is off.
+    w.closing &= !out;
     Ok(())
 }
 
@@ -520,6 +525,9 @@ pub(crate) fn restore(app: &mut RustGisApp, text: Option<&str>) {
     read_entry(&mut app.workflow.script_window, all.get(crate::scriptwindow::Script::KEY));
     read_entry(&mut app.table.window, all.get(crate::table::Window::KEY));
     read_entry(&mut app.layout.window, all.get(crate::layoutview::Window::KEY));
+    for (w, (_, key)) in app.ui.pane_windows.iter_mut().zip(crate::panewindow::PANES) {
+        read_entry(w, all.get(key));
+    }
     app.ui.detached.all = all;
 }
 
@@ -530,7 +538,8 @@ impl RustGisApp {
         self.ui.detached.monitors.is_none()
             && (opening::<crate::scriptwindow::Script>(self)
                 || opening::<crate::table::Window>(self)
-                || opening::<crate::layoutview::Window>(self))
+                || opening::<crate::layoutview::Window>(self)
+                || self.ui.pane_windows.iter().any(opens))
     }
 
     /// The monitors, each in points as a window's position is given (`outer_rect`), for the
@@ -544,8 +553,30 @@ impl RustGisApp {
 /// Whether part `P`'s system window may open this frame at a saved position: also while it has
 /// nothing to show yet, as what it shows (a table) may be opened later in the same frame.
 fn opening<P: Part>(app: &RustGisApp) -> bool {
-    let w = P::state_ref(app);
+    opens(P::state_ref(app))
+}
+
+fn opens(w: &Detached) -> bool {
     w.out && w.placed.is_none() && w.saved.is_some_and(|s| s.pos.is_some())
+}
+
+/// A right pane going to its window (`out`) or coming back: its tab closes, and comes back where
+/// it was among the others, unless the pane was closed in its window.
+pub(crate) fn move_tab(app: &mut RustGisApp, pane: crate::RightPane, out: bool, state: fn(&mut RustGisApp) -> &mut Detached) {
+    if out {
+        state(app).tab = app.ui.right_open.iter().position(|p| *p == pane);
+        app.ui.close_right(pane);
+        return;
+    }
+    if std::mem::take(&mut state(app).closing) {
+        state(app).tab = None;
+        return;
+    }
+    app.ui.open_right(pane);
+    if let (Some(was), Some(now)) = (state(app).tab.take(), app.ui.right_open.iter().position(|p| *p == pane)) {
+        let moved = app.ui.right_open.remove(now);
+        app.ui.right_open.insert(was.min(app.ui.right_open.len()), moved);
+    }
 }
 
 /// Tries once more, until `deadline`, to save the windows' settings left while another copy of

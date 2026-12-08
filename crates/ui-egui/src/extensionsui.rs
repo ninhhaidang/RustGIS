@@ -43,6 +43,7 @@ pub(crate) fn hidden(app: &RustGisApp, id: &str) -> bool {
 pub(crate) fn close_panes(app: &mut RustGisApp) {
     if !app.session.extensions().is_on(extensions::ASSISTANT.id) {
         app.ui.close_right(RightPane::Assistant);
+        crate::panewindow::close(app, RightPane::Assistant);
     }
 }
 

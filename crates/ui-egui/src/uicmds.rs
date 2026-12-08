@@ -161,6 +161,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand { shortcut: Shortcut::Portable, ..UiCommand::new("ui.pane.contents") },
     UiCommand::new("ui.pane.design"),
     UiCommand::new("ui.pane.details"),
+    UiCommand::new("ui.pane.window"),
     UiCommand::new("ui.pane.diagnostics"),
     UiCommand::new("ui.pane.editing"),
     UiCommand::new("ui.pane.format"),

@@ -70,10 +70,16 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         app.workflow.pick = None;
     }
     // A failed renderer switch waits for a field only while the Symbology pane shows its layer.
-    if app.ui.right == Some(RightPane::Symbology) {
+    if app.ui.shows(RightPane::Symbology) {
         let _ = pending_symbology(app, ui.ctx());
     } else {
         clear_pending_symbology(ui.ctx());
+    }
+    // A pane in a window of its own isn't in the right pane too: put in view some other way, its
+    // window comes forward instead.
+    if let Some(right) = app.ui.right.filter(|r| app.ui.pane_out(*r)) {
+        app.ui.right = app.ui.right_open.iter().copied().find(|p| !app.ui.pane_out(*p));
+        app.ui.open_right(right);
     }
     // The pane in view always has its tab, however it was set.
     if let Some(right) = app.ui.right
@@ -119,11 +125,17 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
 /// Only the open panes are looked through (closing one that isn't open does nothing), so a new
 /// right pane needs nothing here.
 pub(crate) fn close_pane_of(app: &mut RustGisApp, id: &str) -> bool {
-    if !id.starts_with("ui.pane.") {
+    if !id.starts_with("ui.pane.") || id == "ui.pane.window" {
         return false;
     }
     // Details is the Layer Properties pane on its Source tab (#1803): closing it closes that pane.
     let id = if id == "ui.pane.details" { "ui.pane.layerProperties" } else { id };
+    // In a window of its own: the window closes, and the pane with it.
+    if let Some(pane) = crate::panewindow::PANES.iter().map(|(p, _)| *p).find(|p| right_title(*p).1 == id)
+        && crate::panewindow::close(app, pane)
+    {
+        return true;
+    }
     if let Some((pane, ..)) = LEFT_PANES.iter().find(|p| p.3 == id) {
         if app.ui.left == Some(*pane) {
             app.ui.left = None;
@@ -135,7 +147,7 @@ pub(crate) fn close_pane_of(app: &mut RustGisApp, id: &str) -> bool {
 }
 
 /// A right pane's title (its tab) and the command that opens, shows or closes it.
-fn right_title(pane: RightPane) -> (&'static str, &'static str) {
+pub(crate) fn right_title(pane: RightPane) -> (&'static str, &'static str) {
     match pane {
         RightPane::Geoprocessing => ("Tools", "ui.pane.geoprocessing"),
         RightPane::Symbology => ("Symbology", "ui.pane.symbology"),
@@ -183,6 +195,12 @@ fn right_name(app: &RustGisApp, pane: RightPane) -> String {
 
 fn right_pane(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens) {
     right_header(app, ui, right, t);
+    pane_body(app, ui, right, t);
+}
+
+/// What right pane `right` shows under its tab: in the right pane, or in a window of its own
+/// (`panewindow`).
+pub(crate) fn pane_body(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens) {
     // The chat lays out its own scrolling, with the message box kept at the bottom.
     if right == RightPane::Assistant {
         crate::assistantpane::show(app, ui, t);
@@ -371,6 +389,14 @@ fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens)
             };
             if let Some(panes) = close {
                 close_right_panes(app, &panes);
+                ui.close();
+            }
+            // To a window of its own, for a second monitor (#3930). Not in the touch interface.
+            if app.chrome.is_none()
+                && let Some(key) = crate::panewindow::name(pane)
+                && ui.button(tl!("Detach")).on_hover_text(tl!("Show this pane in a window of its own")).clicked()
+            {
+                let _ = app.run("ui.pane.window", json!({"pane": key, "detached": true}));
                 ui.close();
             }
         });
@@ -2931,7 +2957,7 @@ fn catalog(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                                 app.ws.task_step = 0;
                                 // An edit open on another task's step mustn't be saved into this one.
                                 app.ws.task_edit = None;
-                                app.ui.right = Some(RightPane::Tasks);
+                                app.ui.open_right(RightPane::Tasks);
                             }
                             resp.context_menu(|ui| {
                                 if ui.button(tl!("Run All Steps")).clicked() {

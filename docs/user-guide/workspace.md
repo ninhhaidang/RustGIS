@@ -622,6 +622,40 @@ such as **Tools**, **Symbology**, **Labeling**, **Format** and **AI Assistant** 
 tabs: select a tab to bring it forward, or its × to close it. Right-click a tab to close it,
 the other panes or all panes; an overflow menu lists tabs that do not fit.
 
+### A pane in a window of its own
+
+**Detach**, in a tab's right-click menu, moves that pane to a window of its own, for a second
+monitor: a system window on the desktop, a window inside the app in the browser. Its tab closes in
+the right pane, and with no other tab open the map takes the room. Several panes can be out at
+once, each in its own window. It is the same pane, not a copy: a symbology change made in its
+window shows on the map at once. **Attach**, at the top of the window, or closing the window, puts
+the pane back as a tab, at the place its tab had when it left (last, after a restart). With
+several panes out, the place is counted among the tabs open when each left, so panes put back
+one by one can come back in another order. Closing the pane (its command, or `ui.pane.window`,
+with `{"close": true}`) closes its window, with no tab. The tab strip's **Close**, **Close
+Others**, **Close All** and the × at its end close tabs: a pane in its window stays out, and
+closes with its window. `ui.pane.window` does either:
+`{"pane": "Symbology", "detached": true}` or `false`, and without `"detached"` the other of the
+two. The panes that go to a window are **AI Assistant** (`Assistant`), **Symbology**,
+**Labeling**, **Tools** (`Geoprocessing`), **Layer Properties** (`LayerProperties`),
+**History**, **Bookmarks**, **SQL** (`Sql`), **Notebook**, **Report**, **Presentation**,
+**Infographics**, **Shared Items** (`Shares`), **Tasks**, **Workflow Manager** (`Jobs`),
+**Profile**, **Diagnostic Monitor** (`Diagnostics`) and **Messages** (`DiagnosticLog`). The ones
+that follow the map's tools or a choice made in the main window (Annotate, Editing, Data Design,
+Directions, Workflows, Web Data, Format, Time Series, Script, which has its own window, and a
+plugin's panel) stay in the right pane.
+
+Opening a pane that is in its window, from the ribbon or Command Search, brings its window forward
+instead of opening a tab, even with no layer selected for Symbology, Labeling or Layer Properties.
+A saved pane set gives no tab to a pane that is in its window. Turning the AI Assistant extension
+off closes its window. While the File menu is open, the pane windows are hidden, as the right
+pane is. In the desktop window the shortcuts with Ctrl (⌘) work as in the app and
+other keys stay in the window. A modal dialog, a question or the command search comes up in the
+main window, which comes forward; the pane's window waits, greyed, and says why. Which panes are
+out, and where each desktop window was and how large, are kept in your settings, not in the
+project, and come back the next time RustGIS starts; a window whose place is off every monitor
+opens over the main window. The touch interface has no pane windows.
+
 Right-click a map or layout tab (or its entry in Browser) to **Rename**, **Duplicate**,
 **Move Up**, **Move Down** or **Delete** it. The map's entry at the top of the Layers pane has
 the same menu. A map's menu also pastes copied layers onto it and, for the map in view, has
