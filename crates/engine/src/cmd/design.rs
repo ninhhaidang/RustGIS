@@ -192,6 +192,9 @@ pub(crate) fn deletes_without_editing(l: &rustgis_map::Layer) -> bool {
 /// Most edits an archive keeps.
 const MAX_ARCHIVE: usize = 100_000;
 
+/// Most combinations a contingent value set holds.
+const MAX_COMBOS: usize = 100_000;
+
 fn now() -> f64 {
     web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
@@ -2669,12 +2672,13 @@ fn contingent(s: &mut Session, p: &Json) -> CmdResult {
     if fields.len() < 2 {
         return Err("contingent values relate two or more fields".into());
     }
-    let combos: Vec<Vec<Value>> = p
-        .get("combos")
-        .and_then(Json::as_array)
-        .ok_or("combos is required")?
+    let combos = p.get("combos").and_then(Json::as_array).ok_or("combos is required")?;
+    // Refused rather than cut: a set missing combinations would reject valid edits.
+    if combos.len() > MAX_COMBOS {
+        return Err(format!("contingent values hold at most {MAX_COMBOS} combinations, not {}", combos.len()));
+    }
+    let combos: Vec<Vec<Value>> = combos
         .iter()
-        .take(100_000)
         .map(|c| {
             let vals = c.as_array().filter(|a| a.len() == fields.len()).ok_or("each combination has one value per field")?;
             // A value its field can't hold as given is refused, not cut to another.
