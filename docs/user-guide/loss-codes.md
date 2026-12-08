@@ -146,9 +146,9 @@ The date the coordinates are valid at (the coordinate epoch) was not kept, so po
 
 ### `dropped.feature` { #dropped.feature }
 
-Whole features, rows or items were left out because they could not be read or are not supported.
+Whole features, rows or items were left out because they could not be read, are not supported, or were replaced by a later GeoJSON `"features"` member.
 
-**Where you see it:** reading GeoRSS, OpenStreetMap, spreadsheet, GRIB or point-cloud (LAS and LAZ) files, scanning the images in a GeoTIFF read in place, and running the Geostatistical Wizard, IDW Interpolation, Ordinary Kriging or Kernel Density.
+**Where you see it:** reading GeoJSON, GeoRSS, OpenStreetMap, spreadsheet, GRIB or point-cloud (LAS and LAZ) files, scanning the images in a GeoTIFF read in place, and running the Geostatistical Wizard, IDW Interpolation, Ordinary Kriging or Kernel Density.
 
 **What to do:** Correct those features in the source, or read the source in the way the notice suggests.
 

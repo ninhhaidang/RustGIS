@@ -182,7 +182,7 @@ loss_codes! {
     DroppedFeature => (
         "dropped.feature",
         Dropped,
-        "Whole features, rows or items were left out because they could not be read or are not supported.",
+        "Whole features, rows or items were left out because they could not be read, are not supported, or were replaced by a later GeoJSON \"features\" member.",
         "Correct those features in the source, or read the source in the way the notice suggests."
     ),
     DroppedGeometry => (
