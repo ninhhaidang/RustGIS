@@ -386,7 +386,7 @@ fn show(ctx: &egui::Context, dialogs_opened: u64, center: Option<(f64, f64)>, fa
     }
     // Only while the window is open: the catalog isn't read before it is wanted.
     st.favorites = canonical(favorites);
-    st.recent = recent.to_vec();
+    st.recent = canonical(recent);
     // Nothing else draws a frame when the dialog behind closes, so look again shortly.
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
     let t = Tokens::get(ctx);
@@ -1347,6 +1347,22 @@ mod tests {
         h.get_by_label("Remove from Favourites").click();
         h.run_steps(4);
         assert!(h.state().ui.favorite_crs.is_empty(), "{:?}", h.state().ui.favorite_crs);
+    }
+
+    #[test]
+    fn a_recent_system_saved_in_another_spelling_ranks_as_recent() {
+        let mut h = window("projectProperties", Offer::All, vec2(1400.0, 900.0));
+        h.run_steps(4);
+        // Saved only in the spelling a hand-edited preference has: the window must still know it.
+        h.state_mut().ui.recent_crs = vec!["EPSG 2056".to_string()];
+        // The list is ranked anew when a filter changes, by the recent as the window reads them.
+        let mut state = load(&h.ctx);
+        state.authority = Authority::Epsg;
+        store(&h.ctx, state);
+        h.run_steps(4);
+        assert_eq!(load(&h.ctx).recent, ["EPSG:2056"], "read as the catalog spells it");
+        assert_eq!(rows_first_code(&h), "EPSG:2056", "the recent come first, whatever the spelling saved");
+        assert_eq!(h.state().ui.recent_crs, ["EPSG 2056"], "the saved list is left as it was");
     }
 
     #[test]
