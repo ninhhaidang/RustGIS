@@ -123,7 +123,7 @@ fn last_install_notice(current: &str) -> Option<(String, bool)> {
 /// Whether `a` and `b` name the same version (`v0.6.0` and `0.6.0`).
 #[cfg(not(target_arch = "wasm32"))]
 fn version_eq(a: &str, b: &str) -> bool {
-    is_version(a) && !is_newer(a, b) && !is_newer(b, a)
+    is_version(a) && is_version(b) && !is_newer(a, b) && !is_newer(b, a)
 }
 
 /// A file published with a release.
