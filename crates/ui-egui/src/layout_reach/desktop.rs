@@ -202,7 +202,8 @@ fn surfaces() -> Vec<Surface> {
                 }
             }
             let scope = Scope::assistant(1, std::sync::Arc::new(Live));
-            let call = Call::command("share.exportLayer", json!({"layer":"Cities","path":"output.geojson"}));
+            // A full path: with the sample unsaved, a relative one is refused rather than asked (#3390).
+            let call = Call::command("share.exportLayer", json!({"layer":"Cities","path":std::env::temp_dir().join("output.geojson")}));
             if let Outcome::NeedsApproval(pending) = app.session.review(&scope, &call) {
                 ctx.data_mut(|d| d.insert_temp(Id::unique("connected_agent_approval_fixture"), pending.review().clone()));
             }

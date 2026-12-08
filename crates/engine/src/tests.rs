@@ -375,15 +375,28 @@ fn world() -> Session {
     s
 }
 
+/// `name` in the temporary folder, in full: an agent's relative path is refused while the
+/// project isn't saved (#3390).
+fn temp_path(name: &str) -> String {
+    std::env::temp_dir().join(name).display().to_string()
+}
+
 /// Runs a test that owns process-wide state in a fresh instance of the test executable.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn isolate_process_test(name: &str) -> bool {
+    isolate_process_test_with(name, &[])
+}
+
+/// [`isolate_process_test`], the fresh instance started with `vars` set in its environment.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn isolate_process_test_with(name: &str, vars: &[(&str, &std::path::Path)]) -> bool {
     if std::env::var("RUSTGIS_ISOLATED_SCENARIO").as_deref() == Ok(name) {
         return false;
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name])
         .env("RUSTGIS_ISOLATED_SCENARIO", name)
+        .envs(vars.iter().copied())
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);

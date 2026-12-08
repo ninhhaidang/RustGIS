@@ -92,6 +92,15 @@ pub(super) struct Owner {
     pub id: String,
 }
 impl Kind {
+    /// Whether this caller is an agent (the assistant, an MCP client or the relay), through any
+    /// plugin or item it runs: one whose working folder the user doesn't see (#3390).
+    pub(super) fn is_agent(&self) -> bool {
+        match self {
+            Kind::Assistant(_) | Kind::Agent { .. } => true,
+            Kind::Plugin { within, .. } | Kind::Item { within, .. } => within.is_agent(),
+            Kind::User | Kind::Peer => false,
+        }
+    }
     /// Whether a scope of this kind may exercise reserved connection/account authority in the
     /// operation `node` it is running (an Assistant or an agent below full access only in one it
     /// was approved for it).

@@ -567,7 +567,7 @@ fn non_user_scopes_cannot_consume_internal_ran_handoffs() {
     assert!(s.downloaded.iter().any(|(d, _)| *d == emb_id), "embeddings downloaded entry must remain intact");
 
     // layer.addZarr with "ran"
-    let zarr_p = json!({"path": "store.zarr", "ran": zarr_id});
+    let zarr_p = json!({"path": temp_path("store.zarr"), "ran": zarr_id});
     let err = s.run_scoped(agent.clone(), &Call::command("layer.addZarr", zarr_p.clone())).unwrap_err();
     assert!(err.contains("reserved for the app"), "layer.addZarr agent: {err}");
     let err = forward(&mut s, plug_id, "layer.addZarr", zarr_p).unwrap_err();
@@ -712,18 +712,18 @@ fn map_import_generated_refusal_mentions_map_file() {
     let s = Session::new(Project::default());
     let assistant = assistant_scope(29008);
 
-    match s.review(&assistant, &Call::command("map.import", json!({"path": "example.rgismap"}))) {
+    match s.review(&assistant, &Call::command("map.import", json!({"path": temp_path("example.rgismap")}))) {
         Outcome::Refused(msg) => {
             assert!(msg.contains("a map file"), "expected map file message, got: {msg}");
             assert!(!msg.contains("GeoLibre"), "must not falsely mention GeoLibre: {msg}");
         }
         other => panic!("expected Refused for map.import, got: {}", outcome_name(&other)),
     }
-    match s.review(&assistant, &Call::command("project.importQgis", json!({"path": "example.qgs"}))) {
+    match s.review(&assistant, &Call::command("project.importQgis", json!({"path": temp_path("example.qgs")}))) {
         Outcome::Refused(msg) => assert!(msg.contains("QGIS"), "{msg}"),
         other => panic!("expected Refused for project.importQgis, got: {}", outcome_name(&other)),
     }
-    match s.review(&assistant, &Call::command("project.importGeolibre", json!({"path": "example.geolibre.json"}))) {
+    match s.review(&assistant, &Call::command("project.importGeolibre", json!({"path": temp_path("example.geolibre.json")}))) {
         Outcome::Refused(msg) => assert!(msg.contains("GeoLibre"), "{msg}"),
         other => panic!("expected Refused for project.importGeolibre, got: {}", outcome_name(&other)),
     }

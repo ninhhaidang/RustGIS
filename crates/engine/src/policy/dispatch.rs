@@ -418,6 +418,10 @@ impl Session {
     pub(crate) fn policy_ingress_idle(&self) -> bool {
         self.policy.scopes.is_empty()
     }
+    /// Whether the active scope is an agent's ([`Kind::is_agent`]).
+    pub(crate) fn policy_agent(&self) -> bool {
+        self.policy.scopes.last().is_some_and(|s| s.kind.is_agent())
+    }
     /// Only the native user scope may record executable-content provenance.
     pub(crate) fn policy_user(&self) -> bool {
         self.policy.scopes.last().is_none_or(|s| matches!(s.kind, Kind::User))
@@ -917,6 +921,9 @@ impl Session {
     }
     /// [`Self::authorize`] before the extension check.
     fn authorize_unchecked(&mut self, id: &str, params: &Value) -> Result<Authorized<CommandOp>, String> {
+        // The command runs on the paths its node was checked with ([`Session::given_paths`]).
+        let resolved = self.given_paths(self.policy_agent(), id, params)?;
+        let (given, params) = (params, &*resolved);
         if let Some(id_of_run) = params.get("ran").and_then(Value::as_u64)
             && let Some(c) = self.raster_results.iter().find(|(n, _)| *n == id_of_run).and_then(|(_, m)| m.continuation.clone())
         {
@@ -924,7 +931,12 @@ impl Session {
             if id != c.node.id() {
                 return Err("that run made another command's raster".into());
             }
-            if params.as_object().is_none_or(|p| p.iter().any(|(key, value)| key != "ran" && c.node.params.get(key) != Some(value))) {
+            if params.as_object().is_none_or(|p| {
+                p.iter().any(|(key, value)| {
+                    // As given too: a relative path resolves elsewhere once the project is saved mid-run.
+                    key != "ran" && c.node.params.get(key) != Some(value) && c.node.params.get(key) != given.get(key)
+                })
+            }) {
                 return Err("the raster completion's command or parameters changed".into());
             }
             let mut original = c.node.params.clone();

@@ -431,6 +431,8 @@ struct Builder<'a> {
     outputs: std::collections::BTreeSet<(u64, String)>,
     table_outputs: std::collections::BTreeSet<String>,
     dataset_outputs: std::collections::BTreeMap<String, (u16, u64)>,
+    /// Whether the caller is an agent, for its relative paths ([`Session::given_paths`]).
+    agent: bool,
 }
 impl Session {
     /// Expands a bounded ordered plan and binds project/defaults, namespaces and private identities.
@@ -450,6 +452,7 @@ impl Session {
             outputs: Default::default(),
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
+            agent: scope.kind.is_agent(),
         };
         b.charge(&self.connections)?;
         let accounts = self.policy_accounts();
@@ -506,6 +509,7 @@ impl Session {
             outputs: Default::default(),
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
+            agent: self.policy_agent(),
         }
         .call(scope, call)
         .map_err(String::from)
@@ -527,6 +531,7 @@ impl Session {
             outputs: Default::default(),
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
+            agent: self.policy_agent(),
         }
         .command(id, params, 0)
         .map_err(String::from)
@@ -548,6 +553,7 @@ impl Session {
             outputs: Default::default(),
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
+            agent: self.policy_agent(),
         }
         .tool(name, params)
         .map_err(String::from)
@@ -585,6 +591,7 @@ impl<'a> Builder<'a> {
     }
     /// Shares execution parsing and whole-script refusal preflight with the approval planner.
     fn call(&mut self, scope: &Scope, call: &Call) -> Result<Node, PlanError> {
+        self.agent = scope.kind.is_agent();
         Ok(match &call.kind {
             CallKind::Command { id, params } => self.command(id, params, 0)?,
             CallKind::Script(script) => {
@@ -678,6 +685,10 @@ impl<'a> Builder<'a> {
             return Ok(n);
         }
         let spec = *self.s.registry.get(id).ok_or_else(|| format!("unknown command '{id}'"))?;
+        // `~` and a relative path are resolved first, so the node's effects, its bound files and
+        // the access check all see the file the command will use (#3390).
+        let resolved = self.s.given_paths(self.agent, id, params)?;
+        let params = &*resolved;
         if self.strict && self.selection.names_changed && (spec.inputs.is_some() || params.get("map").is_some()) {
             return Err(
                 "a later map selector follows a rename whose namespace cannot be frozen; split the request or run it yourself".into()

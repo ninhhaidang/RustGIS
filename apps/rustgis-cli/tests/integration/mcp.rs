@@ -276,6 +276,18 @@ fn mcp_save_refuses_an_existing_file_the_session_did_not_open() {
         assert!(err.contains("that file exists"), "{args:?}: {err}");
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
+    // `~` is the home folder, so `~/existing.rgis` names that same file (#3390).
+    std::fs::create_dir_all(dir.0.join("elsewhere")).unwrap();
+    let out = command(&dir, &["mcp", "--sample", "--save", "~/existing.rgis"])
+        .env("HOME", &dir.0)
+        .env("USERPROFILE", &dir.0)
+        .current_dir(dir.0.join("elsewhere"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("mcp --save ~/existing.rgis: that file exists"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
     // The project the session opened may be saved over.
     let out = command(&dir, &["mcp", "--project", "existing.rgis", "--save", "existing.rgis"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -307,7 +319,10 @@ fn mcp_save_without_requests_reports_success_or_failure() {
     let out = command(&dir, &["mcp", "--project", "source.rgis", "--save", "idle.rgis"]).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    assert!(err.contains("Saved idle.rgis"), "{err}");
+    // With a project open, a relative path is read from its folder, and said in full (#3390).
+    let idle = dir.0.join("idle.rgis").canonicalize().unwrap();
+    let said = err.lines().find_map(|l| l.strip_prefix("rustgis-cli: Saved ")).unwrap_or_else(|| panic!("{err}"));
+    assert_eq!(std::path::Path::new(said.trim()).canonicalize().unwrap(), idle, "{err}");
     assert!(out.stdout.is_empty());
     assert!(dir.0.join("idle.rgis").is_file());
 

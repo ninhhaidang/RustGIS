@@ -2095,7 +2095,7 @@ mod tests {
             ("project.sample", json!({})),
             ("project.fromTemplate", json!({"template": "blank"})),
             ("project.openText", json!({"text": project})),
-            ("project.open", json!({"path": "elsewhere.rgis"})),
+            ("project.open", json!({"path": std::env::temp_dir().join("elsewhere.rgis")})),
         ];
         for (id, (command, params)) in (10..).zip(calls) {
             let call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {

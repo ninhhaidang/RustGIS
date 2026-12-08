@@ -72,8 +72,8 @@ From the command line, `rustgis-cli ask` sends one request (see
 **Project folder** needs a saved project: it works in the folder holding the `.rgis` file, and the
 assistant is told that folder's path. An unsaved project (or one opened from a package) has no
 folder, and one saved in your home folder or above it is too broad: the level then asks as **Ask**
-does, and says so under the choice. Use full paths inside that folder tree, without parent
-traversals, hidden names or links. An export needs an unused basename. Every file the operation
+does, and says so under the choice. Use paths inside that folder tree, without hidden names or
+links: a full path without parent traversals, or one relative to the folder, which is read from it. An export needs an unused basename. Every file the operation
 might open, including a linked layer's source that an export reopens, must be identified and
 inside the tree. Protected app files and paths that cannot be identified need fresh approval.
 

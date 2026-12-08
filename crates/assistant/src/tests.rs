@@ -1264,7 +1264,13 @@ fn a_run_without_a_limit_pauses_when_the_same_call_keeps_failing() {
     assert!(matches!(next(&mut a, bad("again", "none"), &mut s), Step::Send(_)));
     // Declining isn't failing.
     a.ask("export it", &s);
-    let export = || ok(call("x", "run_command", json!({"command": "share.exportMap", "params": {"path": "no-dir/declined.png"}})));
+    let export = || {
+        ok(call(
+            "x",
+            "run_command",
+            json!({"command": "share.exportMap", "params": {"path": std::env::temp_dir().join("no-dir").join("declined.png")}}),
+        ))
+    };
     for _ in 0..SAME_FAILURES {
         assert_eq!(next(&mut a, export(), &mut s), Step::Confirm);
         assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)), "declined calls don't pause the run");
@@ -1697,7 +1703,8 @@ fn mcp_instructions_teach_the_help_and_discover_skills() {
         "A successful call ran without those keys",
         "apply only the remaining work",
         "After a failed call, check the project state",
-        "~ is not expanded",
+        "~ (the home folder)",
+        "relative to the saved project's folder",
         "Discover enabled guides with resources/list",
         "with prompts/get",
     ] {
@@ -1775,7 +1782,10 @@ fn the_assistant_runs_several_commands_in_one_call() {
     assert!(matches!(a.receive(a.generation(), ok(call("1", "run", json!({"script": script}))), &mut s), Step::Send(_)));
     assert!(matches!(a.transcript.last(), Some(Entry::Tool { error: false, .. })), "{:?}", a.transcript.last());
     assert_eq!((s.map().layers.len(), s.undo_depth()), (layers + 2, undo + 1));
-    let script = "layer.addSample {\"name\": \"rivers\"}\nlayer.addData {\"path\": \"no-such.geojson\"}";
+    let script = format!(
+        "layer.addSample {{\"name\": \"rivers\"}}\nlayer.addData {}",
+        json!({"path": std::env::temp_dir().join("no-such.geojson")})
+    );
     assert_eq!(a.receive(a.generation(), ok(call("2", "run", json!({"script": script}))), &mut s), Step::Confirm);
     assert_eq!(s.map().layers.len(), layers + 2);
     assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
@@ -2041,7 +2051,10 @@ fn mcp_limits_what_the_agent_may_do() {
         assert!(err);
     }
     // Opening a project or template reads a file.
-    for (cmd, params) in [("project.open", json!({"path": "a.rgis"})), ("project.fromTemplate", json!({"path": "a.rgistemplate"}))] {
+    let temp = std::env::temp_dir();
+    for (cmd, params) in
+        [("project.open", json!({"path": temp.join("a.rgis")})), ("project.fromTemplate", json!({"path": temp.join("a.rgistemplate")}))]
+    {
         let (err, text) = call_tool(&server, &mut s, "run_command", json!({"command": cmd, "params": params}));
         assert!(err && text.contains("--yes"), "{cmd}: {text}");
     }
@@ -4108,7 +4121,7 @@ fn a_subagents_approvals_and_stops_reach_the_user() {
         Step::Send(_)
     ));
     // The subagent's export asks the user, through the main assistant.
-    let export = calls("run_command", json!({"command": "share.exportMap", "params": {"path": "map.png"}}));
+    let export = calls("run_command", json!({"command": "share.exportMap", "params": {"path": std::env::temp_dir().join("map.png")}}));
     assert_eq!(a.receive(a.generation(), ok(export), &mut s), Step::Confirm);
     let (what, _, _) = a.pending(&s).expect("an approval");
     assert!(what.starts_with("Subagent: share.exportMap"), "{what}");
@@ -4637,7 +4650,7 @@ fn a_subagents_declined_approval_returns_to_the_main_assistant() {
         a.receive(a.generation(), ok(calls("delegate", json!({"task": "Export the map to map.png"}))), &mut s),
         Step::Send(_)
     ));
-    let export = calls("run_command", json!({"command": "share.exportMap", "params": {"path": "map.png"}}));
+    let export = calls("run_command", json!({"command": "share.exportMap", "params": {"path": std::env::temp_dir().join("map.png")}}));
     assert_eq!(a.receive(a.generation(), ok(export), &mut s), Step::Confirm);
     assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
     assert!(matches!(a.receive(a.generation(), ok(say("Couldn't export.")), &mut s), Step::Send(_)));
@@ -5552,8 +5565,11 @@ fn peer_replacement_cancels_approvals_and_stale_replies() {
     let mut s = sample();
     let mut agent = Agent::new(cfg("openai"), &s);
     assert!(matches!(agent.ask("export the map", &s), Step::Send(_)));
-    let pending =
-        call("peer-old", "run_command", json!({"command":"share.exportMap", "params":{"path":"RGSYNTH_never_written_20261103.png"}}));
+    let pending = call(
+        "peer-old",
+        "run_command",
+        json!({"command":"share.exportMap", "params":{"path": std::env::temp_dir().join("RGSYNTH_never_written_20261103.png")}}),
+    );
     assert_eq!(agent.receive(agent.generation(), ok(pending), &mut s), Step::Confirm);
     let generation = agent.generation();
     let transcript = agent.transcript.len();

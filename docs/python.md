@@ -212,6 +212,11 @@ s.undo()
 s.redo()
 ```
 
+A command's `path` of `~`, `~/…` (or `~\…` on Windows) is in your home folder; `~x.png` and
+`~user/file` are used as given, as is `gp.setGeolibre`'s `path` (a program). A relative one is read from the saved project's folder, or, before
+the project is saved, from Python's working folder. On Windows, `C:out.png` stays relative to drive
+C's working folder: give a full path.
+
 A notice that says a command lost data, and has a [loss code](user-guide/loss-codes.md), is also raised
 as a Python warning: `rustgis.DroppedWarning`, `ChangedWarning`, `ApproximatedWarning` or
 `AssumedWarning`, all subclasses of `rustgis.DataLossWarning`. The warning's `code` (such as

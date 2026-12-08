@@ -35,6 +35,6 @@ description: Make a printable page layout (map frame, title, legend, north arrow
    data, text that overlaps or is cut off, or a frame that leaves the area small, then look again. When the look
    is refused (a frame on web tiles needs the network), tell the user the page went unchecked and go on.
 7. `layout.export` `{"path": "<folder>/map.pdf"}`, or `.png` with a `dpi` (300 for print). Exporting writes a file, so the
-   user is asked first. Give the path in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`); a relative path is read from the working folder. `layout.close` goes back to the map.
+   user is asked first. Give the path in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`); `~` is the home folder, and a relative path is read from the saved project's folder. `layout.close` goes back to the map.
 
 Tell the user the page size and what's on it, and where the file is.

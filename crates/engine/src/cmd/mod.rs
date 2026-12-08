@@ -24,6 +24,7 @@ pub mod field;
 pub(crate) mod field_changes;
 pub mod geocode;
 pub mod geolibre;
+pub mod given_paths;
 pub mod gp;
 pub mod gpkg;
 pub mod graphics;

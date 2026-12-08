@@ -700,6 +700,8 @@ pub(crate) fn plan_write(app: &RustGisApp, command: &str, params: &Value) -> Opt
         return None;
     }
     let s = &app.session;
+    // The file the command will write (#3390): a relative path is beside the saved project.
+    let params = &*s.command_paths(command, params);
     // The file written, the table in it, and the layer whose data the write refreshes (a save
     // keeps the saving layer's rows; an export refreshes none).
     let (path, table, writer) = match command {

@@ -16,7 +16,7 @@ Based on the RustGIS user guide, Sharing (`read_doc` `{"page": "user-guide/shari
 | A picture of the map | `share.exportMap` `{"path": "<folder>/map.png", "dpi": 150}` | A PNG with labels, scale bar and credits |
 | A layer's data | `share.exportLayer` `{"layer": L, "path": "<folder>/out.gpkg"}` | GeoJSON, CSV, GeoPackage, GeoParquet, Shapefile, FlatGeobuf, KML, GPX |
 
-- Give every `path` in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`): a relative path is read from the working folder.
+- Give every `path` in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`): `~` is the home folder, and a relative path is read from the saved project's folder.
 - Every share writes files, so the user is asked first. Without a `path`, a share goes to the first
   **data store**: `share.dataStore` with no parameters lists them, and `{"name", "path"}` adds a
   folder as one.
