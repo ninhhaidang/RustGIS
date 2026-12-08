@@ -771,6 +771,8 @@ pub(crate) struct RoomMade {
     name: String,
     /// The copy, counted as held while a background edit runs ([`undo_memory::Budget::reserve`]).
     pub(crate) copy: u64,
+    /// The prepared column still held when a versioned layer's Add Field lands.
+    prepared_column_bytes: u64,
     /// The history when the steps were set aside ([`Session::history_stamp`]).
     pub(crate) stamp: (u64, usize),
 }
@@ -779,8 +781,16 @@ impl RoomMade {
     /// Runs `f`, the edit, freeing the steps just before its copies pass the memory that was free
     /// without them, on the thread it runs on.
     pub(crate) fn copying<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.copying_with_held(0, f)
+    }
+
+    pub(crate) fn landing<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.copying_with_held(self.prepared_column_bytes, f)
+    }
+
+    fn copying_with_held<R>(&self, held: u64, f: impl FnOnce() -> R) -> R {
         let room = self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map_or(0, |aside| aside.room);
-        rustgis_data::before_rows_copy_past(room, undo_memory::free_on_copy(&self.slot), f).0
+        rustgis_data::before_rows_copy_past(room.saturating_sub(held), undo_memory::free_on_copy(&self.slot), f).0
     }
 }
 
@@ -1430,6 +1440,16 @@ fn edited_streamed(before: &Project, after: &Project) -> Option<String> {
     None
 }
 
+/// The reconciliation set preallocates for every old key. Estimate the power-of-two buckets
+/// at a 7/8 load factor, one control byte per bucket, and padding for a control group.
+fn source_id_set_bytes(rows: usize) -> usize {
+    if rows == 0 {
+        return 0;
+    }
+    let buckets = rows.saturating_add(rows.div_ceil(7)).max(4).checked_next_power_of_two().unwrap_or(usize::MAX);
+    undo_memory::block(buckets.saturating_mul(size_of::<u64>() + 1).saturating_add(16))
+}
+
 /// New features of a layer loaded for source editing never keep the key of a row it loaded (one
 /// deleted since, whose id an editing tool can hand out again): saved, they would be that row,
 /// changed. They take ids past every key instead. Layers whose rows were loaded or saved again by
@@ -1450,7 +1470,11 @@ fn fresh_source_ids(before: &Project, after: &mut Project, constructions: &mut c
             // A layer bound to both sources (a hand-made project) reserves both baselines' keys.
             let also = la.postgis.as_ref().and(la.gpkg.as_ref()).map(|g| &g.versions);
             let loaded = |id: u64| versions.get(id).is_some() || also.is_some_and(|v| v.get(id).is_some());
-            let had: std::collections::HashSet<u64> = lb.dataset.features.rows().map(|f| f.id()).collect();
+            let rows = &lb.dataset.features;
+            rustgis_data::charge_edit_allocation(source_id_set_bytes(rows.len()));
+            let mut had = std::collections::HashSet::new();
+            had.try_reserve(rows.len()).map_err(|e| format!("could not reserve source row IDs: {e}"))?;
+            had.extend(rows.rows().map(|f| f.id()));
             let reused: Vec<usize> = (0..la.dataset.features.len())
                 .filter(|&i| la.dataset.features.row(i).is_some_and(|f| !had.contains(&f.id()) && loaded(f.id())))
                 .collect();
@@ -2520,8 +2544,9 @@ impl Session {
     }
 
     /// Makes room in memory for an edit of a layer's or table's features or fields (#2431 fix 3):
-    /// its first write copies the rows the Undo snapshot shares, so the copy has to fit beside what
-    /// the session holds. Older history is set aside ([`undo_memory::Budget::make_room`]): freed
+    /// its allocations have to fit beside what the session holds. Adding or deleting a field
+    /// shares existing chunks. Other edits allow for copying the rows the Undo snapshot shares.
+    /// Older history is set aside ([`undo_memory::Budget::make_room`]): freed
     /// just before the edit copies, given back by [`Session::put_back`] if it never does. An edit
     /// that wouldn't fit even without history is refused before anything changes (`Err`).
     ///
@@ -2547,14 +2572,27 @@ impl Session {
         {
             return Ok(None);
         }
+        let layer = layer.and_then(|id| self.map().layer(id)).filter(|l| !l.is_streamed());
         let target = match table {
-            Some(t) => self.project.table(t).map(|t| (t.dataset.name.clone(), t.dataset.features.clone())),
-            None => {
-                layer.and_then(|l| self.map().layer(l)).filter(|l| !l.is_streamed()).map(|l| (l.name.clone(), l.dataset.features.clone()))
-            }
+            Some(t) => self.project.table(t).map(|t| (t.dataset.name.clone(), t.dataset.features.clone(), false)),
+            None => layer.map(|l| (l.name.clone(), l.dataset.features.clone(), l.edit_versions().is_some())),
         };
-        let Some((name, features)) = target else { return Ok(None) };
-        let copy = self.undo_memory.rows_bytes(&features);
+        let Some((name, features, versioned)) = target else { return Ok(None) };
+        let keys =
+            if versioned && matches!(id, "edit.addField" | "edit.deleteField") { source_id_set_bytes(features.len()) as u64 } else { 0 };
+        let (edit_bytes, why) = match id {
+            "edit.addField" if keys > 0 => {
+                (features.column_edit_bytes(true) as u64, "the edit allocates a column, table indexes and source row keys")
+            }
+            "edit.addField" => (features.column_edit_bytes(true) as u64, "the edit allocates a new column and table indexes"),
+            "edit.deleteField" if keys > 0 => {
+                (features.column_edit_bytes(false) as u64, "the edit allocates table indexes and source row keys")
+            }
+            "edit.deleteField" => (features.column_edit_bytes(false) as u64, "the edit copies the table indexes"),
+            _ => (self.undo_memory.rows_bytes(&features), "the edit copies its rows"),
+        };
+        let copy = edit_bytes.saturating_add(keys);
+        let prepared_column_bytes = if keys > 0 && id == "edit.addField" { edit_bytes } else { 0 };
         drop(features);
         match self.undo_memory.make_room(&self.project, &mut self.undo, &mut self.redo, copy, self.state) {
             Ok(aside) => Ok(Some(RoomMade {
@@ -2562,16 +2600,17 @@ impl Session {
                 slot: std::sync::Arc::new(std::sync::Mutex::new(aside)),
                 name,
                 copy,
+                prepared_column_bytes,
                 stamp: self.history_stamp(),
             })),
             Err(undo_memory::NoRoom { free: Some(free), .. }) => Err(format!(
-                "{label}: not enough memory to edit {name}: the edit copies its rows (about {}), and the computer has only about {} free now, with about {} kept for drawing and the window, as other programs (and memory RustGIS freed but keeps for reuse) use the rest. Close other programs, or remove layers or tables you no longer need, then try again.",
+                "{label}: not enough memory to edit {name}: {why} (about {}), and the computer has only about {} free now, with about {} kept for drawing and the window, as other programs (and memory RustGIS freed but keeps for reuse) use the rest. Close other programs, or remove layers or tables you no longer need, then try again.",
                 undo_memory::size_said(copy),
                 undo_memory::size_said(free),
                 undo_memory::size_said(self.undo_memory.memory.map_or(0, rustgis_data::memory::margin)),
             )),
             Err(undo_memory::NoRoom { held, usable, free: None }) => Err(format!(
-                "{label}: not enough memory to edit {name}: the edit copies its rows (about {}), and the open layers and tables already hold about {} of the {} RustGIS plans to use on this computer. Remove layers or tables you no longer need, then try again.",
+                "{label}: not enough memory to edit {name}: {why} (about {}), and the open layers and tables already hold about {} of the {} RustGIS plans to use on this computer. Remove layers or tables you no longer need, then try again.",
                 undo_memory::size_said(copy),
                 undo_memory::size_said(held),
                 undo_memory::size_said(usable),

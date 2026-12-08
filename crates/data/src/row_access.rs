@@ -373,6 +373,12 @@ impl Features {
         Ok(())
     }
 
+    /// Additional memory for adding one null column, or for removing a column. Existing
+    /// chunks are shared with the old table. Adding also holds the new chunks before install.
+    pub fn column_edit_bytes(&self, add_null_column: bool) -> usize {
+        if add_null_column { self.table.add_null_column_bytes() } else { self.table.column_edit_metadata_bytes(0) }
+    }
+
     /// Adds a column after the last, holding `value` in every row (Add Field): one new column,
     /// nothing else changed or copied.
     pub fn add_column(&mut self, value: Value) {
@@ -394,11 +400,13 @@ impl Features {
             return Ok(());
         }
         if self.is_empty() {
+            crate::rows_copy::allocate(self.table.column_edit_metadata_bytes(n));
             let (t, _) = self.table_mut(false);
             t.add_columns(n, &value);
             return Ok(());
         }
         let built = self.table.build_columns(n, &value, &mut step)?;
+        crate::rows_copy::allocate(self.table.column_edit_metadata_bytes(n));
         let (t, _) = self.table_mut(false);
         t.install_columns(built);
         Ok(())
@@ -434,6 +442,7 @@ impl Features {
         if field >= self.table.ncols() {
             return;
         }
+        crate::rows_copy::allocate(self.table.column_edit_metadata_bytes(0));
         let (t, _) = self.table_mut(false);
         t.remove_column(field);
     }

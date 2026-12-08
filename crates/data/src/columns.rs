@@ -143,6 +143,11 @@ impl Part {
     }
 }
 
+fn column_buffer_bytes(len: usize) -> usize {
+    allocation_block(len.saturating_mul(size_of::<Value>()))
+        .saturating_add(allocation_block(size_of::<Vec<Value>>() + 2 * size_of::<usize>()))
+}
+
 fn row_bytes(width: usize) -> usize {
     size_of::<u64>().saturating_add(size_of::<Option<Geometry>>()).saturating_add(width.saturating_mul(size_of::<Value>()))
 }
@@ -711,6 +716,36 @@ impl Table {
         make_mut(&mut p.ids, copy).get_mut(i).map(|v| std::mem::replace(v, id))
     }
 
+    /// Peak index and pointer storage for a schema edit while the original table is shared.
+    pub(crate) fn column_edit_metadata_bytes(&self, added: usize) -> usize {
+        let parts = self.parts.len();
+        let fixed = allocation_block(size_of::<Table>() + 2 * size_of::<usize>())
+            .saturating_add(allocation_block(self.starts.len().saturating_mul(size_of::<usize>())))
+            .saturating_add(allocation_block(parts.saturating_mul(size_of::<Part>())));
+        let pointers = |count: usize| allocation_block(count.saturating_mul(size_of::<Arc<Vec<Value>>>()));
+        self.parts.iter().fold(fixed, |bytes, part| {
+            // During growth the cloned pointer vector and the larger one can overlap.
+            let bytes = bytes.saturating_add(pointers(part.cols.len()));
+            if added == 0 { bytes } else { bytes.saturating_add(pointers(part.cols.len().saturating_add(added))) }
+        })
+    }
+
+    /// The prepared columns' pointer vectors for every part, plus one part's temporary Vec headers.
+    fn column_build_metadata_bytes(&self, added: usize) -> usize {
+        let parts = self.parts.len();
+        if parts == 0 {
+            return 0;
+        }
+        allocation_block(parts.saturating_mul(size_of::<Vec<Arc<Vec<Value>>>>()))
+            .saturating_add(parts.saturating_mul(allocation_block(added.saturating_mul(size_of::<Arc<Vec<Value>>>()))))
+            .saturating_add(allocation_block(added.saturating_mul(size_of::<Vec<Value>>())))
+    }
+
+    pub(crate) fn add_null_column_bytes(&self) -> usize {
+        let metadata = self.column_edit_metadata_bytes(1).saturating_add(self.column_build_metadata_bytes(1));
+        self.parts.iter().fold(metadata, |bytes, part| bytes.saturating_add(column_buffer_bytes(part.len())))
+    }
+
     /// Adds `n` columns holding `value` in every row: new columns, nothing copied.
     pub(crate) fn add_columns(&mut self, n: usize, value: &Value) {
         self.clear_reservation();
@@ -729,12 +764,15 @@ impl Table {
         value: &Value,
         step: &mut dyn FnMut() -> Result<(), E>,
     ) -> Result<Vec<Vec<Arc<Vec<Value>>>>, E> {
-        let mut built = Vec::with_capacity(self.parts.len());
+        let mut built = Vec::new();
         for p in &self.parts {
             let len = p.len();
             step()?;
-            let bytes = allocation_block(len.saturating_mul(size_of::<Value>()))
-                .saturating_add(len.saturating_mul(value.heap_bytes(&allocation_block)));
+            if built.is_empty() {
+                crate::rows_copy::allocate(self.column_build_metadata_bytes(n));
+                built.reserve_exact(self.parts.len());
+            }
+            let bytes = column_buffer_bytes(len).saturating_add(len.saturating_mul(value.heap_bytes(&allocation_block)));
             crate::rows_copy::allocate(n.saturating_mul(bytes));
             let mut cols: Vec<Vec<Value>> = (0..n).map(|_| Vec::with_capacity(len)).collect();
             for row in 0..len {
@@ -754,6 +792,7 @@ impl Table {
     pub(crate) fn install_columns(&mut self, built: Vec<Vec<Arc<Vec<Value>>>>) {
         let n = built.first().map_or(0, Vec::len);
         for (p, cols) in self.parts.iter_mut().zip(built) {
+            p.cols.reserve_exact(n);
             p.cols.extend(cols);
         }
         self.ncols = self.ncols.saturating_add(n);

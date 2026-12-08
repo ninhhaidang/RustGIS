@@ -1283,7 +1283,7 @@ fn typed(raw: Json, ty: FieldType) -> Result<Value, String> {
 
 /// Adds an empty field of a type: long, double, text, boolean, date or datetime. Layer and
 /// table rows are filled on the desktop field-edit worker ([`table_ahead`]), with progress
-/// and Cancel between rows. The shared row storage's first copy cannot be interrupted.
+/// and Cancel between rows. Existing column and geometry chunks stay shared.
 fn add_field(s: &mut Session, p: &Json) -> CmdResult {
     let landed = match target(s, p)? {
         Target::Layer(_) => land_layer_schema(s, p, "edit.addField"),

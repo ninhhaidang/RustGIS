@@ -352,6 +352,11 @@ pub fn before_rows_copy_past<R>(room: u64, hook: Box<dyn FnOnce()>, f: impl FnOn
     rows_copy::with(Some(room), hook, f)
 }
 
+/// Counts scratch storage toward the active edit's allocation allowance, before allocating it.
+pub fn charge_edit_allocation(bytes: usize) {
+    rows_copy::allocate(bytes);
+}
+
 /// A dataset's features, shared until changed: cloning them (an undo snapshot, a copy of the
 /// project) copies a pointer, and a change through one of the copies copies only the parts of it
 /// that change (#2431): one value set copies one part of one column ([`columns`]). A large layer is
@@ -2092,12 +2097,17 @@ mod tests {
     }
 
     #[test]
-    fn building_a_new_column_charges_for_its_cells_before_installing_it() {
-        let mut features = Features::from(vec![Feature::new(1, None, vec![])]);
-        let budget = memory::allocation_block(size_of::<Value>()) as u64;
+    fn adding_a_column_charges_for_its_cells_and_table_metadata() {
+        let input = Features::from(vec![Feature::new(1, None, vec![])]);
+        let budget = input.column_edit_bytes(true) as u64;
+        let mut features = input.clone();
         let ((), fired) = before_rows_copy_past(budget - 1, Box::new(|| {}), || features.add_column(Value::Null));
         assert!(fired);
         assert_eq!(features.value(0, 0), &Value::Null);
+
+        let mut features = input.clone();
+        let ((), fired) = before_rows_copy_past(budget, Box::new(|| {}), || features.add_column(Value::Null));
+        assert!(!fired);
         let ((), fired) = before_rows_copy(Box::new(|| panic!("no existing column was copied")), || features.add_column(Value::Null));
         assert!(!fired);
     }
