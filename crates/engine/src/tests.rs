@@ -17,6 +17,8 @@ mod formats_out;
 mod graphics_delete;
 #[path = "tests/graphics_frames.rs"]
 mod graphics_frames;
+#[path = "tests/graphics_move.rs"]
+mod graphics_move;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/held_databases.rs"]
 mod held_databases;
