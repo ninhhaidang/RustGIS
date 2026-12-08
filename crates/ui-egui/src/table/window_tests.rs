@@ -248,6 +248,9 @@ fn inside_the_app_the_window_fits_a_small_screen() {
         let rect = h.get_by_label(label).rect();
         assert!(screen.contains_rect(rect), "{label} at {rect:?}");
     }
+    // With no view drawn, it takes the screen less 48 by 96 points, its frame aside.
+    let window = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("detached_window", "table")))).expect("the window was drawn");
+    assert!(window.width() >= 640.0 - 48.0 && window.height() >= 480.0 - 96.0, "{window:?}");
     h.get_by_label("Attach").click();
     steps(&mut h);
     assert!(!h.state().table.window.out);

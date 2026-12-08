@@ -596,44 +596,67 @@ fn request(app: &mut RustGisApp, p: Pending) {
 
 /// Model Designer's keys, before the app's own: Delete (or Backspace) deletes the selection,
 /// Ctrl+D duplicates the selected node, Ctrl+Z and Ctrl+Y undo and redo canvas edits. With the
-/// layer list in use, Delete and Backspace are left for it.
+/// layer list in use, Delete and Backspace are left for it; with the layout's window inside the
+/// app in use, all of them are left for the layout.
 pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
     if !app.mb.shown() || ctx.egui_wants_keyboard_input() {
         return;
     }
     let cmd = egui::Modifiers::COMMAND;
-    // The pane in use as the key went down: the wheel turned over the canvas after it doesn't
-    // make the key the canvas's, on the same frame or while the key is held (its repeats are the
-    // pane's it was pressed in, as in `chrome::shortcuts`).
-    let layers = |key| {
-        let pressed_in = crate::inuse::press(app, key, None).map(|press| press.pane).or_else(|| crate::inuse::held_in(app, key));
-        pressed_in.unwrap_or_else(|| crate::inuse::pane(app)) == crate::inuse::Pane::Layers
+    // Each key by the pane it went down in ([`crate::inuse::take_keys`]): the wheel turned over
+    // the canvas after it doesn't make the key the canvas's, on the same frame or while the key
+    // is held. Nothing is deleted while a mouse button is down, as with the app's own Delete.
+    let deletes = (app.mb.selected.is_some() || app.mb.selected_edge.is_some()) && !crate::inuse::down(app);
+    let duplicates = app.mb.selected.is_some();
+    #[derive(Clone, Copy, PartialEq)]
+    enum Act {
+        Undo,
+        Redo,
+        Delete,
+        Duplicate,
+    }
+    let act = |k: &crate::inuse::KeyPress| {
+        let shortcut = |m: egui::Modifiers, key: egui::Key| k.key == key && k.modifiers.matches_logically(m);
+        // The layout's window inside the app keeps its keys.
+        if k.pane == crate::inuse::Pane::Layout {
+            None
+        } else if shortcut(cmd, egui::Key::Z) {
+            Some(Act::Undo)
+        } else if shortcut(cmd, egui::Key::Y) {
+            Some(Act::Redo)
+        } else if deletes
+            && k.pane != crate::inuse::Pane::Layers
+            && matches!(k.key, egui::Key::Delete | egui::Key::Backspace)
+            && k.modifiers.matches_logically(egui::Modifiers::NONE)
+        {
+            Some(Act::Delete)
+        } else if duplicates && shortcut(cmd, egui::Key::D) {
+            Some(Act::Duplicate)
+        } else {
+            None
+        }
     };
-    let (mut del, mut dup, mut undo, mut redo) = (false, false, false, false);
-    ctx.input_mut(|i| {
-        undo = i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Z));
-        redo = i.consume_shortcut(&egui::KeyboardShortcut::new(cmd | egui::Modifiers::SHIFT, egui::Key::Z))
-            || i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Y));
-        // Nothing is deleted while a mouse button is down, as with the app's own Delete.
-        if (app.mb.selected.is_some() || app.mb.selected_edge.is_some()) && !crate::inuse::down(app) {
-            del =
-                [egui::Key::Delete, egui::Key::Backspace].into_iter().any(|key| !layers(key) && i.consume_key(egui::Modifiers::NONE, key));
+    let keys = ctx.input_mut(|i| crate::inuse::take_keys(app, None, &mut i.events, |k| act(k).is_some()));
+    // A held key's repeats act once a frame, and not at all on a frame its action was pressed.
+    let mut acted: Vec<Act> = keys.iter().filter(|k| !k.repeat).filter_map(act).collect();
+    for k in keys {
+        let Some(a) = act(&k) else { continue };
+        if k.repeat {
+            if acted.contains(&a) {
+                continue;
+            }
+            acted.push(a);
         }
-        if app.mb.selected.is_some() {
-            dup = i.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::D));
+        match a {
+            Act::Undo => app.mb.undo(),
+            Act::Redo => app.mb.redo(),
+            Act::Delete => {
+                app.mb.delete_selected();
+            }
+            Act::Duplicate => {
+                app.mb.duplicate_selected();
+            }
         }
-    });
-    if undo {
-        app.mb.undo();
-    }
-    if redo {
-        app.mb.redo();
-    }
-    if del {
-        app.mb.delete_selected();
-    }
-    if dup {
-        app.mb.duplicate_selected();
     }
 }
 

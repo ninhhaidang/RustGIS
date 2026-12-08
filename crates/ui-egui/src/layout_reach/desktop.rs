@@ -168,6 +168,9 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("pane Script, long script", vec![("ui.pane.script", Value::Null)], |a, _| a.ui.right == Some(RightPane::Script)));
     all.push(Surface::new("Script window", vec![("ui.script.window", json!({"detached": true}))], |a, _| a.workflow.script_window.out));
     all.push(Surface::new("table window", vec![table.clone(), ("ui.table.window", json!({"detached": true}))], |a, _| a.table.window.out));
+    all.push(Surface::new("layout window", vec![layout.clone(), ("ui.layout.window", json!({"detached": true}))], |a, _| {
+        a.layout.window.out && a.session.active_layout.is_some()
+    }));
     let open_assistant = || vec![("ui.pane.assistant", Value::Null)];
     all.push(Surface::new("assistant model and agents menu", open_assistant(), |a, _| {
         a.ui.right == Some(RightPane::Assistant) && !crate::agentthreads::in_pane(a)

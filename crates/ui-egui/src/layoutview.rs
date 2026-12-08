@@ -29,6 +29,9 @@ mod snap;
 mod table_tests;
 #[cfg(test)]
 mod tests;
+mod window;
+#[cfg(test)]
+mod window_tests;
 
 pub(crate) use actions::locked_delete;
 use actions::*;
@@ -41,6 +44,7 @@ use handles::*;
 use interact::*;
 use section::*;
 use snap::*;
+pub(crate) use window::{Window, detached, on_layout, show_window};
 
 /// Width of the rulers along the view's top and left edges (points).
 const RULER: f32 = 18.0;
@@ -164,6 +168,10 @@ fn redraw_due(w: PageWait, landed: (u64, u64), now: f64, legends_pending: impl F
 
 #[derive(Default)]
 pub struct LayoutView {
+    /// Whether the open layout is in a window of its own, and where that window is.
+    pub(crate) window: crate::detach::Detached,
+    /// The layout its window showed last frame: another one opened brings the window forward.
+    window_showing: Option<usize>,
     texture: Option<egui::TextureHandle>,
     /// The layout ([`Layout::instance_id`]) `texture` and `key` are of.
     pictured: u64,

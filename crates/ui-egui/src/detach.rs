@@ -222,9 +222,11 @@ fn window<P: Part>(app: &mut RustGisApp, ctx: &egui::Context) {
     let waits = crate::chrome::behind_a_dialog(app, ctx);
     let forward = P::forward(app);
     if ctx.embed_viewports() {
-        // Within the app window that holds it.
-        let size = Vec2::from(P::SIZE).min(ctx.content_rect().size() - egui::vec2(48.0, 96.0)).max(Vec2::ZERO);
-        inside_the_app::<P>(app, ctx, size, forward);
+        // Within the app window that holds it, kept over the view where there is one, as the app
+        // window is resized too: the ribbon and the view's tabs stay in reach. With no view drawn,
+        // the app window less 48 by 96 points, once `inside_the_app` takes its 24 off.
+        let area = app.ui.in_use.view().unwrap_or_else(|| ctx.content_rect().shrink2(egui::vec2(12.0, 36.0)));
+        inside_the_app::<P>(app, ctx, area, forward);
         return;
     }
     let main = ctx.input(|i| i.viewport().outer_rect);
@@ -303,13 +305,15 @@ fn come_forward(ctx: &egui::Context, to: ViewportId) {
 /// The window where the app can't open one of the system's (the browser): its keys, dialogs and
 /// menus are the app's own. Drawn here rather than by egui's stand-in for a viewport, which
 /// opens in the top corner and can't be closed.
-fn inside_the_app<P: Part>(app: &mut RustGisApp, ctx: &egui::Context, size: Vec2, forward: bool) {
+fn inside_the_app<P: Part>(app: &mut RustGisApp, ctx: &egui::Context, area: Rect, forward: bool) {
+    let size = Vec2::from(P::SIZE).min(area.size() - egui::vec2(24.0, 24.0)).max(Vec2::ZERO);
     let mut open = true;
     let shown = egui::Window::new(P::title())
         .id(egui::Id::unique(("detached_window", P::KEY)))
         .open(&mut open)
         .collapsible(false)
-        .default_pos(ctx.content_rect().center() - size / 2.0)
+        .default_pos(area.center() - size / 2.0)
+        .constrain_to(area)
         .default_size(size)
         .min_size(P::MIN_SIZE)
         .show(ctx, |ui| P::body(app, ui));
@@ -508,6 +512,7 @@ pub(crate) fn restore(app: &mut RustGisApp, text: Option<&str>) {
     };
     read_entry(&mut app.workflow.script_window, all.get(crate::scriptwindow::Script::KEY));
     read_entry(&mut app.table.window, all.get(crate::table::Window::KEY));
+    read_entry(&mut app.layout.window, all.get(crate::layoutview::Window::KEY));
     app.ui.detached.all = all;
 }
 
@@ -515,7 +520,10 @@ impl RustGisApp {
     /// Whether a window of its own is about to open, and its saved place is to be checked against
     /// the monitors: the desktop app then gives them ([`Self::set_monitors`]).
     pub fn wants_monitors(&self) -> bool {
-        self.ui.detached.monitors.is_none() && (opening::<crate::scriptwindow::Script>(self) || opening::<crate::table::Window>(self))
+        self.ui.detached.monitors.is_none()
+            && (opening::<crate::scriptwindow::Script>(self)
+                || opening::<crate::table::Window>(self)
+                || opening::<crate::layoutview::Window>(self))
     }
 
     /// The monitors, each in points as a window's position is given (`outer_rect`), for the

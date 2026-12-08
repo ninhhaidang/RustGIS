@@ -3753,6 +3753,10 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
             if small(ui, app, "globe_view", "Georeference PDF", desc, "ui.menu", Value::Null, on).clicked() {
                 app.ui.pdf_georeference = !on;
             }
+            // The layout in a window of its own, for a second monitor, and back: a toggle.
+            let out = app.layout.window.out;
+            let desc = "Show the layout in a window of its own, for a second monitor, and the map in the main window.";
+            small(ui, app, "popup", "Layout Window", desc, "ui.layout.window", Value::Null, out);
         });
     });
 }

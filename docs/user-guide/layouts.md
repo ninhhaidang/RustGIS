@@ -1342,6 +1342,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   dpi, and the notice says so; a page that would need less than 36 dpi is too large to copy, so
   export it instead.
 
+### A layout in a window of its own
+
+**Layout Window**, in the Publish tab's Export group, moves the open layout to a window of its own,
+for a second monitor: a system window on the desktop, a window inside the app in the browser. The
+main window's view shows the map again, so the map and the sheet are both in sight. It is the same
+layout, not a copy: the Publish tab, the Format pane (still in the main window) and the `layout.*`
+commands act on it, and its zoom and selected element come along. Clicking another map's tab leaves
+the layout open in its window; clicking the layout's tab brings the window forward. **Layout
+Window** again, or closing the window, puts it back in the view, and `ui.layout.window` does either
+(`{"detached": true}` or `{"detached": false}`; the other of the two without it). Closing the layout
+leaves the window shut, and the next layout opened goes to it until it is put back. In the window,
+the system's or the one inside the app, Delete and Backspace delete the selected element, the arrow
+keys nudge it, F2 renames the layout, Esc stops a drawing tool, and the shortcuts with Ctrl (⌘) work
+as in the app; in the main window, Delete, Backspace, the arrows and F2 act as before, on the map,
+its layers or Model Designer. Inside the app, the window stays over the view, clear of the ribbon
+and the tabs. Whether the layout is in its window, and where the system window was and how large,
+are kept in your settings, as the attribute table's are. The touch interface has no layout window.
+
 ## Map series
 
 Select the main map frame, then **Publish › Map Frames › Map Series** and choose its index layer

@@ -1,0 +1,825 @@
+//! The open layout in a window of its own (#3930): the main window's view goes back to the map,
+//! the layout's keys go with it, and the window comes back where it was.
+
+use std::cell::RefCell;
+
+use egui::{Event, Key, Modifiers, Pos2, Rect, ViewportCommand, ViewportEvent, ViewportId};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+
+use crate::RustGisApp;
+use crate::inuse::Pane;
+
+/// What the layout's system window was given, and what it drew, in its last pass.
+#[derive(Default)]
+struct Window {
+    events: Vec<Event>,
+    close: bool,
+    passes: usize,
+    texts: Vec<String>,
+    position: Option<Pos2>,
+    size: Option<egui::Vec2>,
+    /// What the frames asked of the windows.
+    asked: Vec<(ViewportId, ViewportCommand)>,
+}
+
+thread_local! {
+    static WINDOW: RefCell<Window> = RefCell::default();
+}
+
+fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+        egui::Shape::Vec(all) => all.iter().for_each(|s| texts(s, out)),
+        _ => {}
+    }
+}
+
+/// A system window as `eframe` draws one: a pass of its own, with its own input.
+fn system_windows() {
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut window| {
+        let id = window.ids.this;
+        let (events, close) = WINDOW.with_borrow_mut(|w| {
+            w.position = window.builder.position;
+            w.size = window.builder.inner_size;
+            (std::mem::take(&mut w.events), std::mem::take(&mut w.close))
+        });
+        let size = window.builder.inner_size.unwrap_or(egui::vec2(900.0, 520.0));
+        let mut input = egui::RawInput {
+            viewport_id: id,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut info = egui::ViewportInfo { focused: Some(true), ..Default::default() };
+        if close {
+            info.events.push(ViewportEvent::Close);
+        }
+        input.viewports.insert(id, info);
+        let mut out = ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
+        out.textures_delta.clear();
+        WINDOW.with_borrow_mut(|w| {
+            w.passes += 1;
+            w.texts.clear();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut w.texts));
+        });
+    });
+}
+
+/// The sample project with a layout open over its map, a text on its page selected, as the app
+/// draws them in a frame: the view (the map or the layout) and the layout's window. The text's id.
+fn harness(system: bool) -> (Harness<'static, RustGisApp>, u32) {
+    WINDOW.take();
+    if system {
+        system_windows();
+    }
+    let mut app = RustGisApp::with_sample();
+    // Drawing the map isn't what is tested here.
+    for layer in &mut app.session.map_mut().layers {
+        layer.visible = false;
+    }
+    app.session.map_mut().basemap = Default::default();
+    app.run("layout.new", json!({"name": "Sheet"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let p = json!({"layout": li, "kind": "text", "text": "Title", "x": 20, "y": 20, "w": 40, "h": 8});
+    let text = app.run("layout.addElement", p).unwrap()["element"].as_u64().unwrap() as u32;
+    app.layout.selected = Some(text);
+    let mut fonts = false;
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            let ctx = ui.ctx().clone();
+            crate::inuse::follow(app, &ctx);
+            crate::chrome::shortcuts(app, &ctx);
+            crate::mapview::show(app, ui);
+            super::show_window(app, &ctx);
+            crate::detach::end_frame(app, &ctx);
+        },
+        app,
+    );
+    h.ctx.set_embed_viewports(!system);
+    steps(&mut h);
+    (h, text)
+}
+
+fn steps(h: &mut Harness<'static, RustGisApp>) {
+    // test-wait: a move waits for the frame that drew the part where it was.
+    for _ in 0..4 {
+        h.step();
+        // egui hands a child's requests out with the main window's.
+        let asked: Vec<_> = h.output().viewport_output.iter().flat_map(|(to, v)| v.commands.iter().map(|c| (*to, c.clone()))).collect();
+        WINDOW.with_borrow_mut(|w| w.asked.extend(asked));
+    }
+}
+
+fn run(h: &mut Harness<'static, RustGisApp>, id: &str, params: Value) {
+    let done = h.state_mut().run(id, params);
+    assert!(done.is_ok(), "{done:?}");
+    steps(h);
+}
+
+/// Whether the layout's hint, under its page, was drawn in the system window's last pass.
+fn page_in_window() -> bool {
+    WINDOW.with_borrow(|w| w.texts.iter().any(|t| t.contains(" mm · ")))
+}
+
+/// Whether the layout's hint was drawn in the main window's last frame.
+fn page_in_main(h: &Harness<'static, RustGisApp>) -> bool {
+    let mut all = Vec::new();
+    h.output().shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+    all.iter().any(|t| t.contains(" mm · "))
+}
+
+fn press(h: &mut Harness<'static, RustGisApp>, modifiers: Modifiers, key: Key) {
+    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    WINDOW.with_borrow_mut(|w| w.events.extend([event(true), event(false)]));
+    steps(h);
+}
+
+fn element_x(h: &Harness<'static, RustGisApp>, id: u32) -> Option<f64> {
+    let li = h.state().session.active_layout?;
+    h.state().session.project.layouts.get(li)?.element(id).map(|e| e.x)
+}
+
+#[test]
+fn the_layout_moves_to_its_window_and_the_map_comes_back() {
+    let (mut h, text) = harness(true);
+    assert!(page_in_main(&h) && !page_in_window());
+    let li = h.state().session.active_layout;
+    h.state_mut().layout.zoom = 1.5;
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    assert!(h.state().layout.window.out);
+    assert!(page_in_window(), "{:?}", WINDOW.with_borrow(|w| w.texts.clone()));
+    assert!(!page_in_main(&h), "the view shows the map");
+    // The same layout, still open, with its zoom and selection.
+    assert_eq!(h.state().session.active_layout, li);
+    assert_eq!(h.state().layout.selected, Some(text));
+    assert_eq!(h.state().layout.zoom, 1.5);
+    run(&mut h, "ui.layout.window", json!({"detached": false}));
+    assert!(!h.state().layout.window.out);
+    assert!(page_in_main(&h));
+    // Without a value it goes the other way; junk is refused.
+    run(&mut h, "ui.layout.window", Value::Null);
+    assert!(h.state().layout.window.out);
+    assert!(h.state_mut().run("ui.layout.window", json!({"detached": 1})).is_err());
+}
+
+#[test]
+fn closing_the_window_attaches_and_a_closed_layout_keeps_it_out() {
+    let (mut h, _) = harness(true);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    WINDOW.with_borrow_mut(|w| w.close = true);
+    steps(&mut h);
+    assert!(!h.state().layout.window.out);
+    assert!(page_in_main(&h));
+    // Closed while out, the next layout opened goes to the window.
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    run(&mut h, "layout.close", Value::Null);
+    let passes = WINDOW.with_borrow(|w| w.passes);
+    steps(&mut h);
+    assert_eq!(WINDOW.with_borrow(|w| w.passes), passes, "no window without a layout");
+    assert!(h.state().layout.window.out);
+    run(&mut h, "layout.activate", json!({"name": "Sheet"}));
+    assert!(page_in_window() && !page_in_main(&h));
+}
+
+#[test]
+fn the_windows_keys_act_on_the_layout_and_the_main_windows_on_the_map() {
+    let (mut h, text) = harness(true);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    let x = element_x(&h, text).unwrap();
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    let nudged = element_x(&h, text).unwrap();
+    assert!(nudged > x, "{nudged} after {x}");
+    // The main window's arrows are the map's now, not the element's.
+    h.key_press(Key::ArrowRight);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(nudged));
+    // Nor does its Delete remove the element.
+    h.key_press(Key::Delete);
+    steps(&mut h);
+    assert!(element_x(&h, text).is_some());
+    // The window's does.
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(element_x(&h, text), None);
+    // Esc stops a drawing tool there.
+    h.state_mut().layout.navigate = true;
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(!h.state().layout.navigate);
+}
+
+#[test]
+fn inside_the_app_a_press_on_the_window_gives_it_the_keys() {
+    let (mut h, text) = harness(false);
+    h.set_size(egui::vec2(640.0, 480.0));
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    assert!(page_in_main(&h), "drawn in a window inside the app");
+    // The window fits the screen.
+    let rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("detached_window", "layout")))).expect("the window was drawn");
+    assert!(Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 480.0)).contains_rect(rect), "{rect:?}");
+    // Before a press there, Delete is the map's.
+    h.key_press(Key::Delete);
+    steps(&mut h);
+    assert!(element_x(&h, text).is_some());
+    let at = rect.center() + egui::vec2(0.0, 40.0);
+    let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.event(Event::PointerMoved(at));
+    h.event(button(true));
+    h.event(button(false));
+    steps(&mut h);
+    assert_eq!(crate::inuse::pane(h.state()), Pane::Layout);
+    // The click on the page cleared the selection: the text is selected again.
+    h.state_mut().layout.selected = Some(text);
+    h.key_press(Key::Delete);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), None);
+}
+
+#[test]
+fn the_touch_interface_offers_no_layout_window() {
+    let (mut h, _) = harness(true);
+    h.state_mut().chrome = Some(|_, _| {});
+    assert!(h.state_mut().run("ui.layout.window", json!({"detached": true})).is_err());
+    assert!(!h.state().layout.window.out);
+    // Out from the settings, the layout still shows in the touch interface's view.
+    h.state_mut().layout.window.out = true;
+    assert!(!super::detached(h.state()));
+}
+
+#[test]
+fn the_window_is_read_back_from_the_settings() {
+    let mut app = RustGisApp::with_sample();
+    let stored = json!({"layout": {"out": true, "x": 40.0, "y": 60.0, "w": 800.0, "h": 600.0}}).to_string();
+    crate::detach::restore(&mut app, Some(&stored));
+    assert!(app.layout.window.out);
+    // Asked to check its place against the monitors as soon as a layout may open.
+    assert!(app.wants_monitors());
+}
+
+#[test]
+fn another_maps_tab_keeps_the_layout_in_its_window() {
+    let (mut h, _) = harness(true);
+    let map_name = |app: &RustGisApp, i: usize| app.session.project.maps.get(i).map(|m| m.name.clone());
+    let first = map_name(h.state(), 0).unwrap();
+    run(&mut h, "map.new", json!({"name": "Second"}));
+    run(&mut h, "layout.activate", json!({"name": "Sheet"}));
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    h.get_by_label(&first).click();
+    steps(&mut h);
+    assert_eq!(map_name(h.state(), h.state().session.project.active_map), Some(first));
+    assert!(h.state().session.active_layout.is_some(), "the layout stays open in its window");
+    assert!(page_in_window() && !page_in_main(&h));
+    // Its own tab brings the window forward.
+    WINDOW.with_borrow_mut(|w| w.asked.clear());
+    h.get_by_label("Sheet").click();
+    steps(&mut h);
+    let layout = crate::detach::viewport::<super::Window>();
+    assert!(WINDOW.with_borrow(|w| w.asked.iter().any(|(to, c)| *to == layout && *c == ViewportCommand::Focus)));
+    assert!(page_in_window() && !page_in_main(&h));
+}
+
+#[test]
+fn the_main_windows_esc_leaves_the_layouts_drawing_tool() {
+    let (mut h, _) = harness(true);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    h.state_mut().layout.navigate = true;
+    // Esc in the main window is the map's: the layout's window keeps navigating.
+    h.key_press(Key::Escape);
+    steps(&mut h);
+    assert!(h.state().layout.navigate);
+    // Put back in the view, the same Esc stops it.
+    run(&mut h, "ui.layout.window", json!({"detached": false}));
+    h.key_press(Key::Escape);
+    steps(&mut h);
+    assert!(!h.state().layout.navigate);
+}
+
+/// Inside the app: a press on the layout's window, where the page has nothing to pick, and the
+/// text selected again. The window's place.
+fn layout_in_use(h: &mut Harness<'static, RustGisApp>, text: u32) -> Rect {
+    run(h, "ui.layout.window", json!({"detached": true}));
+    let rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("detached_window", "layout")))).expect("the window was drawn");
+    click(h, rect.center() + egui::vec2(0.0, 40.0));
+    assert_eq!(crate::inuse::pane(h.state()), Pane::Layout);
+    h.state_mut().layout.selected = Some(text);
+    rect
+}
+
+fn click(h: &mut Harness<'static, RustGisApp>, at: Pos2) {
+    let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.event(Event::PointerMoved(at));
+    h.event(button(true));
+    h.event(button(false));
+    steps(h);
+}
+
+#[test]
+fn inside_the_app_the_arrows_nudge_the_element_and_leave_the_map() {
+    let (mut h, text) = harness(false);
+    layout_in_use(&mut h, text);
+    let x = element_x(&h, text).unwrap();
+    let camera = |h: &Harness<'static, RustGisApp>| format!("{:?}", h.state().session.map().camera);
+    let before = camera(&h);
+    let arrow = |pressed| Event::Key { key: Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    // Held over a few frames: the map reads held keys.
+    h.event(arrow(true));
+    steps(&mut h);
+    h.event(arrow(false));
+    steps(&mut h);
+    assert!(element_x(&h, text).unwrap() > x);
+    assert_eq!(camera(&h), before, "the map stays");
+}
+
+#[test]
+fn a_map_shortcut_doesnt_duplicate_the_element_of_a_layout_pressed_after_it() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let count = |h: &Harness<'static, RustGisApp>| {
+        let li = h.state().session.active_layout.unwrap();
+        h.state().session.project.layouts.get(li).map(|l| l.elements.len())
+    };
+    let before = count(&h);
+    // A press on the map, outside the window: the map is in use.
+    let view = h.state().ui.in_use.view().expect("the view was drawn");
+    let map = egui::pos2(view.left() + 4.0, view.bottom() - 4.0);
+    assert!(!rect.contains(map), "{map:?} in {rect:?}");
+    click(&mut h, map);
+    assert_eq!(crate::inuse::pane(h.state()), Pane::View);
+    h.state_mut().layout.selected = Some(text);
+    // Ctrl+D (⌘D) there, then, in the same frame, a press on the layout's window.
+    let ctrl_d = |pressed| Event::Key { key: Key::D, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND };
+    let at = rect.center() + egui::vec2(0.0, 40.0);
+    // One frame's input: the harness's queued events come a frame each.
+    h.input_mut().events.extend([
+        ctrl_d(true),
+        ctrl_d(false),
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    assert_eq!(crate::inuse::pane(h.state()), Pane::Layout);
+    assert_eq!(count(&h), before, "the map's Ctrl+D isn't the layout's");
+    // In the layout's window, it duplicates.
+    h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    steps(&mut h);
+    h.state_mut().layout.selected = Some(text);
+    h.event(ctrl_d(true));
+    h.event(ctrl_d(false));
+    steps(&mut h);
+    assert_eq!(count(&h), before.map(|n| n + 1));
+}
+
+#[test]
+fn with_the_layout_out_the_tabs_follow_the_map_in_view() {
+    let (mut h, _) = harness(true);
+    for i in 0..20 {
+        run(&mut h, "map.new", json!({"name": format!("Map {i}")}));
+    }
+    run(&mut h, "layout.activate", json!({"name": "Sheet"}));
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    // The first map's tab, scrolled out of sight by the layout's at the row's end, comes back.
+    run(&mut h, "map.activate", json!({"name": "Map 0"}));
+    assert!(h.state().session.active_layout.is_some());
+    let tab = h.get_by_label("Map 0").rect();
+    assert!(tab.min.x >= 0.0 && tab.max.x <= 1000.0, "{tab:?}");
+}
+
+#[test]
+fn an_arrow_pressed_on_the_map_doesnt_nudge_a_layout_pressed_after_it() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let view = h.state().ui.in_use.view().expect("the view was drawn");
+    let map = egui::pos2(view.left() + 4.0, view.bottom() - 4.0);
+    click(&mut h, map);
+    assert_eq!(crate::inuse::pane(h.state()), Pane::View);
+    h.state_mut().layout.selected = Some(text);
+    let x = element_x(&h, text);
+    // An arrow on the map, then, in the same frame, a press on the layout's window.
+    let arrow = |pressed| Event::Key { key: Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let at = rect.center() + egui::vec2(0.0, 40.0);
+    h.input_mut().events.extend([
+        arrow(true),
+        arrow(false),
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    assert_eq!(crate::inuse::pane(h.state()), Pane::Layout);
+    assert_eq!(element_x(&h, text), x, "the map's arrow isn't the layout's");
+}
+
+#[test]
+fn inside_a_small_view_the_window_and_its_title_bar_stay_in_it() {
+    let (mut h, _) = harness(false);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    // The app window shrunk to a view smaller than the layout window's least size (480 × 360).
+    h.set_size(egui::vec2(500.0, 380.0));
+    steps(&mut h);
+    let view = h.state().ui.in_use.view().expect("the view was drawn");
+    assert!(view.width() < 480.0 + 24.0 || view.height() < 360.0 + 24.0, "{view:?}");
+    // egui keeps a window constrained to an area within it, its least size aside.
+    let rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("detached_window", "layout")))).expect("the window was drawn");
+    assert!(view.expand(1.0).contains_rect(rect), "{rect:?} out of {view:?}");
+}
+
+#[test]
+fn undo_pressed_in_the_layouts_window_is_the_projects_not_the_maps_sketch() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let x = element_x(&h, text).unwrap();
+    let li = h.state().session.active_layout.unwrap();
+    run(&mut h, "layout.update", json!({"layout": li, "element": text, "x": x + 10.0}));
+    sketch_on_the_map(&mut h);
+    // Undo in the layout's window, then, in the same frame, a press on the map.
+    let view = h.state().ui.in_use.view().expect("the view was drawn");
+    let map = egui::pos2(view.left() + 4.0, view.bottom() - 4.0);
+    assert!(!rect.contains(map));
+    let undo = |pressed| Event::Key { key: Key::Z, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND };
+    h.input_mut().events.extend([
+        undo(true),
+        undo(false),
+        Event::PointerMoved(map),
+        Event::PointerButton { pos: map, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    assert_eq!(crate::inuse::pane(h.state()), Pane::View);
+    assert_eq!(h.state().map.sketch_len(), 2, "the sketch keeps its vertices");
+    assert_eq!(element_x(&h, text), Some(x), "the project's last change is undone");
+}
+
+/// A line being drawn on the map, two vertices so far.
+fn sketch_on_the_map(h: &mut Harness<'static, RustGisApp>) {
+    for x in [0.0, 10.0] {
+        h.state_mut().map.add_sketch_point_for_tests(rustgis_engine::geom::Coord::new(x, 0.0));
+    }
+}
+
+/// A point on the map, out of the layout's window at `rect`.
+fn on_the_map(h: &Harness<'static, RustGisApp>, rect: Rect) -> Pos2 {
+    let view = h.state().ui.in_use.view().expect("the view was drawn");
+    let map = egui::pos2(view.left() + 4.0, view.bottom() - 4.0);
+    assert!(!rect.contains(map), "{map:?} in {rect:?}");
+    map
+}
+
+fn key(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> Event {
+    Event::Key { key, physical_key: None, pressed, repeat, modifiers }
+}
+
+#[test]
+fn esc_in_the_layouts_window_leaves_the_maps_sketch() {
+    let (mut h, text) = harness(false);
+    layout_in_use(&mut h, text);
+    sketch_on_the_map(&mut h);
+    h.state_mut().layout.navigate = true;
+    h.key_press(Key::Escape);
+    steps(&mut h);
+    assert!(!h.state().layout.navigate, "the layout's Esc stops its navigation");
+    assert_eq!(h.state().map.sketch_len(), 2, "the map's sketch stays");
+}
+
+#[test]
+fn an_arrow_held_from_the_layout_doesnt_pan_the_map_after_a_press_on_it() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let map = on_the_map(&h, rect);
+    let camera = |h: &Harness<'static, RustGisApp>| format!("{:?}", h.state().session.map().camera);
+    h.event(key(Key::ArrowRight, true, false, Modifiers::NONE));
+    steps(&mut h);
+    let before = camera(&h);
+    // Still held, the map is pressed: the arrow stays the layout's.
+    click(&mut h, map);
+    assert_eq!(crate::inuse::pane(h.state()), Pane::View);
+    steps(&mut h);
+    assert_eq!(camera(&h), before, "the map stays");
+    h.event(key(Key::ArrowRight, false, false, Modifiers::NONE));
+    steps(&mut h);
+}
+
+#[test]
+fn two_undos_in_a_frame_each_go_to_their_own_pane() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let x = element_x(&h, text).unwrap();
+    let li = h.state().session.active_layout.unwrap();
+    run(&mut h, "layout.update", json!({"layout": li, "element": text, "x": x + 10.0}));
+    sketch_on_the_map(&mut h);
+    let map = on_the_map(&h, rect);
+    let at = rect.center() + egui::vec2(0.0, 40.0);
+    let press = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    // Undo on the map, then Undo in the layout's window, in one frame.
+    h.input_mut().events.extend([
+        Event::PointerMoved(map),
+        press(map, true),
+        press(map, false),
+        key(Key::Z, true, false, Modifiers::COMMAND),
+        key(Key::Z, false, false, Modifiers::COMMAND),
+        Event::PointerMoved(at),
+        press(at, true),
+        press(at, false),
+        key(Key::Z, true, false, Modifiers::COMMAND),
+        key(Key::Z, false, false, Modifiers::COMMAND),
+    ]);
+    steps(&mut h);
+    assert_eq!(h.state().map.sketch_len(), 1, "the map's Undo took one vertex");
+    assert_eq!(element_x(&h, text), Some(x), "the layout's Undo undid the project's change");
+}
+
+#[test]
+fn undo_held_from_the_layout_stays_the_projects_after_a_press_on_the_map() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let x = element_x(&h, text).unwrap();
+    let li = h.state().session.active_layout.unwrap();
+    run(&mut h, "layout.update", json!({"layout": li, "element": text, "x": x + 10.0}));
+    run(&mut h, "layout.update", json!({"layout": li, "element": text, "x": x + 20.0}));
+    sketch_on_the_map(&mut h);
+    let map = on_the_map(&h, rect);
+    h.event(key(Key::Z, true, false, Modifiers::COMMAND));
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + 10.0));
+    // Still held, the map is pressed; the key repeats.
+    click(&mut h, map);
+    assert_eq!(crate::inuse::pane(h.state()), Pane::View);
+    h.event(key(Key::Z, true, true, Modifiers::COMMAND));
+    steps(&mut h);
+    assert_eq!(h.state().map.sketch_len(), 2, "the map's sketch keeps its vertices");
+    assert_eq!(element_x(&h, text), Some(x), "the repeat undid the project's change");
+    h.event(key(Key::Z, false, false, Modifiers::COMMAND));
+    steps(&mut h);
+}
+
+#[test]
+fn ctrl_d_held_from_the_map_doesnt_duplicate_the_layouts_element_after_a_press_on_it() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let count = |h: &Harness<'static, RustGisApp>| {
+        let li = h.state().session.active_layout.unwrap();
+        h.state().session.project.layouts.get(li).map(|l| l.elements.len())
+    };
+    let before = count(&h);
+    let map = on_the_map(&h, rect);
+    click(&mut h, map);
+    assert_eq!(crate::inuse::pane(h.state()), Pane::View);
+    h.state_mut().layout.selected = Some(text);
+    h.event(key(Key::D, true, false, Modifiers::COMMAND));
+    steps(&mut h);
+    assert_eq!(count(&h), before);
+    // Still held, the layout's window is pressed; the key repeats.
+    click(&mut h, rect.center() + egui::vec2(0.0, 40.0));
+    assert_eq!(crate::inuse::pane(h.state()), Pane::Layout);
+    h.state_mut().layout.selected = Some(text);
+    h.event(key(Key::D, true, true, Modifiers::COMMAND));
+    steps(&mut h);
+    assert_eq!(count(&h), before, "the map's held Ctrl+D isn't the layout's");
+    h.event(key(Key::D, false, false, Modifiers::COMMAND));
+    steps(&mut h);
+}
+
+#[test]
+fn each_arrow_of_a_frame_nudges_by_the_pane_it_went_down_in() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let map = on_the_map(&h, rect);
+    let at = rect.center() + egui::vec2(0.0, 40.0);
+    let x = element_x(&h, text).unwrap();
+    let press = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let arrow = |pressed| key(Key::ArrowRight, pressed, false, Modifiers::NONE);
+    // An arrow in the layout's window, then one on the map, in one frame.
+    h.input_mut().events.extend([
+        arrow(true),
+        arrow(false),
+        Event::PointerMoved(map),
+        press(map, true),
+        press(map, false),
+        arrow(true),
+        arrow(false),
+    ]);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + super::NUDGE_MM), "only the layout's arrow nudges");
+    // The other way round: the map's first, then the layout's.
+    h.state_mut().layout.selected = Some(text);
+    h.input_mut().events.extend([
+        arrow(true),
+        arrow(false),
+        Event::PointerMoved(at),
+        press(at, true),
+        press(at, false),
+        arrow(true),
+        arrow(false),
+    ]);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + 2.0 * super::NUDGE_MM), "the layout's arrow nudges");
+}
+
+#[test]
+fn f2_in_the_layouts_window_renames_the_layout() {
+    let (mut h, _) = harness(true);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    press(&mut h, Modifiers::NONE, Key::F2);
+    assert_eq!(h.state().dialogs.open, Some("renameLayout"));
+    // With Model Designer in the main window's view too.
+    h.state_mut().dialogs.open = None;
+    crate::modeldesigner::open(h.state_mut(), None).unwrap();
+    steps(&mut h);
+    assert!(h.state().mb.shown());
+    press(&mut h, Modifiers::NONE, Key::F2);
+    assert_eq!(h.state().dialogs.open, Some("renameLayout"));
+}
+
+#[test]
+fn a_backspace_on_the_map_and_one_over_the_layout_each_act_on_their_own() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    sketch_on_the_map(&mut h);
+    let map = on_the_map(&h, rect);
+    let at = rect.center() + egui::vec2(0.0, 40.0);
+    // A scroll over the map and Backspace there, then, in the same frame, a scroll over the
+    // layout's window and Backspace there.
+    h.input_mut().events.extend([
+        Event::PointerMoved(map),
+        wheel(),
+        key(Key::Backspace, true, false, Modifiers::NONE),
+        key(Key::Backspace, false, false, Modifiers::NONE),
+        Event::PointerMoved(at),
+        wheel(),
+        key(Key::Backspace, true, false, Modifiers::NONE),
+        key(Key::Backspace, false, false, Modifiers::NONE),
+    ]);
+    steps(&mut h);
+    assert_eq!(h.state().map.sketch_len(), 1, "the map's Backspace took one vertex");
+    assert_eq!(element_x(&h, text), None, "the layout's Backspace deleted its element");
+}
+
+#[test]
+fn with_model_designer_in_view_the_layouts_window_inside_the_app_keeps_its_keys() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let x = element_x(&h, text).unwrap();
+    let li = h.state().session.active_layout.unwrap();
+    run(&mut h, "layout.update", json!({"layout": li, "element": text, "x": x + 10.0}));
+    crate::modeldesigner::open(h.state_mut(), None).unwrap();
+    steps(&mut h);
+    assert!(h.state().mb.shown());
+    click(&mut h, rect.center() + egui::vec2(0.0, 40.0));
+    assert_eq!(crate::inuse::pane(h.state()), Pane::Layout);
+    h.event(key(Key::Z, true, false, Modifiers::COMMAND));
+    h.event(key(Key::Z, false, false, Modifiers::COMMAND));
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x), "Undo is the project's, not the model's");
+    h.event(key(Key::Y, true, false, Modifiers::COMMAND));
+    h.event(key(Key::Y, false, false, Modifiers::COMMAND));
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + 10.0), "so is Redo");
+    h.key_press(Key::F2);
+    steps(&mut h);
+    assert_eq!(h.state().dialogs.open, Some("renameLayout"));
+    h.state_mut().dialogs.open = None;
+    // With a model's step selected, Delete is the layout's too.
+    h.state_mut().mb.selected = Some("step".into());
+    h.state_mut().layout.selected = Some(text);
+    h.key_press(Key::Delete);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), None, "the layout's element is deleted");
+}
+
+use crate::inuse::wheel_for_tests as wheel;
+
+#[test]
+fn a_backspace_held_from_another_pane_doesnt_delete_the_layouts_element() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    crate::inuse::use_for_tests(h.state_mut(), Pane::Other);
+    h.event(key(Key::Backspace, true, false, Modifiers::NONE));
+    steps(&mut h);
+    // In one frame: the wheel over the layout's window, a repeat, and the key let go.
+    h.input_mut().events.extend([
+        Event::PointerMoved(rect.center()),
+        wheel(),
+        key(Key::Backspace, true, true, Modifiers::NONE),
+        key(Key::Backspace, false, false, Modifiers::NONE),
+    ]);
+    steps(&mut h);
+    assert_eq!(crate::inuse::pane(h.state()), Pane::Layout);
+    assert!(element_x(&h, text).is_some(), "the element stays");
+}
+
+#[test]
+fn ctrl_d_held_from_the_map_and_let_go_on_the_layout_doesnt_duplicate() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let count = |h: &Harness<'static, RustGisApp>| {
+        let li = h.state().session.active_layout.unwrap();
+        h.state().session.project.layouts.get(li).map(|l| l.elements.len())
+    };
+    let before = count(&h);
+    let map = on_the_map(&h, rect);
+    click(&mut h, map);
+    h.state_mut().layout.selected = Some(text);
+    h.event(key(Key::D, true, false, Modifiers::COMMAND));
+    steps(&mut h);
+    // In one frame: the wheel over the layout's window, a repeat, and the key let go.
+    h.input_mut().events.extend([
+        Event::PointerMoved(rect.center()),
+        wheel(),
+        key(Key::D, true, true, Modifiers::COMMAND),
+        key(Key::D, false, false, Modifiers::COMMAND),
+    ]);
+    steps(&mut h);
+    assert_eq!(crate::inuse::pane(h.state()), Pane::Layout);
+    assert_eq!(count(&h), before, "the map's held Ctrl+D isn't the layout's");
+}
+
+#[test]
+fn an_arrow_a_shortcut_took_on_the_map_doesnt_take_the_layouts_arrow_with_it() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let map = on_the_map(&h, rect);
+    let x = element_x(&h, text).unwrap();
+    // Alt+Shift+→ (Indent) on the map, then, in the same frame, → in the layout's window.
+    let indent = Modifiers::ALT | Modifiers::SHIFT;
+    h.input_mut().events.extend([
+        Event::PointerMoved(map),
+        wheel(),
+        key(Key::ArrowRight, true, false, indent),
+        key(Key::ArrowRight, false, false, indent),
+        Event::PointerMoved(rect.center()),
+        wheel(),
+        key(Key::ArrowRight, true, false, Modifiers::NONE),
+        key(Key::ArrowRight, false, false, Modifiers::NONE),
+    ]);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + super::NUDGE_MM), "the layout's arrow nudges once");
+}
+
+#[test]
+fn undo_in_the_layouts_window_and_in_model_designer_each_undo_their_own() {
+    let (mut h, text) = harness(false);
+    let rect = layout_in_use(&mut h, text);
+    let x = element_x(&h, text).unwrap();
+    let li = h.state().session.active_layout.unwrap();
+    run(&mut h, "layout.update", json!({"layout": li, "element": text, "x": x + 10.0}));
+    run(&mut h, "layout.update", json!({"layout": li, "element": text, "x": x + 20.0}));
+    crate::modeldesigner::open(h.state_mut(), None).unwrap();
+    // One edit on the canvas to undo: a node duplicated.
+    let node = rustgis_engine::project::ModelNode { id: "in".into(), ..Default::default() };
+    h.state_mut().mb.graph.nodes.push(node);
+    h.state_mut().mb.selected = Some("in".into());
+    assert!(h.state_mut().mb.duplicate_selected());
+    steps(&mut h);
+    let canvas = on_the_map(&h, rect);
+    // Undo over Model Designer's canvas, then, in the same frame, Undo in the layout's window.
+    h.input_mut().events.extend([
+        Event::PointerMoved(canvas),
+        wheel(),
+        key(Key::Z, true, false, Modifiers::COMMAND),
+        key(Key::Z, false, false, Modifiers::COMMAND),
+        Event::PointerMoved(rect.center()),
+        wheel(),
+        key(Key::Z, true, false, Modifiers::COMMAND),
+        key(Key::Z, false, false, Modifiers::COMMAND),
+    ]);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + 10.0), "the project's last change alone is undone");
+    assert_eq!(h.state().mb.graph.nodes.len(), 1, "and the canvas's duplicate");
+}
+
+#[test]
+fn a_shortcut_of_the_users_that_sets_a_tool_works_in_the_layouts_window() {
+    let (mut h, _) = harness(true);
+    let chord = crate::keymap::Chord::parse("Mod+T").unwrap();
+    assert!(h.state_mut().ui.keymap.assign(chord, "tool.set", json!({"tool": "select"})));
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    press(&mut h, Modifiers::COMMAND, Key::T);
+    assert_eq!(h.state().session.tool, rustgis_engine::Tool::Select);
+    // Esc there still stops the layout's tool alone.
+    h.state_mut().layout.navigate = true;
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(!h.state().layout.navigate);
+    assert_eq!(h.state().session.tool, rustgis_engine::Tool::Select, "the map's tool stays");
+}
+
+#[test]
+fn ctrl_d_held_in_model_designer_keeps_duplicating_beside_a_ctrl_y() {
+    let (mut h, _) = harness(false);
+    crate::modeldesigner::open(h.state_mut(), None).unwrap();
+    let node = rustgis_engine::project::ModelNode { id: "in".into(), ..Default::default() };
+    h.state_mut().mb.graph.nodes.push(node);
+    h.state_mut().mb.selected = Some("in".into());
+    steps(&mut h);
+    h.event(key(Key::D, true, false, Modifiers::COMMAND));
+    steps(&mut h);
+    assert_eq!(h.state().mb.graph.nodes.len(), 2);
+    // Still held, it repeats as Ctrl+Y is pressed, in one frame.
+    h.input_mut().events.extend([key(Key::D, true, true, Modifiers::COMMAND), key(Key::Y, true, false, Modifiers::COMMAND)]);
+    steps(&mut h);
+    assert_eq!(h.state().mb.graph.nodes.len(), 3, "the repeat duplicated again");
+    h.event(key(Key::D, false, false, Modifiers::COMMAND));
+    steps(&mut h);
+}
