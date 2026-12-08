@@ -230,10 +230,12 @@ claude mcp add rustgis -- rustgis-cli mcp --sample
 ```
 
 The private server starts at Ask. Use `--access project` to use the saved project's folder
-or `--access full` for Full access. It refuses actions that need interactive approval. It can
-start a new project or load the sample in its own session at any level. Use `--save <path>` to
-save the project when the client disconnects or stops the server (SIGTERM or SIGINT on Unix,
-Ctrl+C on Windows). A session started empty without input options saves only after a project change.
+or `--access full` for Full access. The older `--yes` still works, with the file checks of
+`--access full`. The server refuses actions that need interactive approval, and the error says
+what held the call back and what lets it run (such as `"qgisStyle": false` for Add Data).
+See [What the agent may do](mcp.md#what-the-agent-may-do). It can start a new project or load the
+sample in its own session at any level. Use `--save <path>` to save the project when the client
+disconnects or stops the server (SIGTERM or SIGINT on Unix, Ctrl+C on Windows). A session started empty without input options saves only after a project change.
 The path must be a new `.rgis` file, or the project `--project` opened.
 
 To use the already-open desktop project instead, enable its MCP Relay and register

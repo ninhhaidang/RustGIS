@@ -2076,6 +2076,40 @@ fn mcp_access_levels_allow_replacing_a_private_project() {
     }
 }
 
+/// The standalone server can't ask for approval, so at Full access (and with the legacy --yes) a
+/// local GeoTIFF and a new project file go through, as in `rustgis-cli run`; what still asks says
+/// which file held it back and what lets it run (#3985).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mcp_full_access_opens_local_rasters_and_saves_projects() {
+    use rustgis_engine::policy::AssistantAccess;
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data");
+    let dir = tempfile::tempdir().unwrap();
+    let (dem, gpkg) = (dir.path().join("dem.tif"), dir.path().join("sample.gpkg"));
+    std::fs::copy(data.join("dem.tif"), &dem).unwrap();
+    std::fs::copy(data.join("sample.gpkg"), &gpkg).unwrap();
+    // A sidecar of the raster's base name, in another case, is one of its files.
+    std::fs::write(dir.path().join("DEM.TIF.AUX.XML"), "<PAMDataset/>").unwrap();
+    let full = mcp::Server { access_level: Some(AssistantAccess::Full), ..mcp::Server::default() };
+    for server in [full, mcp::Server::new(true)] {
+        let mut s = sample();
+        let mut run =
+            |command: &str, params: Value| call_tool(&server, &mut s, "run_command", json!({"command": command, "params": params}));
+        let (err, text) = run("layer.addData", json!({"path": dem, "qgisStyle": false}));
+        assert!(!err, "{text}");
+        let saved = dir.path().join(format!("new-{}.rgis", server.allow_access));
+        let (err, text) = run("project.saveAs", json!({"path": saved}));
+        assert!(!err && saved.is_file(), "{text}");
+        let (err, text) = run("project.save", Value::Null);
+        assert!(!err, "{text}");
+        // A style beside the file may name pictures anywhere: refused, naming the file and the way out.
+        let (err, text) = run("layer.addData", json!({"path": gpkg}));
+        assert!(err && text.contains("sample.gpkg") && text.contains("\"qgisStyle\": false"), "{text}");
+        let (err, text) = run("layer.addData", json!({"path": gpkg, "qgisStyle": false}));
+        assert!(!err, "{text}");
+    }
+}
+
 #[test]
 fn mcp_serves_the_docs() {
     let (server, mut s) = (mcp::Server::default(), sample());

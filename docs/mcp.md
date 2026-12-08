@@ -77,7 +77,9 @@ Then ask, for example:
 - "Which 5 countries have the largest GDP? Show them on the map."
 - "Buffer the cities by 200 km, colour the result by population and show me the map."
 - "Load ~/data/parcels.geojson, label the parcels with their owner and export the map to
-  parcels.png." (this reads and writes files, so it needs `--yes`)
+  parcels.png." (this reads and writes files, so it needs `--access full`, or `--access project`
+  for files in the saved project's folder; the agent adds the file with `"qgisStyle": false`, see
+  [What the agent may do](#what-the-agent-may-do))
 
 ## Managing the open desktop app
 
@@ -390,14 +392,22 @@ per result. Read large documentation results in sections or continue with `next_
 
 The standalone stdio server starts at **Ask**. Choose a level with `--access ask`,
 `--access project` or `--access full`. Start it with `--project path/to/atlas.rgis` to give
-Project folder a saved project. The standalone server returns an error wherever the level
-requires interactive approval. It can start a new project or load the sample in its own session at
-any level. Use the desktop relay to approve requests to replace the open desktop project.
+Project folder a saved project. At Full access, adding a local file with `"qgisStyle": false`,
+when RustGIS can list the files its read opens in advance (a GeoTIFF with its `.aux.xml`, world
+file and `.prj`, a CSV, a GeoJSON, a GeoPackage), and saving to a new `.rgis`, or to the open
+project's own, run without approval, as in `rustgis-cli run`. Without `"qgisStyle": false`, Add
+Data also reads a QGIS style (`.qml`) beside the file, and a style can name pictures anywhere, so
+it asks. A save that would replace another existing file asks. The standalone server can't ask
+for approval, so it returns an error wherever the level still requires it. The error says what
+held the call back and what lets it run. At Full access it names the file when RustGIS can
+identify it (not, for example, a raster in a folder of more than 10,000 entries). For a style beside the file, it
+says to pass `"qgisStyle": false`. It can start a new project or load the sample in its own
+session at any level. Use the desktop relay to approve requests to replace the open desktop project.
 
-The existing standalone `--yes` option still grants file, network and plugin access in a
-private session, subject to the protected-path and SQL checks. It keeps the original restrictions
-on automation and app settings. `ui.*` commands that open panes and dialogs are unavailable
-to MCP tools.
+The older standalone `--yes` option still works. It grants file, network and plugin access in a
+private session with the same file and SQL checks as `--access full`, and keeps the original
+restrictions on automation and app settings. Use `--access full` for new registrations. `ui.*`
+commands that open panes and dialogs are unavailable to MCP tools.
 
 Installed [plugins](plugins.md) load first, as with the other subcommands (`--no-plugins` skips
 them). Notes such as "MCP server ready" go to standard error; standard output carries only the

@@ -1,13 +1,38 @@
 //! Full access still asks before accessing app-managed files or files used to load a plugin.
 
+use super::decide::Held;
 use super::plan::Node;
+use crate::cmd::Unlisted;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-pub(super) fn uses_protected_files(node: &Node, roots: &std::cell::OnceCell<Option<Vec<PathBuf>>>) -> bool {
-    let Some(paths) = &node.file_places else { return true };
-    let Some(roots) = roots.get_or_init(protected_roots) else { return true };
-    paths.iter().any(|path| path.as_os_str().is_empty() || touches_root(path, roots))
+/// What holds a file operation back at Full access, if anything. The path the call names is
+/// checked first, by its spelling and where it leads, whether or not a file is there; another
+/// file found with it (a sidecar) is named by that path, not its own name.
+pub(super) fn held_place<'a>(node: &'a Node, roots: &std::cell::OnceCell<Option<Vec<PathBuf>>>) -> Held<'a> {
+    let listed = node.file_places.as_deref().filter(|paths| !paths.iter().any(|path| path.as_os_str().is_empty()));
+    // Without the roots, a call that names a file isn't told anything about it.
+    let Some(roots) = roots.get_or_init(protected_roots) else {
+        return if listed.is_some() || node.file_given.is_some() { Held::UnknownRoots } else { Held::Unlisted(&node.unlisted) };
+    };
+    // Without a style, Add Data would read these: checked so the refusal doesn't suggest that.
+    let style = match &node.unlisted {
+        Unlisted::Style { files: Some(files), .. } => Some(files.as_slice()),
+        _ => None,
+    };
+    let given = node.file_given.as_deref();
+    let found = |answer: Option<bool>| {
+        given.filter(|path| in_root(path, roots) == answer).map(|path| (path, false)).or_else(|| {
+            let path = listed.or(style).unwrap_or_default().iter().find(|path| in_root(path, roots) == answer)?;
+            Some(given.map_or((path.as_path(), false), |given| (given, given != path)))
+        })
+    };
+    match (found(Some(true)), found(None)) {
+        (Some((path, with)), _) => Held::Protected { path, with },
+        (None, Some((path, with))) => Held::Unresolved { path, with },
+        (None, None) if listed.is_some() => Held::No,
+        (None, None) => Held::Unlisted(&node.unlisted),
+    }
 }
 
 fn protected_roots() -> Option<Vec<PathBuf>> {
@@ -28,16 +53,19 @@ fn protected_roots() -> Option<Vec<PathBuf>> {
         })
 }
 
-/// A path can enter a protected folder and leave again through a link. Check its spelling
-/// as well as the resolved location and its existing ancestors.
-fn touches_root(path: &Path, roots: &[PathBuf]) -> bool {
-    let Ok(absolute) = std::path::absolute(path) else { return true };
+/// Whether `path` is in a protected root. A path can enter a protected folder and leave again
+/// through a link: its spelling is checked as well as the resolved location and its existing
+/// ancestors. `None` when it can't be resolved to tell (a dangling link, an unreadable path):
+/// such a path still needs a review, but isn't known to be in a root.
+fn in_root(path: &Path, roots: &[PathBuf]) -> Option<bool> {
+    let absolute = std::path::absolute(path).ok()?;
     let under_root = |place: &Path| roots.iter().any(|root| place.starts_with(root));
-    if under_root(&absolute) {
-        return true;
+    if under_root(&absolute)
+        || absolute.ancestors().skip(1).filter_map(|parent| parent.canonicalize().ok()).any(|parent| under_root(&parent))
+    {
+        return Some(true);
     }
-    let Some(place) = resolved(&absolute) else { return true };
-    under_root(&place) || absolute.ancestors().skip(1).filter_map(|parent| parent.canonicalize().ok()).any(|parent| under_root(&parent))
+    resolved(&absolute).map(|place| under_root(&place))
 }
 
 /// Resolves existing ancestors and links. A dangling link, an unreadable path, or a missing

@@ -340,6 +340,10 @@ pub(crate) struct Node {
     pub(super) targets: Vec<Target>,
     pub(super) places: Vec<Value>,
     pub(super) file_places: Option<Vec<std::path::PathBuf>>,
+    /// The file the call names ([`crate::cmd::Inputs::file_given`]).
+    pub(super) file_given: Option<std::path::PathBuf>,
+    /// Why `file_places` is `None` ([`crate::cmd::Inputs::unlisted`]).
+    pub(super) unlisted: crate::cmd::Unlisted,
     pub(super) display: ReviewDetail,
     pub(super) children: Vec<Node>,
     pub(super) item: Option<(&'static str, String, bool, Value)>,
@@ -632,6 +636,8 @@ impl<'a> Builder<'a> {
             targets: Vec::new(),
             places: Vec::new(),
             file_places: None,
+            file_given: None,
+            unlisted: crate::cmd::Unlisted::Unknown,
             display: ReviewDetail { operation: String::new(), targets: Vec::new(), places: Vec::new() },
             children: Vec::new(),
             item: None,
@@ -914,7 +920,11 @@ impl<'a> Builder<'a> {
             if let Some(inputs) = selected {
                 let inputs = match inputs {
                     Ok(inputs) => inputs,
-                    Err(_) if !self.strict => crate::cmd::Inputs::unresolved(),
+                    Err(e) if !self.strict => {
+                        let mut inputs = crate::cmd::Inputs::unresolved();
+                        inputs.unlisted = crate::cmd::Unlisted::Refused(e);
+                        inputs
+                    }
                     Err(e) => return Err(e.into()),
                 };
                 if self.strict && inputs.unresolved {
@@ -929,6 +939,17 @@ impl<'a> Builder<'a> {
                         self.charge(&path.to_string_lossy())?;
                     }
                     n.file_places = inputs.file_places;
+                    if let crate::cmd::Unlisted::Style { files: Some(files), .. } = &inputs.unlisted {
+                        for path in files {
+                            self.charge(&path.to_string_lossy())?;
+                        }
+                    }
+                }
+                // Why the files aren't listed holds for an unresolved call too (its resolver's
+                // refusal); a wired call's paths are known only when it runs.
+                if n.wires.is_empty() {
+                    n.file_given = inputs.file_given;
+                    n.unlisted = inputs.unlisted;
                 }
                 let uses_default = inputs.uses_default;
                 for name in inputs.future_layers {

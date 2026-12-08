@@ -20,86 +20,132 @@ pub(super) struct DecisionContext {
 }
 
 impl DecisionContext {
-    fn file_access_needs_approval(&self, _node: &Node) -> bool {
+    /// What holds a file operation back at Full access ([`super::protected_files::held_place`]).
+    fn held<'n>(&self, _node: &'n Node) -> Held<'n> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            super::protected_files::uses_protected_files(_node, &self.protected_roots)
+            super::protected_files::held_place(_node, &self.protected_roots)
         }
         #[cfg(target_arch = "wasm32")]
-        false
+        Held::No
     }
+}
+
+/// What holds a file operation back at Full access.
+// The browser binds no files, so there only `No` is made ([`DecisionContext::held`]).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Held<'a> {
+    No,
+    /// The files it reads or writes can't all be listed before it runs, for this reason.
+    Unlisted(&'a crate::cmd::Unlisted),
+    /// The app's own folders couldn't be listed.
+    UnknownRoots,
+    /// `path`, or with `with` a file read or written with it, is in, or links into, the app's
+    /// settings, data or plugin folders.
+    Protected {
+        path: &'a std::path::Path,
+        with: bool,
+    },
+    /// The same, for a file that couldn't be resolved to tell.
+    Unresolved {
+        path: &'a std::path::Path,
+        with: bool,
+    },
+}
+
+/// Which check made a step ask: its refusal states this reason and no other ([`unasked`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Why<'n> {
+    Runs,
+    /// This caller's access level asks for the effect; a higher one may run it.
+    Level(Effect),
+    /// The effect asks at this caller's level and at Full access.
+    Always(Effect),
+    /// It uses saved connections, sign-ins or keys.
+    Connection,
+    /// It writes the command log or saved sources, or runs SQL.
+    LogOrSql,
+    /// Its files ([`Held`]).
+    Files(Held<'n>),
+    /// The caller may not run it at all ([`refusal`]).
+    Denied,
+}
+type Verdict<'n> = (Decision, Why<'n>);
+/// The strictest verdict; the first of equals keeps its reason.
+fn strictest<'n>(verdicts: impl Iterator<Item = Verdict<'n>>) -> Verdict<'n> {
+    verdicts.fold((Decision::Allow, Why::Runs), |worst, v| if v.0 > worst.0 { v } else { worst })
 }
 
 /// The one permission table. A new effect requires an explicit disposition here.
 pub(super) fn decide(s: &Session, scope: &Scope, node: &Node, context: &DecisionContext) -> Result<Decision, String> {
+    verdict(s, scope, node, context).map(|(d, _)| d)
+}
+/// [`decide`]'s decision with the reason for it.
+fn verdict<'n>(s: &Session, scope: &Scope, node: &'n Node, context: &DecisionContext) -> Result<Verdict<'n>, String> {
     // Base access refusal supplies actionable guidance even for an attached read-only caller.
     // An admitted operation still checks live settings and its captured load before any work.
-    let d = kind(s, &scope.kind, node, context);
-    if d == Decision::Deny {
+    let v = kind(s, &scope.kind, node, context);
+    if v.0 == Decision::Deny {
         return Err(refusal(s, &scope.kind, node));
     }
     scope.check(node.effects)?;
     node.current()?;
-    Ok(d)
+    Ok(v)
 }
 /// Applies one table to the current principal and its narrowing intersections.
-fn kind(s: &Session, k: &Kind, node: &Node, context: &DecisionContext) -> Decision {
+fn kind<'n>(s: &Session, k: &Kind, node: &'n Node, context: &DecisionContext) -> Verdict<'n> {
     use Decision::*;
     use Effect::*;
+    let (runs, denied) = ((Allow, Why::Runs), (Deny, Why::Denied));
     match k {
-        Kind::User => Allow,
+        Kind::User => runs,
         Kind::Peer => {
             if node.effects.contains(Replaces) && !node.effects.contains(Files) {
-                Allow
+                runs
             } else {
-                Deny
+                denied
             }
         }
         Kind::Assistant(access) => at_level(s, *access, node, context, false),
         Kind::Agent { access: AgentAccess::Level(access), users_project, actor } => {
             if node.effects.contains(History) && !owns_history(s, node, *users_project, actor.as_deref()) {
-                Deny
+                denied
             } else {
                 at_level(s, *access, node, context, !users_project)
             }
         }
-        Kind::Agent { access: AgentAccess::Full, .. } => Allow,
-        Kind::Agent { access, users_project, actor } => node
-            .effects
-            .iter()
-            .map(|e| match e {
-                Edits => Allow,
-                Files | Network | Plugin => match access {
-                    AgentAccess::Refuse => Deny,
-                    AgentAccess::Review => Ask,
-                    AgentAccess::CliYes if full_access_asks(node.id()) || e == Files && context.file_access_needs_approval(node) => Ask,
-                    AgentAccess::Allow | AgentAccess::CliYes | AgentAccess::Full => Allow,
-                    AgentAccess::Level(level) => at_level(s, *level, node, context, !users_project),
+        Kind::Agent { access: AgentAccess::Full, .. } => runs,
+        Kind::Agent { access, users_project, actor } => strictest(node.effects.iter().map(|e| match e {
+            Edits => runs,
+            Files | Network | Plugin => match access {
+                AgentAccess::Refuse => denied,
+                AgentAccess::Review => (Ask, Why::Level(e)),
+                AgentAccess::CliYes if full_access_asks(node.id()) => (Ask, Why::LogOrSql),
+                AgentAccess::CliYes if e == Files => match context.held(node) {
+                    Held::No => runs,
+                    held => (Ask, Why::Files(held)),
                 },
-                Automation | Reserved | Unreviewed => Deny,
-                Replaces => {
-                    if *users_project {
-                        Deny
-                    } else {
-                        Allow
-                    }
-                }
-                History if owns_history(s, node, *users_project, actor.as_deref()) => Allow,
-                History => Deny,
-            })
-            .max()
-            .unwrap_or(Allow),
+                AgentAccess::Allow | AgentAccess::CliYes | AgentAccess::Full => runs,
+                AgentAccess::Level(level) => at_level(s, *level, node, context, !users_project),
+            },
+            Automation | Reserved | Unreviewed => denied,
+            Replaces if *users_project => denied,
+            Replaces => runs,
+            History if owns_history(s, node, *users_project, actor.as_deref()) => runs,
+            History => denied,
+        })),
         Kind::Item { within, .. } => {
             let own = node.effects.iter().any(|e| !matches!(e, Edits | History))
                 || match &node.op {
                     Op::Tool(pin) => super::effects::imported("gp.run", &serde_json::json!({"tool":pin.spec().id,"params":node.params})),
                     _ => super::effects::imported(node.id(), &node.params),
                 };
-            if own { Deny } else { kind(s, within, node, context) }
+            if own { denied } else { kind(s, within, node, context) }
         }
         Kind::Plugin { pin, within } => {
             if is_plugin_blocked_database_command(node.id()) {
-                return Deny;
+                return denied;
             }
             let m = &pin.0.manifest;
             let own = node.effects.iter().all(|e| match e {
@@ -113,22 +159,23 @@ fn kind(s: &Session, k: &Kind, node: &Node, context: &DecisionContext) -> Decisi
                 Automation | Reserved | Replaces | History | Unreviewed => false,
             });
             if !own {
-                return Deny;
+                return denied;
             }
             // Approval of this plugin admits its manifest's host requests. Item restrictions
             // remain an intersection; the outer caller cannot grant an imported item authority.
             /// Retains imported-item restrictions inside an approved plugin manifest.
-            fn item(s: &Session, k: &Kind, n: &Node, context: &DecisionContext) -> Decision {
+            fn item<'n>(s: &Session, k: &Kind, n: &'n Node, context: &DecisionContext) -> Verdict<'n> {
                 match k {
                     Kind::Item { .. } => kind(s, k, n, context),
                     Kind::Plugin { within, .. } => item(s, within, n, context),
-                    _ => Allow,
+                    _ => (Decision::Allow, Why::Runs),
                 }
             }
             item(s, within, node, context)
         }
     }
 }
+
 /// Agents take back only their own top step in a shared project.
 fn owns_history(s: &Session, node: &Node, users_project: bool, actor: Option<&str>) -> bool {
     if users_project && actor.is_none() {
@@ -139,7 +186,7 @@ fn owns_history(s: &Session, node: &Node, users_project: bool, actor: Option<&st
 }
 
 /// The same dispositions apply wherever the user chooses an access level.
-fn at_level(s: &Session, access: AssistantAccess, node: &Node, context: &DecisionContext, private_project: bool) -> Decision {
+fn at_level<'n>(s: &Session, access: AssistantAccess, node: &'n Node, context: &DecisionContext, private_project: bool) -> Verdict<'n> {
     use Decision::*;
     use Effect::*;
     let full = access == AssistantAccess::Full;
@@ -148,32 +195,39 @@ fn at_level(s: &Session, access: AssistantAccess, node: &Node, context: &Decisio
         (access == AssistantAccess::ProjectFolder && node.effects.contains(Files)).then(|| s.assistant_project_folder().ok()).flatten();
     #[cfg(target_arch = "wasm32")]
     let folder: Option<std::path::PathBuf> = None;
-    if (full || folder.is_some()) && node.id().starts_with("connection.") && !node.effects.contains(Unreviewed) {
-        return Ask;
-    }
-    if (full || folder.is_some())
-        && node.effects.contains(Files)
-        && !node.effects.contains(Unreviewed)
-        && (full_access_asks(node.id()) || context.file_access_needs_approval(node))
-    {
-        return Ask;
-    }
     let in_folder = folder.as_deref().is_some_and(|folder| super::folder::stays_inside(s, node, folder));
-    node.effects
-        .iter()
-        .map(|e| match e {
-            Edits | History => Allow,
-            Files if in_folder => Allow,
-            Files | Network | Plugin | Automation if full && !full_access_asks(node.id()) => Allow,
-            Files | Network if full => Ask,
-            Reserved if full && full_access_runs(node.id()) => Allow,
-            Files | Network => Remember,
-            Replaces if private_project => Allow,
-            Plugin | Automation | Reserved | Replaces => Ask,
-            Unreviewed => Deny,
-        })
-        .max()
-        .unwrap_or(Allow)
+    let by_effect = strictest(node.effects.iter().map(|e| match e {
+        Edits | History => (Allow, Why::Runs),
+        Files if in_folder => (Allow, Why::Runs),
+        Files | Network | Plugin | Automation if full && !full_access_asks(node.id()) => (Allow, Why::Runs),
+        Files | Network if full => (Ask, Why::LogOrSql),
+        Reserved if full && full_access_runs(node.id()) => (Allow, Why::Runs),
+        Files | Network => (Remember, Why::Level(e)),
+        Replaces if private_project => (Allow, Why::Runs),
+        Plugin | Automation if !full => (Ask, Why::Level(e)),
+        Reserved if full_access_runs(node.id()) => (Ask, Why::Level(e)),
+        Plugin | Automation | Reserved | Replaces => (Ask, Why::Always(e)),
+        Unreviewed => (Deny, Why::Denied),
+    }));
+    if (full || folder.is_some()) && node.id().starts_with("connection.") && !node.effects.contains(Unreviewed) {
+        return (Ask, Why::Connection);
+    }
+    // A step that asks at every level says that, not what else holds it back.
+    if matches!(by_effect.1, Why::Always(_) | Why::Denied) {
+        return by_effect;
+    }
+    if (full || folder.is_some()) && node.effects.contains(Files) && !node.effects.contains(Unreviewed) {
+        if full_access_asks(node.id()) {
+            return (Ask, Why::LogOrSql);
+        }
+        // Only Full access is told which file: below it every file it reads or writes may ask.
+        match context.held(node) {
+            Held::No => {}
+            held if full => return (Ask, Why::Files(held)),
+            _ => return (Ask, Why::Level(Files)),
+        }
+    }
+    by_effect
 }
 
 /// Names the strongest external effect for an approval/refusal.
@@ -197,6 +251,84 @@ pub(super) fn reason(effects: Effects) -> &'static str {
         "this operation needs your approval"
     }
 }
+/// Why an operation that asks was not run where nothing can ask for approval (the standalone MCP
+/// server, a run with no approval to consume): the step that asks, the check that held it back
+/// ([`Why`]), and what lets it run (#3985).
+pub(super) fn unasked(s: &Session, scope: &Scope, root: &Node, context: &DecisionContext) -> String {
+    /// The deepest step of `n` that doesn't run as it is: a script's or a task's line, not the script.
+    fn asking<'a>(s: &Session, scope: &Scope, n: &'a Node, context: &DecisionContext) -> Option<&'a Node> {
+        n.children
+            .iter()
+            .find_map(|c| asking(s, scope, c, context))
+            .or_else(|| (decide(s, scope, n, context).ok() != Some(Decision::Allow)).then_some(n))
+    }
+    /// The principal an imported item or a plugin narrows: whose way out the refusal names.
+    fn principal(k: &Kind) -> &Kind {
+        match k {
+            Kind::Item { within, .. } | Kind::Plugin { within, .. } => principal(within),
+            other => other,
+        }
+    }
+    let node = asking(s, scope, root, context).unwrap_or(root);
+    let why = match verdict(s, scope, node, context) {
+        Ok((_, why)) => why,
+        Err(refused) => return refused,
+    };
+    // The way out names what this caller has: a standalone server's options, or the app's settings.
+    let way_out = match principal(&scope.kind) {
+        Kind::Agent { users_project: false, .. } => ("run it in the RustGIS app or with rustgis-cli run", "--access full"),
+        Kind::Agent { .. } => ("run it yourself in RustGIS", "Connected agent access at Full access"),
+        _ => ("run it yourself in RustGIS", "the assistant's Full access"),
+    };
+    let line = node.line.map(|line| format!("line {line}: ")).unwrap_or_default();
+    format!("{line}'{}' was not run: {}. This call can't ask for your approval", node.id(), why_text(why, way_out))
+}
+
+/// The words for a [`Why`], with the caller's way out: what it may do itself, and its Full access.
+fn why_text(why: Why<'_>, (yourself, full_level): (&str, &str)) -> String {
+    use crate::cmd::Unlisted;
+    let effect = |e| reason(Effects::NONE.with(e));
+    match why {
+        // Full access still asks for some steps, so this doesn't promise it runs this one.
+        Why::Level(e) => {
+            format!("{}, and this caller's access level asks you first; {yourself}, or see whether {full_level} runs it", effect(e))
+        }
+        Why::Always(e) => format!("{}; {yourself}", effect(e)),
+        Why::Runs | Why::Denied => format!("{}; {yourself}", reason(Effects::NONE)),
+        Why::Connection => format!("it uses saved connections, sign-ins or keys, which only you manage; {yourself}"),
+        Why::LogOrSql => {
+            format!("it writes the command log or saved sources, or runs SQL whose files can't be listed before it runs; {yourself}")
+        }
+        Why::Files(Held::Unlisted(Unlisted::Style { path, files: Some(_) })) => format!(
+            "a QGIS style (.qml) beside {} would be read too, and the pictures a style names may be anywhere on this computer; add it with \"qgisStyle\": false to leave the style unread",
+            path.display()
+        ),
+        Why::Files(Held::Unlisted(Unlisted::Replaces(path))) => {
+            format!("{} already exists and isn't the open project's file; save to a new file, or {yourself}", path.display())
+        }
+        Why::Files(Held::Unlisted(Unlisted::Unchecked(path))) => {
+            format!("RustGIS couldn't check {} against the open project's file; save to another file, or {yourself}", path.display())
+        }
+        Why::Files(Held::Unlisted(Unlisted::Refused(refused))) => refused.clone(),
+        Why::Files(Held::No | Held::Unlisted(Unlisted::Unknown | Unlisted::Style { .. })) => {
+            format!("RustGIS can't list every file it would read or write before it runs; {yourself}")
+        }
+        Why::Files(Held::UnknownRoots) => {
+            format!("RustGIS couldn't list its own settings and plugin folders to check the files against; {yourself}")
+        }
+        Why::Files(Held::Protected { path, with }) => format!(
+            "{}{} is in, or links into, RustGIS's own settings, data or plugin folders; use a file outside them, or {yourself}",
+            if with { "a file it reads or writes with " } else { "" },
+            path.display()
+        ),
+        Why::Files(Held::Unresolved { path, with }) => format!(
+            "RustGIS couldn't resolve {}{} to check it against its own settings, data and plugin folders; use another file, or {yourself}",
+            if with { "a file it reads or writes with " } else { "" },
+            path.display()
+        ),
+    }
+}
+
 /// Explains denial without exposing private source or account equality data.
 fn refusal(s: &Session, k: &Kind, n: &Node) -> String {
     match k {
@@ -293,4 +425,62 @@ fn is_plugin_blocked_database_command(id: &str) -> bool {
             | "sql.schema"
             | "layer.addSql"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::Unlisted;
+
+    /// Each reason a decision can give ([`Why`]) gets words that name it, and no other reason's.
+    #[test]
+    fn decide_refusal_text_names_each_reason() {
+        let path = std::path::Path::new("C:/data/dem.tif");
+        let style = Unlisted::Style { path: path.into(), files: Some(vec![path.into()]) };
+        let unlistable_style = Unlisted::Style { path: path.into(), files: None };
+        let replaces = Unlisted::Replaces(path.into());
+        let unchecked = Unlisted::Unchecked(path.into());
+        let refused = Unlisted::Refused("this project hasn't been saved yet; use Save As".into());
+        let way_out = ("run it yourself", "Full access");
+        let cases: Vec<(Why<'_>, &str)> = vec![
+            (
+                Why::Level(Effect::Files),
+                "reads or writes files on this computer, and this caller's access level asks you first; run it yourself, or see whether Full access runs it",
+            ),
+            (Why::Level(Effect::Network), "connects to an address on the internet, and this caller's access level asks you first"),
+            (Why::Always(Effect::Reserved), "it is reserved to you"),
+            (Why::Always(Effect::Replaces), "it replaces the open project; run it yourself"),
+            (Why::Always(Effect::Plugin), "it runs a plugin's code"),
+            (Why::Connection, "saved connections, sign-ins or keys"),
+            (Why::LogOrSql, "the command log or saved sources, or runs SQL"),
+            (Why::Files(Held::Unlisted(&Unlisted::Unknown)), "can't list every file it would read or write"),
+            (Why::Files(Held::Unlisted(&style)), "add it with \"qgisStyle\": false"),
+            (Why::Files(Held::Unlisted(&unlistable_style)), "can't list every file it would read or write"),
+            (Why::Files(Held::Unlisted(&replaces)), "dem.tif already exists and isn't the open project's file"),
+            (Why::Files(Held::Unlisted(&unchecked)), "couldn't check C:/data/dem.tif against the open project's file"),
+            (Why::Files(Held::Unlisted(&refused)), "this project hasn't been saved yet; use Save As"),
+            (Why::Files(Held::UnknownRoots), "couldn't list its own settings and plugin folders"),
+            (Why::Files(Held::Protected { path, with: false }), "C:/data/dem.tif is in, or links into, RustGIS's own settings"),
+            (Why::Files(Held::Protected { path, with: true }), "a file it reads or writes with C:/data/dem.tif is in, or links into"),
+            (Why::Files(Held::Unresolved { path, with: false }), "couldn't resolve C:/data/dem.tif to check it"),
+            (Why::Files(Held::Unresolved { path, with: true }), "couldn't resolve a file it reads or writes with C:/data/dem.tif"),
+        ];
+        let phrases = [
+            "asks you first",
+            "reserved to you",
+            "already exists",
+            "qgisStyle",
+            "is in, or links into",
+            "couldn't resolve",
+            "can't list every file",
+        ];
+        for (why, expected) in cases {
+            let text = why_text(why, way_out);
+            assert!(text.contains(expected), "{why:?}: {text}");
+            // No other reason's words slip in.
+            for phrase in phrases.iter().filter(|phrase| !expected.contains(*phrase)) {
+                assert!(!text.contains(phrase), "{why:?} also says {phrase:?}: {text}");
+            }
+        }
+    }
 }
