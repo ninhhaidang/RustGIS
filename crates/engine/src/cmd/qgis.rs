@@ -2940,6 +2940,7 @@ pub(crate) fn with_style_text(s: &mut Session, p: &Value, add: impl FnOnce(&mut 
     if let Some(answer) = result.as_object_mut() {
         answer.insert("qgisStyle".into(), style);
     }
+    super::raster::refresh_file_rgb(s, &mut result);
     Ok(result)
 }
 

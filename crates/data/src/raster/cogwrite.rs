@@ -1577,8 +1577,7 @@ impl<'a, W: Write + Seek> TileStream<'a, W> {
         r.white_is_zero = self.plan.white_is_zero;
         r.sample_bits = t.sample_bits;
         for (b, tb) in r.bands.iter_mut().zip(&t.bands) {
-            b.name.clone_from(&tb.name);
-            b.wavelength = tb.wavelength;
+            b.copy_identity_from(tb);
         }
         Ok((info, Some(r)))
     }

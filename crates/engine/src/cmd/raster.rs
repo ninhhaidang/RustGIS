@@ -104,7 +104,7 @@ pub fn commands() -> Vec<C> {
             .when(need_raster)
             .params(r#"{"layer"?, "path": "*.acv (a Photoshop curves file of the layer's composite, red, green and blue curves; a channel without a curve is the straight line)"}"#),
         C::new("raster.setDefaultStyle", "Save as Default Raster Style", "Style › Rendering", set_default_style).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)).view().params(
-            r#"{"fromLayer"?: bool (the active or named layer's colour ramp stretch; the settings apply to every raster added later that would be a grey stretch, opened files and analysis results alike), "layer"?, "ramp"?, "invert"?: bool, "stretch"?: "none"|"minMax"|"percentClip"|"standardDeviation"|"histogramEqualize", "low"?, "high"?: %, "n"?: deviations, "resampling"?: "nearest"|"bilinear", "reset"?: bool (back to the black-to-white grey stretch)}"#,
+            r#"{"fromLayer"?: bool (the active or named layer's colour ramp stretch; the ramp and inversion apply to grey stretches, and stretch and resampling also apply to new file RGB composites), "layer"?, "ramp"?, "invert"?: bool, "stretch"?: "none"|"minMax"|"percentClip"|"standardDeviation"|"histogramEqualize", "low"?, "high"?: %, "n"?: deviations, "resampling"?: "nearest"|"bilinear", "reset"?: bool (back to the black-to-white grey stretch)}"#,
         ),
         C::new("raster.info", "Raster Information", "Data › Information", info).view().when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?}"#),
         C::new("share.exportRaster", "Export Raster", "Data › Information", |s, p| super::exports::write_here(s, p, "share.exportRaster")).export("Export Raster", export_work).view().when(need_exportable).inputs(export_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
@@ -418,9 +418,9 @@ pub(crate) fn add_overlay(s: &mut Session, name: &str, r: raster::Raster, zoom: 
     add_raster_after(s, name, RasterLayer::from_written(r, format!("{name}.tif"), tif), zoom)
 }
 
-/// Sets how rasters added from now on are drawn when they hold a single band of continuous values
-/// (`Session::raster_defaults`): from a layer's colour ramp stretch, from parameters, or both (the
-/// parameters win). With none, it returns the settings as they are.
+/// Sets the defaults for new raster stretches and file RGB composites (`Session::raster_defaults`).
+/// Takes settings from a layer's colour ramp stretch, from parameters, or both (parameters win).
+/// With none, it returns the settings as they are.
 fn set_default_style(s: &mut Session, p: &Value) -> CmdResult {
     let mut d = if b(p, "reset") == Some(true) { RasterDefaults::default() } else { s.raster_defaults.clone() };
     if b(p, "fromLayer") == Some(true) {
@@ -483,6 +483,40 @@ pub(crate) fn add_raster_after(s: &mut Session, name: &str, layer: RasterLayer, 
     add_raster_with_reason(s, name, layer, zoom, None)
 }
 
+/// Adds a raster read from a file, choosing its initial RGB display from the file's metadata.
+pub(crate) fn add_file_raster(
+    s: &mut Session,
+    name: &str,
+    mut layer: RasterLayer,
+    zoom: Option<bool>,
+    reason: Option<crate::notice_text::NoticeText>,
+) -> CmdResult {
+    layer.choose_default_rgb(&s.raster_defaults);
+    let mut result = add_raster_with_reason(s, name, layer, zoom, reason)?;
+    result["rgb"] = Value::Null;
+    refresh_file_rgb(s, &mut result);
+    Ok(result)
+}
+
+/// Reports one-based channel indices in red, green and blue order. A style applied beside
+/// the file can replace the initial mapping before the command returns.
+pub(crate) fn refresh_file_rgb(s: &Session, result: &mut Value) {
+    if result.get("rgb").is_none() {
+        return;
+    }
+    let renderer = result["layer"]
+        .as_u64()
+        .and_then(|id| u32::try_from(id).ok())
+        .and_then(|id| s.map().layer(id))
+        .and_then(|layer| layer.raster.as_ref())
+        .filter(|layer| layer.data.is_some())
+        .map(|layer| &layer.style.renderer);
+    result["rgb"] = match renderer {
+        Some(RasterRenderer::Rgb { red, green, blue }) => json!([red + 1, green + 1, blue + 1]),
+        _ => Value::Null,
+    };
+}
+
 fn add_raster_with_reason(
     s: &mut Session,
     name: &str,
@@ -501,6 +535,8 @@ fn add_raster_with_reason(
         layer.placement = Some(bbox);
         laid = Some(bbox);
     }
+    // File RGB styles already have the default stretch and resampling. Other default styles
+    // can take the default ramp when their renderer is a single-band stretch.
     if let Some(d) = layer.data.clone()
         && s.raster_defaults != RasterDefaults::default()
         && layer.style == RasterStyle::default_for(&d)
@@ -838,7 +874,7 @@ fn add_path_read(
     };
     // A PDF's page, kept so the project opens the same page again.
     rl.subdataset = page.map(str::to_string);
-    add_raster_with_reason(s, &name, rl, None, reason)
+    add_file_raster(s, &name, rl, None, reason)
 }
 
 /// Whether `layer.addData` opens the PDF at `path` as its PDF layers (#3442): a page placed by its
@@ -940,7 +976,7 @@ fn add_pdf_layers(
         };
         rl.subdataset = Some(l.subdataset);
         rl.placement = laid;
-        let id = add_raster_after(s, &l.name, rl, zoom)?["layer"]
+        let id = add_file_raster(s, &l.name, rl, zoom, None)?["layer"]
             .as_u64()
             .and_then(|i| u32::try_from(i).ok())
             .ok_or("the layer wasn't added")?;
@@ -1335,7 +1371,7 @@ pub(crate) fn add_gdal_path(s: &mut Session, p: &Value, path: &str) -> CmdResult
     let mut rl = RasterLayer::from_path(r, full).with_scaled(scaled);
     rl.subdataset = c.subdataset.clone();
     rl.crs = text("crs").map(str::to_string);
-    add_raster(s, &name, rl)
+    add_file_raster(s, &name, rl, None, None)
 }
 
 /// Adds an uploaded or downloaded JPEG 2000 raster, converted by GDAL to a GeoTIFF that the project
@@ -1359,7 +1395,7 @@ fn add_jpeg2000_bytes(s: &mut Session, p: &Value, name: &str, bytes: Vec<u8>, zo
         ));
     }
     let title = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| r.name.clone());
-    add_raster_after(s, &title, RasterLayer::from_bytes(r, file_name, c.tif).with_scaled(scaled), zoom)
+    add_file_raster(s, &title, RasterLayer::from_bytes(r, file_name, c.tif).with_scaled(scaled), zoom, None)
 }
 
 /// Strips directory components from an uploaded/text `fileName`, keeping only a plain file name.
@@ -1670,7 +1706,7 @@ pub(crate) fn add_named_bytes_read(
         let title = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| r.name.clone());
         let mut rl = RasterLayer::from_shared(r, name, bytes).with_scaled(scaled);
         rl.subdataset = page;
-        return add_raster_after(s, &title, rl, zoom);
+        return add_file_raster(s, &title, rl, zoom, None);
     }
     // An MBTiles archive: held in memory and drawn as a tile layer.
     if rustgis_data::mbtiles::is_mbtiles_name(&name) {

@@ -179,6 +179,7 @@ mod tests {
             && n.severity == rustgis_data::diagnostics::Severity::Warning
             && n.text.starts_with("3 resource(s)")));
         assert!(notices.iter().all(|n| !n.text.contains("RGSYNTH_") && n.text != "Deleted 3 features"));
+        assert!(notices.iter().all(|n| n.translated(|key, _| key.into()).is_none_or(|text| !text.contains("RGSYNTH_"))));
         let diagnostic_losses = session.diagnostics.records().into_iter().filter(|r| r.message.starts_with("3 resource(s)")).count();
         assert_eq!(diagnostic_losses, 1);
         let mark = session.notice_mark();
@@ -195,12 +196,11 @@ mod tests {
                 // Seed the bounded channel to exercise overflow without adding more producers.
                 s.notify_counted(None, "{n} advisory", 1);
                 let first = &s.loss_notices[0];
-                let (template, count, text) = (first.template, first.count, first.text.clone());
+                let (template, count) = (first.template, first.count);
                 s.loss_notices.resize_with(crate::MAX_LOSS_NOTICE_KINDS, || crate::LossNotice {
                     code: None,
                     template,
                     count,
-                    text: text.clone(),
                     source: None,
                 });
                 s.notify_counted(Some(LossCode::DroppedLegend), "{n} omitted legends", 2);

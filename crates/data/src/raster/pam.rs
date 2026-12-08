@@ -53,6 +53,7 @@ pub struct PamBand {
     /// The band's number, from 1.
     pub band: usize,
     pub description: Option<String>,
+    pub(crate) colour: Option<BandColour>,
     pub nodata: Option<f64>,
     pub(crate) nodata_exact: Option<super::Exact>,
     pub stats: Option<Stats>,
@@ -75,6 +76,24 @@ pub struct PamBand {
 }
 
 impl PamBand {
+    pub(crate) fn accepts_colour(&self, colour: &super::ColorHint, palette: bool, alpha: Option<usize>) -> bool {
+        match self.colour {
+            Some(BandColour::Gray) => self.band == 1 && !palette && matches!(colour, super::ColorHint::Gray | super::ColorHint::GrayAlpha),
+            Some(BandColour::Alpha) => Some(self.band) == alpha,
+            Some(BandColour::Palette) => self.band == 1 && palette,
+            Some(BandColour::Rgb(_)) => Some(self.band) != alpha,
+            Some(BandColour::Undefined) => true,
+            None => false,
+        }
+    }
+
+    pub fn rgb_channel(&self) -> Option<super::RgbChannel> {
+        match self.colour {
+            Some(BandColour::Rgb(channel)) => Some(channel),
+            _ => None,
+        }
+    }
+
     /// Whether the band gives a scale or an offset at all, even one that changes nothing: a later
     /// document's (a sidecar's) replaces an earlier one's (the file's tag) for the band, as GDAL's
     /// sidecar overrides the file, and a scale of 1 with an offset of 0 says the values are as
@@ -162,6 +181,21 @@ pub const GDAL_METADATA: &str = "its GDAL metadata";
 pub const SIDECAR: &str = "its .aux.xml sidecar";
 
 impl Pam {
+    /// A TIFF or other raster must already represent grey, alpha and palette roles in its
+    /// pixel layout. PAM cannot change that layout.
+    pub fn unapplied_colours(&self, colour: &super::ColorHint, palette: bool, bands: usize, from: &str) -> Option<crate::loss::Note> {
+        let alpha = colour.alpha(bands).map(|(index, _)| index + 1);
+        let mut unapplied = self.bands.iter().filter(|band| band.colour.is_some() && !band.accepts_colour(colour, palette, alpha));
+        let first = unapplied.next()?.band;
+        let count = 1 + unapplied.count();
+        Some(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedValue,
+            format!(
+                "{from}: {count} band colour interpretation(s) disagree with the raster's layout (starting with band {first}) and are left out"
+            ),
+        ))
+    }
+
     /// A document that names nothing, with the reason it was left out.
     pub fn losing(why: String) -> Pam {
         Pam { lost: vec![crate::loss::Note::loss(crate::loss::LossCode::DroppedValue, why)].into(), ..Pam::default() }
@@ -677,9 +711,14 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
             twice += 1;
             continue;
         }
+        let interpretation = b.children().find(|n| n.has_tag_name("ColorInterp"));
+        let colour = interpretation.and_then(|n| n.text()).and_then(colour_interpretation);
         // The other supported or separately reported records are handled below.
         for record in b.children().filter(|n| n.is_element()) {
             let tag = record.tag_name().name();
+            if Some(record) == interpretation && colour.is_some() {
+                continue;
+            }
             if !matches!(
                 tag,
                 "Description"
@@ -780,6 +819,7 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
         pam.bands.push(PamBand {
             band,
             description,
+            colour,
             nodata,
             nodata_exact,
             stats,
@@ -1018,6 +1058,23 @@ fn table_names(table: roxmltree::Node<'_, '_>, kept: &mut dyn FnMut(&str) -> Str
     categories
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum BandColour {
+    Rgb(super::RgbChannel),
+    Gray,
+    Alpha,
+    Palette,
+    Undefined,
+}
+
+fn colour_interpretation(text: &str) -> Option<BandColour> {
+    let text = text.trim();
+    [("Gray", BandColour::Gray), ("Alpha", BandColour::Alpha), ("Palette", BandColour::Palette), ("Undefined", BandColour::Undefined)]
+        .into_iter()
+        .find_map(|(name, role)| text.eq_ignore_ascii_case(name).then_some(role))
+        .or_else(|| super::RgbChannel::from_name(text).map(BandColour::Rgb))
+}
+
 /// The band descriptions a GeoTIFF holds itself, in GDAL's metadata tag (`GDAL_METADATA`, 42112),
 /// where GDAL and rasterio write them: `None` when it names no band and loses nothing.
 /// Its `sample` counts from 0. Class names may be dataset items named `CLASS_<value>`, as the
@@ -1078,6 +1135,27 @@ pub fn parse_gdal_metadata(text: &str) -> Option<Pam> {
             twice += 1;
         }
     }
+    // A colour interpretation does not replace the band's description.
+    let mut colours = std::collections::BTreeMap::new();
+    let mut unread_colours = 0;
+    for item in root.children().filter(|n| n.has_tag_name("Item") && n.attribute("role") == Some("colorinterp")) {
+        let band = item
+            .attribute("sample")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .and_then(|s| s.checked_add(1))
+            .filter(|n| *n <= MAX_BANDS);
+        if let Some((band, colour)) = band.zip(item.text().and_then(colour_interpretation))
+            && let std::collections::btree_map::Entry::Vacant(slot) = colours.entry(band)
+        {
+            slot.insert(colour);
+        } else {
+            unread_colours += 1;
+        }
+    }
+    for band in &mut pam.bands {
+        band.colour = colours.remove(&band.band);
+    }
+    pam.bands.extend(colours.into_iter().map(|(band, colour)| PamBand { band, colour: Some(colour), ..PamBand::default() }));
     let (odd_wavelengths, other_wavelengths, units_again) = read_wavelengths(root, &mut pam);
     let (odd_scales, scales_again, not_numbers) = read_scales(root, &mut pam);
     if not_numbers > 0 {
@@ -1115,11 +1193,12 @@ pub fn parse_gdal_metadata(text: &str) -> Option<Pam> {
     let unread = root
         .children()
         .filter(|n| n.has_tag_name("Item") && (n.attribute("sample").is_some() || n.attribute("role").is_some()))
-        .filter(|n| !matches!(n.attribute("role"), Some("description" | "scale" | "offset")))
+        .filter(|n| !matches!(n.attribute("role"), Some("description" | "scale" | "offset" | "colorinterp")))
         .filter(|n| n.attribute("name").is_none_or(|name| !name.starts_with("CLASS_") && !name.starts_with("STATISTICS_")))
         // Wavelengths, a band's, are read (one that isn't a length is counted with them).
         .filter(|n| n.attribute("sample").is_none() || n.attribute("name").is_none_or(|name| !is_wavelength_item(name)))
         .count();
+    let unread = unread + unread_colours;
     if unread > 0 {
         pam.lost.push(format!("{unread} band item(s) not read: left out"));
     }
@@ -1310,8 +1389,14 @@ pub fn xml_cannot_hold(c: char) -> bool {
 /// as a space: names read from GDAL's metadata never hold one, since XML can't.
 ///
 /// Each band's wavelength in `wavelengths` (nanometres, in the order of `descriptions`) is written
-/// as GDAL's `CENTRAL_WAVELENGTH_UM`, in micrometres, in its `IMAGERY` domain.
-pub fn gdal_metadata(descriptions: &[Option<&str>], classes: &[String], wavelengths: &[Option<f64>]) -> Option<String> {
+/// as GDAL's `CENTRAL_WAVELENGTH_UM`, in micrometres, in its `IMAGERY` domain. RGB
+/// interpretations are written as `COLORINTERP` band items.
+pub fn gdal_metadata(
+    descriptions: &[Option<&str>],
+    classes: &[String],
+    wavelengths: &[Option<f64>],
+    colours: &[Option<super::RgbChannel>],
+) -> Option<String> {
     let mut items = String::new();
     let mut put = |open: String, name: &str| {
         items.push_str(&open);
@@ -1332,6 +1417,16 @@ pub fn gdal_metadata(descriptions: &[Option<&str>], classes: &[String], waveleng
             put(format!("<Item name=\"DESCRIPTION\" sample=\"{sample}\" role=\"description\">"), d);
         }
     }
+    for (sample, colour) in colours.iter().enumerate() {
+        use super::RgbChannel::{Blue, Green, Red};
+        let name = match colour {
+            Some(Red) => "Red",
+            Some(Green) => "Green",
+            Some(Blue) => "Blue",
+            None => continue,
+        };
+        put(format!("<Item name=\"COLORINTERP\" sample=\"{sample}\" role=\"colorinterp\">"), name);
+    }
     for (value, name) in classes.iter().enumerate() {
         if !name.trim().is_empty() {
             put(format!("<Item name=\"CLASS_{value}\">"), name.trim());
@@ -1349,6 +1444,25 @@ pub fn gdal_metadata(descriptions: &[Option<&str>], classes: &[String], waveleng
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiband_rasters_recognize_standard_non_rgb_interpretations() {
+        let pam = parse(
+            r#"<PAMDataset>
+                <PAMRasterBand band="1"><ColorInterp>Gray</ColorInterp></PAMRasterBand>
+                <PAMRasterBand band="2"><ColorInterp>Alpha</ColorInterp></PAMRasterBand>
+                <PAMRasterBand band="3"><ColorInterp>Undefined</ColorInterp></PAMRasterBand>
+            </PAMDataset>"#,
+        )
+        .unwrap();
+        assert!(pam.lost.is_empty(), "standard PAM colours are recognized: {:?}", pam.lost);
+        let invalid =
+            parse(r#"<PAMDataset><PAMRasterBand band="1"><ColorInterp>unexpected</ColorInterp></PAMRasterBand></PAMDataset>"#).unwrap();
+        assert!(!invalid.lost.is_empty());
+        let inline =
+            parse_gdal_metadata(r#"<GDALMetadata><Item name="COLORINTERP" sample="0" role="colorinterp">Gray</Item></GDALMetadata>"#);
+        assert!(inline.is_none_or(|pam| pam.lost.is_empty()));
+    }
 
     /// What says a document's scales aren't applied counts those of the bands a raster has (1 to
     /// `bands`) alone: a scale and an offset that change the values count one each, a band past
@@ -1375,16 +1489,16 @@ mod tests {
     #[test]
     fn band_and_class_names_written_are_read_back() {
         let classes = vec![String::new(), "Floresta & savana".into(), String::new(), "Formação <campestre>".into()];
-        let xml = gdal_metadata(&[Some("classe_mapbiomas"), None], &classes, &[]).unwrap();
+        let xml = gdal_metadata(&[Some("classe_mapbiomas"), None], &classes, &[], &[]).unwrap();
         assert!(xml.is_ascii(), "{xml}");
         let pam = parse_gdal_metadata(&xml).unwrap();
         assert_eq!(pam.band(1).unwrap().categories, classes);
         assert_eq!(pam.band(1).unwrap().description.as_deref(), Some("classe_mapbiomas"));
         assert!(pam.band(2).is_none() && pam.lost.is_empty(), "{pam:?}");
         // Nothing named, no document.
-        assert_eq!(gdal_metadata(&[None, Some(" ")], &[String::new(), " ".into()], &[None, Some(f64::NAN)]), None);
+        assert_eq!(gdal_metadata(&[None, Some(" ")], &[String::new(), " ".into()], &[None, Some(f64::NAN)], &[]), None);
         // A character XML can't hold is written as a space, so the document still reads.
-        let xml = gdal_metadata(&[Some("a\u{1}b")], &[], &[]).unwrap();
+        let xml = gdal_metadata(&[Some("a\u{1}b")], &[], &[], &[]).unwrap();
         assert_eq!(parse_gdal_metadata(&xml).unwrap().band(1).unwrap().description.as_deref(), Some("a b"));
     }
 
@@ -2031,7 +2145,7 @@ mod tests {
     /// Wavelengths written (as GDAL's `CENTRAL_WAVELENGTH_UM`) are read back as they were.
     #[test]
     fn wavelengths_written_are_read_back() {
-        let xml = gdal_metadata(&[None, None, Some("SWIR 2")], &[], &[Some(482.5), None, Some(2200.0)]).unwrap();
+        let xml = gdal_metadata(&[None, None, Some("SWIR 2")], &[], &[Some(482.5), None, Some(2200.0)], &[]).unwrap();
         assert!(xml.contains(r#"name="CENTRAL_WAVELENGTH_UM" sample="0" domain="IMAGERY">0.4825<"#), "{xml}");
         let pam = parse_gdal_metadata(&xml).unwrap();
         assert_eq!(pam.band(1).and_then(|b| b.wavelength), Some(482.5));
@@ -2140,5 +2254,60 @@ mod tests {
     fn sidecar_names() {
         let p = sidecar_paths(Path::new("/d/scene.tif"));
         assert_eq!(p, vec![PathBuf::from("/d/scene.tif.aux.xml"), PathBuf::from("/d/scene.aux.xml")]);
+    }
+
+    #[test]
+    fn pam_rejects_an_rgb_role_on_alpha() {
+        use crate::loss::LossCode;
+        use crate::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let colour = ColorHint::Rgb { alpha: true };
+        for (role, expected_loss) in [("Red", true), ("Green", true), ("Blue", true), ("Alpha", false)] {
+            let mut r = Raster::new("rgba", 2, 2, vec![vec![255.0; 4]; 4], gt, Crs::LonLat, None, colour.clone(), "UInt8").unwrap();
+            let pam =
+                parse(&format!(r#"<PAMDataset><PAMRasterBand band="4"><ColorInterp>{role}</ColorInterp></PAMRasterBand></PAMDataset>"#))
+                    .unwrap();
+            r.apply_tiff_pam(&pam);
+            assert_eq!(r.bands[3].rgb_channel, None, "a PAM RGB role cannot replace alpha");
+            assert_eq!(
+                r.lost.iter().filter(|n| n.loss == Some(LossCode::DroppedValue) && n.text.contains("colour interpretation")).count(),
+                usize::from(expected_loss),
+                "{role}"
+            );
+            let saved = geotiff::write_all(&r).unwrap();
+            let back = geotiff::read(std::io::Cursor::new(saved), "saved").unwrap();
+            assert_eq!(back.color, colour);
+            assert_eq!(back.bands[3].rgb_channel, None);
+        }
+    }
+
+    #[test]
+    fn pam_alpha_must_match_the_raster() {
+        use crate::raster::cog::{self, Example, Parse, Sparse};
+        let sidecar =
+            parse(r#"<PAMDataset><PAMRasterBand band="2"><ColorInterp>Alpha</ColorInterp></PAMRasterBand></PAMDataset>"#).unwrap();
+        let inline =
+            parse_gdal_metadata(r#"<GDALMetadata><Item name="COLORINTERP" sample="1" role="colorinterp">Alpha</Item></GDALMetadata>"#)
+                .unwrap();
+        for alpha in [false, true] {
+            let file = cog::example_with(&Example { size: 64, tile: 16, bands: 2, alpha, ..Example::default() });
+            let mut r = crate::raster::geotiff::read(std::io::Cursor::new(&file), "alpha").unwrap();
+            r.apply_tiff_pam(&sidecar);
+            let count = |r: &crate::raster::Raster| {
+                r.lost
+                    .iter()
+                    .filter(|n| n.loss == Some(crate::loss::LossCode::DroppedValue) && n.text.contains("colour interpretation"))
+                    .count()
+            };
+            assert_eq!(count(&r), usize::from(!alpha), "PAM Alpha is reported when the TIFF has no alpha");
+            let bytes = Sparse::default().with_len(file.len() as u64).with(0, file);
+            let Parse::Done(layout) = cog::layout_with_pam(&bytes, Some(&sidecar)).unwrap() else { panic!("the COG remains readable") };
+            assert_eq!(layout.pam_colour_loss.as_ref().and_then(|note| note.loss), (!alpha).then_some(crate::loss::LossCode::DroppedValue));
+            cog::describe_overview(&mut r, "alpha", &layout, 0, Vec::new());
+            assert_eq!(count(&r), usize::from(!alpha), "an overview reports the mismatch once");
+            r.lost = Default::default();
+            r.apply_pam(&inline, GDAL_METADATA);
+            assert_eq!(count(&r), usize::from(!alpha), "the TIFF's inline GDAL metadata uses the same check");
+        }
     }
 }

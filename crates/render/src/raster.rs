@@ -521,11 +521,7 @@ fn draw_in_place_region(
     // The renderer's bands, then the image's alpha band (again, when a colour draws it too), read
     // as the window's own bands, as `draw` reads a raster held whole.
     let mut read = bands.clone();
-    let alpha = match (&style.renderer, &r.color) {
-        (RasterRenderer::Rgb { .. }, ColorHint::Rgb { alpha: true }) if r.band_count() >= 4 => Some(3),
-        (RasterRenderer::Stretch { band: 0, .. } | RasterRenderer::ShadedRelief { band: 0, .. }, ColorHint::GrayAlpha) => Some(1),
-        _ => None,
-    };
+    let alpha = renderer_alpha(r, &style.renderer);
     read.extend(alpha);
     // The strips in view: one, or two across a 0–360° grid's seam.
     let strips: Vec<(f64, f64)> = std::iter::once(want.cols).chain(want.cols2).collect();
@@ -1047,11 +1043,7 @@ fn draw_region(
         _ => style.resampling,
     };
     // RGBA images carry their transparency in band 4.
-    let alpha_band = match (&style.renderer, &r.color) {
-        (RasterRenderer::Rgb { .. }, ColorHint::Rgb { alpha: true }) if r.band_count() >= 4 => Some(3),
-        (RasterRenderer::Stretch { band: 0, .. } | RasterRenderer::ShadedRelief { band: 0, .. }, ColorHint::GrayAlpha) => Some(1),
-        _ => None,
-    };
+    let alpha_band = renderer_alpha(r, &style.renderer);
     let pass1 = Pass1 {
         r,
         view,
@@ -2041,6 +2033,18 @@ fn each_chunk<T: Send>(threads: usize, items: impl Iterator<Item = T>, f: impl F
     });
 }
 
+/// Which source band supplies transparency to the selected renderer.
+fn renderer_alpha(r: &Raster, renderer: &RasterRenderer) -> Option<usize> {
+    match (renderer, &r.color) {
+        (RasterRenderer::Rgb { .. }, ColorHint::Rgb { alpha: true }) if r.band_count() >= 4 => Some(3),
+        (
+            RasterRenderer::Rgb { .. } | RasterRenderer::Stretch { band: 0, .. } | RasterRenderer::ShadedRelief { band: 0, .. },
+            ColorHint::GrayAlpha,
+        ) => Some(1),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform};
@@ -2050,6 +2054,33 @@ mod tests {
     use rustgis_map::raster::RasterStyle;
 
     use super::*;
+
+    #[test]
+    fn multiband_rasters_keep_grey_alpha_in_rgb() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 10.0, pixel_height: -10.0 };
+        let raster = Raster::new(
+            "grey and alpha",
+            2,
+            1,
+            vec![vec![50.0; 2], vec![0.0, 255.0], vec![125.0; 2], vec![200.0; 2]],
+            gt,
+            Crs::WebMercator,
+            None,
+            ColorHint::GrayAlpha,
+            "UInt8",
+        )
+        .unwrap();
+        let style = RasterStyle {
+            renderer: RasterRenderer::Rgb { red: 0, green: 2, blue: 3 },
+            stretch: rustgis_map::Stretch::None,
+            ..RasterStyle::default_for(&raster)
+        };
+        let view = View { width: 20.0, height: 10.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(10.0, 5.0), 1.0), sky: false };
+        let mut pixmap = Pixmap::new(20, 10).unwrap();
+        draw(&mut pixmap, &raster, &style, None, &view, 1.0, false, Place::Flat(&Flat::Mercator, "mercator"), Lights::default());
+        assert_eq!(pixmap.pixel(15, 5).unwrap().alpha(), 255, "the opaque RGB pixel draws");
+        assert_eq!(pixmap.pixel(5, 5).unwrap().alpha(), 0, "RGB must preserve grey alpha");
+    }
 
     #[test]
     fn output_bands_statistics_match_whole_view_statistics() {

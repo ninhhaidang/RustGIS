@@ -2779,7 +2779,8 @@ fn put_cells<T: Sync, const N: usize>(
 
 /// [`write`] (or with `every`, [`write_all`]). Whether a single 8-bit band's cells are all bytes
 /// is one look over the band, on several threads, with no look at Cancel inside it: Cancel is
-/// looked at after it, and between strips as they are written.
+/// checked after it. The writing thread checks Cancel at each strip, including when workers
+/// prepare the strips in parallel.
 fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write + std::io::Seek)) -> Result<()> {
     use super::cogwrite::{Sample, Strips, few_classes, geo_entries};
     // A scan's place is only where it was laid on the view: not coordinates to write into a file.
@@ -2865,12 +2866,8 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         // the second, so a colour hint on too few bands for colour marks none.
         let alpha = if rgb { matches!(r.color, ColorHint::Rgb { alpha: true }) } else { matches!(r.color, ColorHint::GrayAlpha) };
         let extras: Vec<u16> = (0..all.len() - if rgb { 3 } else { 1 }).map(|i| if i == 0 && alpha { 2 } else { 0 }).collect();
-        // The samples interleaved, as large as the raster: reserved first, so a raster this
-        // machine can't hold twice is an error, and a cancel is heard while they are copied.
-        // Bytes when every band is whole bytes (and an empty cell can be written as no-data),
-        // so an 8-bit image reads back as one; otherwise 32-bit floats.
-        let n = (w as usize) * (h as usize);
-        let samples = n.checked_mul(all.len()).ok_or_else(|| err("the raster is too large to write"))?;
+        // Interleave one strip at a time. Bytes keep an 8-bit image's type when every value
+        // fits and no-data can be written; otherwise use 32-bit floats.
         // Decided from the values, not the statistics (a raster read in part has none): every
         // valid value a whole number in 0–255, and an empty cell only where no-data can mark it.
         // An 8-bit raster can hold fractions after resampling; those stay floats.
@@ -2882,15 +2879,16 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
             && r.bands.iter().all(|b| b.data.iter().all(|v| in_bytes(v) && marked(v)));
         macro_rules! wide {
             ($sample:expr, $kind:expr, $le:expr) => {{
-                let mut data = super::room(samples, w as usize, h as usize)?;
-                for i in 0..n {
-                    if i % (1 << 20) == 0 {
-                        crate::progress::check()?;
+                super::cogwrite::write_strips(image(&all, $kind, extras)?, out, |rows, buf| {
+                    let width = w as usize;
+                    for i in rows.start * width..rows.end * width {
+                        for (bi, band) in r.bands.iter().enumerate() {
+                            let value = $sample(bi, band.data.get(i).copied().unwrap_or(f32::NAN));
+                            buf.extend_from_slice(&$le(value));
+                        }
                     }
-                    // Every band holds `n` values (checked above), so none is filled in.
-                    data.extend(r.bands.iter().enumerate().map(|(bi, b)| $sample(bi, b.data.get(i).copied().unwrap_or(f32::NAN))));
-                }
-                put(image(&all[..], $kind, extras)?, &data, $le, out)?;
+                    Ok(())
+                })?;
             }};
         }
         if as_bytes {
@@ -3898,7 +3896,10 @@ mod tests {
             raster(6, ColorHint::Rgb { alpha: true }),
         ] {
             assert!(written_bands(&r, 0).len() < r.band_count());
-            let back = read(std::io::Cursor::new(write_all(&r).unwrap()), "r").unwrap();
+            let bytes = write_all(&r).unwrap();
+            let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(&bytes)).unwrap();
+            assert_eq!(decoder.find_tag_unsigned::<u16>(tiff::tags::Tag::Compression).unwrap(), Some(8), "all-band fallback is Deflate");
+            let back = read(std::io::Cursor::new(bytes), "r").unwrap();
             assert_eq!((back.band_count(), &back.color), (r.band_count(), &r.color));
             assert!((0..r.band_count()).all(|b| back.bands[b].data == r.bands[b].data), "{:?}", r.color);
         }

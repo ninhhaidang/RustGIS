@@ -72,6 +72,14 @@ A GeoTIFF's embedded transform or coordinate system was set aside in favor of th
 
 **What to do:** Check which georeference is correct. To use the embedded values, add a copy without the sidecar or correct the conflicting fields in the sidecar.
 
+### `dropped.tile-band-metadata` { #dropped.tile-band-metadata }
+
+A GeoTIFF drawn as a tile layer leaves out its band names, class names, wavelengths or RGB colour interpretations.
+
+**Where you see it:** adding a GeoTIFF as a tile layer for a dated series, a data cube or embeddings.
+
+**What to do:** Add the GeoTIFF with a bounding box to read a window with its band metadata.
+
 ### `dropped.value` { #dropped.value }
 
 A value could not be kept and was read or written as empty (null). Examples are spreadsheet error cells, text in a date or yes/no column, and a result that is not a number.
@@ -443,6 +451,14 @@ The file does not say which coordinate system its coordinates are in, or says on
 **Where you see it:** XY Table To Point; reading a Shapefile with an unusable .prj file, GeoPackage, GeoParquet, PostGIS or SQL Server data, Zarr stores and point-cloud files.
 
 **What to do:** Give the coordinate system the coordinates are in ("crs" when adding the data, or Define Projection).
+
+### `assumed.band-colours` { #assumed.band-colours }
+
+RustGIS chose bands for the RGB display of a raster because its metadata did not identify all three colour channels.
+
+**Where you see it:** adding a raster with no explicit style when a channel falls back to an available band, and the raster has four or more bands or some colour metadata. The standard band order of an RGB-photometric TIFF is a declared interpretation. A three-band raster with no colour information, including channel wavelengths, uses conventional RGB order without a notice. A layer with a saved mapping reopens with that mapping and no notice. If the project was saved while a COG overview was pending, RustGIS chooses the mapping after reopening when the overview arrives and reports any assumption then.
+
+**What to do:** Choose the intended red, green and blue bands in the Symbology pane or with the Band Combination command.
 
 ### `assumed.encoding` { #assumed.encoding }
 

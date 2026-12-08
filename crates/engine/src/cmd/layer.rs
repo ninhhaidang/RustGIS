@@ -2399,6 +2399,7 @@ fn add_data(s: &mut Session, p: &Value) -> CmdResult {
         if let Some(answer) = result.as_object_mut() {
             answer.insert("qgisStyle".into(), style);
         }
+        super::raster::refresh_file_rgb(s, &mut result);
         Ok(result)
     }
 }
@@ -6640,7 +6641,7 @@ fn read_grib_rows_until(asked: &WindowAsked, rows: &RowsAsked, stop: &std::sync:
     let mut layer = rustgis_map::RasterLayer::from_written(r, format!("{stem}.tif"), bytes);
     // Where the cells came from, saved with them: the address, the range and the box.
     layer.rows = Some(rustgis_map::RowsOf { url: url.to_string(), bytes: [range.0, range.1], bbox });
-    Ok(CogWindow { name, layer, notes: vec![note], answer: None })
+    Ok(CogWindow { name, layer, notes: vec![note.into()], answer: None })
 }
 
 /// Whether a Shapefile's part other than its `.dbf` can be done without: it isn't there (404 or
@@ -7089,9 +7090,7 @@ pub(crate) fn add_cog_with(s: &mut Session, p: &Value, url: &str, strict: bool, 
                 t.headers_said.push(file);
             }
         }
-        for line in cog_tile_losses(&info) {
-            s.say(line.prefixed(&shown));
-        }
+        super::raster::say_losses(s, cog_tile_losses(&info).into_iter().map(|line| (shown.clone(), line)).collect());
     } else if probed || why.is_some() || r.get("dated").is_some() {
         // Added, but its (first date's) file couldn't be read: the view stays where it was.
         r["warning"] = json!(match why {
@@ -7132,18 +7131,19 @@ pub(crate) fn cog_tile_where(t: &rustgis_map::tiles::TileLayer, address: &str) -
 /// as the layer is added, or once its header lands ([`Session::notice_landed_rasters`]).
 pub(crate) fn cog_tile_losses(info: &crate::render::rustgis_tiles::cog::Info) -> Vec<rustgis_data::loss::Note> {
     let l = &info.layout;
-    let named = l
-        .described
-        .as_ref()
-        .is_some_and(|d| d.bands.iter().any(|b| b.description.is_some() || !b.categories.is_empty() || b.wavelength.is_some()));
     let mut said: Vec<rustgis_data::loss::Note> = l.lost.to_vec();
+    said.extend(l.pam_colour_loss.clone());
     said.extend(l.described.iter().flat_map(|d| d.lost.iter().map(|x| x.clone().prefixed(rustgis_data::raster::pam::GDAL_METADATA))));
     // Its tiles are drawn as stored: a band scale its header or its sidecar gives isn't applied.
     said.extend(rustgis_data::raster::cog::scales_not_applied(l));
-    if named {
-        said.push(rustgis_data::loss::Note::plain(
-            "drawn in place without its band names, class names or wavelengths: a window (\"bbox\") reads them",
+    if l.has_tile_band_metadata() {
+        said.push(rustgis_data::loss::Note::loss(
+            rustgis_data::loss::LossCode::DroppedTileBandMetadata,
+            "drawn in place without its band names, class names, wavelengths or RGB interpretations: a window (\"bbox\") reads them",
         ));
+    }
+    if let Some(described) = &l.described {
+        said.extend(described.unapplied_colours(&l.color, l.palette.is_some(), l.bands, rustgis_data::raster::pam::GDAL_METADATA));
     }
     said
 }
@@ -7199,7 +7199,7 @@ fn add_in_place(
     };
     let layer = layer.with_look(super::tiles::address_look(look));
     let landed = layer.data.is_some();
-    let mut r = super::raster::add_raster_after(s, name, layer, zoom)?;
+    let mut r = super::raster::add_file_raster(s, name, layer, zoom, None)?;
     if anonymous
         && let Some(id) = s.active_layer
         && let Some(l) = s.map_mut().layer_mut(id)
@@ -7432,7 +7432,7 @@ pub struct CogWindow {
     name: String,
     layer: rustgis_map::RasterLayer,
     /// What to say of it, once the layer has its name.
-    notes: Vec<String>,
+    notes: Vec<crate::notice_text::NoticeText>,
     /// What the command answers of the read (`"window"`): a cloud-optimised GeoTIFF's columns,
     /// rows, level and cell size; none for a GRIB record's rows, which the notes say.
     answer: Option<Value>,
@@ -7812,9 +7812,7 @@ pub(crate) fn finish_window(
     // What the header holds but isn't read (a colour table, names): said when the layer is added.
     r.lost.extend(layout.lost.iter().cloned());
     r.lost.extend(palette_lost);
-    if let Some(described) = &layout.described {
-        r.apply_pam(described, rustgis_data::raster::pam::GDAL_METADATA);
-    }
+    layout.apply_band_metadata(&mut r);
     // In physical units unless asked otherwise: here, off the frame, where the window is read.
     rustgis_map::raster::physical_units(&mut r, asked.scaled);
     let size = level_size * f64::from(step);
@@ -7900,24 +7898,28 @@ pub(crate) fn window_layer(asked: &WindowAsked, read: WindowRaster) -> Result<Co
     let named = |e: String| crate::sources::message_with_address(shown, &e);
     let WindowRaster { raster: r, read, finer, edges, columns, rows, level, cell_size } = read;
     let name = asked.name.clone().unwrap_or_else(|| cog_name(shown));
-    // Kept in the project as a GeoTIFF of the window: a cloud-optimised one, which keeps a colour
-    // table; one it can't write (a palette with no index left for no-data) is kept plain, and said so.
-    // Neither writes more bands than colour (or grey and alpha) takes: the others are said.
-    let left_out = rustgis_data::raster::cogwrite::bands_written(&r, 0).map_or(0, |b| r.bands.len().saturating_sub(b.len()));
-    let band_count = r.bands.len();
-    let mut plain = None;
-    let bytes = match rustgis_data::raster::cogwrite::write(&r, 0) {
-        Ok(bytes) => bytes,
+    // A COG is preferred when its writer keeps all the bands. A plain GeoTIFF can carry
+    // extra bands as stored, including any the user will select after the project reopens.
+    use crate::notice_text::NoticeText;
+    use rustgis_data::raster::{cogwrite, geotiff};
+    let cog = match cogwrite::bands_written(&r, 0) {
+        Ok(bands) if bands.len() == r.band_count() => cogwrite::write(&r, 0).map_err(|why| why.to_string().into()),
+        Ok(_) => Err(NoticeText::term("the COG writer cannot keep every band of this window")),
+        Err(why) => Err(why.to_string().into()),
+    };
+    let (bytes, plain) = match cog {
+        Ok(bytes) => (bytes, None),
         Err(why) => {
-            let bytes = rustgis_data::raster::geotiff::write(&r, 0).map_err(|e| named(e.to_string()))?;
-            plain = Some(if matches!(r.color, rustgis_data::raster::ColorHint::Palette(_)) {
-                format!(
-                    "saved in the project as a plain GeoTIFF without its colour table ({why}): drawn in its colours now, it opens grey once the project is reopened"
+            let bytes = geotiff::write_all(&r).map_err(|e| named(e.to_string()))?;
+            let note = if matches!(r.color, rustgis_data::raster::ColorHint::Palette(_)) {
+                NoticeText::format(
+                    "saved in the project as a plain GeoTIFF without its colour table ({why}): drawn in its colours now, it opens grey once the project is reopened",
+                    [("why", why)],
                 )
             } else {
-                format!("saved in the project as a plain GeoTIFF, not a cloud-optimised one ({why})")
-            });
-            bytes
+                NoticeText::format("saved in the project as a plain GeoTIFF, not a cloud-optimised one ({why})", [("why", why)])
+            };
+            (bytes, Some(note))
         }
     };
     let layer = if plain.is_some() {
@@ -7925,14 +7927,10 @@ pub(crate) fn window_layer(asked: &WindowAsked, read: WindowRaster) -> Result<Co
     } else {
         rustgis_map::RasterLayer::from_bytes(r, format!("{name}.tif"), bytes)
     };
-    let mut notes = vec![read];
+    let mut notes = vec![read.into()];
     notes.extend(plain);
-    notes.extend(finer);
-    if left_out > 0 {
-        let kept = band_count - left_out;
-        notes.push(format!("the project keeps {kept} of its {band_count} bands: {left_out} band(s) are left out once it is reopened"));
-    }
-    notes.extend(edges);
+    notes.extend(finer.map(NoticeText::from));
+    notes.extend(edges.into_iter().map(NoticeText::from));
     let answer = json!({"columns": columns, "rows": rows, "level": level, "cellSize": cell_size});
     Ok(CogWindow { name, layer, notes, answer: Some(answer) })
 }
@@ -8135,10 +8133,13 @@ impl WindowRaster {
 /// (`layer.addUrl`, or `layer.addDownload` when the app read it off the frame).
 fn add_window(s: &mut Session, p: &Value, read: CogWindow) -> CmdResult {
     let CogWindow { name, layer, notes, answer } = read;
-    let mut out = super::raster::add_raster_after(s, &name, layer, b(p, "zoom"))?;
+    let mut out = super::raster::add_file_raster(s, &name, layer, b(p, "zoom"), None)?;
     let added = s.active_layer.and_then(|id| s.map().layer(id)).map(|l| l.name.clone()).unwrap_or(name);
     for note in notes {
-        s.notify(format!("{added}: {note}"), false);
+        s.notify_text(
+            crate::notice_text::NoticeText::format("{name}: {message}", [("name", added.clone().into()), ("message", note)]),
+            false,
+        );
     }
     if let Some(answer) = answer {
         out["window"] = answer;

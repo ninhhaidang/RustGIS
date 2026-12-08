@@ -255,8 +255,7 @@ fn rebuild(r: &Raster, transform: GeoTransform, crs: Crs, bands: Vec<Vec<f32>>) 
     let mut out = Raster::new(r.name.clone(), r.width, r.height, bands, transform, crs, r.nodata, r.color.clone(), r.data_type.clone())
         .map_err(|e| e.to_string())?;
     for (o, i) in out.bands.iter_mut().zip(&r.bands) {
-        o.name = i.name.clone();
-        o.wavelength = i.wavelength;
+        o.copy_identity_from(i);
     }
     out.white_is_zero = r.white_is_zero;
     out.sample_bits = r.sample_bits;
@@ -2174,10 +2173,9 @@ fn resample_whole(r: &super::workflows::Input, factor: u32, out: String) -> Resu
     let mut out = Raster::new(out, w, h, bands, gt, r.crs, nodata, color, r.data_type.clone()).map_err(|e| e.to_string())?;
     out.white_is_zero = r.white_is_zero;
     out.sample_bits = r.sample_bits;
-    // A block's mean is of the same band: its name and wavelength are the input's.
+    // A block's mean is of the same band, so it keeps the input's band identity.
     out.bands.iter_mut().zip(&r.bands).for_each(|(o, i)| {
-        o.name = i.name.clone();
-        o.wavelength = i.wavelength;
+        o.copy_identity_from(i);
     });
     // The blocks average values rounded when the file was read, some or all of them.
     out.keep_rounded_mark(&r);
@@ -2269,8 +2267,7 @@ fn resample_in_blocks(
         res.white_is_zero = t.white_is_zero;
         res.sample_bits = t.sample_bits;
         res.bands.iter_mut().zip(&t.bands).for_each(|(o, i)| {
-            o.name.clone_from(&i.name);
-            o.wavelength = i.wavelength;
+            o.copy_identity_from(i);
         });
         // The blocks average values rounded when the file was read, some or all of them.
         res.rounded = Vec::new();
@@ -2434,8 +2431,7 @@ fn resampled_as(read: &rustgis_data::raster::PartRead, k: u32, out: &str) -> Res
     let mut t = Raster::new(out.to_string(), 1, 1, vec![vec![0.0]; r.band_count()], gt, r.crs, nodata, color, r.data_type.clone())
         .map_err(|e| e.to_string())?;
     t.bands.iter_mut().zip(&r.bands).for_each(|(o, i)| {
-        o.name.clone_from(&i.name);
-        o.wavelength = i.wavelength;
+        o.copy_identity_from(i);
     });
     t.white_is_zero = r.white_is_zero;
     t.sample_bits = r.sample_bits;
@@ -2613,7 +2609,7 @@ impl Tiles {
     /// The mosaic, named `given` or after its first input; what it has to say goes to `notes`. Its
     /// inputs' rows are counted, each band's, and Cancel is looked at about every [`MOSAIC_PIECE`]
     /// cells copied; measuring the result ([`Raster::new`]'s statistics) doesn't look.
-    fn join(self, given: String, notes: &mut Notes, losses: &mut Vec<rustgis_data::loss::Note>) -> Result<Raster, String> {
+    fn join(self, given: String, notes: &mut Notes, losses: &mut Vec<rustgis_data::loss::Note>) -> Result<(Raster, usize), String> {
         let Tiles { rs, places, from: (c0, r0), to: (c1, r1), .. } = self;
         let first = rs.first().ok_or("a mosaic needs two or more rasters")?;
         let (w, h) = (c1 - c0, r1 - r0);
@@ -2668,12 +2664,11 @@ impl Tiles {
             first.data_type.clone(),
         )
         .map_err(|e| e.to_string())?;
-        // Band and class names and wavelengths are the first input's, as its cells are where they
-        // overlap; an input giving its bands other ones is said.
+        // Band metadata is the first input's, as its cells are where they overlap.
+        // A later input's differing metadata is reported below.
         out.bands.iter_mut().zip(&first.bands).for_each(|(o, i)| {
-            o.name = i.name.clone();
-            o.classes = i.classes.clone();
-            o.wavelength = i.wavelength;
+            o.copy_identity_from(i);
+            o.classes.clone_from(&i.classes);
         });
         out.copyright = first.copyright.clone();
         out.white_is_zero = first.white_is_zero;
@@ -2695,6 +2690,10 @@ impl Tiles {
             })
             .collect();
         losses.extend(super::raster::loss_lines(credits));
+        let (channels, dropped_colours) = mosaic_rgb_channels(&rs, out.band_count());
+        for (band, channel) in out.bands.iter_mut().zip(channels) {
+            band.rgb_channel = channel;
+        }
         // Cells rounded when an input was read may be among those the mosaic keeps.
         out.keep_rounded_marks(rs.iter().map(|r| &**r));
         let other: Vec<&str> =
@@ -2712,7 +2711,7 @@ impl Tiles {
                 format!("{}: band names, classes or wavelengths other than {}'s, which the mosaic keeps", other.join(", "), first.name);
             notes.push((note.into(), false));
         }
-        Ok(out)
+        Ok((out, dropped_colours))
     }
 }
 
@@ -2780,8 +2779,10 @@ pub(crate) fn mosaic_rasters_work(s: &Session, p: &Value) -> Result<super::workf
         let mut coded_said: Vec<String> = coded.iter().map(|n| n.text.clone()).collect();
         let made = (|| -> Result<super::workflows::Made, String> {
             // The inputs are let go of once joined, before the file is written.
-            let out = tiles.join(given, &mut notes, &mut coded)?;
-            coded_said = coded.iter().map(|n| n.text.clone()).collect();
+            let (out, dropped_colours) = tiles.join(given, &mut notes, &mut coded)?;
+            let colour_loss = (dropped_colours > 0).then(|| named_mosaic_colour_loss(&out.name, mosaic_colour_loss(dropped_colours)));
+            coded_said =
+                coded.iter().map(|n| n.text.clone()).chain(colour_loss.iter().map(crate::notice_text::NoticeText::english)).collect();
             let name = out.name.clone();
             // Written beside it, the file is put in its place as the layer is added: a run cancelled
             // before then leaves the file there as it was.
@@ -2795,6 +2796,9 @@ pub(crate) fn mosaic_rasters_work(s: &Session, p: &Value) -> Result<super::workf
             let then: super::workflows::Then = Box::new(move |s: &mut Session, _: &mut Value| {
                 for note in coded {
                     s.say(note);
+                }
+                if let Some(message) = colour_loss {
+                    s.notify_loss(rustgis_data::loss::LossCode::DroppedValue, message);
                 }
                 say(s, notes);
                 for note in written {
@@ -2915,8 +2919,11 @@ fn clip_window(
     let color = if add_alpha { ColorHint::Rgb { alpha: true } } else { r.color.clone() };
     let mut out = Raster::new(name, w, h, bands, gt, r.crs, nodata, color, r.data_type.clone()).map_err(|e| e.to_string())?;
     for (i, band) in out.bands.iter_mut().enumerate() {
-        band.name = r.bands.get(i).map_or_else(|| "Alpha".to_string(), |b| b.name.clone());
-        band.wavelength = r.bands.get(i).and_then(|b| b.wavelength);
+        if let Some(source) = r.bands.get(i) {
+            band.copy_identity_from(source);
+        } else {
+            band.name = "Alpha".into();
+        }
     }
     out.white_is_zero = r.white_is_zero;
     out.sample_bits = r.sample_bits;
@@ -3091,8 +3098,7 @@ fn edit_pixels(s: &mut Session, p: &Value) -> CmdResult {
     let mut out = Raster::new(r.name.clone(), r.width, r.height, bands, r.transform, r.crs, nodata, r.color.clone(), r.data_type.clone())
         .map_err(|e| e.to_string())?;
     out.bands.iter_mut().zip(&r.bands).for_each(|(o, i)| {
-        o.name = i.name.clone();
-        o.wavelength = i.wavelength;
+        o.copy_identity_from(i);
     });
     out.white_is_zero = r.white_is_zero;
     out.sample_bits = r.sample_bits;
@@ -3377,6 +3383,36 @@ fn mosaic(s: &mut Session, p: &Value) -> CmdResult {
     super::workflows::made_or_ran(s, p, "imagery.mosaic")
 }
 
+/// A mosaic keeps a band's RGB interpretation only when all its inputs agree, since any of
+/// them can supply the pixels. Count bands whose interpretations had to be omitted.
+fn mosaic_rgb_channels(inputs: &[Arc<Raster>], bands: usize) -> (Vec<Option<raster::RgbChannel>>, usize) {
+    let mut dropped = 0;
+    let channels = (0..bands)
+        .map(|index| {
+            let mut channels = inputs.iter().map(|r| r.bands.get(index).and_then(|b| b.rgb_channel));
+            let first = channels.next().flatten();
+            if channels.any(|channel| channel != first) {
+                dropped += 1;
+                None
+            } else {
+                first
+            }
+        })
+        .collect();
+    (channels, dropped)
+}
+
+fn mosaic_colour_loss(count: usize) -> crate::notice_text::NoticeText {
+    crate::notice_text::NoticeText::format(
+        "{count} band(s) have no RGB interpretation in the mosaic because the inputs differ",
+        [("count", count.to_string().into())],
+    )
+}
+
+fn named_mosaic_colour_loss(name: &str, message: crate::notice_text::NoticeText) -> crate::notice_text::NoticeText {
+    crate::notice_text::NoticeText::format("{name}: {message}", [("name", name.to_string().into()), ("message", message)])
+}
+
 /// What a workspace's mosaic reads of the session (its images and options), and the work that
 /// lays them on one grid.
 pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Work, String> {
@@ -3474,9 +3510,12 @@ pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
         messages
             .push(format!("{differ} band(s) have no wavelength in the mosaic: the images don't all give the same one (or some give none)"));
     }
+    let (rgb_channels, dropped_colours) = mosaic_rgb_channels(&imgs, nb);
+    let colour_loss = (dropped_colours > 0).then(|| mosaic_colour_loss(dropped_colours));
     let mut extra = json!({ "crs": crs.label() });
-    if !messages.is_empty() {
-        extra["messages"] = json!(messages);
+    if !messages.is_empty() || colour_loss.is_some() {
+        extra["messages"] =
+            json!(messages.iter().cloned().chain(colour_loss.iter().map(crate::notice_text::NoticeText::english)).collect::<Vec<_>>());
     }
     Ok(Box::new(move || {
         if let Some(first) = imgs.first()
@@ -3505,13 +3544,19 @@ pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
         let suffix = if w.kind == "reality" { "DSM" } else { "Orthomosaic" };
         let mut out = Raster::new(format!("{} {suffix}", w.name), cols as u32, rows as u32, bands, gt, crs, Some(NODATA as f64), color, dt)
             .map_err(|e| e.to_string())?;
-        out.bands.iter_mut().zip(&wavelengths).for_each(|(band, w)| band.wavelength = *w);
+        for ((band, wavelength), rgb_channel) in out.bands.iter_mut().zip(wavelengths).zip(rgb_channels) {
+            band.wavelength = wavelength;
+            band.rgb_channel = rgb_channel;
+        }
         out.white_is_zero = imgs.iter().all(|r| r.white_is_zero);
         out.sample_bits = imgs.first().and_then(|first| first.sample_bits).filter(|bits| imgs.iter().all(|r| r.sample_bits == Some(*bits)));
         // What the result says is said in the app too.
         let name = w.name.clone();
-        let then: Option<super::workflows::Then> = (!messages.is_empty()).then(|| {
+        let then: Option<super::workflows::Then> = (!messages.is_empty() || colour_loss.is_some()).then(|| {
             Box::new(move |s: &mut Session, _: &mut Value| {
+                if let Some(message) = colour_loss {
+                    s.notify_loss(rustgis_data::loss::LossCode::DroppedValue, named_mosaic_colour_loss(&name, message));
+                }
                 for message in messages {
                     s.notify(format!("{name}: {message}"), false);
                 }

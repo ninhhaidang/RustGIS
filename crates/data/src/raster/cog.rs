@@ -251,6 +251,8 @@ pub struct Layout {
     // A metadata precedence notice, independent of the header losses that can block admission.
     /// Overrides are reported on the resulting raster, including when it can be read in place.
     pam_override: Option<crate::loss::Note>,
+    /// A sidecar role disagrees with the TIFF layout. Its pixels can still be read as stored.
+    pub pam_colour_loss: Option<crate::loss::Note>,
     pub bands: usize,
     pub color: ColorHint,
     pub data_type: &'static str,
@@ -280,6 +282,32 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Applies band metadata from the captured header and sidecar, with the same precedence
+    /// as a whole-file read. The caller has already built the raster in the layout's pixel grid.
+    pub fn apply_band_metadata(&self, raster: &mut super::Raster) {
+        if let Some(described) = &self.described {
+            raster.apply_pam(described, super::pam::GDAL_METADATA);
+        }
+        if let Some(sidecar) = &self.sidecar {
+            raster.apply_tiff_pam(sidecar);
+        }
+    }
+
+    /// Whether opening a window can expose band metadata omitted by the tile layer.
+    pub fn has_tile_band_metadata(&self) -> bool {
+        let alpha = self.color.alpha(self.bands).map(|(index, _)| index + 1);
+        let palette = matches!(self.color, ColorHint::Palette(_));
+        self.described.iter().chain(self.sidecar.as_deref()).any(|pam| {
+            pam.bands.iter().any(|b| {
+                (1..=self.bands).contains(&b.band)
+                    && (b.description.is_some()
+                        || !b.categories.is_empty()
+                        || b.wavelength.is_some()
+                        || (b.rgb_channel().is_some() && b.accepts_colour(&self.color, palette, alpha)))
+            })
+        })
+    }
+
     /// The header notice explaining an incomplete directory scan.
     pub fn scan_stop_reason(&self) -> Option<&str> {
         self.lost.texts().find(|text| text.starts_with("the scan for overviews stopped"))
@@ -340,12 +368,7 @@ pub fn describe_overview(raster: &mut super::Raster, source: &str, layout: &Layo
     raster.white_is_zero = layout.white_is_zero;
     raster.sample_bits = layout.sample_bits;
     raster.copyright.clone_from(&layout.copyright);
-    if let Some(described) = &layout.described {
-        raster.apply_pam(described, super::pam::GDAL_METADATA);
-    }
-    if let Some(sidecar) = &layout.sidecar {
-        raster.apply_tiff_pam(sidecar);
-    }
+    layout.apply_band_metadata(raster);
     raster.source = Some(source.to_string());
 }
 
@@ -528,6 +551,7 @@ fn read_layout(r: Sparse, sidecar: Option<&Arc<super::pam::Pam>>) -> Result<Pars
         },
         _ => None,
     };
+    let pam_colour_loss = pam.and_then(|p| p.unapplied_colours(&color, palette.is_some(), bands, super::pam::SIDECAR));
     let described = match tag(&mut dec, Tag::Unknown(42112))? {
         Ok(None) => None,
         Ok(Some(v)) => match v.into_string() {
@@ -799,6 +823,7 @@ fn read_layout(r: Sparse, sidecar: Option<&Arc<super::pam::Pam>>) -> Result<Pars
         nodata_exact,
         sidecar: sidecar.cloned(),
         pam_override: geo.pam_override,
+        pam_colour_loss,
         bands,
         color,
         data_type,
@@ -1728,6 +1753,33 @@ pub(crate) mod tests {
         match layout(&s).unwrap() {
             Parse::Done(l) => (s, l),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn tile_metadata_notice_only_covers_bands_a_window_can_read() {
+        let (_, mut layout) = layout_of(&example(64, 16));
+        for (band, available) in [(2, false), (1, true)] {
+            let sidecar = super::super::pam::parse(&format!(
+                r#"<PAMDataset><PAMRasterBand band="{band}"><Description>Elevation</Description></PAMRasterBand></PAMDataset>"#
+            ))
+            .unwrap();
+            layout.sidecar = Some(Arc::new(sidecar));
+            assert_eq!(layout.has_tile_band_metadata(), available);
+        }
+    }
+
+    #[test]
+    fn tile_metadata_notice_requires_a_role_the_window_can_apply() {
+        let file = example_with(&Example { size: 64, tile: 16, bands: 4, photometric: 2, alpha: true, ..Example::default() });
+        let (_, mut layout) = layout_of(&file);
+        for (band, extra, recoverable) in [(4, "", false), (3, "", true), (4, "<Description>Mask</Description>", true)] {
+            let sidecar = super::super::pam::parse(&format!(
+                r#"<PAMDataset><PAMRasterBand band="{band}"><ColorInterp>Red</ColorInterp>{extra}</PAMRasterBand></PAMDataset>"#
+            ))
+            .unwrap();
+            layout.sidecar = Some(Arc::new(sidecar));
+            assert_eq!(layout.has_tile_band_metadata(), recoverable, "only metadata the window can apply is recoverable");
         }
     }
 

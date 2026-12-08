@@ -350,27 +350,59 @@ fn pam_band_records_are_reported_before_admission() {
     let folder = dir("unsupported-pam-band");
     let _held = HeldWhole::at(512);
     let code = rustgis_data::loss::LossCode::DroppedValue;
-    for (name, unsupported) in [("unsupported", true), ("supported", false)] {
+    for (name, interpretation, tiled, expected_loss) in [
+        ("unsupported", "Unrecognized", false, Some("unsupported PAM band record")),
+        ("supported", "Gray", true, None),
+        ("mismatch", "Alpha", true, Some("colour interpretation")),
+    ] {
         let path = folder.join(format!("{name}.tif"));
         std::fs::write(&path, rustgis_data::raster::cog::example(32, 16)).unwrap();
-        let extra = if unsupported { "<ColorInterp>Alpha</ColorInterp>" } else { "" };
         std::fs::write(
             path.with_extension("tif.aux.xml"),
-            format!("<PAMDataset><PAMRasterBand band=\"1\"><Description>Height</Description>{extra}</PAMRasterBand></PAMDataset>"),
+            format!(
+                "<PAMDataset><PAMRasterBand band=\"1\"><Description>Height</Description><ColorInterp>{interpretation}</ColorInterp></PAMRasterBand></PAMDataset>"
+            ),
         )
         .unwrap();
         let mut session = Session::new(Project::default());
         let mark = session.notice_mark();
         session.run("layer.addData", &json!({"path":path})).unwrap();
         let layer = raster(&session, name);
-        assert_eq!(layer.tiled, !unsupported);
+        assert_eq!(layer.tiled, tiled, "{name}");
         assert_eq!(layer.data.as_ref().unwrap().bands[0].name, "Height");
         let notices = session.notices_since(mark);
-        assert_eq!(notices.iter().filter(|n| n.loss() == Some(code)).count(), usize::from(unsupported));
-        if unsupported {
-            assert!(notices.iter().any(|n| n.text.contains("unsupported PAM band record")));
+        assert_eq!(notices.iter().filter(|n| n.loss() == Some(code)).count(), usize::from(expected_loss.is_some()), "{name}");
+        if let Some(text) = expected_loss {
+            assert!(notices.iter().any(|n| n.loss() == Some(code) && n.text.contains(text)), "{notices:?}");
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cog_window_applies_the_local_sidecar() {
+    use crate::cmd::layer::{WindowAsked, read_window_raster};
+    use rustgis_data::raster::{
+        RgbChannel,
+        cog::{Example, example_with},
+    };
+    let folder = dir("window-pam");
+    let path = folder.join("scene.tif");
+    std::fs::write(&path, example_with(&Example { size: 64, tile: 16, bands: 4, wavelengths: true, ..Example::default() })).unwrap();
+    std::fs::write(path.with_extension("tif.aux.xml"), r#"<PAMDataset>
+        <PAMRasterBand band="1"><Description>Near infrared</Description><Metadata domain="IMAGERY"><MDI key="CENTRAL_WAVELENGTH_UM">0.81</MDI></Metadata></PAMRasterBand>
+        <PAMRasterBand band="2"><ColorInterp>Blue</ColorInterp></PAMRasterBand>
+        <PAMRasterBand band="3"><ColorInterp>Red</ColorInterp></PAMRasterBand>
+        <PAMRasterBand band="4"><ColorInterp>Green</ColorInterp></PAMRasterBand>
+    </PAMDataset>"#).unwrap();
+    let read =
+        read_window_raster(&WindowAsked::of(path.to_str().unwrap(), [10.0, 45.0, 10.5, 45.5], None, 4), &Default::default()).unwrap();
+    let whole = rustgis_data::raster::read_path(&path).unwrap();
+    let band_metadata = |r: &Raster| r.bands.iter().map(|b| (b.name.clone(), b.wavelength, b.rgb_channel)).collect::<Vec<_>>();
+    assert_eq!(band_metadata(&read.raster), band_metadata(&whole), "window uses the same band metadata as the whole file");
+    assert_eq!(read.raster.bands[0].name, "Near infrared");
+    assert_eq!(read.raster.bands[0].wavelength, Some(810.0));
+    assert_eq!(read.raster.bands[1].rgb_channel, Some(RgbChannel::Blue));
 }
 
 /// How each kind of run reads a raster layer read in place from its file: a built-in tool's run

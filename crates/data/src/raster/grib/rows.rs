@@ -396,7 +396,7 @@ fn cut_rows(r: Raster, top: f64, (row0, of): (usize, usize), bbox: [f64; 4], cou
     let mut out =
         Raster::new(r.name.clone(), size(width)?, size(r1 - r0 + 1)?, bands, transform, r.crs, r.nodata, Default::default(), "Float32")?;
     for (b, from) in out.bands.iter_mut().zip(&r.bands) {
-        b.name.clone_from(&from.name);
+        b.copy_identity_from(from);
     }
     // Counted over more cells than are kept: a mark, not a count.
     if r.rounded.iter().any(|n| *n > 0) {

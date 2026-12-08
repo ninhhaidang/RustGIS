@@ -568,7 +568,7 @@ impl Style {
         // layer's parts.
         if let Some(r) = layer.raster.as_mut() {
             if let Some(st) = self.raster.as_ref().filter(|_| self.raster_misfit(r).is_none()) {
-                r.style = st.clone();
+                r.set_explicit_style(st.clone());
             }
             return;
         }
