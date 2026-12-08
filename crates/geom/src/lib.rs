@@ -660,6 +660,23 @@ fn pole_sine(lat1: f64, lat2: f64) -> Option<f64> {
     }
 }
 
+/// Heap scratch for measuring one ring, counting each buffer with the caller's allocator
+/// estimate. With full turns, the outer step list and the ambiguity check's list can both
+/// remain live while the authalic calculation builds another list and its candidates.
+pub fn wgs84_ring_scratch_bytes(vertices: usize, block: impl Fn(usize) -> usize) -> usize {
+    const LIVE_STEP_LISTS: usize = 3;
+    if vertices < 3 {
+        return 0;
+    }
+    let steps = block(vertices.saturating_mul(size_of::<(f64, bool)>()));
+    let candidates = block(vertices.saturating_mul(size_of::<(f64, Option<f64>)>()));
+    steps.saturating_mul(LIVE_STEP_LISTS).saturating_add(candidates)
+}
+
+fn ring_has_short_lon_steps(ring: &[Coord]) -> bool {
+    ring.iter().zip(ring.iter().cycle().skip(1)).all(|(a, b)| (b.x - a.x).abs() < 360.0 - NEAR_DEG)
+}
+
 /// Each edge of a lon/lat ring, closed back to its first vertex, as its step in longitude
 /// (degrees) and whether that step is a full turn around the globe.
 ///
@@ -696,7 +713,7 @@ fn ring_lon_steps(ring: &[Coord]) -> Vec<(f64, bool)> {
     let edge = |i: usize| ring.get(i).zip(ring.get((i + 1) % n));
     // Most rings have no 360° edge: their steps are the short way round, with nothing to decide.
     let short = |d: f64| if d.abs() > 180.0 { wrap_lon(d) } else { d };
-    if ring.iter().zip(ring.iter().cycle().skip(1)).all(|(a, b)| (b.x - a.x).abs() < 360.0 - NEAR_DEG) {
+    if ring_has_short_lon_steps(ring) {
         return ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| (short(b.x - a.x), false)).collect();
     }
     // An edge's step north (+) or south (-), and whether it moves in longitude, other than by whole

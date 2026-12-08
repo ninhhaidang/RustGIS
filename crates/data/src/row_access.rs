@@ -379,6 +379,12 @@ impl Features {
         if add_null_column { self.table.add_null_column_bytes() } else { self.table.column_edit_metadata_bytes(0) }
     }
 
+    /// An upper bound on a field write: the shared table's index and every chunk of one column.
+    /// The measurement callback can reuse cached sizes of chunks, including their heap values.
+    pub fn column_write_bytes(&self, field: usize, measure: impl FnMut(crate::Piece) -> usize) -> usize {
+        self.table.column_write_bytes(field, measure)
+    }
+
     /// Adds a column after the last, holding `value` in every row (Add Field): one new column,
     /// nothing else changed or copied.
     pub fn add_column(&mut self, value: Value) {

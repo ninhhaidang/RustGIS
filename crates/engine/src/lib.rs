@@ -2434,7 +2434,7 @@ impl Session {
         }
         let op = self.authorize(id, params)?;
         // After authorizing: an edit refused there (an Assistant call not approved) costs no history.
-        let room = match self.room_for_edit(id, mutates, label, target, table) {
+        let room = match self.room_for_edit(id, mutates, label, target, table, params) {
             Ok(room) => room,
             Err(e) => {
                 self.notify(e.clone(), true);
@@ -2565,8 +2565,9 @@ impl Session {
         id: &str,
         mutates: bool,
         label: &str,
-        layer: Option<u32>,
+        layer_id: Option<u32>,
         table: Option<u32>,
+        params: &Value,
     ) -> Result<Option<RoomMade>, String> {
         // Paste Special makes its own layer; an alias changes only fields. Neither copies rows.
         if !(mutates && edits_features(id))
@@ -2576,10 +2577,25 @@ impl Session {
         {
             return Ok(None);
         }
-        let layer = layer.and_then(|id| self.map().layer(id)).filter(|l| !l.is_streamed());
+        let edit_layer = layer_id.and_then(|id| self.project.map().layer(id)).filter(|l| !l.is_streamed());
+        let calculation = |budget: &mut undo_memory::Budget, below| {
+            // The Undo snapshot clones design data even for layers the calculation does not edit.
+            if cmd::reads::is_layer_calculation(id, params)
+                && self
+                    .project
+                    .maps
+                    .iter()
+                    .chain(self.project.offline_areas.iter().map(|area| &area.data))
+                    .all(|map| map.layers.iter().all(|layer| layer.design.is_empty()))
+            {
+                edit_layer.map_or(Ok(None), |layer| cmd::edit::layer_calculation_bytes(layer, params, budget, below))
+            } else {
+                Ok(None)
+            }
+        };
         let target = match table {
             Some(t) => self.project.table(t).map(|t| (t.dataset.name.clone(), t.dataset.features.clone(), false)),
-            None => layer.map(|l| (l.name.clone(), l.dataset.features.clone(), l.edit_versions().is_some())),
+            None => edit_layer.map(|l| (l.name.clone(), l.dataset.features.clone(), l.edit_versions().is_some())),
         };
         let Some((name, features, versioned)) = target else { return Ok(None) };
         let keys =
@@ -2595,11 +2611,11 @@ impl Session {
             "edit.deleteField" => (features.column_edit_bytes(false) as u64, "the edit copies the table indexes"),
             _ => (self.undo_memory.rows_bytes(&features), "the edit copies its rows"),
         };
-        let copy = edit_bytes.saturating_add(keys);
+        let full_copy = edit_bytes.saturating_add(keys);
         let prepared_column_bytes = if keys > 0 && id == "edit.addField" { edit_bytes } else { 0 };
         drop(features);
-        match self.undo_memory.make_room(&self.project, &mut self.undo, &mut self.redo, copy, self.state) {
-            Ok(aside) => Ok(Some(RoomMade {
+        match self.undo_memory.make_room(&self.project, &mut self.undo, &mut self.redo, full_copy, calculation, self.state) {
+            Ok((aside, copy)) => Ok(Some(RoomMade {
                 count: aside.as_ref().map_or(0, undo_memory::Aside::len),
                 slot: std::sync::Arc::new(std::sync::Mutex::new(aside)),
                 name,
@@ -2607,18 +2623,22 @@ impl Session {
                 prepared_column_bytes,
                 stamp: self.history_stamp(),
             })),
-            Err(undo_memory::NoRoom { free: Some(free), .. }) => Err(format!(
-                "{label}: not enough memory to edit {name}: {why} (about {}), and the computer has only about {} free now, with about {} kept for drawing and the window, as other programs (and memory RustGIS freed but keeps for reuse) use the rest. Close other programs, or remove layers or tables you no longer need, then try again.",
-                undo_memory::size_said(copy),
-                undo_memory::size_said(free),
-                undo_memory::size_said(self.undo_memory.memory.map_or(0, rustgis_data::memory::margin)),
-            )),
-            Err(undo_memory::NoRoom { held, usable, free: None }) => Err(format!(
-                "{label}: not enough memory to edit {name}: {why} (about {}), and the open layers and tables already hold about {} of the {} RustGIS plans to use on this computer. Remove layers or tables you no longer need, then try again.",
-                undo_memory::size_said(copy),
-                undo_memory::size_said(held),
-                undo_memory::size_said(usable),
-            )),
+            Err(undo_memory::RoomError::Estimate(err)) => Err(err.to_string()),
+            Err(undo_memory::RoomError::NoRoom { held, usable, free }) => {
+                let size = undo_memory::size_said(full_copy);
+                match free {
+                    Some(free) => Err(format!(
+                        "{label}: not enough memory to edit {name}: {why} (about {size}), and the computer has only about {} free now, with about {} kept for drawing and the window, as other programs (and memory RustGIS freed but keeps for reuse) use the rest. Close other programs, or remove layers or tables you no longer need, then try again.",
+                        undo_memory::size_said(free),
+                        undo_memory::size_said(self.undo_memory.memory.map_or(0, rustgis_data::memory::margin)),
+                    )),
+                    None => Err(format!(
+                        "{label}: not enough memory to edit {name}: {why} (about {size}), and the open layers and tables already hold about {} of the {} RustGIS plans to use on this computer. Remove layers or tables you no longer need, then try again.",
+                        undo_memory::size_said(held),
+                        undo_memory::size_said(usable),
+                    )),
+                }
+            }
         }
     }
 

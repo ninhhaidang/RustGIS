@@ -213,7 +213,7 @@ impl ReadAhead {
     /// An edit's copy is checked against memory here, with the session's history as it is now and
     /// the copies of edits still running counted (#2431): refused when it can't fit, or with
     /// older history set aside for it, freed on the worker just before it copies. Height-only
-    /// surface reads keep no destination rows and check their current copy when they land.
+    /// surface reads and inline layer calculations check their current memory needs when they land.
     pub fn refresh_table_input(self, s: &mut Session) -> Result<Self, String> {
         self.owner.check()?;
         let mut ahead = self.refresh_input(s)?;
@@ -224,15 +224,15 @@ impl ReadAhead {
     fn make_room(&mut self, s: &mut Session) -> Result<(), String> {
         let CommandOp::Registered { spec, params } = self.op.op() else { return Ok(()) };
         s.reclaim_rooms();
-        // Heights retain no destination rows: measure the current copy only when they land.
-        if self.work.as_ref().is_some_and(|work| super::surface::is_prepared_key(&work.key)) {
+        // Heights retain no destination rows, and a layer calculation uses the selection at landing.
+        if self.work.as_ref().is_some_and(|work| super::surface::is_prepared_key(&work.key)) || is_layer_calculation(spec.id, params) {
             return Ok(());
         }
         let table = s.named_table(spec, params);
         let layer =
             if spec.id == "edit.addPoint" { super::edit::point_target(s, params)? } else { s.layer_id(params).ok().or(s.active_layer) };
         let pending = s.room_pending();
-        let Some(room) = s.room_for_edit(spec.id, spec.mutates, spec.label, layer, table)? else { return Ok(()) };
+        let Some(room) = s.room_for_edit(spec.id, spec.mutates, spec.label, layer, table, params)? else { return Ok(()) };
         if pending && room.count > 0 {
             // One edit's history out at a time, so each goes back in its place.
             s.put_back(&room, true, true);
@@ -371,6 +371,11 @@ impl ReadAhead {
 /// keeps its original operation for synchronous landing.
 pub fn read_ahead(s: &mut Session, command: &str, p: &Value) -> Result<ReadAhead, String> {
     s.start_read(command, p)
+}
+
+/// Layer calculations have no worker and use the selection from the live layer at landing.
+pub(crate) fn is_layer_calculation(command: &str, params: &Value) -> bool {
+    command == "edit.calculateField" && params.get("table").is_none_or(Value::is_null)
 }
 
 /// An import of a QGIS project's first part, which the desktop app makes on a thread of its own

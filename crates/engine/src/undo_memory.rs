@@ -641,42 +641,54 @@ impl Budget {
     /// back if it never does ([`Session::put_back`](crate::Session)), and counted as held until
     /// then. `Err` gives what is held and the memory planned for, with the history left as it is,
     /// when the copy wouldn't fit even with the history gone.
+    /// The smaller Calculate Field estimate only admits edits that fit alongside retained history,
+    /// because evaluation and writes can still be cancelled or refused.
+    /// The returned byte count is the estimate actually used.
     pub(crate) fn make_room(
         &mut self,
         live: &Project,
         undo: &mut Vec<Step>,
         redo: &mut Vec<Step>,
         copy: u64,
+        calculation: impl FnOnce(&mut Self, u64) -> rustgis_data::Result<Option<u64>>,
         state: u64,
-    ) -> Result<Option<Aside>, NoRoom> {
-        let Some(memory) = self.memory else { return Ok(None) };
-        let Some(usable) = rustgis_data::memory::usable(Some(memory)) else { return Ok(None) };
+    ) -> Result<(Option<Aside>, u64), RoomError> {
+        let Some(memory) = self.memory else { return Ok((None, copy)) };
+        let Some(usable) = rustgis_data::memory::usable(Some(memory)) else { return Ok((None, copy)) };
         let running = self.in_flight.load(Ordering::Relaxed);
         let free = (self.free)();
         let margin = rustgis_data::memory::margin(memory);
         // The open project does not change while steps are set aside.
         let live_buffers = self.live_buffer_bytes(live, state);
         let before = self.held_with_live_buffers(live, undo, redo, live_buffers);
-        let planned = |held: u64| held.saturating_add(running).saturating_add(copy) <= usable;
+        let planned = |held: u64, bytes: u64| held.saturating_add(running).saturating_add(bytes) <= usable;
         // What is set aside is added to what is free before the margin is taken off, so it
         // doesn't make up for less free than the margin.
-        let fits = |held: u64| {
-            planned(held) && free.is_none_or(|free| copy <= free.saturating_add(before.saturating_sub(held)).saturating_sub(margin))
+        let fits = |held: u64, bytes: u64| {
+            planned(held, bytes) && free.is_none_or(|free| bytes <= free.saturating_add(before.saturating_sub(held)).saturating_sub(margin))
         };
-        if fits(before) {
-            return Ok(None);
-        }
-        let open = self.held_with_live_buffers(live, &[], &[], live_buffers);
-        if !fits(open) {
-            // Said by what refuses it: the memory RustGIS plans to use, or what is free now.
-            let free = if planned(open) { free } else { None };
-            return Err(NoRoom { held: open.saturating_add(running), usable, free });
+        if fits(before, copy) {
+            return Ok((None, copy));
         }
         // The largest copy that fits beside everything held now.
         let room = usable.saturating_sub(before.saturating_add(running));
         let room = free.map_or(room, |free| room.min(free.saturating_sub(margin)));
+        // The Undo snapshot also clones the live project's owned buffers, including selections.
+        let snapshot = live_buffers as u64;
+        let below = copy.min(room.saturating_add(1)).saturating_sub(snapshot);
+        if below > 0
+            && let Some(bytes) = calculation(self, below).map_err(RoomError::Estimate)?
+            && bytes < below
+        {
+            return Ok((None, bytes.saturating_add(snapshot)));
+        }
+        let open = self.held_with_live_buffers(live, &[], &[], live_buffers);
+        if !fits(open, copy) {
+            let free = if planned(open, copy) { free } else { None };
+            return Err(RoomError::NoRoom { held: open.saturating_add(running), usable, free });
+        }
         let mut aside = Aside { room, ..Aside::default() };
-        while !fits(self.held_with_live_buffers(live, undo, redo, live_buffers)) {
+        while !fits(self.held_with_live_buffers(live, undo, redo, live_buffers), copy) {
             if !redo.is_empty() {
                 aside.redo.push(redo.remove(0));
             } else if undo.is_empty() {
@@ -687,7 +699,7 @@ impl Budget {
         }
         let after = self.held_with_live_buffers(live, undo, redo, live_buffers);
         aside.held = Some(self.reserve(before.saturating_sub(after)));
-        Ok(Some(aside).filter(|aside| aside.len() > 0))
+        Ok((Some(aside).filter(|aside| aside.len() > 0), copy))
     }
 
     /// Whether dropping steps to make room is to be said: once a project.
@@ -718,6 +730,17 @@ impl Budget {
         self.private_bytes(&features.pieces().collect(), &mut HashSet::new()) as u64
     }
 
+    /// Cached allocation size of a shared chunk, including heap storage owned by its cells.
+    pub(crate) fn piece_bytes(&mut self, key: &Piece) -> usize {
+        self.estimates
+            .entry(key.id())
+            .or_insert_with(|| {
+                let bytes = key.measure(block);
+                (key.clone(), bytes)
+            })
+            .1
+    }
+
     /// Measure only history-owned allocations with no cached estimate. The other work visits
     /// cached allocation identities, independent of the number of rows.
     fn private_bytes(&mut self, allocations: &Allocations, seen: &mut HashSet<usize>) -> usize {
@@ -726,8 +749,7 @@ impl Budget {
             if !seen.insert(id) {
                 return sum;
             }
-            let (_, bytes) = self.estimates.entry(id).or_insert_with(|| (key.clone(), key.measure(block)));
-            sum.saturating_add(*bytes)
+            sum.saturating_add(self.piece_bytes(key))
         })
     }
 }
@@ -761,14 +783,10 @@ pub(crate) fn free_on_copy(slot: &AsideSlot) -> Box<dyn FnOnce()> {
     Box::new(move || drop(slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()))
 }
 
-/// Why an edit's copy can't fit even with no history ([`Budget::make_room`]): what RustGIS holds
-/// (the copies still being made included) and the memory it plans to use, and what the computer
-/// has free when that is what refuses it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NoRoom {
-    pub(crate) held: u64,
-    pub(crate) usable: u64,
-    pub(crate) free: Option<u64>,
+/// Before a copy starts, its estimate was interrupted or the full copy could not fit.
+pub(crate) enum RoomError {
+    Estimate(rustgis_data::DataError),
+    NoRoom { held: u64, usable: u64, free: Option<u64> },
 }
 
 /// A background edit's copy, counted as held while it runs ([`Budget::reserve`]).
@@ -1632,6 +1650,303 @@ mod tests {
     }
 
     #[test]
+    fn calculate_field_fits_without_room_for_a_row_copy() {
+        let mut s = session(64 << 10);
+        let layer = &mut s.map_mut().layers[0];
+        let field = layer.dataset.ensure_field("score", FieldType::Double);
+        let before = layer.dataset.features.clone();
+        let held = s.undo_memory.held(&s.project, &[], &[]);
+        let usable = held + (16 << 10);
+        assert!(held + s.undo_memory.rows_bytes(&before) > usable);
+        s.undo_memory.memory = Some((usable * 4).div_ceil(3));
+        s.undo_memory.limit = 1 << 30;
+        let params = json!({"layer": "rows", "field": "score", "expression": "5 / 2.0"});
+        s.run("edit.calculateField", &params).unwrap();
+
+        let features = &s.map().layers[0].dataset.features;
+        assert_eq!(features.value(0, field), &Value::Float(2.5));
+        assert!(std::ptr::eq(features.value(0, 0), before.value(0, 0)));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert!(s.map().layers[0].dataset.features.shares(&before));
+        s.run("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.map().layers[0].dataset.features.value(0, field), &Value::Float(2.5));
+    }
+
+    #[test]
+    fn calculate_field_limits_the_columns_scanned_for_reduced_admission() {
+        let mut s = session(64 << 10);
+        let layer = &mut s.map_mut().layers[0];
+        let score = layer.dataset.ensure_field("score", FieldType::Double);
+        for n in 1..=5 {
+            let field = layer.dataset.ensure_field(&format!("n{n}"), FieldType::Integer);
+            layer.dataset.features.set_value(0, field, Value::Int(n));
+        }
+        let before = layer.dataset.features.clone();
+        let held = s.undo_memory.held(&s.project, &[], &[]);
+        let usable = held + (16 << 10);
+        assert!(held + s.undo_memory.rows_bytes(&before) > usable);
+        s.undo_memory.memory = Some((usable * 4).div_ceil(3));
+        s.undo_memory.limit = 1 << 30;
+        let params = |expression| json!({"layer": "rows", "field": "score", "expression": expression});
+        let err = s.run("edit.calculateField", &params("n1 + n2 + n3 + n4 + n5")).unwrap_err();
+        assert!(err.contains("the edit copies its rows"), "{err}");
+        assert!(s.map().layers[0].dataset.features.shares(&before));
+        s.run("edit.calculateField", &params("n1 + n2 + n3 + n4 + n1")).unwrap();
+        assert_eq!(s.map().layers[0].dataset.features.value(0, score), &Value::Float(11.0));
+    }
+
+    #[test]
+    fn calculate_field_admits_the_selection_at_read_landing() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+
+        let mut s = session(64 << 10);
+        let layer = &mut s.map_mut().layers[0];
+        let field = layer.dataset.ensure_field("score", FieldType::Double);
+        for _ in 1..4096 {
+            layer.dataset.push(None, vec![Value::Text("x".repeat(64)), Value::Null]);
+        }
+        layer.selection = vec![0];
+        let before = layer.dataset.features.clone();
+        let held = s.undo_memory.held(&s.project, &s.undo, &s.redo);
+        let usable = held + (256 << 10);
+        assert!(held + s.undo_memory.rows_bytes(&before) > usable);
+        s.undo_memory.memory = Some((usable * 4).div_ceil(3));
+        s.undo_memory.limit = 1 << 30;
+        let p = json!({"layer": "rows", "field": "score", "expression": "2.5"});
+        for expand_selection in [true, false] {
+            let ahead = read_ahead(&mut s, "edit.calculateField", &p).unwrap().refresh_table_input(&mut s).unwrap();
+            assert!(!ahead.reads());
+            let read = ahead.run(&Control::stoppable()).unwrap();
+            if expand_selection {
+                // An empty selection processes every row. That no longer fits this budget.
+                s.map_mut().layers[0].selection.clear();
+                let err = read_land(&mut s, read).unwrap_err();
+                assert!(err.contains("the edit copies its rows"), "{err}");
+                assert_eq!(s.undo_depth(), 0);
+                assert!(s.map().layers[0].dataset.features.shares(&before));
+                s.map_mut().layers[0].selection = vec![0];
+            } else {
+                read_land(&mut s, read).unwrap();
+                let features = &s.map().layers[0].dataset.features;
+                assert_eq!(features.value(0, field), &Value::Float(2.5));
+                assert_eq!(features.value(1, field), &Value::Null);
+            }
+        }
+    }
+
+    #[test]
+    fn calculate_field_table_checks_the_full_copy_only_before_work() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+
+        let mut s = session(64 << 10);
+        let mut dataset = s.map_mut().layers.pop().unwrap().dataset;
+        let field = dataset.ensure_field("score", FieldType::Double);
+        let before = dataset.features.clone();
+        let table = s.project.add_table(dataset);
+        let held = s.undo_memory.held(&s.project, &[], &[]);
+        let full_copy = s.undo_memory.rows_bytes(&before);
+        let tight = ((held + (16 << 10)) * 4).div_ceil(3);
+        assert!(rustgis_data::memory::usable(Some(tight)).unwrap() < held + full_copy);
+        s.undo_memory.memory = Some(tight);
+        s.undo_memory.limit = 1 << 30;
+        let p = json!({"table": table, "field": "score", "expression": "2.5"});
+        let err = read_ahead(&mut s, "edit.calculateField", &p).unwrap().refresh_table_input(&mut s).err().unwrap();
+        assert!(err.contains("the edit copies its rows"), "{err}");
+
+        s.undo_memory.memory = Some(((held + full_copy) * 4).div_ceil(3));
+        let ahead = read_ahead(&mut s, "edit.calculateField", &p).unwrap().refresh_table_input(&mut s).unwrap();
+        assert!(ahead.reads());
+        let read = ahead.run(&Control::stoppable()).unwrap();
+        // The worker's result is ready. Landing must not try to admit another full edit.
+        s.undo_memory.memory = Some(tight);
+        read_land(&mut s, read).unwrap();
+        let features = &s.project.table(table).unwrap().dataset.features;
+        assert_eq!(features.value(0, field), &Value::Float(2.5));
+        assert_eq!(s.undo_depth(), 1);
+        assert_eq!(s.undo_memory.in_flight.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn calculate_field_preserves_undo_history_with_the_smaller_allowance() {
+        let mut s = session(64 << 10);
+        let field = s.map_mut().layers[0].dataset.ensure_field("score", FieldType::Double);
+        s.undo_memory.limit = 1 << 30;
+        s.run("edit.setValue", &json!({"layer": "rows", "row": 0, "field": "score", "value": 4.0})).unwrap();
+        let held = s.undo_memory.held(&s.project, &s.undo, &s.redo);
+        s.undo_memory.memory = Some(((held + (16 << 10)) * 4).div_ceil(3) + 4);
+        s.run("edit.calculateField", &json!({"layer": "rows", "field": "score", "expression": "score + 2"})).unwrap();
+        assert_eq!(s.undo_depth(), 2);
+        assert_eq!(s.map().layers[0].dataset.features.value(0, field), &Value::Float(6.0));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.map().layers[0].dataset.features.value(0, field), &Value::Float(4.0));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.map().layers[0].dataset.features.value(0, field), &Value::Null);
+    }
+
+    #[test]
+    fn calculate_field_text_keeps_the_full_copy_history_release() {
+        let mut s = session(64 << 10);
+        s.undo_memory.limit = 1 << 30;
+        s.undo_memory.memory = None;
+        for c in 'b'..='m' {
+            edit(&mut s, &c.to_string().repeat(64 << 10));
+        }
+        assert_eq!(s.undo_depth(), 12);
+        let rows = s.map().layers[0].dataset.features.clone();
+        let open = s.undo_memory.held(&s.project, &[], &[]);
+        let held = s.undo_memory.held(&s.project, &s.undo, &s.redo);
+        let copy = s.undo_memory.rows_bytes(&rows);
+        // The full copy fits after releasing history, while any write needs to free history.
+        assert!(open + copy <= held && copy > 0);
+        s.undo_memory.memory = Some((held * 4).div_ceil(3));
+        let mark = s.notice_mark();
+        let p = json!({"layer": "rows", "field": "text", "expression": "'updated'"});
+        s.run("edit.calculateField", &p).unwrap();
+
+        assert_eq!(value(&s), &Value::Text("updated".into()));
+        assert!(s.undo_depth() < 13);
+        assert!(s.notices_since(mark).iter().any(|n| n.text.contains("dropped to make room for edits")));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert!(s.map().layers[0].dataset.features.shares(&rows));
+    }
+
+    #[test]
+    fn calculate_field_numeric_falls_back_to_the_full_copy_history_release() {
+        let mut s = session(64 << 10);
+        let field = s.map_mut().layers[0].dataset.ensure_field("score", FieldType::Double);
+        s.undo_memory.limit = 1 << 30;
+        s.undo_memory.memory = None;
+        for c in 'b'..='m' {
+            edit(&mut s, &c.to_string().repeat(64 << 10));
+        }
+        assert_eq!(s.undo_depth(), 12);
+
+        let open = s.undo_memory.held(&s.project, &[], &[]);
+        let held = s.undo_memory.held(&s.project, &s.undo, &s.redo);
+        let rows = s.map().layers[0].dataset.features.clone();
+        assert!(open + s.undo_memory.rows_bytes(&rows) < held);
+        // No edit fits beside the history as it stands, but main's copy fits after release.
+        s.undo_memory.memory = Some((held * 4).div_ceil(3));
+        let mark = s.notice_mark();
+        let p = json!({"layer": "rows", "field": "score", "expression": "2.5"});
+        s.run("edit.calculateField", &p).unwrap();
+
+        assert_eq!(s.map().layers[0].dataset.features.value(0, field), &Value::Float(2.5));
+        assert!(s.undo_depth() < 13);
+        assert!(s.notices_since(mark).iter().any(|n| n.text.contains("dropped to make room for edits")));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert!(s.map().layers[0].dataset.features.shares(&rows));
+        assert_eq!(s.map().layers[0].dataset.features.value(0, field), &Value::Null);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn calculate_field_cancelled_during_evaluation_preserves_undo_and_redo() {
+        use crate::cmd::reads::read_ahead;
+        use rustgis_analysis::control::Control;
+
+        let mut s = Session::new(crate::Project::default());
+        s.undo_memory.memory = None;
+        s.undo_memory.limit = 1 << 30;
+        let text = format!("n,t\n1,{}\n2,b\n3,c\n4,d\n", "a".repeat(64 << 10));
+        s.run("layer.addDataText", &json!({"fileName": "calc.csv", "text": text})).unwrap();
+        let set = |n| json!({"table": "calc", "row": 0, "field": "n", "value": n});
+        s.run("edit.setValue", &set(10)).unwrap();
+        s.run("edit.setValue", &set(20)).unwrap();
+        s.run("edit.undo", &json!({})).unwrap();
+        let before = s.project.tables[0].dataset.features.clone();
+        let depth = s.undo_depth();
+        let redo_depth = s.redo.len();
+        assert_eq!((depth, redo_depth), (2, 1));
+
+        let held = s.undo_memory.held(&s.project, &s.undo, &s.redo);
+        let usable = held + s.undo_memory.rows_bytes(&before);
+        s.undo_memory.memory = Some((usable * 4).div_ceil(3));
+        let p = json!({"table": "calc", "field": "n", "expression": "n + 1"});
+        let ahead = read_ahead(&mut s, "edit.calculateField", &p).unwrap().refresh_table_input(&mut s).unwrap();
+        // The first look is the worker's startup check. Cancel before evaluating the third row.
+        let control = Control::cancelled_at_look(4);
+        assert!(ahead.run(&control).is_err());
+        assert_eq!(control.looked(), 4);
+        s.reclaim_rooms();
+        assert_eq!(s.undo_depth(), depth);
+        assert_eq!(s.redo.len(), redo_depth);
+        assert!(s.project.tables[0].dataset.features.shares(&before));
+        assert_eq!(s.undo_memory.in_flight.load(std::sync::atomic::Ordering::Relaxed), 0);
+        s.run("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.project.tables[0].dataset.value(0, 0), &Value::Int(20));
+    }
+
+    #[test]
+    fn calculate_field_accounts_for_nested_full_turn_ring_scratch() {
+        use rustgis_data::Geometry;
+        use rustgis_geom::Coord;
+
+        for (longitude, rings_half_len) in [(180.0, 2048), (10.0, 1024)] {
+            let mut s = session(1 << 20);
+            let layer = &mut s.map_mut().layers[0];
+            layer.dataset.geometry_type = GeometryType::Polygon;
+            let field = layer.dataset.ensure_field("score", FieldType::Double);
+            let latitudes = (0..rings_half_len).map(|i| -90.0 + 180.0 * f64::from(i) / f64::from(rings_half_len - 1));
+            let ring =
+                latitudes.clone().map(|y| Coord::new(-longitude, y)).chain(latitudes.rev().map(|y| Coord::new(longitude, y))).collect();
+            layer.dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![ring]])));
+            let held = s.undo_memory.held(&s.project, &[], &[]);
+            // 230 KiB fits the previous three-times-chunk allowance (~192 KiB), but not
+            // the 288 KiB of simultaneously live buffers the full-turn ring can allocate.
+            s.undo_memory.memory = Some(((held + (230 << 10)) * 4).div_ceil(3) + 4);
+            let p = json!({"layer": "rows", "field": "score", "expression": "$perimeter"});
+            if longitude == 180.0 {
+                let err = s.run("edit.calculateField", &p).unwrap_err();
+                assert!(err.contains("the edit copies its rows"), "{err}");
+                assert_eq!(s.map().layers[0].dataset.features.value(0, field), &Value::Null);
+                assert_eq!(s.undo_depth(), 0);
+            } else {
+                let control = rustgis_analysis::control::Control::cancelled_at_look(1);
+                let err = rustgis_analysis::run_under("Calculate Field", &control, || {
+                    let layer = s.map().layers[0].id;
+                    s.room_for_edit("edit.calculateField", true, "Calculate Field", Some(layer), None, &p).map(|_| ())
+                })
+                .unwrap_err();
+                assert!(err.contains("was cancelled"), "{err}");
+                assert_eq!(s.undo_depth(), 0);
+                s.run("edit.calculateField", &p).unwrap();
+                assert!(s.map().layers[0].dataset.features.value(0, field).as_f64().unwrap() > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn calculate_field_keeps_the_row_budget_for_unbounded_evaluation_or_subtypes() {
+        use rustgis_map::design::Subtypes;
+
+        for expression in ["length(left(text, 1))", "text + 1", "1"] {
+            let mut s = session(64 << 10);
+            let layer = &mut s.map_mut().layers[0];
+            let field = layer.dataset.ensure_field("score", FieldType::Integer);
+            if expression == "text + 1" {
+                // Older data can hold text in a field whose schema says it is numeric.
+                layer.dataset.fields[0].ty = FieldType::Integer;
+            }
+            if expression == "1" {
+                layer.design.subtypes = Some(Subtypes { field: "score".into(), subtypes: Vec::new() });
+            }
+            let before = layer.dataset.features.clone();
+            let held = s.undo_memory.held(&s.project, &[], &[]);
+            s.undo_memory.memory = Some(((held + (16 << 10)) * 4).div_ceil(3) + 4);
+            let p = json!({"layer": "rows", "field": "score", "expression": expression});
+            let err = s.run("edit.calculateField", &p).unwrap_err();
+            assert!(err.contains("not enough memory"), "{expression}: {err}");
+            let after = &s.map().layers[0].dataset.features;
+            assert!(after.shares(&before));
+            assert_eq!(after.value(0, field), &Value::Null);
+            assert_eq!(s.undo_depth(), 0);
+        }
+    }
+
+    #[test]
     fn a_field_alias_does_not_reserve_a_row_copy() {
         for table in [false, true] {
             let mut s = session(4096);
@@ -1934,7 +2249,7 @@ mod tests {
         let usable = full + copy - (full - recent) / 2;
         session.undo_memory.memory = Some((usable * 4).div_ceil(3) + 4);
         let layer = session.map().layers[0].id;
-        let room = session.room_for_edit("edit.setValue", true, "Edit", Some(layer), None).unwrap().unwrap();
+        let room = session.room_for_edit("edit.setValue", true, "Edit", Some(layer), None, &json!({})).unwrap().unwrap();
         assert_eq!(room.count, 1);
         session.remember_room(&room);
         session.run("edit.undo", &json!({})).unwrap();
@@ -2216,11 +2531,11 @@ mod tests {
         let mut session = session(4096);
         session.undo_memory.memory = Some(4);
         let id = Some(session.map().layer_by_name("rows").unwrap().id);
-        assert!(matches!(session.room_for_edit("edit.pasteSpecial", true, "Paste Special", id, None), Ok(None)));
-        assert!(session.room_for_edit("edit.paste", true, "Paste", id, None).is_err());
+        assert!(matches!(session.room_for_edit("edit.pasteSpecial", true, "Paste Special", id, None, &json!({})), Ok(None)));
+        assert!(session.room_for_edit("edit.paste", true, "Paste", id, None, &json!({})).is_err());
         // Editing settings copy no rows.
         for command in ["edit.elevation", "edit.groundToGrid"] {
-            assert!(matches!(session.room_for_edit(command, true, "Settings", id, None), Ok(None)), "{command}");
+            assert!(matches!(session.room_for_edit(command, true, "Settings", id, None, &json!({})), Ok(None)), "{command}");
         }
     }
 }
