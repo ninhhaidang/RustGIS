@@ -812,6 +812,11 @@ struct Form {
     ///
     /// [`Services::enter_text`]: rustgis_ui_egui::Services::enter_text
     entering: Option<Entering>,
+    /// The opening [`Form::entering`] replaced while it was still open: its last text can arrive
+    /// after the next field was opened, and still belongs in its own field.
+    replaced: Option<Entering>,
+    /// The id of a late opening whose text was said not to be kept: it is said once.
+    late_said: Option<String>,
     /// How many times the system's text field was opened: each opening's id is its own.
     entries: u64,
 }
@@ -862,6 +867,8 @@ fn follow_capture(app: &mut RustGisApp, ctx: &egui::Context) {
             state.vertices.clear();
             state.photos.clear();
             state.entering = None;
+            // A replaced field's late text belongs to the saved feature, not the next one.
+            state.replaced = None;
         } else {
             // Selection may have moved while saving: retain this draft on its own layer.
             state.layer = Some(write.instance);
@@ -933,19 +940,44 @@ impl Form {
     /// in its field as it changes, until it closes, while Capture still adds to that field's layer
     /// and the layer still has the field. Text that no longer has its field is said, once, and
     /// what follows it let go. What an earlier opening sends (its close, arriving after the field
-    /// was opened again) belongs to no field here.
+    /// was opened again) belongs to no field here. The last text of an opening replaced by the
+    /// next one goes in its own field when that is another field still there; otherwise, and for
+    /// text of an opening this form no longer knows, it is said once.
     fn take_typed(&mut self, app: &mut RustGisApp, typed: Vec<Typed>) {
         for typed in typed {
+            if let Some(old) =
+                self.replaced.clone().filter(|r| matches!(&typed, Typed::Text { id, .. } | Typed::Closed { id, .. } if *id == r.id))
+            {
+                match typed {
+                    Typed::Text { id, text } => {
+                        let elsewhere = self.entering.as_ref().is_none_or(|e| e.instance != old.instance || e.field != old.field);
+                        if elsewhere && self.has_field(app, &old) {
+                            self.values.insert(old.field, text);
+                        } else if self.values.get(&old.field).map_or(!text.is_empty(), |v| *v != text) {
+                            self.replaced = None;
+                            self.late_said = Some(id);
+                            app.session.notify(
+                                i18n::fmt(
+                                    "What was typed for {field} wasn't kept: another field was opened while it was typed.",
+                                    &[("field", &old.field)],
+                                ),
+                                true,
+                            );
+                        }
+                    }
+                    Typed::Closed { .. } => self.replaced = None,
+                }
+                continue;
+            }
             let Some(open) = self.entering.clone() else { continue };
             match typed {
                 Typed::Text { id, text } if id == open.id => {
-                    let here = capture_layer(app, self).filter(|t| t.instance == open.instance && self.shown == Some(t.instance));
-                    let has_field =
-                        here.and_then(|t| app.session.map().layer(t.id)).is_some_and(|l| l.dataset.field_index(&open.field).is_some());
-                    if has_field {
+                    if self.has_field(app, &open) {
                         self.values.insert(open.field, text);
                     } else {
                         self.entering = None;
+                        // What follows it is let go: not said again once another field is opened.
+                        self.late_said = Some(id);
                         app.session.notify(
                             i18n::fmt(
                                 "What was typed for {field} wasn't kept: Capture no longer adds to its layer, or the layer no longer has the field.",
@@ -956,9 +988,21 @@ impl Form {
                     }
                 }
                 Typed::Closed { id, .. } if id == open.id => self.entering = None,
+                // An opening older than the one it replaced: which field it was is not kept.
+                Typed::Text { id, text } if !text.is_empty() && self.late_said.as_deref() != Some(id.as_str()) => {
+                    app.session.notify(tl!("What was typed wasn't kept: another field was opened while it was typed."), true);
+                    self.late_said = Some(id);
+                }
                 _ => {}
             }
         }
+    }
+
+    /// Whether Capture still adds to the layer of the field `opened` was for, and the layer still
+    /// has that field.
+    fn has_field(&self, app: &RustGisApp, opened: &Entering) -> bool {
+        let here = capture_layer(app, self).filter(|t| t.instance == opened.instance && self.shown == Some(t.instance));
+        here.and_then(|t| app.session.map().layer(t.id)).is_some_and(|l| l.dataset.field_index(&opened.field).is_some())
     }
 }
 
@@ -1720,7 +1764,13 @@ fn capture_fields(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, target: &Target
                             };
                             state.entries += 1;
                             match enter(&entry) {
-                                Ok(()) => state.entering = Some(Entering { id, instance: target.instance, field: field.name.clone() }),
+                                Ok(()) => {
+                                    // With no field open, the opening replaced earlier is still the one whose text can come.
+                                    let new = Entering { id, instance: target.instance, field: field.name.clone() };
+                                    if let Some(old) = state.entering.replace(new) {
+                                        state.replaced = Some(old);
+                                    }
+                                }
                                 Err(e) => app.session.notify(e, true),
                             }
                         }
@@ -3324,6 +3374,89 @@ mod tests {
         let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("What was typed for note wasn't kept: Capture no longer adds to its layer"), "{said:?}");
+    }
+
+    /// The system's text field sends its last text after the next field was opened in its place:
+    /// that text goes in its own field; once that field is open again, an older opening's text
+    /// can't be, and is said once.
+    #[test]
+    fn late_text_of_a_replaced_opening_fills_its_field_or_is_said() {
+        let ctx = egui::Context::default();
+        let mut app = RustGisApp::with_sample();
+        let cities = target(&mut app, GeometryType::Point);
+        for name in ["note", "memo", "size"] {
+            run(&mut app, "edit.addField", json!({"layer": cities.id, "name": name, "type": "text"}));
+        }
+        let fields = &app.session.map().layer(cities.id).unwrap().dataset;
+        let (note, memo) = (fields.field_index("note").unwrap(), fields.field_index("memo").unwrap());
+        app.services.enter_text = Some(Box::new(|_| Ok(())));
+        set_form(&ctx, Form { shown: Some(cities.instance), ..Form::default() });
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(411.0, 2400.0));
+        set_sheet(&ctx, Sheet::Capture);
+        let mut labels = std::collections::BTreeMap::new();
+        for _ in 0..3 {
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| chrome(&mut app, ui));
+            for painted in &output.shapes {
+                if let egui::epaint::Shape::Text(text) = &painted.shape
+                    && ["note", "memo", "size"].contains(&text.galley.text())
+                {
+                    labels.entry(text.galley.text().to_string()).or_insert(text.visual_bounding_rect());
+                }
+            }
+            output.drop_without_applying_deltas();
+        }
+        let draw = |app: &mut RustGisApp| {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| chrome(app, ui))
+                .drop_without_applying_deltas();
+        };
+        let tap = |app: &mut RustGisApp, name: &str| {
+            draw(app);
+            let label = labels[name];
+            let at = egui::pos2(label.left() + 160.0, label.center().y);
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+                ];
+                let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                ctx.run_ui(input, |ui| chrome(app, ui)).drop_without_applying_deltas();
+            }
+        };
+        // Note opened and typed into, then memo opened before note's last text arrived.
+        tap(&mut app, "note");
+        let first = entry_id(cities.instance, note, 0);
+        app.typed.push(Typed::Text { id: first.clone(), text: "Lan".into() });
+        draw(&mut app);
+        tap(&mut app, "memo");
+        assert_eq!(form(&ctx).entering.map(|e| e.id), Some(entry_id(cities.instance, memo, 1)));
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: first.clone(), text: "Lantern".into() });
+        app.typed.push(Typed::Closed { id: first.clone(), failed: None });
+        draw(&mut app);
+        assert_eq!(form(&ctx).values.get("note").map(String::as_str), Some("Lantern"));
+        assert!(app.session.notices_since(mark).is_empty());
+        // Note open again: what the first opening sends now is said once, and not kept.
+        tap(&mut app, "note");
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: first.clone(), text: "Lanterns".into() });
+        app.typed.push(Typed::Text { id: first, text: "Lanterns!".into() });
+        draw(&mut app);
+        assert_eq!(form(&ctx).values.get("note").map(String::as_str), Some("Lantern"));
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("What was typed wasn't kept: another field was opened"), "{said:?}");
+        // Note replaced by memo, memo closed, then size opened: note's late text still fills note.
+        let replaced = form(&ctx).entering.map(|e| e.id).unwrap();
+        tap(&mut app, "memo");
+        let closed = form(&ctx).entering.map(|e| e.id).unwrap();
+        app.typed.push(Typed::Closed { id: closed, failed: None });
+        draw(&mut app);
+        tap(&mut app, "size");
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: replaced, text: "Lamp".into() });
+        draw(&mut app);
+        assert_eq!(form(&ctx).values.get("note").map(String::as_str), Some("Lamp"));
+        assert!(app.session.notices_since(mark).is_empty());
     }
 
     #[test]
