@@ -1206,6 +1206,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             ui.horizontal_wrapped(|ui| {
                 let name = ui.label(tl!("Projected system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 // A row taken fills the box; Set Coordinate System applies it, since another
                 // system starts without the cell size set for this one.
                 let (edit, _) = crate::crspicker::crs_box(
@@ -1213,6 +1214,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     "environment",
                     &mut app.workflow.env_crs,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::Projected,
                     130.0,
                     "EPSG:32616",

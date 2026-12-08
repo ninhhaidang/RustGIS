@@ -936,11 +936,11 @@ the Shapefile, DXF and CSV imports, the measured grid, **Settings › Start-up �
 environment search as you type. A box finds a system by its code (`3035`, `EPSG:3035`,
 `esri:102033`), by words of its name (`lv95`, `utm 32n wgs`), by its projection method (`albers`,
 `oblique mercator`) or by its area of use (`switzerland`), and lists the matches under the box: the
-systems you used last first (the ten last applied, kept between sessions), the map's own
-projections by name where the box sets the map (`robinson`), then the EPSG and ESRI systems. Among
-equal matches, names whose words begin with the words typed come first (`lambert 93` finds
-Lambert-93 before ISN93 / Lambert 1993), then WGS 84 and ETRS89 systems, and a plain system before
-its axis-order variants.
+favourites first (see below), the ones you used last (the ten last applied, kept between
+sessions), the map's own projections by name where the box sets the map (`robinson`), then the EPSG
+and ESRI systems. Among equal matches, names whose words begin with the words typed come first
+(`lambert 93` finds Lambert-93 before ISN93 / Lambert 1993), then WGS 84 and ETRS89 systems, and a
+plain system before its axis-order variants.
 
 ↑/↓ move through the list, Enter or a click takes a system, and Escape closes the list. In a
 dialog, taking a system fills the box, and Apply or OK confirms the dialog; Enter on a code typed in
@@ -962,6 +962,13 @@ offers no geographic filter, and **Use** is off for a system it can't take. The 
 catalog only: the map's own projections (such as Robinson or Equal Earth) stay in the Coordinate
 System dialog's box. The window closes with the dialog it serves. The boxes inside the graticule and
 start-up menus have no globe button yet.
+
+A star beside each system, and the **Add to Favourites** button on its card, keep it as a favourite
+between sessions. Favourites come first in the window's list, then the systems used lately, and in
+every coordinate system box's list under **Favourites**; **Favourites only** narrows the window's
+list to them. A star doesn't move its row until the next search or filter, so the row doesn't move
+from under the pointer (with **Favourites only** on, taking a star off drops the row). **Clear
+recent** forgets the recently used systems in every box (favourites stay).
 
 Enter in an empty box leaves it empty (no system, or the map's own for the measured grid) unless ↑
 or ↓ chose a row. A box for the map, the measured grid or the analysis environment lists projected

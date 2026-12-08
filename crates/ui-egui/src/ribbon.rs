@@ -2080,12 +2080,14 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
     let name = ui.label(tl!("Measured grid's coordinate system"));
     ui.vertical(|ui| {
         let recent = app.ui.recent_crs.clone();
+        let favorites = app.ui.favorite_crs.clone();
         let t = crate::theme::Tokens::get(ui.ctx());
         let (edit, taken) = crate::crspicker::crs_box(
             ui,
             "graticule",
             &mut app.ui.graticule_crs_input,
             &recent,
+            &favorites,
             crate::crspicker::Offer::Projected,
             150.0,
             tl!("name or code"),
@@ -4522,12 +4524,14 @@ fn start_projection_menu(app: &mut RustGisApp, ui: &mut Ui) {
         let name = ui.label(tl!("Search by name or code"));
         ui.vertical(|ui| {
             let recent = app.ui.recent_crs.clone();
+            let favorites = app.ui.favorite_crs.clone();
             let t = crate::theme::Tokens::get(ui.ctx());
             let (edit, taken) = crate::crspicker::crs_box(
                 ui,
                 "startProjection",
                 &mut app.ui.start_projection_input,
                 &recent,
+                &favorites,
                 crate::crspicker::Offer::Map,
                 150.0,
                 tl!("3010, lv95"),

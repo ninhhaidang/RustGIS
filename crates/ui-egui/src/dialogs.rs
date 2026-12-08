@@ -417,7 +417,7 @@ fn explorer_center(map: &rustgis_engine::map::Map) -> Option<(f64, f64)> {
 pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     // From the app's first frame, so a dialog's first frame has the focus it began with.
     record_focus_at_pass_start(ctx);
-    crate::crsexplorer::show(ctx, app.dialogs.opened, explorer_center(app.session.map()));
+    crate::crsexplorer::show_for(app, ctx, explorer_center(app.session.map()));
     let Some(which) = app.dialogs.open else { return };
     if which == "calculateGeometry" {
         crate::geometrycalc::show(app, ctx);
@@ -664,12 +664,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.label(tl!("Choose the source coordinate system before importing. It replaces a missing or incorrect .prj without changing the original file."));
                 let input_label = ui.label(tl!("Source coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (response, _) = crate::crspicker::crs_box(
                     ui,
                     "addShapefile",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     "EPSG:2263",
@@ -690,12 +692,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.label(tl!("Interpret the layer's native coordinates in this coordinate system. This changes where it draws; the source file is unchanged."));
                 let input_label = ui.label(tl!("Source coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (label, _) = crate::crspicker::crs_box(
                     ui,
                     "defineProjection",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     "EPSG:2263",
@@ -726,12 +730,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.label(tl!("New maps are drawn in the project's coordinate system, and new empty layers hold their coordinates in it. Maps and layers already in the project keep theirs."));
                 let input_label = ui.label(tl!("Coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (r, taken) = crate::crspicker::crs_box(
                     ui,
                     "projectProperties",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     tl!("None: new maps in Web Mercator"),
@@ -1579,11 +1585,13 @@ fn add_dxf(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     egui::Grid::new("dxf").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Coordinate system"));
         let recent = app.ui.recent_crs.clone();
+        let favorites = app.ui.favorite_crs.clone();
         let (response, _) = crate::crspicker::crs_box(
             ui,
             "dxf",
             &mut app.dialogs.text,
             &recent,
+            &favorites,
             crate::crspicker::Offer::All,
             260.0,
             "EPSG:3857",
@@ -1743,11 +1751,13 @@ fn add_csv(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         }
         let input_label = ui.label(tl!("Coordinate system"));
         let recent = app.ui.recent_crs.clone();
+        let favorites = app.ui.favorite_crs.clone();
         let (response, taken) = crate::crspicker::crs_box(
             ui,
             "csv",
             &mut app.dialogs.text,
             &recent,
+            &favorites,
             crate::crspicker::Offer::All,
             240.0,
             "EPSG:4326",
@@ -3343,11 +3353,13 @@ fn coordinate_system(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> boo
             ui.set_width(270.0);
             let input_label = ui.label(tl!("Search by name or code"));
             let recent = app.ui.recent_crs.clone();
+            let favorites = app.ui.favorite_crs.clone();
             let (r, taken) = crate::crspicker::crs_box(
                 ui,
                 "map",
                 &mut app.dialogs.a,
                 &recent,
+                &favorites,
                 crate::crspicker::Offer::Map,
                 262.0,
                 tl!("e.g. 3035, lv95, vn2000tm3"),
@@ -4555,6 +4567,32 @@ mod tests {
         app.dialogs.a = "830000".into();
         let app = frame(app);
         assert_eq!(app.dialogs.a, "830000");
+    }
+
+    /// A system starred in the coordinate systems window is listed under Favourites by every
+    /// coordinate system box, drawn by the app as it is.
+    #[test]
+    fn a_coordinate_system_box_lists_the_favorites_before_the_recent() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.ui.favorite_crs = vec!["EPSG:3857".into()];
+        app.ui.recent_crs = vec!["EPSG:2056".into()];
+        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Favourites").is_some(), "the favorites' heading");
+        assert!(h.query_all_by_label_contains("Pseudo-Mercator").count() >= 1, "the favorite is listed");
+        assert!(h.query_all_by_label_contains("CH1903+ / LV95").count() >= 1, "and the recent one");
     }
 
     /// In the app, Escape in a coordinate system box closes its list, not the dialog, and the

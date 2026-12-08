@@ -10,9 +10,12 @@
 
 use crate::crspicker::{Offer, map_usable};
 use crate::theme::Tokens;
-use egui::{Id, Ui, vec2};
+use egui::{Color32, Id, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use rustgis_engine::data::raster::crs_search::{self, Found, Kind};
 use std::sync::Arc;
+
+/// The preference that keeps the starred systems: one code per line, in the order they were starred.
+pub(crate) const FAVORITES_PREF: &str = "favorite_crs";
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum KindFilter {
@@ -39,6 +42,24 @@ struct Key {
     projected_only: bool,
     /// The place the systems must cover: the map's center, as the bits of its `(lon, lat)`.
     covers: Option<(u64, u64)>,
+    favorites_only: bool,
+    /// The starred systems, as far as they filter (**Favorites only**); empty otherwise, so a star
+    /// doesn't make the list again.
+    keep: Vec<String>,
+    /// The starred and the recently used systems that come first in the list, as they were when the
+    /// search or a filter last changed what is listed.
+    rank_favorites: Vec<String>,
+    rank_recent: Vec<String>,
+}
+
+impl Key {
+    /// What the list holds, as opposed to how it is ranked or where the map's center is: when it
+    /// changes the list starts again from its top, ranked anew. Every field that filters is here but
+    /// `keep`: with **Favourites only** on, taking a star off drops its row where it is, without
+    /// scrolling the list back to its top.
+    fn narrowing(&self) -> (&str, KindFilter, Authority, bool, bool, bool) {
+        (&self.query, self.kind, self.authority, self.projected_only, self.covers.is_some(), self.favorites_only)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -51,6 +72,19 @@ struct Explorer {
     authority: Authority,
     /// Only the systems whose area of use holds the map's center.
     covers_center: bool,
+    /// Only the starred systems.
+    favorites_only: bool,
+    /// The starred and the recently used systems, copied from the app each pass.
+    favorites: Vec<String>,
+    recent: Vec<String>,
+    /// A star was clicked: the code to star or unstar, which [`show`] hands back.
+    toggled: Option<String>,
+    /// «Clear recent» was pressed: [`show`] hands it back.
+    clear_recent: bool,
+    /// The starred and recently used systems the list is ranked by: those of the last time the search
+    /// or a filter changed what it lists. A star doesn't move its row, which would leave the
+    /// pointer over another system; the next search or filter ranks it first.
+    ranking: (Vec<String>, Vec<String>),
     /// The list starts again from its top: what it lists changed under a view scrolled down it.
     scroll_top: bool,
     selected: Option<String>,
@@ -95,6 +129,11 @@ pub(crate) fn open_for(ctx: &egui::Context, salt: &str, offer: Offer, current: &
     state.kind = KindFilter::default();
     state.authority = Authority::default();
     state.covers_center = false;
+    state.favorites_only = false;
+    // Made again, ranked by the lists as they are now.
+    state.found = None;
+    state.toggled = None;
+    state.clear_recent = false;
     state.scroll_top = true;
     state.picked = None;
     state.dialog = None;
@@ -103,6 +142,51 @@ pub(crate) fn open_for(ctx: &egui::Context, salt: &str, offer: Offer, current: &
     ctx.data_mut(|d| d.insert_temp(seen_id(salt), pass));
     state.selected = crs_search::lookup(current.trim()).map(|f| f.code.clone());
     store(ctx, state);
+}
+
+/// `codes` as the catalog spells them (`EPSG 2056` is `EPSG:2056`), each system once; a code the
+/// catalog doesn't list (a newer RustGIS's) is kept as it was.
+fn canonical(codes: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // Linear in the codes, however many a preference holds: the window asks for this every frame.
+    let mut seen = std::collections::HashSet::new();
+    for code in codes {
+        let code = crs_search::lookup(code).map_or(code.as_str(), |f| f.code.as_str());
+        if seen.insert(code.to_ascii_lowercase()) {
+            out.push(code.to_string());
+        }
+    }
+    out
+}
+
+/// Stars `code`, or takes its star off; whether it is starred after. A system saved in another
+/// spelling is the same system, so it is taken off together with the catalog's.
+pub(crate) fn toggle(favorites: &mut Vec<String>, code: &str) -> bool {
+    *favorites = canonical(favorites);
+    let code = crs_search::lookup(code).map_or(code, |f| f.code.as_str());
+    match favorites.iter().position(|c| c.eq_ignore_ascii_case(code)) {
+        Some(at) => {
+            favorites.remove(at);
+            false
+        }
+        None => {
+            favorites.push(code.to_string());
+            true
+        }
+    }
+}
+
+fn is_listed(codes: &[String], code: &str) -> bool {
+    codes.iter().any(|c| c.eq_ignore_ascii_case(code))
+}
+
+/// What the window asks the app to do, which it cannot do itself (the lists are the app's).
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) struct Actions {
+    /// A system to star or unstar.
+    pub(crate) toggle: Option<String>,
+    /// Forget the recently used systems.
+    pub(crate) clear_recent: bool,
 }
 
 /// Where a box says it is drawn this pass, so the window knows when the box it serves is gone.
@@ -175,6 +259,18 @@ struct BaseKey {
 /// The systems of `list` whose area of use holds `covers`, `(lon, lat)`; all of them when it is none.
 fn covering(list: &[&'static Found], covers: Option<(f64, f64)>) -> Vec<&'static Found> {
     list.iter().copied().filter(|f| covers.is_none_or(|(lon, lat)| f.bounds.is_some_and(|b| holds(b, lon, lat)))).collect()
+}
+
+/// `list` as the window shows it: only the systems of `keep` when there is one, then the starred
+/// first and the recently used after them, each group in the order the search gave.
+fn ranked(list: Vec<&'static Found>, keep: Option<&[String]>, favorites: &[String], recent: &[String]) -> Vec<&'static Found> {
+    let mut out: Vec<&'static Found> = list.into_iter().filter(|f| keep.is_none_or(|keep| is_listed(keep, &f.code))).collect();
+    out.sort_by_cached_key(|f| match (is_listed(favorites, &f.code), is_listed(recent, &f.code)) {
+        (true, _) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+    });
+    out
 }
 
 /// The search and the type, registry and projected filters, before the center filter: the costly
@@ -266,7 +362,10 @@ fn window_title(target: Option<&(String, Offer)>) -> String {
 /// The window: search, filters and the list on the left, the system's card on the right. Draws
 /// nothing while closed. `center` is the map's center, `(lon, lat)`, for the filter on what covers
 /// it; none when the map has no such center to give (another body, or a view with no lon/lat).
-pub(crate) fn show(ctx: &egui::Context, dialogs_opened: u64, center: Option<(f64, f64)>) {
+///
+/// `favorites` and `recent` are the app's lists; what the window asks to change in them comes back
+/// as [`Actions`].
+fn show(ctx: &egui::Context, dialogs_opened: u64, center: Option<(f64, f64)>, favorites: &[String], recent: &[String]) -> Actions {
     let center = center.filter(|(lon, lat)| lon.is_finite() && lat.is_finite());
     let mut st = load(ctx);
     if st.picked.is_some() && pick_is_stale(st.picked_at, ctx.cumulative_pass_nr()) {
@@ -283,8 +382,11 @@ pub(crate) fn show(ctx: &egui::Context, dialogs_opened: u64, center: Option<(f64
     }
     if !st.open {
         store(ctx, st);
-        return;
+        return Actions::default();
     }
+    // Only while the window is open: the catalog isn't read before it is wanted.
+    st.favorites = canonical(favorites);
+    st.recent = recent.to_vec();
     // Nothing else draws a frame when the dialog behind closes, so look again shortly.
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
     let t = Tokens::get(ctx);
@@ -295,20 +397,30 @@ pub(crate) fn show(ctx: &egui::Context, dialogs_opened: u64, center: Option<(f64
     if no_degrees && st.kind == KindFilter::Geographic {
         st.kind = KindFilter::All;
     }
-    let key = Key {
+    let mut key = Key {
         query: st.query.clone(),
         kind: st.kind,
         authority: st.authority,
         projected_only: only_projected,
         covers: center.filter(|_| st.covers_center).map(|(lon, lat)| (lon.to_bits(), lat.to_bits())),
+        favorites_only: st.favorites_only,
+        keep: if st.favorites_only { st.favorites.clone() } else { Vec::new() },
+        rank_favorites: st.ranking.0.clone(),
+        rank_recent: st.ranking.1.clone(),
     };
+    // What the list holds changed (the search, a filter, the center filter being turned on or off,
+    // a new window), not just the map's center moving under the filter or a star: it starts again
+    // from its top, ranked by the starred and recent systems as they are now.
+    let narrowed = st.found.as_ref().is_none_or(|(k, _)| k.narrowing() != key.narrowing());
+    if narrowed {
+        st.ranking = (st.favorites.clone(), st.recent.clone());
+        key.rank_favorites = st.ranking.0.clone();
+        key.rank_recent = st.ranking.1.clone();
+    }
+    // Systems forgotten since (Clear recent, here or in a dialog) stop ranking as recent.
+    key.rank_recent.retain(|c| is_listed(&st.recent, c));
     if st.found.as_ref().is_none_or(|(k, _)| *k != key) {
-        // What is searched, or the center filter being turned on or off, puts the list back at its
-        // top; the map's center moving under the filter doesn't.
-        if st.found.as_ref().is_some_and(|(k, _)| {
-            let narrowing = |k: &Key| (k.query.clone(), k.kind, k.authority, k.projected_only, k.covers.is_some());
-            narrowing(k) != narrowing(&key)
-        }) {
+        if narrowed && st.found.is_some() {
             st.scroll_top = true;
         }
         let base_key = BaseKey { query: key.query.clone(), kind: key.kind, authority: key.authority, projected_only: key.projected_only };
@@ -321,7 +433,8 @@ pub(crate) fn show(ctx: &egui::Context, dialogs_opened: u64, center: Option<(f64
         }
         let base = st.base.as_ref().map(|b| b.1.clone()).unwrap_or_default();
         let covers = key.covers.map(|(lon, lat)| (f64::from_bits(lon), f64::from_bits(lat)));
-        let rows = covering(&base, covers);
+        let rows =
+            ranked(covering(&base, covers), key.favorites_only.then_some(key.keep.as_slice()), &key.rank_favorites, &key.rank_recent);
         st.found = Some((key, Arc::new(rows)));
     }
     let list = st.found.as_ref().map(|f| f.1.clone()).unwrap_or_default();
@@ -354,7 +467,7 @@ pub(crate) fn show(ctx: &egui::Context, dialogs_opened: u64, center: Option<(f64
                     ui.set_width(right_width);
                     // Scrolls when the window is short, so Use stays reachable.
                     egui::ScrollArea::vertical().id_salt("crs_right").auto_shrink([false, false]).show(ui, |ui| {
-                        right(ui, &st, &t, &mut taken);
+                        right(ui, &mut st, &t, &mut taken);
                     });
                 });
             });
@@ -367,7 +480,20 @@ pub(crate) fn show(ctx: &egui::Context, dialogs_opened: u64, center: Option<(f64
         open = false;
     }
     st.open = open;
+    let actions = Actions { toggle: st.toggled.take(), clear_recent: std::mem::take(&mut st.clear_recent) };
     store(ctx, st);
+    actions
+}
+
+/// [`show`] for the app: its lists in, what the window asked for done.
+pub(crate) fn show_for(app: &mut crate::RustGisApp, ctx: &egui::Context, center: Option<(f64, f64)>) {
+    let actions = show(ctx, app.dialogs.opened, center, &app.ui.favorite_crs, &app.ui.recent_crs);
+    if let Some(code) = actions.toggle {
+        app.toggle_favorite_crs(&code);
+    }
+    if actions.clear_recent {
+        app.clear_recent_crs();
+    }
 }
 
 /// The longest list drawn whole: past it only the rows in view are, so a long list stays fast.
@@ -423,9 +549,33 @@ fn left(ui: &mut Ui, st: &mut Explorer, list: &Arc<Vec<&'static Found>>, no_degr
     if !has_center {
         covers.on_disabled_hover_text(tl!("The map has no center in longitude and latitude."));
     }
+    ui.checkbox(&mut st.favorites_only, tl!("Favourites only"));
     let count = list.len().to_string();
     let counted = if list.len() == 1 { tl!("1 system").to_string() } else { crate::i18n::fmt("{count} systems", &[("count", &count)]) };
-    ui.label(egui::RichText::new(counted).size(11.0).color(t.text_dim));
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(counted).size(11.0).color(t.text_dim));
+        // Shown while anything is remembered, also systems this list doesn't hold, so they can be forgotten.
+        if !st.recent.is_empty()
+            && ui
+                .small_button(tl!("Clear recent"))
+                .on_hover_text(tl!("Forget the recently used coordinate systems, in every coordinate system box"))
+                .clicked()
+        {
+            st.clear_recent = true;
+        }
+    });
+    if list.is_empty() && st.favorites_only {
+        // Nothing starred yet, none this catalog lists (a newer RustGIS's), or the search and the other
+        // filters leave none of them.
+        let note = if st.favorites.is_empty() {
+            tl!("No favourites yet. Star a system to keep it here.")
+        } else if st.favorites.iter().all(|c| crs_search::lookup(c).is_none()) {
+            tl!("Your favourites aren't in this version's catalog.")
+        } else {
+            tl!("No favourite matches.")
+        };
+        ui.label(egui::RichText::new(note).size(11.0).color(t.text_dim));
+    }
     // A short list is drawn whole, so every row is a control that stays; a long one only the rows in view.
     let area = egui::ScrollArea::vertical().id_salt("crs_list").auto_shrink([false, false]);
     // What the list holds changed: it starts again from its top, not from where the old one was.
@@ -477,24 +627,78 @@ fn rows_in_view(min_y: f32, max_y: f32, stride: f32, total: usize) -> (usize, us
 fn draw_row(ui: &mut Ui, st: &mut Explorer, t: &Tokens, found: &'static Found, height: f32) {
     // Named by what the row is, so it is the same control wherever the list is scrolled.
     ui.push_id(&found.code, |ui| {
-        let mut job = egui::text::LayoutJob::default();
-        job.append(&found.code, 0.0, egui::TextFormat { font_id: egui::FontId::monospace(11.5), color: t.text_dim, ..Default::default() });
-        job.append(
-            &found.name,
-            8.0,
-            egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: ui.visuals().text_color(), ..Default::default() },
-        );
-        let chosen = st.selected.as_deref() == Some(found.code.as_str());
-        // As tall as the list assumes ([`row_height`]): a shorter row drifts from where the scroll area
-        // puts it, and a row scrolled to is no longer the one drawn there.
-        let row = egui::Button::selectable(chosen, job).truncate().min_size(vec2(ui.available_width(), height));
-        if ui.add(row).clicked() {
-            st.selected = Some(found.code.clone());
-        }
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let starred = is_listed(&st.favorites, &found.code);
+            let label = if starred { tl!("Remove from Favourites") } else { tl!("Add to Favourites") };
+            // Named with the system, so a screen reader tells one star from another, and reporting
+            // whether it is on, as a toggle does elsewhere.
+            let name = crate::i18n::fmt("{action}: {code}", &[("action", tl!("Favourite")), ("code", &found.code)]);
+            if star_button(ui, starred, t, label, &name, height) {
+                st.toggled = Some(found.code.clone());
+            }
+            // Its text starts at the left, as it does in a column of rows; in this row it would be centered.
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                draw_system(ui, st, t, found, height);
+            });
+        });
     });
 }
 
-fn right(ui: &mut Ui, st: &Explorer, t: &Tokens, taken: &mut Option<String>) {
+fn draw_system(ui: &mut Ui, st: &mut Explorer, t: &Tokens, found: &'static Found, height: f32) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&found.code, 0.0, egui::TextFormat { font_id: egui::FontId::monospace(11.5), color: t.text_dim, ..Default::default() });
+    job.append(
+        &found.name,
+        8.0,
+        egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: ui.visuals().text_color(), ..Default::default() },
+    );
+    let chosen = st.selected.as_deref() == Some(found.code.as_str());
+    // As tall as the list assumes ([`row_height`]): a shorter row drifts from where the scroll area
+    // puts it, and a row scrolled to is no longer the one drawn there.
+    let row = egui::Button::selectable(chosen, job).truncate().min_size(vec2(ui.available_width(), height));
+    if ui.add(row).clicked() {
+        st.selected = Some(found.code.clone());
+    }
+}
+
+/// A star of `radius` at `center`, filled or outlined.
+fn paint_star(painter: &egui::Painter, center: Pos2, radius: f32, on: bool, color: Color32) {
+    let points: Vec<Pos2> = (0..10)
+        .map(|i| {
+            let angle = std::f32::consts::PI * (i as f32 / 5.0) - std::f32::consts::FRAC_PI_2;
+            let r = if i % 2 == 0 { radius } else { radius * 0.45 };
+            pos2(center.x + r * angle.cos(), center.y + r * angle.sin())
+        })
+        .collect();
+    if on {
+        let mut mesh = egui::Mesh::default();
+        mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: egui::epaint::WHITE_UV, color });
+        mesh.vertices.extend(points.iter().map(|&pos| egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color }));
+        for i in 0..10u32 {
+            mesh.indices.extend([0, 1 + i, 1 + (i + 1) % 10]);
+        }
+        painter.add(Shape::mesh(mesh));
+    } else {
+        painter.add(Shape::closed_line(points, Stroke::new(1.2, color)));
+    }
+}
+
+/// A star button `height` tall, `hover` on hover and named `name` for screen readers, which also
+/// hear whether it is on; whether it was clicked.
+fn star_button(ui: &mut Ui, on: bool, t: &Tokens, hover: &str, name: &str, height: f32) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(20.0, height), Sense::click());
+    let color = if on { t.amber } else { t.text_dim };
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, 4.0, t.hover);
+    }
+    paint_star(ui.painter(), rect.center(), 7.5, on, color);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    r.on_hover_text(hover).clicked()
+}
+
+fn right(ui: &mut Ui, st: &mut Explorer, t: &Tokens, taken: &mut Option<String>) {
     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     let Some(found) = st.selected.as_deref().and_then(crs_search::lookup) else {
         ui.add_space(40.0);
@@ -502,6 +706,10 @@ fn right(ui: &mut Ui, st: &Explorer, t: &Tokens, taken: &mut Option<String>) {
         return;
     };
     card(ui, found, t);
+    let starred = is_listed(&st.favorites, &found.code);
+    if ui.button(if starred { tl!("Remove from Favourites") } else { tl!("Add to Favourites") }).clicked() {
+        st.toggled = Some(found.code.clone());
+    }
     if let Some((_, offer)) = &st.target {
         let allowed = can_take(*offer, found);
         let button = ui.add_enabled(allowed, egui::Button::new(crate::i18n::fmt("Use {code}", &[("code", &found.code)])));
@@ -834,7 +1042,7 @@ mod tests {
                     open_for(&ctx, "environment", Offer::Projected, "");
                     return;
                 }
-                show(&ctx, 0, None);
+                show(&ctx, 0, None, &[], &[]);
             },
             crate::RustGisApp::with_sample(),
         );
@@ -927,7 +1135,7 @@ mod tests {
                 }
                 let pass = ctx.cumulative_pass_nr();
                 ctx.data_mut(|d| d.insert_temp(seen_id(salt), pass));
-                show(&ctx, app.dialogs.opened, center.get());
+                show_for(app, &ctx, center.get());
             },
             crate::RustGisApp::with_sample(),
         )
@@ -956,7 +1164,8 @@ mod tests {
             h.run_steps(2);
             h.get_by_role_and_label(Role::TextInput, "Search").type_text("wgs 84");
             h.run_steps(3);
-            assert_eq!(h.query_by_label_contains("EPSG:4326").is_some(), listed, "{salt}");
+            // Its row and its star both carry the code.
+            assert_eq!(h.query_all_by_label_contains("EPSG:4326").next().is_some(), listed, "{salt}");
         }
     }
 
@@ -1014,5 +1223,139 @@ mod tests {
         assert_eq!(window_title(any.as_ref()), "Coordinate system of the project");
         assert_eq!(window_title(projected.as_ref()), "Coordinate system of the geoprocessing environment");
         assert_eq!(window_title(None), "Coordinate Systems");
+    }
+
+    #[test]
+    fn the_list_puts_favorites_first_then_the_recent_and_can_keep_only_favorites() {
+        let favorites = vec!["epsg:3857".to_string()];
+        let recent = vec!["EPSG:2056".to_string(), "EPSG:3857".to_string()];
+        let list = all("", KindFilter::Projected, Authority::Epsg, false, None);
+        let ranked_all = ranked(list.clone(), None, &favorites, &recent);
+        assert_eq!(ranked_all.len(), list.len(), "nothing is dropped");
+        assert_eq!(ranked_all[0].code, "EPSG:3857", "a favorite, whatever the case of its code");
+        assert_eq!(ranked_all[1].code, "EPSG:2056", "the recent after the favorites");
+        let only = ranked(list, Some(&favorites), &favorites, &recent);
+        assert_eq!(only.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["EPSG:3857"]);
+    }
+
+    #[test]
+    fn favorites_toggle_and_read_back_without_repeats() {
+        let mut favorites = crate::crspicker::from_pref("EPSG:2056\n\nepsg:2056\nEPSG:3857\n");
+        assert_eq!(favorites, ["EPSG:2056", "EPSG:3857"]);
+        assert!(!toggle(&mut favorites, "epsg:2056"));
+        assert_eq!(favorites, ["EPSG:3857"]);
+        assert!(toggle(&mut favorites, "ESRI:102033"));
+        assert_eq!(favorites, ["EPSG:3857", "ESRI:102033"]);
+        // A system saved in another spelling is the same one: starring or unstarring it by the
+        // catalog's code finds it, and a code the catalog doesn't list stays.
+        let mut saved = vec!["EPSG 2056".to_string(), "EPSG:99999999".to_string()];
+        assert!(!toggle(&mut saved, "EPSG:2056"), "taken off, not added again");
+        assert_eq!(saved, ["EPSG:99999999"]);
+        assert_eq!(canonical(&["epsg: 3857".to_string(), "EPSG:3857".to_string()]), ["EPSG:3857"]);
+        // The catalog isn't read here, at start-up: a code it doesn't list is kept as it was.
+        assert_eq!(crate::crspicker::from_pref("epsg:2056\nEPSG:2056\nEPSG:99999999"), ["epsg:2056", "EPSG:99999999"]);
+    }
+
+    #[test]
+    fn a_row_star_and_the_cards_button_star_and_unstar_a_system_and_a_star_leaves_the_list_as_it_is() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = window_on("projectProperties", Offer::All, "", vec2(1400.0, 900.0));
+        h.run_steps(4);
+        let first = rows_first_code(&h);
+        // Each star is named with its system, so a screen reader tells them apart.
+        let other = load(&h.ctx).found.and_then(|(_, list)| list.get(1).map(|f| f.code.clone())).unwrap();
+        assert_ne!(first, other);
+        let label = format!("Favourite: {other}");
+        let starred = |h: &egui_kittest::Harness<'static, crate::RustGisApp>| {
+            h.get_by_label(&label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        assert!(!starred(&h), "not starred yet");
+        h.get_by_label(&label).click();
+        h.run_steps(4);
+        assert_eq!(h.state().ui.favorite_crs, [other.as_str()]);
+        assert!(starred(&h), "the star reports that it is on");
+        assert_eq!(rows_first_code(&h), first, "the row stays where it was under the pointer");
+        // The next filter ranks it first.
+        h.get_by_label(other.split(':').next().unwrap()).click();
+        h.run_steps(4);
+        let ranked_first = rows_first_code(&h);
+        assert_eq!(ranked_first, other, "a starred system comes first once the list is made again");
+        h.get_by_label(&label).click();
+        h.run_steps(4);
+        assert!(h.state().ui.favorite_crs.is_empty(), "the row's star took it off");
+        // The card's button, for the chosen system.
+        let mut c = window_on("projectProperties", Offer::All, "EPSG:2056", vec2(1400.0, 900.0));
+        c.run_steps(4);
+        c.get_by_label("Add to Favourites").click();
+        c.run_steps(4);
+        assert_eq!(c.state().ui.favorite_crs, ["EPSG:2056"]);
+        c.get_by_label("Remove from Favourites").click();
+        c.run_steps(4);
+        assert!(c.state().ui.favorite_crs.is_empty());
+    }
+
+    /// The code of the first system of the window's list.
+    fn rows_first_code(h: &egui_kittest::Harness<'static, crate::RustGisApp>) -> String {
+        load(&h.ctx).found.and_then(|(_, list)| list.first().map(|f| f.code.clone())).unwrap_or_default()
+    }
+
+    #[test]
+    fn favorites_only_lists_the_starred_and_clear_recent_forgets_the_recent() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = window("projectProperties", Offer::All, vec2(1400.0, 900.0));
+        h.state_mut().ui.favorite_crs = vec!["EPSG:2056".to_string()];
+        h.state_mut().ui.recent_crs = vec!["EPSG:3857".to_string()];
+        h.run_steps(4);
+        h.get_by_label("Favourites only").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("1 system").is_some());
+        assert_eq!(rows_first_code(&h), "EPSG:2056");
+        h.get_by_label("Clear recent").click();
+        h.run_steps(4);
+        assert!(h.state().ui.recent_crs.is_empty());
+        assert!(h.query_by_label("Clear recent").is_none(), "nothing left to clear");
+        assert_eq!(h.state().ui.favorite_crs, ["EPSG:2056"], "the favorites stay");
+        assert!(load(&h.ctx).found.is_some_and(|(k, _)| k.rank_recent.is_empty()), "the forgotten no longer rank as recent");
+        // Nothing starred: the list says why it is empty.
+        h.state_mut().ui.favorite_crs.clear();
+        h.run_steps(4);
+        assert!(h.query_by_label("0 systems").is_some());
+        assert!(h.query_by_label_contains("Star a system").is_some());
+        // A favourite the search leaves out: not told to star one.
+        h.state_mut().ui.favorite_crs = vec!["EPSG:2056".to_string()];
+        h.run_steps(4);
+        assert!(h.query_by_label_contains("Star a system").is_none());
+        let mut state = load(&h.ctx);
+        state.query = "zzzzzz".to_string();
+        store(&h.ctx, state);
+        h.run_steps(4);
+        assert!(h.query_by_label("No favourite matches.").is_some());
+        // Saved by a newer RustGIS and not in this catalog: the note says so, not that a search missed.
+        h.state_mut().ui.favorite_crs = vec!["EPSG:99999999".to_string()];
+        h.run_steps(4);
+        assert!(h.query_by_label("Your favourites aren't in this version's catalog.").is_some());
+        assert!(h.query_by_label("No favourite matches.").is_none());
+    }
+
+    #[test]
+    fn a_favorite_saved_in_another_spelling_shows_as_starred_and_unstars_with_one_click() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = window_on("projectProperties", Offer::All, "EPSG:2056", vec2(1400.0, 900.0));
+        h.state_mut().ui.favorite_crs = vec!["EPSG 2056".to_string()];
+        h.run_steps(4);
+        // The card of EPSG:2056 knows it is a favourite, and one click takes it off.
+        h.get_by_label("Remove from Favourites").click();
+        h.run_steps(4);
+        assert!(h.state().ui.favorite_crs.is_empty(), "{:?}", h.state().ui.favorite_crs);
+    }
+
+    #[test]
+    fn a_new_window_lists_every_system_again() {
+        let ctx = egui::Context::default();
+        let mut state = load(&ctx);
+        state.favorites_only = true;
+        store(&ctx, state);
+        open_for(&ctx, "dxf", Offer::All, "");
+        assert!(!load(&ctx).favorites_only);
     }
 }

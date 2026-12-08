@@ -1288,6 +1288,9 @@ pub struct UiState {
     /// The coordinate systems last chosen in a coordinate system box, the latest first
     /// (`crspicker::RECENT_PREF`).
     pub recent_crs: Vec<String>,
+    /// The coordinate systems starred in the coordinate systems window, in the order they were
+    /// starred (`crsexplorer::FAVORITES_PREF`).
+    pub favorite_crs: Vec<String>,
     /// Start-up preference: the extent the map opens on, `[minLon, minLat, maxLon, maxLat]`;
     /// `None` for the full extent.
     pub start_extent: Option<[f64; 4]>,
@@ -1604,6 +1607,7 @@ impl Default for UiState {
             start_projection_input: String::new(),
             graticule_crs_input: String::new(),
             recent_crs: Vec::new(),
+            favorite_crs: Vec::new(),
             start_extent: None,
             start_view: None,
             ribbon_minimized: false,
@@ -2402,6 +2406,13 @@ impl RustGisApp {
             .load_pref
             .as_ref()
             .and_then(|load| load(crspicker::RECENT_PREF))
+            .map(|v| crspicker::from_pref(&v))
+            .unwrap_or_default();
+        self.ui.favorite_crs = self
+            .services
+            .load_pref
+            .as_ref()
+            .and_then(|load| load(crsexplorer::FAVORITES_PREF))
             .map(|v| crspicker::from_pref(&v))
             .unwrap_or_default();
         // The parts of the main window that were in windows of their own, and where.
@@ -3589,6 +3600,12 @@ impl RustGisApp {
         if crspicker::remember(&mut self.ui.recent_crs, code) {
             self.save_pref(crspicker::RECENT_PREF, &self.ui.recent_crs.join("\n"));
         }
+    }
+
+    /// Stars `code`, or takes its star off, and keeps the list.
+    pub(crate) fn toggle_favorite_crs(&mut self, code: &str) {
+        crsexplorer::toggle(&mut self.ui.favorite_crs, code);
+        self.save_pref(crsexplorer::FAVORITES_PREF, &self.ui.favorite_crs.join("\n"));
     }
 
     /// Forgets the recently used coordinate systems.
