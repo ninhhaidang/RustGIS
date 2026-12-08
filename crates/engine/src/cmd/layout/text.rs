@@ -216,18 +216,17 @@ pub(in crate::cmd::layout) fn say_text_fits(s: &mut Session, li: usize, ids: &[u
         say_bars_needed_width(s, li, &bars);
     }
     let measured: Vec<u32> = kinds.iter().map(|(id, _)| *id).collect();
-    for loss in text_fit_losses(s, li, &measured) {
-        let bar = kinds.iter().any(|(id, is_bar)| *id == loss.id && *is_bar);
-        // A scale bar's labels (#2581): its box too small for them, or one off the page.
-        let notices = if bar {
-            rustgis_render::layout::scale_bar_fit_notices(std::slice::from_ref(&loss))
-        } else {
-            let left_out = rustgis_render::layout::lines_left_out_notice(&loss).filter(|_| lines);
-            left_out.into_iter().chain(rustgis_render::layout::off_page_notice(&loss)).collect()
-        };
-        for notice in notices {
-            s.warn(notice);
-        }
+    let (bar_losses, texts): (Vec<_>, Vec<_>) =
+        text_fit_losses(s, li, &measured).into_iter().partition(|l| kinds.iter().any(|(id, bar)| *id == l.id && *bar));
+    // One notice a kind, however many elements follow a frame (#4013). A scale bar's labels
+    // (#2581): its box too small for them, or one off the page.
+    let mut notices = rustgis_render::layout::scale_bar_fit_notices(&bar_losses);
+    if lines {
+        notices.extend(texts.iter().filter_map(rustgis_render::layout::lines_left_out_notice));
+    }
+    notices.extend(rustgis_render::layout::texts_off_page_notice(&texts));
+    for notice in notices {
+        s.warn(notice);
     }
 }
 
@@ -249,16 +248,34 @@ pub(in crate::cmd::layout) fn off_page(s: &Session, li: usize, id: u32) -> Optio
     rustgis_render::layout::element_off_page_placed(l, &s.project.maps, id)
 }
 
-/// [`say_off_page`] when the way the element `id` runs off the page differs from `before`, as a
-/// change found it before it changed anything: a colour picked step by step, or a rename, says
-/// nothing again of an element that stays where it was (its name aside).
-pub(in crate::cmd::layout) fn say_off_page_changed(s: &mut Session, li: usize, id: u32, before: Option<&rustgis_render::layout::OffPage>) {
-    let same =
-        |o: &rustgis_render::layout::OffPage, b: &rustgis_render::layout::OffPage| (o.past, o.whole, o.frame) == (b.past, b.whole, b.frame);
-    if let Some(off) = off_page(s, li, id)
-        && !before.is_some_and(|b| same(&off, b))
-    {
-        s.warn(rustgis_render::layout::element_off_page_notice(&off));
+/// How the element `id` runs off the page now, when that differs from `before`, as a change found
+/// it before it changed anything: a colour picked step by step, or a rename, finds nothing new of
+/// an element that stays where it was (its name aside).
+pub(in crate::cmd::layout) fn off_page_changed(
+    s: &Session,
+    li: usize,
+    id: u32,
+    before: Option<&rustgis_render::layout::OffPage>,
+) -> Option<rustgis_render::layout::OffPage> {
+    off_page(s, li, id).filter(|off| !before.is_some_and(|b| same_off_page(off, b)))
+}
+
+/// Whether two [`rustgis_render::layout::OffPage`]s run off the page the same way, names aside.
+pub(in crate::cmd::layout) fn same_off_page(o: &rustgis_render::layout::OffPage, b: &rustgis_render::layout::OffPage) -> bool {
+    (o.past, o.whole, o.frame) == (b.past, b.whole, b.frame)
+}
+
+/// Says, in one notice, which of the elements `off` a change takes past the page's edge (#4013):
+/// one by itself as [`say_off_page`] says it, several with their count, naming up to ten.
+pub(in crate::cmd::layout) fn say_off_pages(s: &mut Session, off: &[rustgis_render::layout::OffPage]) {
+    match off {
+        [] => {}
+        [one] => s.warn(rustgis_render::layout::element_off_page_notice(one)),
+        many => {
+            if let Some(note) = rustgis_render::layout::elements_off_page_notice(many) {
+                s.warn(note);
+            }
+        }
     }
 }
 

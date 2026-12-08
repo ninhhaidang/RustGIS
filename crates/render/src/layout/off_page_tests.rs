@@ -247,3 +247,24 @@ fn a_neatline_the_pages_own_box_is_not_said() {
     assert!(off((1.0, 0.0, 100.0, 80.0), rectangle(Rgba::rgb(0, 0, 0), 2.0)).is_some());
     assert!(off((0.0, 0.0, 50.0, 80.0), rectangle(Rgba::rgb(0, 0, 0), 2.0)).is_some());
 }
+
+#[test]
+fn texts_off_the_page_are_said_once_counted_and_one_as_before() {
+    let loss = |id: u32, off_page: bool| TextLoss {
+        id,
+        name: format!("Label {id}"),
+        left_out: 0,
+        at_least: false,
+        below_box: false,
+        past_limit: false,
+        off_page,
+        unit_label: None,
+    };
+    assert_eq!(texts_off_page_notice(&[loss(1, false)]), None);
+    // One text reads as it always has (#4013).
+    assert_eq!(texts_off_page_notice(&[loss(1, true), loss(2, false)]), off_page_notice(&loss(1, true)));
+    let many: Vec<TextLoss> = (0..12).map(|i| loss(i, true)).collect();
+    let note = texts_off_page_notice(&many).unwrap();
+    assert!(note.starts_with("12 texts run off the page, so part of each isn't drawn: \"Label 0\" (0), "), "{note}");
+    assert!(note.contains("\"Label 9\" (9) and 2 more;") && !note.contains("\"Label 10\""), "{note}");
+}

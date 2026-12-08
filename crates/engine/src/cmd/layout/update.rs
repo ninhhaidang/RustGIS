@@ -1232,23 +1232,20 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         }
         l.fit_profiles();
     }
-    if shown {
-        say_off_page(s, li, id);
-    } else {
-        say_off_page_changed(s, li, id, off_before.as_ref());
+    // The element keeps its own notice, which says how far past which edge; its frame's profiles
+    // and the elements anchored to it are said in one (#4013).
+    if let Some(own) = if shown { off_page(s, li, id) } else { off_page_changed(s, li, id, off_before.as_ref()) } {
+        s.warn(rustgis_render::layout::element_off_page_notice(&own));
     }
+    let mut off = Vec::new();
     for pid in frame_profiles(s, li, id) {
         let before = profiles_before.iter().find(|(p, _)| *p == pid).and_then(|(_, o)| o.as_ref());
-        say_off_page_changed(s, li, pid, before);
+        off.extend(off_page_changed(s, li, pid, before));
     }
     for ((_, before), (_, now)) in anchored_before.iter().zip(anchored_off_pages(s, li, &anchored_ids)) {
-        let same = |o: &rustgis_render::layout::OffPage, b: &rustgis_render::layout::OffPage| {
-            (o.past, o.whole, o.frame) == (b.past, b.whole, b.frame)
-        };
-        if let Some(off) = now.filter(|o| !before.as_ref().is_some_and(|b| same(o, b))) {
-            s.warn(rustgis_render::layout::element_off_page_notice(&off));
-        }
+        off.extend(now.filter(|o| !before.as_ref().is_some_and(|b| same_off_page(o, b))));
     }
+    say_off_pages(s, &off);
     say_text_fits(s, li, &anchored_ids, false);
     say_held(s, "Element Properties", held);
     if let Some(w) = font_told {

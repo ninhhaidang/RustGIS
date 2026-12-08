@@ -465,3 +465,50 @@ fn a_series_index_that_cant_be_read_loses_only_the_texts_that_read_the_page() {
     let said = s.notices_since(mark).iter().filter(|n| n.text.contains("Shops")).count();
     assert_eq!(said, 1, "the index is said once: {:?}", s.notices);
 }
+
+#[test]
+fn moving_a_frame_says_each_kind_once_with_a_count_and_one_element_as_before() {
+    let (mut s, frame, _) = with_rectangle();
+    // A small frame, moved to the page's right edge, stays more than half on it while what stands on
+    // its middle crosses that edge.
+    s.run("layout.update", &json!({"element": frame, "center": [0, 0], "scale": 1_000_000, "x": 10, "y": 10, "w": 40, "h": 40})).unwrap();
+    let edge = s.project.layouts[0].width - 22.0;
+    let rect = with_anchor(&mut s, frame, "rectangle");
+    let said = |s: &Session, mark: u64| s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+    // One element taken past the edge reads as it always has (#3389).
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "x": edge})).unwrap();
+    let one = said(&s, mark);
+    assert!(one.iter().any(|t| t.starts_with('"') && t.contains(&format!("({rect}) runs "))), "{one:?}");
+    assert!(!one.iter().any(|t| t.contains("layout elements run")), "{one:?}");
+    s.run("layout.update", &json!({"element": frame, "x": 10})).unwrap();
+    // Several (#4013): one notice a kind, counted and naming them.
+    let rects: Vec<u64> = std::iter::once(rect).chain((0..2).map(|_| with_anchor(&mut s, frame, "rectangle"))).collect();
+    let texts: Vec<u64> = (0..3).map(|_| with_anchor(&mut s, frame, "text")).collect();
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "x": edge})).unwrap();
+    let many = said(&s, mark);
+    let boxes: Vec<&String> = many.iter().filter(|t| t.contains("layout elements run past the page's edge")).collect();
+    assert_eq!(boxes.len(), 1, "{many:?}");
+    assert!(rects.iter().all(|id| boxes[0].contains(&format!("({id})"))), "{many:?}");
+    let inks: Vec<&String> = many.iter().filter(|t| t.contains("texts run off the page")).collect();
+    assert_eq!(inks.len(), 1, "{many:?}");
+    assert!(inks[0].starts_with("3 texts ") && texts.iter().all(|id| inks[0].contains(&format!("({id})"))), "{many:?}");
+    assert!(!many.iter().any(|t| t.starts_with('"') || t.starts_with("The text \"")), "no notice of its own: {many:?}");
+    // A move along the edge leaves them past it as they were, so they aren't said again.
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "y": 20})).unwrap();
+    let again = said(&s, mark);
+    assert!(!again.iter().any(|t| t.contains("layout elements run") || t.contains(&format!("({rect}) runs "))), "{again:?}");
+    // The frame itself, more than half off, keeps its own notice beside the others' one.
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "x": edge + 10.0})).unwrap();
+    let with_frame = said(&s, mark);
+    assert!(
+        with_frame.iter().any(|t| t.starts_with("More than half of the map frame") && t.contains(&format!("({frame})"))),
+        "{with_frame:?}"
+    );
+    let boxes: Vec<&String> = with_frame.iter().filter(|t| t.contains("layout elements run")).collect();
+    assert_eq!(boxes.len(), 1, "{with_frame:?}");
+    assert!(!boxes[0].contains(&format!("({frame})")), "{with_frame:?}");
+}

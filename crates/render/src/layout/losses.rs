@@ -483,6 +483,27 @@ pub fn off_page_notice(loss: &TextLoss) -> Option<String> {
     })
 }
 
+/// [`off_page_notice`] for the texts of `losses` whose ink crosses the page's edge, in one notice
+/// (#4013): one text by itself as that says it, several with their count, naming up to ten. `None`
+/// when none does.
+pub fn texts_off_page_notice(losses: &[TextLoss]) -> Option<String> {
+    let off: Vec<&TextLoss> = losses.iter().filter(|l| l.off_page).collect();
+    match off.as_slice() {
+        [] => None,
+        [one] => off_page_notice(one),
+        many => {
+            let mut names = many.iter().take(10).map(|l| format!("\"{}\" ({})", l.name, l.id)).collect::<Vec<_>>().join(", ");
+            if many.len() > 10 {
+                names.push_str(&format!(" and {} more", many.len() - 10));
+            }
+            Some(format!(
+                "{} texts run off the page, so part of each isn't drawn: {names}; move them inside the page, resize them or reduce their size",
+                many.len()
+            ))
+        }
+    }
+}
+
 /// Millimetres in a point: outline and line widths are in points.
 const MM_PER_PT: f64 = 25.4 / 72.0;
 
