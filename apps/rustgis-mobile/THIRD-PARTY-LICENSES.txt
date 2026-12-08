@@ -17,7 +17,7 @@ cpufeatures, crossbeam-deque, crossbeam-epoch, crossbeam-queue, crossbeam-utils,
 ctutils, data-url, der, der_derive, derive_utils, digest, dispatch2, displaydoc, document-features,
 dunce, ecolor, eframe, egui, egui-wgpu, egui-winit, egui_extras, either, emath, encoding_rs,
 enum-map, enum-map-derive, epaint, equivalent, errno, euclid, fastrand, fdeflate, fearless_simd,
-fearless_simd_macros, find-msvc-tools, flagset, flatbuffers, flate2, float_eq, form_urlencoded,
+fearless_simd_macros, find-msvc-tools, flagset, flatbuffers, flate2, float_eq, fnv, form_urlencoded,
 futures-timer, geo, geo-traits, geo-types, geozero, gif, glow, guillotiere, half, hash32, hashbrown,
 hashlink, heapless, hmac, httparse, hybrid-array, i_overlay, idna, idna_adapter, image, image-webp,
 indexmap, io-enum, itertools, itoa, jni, jni-macros, jni-sys-macros, jobserver, khronos-egl, kurbo,
@@ -8719,6 +8719,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+====================================================================================================
+MIT License
+Used by: cfb
+====================================================================================================
+
+MIT License
+
+Copyright (c) 2017 Matthew D. Steele
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ====================================================================================================
 MIT License
