@@ -30,7 +30,7 @@
 //! Installed plugins are loaded first (`--no-plugins` skips them); `--plugin <file|folder>`
 //! loads one more for this run only, so its commands (`plugin:<id>/<command>`) and tools can
 //! be run with `--cmd`.
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
