@@ -1765,8 +1765,11 @@ fn capture_fields(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, target: &Target
                             state.entries += 1;
                             match enter(&entry) {
                                 Ok(()) => {
-                                    state.replaced =
-                                        state.entering.replace(Entering { id, instance: target.instance, field: field.name.clone() })
+                                    // With no field open, the opening replaced earlier is still the one whose text can come.
+                                    let new = Entering { id, instance: target.instance, field: field.name.clone() };
+                                    if let Some(old) = state.entering.replace(new) {
+                                        state.replaced = Some(old);
+                                    }
                                 }
                                 Err(e) => app.session.notify(e, true),
                             }
@@ -3381,7 +3384,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = RustGisApp::with_sample();
         let cities = target(&mut app, GeometryType::Point);
-        for name in ["note", "memo"] {
+        for name in ["note", "memo", "size"] {
             run(&mut app, "edit.addField", json!({"layer": cities.id, "name": name, "type": "text"}));
         }
         let fields = &app.session.map().layer(cities.id).unwrap().dataset;
@@ -3395,7 +3398,7 @@ mod tests {
             let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| chrome(&mut app, ui));
             for painted in &output.shapes {
                 if let egui::epaint::Shape::Text(text) = &painted.shape
-                    && ["note", "memo"].contains(&text.galley.text())
+                    && ["note", "memo", "size"].contains(&text.galley.text())
                 {
                     labels.entry(text.galley.text().to_string()).or_insert(text.visual_bounding_rect());
                 }
@@ -3442,6 +3445,18 @@ mod tests {
         let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("What was typed wasn't kept: another field was opened"), "{said:?}");
+        // Note replaced by memo, memo closed, then size opened: note's late text still fills note.
+        let replaced = form(&ctx).entering.map(|e| e.id).unwrap();
+        tap(&mut app, "memo");
+        let closed = form(&ctx).entering.map(|e| e.id).unwrap();
+        app.typed.push(Typed::Closed { id: closed, failed: None });
+        draw(&mut app);
+        tap(&mut app, "size");
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: replaced, text: "Lamp".into() });
+        draw(&mut app);
+        assert_eq!(form(&ctx).values.get("note").map(String::as_str), Some("Lamp"));
+        assert!(app.session.notices_since(mark).is_empty());
     }
 
     #[test]
