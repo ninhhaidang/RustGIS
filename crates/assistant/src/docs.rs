@@ -30,6 +30,7 @@ pub const PAGES: &[Page] = pages![
     "user-guide/data-formats.md",
     "user-guide/shapefile-encoding.md",
     "user-guide/maps.md",
+    "user-guide/coordinates.md",
     "user-guide/cartography.md",
     "user-guide/editing.md",
     "user-guide/analysis.md",

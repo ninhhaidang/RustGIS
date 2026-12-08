@@ -2292,8 +2292,10 @@ commands described here aren't on the tab or part of the extension, and run whet
     more than three bands (for example RGBI, whose fourth band is data). Other unlabelled
     whole-number data uses 0. A three-band RGB image without alpha or no-data gains an alpha
     band for its outside cells.
-  - Datums are shifted as everywhere in RustGIS, through each system's transformation to WGS 84
-    (a Helmert step for SAD69 or Córrego Alegre, a few metres from the IBGE's grid shifts).
+  - Datums are shifted through each system's transformation to WGS 84 (a Helmert step for SAD69
+    or Córrego Alegre, a few metres from the IBGE's grid shifts), not the transformation for the
+    pair that drawing and tools in a projected system use ([Coordinate Systems and
+    Accuracy](coordinates.md#transformations-between-systems)).
   - The result has to fit in memory (120 million values, cells times bands, or more on a computer
     with more memory; 32 million in the web app): a grid past that is refused, naming the limit. A raster read from its overview is
     projected at that resolution, and the result says so.

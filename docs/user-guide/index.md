@@ -8,6 +8,7 @@ This guide walks through RustGIS by task. Each page covers one part of the app:
 | [Web Data](web-data.md) | Public web services and catalogs: STAC, Overture Maps, OpenStreetMap, NASA, open-data portals, satellite embeddings |
 | [Supported Data Formats](data-formats.md) | Every format RustGIS reads and writes, how to add it, and its limits |
 | [Maps and Basemaps](maps.md) | Basemaps and web tile layers, projections, the 3D globe, view effects and navigation |
+| [Coordinate Systems and Accuracy](coordinates.md) | How coordinates are kept, transformed and measured, what RustGIS is suited for today, and its known limits |
 | [Cartography](cartography.md) | Symbology, labeling, layer effects and graphics |
 | [Editing](editing.md) | Creating and modifying features, data design, the clipboard and pop-ups |
 | [Analysis](analysis.md) | Selection and SQL queries, geoprocessing, the GeoLibre tools, guided workflows, imagery, data cubes and time series |
