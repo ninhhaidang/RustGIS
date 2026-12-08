@@ -2556,6 +2556,8 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
             rustgis_map::rows::Rows::Subset(rows) => rows,
         };
         let report = network::within_report(&l.dataset, &rows, at, radius);
+        // A search cancelled inside the layer gave an empty report: never answer or select from it.
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let (near, n) = (report.rows, report.bounded);
         invalid.push((l.name.clone(), report.invalid_latitudes, report.missing_coordinates));
         if n > 0 {

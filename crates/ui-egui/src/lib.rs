@@ -4408,6 +4408,10 @@ impl RustGisApp {
             if id == "layer.sizeBy" {
                 return readjob::run(self, "layer.sizeBy", params);
             }
+            // Selecting by radius measures every drawn feature: on a thread of its own (#3241).
+            if id == "select.byRadius" {
+                return readjob::run(self, "select.byRadius", params);
+            }
             // Reading a style's file and its images' files: on a thread of its own, with Cancel.
             if id == "style.importQgis" {
                 return readjob::run(self, "style.importQgis", params);

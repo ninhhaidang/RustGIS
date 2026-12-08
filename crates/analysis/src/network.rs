@@ -1184,6 +1184,10 @@ pub struct WithinReport {
 /// shapes measured without vertices whose coordinates are missing or infinite. Shapes are measured
 /// in longitude/latitude, converted from the dataset's own coordinates ([`Dataset::coord_crs`]),
 /// which they are already today; a place that doesn't convert counts as missing.
+///
+/// It looks at Cancel between shapes, not inside one (a single shape of millions of vertices is
+/// measured without a check), and a cancelled search gives an empty report: a caller running under
+/// a `Control` must check `rustgis_data::progress::check` after it, before it uses the report.
 pub fn within_report(ds: &Dataset, rows: &[usize], at: Coord, radius_m: f64) -> WithinReport {
     use rustgis_geom::MAX_LAT;
     // A center that's no place (a latitude past ±90°, a coordinate missing) reaches nothing.
@@ -1205,9 +1209,17 @@ pub fn within_report(ds: &Dataset, rows: &[usize], at: Coord, radius_m: f64) -> 
     let mut steps = Steps::new(REACH_STEPS_TOTAL);
     let mut bounded = 0;
     let (mut invalid_latitudes, mut missing_coordinates) = (0, 0);
+    // Looks at Cancel before each shape, and counts them for the progress.
+    let mut stopped = false;
+    crate::control::begin(rows.len());
     let mut out: Vec<(usize, f64)> = rows
         .iter()
         .filter_map(|r| {
+            if stopped || crate::control::check().is_err() {
+                stopped = true;
+                return None;
+            }
+            crate::control::advance(1);
             let own = ds.features.geometry(*r)?;
             let converted;
             let g = if lonlat.is_identity() {
@@ -1252,6 +1264,10 @@ pub fn within_report(ds: &Dataset, rows: &[usize], at: Coord, radius_m: f64) -> 
             (d.is_finite() && d <= radius_m).then_some((*r, d))
         })
         .collect();
+    if stopped {
+        return WithinReport::default();
+    }
+    crate::control::finish();
     out.sort_by(|a, b| a.1.total_cmp(&b.1));
     WithinReport { rows: out, bounded, invalid_latitudes, missing_coordinates }
 }
@@ -1609,6 +1625,27 @@ mod tests {
         let mut steps = Steps::new(10);
         let out_of_reach = polar_reach(&pts, &pts.extent(), at, &ground, 1_000.0, &mut steps);
         assert!(out_of_reach.is_infinite() && steps.left == 10 && steps.bound.is_infinite());
+    }
+
+    #[test]
+    fn within_report_stops_at_cancel() {
+        let c = Coord::new;
+        let mut ds = Dataset::new("points", GeometryType::Point, vec![]);
+        for x in 0..8 {
+            ds.push(Some(Geometry::Point(c(f64::from(x) * 0.001, 0.0))), vec![]);
+        }
+        let rows: Vec<usize> = (0..8).collect();
+        let control = crate::control::Control::cancelled_once_started();
+        let mut stopped = None;
+        let res = crate::run_under("search", &control, || {
+            stopped = Some(within_report(&ds, &rows, c(0.0, 0.0), 10_000.0));
+            Ok(())
+        });
+        assert!(res.is_err_and(|e| e.contains("cancelled")));
+        assert!(control.looked() > 0, "the search never looks at Cancel");
+        assert!(stopped.is_some_and(|report| report.rows.is_empty()), "a cancelled search gave a partial list");
+        // With no control installed it finds every row, as before.
+        assert_eq!(within_report(&ds, &rows, c(0.0, 0.0), 10_000.0).rows.len(), 8);
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub fn commands() -> Vec<C> {
             .params(r#"{"points": [[lon,lat],...], "mode"?: "new"|"add"|"remove"}"#),
         C::new("select.byRadius", "Select by Radius", "Home › Selection", by_radius).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
+            .read_ahead("Select by Radius", true, |s, p, _| Ok(radius_ahead(s, p).into()))
             .params(r#"{"lon", "lat", "radius": metres (0 < radius <= 5000000), "mode"?: "new"|"add"|"remove"}"#),
         C::new("select.atPoint", "Select (click)", "Home › Selection", at_point).roles(&[]).effects(crate::policy::Effects::NONE).on_a_copy(OnACopy::UnlessItTouchesFiles).params(r#"{"lon", "lat", "tolerancePx"?, "mode"?}"#),
         C::new("select.rows", "Select Rows", "Attribute Table", |s, p| {
@@ -269,8 +270,9 @@ fn by_polygon(s: &mut Session, p: &Value) -> CmdResult {
     apply_hits(s, hits, m)
 }
 
-fn by_radius(s: &mut Session, p: &Value) -> CmdResult {
-    let m = area_mode(p)?;
+/// The centre and radius of a radius selection, or why the request can't run: checked before any
+/// feature is looked at, so a refused request prepares no search.
+fn radius_request(s: &Session, p: &Value) -> Result<(Coord, f64), String> {
     let lon = f(p, "lon").ok_or("lon is required")?;
     let lat = f(p, "lat").ok_or("lat is required")?;
     let radius = f(p, "radius").ok_or("radius is required in metres")?;
@@ -289,27 +291,149 @@ fn by_radius(s: &mut Session, p: &Value) -> CmdResult {
             .ok_or("Radius selection crosses a wrap seam or exceeds the supported latitude range.")?;
     }
     flat.validate_selection_path(&boundary)?;
-    let scale = s.scale();
-    let mut hits = Vec::new();
-    let mut bounded = Vec::new();
-    let mut invalid = Vec::new();
-    for layer in s.map_mut().selectable_layers(scale) {
-        let drawn = layer.drawn_rows(scale);
+    Ok((center, radius))
+}
+
+/// What a radius search reads of one selectable layer: its rows shared (no copy), and a light layer
+/// carrying only what decides which rows are drawn, so a thread can build the drawn mask.
+struct RadiusLayer {
+    id: u32,
+    instance: u64,
+    name: String,
+    data: rustgis_data::Dataset,
+    drawn: rustgis_map::Layer,
+    query: Option<String>,
+    filters: Vec<rustgis_map::effects::DisplayFilter>,
+    time: Option<(String, Option<(f64, f64)>)>,
+}
+
+/// The layers and map a radius search read, to refuse its result when they are not the ones it lands on.
+struct RadiusInput {
+    opened: u64,
+    map: u64,
+    /// Used to build the drawn mask only: which layers are selectable at it and which display filters
+    /// apply are compared, so zooming without changing them leaves the result good.
+    scale: f64,
+    layers: Vec<RadiusLayer>,
+    _retained: crate::undo_memory::ReadRows,
+}
+
+impl RadiusInput {
+    fn of(s: &mut Session) -> Self {
+        let (opened, scale) = (s.opened, s.scale());
+        let map = s.map().instance_id();
+        let layers: Vec<RadiusLayer> = s
+            .map_mut()
+            .selectable_layers(scale)
+            .map(|l| {
+                let mut drawn = rustgis_map::Layer::new(l.id, l.dataset.clone());
+                drawn.definition_query = l.definition_query.clone();
+                drawn.time = l.time.clone();
+                drawn.display_filters = l.display_filters.clone();
+                drawn.source = l.source.clone();
+                RadiusLayer {
+                    id: l.id,
+                    instance: l.instance_id(),
+                    name: l.name.clone(),
+                    data: l.dataset.clone(),
+                    drawn,
+                    query: l.definition_query.clone(),
+                    filters: l.display_filters.iter().filter(|f| f.applies(scale)).cloned().collect(),
+                    time: l.time.as_ref().map(|t| (t.field.clone(), t.window)),
+                }
+            })
+            .collect();
+        let pieces = layers.iter().flat_map(|l| l.data.features.pieces()).collect();
+        Self { opened, map, scale, _retained: s.undo_memory.readers().retain(pieces), layers }
+    }
+
+    /// Whether `now` holds the same rows, fields, queries and filters in the same layers of the same
+    /// map and project. Rows compare by allocation, so nothing is visited on the window.
+    fn same(&self, now: &Self) -> bool {
+        self.opened == now.opened
+            && self.map == now.map
+            && self.layers.len() == now.layers.len()
+            && self.layers.iter().zip(&now.layers).all(|(a, b)| {
+                a.id == b.id
+                    && a.instance == b.instance
+                    && a.name == b.name
+                    && a.data.features.shares(&b.data.features)
+                    && a.data.fields == b.data.fields
+                    && a.data.coord_crs() == b.data.coord_crs()
+                    && a.query == b.query
+                    && a.filters == b.filters
+                    && a.time == b.time
+            })
+    }
+}
+
+/// What a radius search found: the rows to select, and what its notices count.
+struct RadiusFound {
+    hits: Vec<(u32, Vec<usize>)>,
+    bounded: Vec<(String, usize)>,
+    invalid: Vec<(String, usize, usize)>,
+}
+
+/// Searches the drawn rows of each layer, looking at Cancel between layers and between shapes
+/// ([`network::within_report`]); the definition-query pass that builds a layer's drawn mask and one
+/// shape's measure have no check of their own. It runs one thread: the polar step budget is shared
+/// in row order, and the answer must be the same as one thread's, bit for bit.
+fn radius_search(input: &RadiusInput, center: Coord, radius: f64) -> Result<RadiusFound, String> {
+    let mut found = RadiusFound { hits: Vec::new(), bounded: Vec::new(), invalid: Vec::new() };
+    for layer in &input.layers {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let drawn = layer.drawn.drawn_rows(input.scale);
         let rows: Vec<usize> = drawn.iter().enumerate().filter_map(|(row, shown)| shown.then_some(row)).collect();
-        let report = network::within_report(&layer.dataset, &rows, center, radius);
-        let (near, n) = (report.rows, report.bounded);
-        invalid.push((layer.name.clone(), report.invalid_latitudes, report.missing_coordinates));
-        if n > 0 {
-            bounded.push((layer.name.clone(), n));
+        let report = network::within_report(&layer.data, &rows, center, radius);
+        // A search cancelled inside the layer gave an empty report: never land half of one.
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        found.invalid.push((layer.name.clone(), report.invalid_latitudes, report.missing_coordinates));
+        if report.bounded > 0 {
+            found.bounded.push((layer.name.clone(), report.bounded));
         }
-        let rows: Vec<usize> = near.into_iter().map(|(row, _)| row).collect();
+        let rows: Vec<usize> = report.rows.into_iter().map(|(row, _)| row).collect();
         if !rows.is_empty() {
-            hits.push((layer.id, rows));
+            found.hits.push((layer.id, rows));
         }
     }
-    warn_bounded(s, &bounded);
-    warn_radius_input(s, &invalid);
-    apply_hits(s, hits, m)
+    Ok(found)
+}
+
+/// A radius search made on a thread of its own, with what it read.
+struct RadiusAhead {
+    input: RadiusInput,
+    found: Result<RadiusFound, String>,
+}
+
+/// The search `select.byRadius` makes before it runs in the desktop app (#3241): on a thread of its
+/// own, with progress and Cancel. A request that can't run prepares nothing: the command says why.
+fn radius_ahead(s: &mut Session, p: &Value) -> Option<super::reads::ReadWork> {
+    area_mode(p).ok()?;
+    let (center, radius) = radius_request(s, p).ok()?;
+    let input = RadiusInput::of(s);
+    Some(super::reads::ahead("Select by Radius", "select.byRadius".into(), move || {
+        let found = radius_search(&input, center, radius);
+        RadiusAhead { input, found }
+    }))
+}
+
+/// Selects what lies within a radius. The desktop app searches on a thread of its own and the result
+/// lands here ([`radius_ahead`]); a script, the command line, the Assistant and the browser search
+/// here. The mode applies to the selection as it is when the result lands, as the answer doesn't
+/// depend on the selection.
+fn by_radius(s: &mut Session, p: &Value) -> CmdResult {
+    let m = area_mode(p)?;
+    let (center, radius) = radius_request(s, p)?;
+    let ahead = super::reads::take::<RadiusAhead>(s, "select.byRadius");
+    let now = RadiusInput::of(s);
+    let found = match ahead {
+        Some(a) if a.input.same(&now) => a.found?,
+        Some(_) => return Err("the layers or the map changed while Select by Radius searched: select again".into()),
+        None => radius_search(&now, center, radius)?,
+    };
+    warn_bounded(s, &found.bounded);
+    warn_radius_input(s, &found.invalid);
+    apply_hits(s, found.hits, m)
 }
 
 /// One warning for the features of each layer a radius search ([`network::within_counted`])
@@ -896,6 +1020,60 @@ mod tests {
         let id = s.map_mut().add_dataset(ds);
         assert_eq!(s.run("select.byRadius", &json!({"lon": 0, "lat": 60, "radius": 100000})).unwrap(), json!({"selected": 0}));
         assert!(selected(&s, id).is_empty());
+    }
+
+    /// Select by Radius prepares its search for the desktop's read queue (#3241): Cancel stops it and
+    /// leaves the selection, a changed layer refuses its result, and the mode applies as it lands.
+    #[test]
+    fn radius_selection_is_a_background_read_that_cancel_leaves_alone() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+        let near = json!({"lon": 0.5, "lat": 0.5, "radius": 100000});
+        // Prepared, run and landed: the answer and the selection of running it here.
+        let (mut s, id, _) = fixture();
+        s.run("select.rows", &json!({"layer": id, "rows": [3]})).unwrap();
+        let read = read_ahead(&mut s, "select.byRadius", &near).unwrap();
+        assert!(read.reads(), "select.byRadius should prepare background work");
+        let done = read.run(&Control::stoppable()).unwrap();
+        assert_eq!(selected(&s, id), [3], "nothing is selected before it lands");
+        assert_eq!(read_land(&mut s, done).unwrap(), json!({"selected": 1}));
+        assert_eq!(selected(&s, id), [0]);
+        // Cancelled: stopped by its checks, the selection as it was.
+        s.run("select.rows", &json!({"layer": id, "rows": [3]})).unwrap();
+        let before = serde_json::to_value(&s.project).unwrap();
+        let control = Control::cancelled_once_started();
+        let read = read_ahead(&mut s, "select.byRadius", &near).unwrap();
+        let cancelled = read.run(&control).and_then(|done| read_land(&mut s, done));
+        assert!(cancelled.as_ref().is_err_and(|e| e.contains("cancelled")), "{cancelled:?}");
+        assert!(control.looked() > 0, "the radius search never looks at Cancel");
+        assert_eq!(selected(&s, id), [3]);
+        assert!(serde_json::to_value(&s.project).unwrap() == before, "a cancelled search changed the project");
+        // The mode applies to the selection as it is when the result lands.
+        let read = read_ahead(&mut s, "select.byRadius", &json!({"lon": 0.5, "lat": 0.5, "radius": 100000, "mode": "add"})).unwrap();
+        let done = read.run(&Control::stoppable()).unwrap();
+        s.run("select.rows", &json!({"layer": id, "rows": [1]})).unwrap();
+        assert_eq!(read_land(&mut s, done).unwrap(), json!({"selected": 1}));
+        assert_eq!(selected(&s, id), [0, 1]);
+        // A layer that changed while it ran: refused, nothing selected.
+        let read = read_ahead(&mut s, "select.byRadius", &near).unwrap();
+        let done = read.run(&Control::stoppable()).unwrap();
+        s.run("edit.addFeature", &json!({"layer": id, "geometry": {"type": "Point", "coordinates": [0.5, 0.5]}})).unwrap();
+        let kept = selected(&s, id);
+        let refused = read_land(&mut s, done).unwrap_err();
+        assert!(refused.contains("changed while Select by Radius searched"), "{refused}");
+        assert_eq!(selected(&s, id), kept);
+        // A request that can't run prepares nothing: the command says why, with no scan.
+        let mut refused = vec![json!({"lon": 181, "lat": 0.5, "radius": 100000}), json!({"lon": 0.5, "lat": 86, "radius": 100000})];
+        refused.push(json!({"lon": 0.5, "lat": 0.5, "radius": 100000, "mode": "bogus"}));
+        for radius in [json!(0), json!(-1), json!("1e400"), json!("NaN"), json!(5_000_001)] {
+            refused.push(json!({"lon": 0.5, "lat": 0.5, "radius": radius}));
+        }
+        for p in refused {
+            let read = read_ahead(&mut s, "select.byRadius", &p).unwrap();
+            assert!(!read.reads(), "{p}");
+            assert!(read_land(&mut s, read.run(&Control::stoppable()).unwrap()).is_err(), "{p}");
+        }
+        assert_eq!(selected(&s, id), kept);
     }
 
     #[test]

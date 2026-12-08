@@ -64716,6 +64716,29 @@ fn radius_commands_report_invalid_latitudes_and_missing_coordinates() {
     }
 }
 
+/// Cancel during the Neighborhood Explorer's search stops it before it selects from the empty report
+/// a cancelled search gives: the selection it would have replaced stays (#3241).
+#[test]
+fn neighborhood_cancelled_in_its_search_leaves_the_selection() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let mut s = Session::new(Project::default());
+    let mut data = Dataset::new("Input", GeometryType::Point, vec![]);
+    for x in 0..4 {
+        data.push(Some(Geometry::Point(Coord::new(f64::from(x) * 0.001, 0.0))), vec![]);
+    }
+    let id = s.map_mut().add_dataset(data);
+    s.run("select.rows", &json!({"layer": id, "rows": [3]})).unwrap();
+    let control = rustgis_analysis::control::Control::cancelled_once_started();
+    let p = json!({"lon": 0, "lat": 0, "radius": 10_000, "select": true});
+    let res = rustgis_analysis::run_under("Neighborhood Explorer", &control, || s.run("analysis.neighborhood", &p));
+    assert!(res.as_ref().is_err_and(|e| e.contains("cancelled")), "{res:?}");
+    assert!(control.looked() > 0);
+    assert_eq!(s.map().layer(id).unwrap().selection, [3], "a cancelled search replaced the selection");
+    // Not cancelled, it selects what it found.
+    s.run("analysis.neighborhood", &p).unwrap();
+    assert_eq!(s.map().layer(id).unwrap().selection, [0, 1, 2, 3]);
+}
+
 #[test]
 fn topology_refuses_latitudes_past_the_poles() {
     use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
