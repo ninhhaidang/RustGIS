@@ -1972,15 +1972,16 @@ fn crs_code(v: &Value) -> Option<Crs> {
 }
 
 /// A coordinate system given as text (WKT, a code, PROJ), and what reading its WKT said.
-fn crs_text(t: &str) -> Option<(Crs, Option<String>)> {
+fn crs_text(t: &str) -> Option<(Crs, Option<crate::loss::Note>)> {
     let t = t.trim();
     if t.contains('[') {
         super::wkt::read_wkt(t).ok()
     } else {
         Crs::parse(t).ok().map(|c| {
-            let note = super::wkt::typed_crs_note(t, c)
-                .or_else(|| super::planetary::note_of(c))
-                .or_else(|| c.lacks_datum_shift().then(|| NO_DATUM_SHIFT.to_string()));
+            let note =
+                super::wkt::typed_crs_note(t, c).or_else(|| super::planetary::note_of(c).map(crate::loss::Note::plain)).or_else(|| {
+                    c.lacks_datum_shift().then(|| crate::loss::Note::loss(crate::loss::LossCode::ApproximatedDatum, NO_DATUM_SHIFT))
+                });
             (c, note)
         })
     }
@@ -2015,7 +2016,7 @@ fn unread_proj(a: &Array) -> Option<String> {
 
 /// The coordinate system a variable's attributes (or its grid mapping's, else its groups' `proj:`)
 /// say, and what reading its WKT said, as for a `.prj` ([`super::wkt::read_wkt`]).
-fn crs_of(store: &Store, a: &Array) -> Option<(Crs, Option<String>)> {
+fn crs_of(store: &Store, a: &Array) -> Option<(Crs, Option<crate::loss::Note>)> {
     let (epsg, read) = (crs_code, crs_text);
     // `proj:wkt2`, `proj:code` (`EPSG:4326`) and `proj:epsg` are the zarr-conventions `proj:`
     // ones, which a group may also set for its arrays (`inherit_georeferencing`).
@@ -2038,10 +2039,7 @@ fn crs_of(store: &Store, a: &Array) -> Option<(Crs, Option<String>)> {
         // A store that doesn't name its grid mapping may still hold rioxarray's `spatial_ref` (or a
         // `crs`) array beside its variables.
         .or_else(|| ["spatial_ref", "crs"].iter().filter_map(|n| store.array(n)).find_map(|x| from(&x.attrs)));
-    crs.map(|(c, note)| match (note, said) {
-        (Some(n), Some(s)) => (c, Some(format!("{n}; {s}"))),
-        (n, s) => (c, n.or(s)),
-    })
+    crs.map(|(c, note)| (c, super::wkt::joined(note, said.map(crate::loss::Note::plain))))
 }
 
 /// What a coordinate system given as a PROJ definition says when it names an ellipsoid and no shift
@@ -2269,13 +2267,10 @@ pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, n
         crs_assumed = assumed.is_some();
         let (actual, note) = found.unwrap_or((Crs::LonLat, None));
         let assumed = assumed.map(|a| crate::loss::Note::loss(crate::loss::LossCode::AssumedCrs, a));
-        (
-            Some(if actual.is_geographic() { actual } else { Crs::LonLat }),
-            note.into_iter().map(super::wkt::approximated_note).chain(assumed).collect(),
-        )
+        (Some(if actual.is_geographic() { actual } else { Crs::LonLat }), note.into_iter().chain(assumed).collect())
     } else {
         match found {
-            Some((crs, note)) => (Some(crs), note.into_iter().map(super::wkt::approximated_note).collect()),
+            Some((crs, note)) => (Some(crs), note.into_iter().collect()),
             None => (crs, crs.and_then(super::planetary::note_of).into_iter().map(crate::loss::Note::plain).collect()),
         }
     };
@@ -2464,7 +2459,7 @@ fn lonlat_by_coordinates(store: &Store, a: &Array) -> bool {
 
 /// The coordinate system `variable`'s attributes (or its grid mapping's) say, for a projected grid,
 /// with the note [`crs_of`] gives (a shift the WKT gives that isn't applied).
-pub fn grid_crs(store: &Store, variable: &str) -> Option<(Crs, Option<String>)> {
+pub fn grid_crs(store: &Store, variable: &str) -> Option<(Crs, Option<crate::loss::Note>)> {
     store.array(variable).and_then(|a| crs_of(store, a))
 }
 
@@ -2472,7 +2467,7 @@ pub fn grid_crs(store: &Store, variable: &str) -> Option<(Crs, Option<String>)> 
 /// gives that isn't applied, its projection method's formula), when `r`, read from `variable`, is
 /// in it. It is only the fallback: a store that gives its own system ([`grid_crs`]), or a
 /// longitude/latitude grid, doesn't use it, so what it says isn't the raster's (#1678).
-pub fn typed_crs_note(store: &Store, variable: &str, r: &Raster, typed: &str) -> Option<String> {
+pub fn typed_crs_note(store: &Store, variable: &str, r: &Raster, typed: &str) -> Option<crate::loss::Note> {
     if grid_crs(store, variable).is_some() {
         return None;
     }
@@ -3801,6 +3796,8 @@ mod tests {
     fn a_stores_wkt_says_a_grid_it_doesnt_apply() {
         use crate::raster::wkt::tests::{BOUND_BY_A_GRID, NAD27_UTM17};
         let said = "the file's NTv2 transformation to WGS 84 (conus) isn't applied, so positions may be off by as much as that shift";
+        // Coded, so `--strict`, Python and MCP see it.
+        let said = crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, said);
         // The system alone says its datum has no shift, as from a `.prj`; WGS 84's says nothing.
         let utm17 = crate::raster::wkt::to_wkt(Crs::Epsg(32617)).unwrap();
         let coords = |dim: &str, n: usize| serde_json::json!({"zarr_format": 3, "node_type": "array", "shape": [n], "data_type": "float64", "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [n]}}, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "fill_value": 0, "dimension_names": [dim]});
@@ -3811,8 +3808,8 @@ mod tests {
             ("x/c/0".to_string(), bytes(&[500_000.0, 500_100.0])),
         ]);
         for (attrs, crs, lost) in [
-            (serde_json::json!({"crs_wkt": BOUND_BY_A_GRID}), Crs::parse(NAD27_UTM17).unwrap(), vec![said]),
-            (serde_json::json!({"spatial_ref": BOUND_BY_A_GRID}), Crs::parse(NAD27_UTM17).unwrap(), vec![said]),
+            (serde_json::json!({"crs_wkt": BOUND_BY_A_GRID}), Crs::parse(NAD27_UTM17).unwrap(), vec![said.clone()]),
+            (serde_json::json!({"spatial_ref": BOUND_BY_A_GRID}), Crs::parse(NAD27_UTM17).unwrap(), vec![said.clone()]),
             // NAD 27 alone is transformed as PROJ 9.8.1 transforms it: nothing to say.
             (serde_json::json!({"crs_wkt": NAD27_UTM17}), Crs::parse(NAD27_UTM17).unwrap(), vec![]),
             (serde_json::json!({"crs_wkt": utm17}), Crs::Epsg(32617), vec![]),
@@ -3842,7 +3839,7 @@ mod tests {
             // The point series reads the same system, and the same note.
             let (series, note) = grid_crs(&store, "elev").unwrap();
             assert!(alike(series), "{attrs}: {series:?}");
-            assert_eq!(note, lost.first().map(|n| n.to_string()), "{attrs}");
+            assert_eq!(note.as_ref(), lost.first(), "{attrs}");
         }
     }
 
@@ -4001,29 +3998,24 @@ mod tests {
         let (want, note) = wkt::read_wkt(ed50).unwrap();
         let r = read(serde_json::json!({"crs_wkt": ed50}), &lons);
         assert!(want != Crs::LonLat && want.is_geographic());
-        assert_eq!(
-            (r.crs, r.lost.texts().map(String::from).collect::<Vec<_>>()),
-            (want, note.into_iter().collect::<Vec<_>>()),
-            "{:?}",
-            r.lost
-        );
+        assert_eq!((r.crs, r.lost.iter().cloned().collect::<Vec<_>>()), (want, note.into_iter().collect::<Vec<_>>()), "{:?}", r.lost);
         let moved = r.crs.transformer().unwrap().to_lonlat(rustgis_geom::Coord::new(10.0, 50.0)).unwrap();
         assert!((moved.x - 10.0).abs() > 1e-4 || (moved.y - 50.0).abs() > 1e-4, "{moved:?}");
         let osgb36 = wkt::to_wkt(Crs::Epsg(4277)).unwrap();
         let (want, note) = wkt::read_wkt(&osgb36).unwrap();
         let r = read(serde_json::json!({"crs_wkt": osgb36}), &lons);
         assert!(want != Crs::LonLat && want.is_geographic());
-        assert_eq!((r.crs, r.lost.texts().map(String::from).collect::<Vec<_>>()), (want, note.into_iter().collect::<Vec<_>>()));
+        assert_eq!((r.crs, r.lost.iter().cloned().collect::<Vec<_>>()), (want, note.into_iter().collect::<Vec<_>>()));
         let (want, note) = wkt::read_wkt(local).unwrap();
         let r = read(serde_json::json!({"crs_wkt": local}), &lons);
         assert!(want != Crs::LonLat && want.is_geographic());
-        assert!(note.as_deref().is_some_and(|n| n.contains("has no conversion to WGS 84")), "{note:?}");
-        assert_eq!((r.crs, r.lost.texts().map(String::from).collect::<Vec<_>>()), (want, note.into_iter().collect::<Vec<_>>()));
+        assert!(note.as_ref().is_some_and(|n| n.contains("has no conversion to WGS 84")), "{note:?}");
+        assert_eq!((r.crs, r.lost.iter().cloned().collect::<Vec<_>>()), (want, note.into_iter().collect::<Vec<_>>()));
         // Another body's: kept, and said once, by its body.
         let (want, note) = wkt::read_wkt(mars).unwrap();
         assert!(want.is_planetary());
         let r = read(serde_json::json!({"crs_wkt": mars}), &lons);
-        assert_eq!((r.crs, r.lost.texts().map(String::from).collect::<Vec<_>>()), (want, note.into_iter().collect::<Vec<_>>()));
+        assert_eq!((r.crs, r.lost.iter().cloned().collect::<Vec<_>>()), (want, note.into_iter().collect::<Vec<_>>()));
         let proj = "+proj=longlat +a=3396190 +b=3396190 +no_defs";
         let want = Crs::parse(proj).unwrap();
         assert!(want.is_planetary());

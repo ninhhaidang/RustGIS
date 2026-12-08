@@ -581,13 +581,7 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
         match parsed.and_then(|(crs, note)| crs.transformer().map(|_| (crs, note))) {
             Ok((crs, note)) => {
                 pam.crs = Some(crs);
-                pam.lost.extend(note.map(|text| {
-                    if text.contains("positions may be off") || text.contains("bound coordinate system has no transformation") {
-                        Note::loss(LossCode::ApproximatedDatum, text)
-                    } else {
-                        Note::plain(text)
-                    }
-                }));
+                pam.lost.extend(note);
             }
             Err(error) => pam.lost.push(Note::loss(LossCode::DroppedCrsName, format!("its coordinate system cannot be read ({error})"))),
         }
@@ -1480,7 +1474,7 @@ mod tests {
         let pam = parse(&format!("<PAMDataset><SRS>{wkt}</SRS></PAMDataset>")).unwrap();
         assert!(pam.crs.is_some());
         assert_eq!(pam.lost.len(), 1);
-        assert_eq!(pam.lost[0].loss, Some(crate::loss::LossCode::ApproximatedDatum));
+        assert_eq!(pam.lost[0].loss, Some(crate::loss::LossCode::ApproximatedTransformation));
         assert!(pam.lost[0].contains("conus"));
         let clean = parse("<PAMDataset><SRS>EPSG:4326</SRS></PAMDataset>").unwrap();
         assert!(clean.lost.is_empty());

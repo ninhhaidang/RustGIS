@@ -804,7 +804,7 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
         let mut wrote = write_layer(&l, &path, asked, project, gpkg, download)?;
         wrote.notes.extend(note);
         if let Some(note) = compatibility {
-            wrote.notes.insert(0, format!("crs: {note}"));
+            wrote.notes.insert(0, note.prefixed("crs"));
         }
         Ok(wrote)
     }))

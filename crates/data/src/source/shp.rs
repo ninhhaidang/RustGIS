@@ -1282,7 +1282,7 @@ fn shp_reproject(prj: Option<&str>, notes: &mut crate::loss::Notes) -> Result<Re
         None => crate::raster::Crs::LonLat,
         Some((_, Ok((c, note)))) => {
             if let Some(n) = note {
-                notes.push(format!("the .prj file: {n}"));
+                notes.push(n.prefixed("the .prj file"));
             }
             c
         }

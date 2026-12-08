@@ -675,7 +675,7 @@ struct Viewport {
     lpts: Vec<(f64, f64)>,
     crs: Crs,
     def: Option<String>,
-    note: Option<String>,
+    note: Option<crate::loss::Note>,
 }
 
 impl Viewport {

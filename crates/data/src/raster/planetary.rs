@@ -192,7 +192,7 @@ pub const OGRAPHIC_PROJECTED: &str = "it is a planetographic projection, so its 
 pub enum Declared {
     /// Longitude/latitude, read as they are with this notice. `crs` is the system itself when a
     /// definition gave it, for the layer to keep.
-    LonLat { note: String, crs: Option<Crs> },
+    LonLat { note: crate::loss::Note, crs: Option<Crs> },
     /// Coordinates that would be in the wrong place as longitude/latitude: the error.
     Refused(String),
 }
@@ -208,7 +208,7 @@ pub fn declared(authority: Option<&str>, code: Option<i64>, wkt: Option<&str>) -
             Ok((crs, note)) if crs.is_planetary() => {
                 let system = crs.label();
                 return Some(if crs.is_geographic() {
-                    Declared::LonLat { note: note.unwrap_or_else(|| read_note(&system)), crs: Some(crs) }
+                    Declared::LonLat { note: note.unwrap_or_else(|| crate::loss::Note::plain(read_note(&system))), crs: Some(crs) }
                 } else {
                     Declared::Refused(refused(&system, PROJECTED))
                 });
@@ -227,7 +227,7 @@ pub fn declared(authority: Option<&str>, code: Option<i64>, wkt: Option<&str>) -
     let (_, kind) = iau_code(authority, code)?;
     let system = format!("{}:{code}", authority.trim());
     Some(match kind {
-        IauKind::Planetocentric => Declared::LonLat { note: code_note(&system), crs: None },
+        IauKind::Planetocentric => Declared::LonLat { note: crate::loss::Note::plain(code_note(&system)), crs: None },
         IauKind::Planetographic => Declared::Refused(refused(&system, OGRAPHIC)),
         IauKind::Projected => Declared::Refused(refused(&system, PROJECTED)),
     })
@@ -285,7 +285,7 @@ pub fn projjson(crs: &serde_json::Value) -> Option<Declared> {
             }
             IauKind::Planetocentric => match misread {
                 Some(why) => Declared::Refused(refused(&system, &why)),
-                None => Declared::LonLat { note: code_note(&system), crs: None },
+                None => Declared::LonLat { note: crate::loss::Note::plain(code_note(&system)), crs: None },
             },
             IauKind::Planetographic => Declared::Refused(refused(&system, OGRAPHIC)),
             IauKind::Projected => Declared::Refused(refused(&system, PROJECTED)),
@@ -310,7 +310,7 @@ pub fn projjson(crs: &serde_json::Value) -> Option<Declared> {
     Some(match misread {
         _ if !geographic => Declared::Refused(refused(&system, PROJECTED)),
         Some(why) => Declared::Refused(refused(&system, &why)),
-        None => Declared::LonLat { note: ellipsoid_note(&system), crs: None },
+        None => Declared::LonLat { note: crate::loss::Note::plain(ellipsoid_note(&system)), crs: None },
     })
 }
 
@@ -444,7 +444,7 @@ mod tests {
         let mars = r#"GEOGCS["Mars (2015) - Sphere / Ocentric",DATUM["Mars (2015) - Sphere",SPHEROID["Mars (2015) - Sphere",3396190,0]],PRIMEM["Reference Meridian",0],UNIT["degree",0.0174532925199433]]"#;
         match declared(Some("NONE"), Some(100_001), Some(mars)) {
             Some(Declared::LonLat { note, crs: Some(crs) }) => {
-                assert!(note.contains("Mars (2015) - Sphere") && note.contains("drawn and measured"), "{note}");
+                assert!(note.contains("Mars (2015) - Sphere") && note.contains("drawn and measured"), "{note:?}");
                 assert!(crs.is_planetary() && crs.is_geographic());
             }
             other => panic!("{other:?}"),
@@ -530,7 +530,7 @@ mod tests {
         }
         // The notice says what told the body: the code, or the ellipsoid (with no code to name).
         let note = |v: &serde_json::Value| match projjson(v) {
-            Some(Declared::LonLat { note, crs: None }) => note,
+            Some(Declared::LonLat { note, crs: None }) => note.text,
             other => panic!("{other:?}"),
         };
         assert!(note(&east).contains("as only its code says"), "{}", note(&east));

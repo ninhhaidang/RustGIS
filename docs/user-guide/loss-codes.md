@@ -376,6 +376,14 @@ A datum RustGIS does not shift was treated as WGS 84, so places may be a little 
 
 **What to do:** On reading, give the coordinate system with a known transformation to WGS 84; on export, export in the layer's own coordinate system.
 
+### `approximated.transformation` { #approximated.transformation }
+
+A more accurate datum transformation, usually a grid shift, wasn't available or wasn't applied, so a less accurate one, or none, was used; places may be off by up to the difference.
+
+**Where you see it:** reading a `.prj` or other coordinate system definition that names a grid shift (NTv2, NADCON, GDAL's `PROJ4_GRIDS` or `+nadgrids`), gives a bound system without a transformation or with a time-specific one (EPSG method 1066), or gives a shift that is set aside for its code's; reprojecting a layer when a datum's best transformation needs a grid that isn't installed.
+
+**What to do:** For a datum's grid, turn on Settings › Datum Grids › Download Datum Grids, or put the grid in the `datum-grids` folder in RustGIS's app data on a computer. A grid the file's own definition names isn't applied: give the layer its EPSG code, or a definition with a shift RustGIS applies.
+
 ### `approximated.curve` { #approximated.curve }
 
 Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.

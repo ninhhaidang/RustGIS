@@ -511,6 +511,8 @@ pub struct Burned {
     pub burned: usize,
     /// The shapes with a part that couldn't be placed on the grid (their other parts are burned).
     pub unplaced: Vec<usize>,
+    /// How many of [`Burned::unplaced`] held no cell centre, so none of them is in the band.
+    pub unplaced_whole: usize,
     /// The shapes, all of them placed, that hold no cell centre: narrower than a cell, or off the grid.
     pub missed: usize,
 }
@@ -565,7 +567,7 @@ pub fn rasterize_in(g: &Grid, from: Crs, shapes: &[Shape], nodata: f32) -> Resul
     let t = g.transform();
     let mut data = crate::rasterops::new_band(g.width, g.height, nodata)?;
     let mut unplaced = Vec::new();
-    let (mut burned, mut missed) = (0, 0);
+    let (mut burned, mut missed, mut unplaced_whole) = (0, 0, 0);
     let mut failed = Vec::new();
     crate::control::begin(shapes.len());
     for (i, shape) in shapes.iter().enumerate() {
@@ -590,10 +592,11 @@ pub fn rasterize_in(g: &Grid, from: Crs, shapes: &[Shape], nodata: f32) -> Resul
             burned += 1;
         } else {
             missed += usize::from(failed.is_empty());
+            unplaced_whole += usize::from(!failed.is_empty());
         }
     }
     let cells = data.iter().filter(|v| !(**v == nodata || (v.is_nan() && nodata.is_nan()))).count();
-    Ok(Burned { data, cells, burned, unplaced, missed })
+    Ok(Burned { data, cells, burned, unplaced, unplaced_whole, missed })
 }
 
 /// How an output raster holds a source's bands.

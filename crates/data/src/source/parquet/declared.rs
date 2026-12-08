@@ -247,7 +247,7 @@ impl Column {
             match planetary::projjson(&crs) {
                 Some(Declared::Refused(e)) => return Err(DataError::Format(format!("its coordinate system: {e}"))),
                 Some(Declared::LonLat { note, .. }) => {
-                    notes.push(format!("its coordinate system: {note}"));
+                    notes.push(note.prefixed("its coordinate system"));
                     return Ok(Reproject::from_crs(Crs::LonLat, notes));
                 }
                 None => {}

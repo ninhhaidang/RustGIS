@@ -311,6 +311,12 @@ loss_codes! {
         "A datum RustGIS does not shift was treated as WGS 84, so places may be a little off.",
         "On reading, give the coordinate system with a known transformation to WGS 84; on export, export in the layer's own coordinate system."
     ),
+    ApproximatedTransformation => (
+        "approximated.transformation",
+        Approximated,
+        "A more accurate datum transformation, usually a grid shift, wasn't available or wasn't applied, so a less accurate one, or none, was used; places may be off by up to the difference.",
+        "For a datum's grid, turn on Settings › Datum Grids › Download Datum Grids, or put the grid in the `datum-grids` folder in RustGIS's app data on a computer. A grid the file's own definition names isn't applied: give the layer its EPSG code, or a definition with a shift RustGIS applies."
+    ),
     ApproximatedCurve => (
         "approximated.curve",
         Approximated,

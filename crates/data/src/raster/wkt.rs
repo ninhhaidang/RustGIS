@@ -14,6 +14,7 @@
 
 use super::crs::{Crs, CustomCrs, epsg_proj4};
 use super::planetary;
+use crate::loss::{LossCode, Note};
 
 /// The most nested brackets read.
 const MAX_DEPTH: usize = 32;
@@ -263,7 +264,7 @@ pub fn crs_from_wkt(text: &str) -> Result<Crs, String> {
 /// A shift to WGS 84 the file gives that can't be applied (a grid, [`unapplied`]) is said,
 /// whichever way the system is read: by its code, by a UTM name or from its parameters. So is a
 /// bound system without a transformation, read as its source ([`untransformed`]).
-pub fn read_wkt(text: &str) -> Result<(Crs, Option<String>), String> {
+pub fn read_wkt(text: &str) -> Result<(Crs, Option<Note>), String> {
     // As the parser reads it: without a byte order mark (a `.prj` saved on Windows) or the space
     // around it, which terrio-crs doesn't take and the kept WKT doesn't need.
     let text = text.trim_start_matches('\u{feff}').trim();
@@ -282,7 +283,7 @@ pub fn read_wkt(text: &str) -> Result<(Crs, Option<String>), String> {
 ///
 /// The code stands in for the text's own `AUTHORITY`, and the same rule applies ([`read_root`]).
 /// EPSG's codes are the Earth's, so another body's system is read from its text whatever the code.
-pub fn read_wkt_over_code(text: &str, code: u32) -> Option<Result<(Crs, Option<String>), String>> {
+pub fn read_wkt_over_code(text: &str, code: u32) -> Option<Result<(Crs, Option<Note>), String>> {
     let text = text.trim_start_matches('\u{feff}').trim();
     // Another body is looked for in the text first: `tree` can't parse a WKT2 whose longitudes
     // count west, so a check on the tree would miss it.
@@ -316,7 +317,7 @@ pub fn read_wkt_over_code(text: &str, code: u32) -> Option<Result<(Crs, Option<S
 /// ([`bundled_shift`]). On another ellipsoid it matches no shift the text gives, not even zero:
 /// no datum is then changed, not even the ellipsoid, which any shift, zero too, would change.
 /// The note then says the ellipsoid beside the shift.
-pub(crate) fn set_aside_shift_note(text: &str, name: &str, def: &str, why: &str) -> Option<String> {
+pub(crate) fn set_aside_shift_note(text: &str, name: &str, def: &str, why: &str) -> Option<Note> {
     let defs_shift = bundled_shift(def);
     let (another, zero) = match tree(text) {
         Ok(root) => {
@@ -329,12 +330,12 @@ pub(crate) fn set_aside_shift_note(text: &str, name: &str, def: &str, why: &str)
     let codes_shift = defs_shift.is_some_and(|s| s.iter().any(|v| *v != 0.0));
     let ellipsoid = "is read on its own ellipsoid without it, so positions may be off by";
     another.then(|| match (defs_shift, zero) {
-        (None, true) => format!(
+        (None, true) => transformation(format!(
             "the file's shift of zero to WGS 84 is set aside, because {why}, and {name} {ellipsoid} the difference between that ellipsoid and WGS 84's"
-        ),
-        (None, false) => format!(
+        )),
+        (None, false) => transformation(format!(
             "the file's own shift to WGS 84 is set aside, because {why}, and {name} {ellipsoid} as much as that shift and the difference between that ellipsoid and WGS 84's"
-        ),
+        )),
         _ => set_aside_wording(name, codes_shift, why),
     })
 }
@@ -349,7 +350,7 @@ fn has_bound_transformation(n: &Node, depth: usize) -> bool {
 
 /// [`read_wkt`] of a WKT1 tree. `code`, an EPSG code that comes with the text, replaces the tree's
 /// own `AUTHORITY` ([`read_root`]).
-fn read_tree(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<String>), String> {
+fn read_tree(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<Note>), String> {
     let (crs, note) = read_root(root, code, text)?;
     // A system without a datum, read on WGS 84 as before ([`with_wgs84_datum`]; a geographic one
     // on Greenwich as WGS 84 longitude/latitude), which PROJ 9.8.1 refuses.
@@ -359,19 +360,15 @@ fn read_tree(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<
     {
         Some(_) => {
             let said = format!("the coordinate system {} has no datum and is read on WGS 84, {OFF_BY}", clip(root.title()));
-            Some(note.map_or(said.clone(), |n| format!("{n}; {said}")))
+            joined(note, Some(Note::loss(LossCode::ApproximatedDatum, said)))
         }
         None => note,
     };
-    let dropped = dropped_note(root, "the file's", crs);
-    let note = match (note, dropped) {
-        (Some(note), Some(dropped)) => Some(format!("{note}; {dropped}")),
-        (note, dropped) => note.or(dropped),
-    };
+    let note = joined(note, dropped_note(root, "the file's", crs));
     let note = match unusable_towgs84(root) {
         true => {
             let said = "the file's TOWGS84 isn't 3 or 7 numbers, so it isn't applied and positions may be off by the shift it meant";
-            Some(note.map_or(said.to_owned(), |n| format!("{n}; {said}")))
+            joined(note, Some(transformation(said.to_owned())))
         }
         false => note,
     };
@@ -428,41 +425,56 @@ fn code_with_shift(crs: Crs) -> Option<u16> {
 /// What [`read_wkt`] says of a shift to WGS 84 a system gives but RustGIS can't apply
 /// ([`unapplied`]), or of a bound system without a transformation ([`untransformed`]); `whose`
 /// says whose it is (`the file's`), and `crs` is the system it is read as.
-fn dropped_note(root: &Node, whose: &str, crs: Crs) -> Option<String> {
-    dropped_note_by(root, whose, || code_with_shift(crs).map(|code| format!("EPSG:{code}")))
+fn dropped_note(root: &Node, whose: &str, crs: Crs) -> Option<Note> {
+    let dropped = dropped_note_by(root, whose, || code_with_shift(crs).map(|code| format!("EPSG:{code}")));
+    // A time-specific transformation (EPSG 1066) is read as the coordinate frame one, without
+    // its epoch, when the system is read from the file's text ([`time_specific_as_frame`]). Said
+    // beside a shift that isn't applied too: a grid that binds a time-specific bound system leaves
+    // the inner shift in use.
+    let datum = geogcs(root).and_then(|g| g.child("DATUM"));
+    let time_specific = mark(datum, TIME_SPECIFIC).or_else(|| mark(Some(root), TIME_SPECIFIC)).filter(|_| matches!(crs, Crs::Custom(_))).map(|to| {
+        transformation(format!(
+            "{whose} time-specific transformation to {} is applied as a fixed shift, whatever epoch it is valid at, so positions may be off by as much as the shift changes over time",
+            clip(&to)
+        ))
+    });
+    joined(dropped, time_specific)
 }
 
 /// [`dropped_note`] for a system read by `by`, a code whose own shift to WGS 84 is used in place
 /// of one the file gives that isn't applied, or by none. `by` is asked only for a shift that
 /// isn't applied: finding a code's shift can read the whole EPSG catalog, most of what opening a
 /// small file takes.
-fn dropped_note_by(root: &Node, whose: &str, by: impl FnOnce() -> Option<String>) -> Option<String> {
+fn dropped_note_by(root: &Node, whose: &str, by: impl FnOnce() -> Option<String>) -> Option<Note> {
     let datum = geogcs(root).and_then(|g| g.child("DATUM"));
     // On the source's datum, or on the source itself when it has none ([`put_mark`]).
     if let Some(what) = unapplied(datum).or_else(|| mark(Some(root), UNAPPLIED)) {
         let what = clip(&what);
         // Read by a code whose own shift is applied in its place: off by the difference.
-        return Some(match by() {
+        return Some(transformation(match by() {
             Some(code) => format!(
                 "{whose} {what} isn't applied; {code}'s own shift to WGS 84 is used in its place, so positions may be off by the difference between the two"
             ),
             None => format!("{whose} {what} isn't applied, so positions may be off by as much as that shift"),
-        });
+        }));
     }
     let to = untransformed(datum).or_else(|| mark(Some(root), UNTRANSFORMED))?;
-    Some(format!("{whose} bound coordinate system has no transformation to {}, so it is read as its source system", clip(&to)))
+    Some(transformation(format!(
+        "{whose} bound coordinate system has no transformation to {}, so it is read as its source system",
+        clip(&to)
+    )))
 }
 
 /// What [`read_wkt`] would say of a shift WKT `text` gives but RustGIS can't apply, for a system
 /// read otherwise as `crs`: by its EPSG code, or by [`Crs::parse`], which drops [`read_wkt`]'s
 /// note. `None` for text that isn't WKT.
-pub fn unapplied_note(text: &str, crs: Crs) -> Option<String> {
+pub fn unapplied_note(text: &str, crs: Crs) -> Option<Note> {
     dropped_note(&tree(text).ok()?, "the definition's", crs)
 }
 
 /// [`unapplied_note`] for a system read by PROJ definition `def`, named `name` (an Esri code), whose
 /// own shift to WGS 84, when it has one, is used in place of the one the text gives.
-pub(crate) fn unapplied_note_beside(text: &str, name: &str, def: &str) -> Option<String> {
+pub(crate) fn unapplied_note_beside(text: &str, name: &str, def: &str) -> Option<Note> {
     let by = || bundled_shift(def).is_some_and(|s| s.iter().any(|v| *v != 0.0)).then(|| name.to_owned());
     dropped_note_by(&tree(text).ok()?, "the definition's", by)
 }
@@ -470,25 +482,41 @@ pub(crate) fn unapplied_note_beside(text: &str, name: &str, def: &str) -> Option
 /// The notes a coordinate system given as text keeps when [`Crs::parse`] reads it as `crs`: its
 /// projection compatibility choice ([`projection_compatibility_note`]) and a shift it doesn't
 /// apply ([`unapplied_note`]).
-pub fn typed_crs_note(text: &str, crs: Crs) -> Option<String> {
+pub fn typed_crs_note(text: &str, crs: Crs) -> Option<Note> {
     compatibility_and_dropped(text, crs, "the definition's")
 }
 
 /// [`typed_crs_note`] for a file's own text, whose other notes are said otherwise (another body's
 /// `.prj` next to a grid): the shift it doesn't apply is the file's.
-pub(crate) fn file_crs_note(text: &str, crs: Crs) -> Option<String> {
+pub(crate) fn file_crs_note(text: &str, crs: Crs) -> Option<Note> {
     compatibility_and_dropped(text, crs, "the file's")
 }
 
-fn compatibility_and_dropped(text: &str, crs: Crs, whose: &str) -> Option<String> {
+fn compatibility_and_dropped(text: &str, crs: Crs, whose: &str) -> Option<Note> {
     let dropped = tree(text).ok().and_then(|root| dropped_note(&root, whose, crs));
-    let notes: Vec<String> = projection_compatibility_note(text, crs).map(str::to_owned).into_iter().chain(dropped).collect();
-    (!notes.is_empty()).then(|| notes.join("; "))
+    joined(projection_compatibility_note(text, crs).map(Note::plain), dropped)
+}
+
+/// `first` and `then` as one note, joined by "; ". The first loss code wins: a plain note joined
+/// to a loss keeps the loss's code, and of two losses the first's is kept. No tally is kept, as the
+/// notes of reading a coordinate system carry none.
+pub(crate) fn joined(first: Option<Note>, then: Option<Note>) -> Option<Note> {
+    match (first, then) {
+        (Some(first), Some(then)) => {
+            Some(Note { text: format!("{}; {}", first.text, then.text), loss: first.loss.or(then.loss), tally: None })
+        }
+        (first, then) => first.or(then),
+    }
+}
+
+/// A note that a more accurate transformation to WGS 84 than the one used wasn't applied.
+fn transformation(text: String) -> Note {
+    Note::loss(LossCode::ApproximatedTransformation, text)
 }
 
 /// [`read_wkt`] of a system in WKT1 form, without what it says of a shift it can't apply. `code`
 /// is an EPSG code that comes with the text, used in place of its own `AUTHORITY`.
-fn read_root(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<String>), String> {
+fn read_root(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<Note>), String> {
     let Some((code, by_code)) = earth_code(root, code) else {
         return read_system(root, text);
     };
@@ -500,13 +528,13 @@ fn read_root(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<
     // its `PROJ4` extension is Mercator on the WGS 84 ellipsoid, as PROJ reads it, not on Web
     // Mercator's sphere.
     if (files_shift.is_none() && by_code != Crs::WebMercator) || places_as(text, by_code) {
-        let note = projection_note(root, by_code).map(str::to_owned);
+        let note = projection_note(root, by_code).map(Note::plain);
         // A shift the file gives on a datum whose code has none (WGS 84's) is none for PROJ
         // either, so the file's is set aside: said, as the file asks for it.
         let set_aside = files_shift.is_some_and(|s| s.iter().any(|v| *v != 0.0)) && code_with_shift(by_code).is_none();
         if set_aside {
             let said = format!("the file's own shift to WGS 84 is set aside, as EPSG:{code} has none, as in PROJ");
-            return Ok((by_code, Some(note.map_or(said.clone(), |n| format!("{n}; {said}")))));
+            return Ok((by_code, joined(note, Some(transformation(said)))));
         }
         return Ok((by_code, note));
     }
@@ -518,7 +546,7 @@ fn read_root(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<
         // positions then differ from the code's by that shift.
         Ok((crs, note)) if files_shift.is_some_and(|s| s.iter().all(|v| *v == 0.0)) => {
             let zero = format!("the file gives a shift of zero to WGS 84, which is used in place of EPSG:{code}'s transformation");
-            Ok((crs, Some(note.map_or(zero.clone(), |n| format!("{n}; {zero}")))))
+            Ok((crs, joined(note, Some(Note::plain(zero)))))
         }
         read => read,
     }
@@ -551,7 +579,7 @@ pub(crate) fn places_as(text: &str, crs: Crs) -> bool {
 
 /// What is said of a file's shift to WGS 84 when its system is read by EPSG `code` (`by_code`)
 /// without it, because of `why`.
-fn set_aside_note(code: u32, by_code: Crs, why: &str) -> String {
+fn set_aside_note(code: u32, by_code: Crs, why: &str) -> Note {
     // A code whose shift is none (WGS 84's, or a WGS 84-like datum's) doesn't replace the file's
     // either.
     let codes_shift = !matches!(by_code, Crs::LonLat | Crs::WebMercator)
@@ -560,14 +588,14 @@ fn set_aside_note(code: u32, by_code: Crs, why: &str) -> String {
 }
 
 /// [`set_aside_note`] for the system `name`, which has a shift of its own (`codes_shift`) or none.
-fn set_aside_wording(name: &str, codes_shift: bool, why: &str) -> String {
-    if codes_shift {
+fn set_aside_wording(name: &str, codes_shift: bool, why: &str) -> Note {
+    transformation(if codes_shift {
         format!("the file's own shift to WGS 84 is set aside for {name}'s, because {why}")
     } else {
         format!(
             "the file's own shift to WGS 84 is set aside, because {why}, and {name} is read without it, so positions may be off by as much as that shift"
         )
-    }
+    })
 }
 
 /// The EPSG code a WKT1 system on the Earth may be read by, with the system it names: `code` when
@@ -582,7 +610,7 @@ fn earth_code(root: &Node, code: Option<u32>) -> Option<(u32, Crs)> {
 }
 
 /// A WKT1 system read from its parameters, with its note ([`read_wkt`]).
-fn read_system(root: &Node, text: &str) -> Result<(Crs, Option<String>), String> {
+fn read_system(root: &Node, text: &str) -> Result<(Crs, Option<Note>), String> {
     match root.name.to_ascii_uppercase().as_str() {
         "GEOGCS" => {
             if on_another_body(Some(root)) && planetographic(root) && !counts_east(root) {
@@ -600,7 +628,7 @@ fn read_system(root: &Node, text: &str) -> Result<(Crs, Option<String>), String>
                 Crs::Custom(_) => note(crs, root.child("GEOGCS")),
                 // Web Mercator is on WGS 84, so a shift the file gives its datum isn't applied.
                 Crs::WebMercator if towgs84(geogcs(root).and_then(|g| g.child("DATUM"))).is_some_and(|s| s.iter().any(|v| *v != 0.0)) => {
-                    Some("the file's own shift to WGS 84 is set aside, as Web Mercator is on WGS 84".into())
+                    Some(transformation("the file's own shift to WGS 84 is set aside, as Web Mercator is on WGS 84".into()))
                 }
                 _ => None,
             };
@@ -617,11 +645,8 @@ fn geogcs(n: &Node) -> Option<&Node> {
 }
 
 /// `note`, with [`projection_note`]'s after it when there is one.
-fn with_projection_note(note: Option<String>, root: &Node, crs: Crs) -> Option<String> {
-    match (note, projection_note(root, crs)) {
-        (Some(note), Some(compatibility)) => Some(format!("{note}; {compatibility}")),
-        (note, compatibility) => note.or(compatibility.map(str::to_owned)),
-    }
+fn with_projection_note(note: Option<Note>, root: &Node, crs: Crs) -> Option<Note> {
+    joined(note, projection_note(root, crs).map(Note::plain))
 }
 
 /// Degrees in a unit of a geographic system's coordinates, from its WKT `text`: WKT1's `UNIT`, or
@@ -742,7 +767,7 @@ fn mirrored_projection(p: &Node) -> Result<(), String> {
 /// The note for reading `crs`, whose `GEOGCS` is `geog`. It says that the system is another body's,
 /// or that its datum has no conversion to WGS 84 ([`datum_note`]). Never both: another body's
 /// datum has no such conversion to lack.
-fn note(crs: Crs, geog: Option<&Node>) -> Option<String> {
+fn note(crs: Crs, geog: Option<&Node>) -> Option<Note> {
     if !crs.is_planetary() {
         // A system read from its WKT: as terrio-crs transforms it, whether or not RustGIS's own
         // tables name its datum (an Esri name whose EPSG system PROJ 9.8.1 has no transformation
@@ -756,7 +781,7 @@ fn note(crs: Crs, geog: Option<&Node>) -> Option<String> {
         Some(datum) => format!("{} (datum {datum})", crs.label()),
         None => crs.label(),
     };
-    Some(planetary::read_note(&system))
+    Some(Note::plain(planetary::read_note(&system)))
 }
 
 /// The name of another body's datum (else of its ellipsoid) in a WKT text, told by the ellipsoid's
@@ -1169,9 +1194,15 @@ fn bound(b: Node, depth: usize) -> Result<Node, String> {
     let geog = if crs.name.eq_ignore_ascii_case("GEOGCS") { Some(&mut crs) } else { crs.child_mut("GEOGCS") };
     // A source without a datum has nowhere to keep the shift: refused, not read without it.
     let datum = geog.and_then(|g| g.child_mut("DATUM")).ok_or("the bound coordinate system's source has no datum to give the shift to")?;
-    // The bound transformation replaces a `TOWGS84` the source (in WKT1) gives itself.
-    datum.items.retain(|i| !matches!(i, Item::Node(n) if n.name.eq_ignore_ascii_case("TOWGS84")));
+    // The bound transformation replaces a `TOWGS84` the source (in WKT1) gives itself, and a
+    // nested bound source's: what is said of the shift it replaces goes with it.
+    datum.items.retain(|i| !matches!(i, Item::Node(n) if n.name.eq_ignore_ascii_case("TOWGS84") || n.name == TIME_SPECIFIC));
     datum.items.push(Item::Node(Node { name: "TOWGS84".into(), items: towgs84.into_iter().map(Item::Num).collect() }));
+    // Read as the coordinate frame shift, without the epoch it is specific to, which PROJ and
+    // terrio-crs refuse ([`time_specific_as_frame`]); said by [`dropped_note`].
+    if method.and_then(epsg_id) == Some(1066) {
+        put_mark(&mut crs, TIME_SPECIFIC, &to);
+    }
     Ok(crs)
 }
 
@@ -2203,6 +2234,10 @@ const UNAPPLIED: &str = "rustgis:unapplied";
 /// names the target. No file can give one either ([`UNAPPLIED`]).
 const UNTRANSFORMED: &str = "rustgis:untransformed";
 
+/// The name of the mark [`bound`] leaves for a time-specific transformation (EPSG 1066), applied
+/// without its epoch: its title names the target. No file can give one either ([`UNAPPLIED`]).
+const TIME_SPECIFIC: &str = "rustgis:time-specific";
+
 /// The datum of a WKT1 system (its own `GEOGCS`'s, or its base one's), where [`bound`] puts the
 /// shift or says why there is none.
 fn source_datum(crs: &mut Node) -> Option<&mut Node> {
@@ -2254,25 +2289,13 @@ fn unapplied(datum: Option<&Node>) -> Option<String> {
     })
 }
 
-/// How every note of a datum read as WGS 84 for want of a conversion ends: what
-/// [`approximated_note`] codes `approximated.datum`.
+/// How every note of a datum read as WGS 84 for want of a conversion ends, coded
+/// `approximated.datum`.
 pub(crate) const OFF_BY: &str = "so positions may be off by up to a few hundred metres";
-
-/// A note of reading a coordinate system (from [`read_wkt`], or a PROJ definition), coded
-/// `approximated.datum` when it says the datum was read as WGS 84 ([`OFF_BY`]), so `--strict`,
-/// Python's warnings and the Assistant see it; plain otherwise.
-pub fn approximated_note(text: impl Into<String>) -> crate::loss::Note {
-    let text = text.into();
-    if text.contains(OFF_BY) {
-        crate::loss::Note::loss(crate::loss::LossCode::ApproximatedDatum, text)
-    } else {
-        crate::loss::Note::plain(text)
-    }
-}
 
 /// A note when the datum (of a `GEOGCS`) is neither WGS 84-like nor shifted to it by `TOWGS84`.
 /// A datum whose file gives a shift that can't be applied has [`read_wkt`] say that instead.
-fn datum_note(geog: Option<&Node>) -> Option<String> {
+fn datum_note(geog: Option<&Node>) -> Option<Note> {
     let datum = geog?.child("DATUM")?;
     if wgs84_like(Some(datum)).is_some()
         || towgs84(Some(datum)).is_some()
@@ -2281,17 +2304,23 @@ fn datum_note(geog: Option<&Node>) -> Option<String> {
     {
         return None;
     }
-    Some(format!("the datum {} has no conversion to WGS 84 in the file, {OFF_BY}", clip(datum.title())))
+    Some(Note::loss(
+        LossCode::ApproximatedDatum,
+        format!("the datum {} has no conversion to WGS 84 in the file, {OFF_BY}", clip(datum.title())),
+    ))
 }
 
 /// [`datum_note`] for a system terrio-crs finds no transformation of: said unless the file names
 /// WGS 84 or gives a shift (applied, or said not to be by [`unapplied_note`]).
-fn unshifted_datum_note(geog: Option<&Node>) -> Option<String> {
+fn unshifted_datum_note(geog: Option<&Node>) -> Option<Note> {
     let datum = geog?.child("DATUM")?;
     if wgs84_like(Some(datum)).is_some() || towgs84(Some(datum)).is_some() || unapplied(Some(datum)).is_some() {
         return None;
     }
-    Some(format!("the datum {} has no conversion to WGS 84 in the file, {OFF_BY}", clip(datum.title())))
+    Some(Note::loss(
+        LossCode::ApproximatedDatum,
+        format!("the datum {} has no conversion to WGS 84 in the file, {OFF_BY}", clip(datum.title())),
+    ))
 }
 
 /// The datum of a `GEOGCS`, by name for the common ones, else by its spheroid's axes; and its
@@ -2872,10 +2901,23 @@ pub(crate) mod tests {
 
     /// A `TOWGS84` that isn't 3 or 7 numbers isn't applied, which is said, also where an EPSG
     /// code comes with the text; a usable one says nothing of it.
+    /// Joined notes keep the first loss code: a plain note's words before a loss keep the loss's
+    /// code, and of two losses the first's.
+    #[test]
+    fn joined_notes_keep_the_first_loss_code() {
+        let (plain, datum, shift) =
+            (Note::plain("a"), Note::loss(LossCode::ApproximatedDatum, "b"), Note::loss(LossCode::ApproximatedTransformation, "c"));
+        assert_eq!(joined(Some(datum.clone()), Some(shift.clone())), Some(Note::loss(LossCode::ApproximatedDatum, "b; c")));
+        assert_eq!(joined(Some(plain.clone()), Some(shift.clone())), Some(Note::loss(LossCode::ApproximatedTransformation, "a; c")));
+        assert_eq!(joined(Some(shift), Some(plain.clone())), Some(Note::loss(LossCode::ApproximatedTransformation, "c; a")));
+        assert_eq!(joined(None, Some(plain.clone())), Some(plain));
+        assert_eq!(joined(None, None), None);
+    }
+
     #[test]
     fn an_unusable_towgs84_is_said() {
         let with = |shift: &str| GEOG_4326.replace(r#"DATUM["D_WGS_1984","#, &format!(r#"DATUM["D_WGS_1984",TOWGS84[{shift}],"#));
-        let said = |note: Option<String>| note.is_some_and(|n| n.contains("TOWGS84 isn't 3 or 7 numbers"));
+        let said = |note: Option<Note>| note.is_some_and(|n| n.contains("TOWGS84 isn't 3 or 7 numbers"));
         for bad in ["1,2,3,4,5", "1,2", "1,2,3,4,5,6,7,8"] {
             let (_, note) = read_wkt(&with(bad)).unwrap();
             assert!(said(note.clone()), "{bad}: {note:?}");
@@ -4047,7 +4089,8 @@ pub(crate) mod tests {
             let (a, b) = (crs.transformer().unwrap().from_lonlat(at).unwrap(), alone.transformer().unwrap().from_lonlat(at).unwrap());
             assert!((a.x - b.x).hypot(a.y - b.y) < 1e-6, "{a:?} {b:?}: {wkt}");
             assert_eq!(alone_note, None);
-            assert_eq!(note.as_deref(), Some(dropped), "{wkt}");
+            // A loss, coded, so `--strict`, Python and MCP see it.
+            assert_eq!(note, Some(Note::loss(LossCode::ApproximatedTransformation, dropped)), "{wkt}");
         };
         as_source(
             &grid(NAD27, "ntv2_0.gsb"),
@@ -4082,7 +4125,7 @@ pub(crate) mod tests {
         // A name from the file is cut short in the notice.
         let long = "g".repeat(5000);
         let (_, note) = read_wkt(&grid(NAD27, &long)).unwrap();
-        let note = note.unwrap();
+        let note = note.unwrap().text;
         assert!(note.chars().count() < 250 && note.contains('…') && note.ends_with("as much as that shift"), "{note}");
         // No transformation (PROJ refuses the system): read as the source, as projected data refused
         // would be read as longitude/latitude, and said, with the source's own note if it has one.
@@ -4092,8 +4135,8 @@ pub(crate) mod tests {
             let (crs, note) = read_wkt(&none).unwrap();
             let (alone, alone_note) = read_wkt(source).unwrap();
             assert!(places_alike(crs, alone, Coord::new(-79.0, 43.0)), "{none}");
-            let note = note.unwrap();
-            assert!(note.ends_with(untransformed) && alone_note.as_deref().is_none_or(|a| note.contains(a)), "{note}");
+            let note = note.unwrap().text;
+            assert!(note.ends_with(untransformed) && alone_note.as_ref().map(Note::as_str).is_none_or(|a| note.contains(a)), "{note}");
         }
         // On WGS 84 there is nothing to convert, and nothing is said.
         let (crs, note) = read_wkt(&format!(r#"BOUNDCRS[SOURCECRS[{WGS84}],TARGETCRS[{WGS84}]]"#)).unwrap();
@@ -4106,10 +4149,10 @@ pub(crate) mod tests {
             let wkt = grid(NAD27, "x").replace(method, &format!(r#"METHOD["{placeholder}"]"#));
             assert_ne!(wkt, grid(NAD27, "x"));
             let (crs, note) = read_wkt(&wkt).unwrap();
-            let note = note.unwrap_or_default();
+            let note = note.map(|n| n.text).unwrap_or_default();
             assert!(!note.contains("isn't applied") && !note.contains("has no transformation"), "{placeholder}: {note}");
             if placeholder.starts_with("Ballpark") {
-                assert_eq!((!note.is_empty()).then_some(note), alone_note.clone(), "{placeholder}");
+                assert_eq!((!note.is_empty()).then_some(note), alone_note.clone().map(|n| n.text), "{placeholder}");
                 assert!(places_alike(crs, alone, Coord::new(-79.0, 43.0)), "{placeholder}");
             } else {
                 assert!(!note.contains("has no conversion"), "{placeholder}: {note}");
@@ -4126,7 +4169,10 @@ pub(crate) mod tests {
         };
         let (plain_crs, _) = read_wkt(utm_wkt1).unwrap();
         let (crs, note) = read_wkt(&with("conus")).unwrap();
-        assert_eq!(note.as_deref(), Some("the file's grid shift (conus) isn't applied, so positions may be off by as much as that shift"));
+        assert_eq!(
+            note.as_ref().map(Note::as_str),
+            Some("the file's grid shift (conus) isn't applied, so positions may be off by as much as that shift")
+        );
         assert!(places_alike(crs, plain_crs, Coord::new(-79.0, 43.0)));
         // `@null` says nothing more either, but is a shift of none, as PROJ 9.8.1 places it
         // (pyproj 3.8.0, network off: `Transformer.from_crs("EPSG:4326", wkt, always_xy=True)
@@ -4148,19 +4194,22 @@ pub(crate) mod tests {
         }
         // An optional grid (`@`) is named without PROJ's mark.
         let (_, note) = read_wkt(&with("@conus,@null")).unwrap();
-        assert_eq!(note.as_deref(), Some("the file's grid shift (conus) isn't applied, so positions may be off by as much as that shift"));
+        assert_eq!(
+            note.as_ref().map(Note::as_str),
+            Some("the file's grid shift (conus) isn't applied, so positions may be off by as much as that shift")
+        );
         // A system read otherwise (by `Crs::parse`, typed into a command, or by a GeoPackage
         // row's EPSG code) says it as the definition's; one without a grid, or a code, says
         // nothing.
         assert_eq!(grid(UTM17, "conus"), BOUND_BY_A_GRID);
         let said = "the definition's NTv2 transformation to WGS 84 (conus) isn't applied, so positions may be off by as much as that shift";
-        assert_eq!(unapplied_note(BOUND_BY_A_GRID, Crs::parse(BOUND_BY_A_GRID).unwrap()).as_deref(), Some(said));
-        assert_eq!(typed_crs_note(BOUND_BY_A_GRID, Crs::parse(BOUND_BY_A_GRID).unwrap()).as_deref(), Some(said));
+        assert_eq!(unapplied_note(BOUND_BY_A_GRID, Crs::parse(BOUND_BY_A_GRID).unwrap()).as_ref().map(Note::as_str), Some(said));
+        assert_eq!(typed_crs_note(BOUND_BY_A_GRID, Crs::parse(BOUND_BY_A_GRID).unwrap()).as_ref().map(Note::as_str), Some(said));
         // What those paths said before: nothing.
         assert_eq!(projection_compatibility_note(BOUND_BY_A_GRID, Crs::parse(BOUND_BY_A_GRID).unwrap()), None);
         let none = format!(r#"BOUNDCRS[SOURCECRS[{UTM17}],TARGETCRS[{WGS84}]]"#);
         assert_eq!(
-            unapplied_note(&none, Crs::parse(&none).unwrap()).as_deref(),
+            unapplied_note(&none, Crs::parse(&none).unwrap()).as_ref().map(Note::as_str),
             Some(untransformed.replace("the file's", "the definition's").as_str())
         );
         for clean in [UTM17, "EPSG:32617"] {
@@ -4169,7 +4218,7 @@ pub(crate) mod tests {
         }
         // A Helmert transformation is applied, and says nothing of it.
         let (_, note) = read_wkt(&bound_crs(OSGB36_WKT2, WGS84_WKT2, &[375.0, -111.0, 431.0])).unwrap();
-        assert!(!note.as_deref().unwrap_or("").contains("isn't applied"), "{note:?}");
+        assert!(!note.as_ref().map(Note::as_str).unwrap_or("").contains("isn't applied"), "{note:?}");
         // The marks `bound` leaves can't come from a file: an extension or a node of a like name
         // is read as any other it doesn't know, in WKT1 or WKT2, and the datum note stays.
         for forged in [
@@ -4198,7 +4247,7 @@ pub(crate) mod tests {
         assert!(places_alike(alone, on_wgs84, Coord::new(-79.0, 43.0)), "{:?}", alone.custom_def());
         let said =
             "the coordinate system unknown has no datum and is read on WGS 84, so positions may be off by up to a few hundred metres";
-        assert_eq!(alone_note.as_deref(), Some(said));
+        assert_eq!(alone_note.as_ref().map(Note::as_str), Some(said));
         for (bound, then) in [
             (format!(r#"BOUNDCRS[SOURCECRS[{no_datum}],TARGETCRS[{WGS84}]]"#), untransformed),
             (
@@ -4208,7 +4257,7 @@ pub(crate) mod tests {
         ] {
             let (crs, note) = read_wkt(&bound).unwrap_or_else(|e| panic!("{e}: {bound}"));
             assert!(places_alike(crs, alone, Coord::new(-79.0, 43.0)), "{bound}");
-            assert_eq!(note, Some(format!("{said}; {then}")), "{bound}");
+            assert_eq!(note.map(|n| n.text), Some(format!("{said}; {then}")), "{bound}");
         }
         // A geographic one is still read as WGS 84 longitude/latitude, as before, saying so.
         let no_datum = NAD27.replace(datum, "");
@@ -4271,8 +4320,16 @@ pub(crate) mod tests {
         std::fs::write(shp.with_extension("prj"), prj).unwrap();
         let (_, report) = crate::io::read_path(&shp).unwrap();
         let said = "the .prj file: the file's NTv2 transformation to WGS 84 (ntv2_0.gsb) isn't applied, so positions may be off by as much as that shift";
-        assert!(report.messages.iter().any(|m| m == said), "{:?}", report.messages);
+        let coded = |messages: &crate::loss::Notes| {
+            messages.iter().filter(|m| m.loss == Some(LossCode::ApproximatedTransformation)).map(|m| m.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(coded(&report.messages), [said], "{:?}", report.messages);
         assert!(!report.messages.iter().any(|m| m.contains("has no conversion to WGS 84 in the file")), "{:?}", report.messages);
+        // NAD 27 alone, which PROJ transforms by its EPSG transformations: no loss to say.
+        let source = prj.split_once("SOURCECRS[").and_then(|(_, rest)| rest.split_once("],TARGETCRS[")).unwrap().0;
+        std::fs::write(shp.with_extension("prj"), source).unwrap();
+        let (_, report) = crate::io::read_path(&shp).unwrap();
+        assert!(coded(&report.messages).is_empty(), "{:?}", report.messages);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -4283,7 +4340,7 @@ pub(crate) mod tests {
         let local = wkt.replace("World Geodetic System 1984 ensemble", "Local datum");
         let (crs, note) = read_wkt(&local).unwrap();
         assert!(crs.lacks_datum_shift());
-        let note = note.unwrap();
+        let note = note.unwrap().text;
         assert!(note.contains("has no conversion to WGS 84") && note.contains("EPSG method 1028"), "{note}");
         assert_eq!(note.matches("EPSG method 1028").count(), 1);
     }
@@ -4312,7 +4369,7 @@ pub(crate) mod tests {
             (&near_sphere, None, 1_111_949.266_445_587_4, 5_559_746.332_227_188),
         ] {
             let (crs, notice) = read_wkt(wkt).unwrap();
-            assert_eq!(notice.as_deref(), note);
+            assert_eq!(notice.as_ref().map(Note::as_str), note);
             let p = crs.transformer().unwrap().from_lonlat(Coord::new(10.0, 50.0)).unwrap();
             assert!((p.x - x).hypot(p.y - y) < 1e-3, "{p:?}");
         }
@@ -4849,7 +4906,7 @@ pub(crate) mod tests {
         let (crs, note) = read_wkt(&bound_crs(&krovak, WGS84_WKT2, &[570.8, 85.7, 462.8])).unwrap();
         assert_eq!(crs, Crs::Epsg(5514));
         assert_eq!(
-            note.as_deref(),
+            note.as_ref().map(Note::as_str),
             Some("the file's own shift to WGS 84 is set aside for EPSG:5514's, because the Unheard of projection isn't supported")
         );
         // With a code that has no shift of its own (NAD 27's is a grid), the notice says the file's
@@ -4860,7 +4917,7 @@ pub(crate) mod tests {
         let (crs, note) = read_wkt(&bound_crs(&nad27_code, WGS84_WKT2, &[570.8, 85.7, 462.8])).unwrap();
         assert_eq!(crs, Crs::Epsg(4267));
         assert_eq!(
-            note.as_deref(),
+            note.as_ref().map(Note::as_str),
             Some(
                 "the file's own shift to WGS 84 is set aside, because the Unheard of projection isn't supported, and EPSG:4267 is read without it, so positions may be off by as much as that shift"
             )
@@ -4869,11 +4926,11 @@ pub(crate) mod tests {
         let wgs84_code = krovak.replace(r#"ID["EPSG",5514]]"#, r#"ID["EPSG",4326]]"#);
         let (crs, note) = read_wkt(&bound_crs(&wgs84_code, WGS84_WKT2, &[570.8, 85.7, 462.8])).unwrap();
         assert_eq!(crs, Crs::LonLat);
-        assert!(note.as_deref().is_some_and(|n| n.contains("EPSG:4326 is read without it")), "{note:?}");
+        assert!(note.as_ref().map(Note::as_str).is_some_and(|n| n.contains("EPSG:4326 is read without it")), "{note:?}");
         let utm_code = krovak.replace(r#"ID["EPSG",5514]]"#, r#"ID["EPSG",32631]]"#);
         let (crs, note) = read_wkt(&bound_crs(&utm_code, WGS84_WKT2, &[570.8, 85.7, 462.8])).unwrap();
         assert_eq!(crs, Crs::Epsg(32631));
-        assert!(note.as_deref().is_some_and(|n| n.contains("EPSG:32631 is read without it")), "{note:?}");
+        assert!(note.as_ref().map(Note::as_str).is_some_and(|n| n.contains("EPSG:32631 is read without it")), "{note:?}");
         let wkt1 = bng_wkt1.clone();
         assert!(wkt1.contains("TOWGS84[446.448,-125.157,542.06,0.15,0.247,0.842,-20.489]"), "{wkt1}");
         // A shift of zero where the code has one is the file's too, and said.
@@ -4882,7 +4939,7 @@ pub(crate) mod tests {
         let (crs, note) = read_wkt(&zero).unwrap();
         assert!(matches!(crs, Crs::Custom(_)), "{crs:?}");
         assert_eq!(
-            note.as_deref(),
+            note.as_ref().map(Note::as_str),
             Some("the file gives a shift of zero to WGS 84, which is used in place of EPSG:27700's transformation")
         );
         assert_eq!(crs_from_wkt(&wkt1), Ok(Crs::Epsg(27700)));
@@ -4915,7 +4972,10 @@ pub(crate) mod tests {
         // The file's shift is set aside, which is said.
         let (crs, note) = read_wkt(&towgs84("TOWGS84[1,2,3]")).unwrap();
         assert_eq!(crs, Crs::Epsg(32631));
-        assert_eq!(note.as_deref(), Some("the file's own shift to WGS 84 is set aside, as EPSG:32631 has none, as in PROJ"));
+        assert_eq!(
+            note.as_ref().map(Note::as_str),
+            Some("the file's own shift to WGS 84 is set aside, as EPSG:32631 has none, as in PROJ")
+        );
         let ll = Crs::Epsg(32631).transformer().unwrap().to_lonlat(Coord::new(500_000.0, 5_000_000.0)).unwrap();
         assert!((ll.x - 3.0).abs() < 1e-9 && (ll.y - 45.153_477_2).abs() < 1e-7, "{ll:?}");
     }
@@ -4990,7 +5050,7 @@ pub(crate) mod tests {
         let (crs, note) = read_wkt_over_code(&zero, 27700).unwrap().unwrap();
         assert!(matches!(crs, Crs::Custom(_)), "{crs:?}");
         assert_eq!(
-            note.as_deref(),
+            note.as_ref().map(Note::as_str),
             Some("the file gives a shift of zero to WGS 84, which is used in place of EPSG:27700's transformation")
         );
         // A system that can't be read from its parameters (a method no one knows) is read by the
@@ -5001,7 +5061,7 @@ pub(crate) mod tests {
         let (crs, note) = read_wkt_over_code(&bound_crs(&unheard, WGS84_WKT2, &[570.8, 85.7, 462.8]), 5514).unwrap().unwrap();
         assert_eq!(crs, Crs::Epsg(5514));
         assert_eq!(
-            note.as_deref(),
+            note.as_ref().map(Note::as_str),
             Some("the file's own shift to WGS 84 is set aside for EPSG:5514's, because the Unheard of projection isn't supported")
         );
         // Krovak North Orientated itself is read with the file's shift, as PROJ 9.8.1 reads it.
@@ -5024,7 +5084,10 @@ pub(crate) mod tests {
         assert_eq!(read_wkt(&bound), Err(why.to_string()));
         assert_eq!(
             read_wkt_over_code(&bound, 27700),
-            Some(Ok((Crs::Epsg(27700), Some(format!("the file's own shift to WGS 84 is set aside for EPSG:27700's, because {why}")))))
+            Some(Ok((
+                Crs::Epsg(27700),
+                Some(transformation(format!("the file's own shift to WGS 84 is set aside for EPSG:27700's, because {why}")))
+            )))
         );
         // A code without a shift of its own (NAD 27's) is read without the text's.
         let lost = bound_crs(BESSEL_WKT2, nad27, &BESSEL_SHIFT);
@@ -5032,9 +5095,9 @@ pub(crate) mod tests {
             read_wkt_over_code(&lost, 4267),
             Some(Ok((
                 Crs::Epsg(4267),
-                Some(format!(
+                Some(transformation(format!(
                     "the file's own shift to WGS 84 is set aside, because {why}, and EPSG:4267 is read without it, so positions may be off by as much as that shift"
-                ))
+                )))
             )))
         );
         // The same systems bound to WGS 84 are read with their shift, with nothing to say.
@@ -5175,7 +5238,7 @@ pub(crate) mod tests {
         assert_ne!(esri, ESRI_3857);
         let (crs, note) = read_wkt(&esri).unwrap();
         assert_eq!(crs, Crs::WebMercator);
-        assert_eq!(note.as_deref(), Some("the file's own shift to WGS 84 is set aside, as Web Mercator is on WGS 84"));
+        assert_eq!(note.as_ref().map(Note::as_str), Some("the file's own shift to WGS 84 is set aside, as Web Mercator is on WGS 84"));
         assert_eq!(read_wkt(ESRI_3857), Ok((Crs::WebMercator, None)));
         let zero = ESRI_3857.replace("6378137.0,298.257223563]]", "6378137.0,298.257223563],TOWGS84[0,0,0]]");
         assert_eq!(read_wkt(&zero), Ok((Crs::WebMercator, None)));
@@ -5289,10 +5352,39 @@ pub(crate) mod tests {
         };
         let frame_place = crs_from_wkt(&frame).unwrap();
         for (code, sign) in FRAME_METHODS.iter().map(|c| (*c, "-")).chain([(9606, ""), (1033, ""), (1037, "")]) {
-            // RustGIS reads it as before, as the coordinate frame shift, the epoch left out.
+            // RustGIS reads it as before, as the coordinate frame shift, the epoch left out, which
+            // is said, coded; the coordinate frame shift itself says nothing.
             if code == 1066 {
-                let crs = crs_from_wkt(&method(code)).unwrap();
+                let (crs, note) = read_wkt(&method(code)).unwrap();
                 assert!(places_alike(crs, frame_place, Coord::new(-0.128_7, 51.504)), "{code}");
+                let said = "the file's time-specific transformation to WGS 84 is applied as a fixed shift, whatever epoch it is valid at, so positions may be off by as much as the shift changes over time";
+                assert_eq!(note, Some(Note::loss(LossCode::ApproximatedTransformation, said)));
+                assert_eq!(read_wkt(&frame).unwrap().1, None);
+                // Bound again, by a coordinate frame shift that replaces it: nothing time-specific
+                // is left to say.
+                let datum_mark = |text: &str| {
+                    let root = tree(text).unwrap_or_else(|e| panic!("{e}"));
+                    mark(geogcs(&root).and_then(|g| g.child("DATUM")), TIME_SPECIFIC)
+                };
+                assert_eq!(datum_mark(&method(code)).as_deref(), Some("WGS 84"));
+                let nested = format!(
+                    r#"BOUNDCRS[SOURCECRS[{}],TARGETCRS[{WGS84_WKT2}],ABRIDGEDTRANSFORMATION["outer",METHOD["Coordinate Frame rotation (geog2D domain)",ID["EPSG",9607]],PARAMETER["X-axis translation",1,ID["EPSG",8605]],PARAMETER["Y-axis translation",2,ID["EPSG",8606]],PARAMETER["Z-axis translation",3,ID["EPSG",8607]]]]"#,
+                    method(code)
+                );
+                assert_eq!(datum_mark(&nested), None);
+                if let Ok((_, note)) = read_wkt(&nested) {
+                    assert!(!note.as_ref().is_some_and(|n| n.contains("time-specific")), "{note:?}");
+                }
+                // Bound again by a grid, which isn't applied: the inner shift stays in use, and
+                // both are said.
+                let gridded = format!(
+                    r#"BOUNDCRS[SOURCECRS[{}],TARGETCRS[{WGS84_WKT2}],ABRIDGEDTRANSFORMATION["outer",METHOD["NTv2",ID["EPSG",9615]],PARAMETERFILE["Latitude and longitude difference file","x.gsb",ID["EPSG",8656]]]]"#,
+                    method(code)
+                );
+                let (_, note) = read_wkt(&gridded).unwrap_or_else(|e| panic!("{gridded}: {e}"));
+                let note = note.unwrap_or_else(|| panic!("{gridded}: nothing said"));
+                assert!(note.contains("isn't applied") && note.contains("time-specific"), "{note:?}");
+                assert_eq!(note.loss, Some(LossCode::ApproximatedTransformation));
                 // So with space before the brackets and keywords in small letters, as the parser
                 // allows.
                 let spaced = method(code).replace("ABRIDGEDTRANSFORMATION[", "abridgedTransformation [\n ").replace("METHOD[", "Method [");
@@ -5610,7 +5702,7 @@ pub(crate) mod tests {
     fn planetary_systems_are_said_and_west_longitudes_refused() {
         let esri = r#"GEOGCS["GCS_Mars_2015_-_Sphere_Ocentric",DATUM["D_Mars_2015_-_Sphere",SPHEROID["Mars_2015_-_Sphere",3396190.0,0.0]],PRIMEM["Reference_Meridian",0.0],UNIT["Degree",0.0174532925199433]]"#;
         let (crs, note) = read_wkt(esri).unwrap();
-        let note = note.unwrap();
+        let note = note.unwrap().text;
         // (Named as the run's table first knew its definition.)
         assert!(crs.is_planetary() && note.contains(&format!("{} (datum D_Mars_2015_-_Sphere)", crs.label())), "{note}");
         assert!(!note.contains("few hundred metres"), "{note}");
@@ -5744,7 +5836,7 @@ pub(crate) mod tests {
         let datum = format!(
             r#"GEOGCS["g",DATUM["{long}",SPHEROID["Clarke 1880",6378249.145,293.465]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#
         );
-        said(&read_wkt(&datum).unwrap().1.unwrap(), "positions may be off by up to a few hundred metres");
+        said(&read_wkt(&datum).unwrap().1.unwrap().text, "positions may be off by up to a few hundred metres");
         // A bound system's target whose shift isn't known, and one whose zero shift may be a
         // placeholder.
         let unknown = BESSEL_WKT2.replace("Local", &long);
@@ -5790,7 +5882,7 @@ pub(crate) mod tests {
             r#"GEOGCS["{long}",DATUM["D_Mars",SPHEROID["Mars",3396190.1866,0.0]],PRIMEM["Reference_Meridian",0.0],UNIT["Degree",0.0174532925199433]]"#
         );
         let (crs, note) = read_wkt(&mars).unwrap();
-        said(&note.unwrap(), "as if on the Earth");
+        said(&note.unwrap().text, "as if on the Earth");
         said(&planetary::refused(&long, planetary::PROJECTED), "it would land in the wrong place");
         said(&planetary::code_note(&long), "as if on the Earth");
         said(&planetary::export_error(crs, Crs::WebMercator).unwrap(), "or as longitude/latitude");

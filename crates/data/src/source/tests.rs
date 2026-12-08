@@ -139,7 +139,11 @@ fn a_geopackage_row_read_by_its_code_says_its_definitions_grid() {
             epoch: None,
         };
         let read = gpkg_reproject(100001, Some(row), &mut notes).unwrap();
-        assert_eq!(notes, if notice { vec![said] } else { vec![] }, "{definition}");
+        assert_eq!(
+            notes,
+            if notice { vec![crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, said)] } else { vec![] },
+            "{definition}"
+        );
         let Geometry::Point(at) = read.to_lonlat_geometry(Geometry::Point(xy)).unwrap() else { panic!("not a point") };
         assert!((at.x - by_code.x).abs() < 1e-9 && (at.y - by_code.y).abs() < 1e-9, "{at:?} {by_code:?}");
     }
@@ -327,7 +331,7 @@ fn a_geopackage_rows_unread_bound_definition_is_said_beside_its_code() {
     for (definition, wkt2) in [("undefined", Some(unknown.as_str())), (unknown.as_str(), None)] {
         let (r, notes) = read(row(Some(23031), definition, wkt2));
         assert_eq!(r.crs, Crs::Epsg(23031));
-        assert_eq!(notes, [set_aside]);
+        assert_eq!(notes, [crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, set_aside)]);
         let (r, notes) = read(row(None, definition, wkt2));
         assert_eq!(r.crs, Crs::LonLat);
         assert_eq!(
@@ -357,7 +361,10 @@ fn a_geopackage_rows_unread_bound_definition_is_said_beside_its_code() {
 #[test]
 fn a_database_crs_read_by_its_code_says_its_definitions_grid() {
     let said = "crs: the definition's NTv2 transformation to WGS 84 (SPED2ETV2.gsb) isn't applied; EPSG:23031's own shift to WGS 84 is used in its place, so positions may be off by the difference between the two";
-    assert_eq!(given_epsg(&ed50_utm31_bound()).unwrap(), (23031, Some(said.to_string())));
+    assert_eq!(
+        given_epsg(&ed50_utm31_bound()).unwrap(),
+        (23031, Some(crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, said)))
+    );
     assert_eq!(given_epsg(ED50_UTM31).unwrap(), (23031, None));
     assert_eq!(given_epsg("EPSG:23031").unwrap(), (23031, None));
     for refused in [crate::raster::wkt::tests::BOUND_BY_A_GRID, "Mercator"] {

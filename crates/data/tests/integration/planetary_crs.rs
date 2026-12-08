@@ -999,7 +999,9 @@ fn an_ascii_grid_with_a_mars_prj_says_a_grid_it_doesnt_apply() {
         let r = raster::read_path(&dir.path().join(format!("{name}.asc"))).unwrap();
         assert!(r.crs.is_planetary(), "{name}: {:?}", r.crs);
         assert_eq!(planetary_notes(&r.lost).len(), 1, "{name}: {:?}", r.lost);
-        assert_eq!(r.lost.iter().filter(|l| l.as_str() == said).count(), usize::from(notice), "{name}: {:?}", r.lost);
+        // Coded, so `--strict`, Python and MCP see it.
+        let coded = |l: &&rustgis_data::loss::Note| l.loss == Some(rustgis_data::loss::LossCode::ApproximatedTransformation);
+        assert_eq!(r.lost.iter().filter(|l| l.as_str() == said && coded(l)).count(), usize::from(notice), "{name}: {:?}", r.lost);
         assert!(notice || !r.lost.iter().any(|l| l.contains("isn't applied")), "{name}: {:?}", r.lost);
     }
 }

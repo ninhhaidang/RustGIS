@@ -173,7 +173,7 @@ pub fn spec(id: &str) -> Option<&'static CommandSpec> {
 pub(crate) fn parse_crs(s: &mut Session, text: &str) -> Result<rustgis_data::raster::Crs, String> {
     let crs = rustgis_data::raster::Crs::parse(text)?;
     if let Some(note) = rustgis_data::raster::wkt::typed_crs_note(text, crs) {
-        s.warn(format!("crs: {note}"));
+        s.say_warning(note.prefixed("crs"));
     }
     Ok(crs)
 }
@@ -210,7 +210,7 @@ pub(crate) fn say_crs_note(s: &mut Session, text: &str) {
     if let Ok(crs) = rustgis_data::raster::Crs::parse(text)
         && let Some(note) = rustgis_data::raster::wkt::typed_crs_note(text, crs)
     {
-        s.warn(format!("crs: {note}"));
+        s.say_warning(note.prefixed("crs"));
     }
 }
 

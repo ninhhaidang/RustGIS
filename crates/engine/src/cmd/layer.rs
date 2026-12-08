@@ -5398,7 +5398,7 @@ fn read_sheet(p: &Value, file_name: &str, bytes: &[u8]) -> Result<(rustgis_data:
     if let (Some(text), Some(crs)) = (ps(p, "crs"), opts.crs)
         && let Some(note) = rustgis_data::raster::wkt::typed_crs_note(text, crs)
     {
-        report.messages.push(format!("crs: {note}"));
+        report.messages.push(note.prefixed("crs"));
     }
     Ok((dataset, report))
 }
@@ -5565,7 +5565,7 @@ pub(crate) fn read_delimited_bytes(
     if let (Some(text), Some(crs)) = (ps(p, "crs"), opts.crs)
         && let Some(note) = rustgis_data::raster::wkt::typed_crs_note(text, crs)
     {
-        report.messages.push(format!("crs: {note}"));
+        report.messages.push(note.prefixed("crs"));
     }
     Ok((ds, report))
 }

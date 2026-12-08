@@ -778,9 +778,10 @@ fn a_code_gives_way_to_its_wkts_shift_or_body() {
     assert!(t.is_some());
     assert_eq!(
         report.messages,
-        [
+        [crate::loss::Note::loss(
+            crate::loss::LossCode::ApproximatedTransformation,
             "coordinate system: the file's own shift to WGS 84 is set aside for EPSG:27700's, because the shift from NAD27 to WGS 84 isn't known"
-        ]
+        )]
     );
     // An Esri code (South America Albers) with a WKT giving another shift: the code, and the
     // WKT's shift is said to be set aside. With no shift, or the code's own, nothing is said.
@@ -797,7 +798,11 @@ fn a_code_gives_way_to_its_wkts_shift_or_body() {
     ] {
         let mut report = ReadReport::default();
         assert_eq!(esri_crs(Some(102033), Some(&wkt), &mut report).unwrap().0, Some(albers), "{wkt}");
-        assert_eq!(report.messages, Vec::from_iter(said), "{wkt}");
+        assert_eq!(
+            report.messages,
+            Vec::from_iter(said.map(|s| crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, s))),
+            "{wkt}"
+        );
     }
     // A code whose datum is taken for WGS 84 (USA Contiguous Albers, on NAD 83) has no shift: the
     // WKT's is said to be left out, and a shift of zero is the code's own.
@@ -813,7 +818,11 @@ fn a_code_gives_way_to_its_wkts_shift_or_body() {
     ] {
         let mut report = ReadReport::default();
         assert_eq!(esri_crs(Some(102003), Some(&wkt), &mut report).unwrap().0, crs_of_code(102003), "{wkt}");
-        assert_eq!(report.messages, Vec::from_iter(said), "{wkt}");
+        assert_eq!(
+            report.messages,
+            Vec::from_iter(said.map(|s| crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, s))),
+            "{wkt}"
+        );
     }
     // On a sphere, a code without a shift changes no datum, not even the ellipsoid, which any shift
     // would: the notice says the ellipsoid, and the shift when it isn't zero, also one that can't be
@@ -823,9 +832,10 @@ fn a_code_gives_way_to_its_wkts_shift_or_body() {
     assert_eq!(esri_crs(Some(53009), Some(mollweide), &mut report).unwrap().0, crs_of_code(53009));
     assert_eq!(
         report.messages,
-        [
+        [crate::loss::Note::loss(
+            crate::loss::LossCode::ApproximatedTransformation,
             "coordinate system: the file's shift of zero to WGS 84 is set aside, because ArcGIS keeps transformations apart from the system, and ESRI:53009 is read on its own ellipsoid without it, so positions may be off by the difference between that ellipsoid and WGS 84's"
-        ]
+        )]
     );
     let unshifted_mollweide = mollweide.replace(",TOWGS84[0,0,0]", "");
     for wkt in [
@@ -836,9 +846,10 @@ fn a_code_gives_way_to_its_wkts_shift_or_body() {
         assert_eq!(esri_crs(Some(53009), Some(&wkt), &mut report).unwrap().0, crs_of_code(53009), "{wkt}");
         assert_eq!(
             report.messages,
-            [
+            [crate::loss::Note::loss(
+                crate::loss::LossCode::ApproximatedTransformation,
                 "coordinate system: the file's own shift to WGS 84 is set aside, because ArcGIS keeps transformations apart from the system, and ESRI:53009 is read on its own ellipsoid without it, so positions may be off by as much as that shift and the difference between that ellipsoid and WGS 84's"
-            ],
+            )],
             "{wkt}"
         );
     }
@@ -913,7 +924,12 @@ fn a_code_says_a_grid_its_wkt_gives() {
         // Longitude/latitude is `None`.
         let read = crs_of_code(code).filter(|c| *c != Crs::LonLat);
         assert_eq!(esri_crs(Some(code), Some(wkt), &mut report).unwrap().0, read, "{code} {wkt}");
-        assert_eq!(report.messages, Vec::from_iter(said), "{code} {wkt}");
+        // Coded, so `--strict`, Python and MCP see it.
+        assert_eq!(
+            report.messages,
+            Vec::from_iter(said.map(|s| crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, s))),
+            "{code} {wkt}"
+        );
     }
 }
 

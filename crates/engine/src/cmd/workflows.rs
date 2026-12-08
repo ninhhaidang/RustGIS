@@ -880,7 +880,7 @@ fn environments(s: &mut Session, p: &Value) -> CmdResult {
         return Err("cellSize is degrees, above 0 and below 10, without a crs".into());
     }
     if let Some(note) = note {
-        s.notify(format!("Environments: its coordinate system: {note}"), false);
+        s.say(note.prefixed("Environments: its coordinate system"));
     }
     // Said (#2639): always when the system is cleared; on a change of system, unless this call
     // gives the new one its own cell size.
@@ -2414,7 +2414,8 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             let e = if why.is_empty() { e } else { format!("{e} ({} left out)", why.join(", ")) };
             // A size read in the layer's system's units, or one the environment holds that wasn't
             // used, can be why it failed.
-            let notes: Vec<&str> = [crs_note.as_deref(), cell_note.as_deref()].into_iter().flatten().collect();
+            let notes: Vec<&str> =
+                [crs_note.as_ref().map(rustgis_data::loss::Note::as_str), cell_note.as_deref()].into_iter().flatten().collect();
             let e = if notes.is_empty() { e } else { format!("{e} ({})", notes.join("; ")) };
             // Points the system can't hold can be why there are too few.
             match &beyond_note {
@@ -2448,7 +2449,7 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             }
             // It names the layer itself.
             if let Some(note) = crs_note {
-                s.notify(note, false);
+                s.say(note);
             }
             if let Some(note) = cell_note {
                 s.notify(note, false);

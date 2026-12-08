@@ -3667,7 +3667,10 @@ impl Session {
                 String::new()
             };
             // A few named, each cut, and the rest counted: the notice stays short however many.
-            self.notify(format!("{}{tail}", grid_notes_text(labels.len(), &names_said(&labels))), false);
+            self.notify_loss(
+                rustgis_data::loss::LossCode::ApproximatedTransformation,
+                format!("{}{tail}", grid_notes_text(labels.len(), &names_said(&labels))).into(),
+            );
             self.crs_notes_said.extend(found.into_iter().map(|(def, _)| def));
         }
         let (failed, shown) = rustgis_data::raster::crs::rebuild_failures_since(&mut self.rebuild_failures_seen);

@@ -248,14 +248,14 @@ pub(crate) fn esri_crs(code: Option<u32>, wkt: Option<&str>, report: &mut ReadRe
                 None => crate::raster::wkt::unapplied_note(wkt, by_code.0.unwrap_or(Crs::LonLat)),
             });
             if let Some(note) = note {
-                report.messages.push(format!("coordinate system: {note}"));
+                report.messages.push(note.prefixed("coordinate system"));
             }
             by_code
         }
         (None, Some(wkt)) => match over_code.unwrap_or_else(|| crate::raster::wkt::read_wkt(wkt)) {
             Ok((c, note)) => {
                 if let Some(n) = note {
-                    report.messages.push(format!("coordinate system: {n}"));
+                    report.messages.push(n.prefixed("coordinate system"));
                 }
                 match c.transformer() {
                     Ok(t) if c != Crs::LonLat => (Some(c), Some(t)),
@@ -290,7 +290,10 @@ pub(crate) fn esri_crs(code: Option<u32>, wkt: Option<&str>, report: &mut ReadRe
 /// system. For an Esri (non-EPSG) code the WKT's shift is set aside, as ArcGIS keeps
 /// transformations apart from the system, and [`esri_crs`] says so. Only another body's WKT
 /// replaces an Esri code, as Esri's codes are the Earth's too.
-pub(crate) fn esri_wkt_over_code(code: Option<u32>, wkt: Option<&str>) -> Option<std::result::Result<(Crs, Option<String>), String>> {
+pub(crate) fn esri_wkt_over_code(
+    code: Option<u32>,
+    wkt: Option<&str>,
+) -> Option<std::result::Result<(Crs, Option<crate::loss::Note>), String>> {
     let (code, wkt) = (code?, wkt?);
     if Crs::from_epsg(code).is_some() {
         crate::raster::wkt::read_wkt_over_code(wkt, code)

@@ -174,7 +174,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                 // What a typed system says, when the slice is in it, as for a folder's slice.
                 let note = (!typed.is_empty()).then(|| zarr::typed_crs_note(store, &sel.variable, &r, &typed)).flatten();
                 if let Some(note) = note
-                    && !r.lost.says(&note)
+                    && !r.lost.says(note.as_str())
                 {
                     r.lost.push(note);
                 }

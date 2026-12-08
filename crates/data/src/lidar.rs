@@ -144,7 +144,7 @@ fn read_vlrs<R: Read + Seek>(r: &mut R, at: u64, n: u32, extended: bool, end: Op
 
 /// The coordinate system the records say, with what its WKT's reading says
 /// ([`crate::raster::wkt::read_wkt`]): WKT, else GeoTIFF keys' EPSG code.
-fn crs_of(vlrs: &[Vlr]) -> Option<std::result::Result<(Crs, Option<String>), String>> {
+fn crs_of(vlrs: &[Vlr]) -> Option<std::result::Result<(Crs, Option<crate::loss::Note>), String>> {
     if let Some(v) = vlrs.iter().find(|v| v.record == 2112) {
         let wkt = String::from_utf8_lossy(&v.data).trim_end_matches('\0').trim().to_string();
         if !wkt.is_empty() {
@@ -291,7 +291,7 @@ fn read_points<R: Read + Seek + Send + Sync>(mut r: R, name: &str, crs: Option<C
         None => match crs_of(&vlrs) {
             Some(Ok((c, note))) => {
                 if let Some(note) = note {
-                    report.messages.push(format!("{name}: the coordinate system: {note}"));
+                    report.messages.push(note.prefixed(&format!("{name}: the coordinate system")));
                 }
                 Some(c)
             }
@@ -678,7 +678,7 @@ pub(crate) mod tests {
         let lonlat = ds.geometry_to_lonlat(ds.features[0].geometry.as_ref().unwrap()).unwrap().into_owned();
         assert!(matches!(lonlat, Geometry::Point(c) if (c.x + 81.0).abs() < 1e-3), "{lonlat:?}");
         let said = "t: the coordinate system: the file's NTv2 transformation to WGS 84 (conus) isn't applied, so positions may be off by as much as that shift";
-        assert_eq!(report.messages, [said]);
+        assert_eq!(report.messages, [crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, said)]);
         let utm32 = r#"PROJCS["WGS 84 / UTM zone 32N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AUTHORITY["EPSG","32632"]]"#;
         let (_, report) = read_bytes(&las(2, 0, &[(500000.0, 5_000_000.0, 1.0, 1)], Some(utm32)), "t", None).unwrap();
         assert!(report.messages.is_empty(), "{:?}", report.messages);

@@ -2257,7 +2257,7 @@ pub fn apply_world_file(path: &Path, mut r: Raster) -> Raster {
         }
     };
     let Some(crs) = crs else {
-        let why = note.map_or_else(String::new, |n| format!(" (the .prj file: {n})"));
+        let why = note.map_or_else(String::new, |n| format!(" (the .prj file: {})", n.as_str()));
         r.lost.push(format!(
             "the world file {name} places it, but no .prj beside it says the coordinate system{why}: {unplaced}; put a .prj next to it and add it again"
         ));
@@ -2265,7 +2265,7 @@ pub fn apply_world_file(path: &Path, mut r: Raster) -> Raster {
     };
     match r.placed_by_world_file(&wf, crs) {
         Ok(mut r) => {
-            r.lost.extend(note.map(|n| wkt::approximated_note(format!("the .prj file: {n}"))));
+            r.lost.extend(note.map(|n| n.prefixed("the .prj file")));
             r
         }
         Err((r, why)) => {
@@ -2721,12 +2721,12 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<Raster> {
 /// An ASCII grid at `path` (its `text`), in the coordinate system of the `.prj` next to it.
 fn read_ascii(path: &Path, text: &str, name: &str, nodata: Option<f64>) -> Result<Raster> {
     let (crs, note) = sidecar_crs(path)?;
-    let note = note.map(|message| format!("the .prj file: {message}"));
+    let note = note.map(|n| n.prefixed("the .prj file"));
     // An unreadable definition explains the assumption itself; a missing definition says it is
     // missing. A readable system keeps its other notes, without repeating the planetary body.
-    let mut r = ascii::read_with_nodata(text, name, crs, nodata, note.as_deref().filter(|_| crs.is_none()))?;
+    let mut r = ascii::read_with_nodata(text, name, crs, nodata, note.as_ref().map(crate::loss::Note::as_str).filter(|_| crs.is_none()))?;
     if crs.is_some() {
-        r.lost.extend(note.map(wkt::approximated_note));
+        r.lost.extend(note);
     }
     Ok(r)
 }
@@ -2735,11 +2735,11 @@ fn read_ascii(path: &Path, text: &str, name: &str, nodata: Option<f64>) -> Resul
 /// definition returns no system and explains why, so the grid says it assumes longitude/latitude. Another body's system RustGIS
 /// doesn't understand is an error instead, because the grid would land in the wrong place as
 /// longitude/latitude.
-fn sidecar_crs(path: &Path) -> Result<(Option<Crs>, Option<String>)> {
+fn sidecar_crs(path: &Path) -> Result<(Option<Crs>, Option<crate::loss::Note>)> {
     let found = prj_path(path);
     let Some(prj) = found.as_deref().and_then(read_prj_file) else {
         // One that is there but can't be read as text (not UTF-8, too large to be one) is said too.
-        return Ok((None, found.is_some().then(|| "it can't be read as text".to_string())));
+        return Ok((None, found.is_some().then(|| crate::loss::Note::plain("it can't be read as text"))));
     };
     match wkt::read_wkt(&prj) {
         Ok((crs, note)) => {
@@ -2751,7 +2751,7 @@ fn sidecar_crs(path: &Path) -> Result<(Option<Crs>, Option<String>)> {
         }
         Err(e) => match planetary::refused_wkt(&prj, &e) {
             Some(refused) => Err(DataError::Format(format!("the .prj file: {refused}"))),
-            None => Ok((None, Some(e))),
+            None => Ok((None, Some(crate::loss::Note::plain(e)))),
         },
     }
 }

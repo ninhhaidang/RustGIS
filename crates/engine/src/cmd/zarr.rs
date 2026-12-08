@@ -419,7 +419,7 @@ pub fn pick_variable(store: &zarr::Store, sel: &mut zarr::Selection) -> Result<(
 #[cfg(not(target_arch = "wasm32"))]
 fn crs_lost(r: &mut raster::Raster, text: Option<&str>, store: &zarr::Store, variable: &str) {
     if let Some(note) = text.and_then(|t| zarr::typed_crs_note(store, variable, r, t))
-        && !r.lost.says(&note)
+        && !r.lost.says(note.as_str())
     {
         r.lost.push(note);
     }
@@ -1800,10 +1800,10 @@ impl SeriesRun {
             let text = src.crs.as_deref().ok_or("the store doesn't say its coordinate system; give \"crs\" (such as EPSG:3035)")?;
             // Read as `parse_crs` reads it, its note said with the series'.
             let crs = Crs::parse(text)?;
-            // Plain, as the raster read says it (`crs_lost`): it can join a formula chosen for
-            // compatibility with a shift not applied, so its count isn't one of losses only.
+            // With its code, as the raster read says it (`crs_lost`): a formula chosen for
+            // compatibility joined to a shift not applied takes the shift's.
             if let Some(note) = raster::wkt::typed_crs_note(text, crs) {
-                notes.push(Note::plain(format!("crs: {note}")));
+                notes.push(note.prefixed("crs"));
             }
             crs
         };
@@ -1812,7 +1812,7 @@ impl SeriesRun {
         if let Some((c, Some(note))) = given
             && (!lonlat || c.is_geographic())
         {
-            notes.push(Note::plain(format!("{var}: {note}")));
+            notes.push(note.prefixed(&var));
         }
         let m = crs
             .transformer()?
