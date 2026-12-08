@@ -24,11 +24,19 @@ mod drawn_index;
 #[cfg(test)]
 mod own_tests;
 mod render_lod;
+mod render_projection;
+pub use render_projection::{ProjectionFrame, ProjectionPause};
 mod render_view;
 pub use drawn_index::{DrawnBoxes, PACKING_BYTES};
 pub use render_view::KEPT_VIEW_BYTES;
 mod window;
 pub(crate) use window::Query;
+
+/// Drawn boxes and the projection reservation held from allocation through index publication.
+pub struct PendingDrawnBoxes {
+    pub boxes: Vec<(u32, [f32; 4])>,
+    reservation: ProjectionPause,
+}
 
 /// Retained streamed rows and geometry caches per map; excludes scratch and render/export copies.
 pub const VIEW_BYTES: usize = if cfg!(target_arch = "wasm32") { 48 * 1024 * 1024 } else { 128 * 1024 * 1024 };
@@ -201,6 +209,9 @@ pub struct SourceLayer {
     /// The last view's rows and drawn geometry, shared by render snapshots ([`render_view`]).
     #[serde(skip)]
     render_view: Arc<Mutex<render_view::KeptView>>,
+    /// Projected shapes from complete draws of a stable source, without its attributes.
+    #[serde(skip)]
+    render_projection: Arc<Mutex<render_projection::ProjectedChunks>>,
     /// The features indexed by their boxes as drawn, shared by render snapshots ([`drawn_index`]).
     #[serde(skip)]
     render_drawn: Arc<Mutex<drawn_index::DrawnIndex>>,
@@ -960,6 +971,7 @@ impl SourceLayer {
             window: _,
             render_lod: _,
             render_view: _,
+            render_projection: _,
             render_drawn: _,
             pending: _,
             projection: _,
@@ -1478,14 +1490,46 @@ impl SourceLayer {
         self.render_view.lock().unwrap_or_else(std::sync::PoisonError::into_inner).put(handle, key, read, res, chunks);
     }
 
-    /// Lets the drawn-box index, then the kept view, go when they hold more than `room` bytes
+    /// Retained projected geometry and its row IDs, beside a source's view and drawn-box index.
+    pub fn projected_bytes(&self) -> usize {
+        self.render_projection.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes()
+    }
+
+    /// Drops projected geometry when the opened source can no longer vouch for its coordinates.
+    pub fn clear_projected_chunks(&self) {
+        self.render_projection.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    }
+
+    /// Starts a frame that can reuse projected geometry from a stable linked source.
+    pub fn projection_frame(&self, key: &str, share: usize) -> Option<ProjectionFrame> {
+        let handle = self.handle.as_ref()?;
+        let planned = rustgis_data::memory::planned(0, VIEW_BYTES, 1);
+        // Hold both caches through admission so a publisher cannot release its reservation
+        // between measuring its bytes and starting the frame. A later reservation invalidates the frame.
+        let drawn = self.render_drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let view = self.render_view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let room = drawn.room(share).saturating_sub(drawn.bytes()).min(KEPT_VIEW_BYTES).saturating_sub(view.bytes());
+        let limit = planned.min(room);
+        render_projection::ProjectedChunks::begin(&self.render_projection, handle, key, limit)
+    }
+
+    /// Makes room for a kept view or drawn-box index before allocating its buffers.
+    pub fn pause_projected_chunks(&self) -> ProjectionPause {
+        render_projection::ProjectedChunks::pause(&self.render_projection)
+    }
+
+    /// Lets the drawn-box index, kept view and chunk projections go when they hold more than `room` bytes
     /// between them.
     pub fn trim_kept_view(&self, room: usize) {
         let mut drawn = self.render_drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         drawn.trim(room);
         let left = room.saturating_sub(drawn.bytes());
         drop(drawn);
-        self.render_view.lock().unwrap_or_else(std::sync::PoisonError::into_inner).trim(left);
+        let mut view = self.render_view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        view.trim(left);
+        let left = left.saturating_sub(view.bytes());
+        drop(view);
+        self.render_projection.lock().unwrap_or_else(std::sync::PoisonError::into_inner).trim(left);
     }
 
     /// The source's features indexed by their boxes as drawn for `key` (the projection and datum
@@ -1502,13 +1546,21 @@ impl SourceLayer {
         self.render_drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).wanted(handle, key, share)
     }
 
+    /// Reserves the projection share before allocating boxes for a drawn index.
+    pub fn gather_drawn_boxes(&self, count: usize) -> Option<PendingDrawnBoxes> {
+        let reservation = self.pause_projected_chunks();
+        let mut boxes = Vec::new();
+        boxes.try_reserve_exact(count).ok()?;
+        Some(PendingDrawnBoxes { boxes, reservation })
+    }
+
     /// Packs the boxes as drawn (feature id, box) a frame gathered for `key` from a read of every
     /// feature into an index, off that frame: on a worker on the desktop, as the packing takes
     /// seconds for millions of features. It is kept when it fits `share` bytes (the source's share
     /// of the map's view memory beside its interaction rows), the kept view then trimmed to what
     /// is left; otherwise none is gathered again for `key`. Nothing is packed when an index is
     /// kept or being packed for `key`; one whose worker can't start is gathered again.
-    pub fn index_drawn_boxes(&self, key: &str, boxes: Vec<(u32, [f32; 4])>, share: usize) {
+    pub fn index_drawn_boxes(&self, key: &str, pending: PendingDrawnBoxes, share: usize) {
         let Some(handle) = self.handle.as_ref() else { return };
         let lock =
             |m: &Mutex<drawn_index::DrawnIndex>| m.lock().unwrap_or_else(std::sync::PoisonError::into_inner).begin(handle, key, share);
@@ -1516,6 +1568,8 @@ impl SourceLayer {
         let (drawn, view) = (Arc::clone(&self.render_drawn), Arc::clone(&self.render_view));
         let slot = Arc::clone(&drawn);
         let pack = move || {
+            // Keep this reservation until the worker installs or drops the index and trims the view.
+            let PendingDrawnBoxes { boxes, reservation: _reservation } = pending;
             // Given up once this packing is no longer the one the slot waits for.
             let replaced = || slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).building_ticket() != Some(ticket);
             let index = DrawnBoxes::new(boxes, replaced);
@@ -2172,6 +2226,7 @@ impl SourceLayer {
         self.pending = None;
         self.render_lod = Default::default();
         self.render_view = Default::default();
+        self.render_projection = Default::default();
         self.render_drawn = Default::default();
     }
 
@@ -2311,6 +2366,7 @@ impl SourceLayer {
         self.noted_window = None;
         self.render_lod = Default::default();
         self.render_view = Default::default();
+        self.render_projection = Default::default();
         self.render_drawn = Default::default();
         self.reset_window();
     }
@@ -2712,6 +2768,7 @@ impl SourceLayer {
             window: _,
             render_lod: _,
             render_view: _,
+            render_projection: _,
             render_drawn: _,
             pending: _,
             projection: _,

@@ -25,7 +25,7 @@ const EXTRA_GLYPHS: &str = "\0more-missing-glyphs";
 /// One thing approximated: its kind (the layer and what), and what to say of it.
 type Entry = (String, Detail);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Detail {
     Text(String),
     /// A loss, with its code.
@@ -72,7 +72,7 @@ impl Detail {
 }
 
 /// Distinct omitted characters, bounded even when a layer contains many scripts.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct MissingGlyphs {
     chars: BTreeSet<char>,
     more: bool,
@@ -118,6 +118,46 @@ thread_local! {
     static HIGHLIGHTING: Cell<bool> = const { Cell::new(false) };
     /// How many kinds [`SAID`] turned away, full ([`KEPT`]): said when it is taken.
     static TURNED_AWAY: Cell<usize> = const { Cell::new(0) };
+}
+
+/// What the drawing thread had counted before a frame that might need to be redrawn.
+pub(crate) struct Checkpoint {
+    said: Vec<Entry>,
+    layer: Option<String>,
+    solid_dashes: u32,
+    missing_glyphs: Option<MissingGlyphs>,
+    element: Option<String>,
+    obstacles_left: std::collections::BTreeMap<String, usize>,
+    highlighting: bool,
+    turned_away: usize,
+}
+
+impl Checkpoint {
+    /// Copies the counters and notes without flushing pending counts into the notices.
+    pub(crate) fn capture() -> Self {
+        Self {
+            said: SAID.with_borrow(Clone::clone),
+            layer: LAYER.with_borrow(Clone::clone),
+            solid_dashes: SOLID_DASHES.get(),
+            missing_glyphs: MISSING_GLYPHS.with_borrow(Clone::clone),
+            element: ELEMENT.with_borrow(Clone::clone),
+            obstacles_left: OBSTACLES_LEFT.with_borrow(Clone::clone),
+            highlighting: HIGHLIGHTING.get(),
+            turned_away: TURNED_AWAY.get(),
+        }
+    }
+
+    /// Discards the abandoned frame's approximations and restores the earlier drawing state.
+    pub(crate) fn restore(self) {
+        SAID.set(self.said);
+        LAYER.set(self.layer);
+        SOLID_DASHES.set(self.solid_dashes);
+        MISSING_GLYPHS.set(self.missing_glyphs);
+        ELEMENT.set(self.element);
+        OBSTACLES_LEFT.set(self.obstacles_left);
+        HIGHLIGHTING.set(self.highlighting);
+        TURNED_AWAY.set(self.turned_away);
+    }
 }
 
 /// Where a worker drawing frames for the map view hands what they approximated ([`Relay::hand_over`]),

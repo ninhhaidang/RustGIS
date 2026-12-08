@@ -356,6 +356,8 @@ pub struct Layer {
     /// with why each made no level.
     #[serde(skip)]
     display_rejected: Vec<(lod::Rejected, lod::Refused)>,
+    #[serde(skip)]
+    display_shapes: Option<(std::sync::Weak<()>, Crs, lod::Rows)>,
     /// Recent display levels, shared by snapshots and bounded together with `thinned`.
     #[serde(skip)]
     display_levels: Vec<std::sync::Arc<lod::Display>>,
@@ -371,6 +373,9 @@ pub struct Layer {
     thinned: std::sync::Arc<Vec<(i32, Option<std::sync::Arc<Vec<Option<Geometry>>>>)>>,
     #[serde(skip)]
     projected_rev: u64,
+    /// Which rows the projected geometry came from, independent of their attribute values.
+    #[serde(skip)]
+    projected_shapes: std::sync::Weak<()>,
     /// The projection the cache is in.
     #[serde(skip)]
     projected_for: String,
@@ -479,11 +484,13 @@ impl Layer {
             projected_own: _,
             display: _,
             display_rejected: _,
+            display_shapes: _,
             display_levels: _,
             projected_extents: _,
             projected_vertices: _,
             thinned: _,
             projected_rev: _,
+            projected_shapes: _,
             projected_for: _,
             projected_crs: _,
             lonlat: _,
@@ -765,11 +772,13 @@ impl Layer {
             projected_own: false,
             display: None,
             display_rejected: Vec::new(),
+            display_shapes: None,
             display_levels: Vec::new(),
             projected_extents: Default::default(),
             projected_vertices: 0,
             thinned: Default::default(),
             projected_rev: u64::MAX,
+            projected_shapes: Default::default(),
             projected_for: String::new(),
             projected_crs: None,
             lonlat: LonLatCopy::default(),
@@ -1032,6 +1041,7 @@ impl Layer {
             // Projected from the system the source gives its window in.
             self.projected_crs = Some(cache.crs);
             self.projected_rev = self.geometry_rev;
+            self.projected_shapes = self.dataset.features.geometry_key();
             // Measured as held: the columns the rows became, not the rows the source gave.
             let feature_bytes = self.dataset.features.held_bytes();
             self.view_memory.seed(&self.dataset.features, &self.projected, feature_bytes, cache.projected_bytes);
@@ -1522,7 +1532,13 @@ impl Layer {
         if !self.lonlat.fits(self) {
             let geoms = self.convert_counting_unplaced(|g| g);
             let bytes = lod::cache_bytes(&geoms);
-            self.lonlat = LonLatCopy { geoms: std::sync::Arc::new(geoms), bytes, rev: self.geometry_rev, crs: Some(crs) };
+            self.lonlat = LonLatCopy {
+                geoms: std::sync::Arc::new(geoms),
+                bytes,
+                rev: self.geometry_rev,
+                crs: Some(crs),
+                shapes: self.dataset.features.geometry_key(),
+            };
         }
         self.drawn.lonlat = true;
         &self.lonlat.geoms
@@ -1567,7 +1583,7 @@ impl Layer {
             }
             Err(e) => ((0..self.dataset.features.len()).map(|_| None).collect(), Err(e)),
         };
-        self.unplaced = Unplaced { rev: self.geometry_rev, crs: Some(crs), count };
+        self.unplaced = Unplaced::new(self, count);
         geoms
     }
 
@@ -1635,7 +1651,7 @@ impl Layer {
                 // conversion leaves none out (a place a reader kept missing is said by the reader).
                 // Its own rows, read in place: no copy (#2032 C2f).
                 Ok(held) if held.is_identity() => {
-                    self.flat_unplaced = Unplaced { rev: self.geometry_rev, crs: Some(crs), count: Ok(0) };
+                    self.flat_unplaced = Unplaced::new(self, Ok(0));
                     self.projected_own = true;
                     Vec::new()
                 }
@@ -1651,11 +1667,11 @@ impl Layer {
                             Some(g)
                         })
                         .collect();
-                    self.flat_unplaced = Unplaced { rev: self.geometry_rev, crs: Some(crs), count: Ok(lost) };
+                    self.flat_unplaced = Unplaced::new(self, Ok(lost));
                     geoms
                 }
                 Err(e) => {
-                    self.flat_unplaced = Unplaced { rev: self.geometry_rev, crs: Some(crs), count: Err(e) };
+                    self.flat_unplaced = Unplaced::new(self, Err(e));
                     (0..self.dataset.features.len()).map(|_| None).collect()
                 }
             }
@@ -1667,6 +1683,7 @@ impl Layer {
         (self.projected_extents, self.projected_vertices) = (extents, vertices);
         self.thinned = Default::default();
         self.projected_rev = self.geometry_rev;
+        self.projected_shapes = self.dataset.features.geometry_key();
         self.projected_for = key.to_string();
         self.projected_crs = Some(crs);
         self.trim_display_levels(self.lod_budget());
@@ -1688,6 +1705,12 @@ impl Layer {
         // held in the map's own system on that map, as they are ([`lod::display`]): no other is
         // made, as converting a whole layer each level would cost what the copy saves.
         let Some(rows) = self.display_rows(flat) else { return false };
+        let crs = self.dataset.coord_crs();
+        if !self.display_geometry_fits() || self.display_shapes.as_ref().is_some_and(|(_, _, old)| *old != rows) {
+            self.display_levels.clear();
+            self.display_rejected.clear();
+            self.display_shapes = Some((self.dataset.features.geometry_key(), crs, rows));
+        }
         let Some(level) = lod::level(tol) else { return false };
         self.trim_thinned_levels(self.lod_budget());
         let used: usize = self.thinned.iter().filter_map(|(_, c)| c.as_ref()).map(|c| lod::cache_bytes(c)).sum();
@@ -1775,11 +1798,19 @@ impl Layer {
         });
     }
 
+    fn display_geometry_fits(&self) -> bool {
+        self.display_shapes
+            .as_ref()
+            .is_some_and(|(shapes, crs, _)| shapes.ptr_eq(&self.dataset.features.geometry_key()) && *crs == self.dataset.coord_crs())
+    }
+
     /// The copy and original extents from a successful `prepare_display`, row for row.
     pub fn display_cache(&self) -> Option<(&[Option<Geometry>], &[Extent])> {
         self.display
             .as_ref()
-            .filter(|d| d.revision == self.geometry_rev && d.geometries.len() == self.dataset.features.len())
+            .filter(|d| {
+                self.display_geometry_fits() && d.revision == self.geometry_rev && d.geometries.len() == self.dataset.features.len()
+            })
             .map(|d| (d.geometries.as_slice(), d.extents.as_slice()))
     }
 
@@ -1795,6 +1826,7 @@ impl Layer {
         self.trim_thinned_levels(budget);
         let Some(level) = lod::level(tol).filter(|_| self.projected_vertices > lod::THIN_ABOVE) else { return self.projected_cache() };
         let shapes = shapes_of(self.projected_own, &self.dataset.features, &self.projected);
+        let display_geometry_fits = self.display_geometry_fits();
         let levels = std::sync::Arc::make_mut(&mut self.thinned);
         match levels.iter().position(|(l, _)| *l == level) {
             Some(i) => {
@@ -1809,6 +1841,7 @@ impl Layer {
                 // way, its saving counted against the same vertices (Web Mercator moves none), so
                 // it would be dropped too.
                 let saves_too_little = lonlat_rows
+                    && display_geometry_fits
                     && self.display_rejected.iter().any(|(a, why)| {
                         *why == lod::Refused::SavesTooLittle(lod::Rows::LonLat)
                             && a.revision == self.geometry_rev
@@ -1868,12 +1901,14 @@ impl Layer {
         self.display = None;
         self.display_levels.clear();
         self.display_rejected.clear();
+        self.display_shapes = None;
         self.projected = Default::default();
         self.projected_own = false;
         self.projected_extents = Default::default();
         self.projected_vertices = 0;
         self.thinned = Default::default();
         self.projected_rev = u64::MAX;
+        self.projected_shapes = Default::default();
         self.projected_for.clear();
         self.projected_crs = None;
         self.lonlat = LonLatCopy::default();
@@ -1886,7 +1921,10 @@ impl Layer {
     pub fn adopt_cache(&mut self, other: &Layer) -> bool {
         // The globe's copy goes with the rows and geometry alone: a frame drawn only on the globe
         // has no flat projection to share.
-        if other.dataset.features.shares(&self.dataset.features) && other.geometry_rev == self.geometry_rev {
+        let same_geometry = other.dataset.features.shares_geometry(&self.dataset.features)
+            && other.geometry_rev == self.geometry_rev
+            && other.dataset.coord_crs() == self.dataset.coord_crs();
+        if same_geometry {
             if other.lonlat.fits(other) {
                 self.lonlat = other.lonlat.clone();
             }
@@ -1900,8 +1938,7 @@ impl Layer {
             self.drawn.flat |= other.drawn.flat;
             self.drawn.lonlat |= other.drawn.lonlat;
         }
-        let fits = other.dataset.features.shares(&self.dataset.features)
-            && other.geometry_rev == self.geometry_rev
+        let fits = same_geometry
             && (other.is_cached(&other.projected_for) || other.display_cache().is_some())
             && self.source.as_ref().is_none_or(|source| {
                 !source.is_pending()
@@ -1912,6 +1949,7 @@ impl Layer {
         if fits {
             self.display = other.display.clone();
             self.display_rejected = other.display_rejected.clone();
+            self.display_shapes = other.display_shapes.clone();
             self.display_levels = other.display_levels.clone();
             if other.is_cached(&other.projected_for) {
                 self.projected = other.projected.clone();
@@ -1920,6 +1958,7 @@ impl Layer {
                 self.projected_vertices = other.projected_vertices;
                 self.thinned = other.thinned.clone();
                 self.projected_rev = other.projected_rev;
+                self.projected_shapes = other.projected_shapes.clone();
                 self.projected_for.clone_from(&other.projected_for);
                 self.projected_crs = other.projected_crs;
             }
@@ -1943,6 +1982,7 @@ impl Layer {
             self.projected_vertices = 0;
             self.thinned = Default::default();
             self.projected_rev = u64::MAX;
+            self.projected_shapes = Default::default();
             self.projected_for.clear();
             self.projected_crs = None;
         }
@@ -1965,6 +2005,7 @@ impl Layer {
     pub fn is_cached(&self, key: &str) -> bool {
         self.projected_for == key
             && self.projected_rev == self.geometry_rev
+            && self.projected_shapes.ptr_eq(&self.dataset.features.geometry_key())
             // Its own rows read in place: their extents still made for as many rows.
             && (if self.projected_own { self.projected_extents.len() } else { self.projected.len() }) == self.dataset.features.len()
             && self.projected_crs == Some(self.dataset.coord_crs())
@@ -4472,11 +4513,13 @@ impl Layer {
             projected_own: _,
             display: _,
             display_rejected: _,
+            display_shapes: _,
             display_levels: _,
             projected_extents: _,
             projected_vertices: _,
             thinned: _,
             projected_rev: _,
+            projected_shapes: _,
             projected_for: _,
             projected_crs: _,
             lonlat: _,
@@ -4550,10 +4593,8 @@ struct ExtentCache(std::sync::Mutex<Option<ExtentKept>>);
 #[derive(Clone, Debug)]
 struct ExtentKept {
     rev: u64,
-    /// The rows it was worked out from, without keeping them: a change through a copy, or in
-    /// place (which moves the rows out from under a weak reference), makes them other rows, and
-    /// an allocation freed and reused is never taken for them.
-    rows: std::sync::Weak<rustgis_data::Table>,
+    /// Which geometry the extent describes, without keeping the rows alive.
+    shapes: std::sync::Weak<()>,
     len: usize,
     crs: Crs,
     extent: Extent,
@@ -4573,16 +4614,16 @@ impl ExtentCache {
         if crs == Crs::LonLat {
             return ds.extent();
         }
-        let (rows, len) = (ds.features.allocation_key(), ds.features.len());
+        let (shapes, len) = (ds.features.geometry_key(), ds.features.len());
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(k) = kept.as_ref()
-            && k.rows.ptr_eq(&rows)
+            && k.shapes.ptr_eq(&shapes)
             && (k.rev, k.len, k.crs) == (rev, len, crs)
         {
             return k.extent;
         }
         let extent = ds.lonlat_extent();
-        *kept = Some(ExtentKept { rev, rows, len, crs, extent });
+        *kept = Some(ExtentKept { rev, shapes, len, crs, extent });
         extent
     }
 }
@@ -4594,18 +4635,25 @@ struct Unplaced {
     rev: u64,
     crs: Option<Crs>,
     count: Result<usize, String>,
+    shapes: std::sync::Weak<()>,
 }
 
 impl Default for Unplaced {
     fn default() -> Self {
-        Unplaced { rev: u64::MAX, crs: None, count: Ok(0) }
+        Unplaced { rev: u64::MAX, crs: None, count: Ok(0), shapes: Default::default() }
     }
 }
 
 impl Unplaced {
+    fn new(layer: &Layer, count: Result<usize, String>) -> Self {
+        Self { rev: layer.geometry_rev, crs: Some(layer.dataset.coord_crs()), count, shapes: layer.dataset.features.geometry_key() }
+    }
+
     /// Whether it is of `layer`'s geometry as it is now.
     fn fits(&self, layer: &Layer) -> bool {
-        self.crs == Some(layer.dataset.coord_crs()) && self.rev == layer.geometry_rev
+        self.crs == Some(layer.dataset.coord_crs())
+            && self.rev == layer.geometry_rev
+            && self.shapes.ptr_eq(&layer.dataset.features.geometry_key())
     }
 }
 
@@ -4626,12 +4674,16 @@ struct LonLatCopy {
     bytes: usize,
     rev: u64,
     crs: Option<Crs>,
+    shapes: std::sync::Weak<()>,
 }
 
 impl LonLatCopy {
     /// Whether it is of `layer`'s rows as they are now.
     fn fits(&self, layer: &Layer) -> bool {
-        self.crs == Some(layer.dataset.coord_crs()) && self.rev == layer.geometry_rev && self.geoms.len() == layer.dataset.features.len()
+        self.crs == Some(layer.dataset.coord_crs())
+            && self.rev == layer.geometry_rev
+            && self.shapes.ptr_eq(&layer.dataset.features.geometry_key())
+            && self.geoms.len() == layer.dataset.features.len()
     }
 }
 
@@ -5498,6 +5550,10 @@ mod tests {
         assert_eq!(copy.projected().len(), 1);
         assert!(copy.display_cache().is_none());
         assert_eq!(lod::vertices(copy.projected_cache().get(0).unwrap()), lod::THIN_ABOVE + 1000);
+        l.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(11.5, 48.7))));
+        assert!(l.display_cache().is_none());
+        assert!(!l.prepare_display(&flat, 24_000.0, false));
+        l.dataset.features = original.clone();
         l.touch_geometry();
         assert!(l.display_cache().is_none());
         assert!(l.prepare_display(&flat, 24_000.0, false));
@@ -5507,6 +5563,25 @@ mod tests {
         assert!(lod::display(&original, lod::Rows::LonLat, 0, 12, 1, false).is_err());
         assert!(!long_line(100).prepare_display(&flat, 12_000.0, false));
         assert_eq!(l.dataset.features, original);
+    }
+
+    #[test]
+    fn a_worker_projection_survives_an_attribute_edit() {
+        let mut dataset =
+            Dataset::new("points", GeometryType::Point, vec![rustgis_data::Field::new("n", rustgis_data::FieldType::Integer)]);
+        dataset.push(Some(Geometry::Point(Coord::new(11.5, 48.7))), vec![rustgis_data::Value::Int(1)]);
+        let mut live = Layer::new(1, dataset);
+        let mut worker = live.clone();
+        worker.projected();
+        live.dataset.features.set_value(0, 0, rustgis_data::Value::Int(2));
+
+        assert!(live.adopt_cache(&worker));
+        assert!(std::sync::Arc::ptr_eq(&live.projected, &worker.projected));
+        assert_eq!(live.dataset.features.value(0, 0), &rustgis_data::Value::Int(2));
+
+        live.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(12.0, 48.7))));
+        assert!(!live.is_cached("mercator"));
+        assert!(!live.adopt_cache(&worker));
     }
 
     /// A worker's display-only snapshot must preserve exact positions filled later by the UI.

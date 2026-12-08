@@ -32,6 +32,10 @@ pub(super) struct KeptView {
 }
 
 impl KeptView {
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Forgets everything kept for another source or key.
     fn follow(&mut self, source: &Arc<dyn FeatureSource>, key: &str) {
         let same = self.source.as_ref().and_then(Weak::upgrade).is_some_and(|old| Arc::ptr_eq(&old, source));

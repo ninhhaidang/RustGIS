@@ -18,6 +18,11 @@ pub fn geometry_bytes(g: &Geometry) -> usize {
     }
 }
 
+/// The allocation held by a projected geometry array and its nested buffers.
+pub fn geometry_column_bytes(geometries: &Vec<Option<Geometry>>) -> usize {
+    crate::columns::measured(geometries, &crate::memory::allocation_block)
+}
+
 /// Heap storage owned by a row, including unused capacity and attribute strings.
 pub fn feature_bytes(f: &Feature) -> usize {
     let attrs = f.attrs.iter().fold(f.attrs.capacity().saturating_mul(size_of::<Value>()), |n, v| {

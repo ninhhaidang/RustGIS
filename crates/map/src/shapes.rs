@@ -54,7 +54,7 @@ impl<'a> Shapes<'a> {
     /// Whether both are the same geometry, not a copy of it: the same rows or the same copies.
     pub fn same(self, other: Shapes<'_>) -> bool {
         match (self, other) {
-            (Shapes::Rows(a), Shapes::Rows(b)) => a.shares(b),
+            (Shapes::Rows(a), Shapes::Rows(b)) => a.shares_geometry(b),
             (Shapes::Copies(a), Shapes::Copies(b)) => std::ptr::eq(a, b),
             _ => false,
         }

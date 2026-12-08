@@ -180,6 +180,210 @@ fn complete_chunks_preserve_painter_order_filters_transparency_labels_and_select
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn linked_projection_is_rebuilt_when_geometry_changes_during_a_draw() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering::Relaxed},
+    };
+
+    // Exercise both budgets in fresh processes before the memory planner reads its override.
+    const CHILD: &str = "RUSTGIS_TEST_LINKED_PROJECTION_BUDGET";
+    let reuse = match std::env::var_os(CHILD) {
+        None => {
+            for (case, bytes) in [("retry", "8589934592"), ("uncached", "1")] {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "stream_tests::linked_projection_is_rebuilt_when_geometry_changes_during_a_draw"])
+                    .env(CHILD, case)
+                    .env(rustgis_data::memory::OVERRIDE, bytes)
+                    .output()
+                    .unwrap();
+                assert!(
+                    child.status.success(),
+                    "{case}: {}{}",
+                    String::from_utf8_lossy(&child.stdout),
+                    String::from_utf8_lossy(&child.stderr)
+                );
+            }
+            return;
+        }
+        Some(case) => case == "retry",
+    };
+
+    // The file is unchanged at the beginning of the second frame. Once that frame reads its
+    // chunk, the source reports a changed version and subsequent reads see the moved feature.
+    struct Changing {
+        first: Chunks,
+        moved: Chunks,
+        phase: Arc<AtomicU8>,
+        discarded_read: Option<u32>,
+    }
+    impl FeatureSource for Changing {
+        fn info(&self) -> &SourceInfo {
+            self.first.info()
+        }
+        fn read(&self, request: &Request) -> rustgis_data::Result<Batch> {
+            if self.phase.load(Relaxed) == 2 { self.moved.read(request) } else { self.first.read(request) }
+        }
+        fn streams_chunks(&self) -> bool {
+            true
+        }
+        fn visits_ids(&self) -> bool {
+            true
+        }
+        fn same_as_opened(&self) -> rustgis_data::Result<bool> {
+            Ok(self.phase.load(Relaxed) != 2)
+        }
+        fn visit_chunks(
+            &self,
+            extent: Option<Extent>,
+            bytes: usize,
+            visit: &mut dyn FnMut(Vec<Feature>) -> rustgis_data::Result<()>,
+        ) -> rustgis_data::Result<Batch> {
+            match self.phase.load(Relaxed) {
+                2 => self.moved.visit_chunks(extent, bytes, visit),
+                phase => {
+                    let read = self.first.visit_chunks(extent, bytes, visit)?;
+                    if phase == 1
+                        && let Some(held) = self.discarded_read
+                    {
+                        // Simulate results reported during the abandoned draw. Their underlying
+                        // jobs may have finished by the time the new source is drawn.
+                        SHADOWS_TO_COME.set(true);
+                        TURNS_TO_COME.set(true);
+                        SHADOW_NOTICES.with_borrow_mut(|notes| notes.push("abandoned shadow notice".into()));
+                        note_held_id(held);
+                        fonts::PENDING_CJK_HIT.set(true);
+                        self.phase.store(2, Relaxed);
+                    }
+                    Ok(read)
+                }
+            }
+        }
+    }
+
+    let mut ds = Dataset::new("changing", GeometryType::Point, vec![]);
+    ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+    let mut obstacles = Dataset::new("obstacles", GeometryType::Point, vec![]);
+    obstacles.push(Some(Geometry::Point(Coord::new(-0.04, 0.03))), vec![]);
+    let mut map = Map::new("changing");
+    let mut held = Dataset::new("held", GeometryType::Point, vec![]);
+    held.held_in = rustgis_data::raster::Crs::Epsg(31467);
+    held.push(Some(Geometry::Point(Coord::new(1e15, 5_400_000.0))), vec![]);
+    let held_id = map.add_dataset(held);
+    map.layer_mut(held_id).unwrap().visible = false;
+    let obstacle_layer = map.add_dataset(obstacles);
+    map.layer_mut(obstacle_layer).unwrap().labels.obstacle_weight = 5;
+    let mut one_line = Dataset::new("dashes", GeometryType::Polyline, vec![]);
+    let line = |y| Some(Geometry::Line(vec![vec![Coord::new(-0.06, y), Coord::new(0.06, y)]]));
+    one_line.push(line(-0.04), vec![]);
+    let mut two_lines = one_line.clone();
+    two_lines.push(line(-0.02), vec![]);
+    let dash_layer = map.add_dataset(one_line.clone());
+    map.layer_mut(dash_layer).unwrap().line_strokes =
+        vec![LineStroke { dash: rustgis_map::symbology::Dash::new(&[0.2, 0.2]), ..Default::default() }];
+    map.add_dataset(ds.clone());
+    map.camera = Camera::new(Coord::new(0.0, 0.0), 80.0);
+    let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: map.camera, sky: false };
+
+    let mut moved = ds.clone();
+    moved.features.set_geometry(0, Some(Geometry::Point(Coord::new(0.05, 0.0))));
+    let mut reference = map.clone();
+    reference.layers[0].dataset.features = moved.features.clone();
+    // Keep the frame's picture out of this test so every attempt gathers its own obstacles.
+    let draw = |map: &mut Map| render_cpu(map, &view, true, false, &mut None, &Env::default());
+    let expected = draw(&mut reference).unwrap();
+    approximations::take();
+    let info = SourceInfo {
+        name: ds.name.clone(),
+        format: "test",
+        geometry_type: ds.geometry_type,
+        fields: vec![],
+        extent: ds.extent().union(&moved.extent()),
+        count: Some(1),
+        crs: "EPSG:4326".into(),
+        indexed: false,
+        notes: Default::default(),
+        zm_dropped: false,
+    };
+    let phase = Arc::new(AtomicU8::new(0));
+    let dash_info = SourceInfo {
+        name: two_lines.name.clone(),
+        geometry_type: two_lines.geometry_type,
+        extent: two_lines.extent(),
+        count: Some(2),
+        ..info.clone()
+    };
+    map.layer_mut(dash_layer).unwrap().source = Some(SourceLayer::from_path(
+        "dashes.shp",
+        None,
+        Box::new(Changing {
+            first: Chunks { info: dash_info.clone(), ds: two_lines, size: 2 },
+            moved: Chunks { info: dash_info, ds: one_line, size: 2 },
+            phase: Arc::clone(&phase),
+            discarded_read: None,
+        }),
+    ));
+    map.layers[0].source = Some(SourceLayer::from_path(
+        "changing.shp",
+        None,
+        Box::new(Changing {
+            first: Chunks { info: info.clone(), ds, size: 1 },
+            moved: Chunks { info, ds: moved, size: 1 },
+            phase: Arc::clone(&phase),
+            discarded_read: Some(held_id),
+        }),
+    ));
+
+    let first = draw(&mut map).unwrap();
+    assert!(first.pixmap.data() != expected.pixmap.data(), "the moved point changes the frame");
+    let cached = map.layers[0].source.as_ref().unwrap().projected_bytes();
+    if reuse {
+        assert!(cached > 0, "the first draw must warm the projection cache");
+        phase.store(1, Relaxed);
+    } else {
+        assert_eq!(cached, 0, "the tiny budget must disable projection caching");
+        phase.store(2, Relaxed);
+    }
+
+    let warm_notes = approximations::take();
+    assert!(warm_notes.iter().any(|n| n.text.starts_with("dashes: 2 dashed line(s) drawn solid")), "{warm_notes:?}");
+    approximations::note("earlier".into(), "An earlier frame's notice".into());
+    approximations::obstacles_left_out("earlier frame", 3);
+    let previous_limit = OBSTACLE_LIMIT.replace(Some(0));
+    SHADOW_NOTICES.with_borrow_mut(|notes| notes.push("earlier shadow notice".into()));
+    let (retried, cjk_pending) = fonts::track_pending_cjk(|| draw(&mut map));
+    OBSTACLE_LIMIT.set(previous_limit);
+    let counted = approximations::obstacles_counted();
+    let notes = approximations::take();
+    assert!(notes.iter().any(|n| n.text == "An earlier frame's notice"), "{notes:?}");
+    assert!(
+        notes.iter().any(|n| n.text.starts_with("dashes: 1 dashed line(s) drawn solid")),
+        "only the accepted frame's dash notice survives: {notes:?}"
+    );
+    assert_eq!(counted.get("earlier frame"), Some(&3));
+    assert_eq!(counted.get("obstacles"), Some(&1), "only the accepted frame counts its omissions");
+    assert_eq!(
+        (SHADOWS_TO_COME.replace(false), TURNS_TO_COME.replace(false)),
+        (false, false),
+        "the abandoned frame's pending flags must be discarded"
+    );
+    assert_eq!(take_shadow_notices(), vec!["earlier shadow notice"]);
+    assert!(map.layer(held_id).unwrap().unplaced_drawn().is_none(), "the held layer was read only by the abandoned frame");
+    assert!(!cjk_pending, "only the abandoned frame was waiting for CJK fonts");
+    let retried = retried.unwrap();
+    assert_eq!(phase.load(Relaxed), 2);
+    assert!(retried.pixmap.data() == expected.pixmap.data());
+    let source = map.layers[0].source.as_ref().unwrap();
+    assert!(source.error.is_none());
+    assert_eq!(source.projected_bytes(), 0);
+
+    let next = draw(&mut map).unwrap();
+    assert!(next.pixmap.data() == expected.pixmap.data());
+    assert_eq!(map.layers[0].source.as_ref().unwrap().projected_bytes(), 0);
+}
+
 #[test]
 fn complete_chunks_accumulate_point_bins_across_boundaries() {
     let mut ds = Dataset::new("points", GeometryType::Point, vec![]);
