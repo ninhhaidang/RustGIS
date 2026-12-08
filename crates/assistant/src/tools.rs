@@ -1283,7 +1283,7 @@ fn search_commands(s: &Session, a: &Value) -> Result<Value, String> {
                 (c.id.to_lowercase(), c.label.to_lowercase(), c.location.to_lowercase(), c.params.to_lowercase());
             let sc = score(&words, &[&id, &label, &loc, &params]);
             (sc > 0).then(|| {
-                (sc, json!({"id": c.id, "label": c.label, "location": c.location, "params": c.params, "changesProject": c.changes_project()}))
+                (sc, json!({"id": c.id, "label": c.label, "location": c.location, "params": s.command_help(c), "changesProject": c.changes_project()}))
             })
         })
         .collect();
@@ -1719,6 +1719,44 @@ pub fn context(s: &Session) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A command's help says how its `path` is read (#4045), in `search_commands` as in
+    /// `info.commands`, and only where `path` names a file here. The search scores the
+    /// description alone: a query of the sentence's words ranks the commands as their own
+    /// descriptions do.
+    #[test]
+    fn a_commands_path_help_is_listed_but_not_searched() {
+        use rustgis_engine::cmd::given_paths::PATH_HELP;
+        let mut s = Session::new(rustgis_engine::Project::default());
+        let found = search_commands(&s, &json!({"query": "layer.addData"})).unwrap();
+        let hit = found["commands"].as_array().unwrap().iter().find(|c| c["id"] == "layer.addData").unwrap();
+        assert!(hit["params"].as_str().unwrap().ends_with(PATH_HELP), "{hit}");
+        let all = s.run("info.commands", &Value::Null).unwrap();
+        let listed = |id: &str| all.as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["params"].as_str().unwrap().to_string();
+        assert!(listed("project.saveAs").ends_with(PATH_HELP));
+        // A bucket prefix, a program, and a command with no path.
+        for id in ["sourcecoop.list", "gp.setGeolibre", "map.zoomFull"] {
+            assert!(!listed(id).contains(PATH_HELP), "{id}");
+        }
+        let query = json!({"query": "home folder saved relative path", "limit": 40});
+        let words = words(&query).unwrap();
+        let mut expected: Vec<(usize, &str)> = s
+            .registry
+            .commands
+            .iter()
+            .filter(|c| !matches!(c.id, "gp.finish" | "info.commands") && s.extensions().blocks(c.id).is_none())
+            .map(|c| {
+                let fields = [c.id, c.label, c.location, c.params].map(str::to_lowercase);
+                (score(&words, &fields.each_ref().map(String::as_str)), c.id)
+            })
+            .filter(|(sc, _)| *sc > 0)
+            .collect();
+        expected.sort_by_key(|h| std::cmp::Reverse(h.0));
+        let found = search_commands(&s, &query).unwrap();
+        let ids: Vec<&str> = found["commands"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        assert_eq!(found["matches"], expected.len());
+        assert_eq!(ids, expected.iter().take(40).map(|h| h.1).collect::<Vec<_>>());
+    }
+
     #[test]
     fn pending_add_url_in_script_run_command_blocks_reply_undo() {
         let mut s = Session::new(rustgis_engine::Project::default());

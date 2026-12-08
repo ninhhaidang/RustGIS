@@ -191,8 +191,15 @@ pub struct Job {
 enum JobKind {
     /// A built-in tool (Zonal Statistics), applied by `gp.finish` as a Tools pane run is.
     Tool { id: u64, slot: crate::Slot<rustgis_engine::cmd::gp::ToolDone> },
-    /// A command that makes a raster, run again with what it made (`ran`).
-    Raster { id: u64, command: &'static str, params: Value, slot: crate::Slot<Result<rustgis_engine::cmd::workflows::Made, String>> },
+    /// A command that makes a raster, run again with what it made (`ran`): its parameters as
+    /// given, recorded, and as admitted, which its completion is checked against.
+    Raster {
+        id: u64,
+        command: &'static str,
+        params: Value,
+        admitted: Value,
+        slot: crate::Slot<Result<rustgis_engine::cmd::workflows::Made, String>>,
+    },
 }
 
 /// The Zonal Statistics section's inputs.
@@ -484,11 +491,14 @@ fn start(app: &mut RustGisApp, command: &'static str, name: &'static str, p: Val
                 .inspect_err(|_| gp::tool_abandon(&mut app.session, id))
         })
     } else {
+        // As the run is admitted now, a relative `path` full from the saved project's folder: its
+        // completion is checked against these, which a Save As while it runs doesn't change (#4045).
+        let admitted = app.session.command_paths(command, &p).into_owned();
         workflows::raster_start(&mut app.session, command, &p).and_then(|run| {
             let (id, slot) = (run.id, crate::Slot::default());
             let out = slot.clone();
             spawn(name, move || fill(&out, run.run(&ctl)))
-                .map(|()| JobKind::Raster { id, command, params: p, slot })
+                .map(|()| JobKind::Raster { id, command, params: p, admitted, slot })
                 .inspect_err(|_| workflows::raster_abandon(&mut app.session, id))
         })
     };
@@ -571,11 +581,11 @@ pub fn land_job(app: &mut RustGisApp) -> bool {
             let r = gp::tool_complete(&mut app.session, id, done).and_then(|_| app.finish_gp(id));
             show_job(app, job.section, r);
         }
-        JobKind::Raster { id, command, params, slot } => match take(&slot) {
+        JobKind::Raster { id, command, params, admitted, slot } => match take(&slot) {
             // Added by its command, as if it had run here.
             Some(Ok(made)) => match workflows::raster_land(&mut app.session, id, made) {
                 Ok(true) => {
-                    let result = app.finish_raster(command, id, &params);
+                    let result = app.finish_raster(command, id, &admitted, &params);
                     show_job(app, job.section, result);
                 }
                 Ok(false) => dropped(app, job.section, job.name),
@@ -4712,6 +4722,36 @@ mod tests {
         assert_eq!(app.session.map().layers.len(), layers);
         assert_eq!(std::fs::read(&path).unwrap(), b"before");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "a staged file was left");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A raster whose relative `path` was read from the saved project's folder still lands when
+    /// the project is saved elsewhere while it runs (#4045): its completion carries the full path
+    /// it was started with, so the raster is added and its file is in the first folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_raster_lands_after_save_as_moves_the_project_while_it_runs() {
+        let dir = std::env::temp_dir().join(format!("rustgis-4045-save-as-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (first, second) = (dir.join("first"), dir.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        app.run("project.saveAs", json!({"path": first.join("p.rgis").to_string_lossy()})).unwrap();
+        let layers = app.session.map().layers.len();
+        app.run("raster.rasterize", json!({"layer": "Countries", "field": "name", "cellSize": 5, "path": "burned.tif"})).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !matches!(&app.workflow.job, Some(Job { kind: JobKind::Raster { slot, .. }, .. }) if filled(slot)) {
+            assert!(std::time::Instant::now() < end, "the run never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the worker to fill its slot
+        }
+        app.run("project.saveAs", json!({"path": second.join("p.rgis").to_string_lossy()})).unwrap();
+        assert!(!land_job(&mut app));
+        assert!(app.workflow.error.is_none(), "{:?}", app.workflow.error);
+        assert_eq!(app.session.map().layers.len(), layers + 1);
+        assert!(first.join("burned.tif").is_file());
+        assert!(!second.join("burned.tif").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

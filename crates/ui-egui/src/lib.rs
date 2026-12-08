@@ -4783,10 +4783,11 @@ impl RustGisApp {
         result
     }
 
-    /// Applies a workflow's admitted raster completion and records its replayable command.
+    /// Applies a workflow's admitted raster completion, checked against the parameters it was
+    /// `admitted` with, and records its replayable command with its `params` as given.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn finish_raster(&mut self, command: &str, id: u64, params: &Value) -> rustgis_engine::CmdResult {
-        let result = self.session.finish_raster(command, id, params);
+    pub(crate) fn finish_raster(&mut self, command: &str, id: u64, admitted: &Value, params: &Value) -> rustgis_engine::CmdResult {
+        let result = self.session.finish_raster(command, id, admitted);
         if result.is_ok() {
             let mut recorded = params.clone();
             recorded["ran"] = json!(id);

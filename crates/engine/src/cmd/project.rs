@@ -1431,7 +1431,7 @@ fn list(s: &mut Session, _: &Value) -> CmdResult {
         .registry
         .commands
         .iter()
-        .map(|c| json!({"id": c.id, "label": c.label, "location": c.location, "shortcut": c.shortcut, "params": c.params}));
+        .map(|c| json!({"id": c.id, "label": c.label, "location": c.location, "shortcut": c.shortcut, "params": s.command_help(c)}));
     let plugins = rustgis_plugins::commands().into_iter().map(|c| {
         json!({"id": c.id, "label": c.decl.label, "location": format!("Plugins › {}", c.plugin.manifest.name), "shortcut": "", "params": c.decl.params})
     });

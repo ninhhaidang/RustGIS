@@ -27,6 +27,9 @@ fn file_keys(id: &str) -> &'static [&'static str] {
     }
 }
 
+/// What a command's help says of its `path` ([`Session::command_help`]).
+pub const PATH_HELP: &str = "path: a leading ~ is the home folder, and a relative path is read from the saved project's folder (with the project not saved yet, give a full path).";
+
 /// The user's home folder: `HOME`, else `USERPROFILE`.
 pub(crate) fn home_folder() -> Option<PathBuf> {
     ["HOME", "USERPROFILE"].into_iter().filter_map(std::env::var_os).find(|home| !home.is_empty()).map(PathBuf::from)
@@ -71,6 +74,22 @@ pub fn in_shell(text: &str) -> String {
 }
 
 impl Session {
+    /// Whether command `id`'s file parameters are resolved ([`Self::given_paths`]): not where files
+    /// are downloaded (the browser), nor for a plugin's command.
+    fn resolves_paths(&self, id: &str) -> bool {
+        !(cfg!(target_arch = "wasm32") || self.downloads_files() || id.starts_with(rustgis_plugins::PREFIX))
+    }
+
+    /// `spec`'s parameter description as the command lists give it (`info.commands`,
+    /// `search_commands`): when its `path` is resolved here, followed by [`PATH_HELP`]. Searches
+    /// score the description alone, so the sentence doesn't make every such command match.
+    pub fn command_help(&self, spec: &crate::CommandSpec) -> Cow<'static, str> {
+        if self.resolves_paths(spec.id) && file_keys(spec.id).contains(&"path") && spec.param_keys().is_some_and(|k| k.contains(&"path")) {
+            return Cow::Owned(format!("{}; {PATH_HELP}", spec.params));
+        }
+        Cow::Borrowed(spec.params)
+    }
+
     /// For a front end that looks at a file before the command runs (a scan, a watched file):
     /// [`Self::given_paths`] for the current caller, or `params` as given where that is refused
     /// (the command's own run then says why).
@@ -83,7 +102,7 @@ impl Session {
     /// downloaded (the browser), which keeps only a path's file name, and for a plugin's command,
     /// whose parameters RustGIS doesn't know.
     pub(crate) fn given_paths<'a>(&self, agent: bool, id: &str, params: &'a Value) -> Result<Cow<'a, Value>, String> {
-        if cfg!(target_arch = "wasm32") || self.downloads_files() || id.starts_with(rustgis_plugins::PREFIX) {
+        if !self.resolves_paths(id) {
             return Ok(Cow::Borrowed(params));
         }
         let mut resolved: Option<Value> = None;
