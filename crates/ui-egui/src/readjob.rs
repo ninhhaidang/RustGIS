@@ -409,7 +409,7 @@ fn not_run_asked(app: &mut RustGisApp, asked: &Asked, why: String) {
     }
     not_run(app, asked.then.clone(), why.clone());
     if let Some(relay) = &asked.relay {
-        relay.begin_archive_landing(&app.session);
+        relay.begin_archive_landing(&mut app.session);
         finish_relay(app, relay, Err(why));
     }
 }
@@ -739,7 +739,7 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
         }
     };
     if let Some(relay) = &asked.relay {
-        relay.begin_archive_landing(&app.session);
+        relay.begin_archive_landing(&mut app.session);
     }
     let before = app.session.sources.changes();
     let r = app.run_read(asked.command, p, read);
@@ -907,7 +907,7 @@ pub fn stop(app: &mut RustGisApp, wait: std::time::Duration) {
 fn abandon_asked(app: &mut RustGisApp, asked: &Asked, why: String) {
     not_run(app, asked.then.clone(), why.clone());
     if let Some(relay) = &asked.relay {
-        relay.begin_archive_landing(&app.session);
+        relay.begin_archive_landing(&mut app.session);
         relay.abandon_archive_read(&mut app.session, why);
     }
 }

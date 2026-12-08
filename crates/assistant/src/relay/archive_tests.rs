@@ -494,7 +494,7 @@ fn archive_batch_rejects_changed_context_before_agent_reentry_at_every_pause() {
                 s.actor = Some("current user".into());
                 let before = serde_json::to_value(&s.project).unwrap();
                 let agent_active = lock(&relay.owner.shared.agents).get(&grant.token).unwrap().active;
-                relay.begin_archive_landing(&s);
+                relay.begin_archive_landing(&mut s);
                 let result = match completion {
                     "stale" => done.and_then(|read| reads::read_land(&mut s, read)),
                     "cancelled" => Err("Cancelled archive fixture".into()),
@@ -598,7 +598,7 @@ fn archive_batch_resumes_same_context_after_validation_failure_or_cancellation()
         );
         assert_eq!(relay.poll(&mut s), 0);
         drop(relay.take_archive_read().unwrap());
-        relay.begin_archive_landing(&s);
+        relay.begin_archive_landing(&mut s);
         relay.finish_archive_read(&mut s, Err(error.into()));
         let answer = reply(&rx);
         assert_eq!(answer[1]["result"]["isError"], true, "{answer}");

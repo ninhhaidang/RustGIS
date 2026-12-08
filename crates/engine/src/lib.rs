@@ -1080,6 +1080,9 @@ pub struct Session {
     pub(crate) crs_used_elsewhere: Vec<(String, String)>,
     /// When the frame path last looked for missing datum grids ([`Session::say_grid_notes`]).
     grid_notes_checked: Option<web_time::Instant>,
+    /// Whether a frame skipped those checks since they last ran, so what it found may wait to be
+    /// said ([`Session::settle_notices`]).
+    frame_notes_owed: bool,
     /// Each layer held in another system (by instance): the geometry revision and system whose
     /// places were last counted for [`Session::say_unplaced`], and the most it said of them, so a
     /// version of a layer is said once, and again only for a count above it.
@@ -1699,6 +1702,7 @@ impl Session {
             grid_pairs: Vec::new(),
             crs_used_elsewhere: Vec::new(),
             grid_notes_checked: None,
+            frame_notes_owed: false,
             unplaced_checked: Default::default(),
             grid_generation: rustgis_data::raster::crs::grid_generation(),
             reliefs_landing: Default::default(),
@@ -3820,11 +3824,29 @@ impl Session {
     /// times a second and a system first drawn waits no longer than that to be said.
     fn say_grid_notes_now_and_then(&mut self) {
         let due = self.grid_notes_checked.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1));
+        self.frame_notes_owed = !due;
         if due {
             self.grid_notes_checked = Some(web_time::Instant::now());
-            self.say_grid_notes();
-            self.say_unplaced();
-            self.say_public_only_full();
+            self.say_frame_notes();
+        }
+    }
+
+    /// What the frame path checks for now and then: the datum grids a frame found missing, the
+    /// places a layer drawn couldn't give, a full table of web addresses.
+    fn say_frame_notes(&mut self) {
+        self.say_grid_notes();
+        self.say_unplaced();
+        self.say_public_only_full();
+    }
+
+    /// Says what a frame found but left for its next check ([`Self::say_grid_notes_now_and_then`]),
+    /// so it isn't said after, and counted as a loss of, the next command. A caller that reports
+    /// the notices or losses of one command ([`Session::notices_since`]: the AI Assistant, MCP)
+    /// calls this before it takes its [`Session::notice_mark`]. Without a frame since the last
+    /// check (the command line, Python), there is nothing to say.
+    pub fn settle_notices(&mut self) {
+        if std::mem::take(&mut self.frame_notes_owed) {
+            self.say_frame_notes();
         }
     }
 

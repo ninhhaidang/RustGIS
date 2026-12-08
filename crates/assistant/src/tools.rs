@@ -560,7 +560,7 @@ pub(crate) struct CommandCompletion {
     said: Said,
 }
 impl CommandCompletion {
-    pub(crate) fn capture(s: &Session) -> Self {
+    pub(crate) fn capture(s: &mut Session) -> Self {
         Self { before: layer_snap(s), said: Said::now(s) }
     }
     /// Retains preparation notices before a wait; unrelated notices during the wait are excluded.
@@ -568,8 +568,9 @@ impl CommandCompletion {
         self.said.earlier_notices = self.said.notices(s);
         self.said.earlier_losses = losses_since(s, &self.said);
     }
-    pub(crate) fn resume(&mut self, s: &Session) {
+    pub(crate) fn resume(&mut self, s: &mut Session) {
         self.before = layer_snap(s);
+        s.settle_notices();
         self.said.mark = s.notice_mark();
         self.said.given = s.losses_given().to_vec();
     }
@@ -997,7 +998,9 @@ struct Said {
 }
 
 impl Said {
-    fn now(s: &Session) -> Self {
+    /// What a frame found before the run is said first, as it isn't the run's.
+    fn now(s: &mut Session) -> Self {
+        s.settle_notices();
         Self { mark: s.notice_mark(), given: s.losses_given().to_vec(), earlier_notices: Vec::new(), earlier_losses: Vec::new() }
     }
     fn notices(&self, s: &Session) -> Vec<String> {

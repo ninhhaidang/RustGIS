@@ -8526,6 +8526,34 @@ fn missing_datum_grids_are_said_from_a_background_export_and_counted() {
     assert!(grid(&s, mark).is_empty());
 }
 
+/// A missing datum grid a frame found inside its once-a-second wait is said before a caller that
+/// reports one command's losses (the AI Assistant, MCP) takes its mark, so it isn't counted as a
+/// loss of the next command, which didn't cause it.
+#[test]
+fn a_missing_grid_a_frame_found_is_not_the_next_commands_loss() {
+    let approximated = |s: &Session, mark| {
+        s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedTransformation)).count()
+    };
+    let mut s = world();
+    let start = s.notice_mark();
+    // A map drawn in NAD27's UTM before any command, by a frame that came within a second of the
+    // last check: what it found waits.
+    s.project.maps[0].projection = rustgis_map::Projection::Custom("EPSG:26717".into());
+    assert!(crate::cmd::share::map_png(&mut s, Some(200.0), Some(150.0), None).unwrap().len() > 100);
+    s.grid_notes_checked = Some(web_time::Instant::now());
+    s.notice_landed_rasters();
+    // A caller reporting the next command's losses settles first, then takes its mark.
+    s.settle_notices();
+    let mark = s.notice_mark();
+    assert_eq!(approximated(&s, start), 1, "said before the mark: {:?}", s.notices);
+    s.run("map.zoomIn", &json!({})).unwrap();
+    assert_eq!(approximated(&s, mark), 0, "not the zoom's: {:?}", s.notices_since(mark));
+    // With nothing owed, settling says nothing.
+    let mark = s.notice_mark();
+    s.settle_notices();
+    assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark));
+}
+
 #[test]
 fn custom_projections_switch_keep_scale_query_and_render() {
     let mut s = with_raster();

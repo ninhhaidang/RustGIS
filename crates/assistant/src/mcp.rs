@@ -123,7 +123,7 @@ impl ArchiveBatch {
     }
     /// The command's reply reports changes made from the moment it actually runs, not from its
     /// admission: the queue may run user work or other reads first.
-    pub(crate) fn begin_landing(&mut self, s: &Session) {
+    pub(crate) fn begin_landing(&mut self, s: &mut Session) {
         if let Some((_, completion)) = &mut self.pending {
             completion.resume(s);
         }
@@ -757,7 +757,7 @@ mod identify_tests {
                 panic!("spectral source read must wait")
             };
             let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
-            batch.begin_landing(&s);
+            batch.begin_landing(&mut s);
             let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
             let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing spectral reply") };
             let reply: Value = serde_json::from_str(&reply).unwrap();
@@ -801,7 +801,7 @@ mod identify_tests {
         assert!(refusal.contains("refused WMS"), "{refusal}");
         s.notify("unrelated while reading", false);
         let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
-        batch.begin_landing(&s);
+        batch.begin_landing(&mut s);
         let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
         let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing reply") };
         let reply: Value = serde_json::from_str(&reply).unwrap();

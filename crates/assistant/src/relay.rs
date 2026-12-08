@@ -799,7 +799,7 @@ impl Relay {
 
     /// Starts the reply's change report at the moment the admitted command actually runs (or is
     /// known never to run), so work the queue ran meanwhile is not attributed to the agent.
-    pub fn begin_archive_landing(&self, s: &Session) {
+    pub fn begin_archive_landing(&self, s: &mut Session) {
         if let Some(archive) = lock(&self.owner.shared.archive).as_mut() {
             archive.batch.begin_landing(s);
         }
