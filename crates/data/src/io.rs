@@ -4333,12 +4333,19 @@ fn found_xy_in_rows(headers: &[String], rows: &[impl TextRow]) -> Result<Option<
 }
 
 /// A WKT column found: one named like geometry whose first value reads as WKT.
-fn found_wkt(headers: &[String], rows: &[impl TextRow]) -> Option<usize> {
+fn found_wkt(headers: &[String], rows: &[impl TextRow], budget: Option<&CsvReadBudget<'_>>) -> Result<Option<usize>> {
     // The name first: looking for a column's first value costs a pass over the rows.
-    headers.iter().enumerate().filter(|(_, h)| WKT_NAMES.contains(&h.trim().to_ascii_lowercase().as_str())).find_map(|(i, _)| {
-        let first = rows.iter().filter_map(|r| r.cell(i)).map(str::trim).find(|s| !s.is_empty())?;
-        crate::interop::parse_wkt(first).is_ok().then_some(i)
-    })
+    for (i, header) in headers.iter().enumerate() {
+        if !WKT_NAMES.iter().any(|name| header.trim().eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        if let Some(first) = rows.iter().filter_map(|r| r.cell(i)).map(str::trim).find(|s| !s.is_empty())
+            && csv_parse_wkt(first, budget, 0)?.is_some()
+        {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
 }
 
 /// The columns of delimited text or a sheet, and those its geometry is read from when none are
@@ -4358,8 +4365,17 @@ const COLUMN_SAMPLE_ROWS: usize = 1000;
 
 /// The columns of rows under a header row, as [`read_rows`] would find them with `crs`.
 pub(crate) fn columns_of(headers: &[String], rows: &[Vec<String>], crs: Option<Crs>) -> Result<Columns> {
+    columns_of_with_budget(headers, rows, crs, None)
+}
+
+fn columns_of_with_budget(
+    headers: &[String],
+    rows: &[Vec<String>],
+    crs: Option<Crs>,
+    budget: Option<&CsvReadBudget<'_>>,
+) -> Result<Columns> {
     let xy = if crs.is_none_or(Crs::is_geographic) { found_xy_in_rows(headers, rows)? } else { found_projected_xy(headers) };
-    let wkt = if xy.is_some() { None } else { found_wkt(headers, rows) };
+    let wkt = if xy.is_some() { None } else { found_wkt(headers, rows, budget)? };
     let name = |i: usize| headers.get(i).map(|h| h.trim().to_string());
     Ok(Columns {
         names: headers.iter().map(|h| h.trim().to_string()).collect(),
@@ -4381,7 +4397,20 @@ pub fn csv_columns(text: &str, delimiter: Option<u8>, crs: Option<Crs>) -> Resul
     let headers: Vec<String> = rdr.headers().map_err(|e| DataError::Format(format!("CSV: {e}")))?.iter().map(|s| s.to_string()).collect();
     let rows: Vec<Vec<String>> =
         rdr.records().flatten().take(COLUMN_SAMPLE_ROWS).map(|r| r.iter().map(|s| s.to_string()).collect()).collect();
-    Ok(Columns { delimiter: Some(delimiter), ..columns_of(&headers, &rows, crs)? })
+    drop(rdr);
+    let strings = |items: &Vec<String>| {
+        items.iter().fold(allocation_block(items.capacity().saturating_mul(size_of::<String>())), |n, item| {
+            n.saturating_add(allocation_block(item.capacity()))
+        })
+    };
+    let scratch = rows
+        .iter()
+        .fold(strings(&headers).saturating_add(allocation_block(rows.capacity().saturating_mul(size_of::<Vec<String>>()))), |n, row| {
+            n.saturating_add(strings(row))
+        });
+    let mut left = csv_memory_budget();
+    let budget = CsvReadBudget { left: &mut left, scratch };
+    Ok(Columns { delimiter: Some(delimiter), ..columns_of_with_budget(&headers, &rows, crs, Some(&budget))? })
 }
 
 /// The text of a delimited file from its bytes, and the note to report when it wasn't UTF-8.
@@ -4851,6 +4880,21 @@ struct CsvReadBudget<'a> {
     scratch: usize,
 }
 
+fn csv_parse_wkt(text: &str, budget: Option<&CsvReadBudget<'_>>, beside: usize) -> Result<Option<crate::interop::WktRead>> {
+    match crate::interop::parse_wkt_checked(text, |bytes| {
+        if let Some(budget) = budget
+            && budget.scratch.saturating_add(beside).saturating_add(bytes) > *budget.left
+        {
+            return Err(csv_budget_error(*budget.left));
+        }
+        Ok(())
+    }) {
+        Ok(parsed) => Ok(Some(parsed)),
+        Err(crate::interop::WktError::Invalid(_)) => Ok(None),
+        Err(crate::interop::WktError::Workspace(error)) => Err(error),
+    }
+}
+
 const CSV_LOSS_COUNTS: usize = 4;
 
 /// CSV and gzip CSV share this width check. The copied headers, compact inference text and
@@ -4967,7 +5011,7 @@ where
     };
     let xy = x.zip(y);
     // A WKT column: the one named, or (without x/y columns) one found.
-    let wkt = wkt_given.or_else(|| if xy.is_some() { None } else { found_wkt(headers, rows) });
+    let wkt = if wkt_given.is_some() || xy.is_some() { wkt_given } else { found_wkt(headers, rows, csv_budget.as_ref())? };
     // A WKT column is geometry. Walk the attribute columns in order without an index of them.
     let columns = || headers.iter().enumerate().filter(|(i, _)| Some(*i) != wkt);
     let width = headers.len() - usize::from(wkt.is_some());
@@ -5060,14 +5104,18 @@ where
         } else if let Some(w) = wkt {
             match cell(w) {
                 "" => None,
-                t => match crate::interop::parse_wkt_report(t) {
-                    Ok((g, s, zm, members_dropped)) => {
+                t => match csv_parse_wkt(
+                    t,
+                    csv_budget.as_ref(),
+                    csv_fixed.saturating_add(builder.as_ref().map_or(0, ReadBuilder::held_bytes)),
+                )? {
+                    Some((g, s, zm, members_dropped)) => {
                         srid = srid.or(s);
                         zm_rows += usize::from(zm);
                         collection_rows += usize::from(members_dropped);
                         g
                     }
-                    Err(_) => {
+                    None => {
                         bad_wkt += 1;
                         None
                     }
@@ -12582,6 +12630,20 @@ mod tests {
                 report.messages.texts().next().unwrap(),
                 format!("{} values written as Null were read as empty, in '', '', '', '', '' and {} more", 2 * width, width - 5)
             );
+        }
+    }
+
+    #[test]
+    fn csv_wkt_checks_token_growth_for_explicit_and_inferred_columns() {
+        let text = format!("wkt,name\n\"LINESTRING ({}0 0)\",row\n", "0 0,".repeat(8192));
+        for wkt in [None, Some("wkt".to_owned())] {
+            let options = CsvOptions { wkt, delimiter: Some(b','), ..CsvOptions::default() };
+            let read = |mut limit| read_csv_with_budget(Cow::Borrowed(&text), "line", &options, &mut limit);
+            let error = read(512 << 10).unwrap_err();
+            assert!(error.to_string().contains("memory budget"), "{error}");
+            let (ds, report) = read(4 << 20).unwrap();
+            assert_eq!(ds.features.len(), 1);
+            assert!(report.messages.is_empty());
         }
     }
 
