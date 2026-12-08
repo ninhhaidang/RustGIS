@@ -218,7 +218,9 @@ fn by_rect(s: &mut Session, p: &Value) -> CmdResult {
             if let Some(l) = s.map().layer(*id) {
                 // The rectangle in the layer's own coordinates, as its features' boxes are.
                 let own = l.dataset.extent_from_lonlat(&ll);
-                rows.retain(|r| clustered.contains(r) || l.dataset.features.geometry(*r).is_some_and(|g| g.extent().intersects(&own)));
+                rows.retain(|r| {
+                    clustered.binary_search(r).is_ok() || l.dataset.features.geometry(*r).is_some_and(|g| g.extent().intersects(&own))
+                });
             }
         }
         hits.retain(|(_, rows)| !rows.is_empty());

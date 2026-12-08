@@ -347,6 +347,12 @@ loss_codes! {
         "The map drew a sample of the features in view.",
         "Zoom in to see all features.",
     ),
+    ApproximatedGrouping => (
+        "approximated.grouping",
+        Approximated,
+        "Some points of a clustered or displaced layer were drawn alone at their own place, because a view groups only as many points as memory allows.",
+        "Filter or clip the layer to fewer points, or turn on the map's View Clipping so that only points near the view are grouped."
+    ),
     ApproximatedResolution => (
         "approximated.resolution",
         Approximated,

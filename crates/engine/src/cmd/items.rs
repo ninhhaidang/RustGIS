@@ -608,7 +608,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             for notice in crate::project::label_losses::map_notices(&text, &m, true) {
                 s.notify(notice, false);
             }
-            for (code, text) in crate::project::label_losses::shadow_notices(m.layers.iter()) {
+            for (code, text) in crate::project::label_losses::effect_notices(m.layers.iter()) {
                 s.notify_loss(code, text);
             }
             for notice in crate::project::picture_notices(&m.layers, []) {

@@ -1501,6 +1501,11 @@ impl Ctx<'_> {
     /// offset: a dense point layer otherwise fills and strokes a path for every point.
     fn stamp(&self, pm: &mut Canvas, c: Coord, s: &Symbol) {
         let (x, y) = self.px(c);
+        self.stamp_px(pm, x, y, s);
+    }
+
+    /// [`Ctx::stamp`] at a place on the picture, in its pixels.
+    pub(crate) fn stamp_px(&self, pm: &mut Canvas, x: f32, y: f32, s: &Symbol) {
         if !x.is_finite() || !y.is_finite() {
             return; // behind the globe
         }
@@ -5300,6 +5305,37 @@ fn upright_turn(labels_to: &Labels, ctx: &Ctx) -> f32 {
     }
 }
 
+/// How far what is laid out on the page must be turned (radians, clockwise) to stand upright in
+/// the view the frame is shown in: a turned view's frame, and a tilted view's bands, are drawn
+/// facing north and turned into place. None for a frame shown as drawn.
+fn page_turn(labels_to: &Labels, ctx: &Ctx) -> f32 {
+    match labels_to {
+        Labels::Turned(to) | Labels::Tilted(to, _) => (to.camera.bearing - ctx.view.camera.bearing).to_radians() as f32,
+        _ => 0.0,
+    }
+}
+
+/// How many of `ctx`'s pixels a pixel of the view shown spans on the ground: a tilted view's bands
+/// are each drawn at a scale of their own, so what is laid out on the page (displaced points'
+/// places) is stretched by this to land where the view shows it and the map's hit tests find it.
+/// (A layer with a reference scale also takes its size factor at the view's scale over the band's.)
+fn page_stretch(labels_to: &Labels, ctx: &Ctx) -> f32 {
+    match labels_to {
+        Labels::Tilted(to, _) if ctx.view.camera.res > 0.0 => (to.camera.res / ctx.view.camera.res) as f32,
+        _ => 1.0,
+    }
+}
+
+/// The map units a pixel of the view shown, which the map's hit tests group clusters and displaced
+/// points by: a tilted view's bands each have their own, so grouping by a band's would group the
+/// same points otherwise from band to band and from a click.
+fn page_res(labels_to: &Labels, view: &View) -> f64 {
+    match labels_to {
+        Labels::Turned(to) | Labels::Tilted(to, _) => to.camera.res,
+        _ => view.camera.res,
+    }
+}
+
 /// A view turned to a bearing, on the CPU: the map is drawn facing north over the box around
 /// the turned view, then turned into place. Labels are placed in the turned view and drawn
 /// upright, as MapLibre keeps them.
@@ -6624,6 +6660,8 @@ fn render_frame_attempt(
         // Its clusters (#882 piece 8c), gathered over all its parts, and the colour of its first
         // symbol, which a cluster of points of more than one colour takes.
         let mut clusters = effects::ClusterGroups::default();
+        // Or its points displaced around their groups' middles.
+        let mut displaced = effects::DisplacedGroups::default();
         let mut cluster_base: Option<Rgba> = None;
         // Only selected geometry is retained; paint directly after the whole layer to avoid
         // a second full-size canvas and transparent-intermediate rounding differences.
@@ -6682,7 +6720,7 @@ fn render_frame_attempt(
             None => e.intersects(&ctx.cull),
         };
         // An extruded layer's diagrams, drawn on a sheet of their own until the spool has drawn its
-        // polygons.
+        // polygons, and a displaced layer's until its displaced points are drawn.
         let mut extruded_charts: Option<Canvas> = None;
         // Its label candidates, kept for a frame keeping pictures (a layer read from its source has
         // no look to tell they still stand): taken from a kept frame of the same view when the layer
@@ -6708,8 +6746,11 @@ fn render_frame_attempt(
             let chunk_style_env = style_env.at_row_offset(row_offset);
             let chunk_label_env = label_env.at_row_offset(row_offset);
             // The definition query and the display filters that apply at this scale (a feature draws
-            // only if it matches all of them).
-            let mut rows = layer.drawn_rows_with(scale, &chunk_env);
+            // only if it matches all of them). A tilted view's band groups clusters and displaced
+            // points of those the view shown draws, at its scale, as a click finds them.
+            let grouped = layer.clusters().is_some() || layer.displacement().is_some();
+            let rows_scale = if grouped { label_scale } else { scale };
+            let mut rows = layer.drawn_rows_with(rows_scale, &chunk_env);
             // View clipping: features entirely beyond the distance from the view's centre are left
             // out; one reaching into it (its box's nearest point within the distance) still draws.
             if let Some((centre, d)) = clip {
@@ -6797,6 +6838,9 @@ fn render_frame_attempt(
             } else {
                 layer.projected_extents()
             };
+            // The rows left out of `rows` to be drawn displaced, ascending: their labels and
+            // diagrams are drawn still, at the point's own place.
+            let mut displaced_rows: Vec<usize> = Vec::new();
             // A point that joins others in a cluster is drawn as its cluster once all the layer's
             // points are in (#882 piece 8c): the layer draws those alone, with all they carry.
             if let Some(c) = layer.clusters() {
@@ -6806,8 +6850,27 @@ fn render_frame_attempt(
                 let (points, _) = c.drawn();
                 let picked: std::collections::HashSet<usize> = selection.iter().copied().collect();
                 let fill = |r: usize| styler.symbol(r).fill;
-                clusters.add(&geoms, &mut rows, points * view.camera.res, globe.is_some().then_some(&flat), fill, |r| picked.contains(&r));
+                clusters.add(&geoms, &mut rows, points * page_res(&labels_to, view), globe.is_some().then_some(&flat), fill, |r| {
+                    picked.contains(&r)
+                });
                 cluster_base.get_or_insert_with(|| layer.symbol(0).fill);
+            } else if let Some(d) = layer.displacement() {
+                // Grouped as clusters are; each point keeps its own symbol, marks and turn. Only its
+                // symbol moves: its label and diagram stay at its own place, as QGIS keeps them.
+                let (points, ..) = d.drawn();
+                let picked: std::collections::HashSet<usize> = selection.iter().copied().collect();
+                // Laid out by the symbols' sizes in the view shown, as a click finds them: a tilted
+                // view's band styles them at its own scale (`@map_scale`) to draw them.
+                let shown_styler = matches!(labels_to, Labels::Tilted(..)).then(|| layer.styler_with(chunk_label_env.clone()));
+                let style = |r: usize| {
+                    let (sym, strokes) = styler.style(r);
+                    let size = shown_styler.as_ref().map_or(sym.size, |s| s.symbol(r).size);
+                    (sym, styler.marks(r, strokes).into_owned(), styler.marker_turn(r), size)
+                };
+                displaced_rows =
+                    displaced.add(&geoms, &mut rows, points * page_res(&labels_to, view), globe.is_some().then_some(&flat), style, |r| {
+                        picked.contains(&r)
+                    });
             }
             // GPU-eligible: a plain vector layer drawn at full opacity with no mask, blend,
             // aggregation, extrusion or per-row graphics (an inert aggregation/extrusion on the
@@ -6946,7 +7009,7 @@ fn render_frame_attempt(
             let chart_at = |row: usize| -> Option<(f32, f32, Vec<(f64, rustgis_map::Rgba)>, f64)> {
                 let (d, fields, r) = diagram.as_ref()?;
                 let g = geoms.get(row).copied().flatten()?;
-                if rows.get(row) != Some(&true) {
+                if rows.get(row) != Some(&true) && displaced_rows.binary_search(&row).is_err() {
                     return None;
                 }
                 let e = extents.get(row).copied().unwrap_or_else(|| g.extent());
@@ -7169,7 +7232,19 @@ fn render_frame_attempt(
                     // Not on an extruded layer in the tilt drape: at rest the tilted view stands
                     // its polygons up and shows no chart, so a moving view shows none either.
                     let tilted_extrusion = extrude.is_some() && matches!(labels_to, Labels::Shared);
-                    if !tilted_extrusion {
+                    if !tilted_extrusion && layer.displacement().is_some() {
+                        // Over the displaced points' symbols, which are drawn once all the layer's
+                        // points are in: on a sheet of their own laid over them then.
+                        if extruded_charts.is_none() && (0..geoms.len()).any(|row| chart_at(row).is_some()) {
+                            extruded_charts = Some(
+                                dest.sub(dest.width(), dest.height())
+                                    .ok_or_else(|| rustgis_data::DataError::Format("cannot allocate the layer's diagrams".into()))?,
+                            );
+                        }
+                        if let Some(sheet) = &mut extruded_charts {
+                            draw_diagrams(sheet);
+                        }
+                    } else if !tilted_extrusion {
                         draw_diagrams(dest);
                     }
                     dest.end_bands();
@@ -7186,6 +7261,23 @@ fn render_frame_attempt(
                 }
                 if let (Some(c), Some(base)) = (layer.clusters(), cluster_base) {
                     clusters.draw(if direct { &mut pm } else { &mut target }, ctx, c, base, upright_turn(&labels_to, ctx));
+                    approximations::grouping_left_out(&layer.name, clusters.room.left_out());
+                    cpu_dirty = true;
+                    layer_drew = true;
+                }
+                if let Some(d) = layer.displacement() {
+                    let place = DisplacedPage {
+                        turn: page_turn(&labels_to, ctx),
+                        stretch: page_stretch(&labels_to, ctx) * layer.size_factor(label_scale) / layer.size_factor(scale),
+                        obstacles: opacity > 0.0 && !display.paused,
+                    };
+                    let room = (&mut obstacle_cells, &mut label_obstacles, obstacles_before, &mut obstacle_room);
+                    draw_displaced(&displaced, if direct { &mut pm } else { &mut target }, ctx, layer, lid, d, place, room, mask);
+                    // The layer's diagrams over them.
+                    if let Some(sheet) = extruded_charts.take() {
+                        let dest = if direct { &mut pm } else { &mut target };
+                        dest.place(sheet, Transform::identity(), 1.0, rustgis_map::effects::Blend::Normal, None);
+                    }
                     cpu_dirty = true;
                     layer_drew = true;
                 }
@@ -7746,7 +7838,7 @@ fn render_frame_attempt(
                     .collect();
                 for (row, g) in geoms.iter().enumerate() {
                     let Some(g) = g else { continue };
-                    if rows.get(row) != Some(&true) {
+                    if rows.get(row) != Some(&true) && displaced_rows.binary_search(&row).is_err() {
                         continue;
                     }
                     let Some(c) = g.label_point() else { continue };
@@ -8968,7 +9060,8 @@ fn render_frame_attempt(
             *failed_source = Some(layer.instance_id());
             return None;
         }
-        if let Some(sheet) = extruded_charts {
+        // A displaced layer's diagrams go over its displaced points, below.
+        if let Some(sheet) = extruded_charts.take_if(|_| layer.displacement().is_none()) {
             let dest = if direct { &mut pm } else { &mut target };
             dest.place(sheet, Transform::identity(), 1.0, rustgis_map::effects::Blend::Normal, None);
         }
@@ -8978,6 +9071,23 @@ fn render_frame_attempt(
             }
             if let (Some(c), Some(base)) = (layer.clusters(), cluster_base) {
                 clusters.draw(if direct { &mut pm } else { &mut target }, ctx, c, base, upright_turn(&labels_to, ctx));
+                approximations::grouping_left_out(&layer.name, clusters.room.left_out());
+                cpu_dirty = true;
+                layer_drew = true;
+            }
+            if let Some(d) = layer.displacement() {
+                let place = DisplacedPage {
+                    turn: page_turn(&labels_to, ctx),
+                    stretch: page_stretch(&labels_to, ctx) * layer.size_factor(label_scale) / layer.size_factor(scale),
+                    obstacles: opacity > 0.0 && !display.paused,
+                };
+                let room = (&mut obstacle_cells, &mut label_obstacles, obstacles_before, &mut obstacle_room);
+                draw_displaced(&displaced, if direct { &mut pm } else { &mut target }, ctx, layer, lid, d, place, room, mask);
+                // The layer's diagrams over them.
+                if let Some(sheet) = extruded_charts.take() {
+                    let dest = if direct { &mut pm } else { &mut target };
+                    dest.place(sheet, Transform::identity(), 1.0, rustgis_map::effects::Blend::Normal, None);
+                }
                 cpu_dirty = true;
                 layer_drew = true;
             }
@@ -10999,7 +11109,7 @@ struct LabelGrid {
 }
 
 impl LabelGrid {
-    const MARGIN: f32 = 512.0;
+    pub(crate) const MARGIN: f32 = 512.0;
 
     fn new(w: f32, h: f32) -> LabelGrid {
         let (w, h) = (if w.is_finite() { w.clamp(1.0, 1e5) } else { 1.0 }, if h.is_finite() { h.clamp(1.0, 1e5) } else { 1.0 });
@@ -11081,11 +11191,61 @@ fn blank_marker(marker: Marker) -> bool {
     matches!(marker, Marker::Char(g) if g.ch.is_whitespace() && glyphs::shape(g).is_none())
 }
 
+/// Where a layer's displaced points are laid out on the frame ([`effects::DisplacedGroups::draw`]):
+/// turned by `turn` and `stretch` times as far apart as on the page; `obstacles` when their symbols
+/// may keep labels off (the layer shows and the map isn't paused).
+#[derive(Clone, Copy)]
+struct DisplacedPage {
+    turn: f32,
+    stretch: f32,
+    obstacles: bool,
+}
+
+/// Draws layer `lid`'s displaced points and makes their symbols, where they are drawn, obstacles to
+/// labels of the layer's weight, as its other points are: owned by no feature, since a displaced
+/// point's own label stays at its own place. `room` is the frame's obstacles: their cells, their
+/// list, how many came before this frame's and the room left; what a full frame leaves out is said.
+/// A symbol the layer's `mask` (or swipe) shows none of keeps no label off, as its other points.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the drawing's and the frame's obstacle room, shared by the two places a layer's displaced points are drawn"
+)]
+fn draw_displaced(
+    displaced: &effects::DisplacedGroups,
+    pm: &mut Canvas,
+    ctx: &Ctx,
+    layer: &rustgis_map::Layer,
+    lid: u32,
+    d: &rustgis_map::effects::Displacement,
+    place: DisplacedPage,
+    room: (&mut ObstacleMerge, &mut Vec<Obstacle>, usize, &mut Option<usize>),
+    mask: Option<&tiny_skia::Mask>,
+) {
+    approximations::grouping_left_out(&layer.name, displaced.room.left_out());
+    let weight = layer.labels.obstacle_weight;
+    let mut marked = Vec::new();
+    displaced.draw(pm, ctx, d, place.turn, place.stretch, (place.obstacles && weight > 0).then_some(&mut marked));
+    let (cells, list, before, room) = room;
+    let ask_from = obstacle_check_from();
+    let mut left = 0;
+    let px_per_point = ctx.view.pixels_per_point;
+    for (x, y, r) in marked.into_iter().filter(|&(x, y, r)| mask.is_none_or(|m| mask_shows(m, x, y, r, px_per_point).0)) {
+        let limit =
+            if before + list.len() < ask_from { usize::MAX } else { room.get_or_insert_with(obstacle_limit).saturating_sub(before) };
+        if !cells.add(list, Obstacle { owner: (lid, u64::MAX), x, y, r, weight }, limit) {
+            left += 1;
+        }
+    }
+    if left > 0 {
+        approximations::obstacles_left_out(&layer.name, left);
+    }
+}
+
 /// How far a marker reaches from its point, in points at its own size, as it is drawn: to its
 /// outline for a plain marker (an image that draws has none, and one that doesn't falls back to
 /// the circle, which does), by its marks when it has some. None where it shows nothing, so is in
 /// no label's way.
-fn marker_obstacle_reach(sym: &Symbol, marks: &[LineStroke], px_per_point: f32) -> Option<f32> {
+pub(crate) fn marker_obstacle_reach(sym: &Symbol, marks: &[LineStroke], px_per_point: f32) -> Option<f32> {
     if !marks.is_empty() {
         return Some(point_marks::reach(sym, marks));
     }
@@ -20893,6 +21053,8 @@ mod heat_tests;
 
 #[cfg(test)]
 mod cluster_tests;
+#[cfg(test)]
+mod displacement_tests;
 
 #[cfg(test)]
 mod budget_tests;

@@ -3468,6 +3468,18 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
                 "the layer's point clusters, which its renderer takes the place of: its points drawn one by one with the style's symbols",
             );
         }
+        if style.heat_replaces_displacement(l) {
+            report.approximated(
+                name,
+                "the layer's point displacement, which the style's heat map takes the place of (its settings aren't kept)",
+            );
+        }
+        if style.replaces_displacement(l) {
+            report.approximated(
+                name,
+                "the layer's point displacement, which its renderer takes the place of: its points drawn where they are with the style's symbols",
+            );
+        }
         style.apply(l);
         check_fields(l, name, &style.rules, style.categories_by.as_ref(), &style.bool_classes, report);
         if style.diagram.is_some() {

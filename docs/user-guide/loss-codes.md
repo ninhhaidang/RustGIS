@@ -420,6 +420,12 @@ The map drew a sample of the features in view.
 
 **What to do:** Zoom in to see all features.
 
+### `approximated.grouping` { #approximated.grouping }
+
+Some points of a clustered or displaced layer were drawn alone at their own place, because a view groups only as many points as memory allows.
+
+**What to do:** Filter or clip the layer to fewer points, or turn on the map's View Clipping so that only points near the view are grouped.
+
 ### `approximated.resolution` { #approximated.resolution }
 
 A page was drawn at a lower resolution than asked, because a page holds at most 12,000 pixels a side and 60 million pixels in all (25 million in the browser).

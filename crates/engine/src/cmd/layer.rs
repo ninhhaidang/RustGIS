@@ -5413,7 +5413,7 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
     for notice in crate::project::label_losses::layer_notices(text, &layer, true) {
         s.notify(notice, false);
     }
-    for (code, text) in crate::project::label_losses::shadow_notices(std::iter::once(&layer)) {
+    for (code, text) in crate::project::label_losses::effect_notices(std::iter::once(&layer)) {
         s.notify_loss(code, text);
     }
     for notice in crate::project::picture_notices([&layer], []) {

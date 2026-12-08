@@ -85,6 +85,8 @@ mod label_shrink;
 mod label_stack;
 #[path = "tests/point_clusters.rs"]
 mod point_clusters;
+#[path = "tests/point_displacement.rs"]
+mod point_displacement;
 
 #[path = "tests/scan_gps.rs"]
 mod scan_gps;

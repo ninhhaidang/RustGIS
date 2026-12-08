@@ -2406,3 +2406,38 @@ fn a_small_fill_is_judged_by_its_own_size_on_a_flat_map_and_as_drawn_on_the_glob
     let kept = held(&gathered(&mut m, &v, v));
     assert!(matches!(kept.as_slice(), [o] if o.r < FILL_CELL / 2.0), "one box as drawn: {kept:?}");
 }
+
+/// A displaced point's symbol keeps labels off where it is drawn, not where its point is (#882
+/// piece 8c).
+#[test]
+fn a_displaced_points_symbol_is_an_obstacle_where_it_is_drawn() {
+    use rustgis_map::effects::{Aggregation, Displacement, Placement, displaced_layout};
+    let (mut m, _) = town();
+    let v = view();
+    let free_label = label_of(&render(&mut m.clone(), &v).unwrap()).unwrap();
+    let spot = (free_label.center_x(), free_label.y);
+    // Two points together, the first of them drawn below their middle, on the label's middle.
+    let d = Displacement { distance: 20.0, centre: None, ring: None, gap: 10.0, ..Displacement::default() };
+    let id = points(&mut m, "hospitals", &[]);
+    let size = f64::from(m.layer_mut(id).unwrap().symbol(0).size);
+    let off = displaced_layout(2, size, 0.0, 10.0, Placement::Ring).offsets[0];
+    let middle = at(&v, (spot.0 - off.0 as f32, spot.1 - off.1 as f32));
+    let l = m.layer_mut(id).unwrap();
+    for _ in 0..2 {
+        l.dataset.push(Some(Geometry::Point(middle)), vec![Value::Null]);
+    }
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 10;
+    l.aggregation = Some(Aggregation { displacement: Some(d), ..Aggregation::bins(true, 24.0) });
+    let r = render(&mut m, &v).unwrap();
+    assert!(!covers(&r, spot), "{:?} over the symbol at {spot:?}", label_of(&r).map(|l| (l.x, l.y)));
+    // Masked to a strip away from it, the symbol isn't shown, and keeps the label off no more.
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring: Vec<Coord> = [(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0), (10.0, 10.0)].map(|p| at(&v, p)).to_vec();
+    d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    let r = render(&mut m, &v).unwrap();
+    assert!(covers(&r, spot), "masked away, {:?} not at {spot:?}", label_of(&r).map(|l| (l.x, l.y)));
+}

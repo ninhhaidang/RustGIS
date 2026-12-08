@@ -531,6 +531,20 @@ pub(crate) fn shadow_not_stood_up(name: &str) {
     note(format!("{name} shadow tilted"), format!("{name}: its extrusions cast no drop shadow in a tilted view; the flat map draws it"));
 }
 
+/// Layer `name`'s clusters or displaced groups (#882 piece 8c) left `n` of its points ungrouped,
+/// drawn alone at their own place, as a frame's grouping holds only as many as memory allows.
+pub(crate) fn grouping_left_out(name: &str, n: usize) {
+    if n > 0 {
+        note_loss(
+            format!("{name}\0grouping"),
+            LossCode::ApproximatedGrouping,
+            format!(
+                "{name}: {n} of its points aren't clustered or displaced but drawn at their own place, as a frame groups only as many points as memory allows; filter or clip the layer to fewer points to group them all"
+            ),
+        );
+    }
+}
+
 /// What a block diagram's walls drew of walls layer `name`: `n` of the polygons along them fill
 /// with a gradient or shapeburst, which walls don't draw.
 pub(crate) fn walls_left_plain(name: &str, n: usize) {

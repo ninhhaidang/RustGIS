@@ -178,7 +178,7 @@ fn hand_edited_clusters_out_of_range_are_said_on_open() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../schema/fixtures/point_clusters.rgis")).unwrap();
     let said = |text: &serde_json::Value| -> Vec<String> {
         let mut p = Project::from_json(&text.to_string()).unwrap();
-        p.take_read_notices(&crate::project::ALL_PARTS).into_iter().map(|n| n.text.english()).collect()
+        p.take_read_notices(&crate::project::ALL_PARTS).into_iter().map(|n| format!("{:?}: {}", n.loss, n.text.english())).collect()
     };
     assert!(!said(&fixture).iter().any(|t| t.contains("clusters' distance")));
     let mut text = fixture.clone();
@@ -190,5 +190,9 @@ fn hand_edited_clusters_out_of_range_are_said_on_open() {
         .expect("a clustered layer in the fixture");
     layer["aggregation"]["cluster"]["distance"] = json!(5000.0);
     let said = said(&text);
-    assert!(said.iter().any(|t| t.contains("clusters' distance or symbol size is out of range")), "{said:?}");
+    // A loss, coded as one, for --strict, Python and MCP.
+    assert!(
+        said.iter().any(|t| t.starts_with("Some(ChangedRepaired)") && t.contains("clusters' distance or symbol size is out of range")),
+        "{said:?}"
+    );
 }

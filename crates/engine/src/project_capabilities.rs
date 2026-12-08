@@ -540,6 +540,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-obstacles", command_sets_obstacles),
     (super::HEAT_MAP, command_draws_heat_map),
     (super::POINT_CLUSTERS, command_draws_clusters),
+    (super::POINT_DISPLACEMENT, command_displaces),
     ("label-clearance", command_clears_labels),
     ("label-duplicates", command_removes_duplicate_labels),
     ("label-stack", command_stacks_labels),
@@ -2621,6 +2622,16 @@ fn command_draws_clusters(id: &str, params: &Value) -> bool {
     }
 }
 
+/// A saved `layer.aggregation` that draws points displaced (#882 piece 8c): an older reader refuses
+/// the shape, so the command would fail there.
+fn command_displaces(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.aggregation" => params.get("shape").and_then(Value::as_str) == Some("displacement"),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_displaces)),
+        _ => false,
+    }
+}
+
 /// Whether a line layer's widths come from a field (#3684), which an older reader would keep
 /// unused. A mapping kept unused here too (a layer of graphics) draws alike in both.
 fn sizes_lines(layer: &Layer) -> bool {
@@ -2637,6 +2648,12 @@ fn heat_map(layer: &Layer) -> bool {
 /// apply (a layer that isn't of points), since an older reader would save it as bins.
 fn clusters(layer: &Layer) -> bool {
     layer.aggregation.as_ref().is_some_and(|a| a.cluster.is_some())
+}
+
+/// Whether a layer is set to be drawn displaced (#882 piece 8c), kept even where it doesn't apply,
+/// as [`clusters`] is.
+fn displaced(layer: &Layer) -> bool {
+    layer.aggregation.as_ref().is_some_and(|a| a.displacement.is_some())
 }
 
 fn has_lidar_crs_override(layer: &Layer) -> bool {
@@ -2661,6 +2678,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
         (heat_map(layer), super::HEAT_MAP),
         (clusters(layer), super::POINT_CLUSTERS),
+        (displaced(layer), super::POINT_DISPLACEMENT),
         (layer.has_picture_markers(), "picture-markers"),
         (layer.any_picture(svg_picture), "svg-markers"),
         (zarr_window(layer), "zarr-window"),
@@ -2726,6 +2744,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut adapt = false;
     let mut heat = false;
     let mut clustered = false;
+    let mut displacing = false;
     let mut texture = false;
     for map in maps {
         style_file |= map.tiles.iter().any(|t| t.kind == rustgis_map::tiles::TileKind::Style && t.local_file().is_some());
@@ -2782,6 +2801,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         widths |= map.layers.iter().any(sizes_lines);
         heat |= map.layers.iter().any(heat_map);
         clustered |= map.layers.iter().any(clusters);
+        displacing |= map.layers.iter().any(displaced);
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
         svg |= map.layers.iter().any(|layer| layer.any_picture(svg_picture));
         zarr |= map.layers.iter().any(zarr_window);
@@ -2823,6 +2843,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (widths, super::LINE_WIDTH_BY_CAPABILITY),
         (heat, super::HEAT_MAP),
         (clustered, super::POINT_CLUSTERS),
+        (displacing, super::POINT_DISPLACEMENT),
         (pictures, "picture-markers"),
         (svg, "svg-markers"),
         (zarr, "zarr-window"),
@@ -4281,6 +4302,7 @@ mod tests {
             (&["label-obstacles"], "labels.placement", json!({"obstacleWeight": 9})),
             (&[crate::project::HEAT_MAP], "layer.aggregation", json!({"shape": "heatmap"})),
             (&[crate::project::POINT_CLUSTERS], "layer.aggregation", json!({"shape": "cluster"})),
+            (&[crate::project::POINT_DISPLACEMENT], "layer.aggregation", json!({"shape": "displacement"})),
             (&["unique-keep-order"], "style.add", json!({"text": kept_order_style()})),
             (&["label-clearance"], "labels.placement", json!({"clearance": 9})),
             (&["label-duplicates"], "labels.placement", json!({"removeDuplicates": 20})),

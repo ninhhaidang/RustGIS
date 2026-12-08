@@ -106,7 +106,7 @@ fn a_raster_layers_saved_shadow_is_said() {
     s.map_mut().layer_mut(dem).unwrap().shadow = Some(DropShadow::default());
     let name = s.map().layer(dem).unwrap().name.clone();
     let said: Vec<_> =
-        crate::project::label_losses::shadow_notices(s.map().layers.iter()).into_iter().map(|(code, t)| (code, t.english())).collect();
+        crate::project::label_losses::effect_notices(s.map().layers.iter()).into_iter().map(|(code, t)| (code, t.english())).collect();
     let want = format!(
         "1 layer(s) ('{name}'): a raster layer casts no drop shadow, so the one saved with it isn't drawn (layer.shadow with \"off\": true clears it)"
     );
@@ -207,7 +207,7 @@ fn a_shadow_notice_of_many_layers_translates_how_many_more() {
             l
         })
         .collect();
-    let said = crate::project::label_losses::shadow_notices(layers.iter());
+    let said = crate::project::label_losses::effect_notices(layers.iter());
     let [(code, text)] = said.as_slice() else { panic!("one notice: {said:?}") };
     assert_eq!(*code, LossCode::ChangedRepaired);
     let want = "4 layer(s) ('A', 'B', 'C' and 1 more): the drop shadow's offset, blur or opacity is out of range, so it is drawn held to its range (the next change to the shadow keeps that)";

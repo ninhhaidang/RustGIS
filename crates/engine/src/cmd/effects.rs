@@ -3,7 +3,9 @@
 //! shadows.
 
 use rustgis_data::GeometryType;
-use rustgis_map::effects::{Aggregation, Blend, Cluster, DisplayFilter, DropShadow, Extrusion, HeatMap, ValueMask};
+use rustgis_map::effects::{
+    Aggregation, Blend, Cluster, Displacement, DisplayFilter, DropShadow, Extrusion, HeatMap, Placement, ValueMask,
+};
 use serde_json::{Value, json};
 
 use super::layer::with;
@@ -159,6 +161,56 @@ fn cluster(p: &Value, mut c: Cluster) -> Result<Cluster, String> {
     }
     c.check()?;
     Ok(c)
+}
+
+/// A displacement setting from `layer.aggregation`'s keys, each left out keeping `d`'s (#882
+/// piece 8c).
+fn displacement(p: &Value, mut d: Displacement) -> Result<Displacement, String> {
+    // Opened out of range (edited by hand): it starts from what it draws with.
+    (d.distance, d.ring_width, d.gap, d.centre_size) = d.drawn();
+    let number = |k: &str| p.get(k).filter(|v| !v.is_null()).map(|v| v.as_f64().ok_or(format!("{k} is a number of points")));
+    if let Some(v) = number("distance") {
+        d.distance = v?;
+    }
+    if let Some(v) = number("ringWidth") {
+        d.ring_width = v?;
+    }
+    if let Some(v) = number("gap") {
+        d.gap = v?;
+    }
+    if let Some(v) = number("centerSize") {
+        d.centre_size = v?;
+    }
+    match p.get("placement").filter(|v| !v.is_null()) {
+        None => {}
+        Some(v) => {
+            d.placement = match v.as_str() {
+                Some("ring") => Placement::Ring,
+                Some("rings") => Placement::Rings,
+                Some("grid") => Placement::Grid,
+                _ => return Err("placement is \"ring\", \"rings\" or \"grid\"".into()),
+            }
+        }
+    }
+    // A colour, true for the default's, or false or null for none.
+    let colour = |k: &str, v: &Value, default: Option<rustgis_map::Rgba>, current: Option<rustgis_map::Rgba>| match v {
+        Value::Null | Value::Bool(false) => Ok(None),
+        Value::Bool(true) => Ok(current.or(default)),
+        v => v
+            .as_str()
+            .and_then(rustgis_map::Rgba::from_hex)
+            .map(Some)
+            .ok_or(format!("{k} is a colour (#RRGGBB or #RRGGBBAA), true, or false or null for none")),
+    };
+    let start = Displacement::default();
+    if let Some(v) = p.get("ring") {
+        d.ring = colour("ring", v, start.ring, d.ring)?;
+    }
+    if let Some(v) = p.get("center") {
+        d.centre = colour("center", v, start.centre, d.centre)?;
+    }
+    d.check()?;
+    Ok(d)
 }
 
 /// The heat map `layer.aggregation` sets on layer `id`: `heat` (the layer's current one, else
@@ -349,20 +401,24 @@ pub fn commands() -> Vec<C> {
             }
             let current = s.map().layer(id).and_then(|l| l.aggregation.clone());
             if p.get("shape").is_some_and(|v| !v.is_null() && !v.is_string()) {
-                return Err("shape is \"hexagon\", \"square\", \"heatmap\", \"cluster\" or \"none\"".into());
+                return Err("shape is \"hexagon\", \"square\", \"heatmap\", \"cluster\", \"displacement\" or \"none\"".into());
             }
             // A key the chosen shape doesn't take is refused, changing nothing.
             let given = |keys: &[&'static str]| keys.iter().copied().filter(|k| p.get(*k).is_some_and(|v| !v.is_null())).collect::<Vec<_>>();
             const HEAT: [&str; 5] = ["radius", "radiusUnit", "weight", "max", "ramp"];
-            const CLUSTER: [&str; 5] = ["distance", "symbolSize", "fill", "outline", "count"];
+            // Clusters' own keys, displacement's own, and the distance both take.
+            const CLUSTER: [&str; 4] = ["symbolSize", "fill", "outline", "count"];
+            const DISPLACE: [&str; 6] = ["placement", "ring", "ringWidth", "gap", "center", "centerSize"];
+            const DISTANCE: [&str; 1] = ["distance"];
             let (wrong, shape) = match ps(p, "shape") {
-                Some("heatmap") => (given(&[&["size"][..], &CLUSTER].concat()), "a heat map doesn't"),
-                Some("hexagon" | "square") => (given(&[HEAT, CLUSTER].concat()), "bins don't"),
-                Some("cluster") => (given(&[&["size"][..], &HEAT].concat()), "clusters don't"),
-                // Aggregation off (or "shape" left out, which turns it off) takes no heat map or
-                // cluster key. `size` stays ignored there: the menu sent it with "none" before heat
-                // maps, so saved steps and scripts carry it.
-                Some("none") | None => (given(&[HEAT, CLUSTER].concat()), "no aggregation doesn't"),
+                Some("heatmap") => (given(&[&["size"][..], &CLUSTER, &DISPLACE, &DISTANCE].concat()), "a heat map doesn't"),
+                Some("hexagon" | "square") => (given(&[&HEAT[..], &CLUSTER, &DISPLACE, &DISTANCE].concat()), "bins don't"),
+                Some("cluster") => (given(&[&["size"][..], &HEAT, &DISPLACE].concat()), "clusters don't"),
+                Some("displacement") => (given(&[&["size"][..], &HEAT, &CLUSTER].concat()), "displacement doesn't"),
+                // Aggregation off (or "shape" left out, which turns it off) takes no heat map,
+                // cluster or displacement key. `size` stays ignored there: the menu sent it with
+                // "none" before heat maps, so saved steps and scripts carry it.
+                Some("none") | None => (given(&[&HEAT[..], &CLUSTER, &DISPLACE, &DISTANCE].concat()), "no aggregation doesn't"),
                 _ => (Vec::new(), ""),
             };
             if !wrong.is_empty() {
@@ -380,9 +436,23 @@ pub fn commands() -> Vec<C> {
                     Some(Aggregation { heat: Some(heat), ..Aggregation::bins(hexagons, size) })
                 }
                 Some("cluster") => {
-                    let start = current.as_ref().and_then(|a| a.cluster.clone()).unwrap_or_default();
+                    // From the displaced points' distance when switching from them, as the other way.
+                    let from_displaced = |d: &Displacement| Cluster { distance: d.distance, ..Cluster::default() };
+                    let start = current.as_ref().and_then(|a| a.cluster.clone().or_else(|| a.displacement.as_ref().map(from_displaced)));
+                    let start = start.unwrap_or_default();
                     let (hexagons, size) = current.as_ref().map_or((true, 24.0), |a| (a.hexagons, a.size));
                     Some(Aggregation { cluster: Some(cluster(p, start)?), ..Aggregation::bins(hexagons, size) })
+                }
+                Some("displacement") => {
+                    // From the clusters' distance when switching from them, as QGIS keeps it.
+                    let start = current.as_ref().and_then(|a| {
+                        a.displacement
+                            .clone()
+                            .or_else(|| a.cluster.as_ref().map(|c| Displacement { distance: c.distance, ..Displacement::default() }))
+                    });
+                    let (hexagons, size) = current.as_ref().map_or((true, 24.0), |a| (a.hexagons, a.size));
+                    let next = displacement(p, start.unwrap_or_default())?;
+                    Some(Aggregation { displacement: Some(next), ..Aggregation::bins(hexagons, size) })
                 }
                 Some(o) => return Err(format!("unknown aggregation shape '{o}'")),
             };
@@ -399,7 +469,7 @@ pub fn commands() -> Vec<C> {
         .effects(crate::policy::Effects::NONE)
         .when(need_feature_layer)
         .params(
-            r#"{"layer"?, "shape": "hexagon"|"square"|"heatmap"|"cluster"|"none", "size"?: points (bins: 4 to 400, default 24), "distance"?: points (cluster: how near on the page a point must lie to a cluster's first point, across and down, to join it; 1 to 200, default 8.5, QGIS's 3 mm), "symbolSize"?: points (cluster: its circle's diameter; 4 to 100, default 11.3, QGIS's 4 mm), "fill"?: colour|null (cluster: its circle's fill; null: its points' own colour where they all have one, else the layer's first symbol's), "outline"?: colour (cluster: its circle's outline, default #232323), "count"?: colour|bool|null (cluster: the colour the number of its points is written in, default white; false or null: none), "radius"?: (heatmap: the kernel's radius; 1 to 200 points, or 0.01 to 1000000 metres; default 20 points), "radiusUnit"?: "points"|"metres" (heatmap: points stay the same size on the screen at every zoom, metres cover the same ground), "weight"?: expression|null (heatmap: each point's weight, in the language of queries: a numeric field's name, quoted when it holds a space ("\"Pop total\""), or an expression of fields; a weight that gives no number for any point is refused (said instead on a layer too large to read whole); a point whose weight is no number, or below 0, adds nothing; null: 1 each), "max"?: number|null (heatmap: the density drawn at the ramp's end, a lone point of weight 1 giving 1 at its centre; null: the densest place in the view), "ramp"?: colour ramp name (heatmap: default Inferno)} (heatmap and cluster: a key left out keeps the layer's current setting, except that "radiusUnit" given without "radius" and changing the unit takes that unit's default radius (20 points or 1000 metres), and a stored value out of range (a file edited by hand) is saved as drawn: a radius, distance or symbolSize held to its range, a maximum not above 0 as null; "shape" left out removes the aggregation; a key of another shape (bins' "size", a heat map's or clusters' keys, which "none" or no "shape" doesn't take either), given other than null, is refused)"#,
+            r#"{"layer"?, "shape": "hexagon"|"square"|"heatmap"|"cluster"|"displacement"|"none", "size"?: points (bins: 4 to 400, default 24), "distance"?: points (cluster and displacement: how near on the page a point must lie to a group's first point, across and down, to join it; 1 to 200, default 8.5, QGIS's 3 mm), "placement"?: "ring"|"rings"|"grid" (displacement: a group's points on one ring around its middle, on rings around its center symbol, or on a grid; default "ring"), "ring"?: colour|bool|null (displacement: the ring's, or a grid's lines', colour, default #7d7d7d; true: shown, in that colour when it was off; false or null: none), "ringWidth"?: points (displacement: 0 to 20, default 1.1, QGIS's 0.4 mm), "gap"?: points (displacement: more room between the middle and the ring, or between a grid's places; 0 to 100, default 0), "center"?: colour|bool|null (displacement: the center symbol's fill, a circle at the group's middle, default red; true: shown, in red when it was off; false or null: none), "centerSize"?: points (displacement: the center symbol's diameter, 0 to 100, default 5.7, QGIS's 2 mm), "symbolSize"?: points (cluster: its circle's diameter; 4 to 100, default 11.3, QGIS's 4 mm), "fill"?: colour|null (cluster: its circle's fill; null: its points' own colour where they all have one, else the layer's first symbol's), "outline"?: colour (cluster: its circle's outline, default #232323), "count"?: colour|bool|null (cluster: the colour the number of its points is written in, default white; false or null: none), "radius"?: (heatmap: the kernel's radius; 1 to 200 points, or 0.01 to 1000000 metres; default 20 points), "radiusUnit"?: "points"|"metres" (heatmap: points stay the same size on the screen at every zoom, metres cover the same ground), "weight"?: expression|null (heatmap: each point's weight, in the language of queries: a numeric field's name, quoted when it holds a space ("\"Pop total\""), or an expression of fields; a weight that gives no number for any point is refused (said instead on a layer too large to read whole); a point whose weight is no number, or below 0, adds nothing; null: 1 each), "max"?: number|null (heatmap: the density drawn at the ramp's end, a lone point of weight 1 giving 1 at its centre; null: the densest place in the view), "ramp"?: colour ramp name (heatmap: default Inferno)} (heatmap, cluster and displacement: a key left out keeps the layer's current setting (displacement switched to from clusters starts from their distance), except that "radiusUnit" given without "radius" and changing the unit takes that unit's default radius (20 points or 1000 metres), and a stored value out of range (a file edited by hand) is saved as drawn: a radius, distance, symbolSize, ringWidth, gap or centerSize held to its range, a maximum not above 0 as null; "shape" left out removes the aggregation; a key of another shape (bins' "size", a heat map's, clusters' or displacement's keys, which "none" or no "shape" doesn't take either), given other than null, is refused)"#,
         ),
         C::new("layer.extrusion", "Layer Extrusion", "Style › Extrusion", extrusion)
             .roles(&[])

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use crate::Canvas;
 use rustgis_data::{Dataset, Geometry};
 use rustgis_map::effects::{Aggregation, ClusterGrouping, Extrusion, ExtrusionColumns, HeatMap};
-use rustgis_map::{Ramp, Rgba, Symbol};
+use rustgis_map::{LineStroke, Ramp, Rgba, Symbol};
 use tiny_skia::{FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, PixmapPaint, Point, SpreadMode, Stroke, Transform};
 
 use crate::{Ctx, View, paint};
@@ -116,6 +116,82 @@ impl AggregationBins {
     }
 }
 
+/// The memory a layer's grouping (clusters or displacement) holds while the frame draws it, and
+/// its limit: a layer read in parts keeps every part's groups (and a displaced layer every grouped
+/// point) until the last part is in, so past the limit, sized as memory allows
+/// ([`rustgis_data::memory::planned`]), a point that would start a group, or a displaced point,
+/// isn't grouped but drawn alone at its own place, and the layer says how many
+/// ([`crate::approximations::grouping_left_out`]). A cluster's point that joins a group there is
+/// takes nothing more, and still joins it.
+#[derive(Default)]
+pub(crate) struct GroupingRoom {
+    /// Bytes held: [`GROUP_BYTES`] a group, and a displaced point's [`DISPLACED_POINT_BYTES`]
+    /// and style's own.
+    held: usize,
+    /// The bytes it may hold, asked of the system once it holds [`GROUPING_FLOOR`].
+    limit: Option<usize>,
+    /// The points left ungrouped.
+    left_out: usize,
+}
+
+/// The bytes a layer's grouping may hold whatever memory is free: about a million points.
+const GROUPING_FLOOR: usize = 112 << 20;
+
+/// What grouping holds for a group: its record, its cell and chain (about 80 bytes) and a
+/// cluster's colour and selection, with room for its lists' growth.
+pub(crate) const GROUP_BYTES: usize = 128;
+
+/// What a displaced point holds: its group, style and selection (12 bytes), with room for the
+/// list's growth.
+pub(crate) const DISPLACED_POINT_BYTES: usize = 24;
+
+impl GroupingRoom {
+    /// Whether `bytes` more fit.
+    fn fits(&mut self, bytes: usize) -> bool {
+        let held = self.held.saturating_add(bytes);
+        held <= grouping_check_from() || held <= *self.limit.get_or_insert_with(grouping_limit)
+    }
+
+    /// Counts `bytes` as held.
+    fn hold(&mut self, bytes: usize) {
+        self.held = self.held.saturating_add(bytes);
+    }
+
+    /// Counts a point left out.
+    fn leave_out(&mut self) {
+        self.left_out = self.left_out.saturating_add(1);
+    }
+
+    /// The points left ungrouped.
+    pub fn left_out(&self) -> usize {
+        self.left_out
+    }
+}
+
+/// The bytes a grouping holds before it asks the system what memory is left. (A test sets it.)
+fn grouping_check_from() -> usize {
+    #[cfg(test)]
+    if let Some(n) = GROUPING_LIMIT.with(std::cell::Cell::get) {
+        return n;
+    }
+    GROUPING_FLOOR
+}
+
+/// The bytes a grouping may hold, as the memory left allows.
+fn grouping_limit() -> usize {
+    #[cfg(test)]
+    if let Some(n) = GROUPING_LIMIT.with(std::cell::Cell::get) {
+        return n;
+    }
+    rustgis_data::memory::planned(GROUPING_FLOOR, usize::MAX, 1)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bytes a grouping may hold, set for a test.
+    pub(crate) static GROUPING_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// A layer's points grouped into clusters as they are drawn (#882 piece 8c), with
 /// [`ClusterGrouping`] as the map's hit tests group them. The clusters of more than one point are
 /// drawn when all the layer's points are in; a point alone is drawn by the layer itself, with its
@@ -130,6 +206,8 @@ pub(crate) struct ClusterGroups {
     /// any of them is selected.
     fills: Vec<Option<Rgba>>,
     selected: Vec<bool>,
+    /// What the grouping holds, and the points it left out past its limit.
+    pub room: GroupingRoom,
 }
 
 impl ClusterGroups {
@@ -154,8 +232,10 @@ impl ClusterGroups {
             self.plane = plane.cloned();
         }
         let grouping = self.grouping.get_or_insert_with(|| ClusterGrouping::new(distance));
-        // The cluster each of the chunk's points went to, to leave out those not alone.
-        let mut joined: Vec<(usize, usize)> = Vec::new();
+        // The row of each cluster this chunk started while it is alone: left out once another
+        // point joins it. (Kept by cluster started, which the grouping's limit bounds, rather
+        // than by point.)
+        let mut alone: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         for (row, g) in geoms.iter().enumerate() {
             let Some(c) = g.and_then(rustgis_map::effects::cluster_point) else { continue };
             let Some(c) = (match &self.plane {
@@ -164,25 +244,37 @@ impl ClusterGroups {
             }) else {
                 continue;
             };
-            if rows.get(row) != Some(&true) {
+            if rows.get(row) != Some(&true) || !c.is_finite() {
                 continue;
             }
-            let Some(k) = grouping.add(c.x, c.y) else { continue };
+            // A point that would start a cluster past the limit is left out; one joining a
+            // cluster there is takes nothing more.
+            let may_start = self.room.fits(GROUP_BYTES);
+            let Some(k) = grouping.join(c.x, c.y, may_start) else {
+                self.room.leave_out();
+                continue;
+            };
             let colour = fill(row);
             if k == self.fills.len() {
+                self.room.hold(GROUP_BYTES);
                 self.fills.push(Some(colour));
                 self.selected.push(false);
-            } else if let Some(f) = self.fills.get_mut(k).filter(|f| **f != Some(colour)) {
-                *f = None;
+                alone.insert(k, row);
+            } else {
+                if let Some(f) = self.fills.get_mut(k).filter(|f| **f != Some(colour)) {
+                    *f = None;
+                }
+                // Joining: drawn in its cluster, as is the point it joined if this chunk drew it
+                // (one an earlier chunk drew alone stays drawn).
+                if let Some(r) = rows.get_mut(row) {
+                    *r = false;
+                }
+                if let Some(r) = alone.remove(&k).and_then(|first| rows.get_mut(first)) {
+                    *r = false;
+                }
             }
             if let Some(s) = self.selected.get_mut(k) {
                 *s |= selected(row);
-            }
-            joined.push((row, k));
-        }
-        for (row, k) in joined {
-            if grouping.groups().get(k).is_some_and(|g| g.count > 1) {
-                rows[row] = false;
             }
         }
     }
@@ -215,6 +307,236 @@ impl ClusterGroups {
             if let Some(colour) = c.count {
                 let text = gr.count.to_string();
                 crate::text::text_turned_at(pm, &text, x, y, (0.8 * size) as f32 * 1.33 * ctx.ppp, colour, turn);
+            }
+        }
+    }
+}
+
+/// A layer's points drawn apart around their group's middle (#882 piece 8c), grouped with
+/// [`ClusterGrouping`] as clusters are and as the map's hit tests group them: each point of a
+/// group of more than one is drawn with its own symbol at its place in [`displaced_layout`], over
+/// the ring (or a grid's lines) and the centre symbol, once all the layer's points are in. A
+/// point alone is drawn by the layer itself.
+#[derive(Default)]
+pub(crate) struct DisplacedGroups {
+    grouping: Option<ClusterGrouping>,
+    /// As [`ClusterGroups`]' plane: the flat map's projection on the globe.
+    plane: Option<rustgis_map::projection::Flat>,
+    /// Each point grouped, in the order added (alone too, as a later point may join it): its group,
+    /// its style (in `styles`) and whether it is selected. 12 bytes a point; a style is kept once
+    /// for points that share one of the latest few kept ([`DISPLACED_STYLE_LOOKBACK`]).
+    points: Vec<(u32, u32, bool)>,
+    /// The points' styles: symbol, marks, turn (radians) and the size laid out by (points).
+    styles: Vec<(Symbol, Vec<LineStroke>, f32, f32)>,
+    /// The largest size laid out by of all `styles`, and how far any one's marks reach beyond its
+    /// place (points): kept as styles are added, so a frame needn't go over them all.
+    largest: f64,
+    marks: f32,
+    /// What the grouping holds, and the points it left out past its limit.
+    pub room: GroupingRoom,
+}
+
+/// How many of the latest styles a point's is looked for among before it is kept anew: a layer
+/// of a few classes finds its own at once, one styled point by point keeps a style a point.
+const DISPLACED_STYLE_LOOKBACK: usize = 16;
+
+impl DisplacedGroups {
+    /// Groups a chunk's drawn points (`rows`) at `distance` in the map's coordinates, as
+    /// [`ClusterGroups::add`] does: each point that joins another is left out of `rows`, to be
+    /// drawn displaced. `style` gives a row's symbol, marks, turn and the size it is laid out by
+    /// (its symbol's in the view shown), `selected` whether it is selected. Returns the rows left
+    /// out, ascending.
+    pub fn add(
+        &mut self,
+        geoms: &[Option<&Geometry>],
+        rows: &mut [bool],
+        distance: f64,
+        plane: Option<&rustgis_map::projection::Flat>,
+        style: impl Fn(usize) -> (Symbol, Vec<LineStroke>, f32, f32),
+        selected: impl Fn(usize) -> bool,
+    ) -> Vec<usize> {
+        if self.grouping.is_none() {
+            self.plane = plane.cloned();
+        }
+        let grouping = self.grouping.get_or_insert_with(|| ClusterGrouping::new(distance));
+        let mut joined: Vec<(usize, usize)> = Vec::new();
+        for (row, g) in geoms.iter().enumerate() {
+            let Some(c) = g.and_then(rustgis_map::effects::cluster_point) else { continue };
+            let Some(c) = (match &self.plane {
+                Some(f) => f.forward_checked(c),
+                None => Some(c),
+            }) else {
+                continue;
+            };
+            if rows.get(row) != Some(&true) || !c.is_finite() {
+                continue;
+            }
+            let st = style(row);
+            let from = self.styles.len().saturating_sub(DISPLACED_STYLE_LOOKBACK);
+            let found = self.styles.iter().skip(from).position(|s| *s == st);
+            let style_bytes = if found.is_some() { 0 } else { std::mem::size_of_val(&st) + std::mem::size_of::<LineStroke>() * st.1.len() };
+            // Each point is kept (a later one may join it): past the limit, one that doesn't fit
+            // with its style, or with a group it would start, is left out.
+            let point_bytes = DISPLACED_POINT_BYTES + style_bytes;
+            let groups_before = grouping.groups().len();
+            let joined_k =
+                if self.room.fits(point_bytes) { grouping.join(c.x, c.y, self.room.fits(point_bytes + GROUP_BYTES)) } else { None };
+            let Some(k) = joined_k else {
+                self.room.leave_out();
+                continue;
+            };
+            self.room.hold(point_bytes + if grouping.groups().len() > groups_before { GROUP_BYTES } else { 0 });
+            let at = match found {
+                Some(i) => from + i,
+                None => {
+                    self.largest = self.largest.max(f64::from(st.3).max(0.0));
+                    self.marks = self.marks.max(crate::point_marks::reach(&st.0, &st.1));
+                    self.styles.push(st);
+                    self.styles.len() - 1
+                }
+            };
+            let (Ok(k32), Ok(at)) = (u32::try_from(k), u32::try_from(at)) else { continue };
+            self.points.push((k32, at, selected(row)));
+            joined.push((row, k));
+        }
+        let mut moved = Vec::new();
+        for (row, k) in joined {
+            if grouping.groups().get(k).is_some_and(|g| g.count > 1) {
+                rows[row] = false;
+                moved.push(row);
+            }
+        }
+        moved
+    }
+
+    /// Draws the groups of more than one point as `d` sets them, on the page as QGIS draws them
+    /// (not turned with a turned view: the layout is turned by `turn`, radians clockwise, to stand
+    /// upright in it, where the map's hit tests find it): the ring or the grid's lines, the centre
+    /// symbol and each point's own symbol at its place, ringed in the selection's colour when it is
+    /// selected. The places are `stretch` times as far apart in `ctx`'s pixels as on the page: a
+    /// tilted view's band drawn at a scale of its own puts them where they are shown, and clicked.
+    /// Each point's symbol as drawn goes to `obstacles`, when given, as labels keep off it: where
+    /// it is (logical pixels) and how far its ink reaches (points, at its size factor).
+    pub fn draw(
+        &self,
+        pm: &mut Canvas,
+        ctx: &Ctx,
+        d: &rustgis_map::effects::Displacement,
+        turn: f32,
+        stretch: f32,
+        mut obstacles: Option<&mut Vec<(f32, f32, f32)>>,
+    ) {
+        let Some(grouping) = &self.grouping else { return };
+        let groups = grouping.groups();
+        // The points of groups of more than one, by group and in the order they joined it (a
+        // stable sort): 8 bytes a grouped point, none for a point alone.
+        let group_of = |i: &usize| self.points.get(*i).map_or(u32::MAX, |p| p.0);
+        let mut order: Vec<usize> =
+            (0..self.points.len()).filter(|i| groups.get(group_of(i) as usize).is_some_and(|g| g.count > 1)).collect();
+        order.sort_by_key(group_of);
+        let (_, ring_width, gap, _) = d.drawn();
+        let centre = d.drawn_centre();
+        let ppp = ctx.ppp;
+        // A pixel of the page's places in `ctx`'s pixels.
+        let place = ppp * stretch;
+        let (sin, cos) = turn.sin_cos();
+        let (w, h) = (pm.width() as f32, pm.height() as f32);
+        // The largest symbol of all, for a group's reach before its layout is worked out.
+        let largest = self.largest;
+        // How far any point's marks reach beyond its place (points), offsets and outlines included.
+        let marks = self.marks;
+        // Rings' outlines by their radius in pixels.
+        let mut rings: std::collections::HashMap<u32, Option<tiny_skia::Path>> = std::collections::HashMap::new();
+        for run in order.chunk_by(|a, b| group_of(a) == group_of(b)) {
+            let Some(g) = run.first().and_then(|i| groups.get(group_of(i) as usize)) else { continue };
+            let (mx, my) = g.middle();
+            let m = rustgis_data::Coord::new(mx, my);
+            let Some(m) = (match &self.plane {
+                Some(f) => f.inverse(m),
+                None => Some(m),
+            }) else {
+                continue;
+            };
+            let (x, y) = ctx.px(m);
+            // Off the image by more than the group and its marks can reach: nothing to draw, nor to lay out.
+            let reach = (rustgis_map::effects::displaced_reach(g.count as usize, largest, centre, gap, d.placement).max(centre / 2.0)
+                + ring_width) as f32
+                * place.max(ppp)
+                + marks * ppp
+                + 4.0;
+            if !(x.is_finite() && y.is_finite()) || x < -reach || y < -reach || x > w + reach || y > h + reach {
+                continue;
+            }
+            let members: Vec<&(u32, u32, bool)> = run.iter().filter_map(|i| self.points.get(*i)).collect();
+            let style = |p: &(u32, u32, bool)| self.styles.get(p.1 as usize);
+            let side = members.iter().filter_map(|p| style(p)).map(|(.., size)| f64::from(*size).max(0.0)).fold(0.0, f64::max);
+            let layout = rustgis_map::effects::displaced_layout(members.len(), side, centre, gap, d.placement);
+            let at = |(dx, dy): (f64, f64)| {
+                let (dx, dy) = (dx as f32 * place, dy as f32 * place);
+                (x + dx * cos - dy * sin, y + dx * sin + dy * cos)
+            };
+            if let Some(colour) = d.ring.filter(|_| ring_width > 0.0) {
+                // A ring's outline is stroked once for its radius and filled at each group's middle:
+                // stroking it anew for each group took most of a frame of many groups.
+                if let Some(r) = layout.ring {
+                    let px = (r as f32 * place).max(0.01);
+                    let outline = rings.entry(px.to_bits()).or_insert_with(|| {
+                        let circle = PathBuilder::from_circle(0.0, 0.0, px)?;
+                        circle.stroke(&Stroke { width: ring_width as f32 * ppp, ..Stroke::default() }, 1.0)
+                    });
+                    if let Some(outline) = outline {
+                        pm.fill_path(outline, &paint(colour, 1.0), FillRule::Winding, Transform::from_translate(x, y), None);
+                    }
+                }
+                let mut pb = PathBuilder::new();
+                for (a, b) in &layout.lines {
+                    if let (Some(a), Some(b)) = (layout.offsets.get(*a), layout.offsets.get(*b)) {
+                        let ((ax, ay), (bx, by)) = (at(*a), at(*b));
+                        pb.move_to(ax, ay);
+                        pb.line_to(bx, by);
+                    }
+                }
+                if let Some(path) = pb.finish() {
+                    let st = Stroke { width: ring_width as f32 * ppp, ..Stroke::default() };
+                    pm.stroke_path(&path, &paint(colour, 1.0), &st, Transform::identity(), None);
+                }
+            }
+            if let Some(fill) = d.centre.filter(|_| centre > 0.0) {
+                let s = Symbol {
+                    fill,
+                    stroke: Rgba::rgb(35, 35, 35),
+                    stroke_width: 0.0,
+                    size: centre as f32,
+                    marker: rustgis_map::Marker::Circle,
+                };
+                let _ = crate::draw_marker(pm, x, y, &s, 1.0, None, ppp);
+            }
+            for (p, off) in members.iter().zip(&layout.offsets) {
+                let Some((sym, marks, turn, _)) = style(p) else { continue };
+                let (px, py) = at(*off);
+                // Only one near enough the picture to reach a label, as the layer's other points:
+                // one further off keeps no label off, and would take the frame's room for obstacles
+                // from those that do.
+                let near = crate::LabelGrid::MARGIN * ctx.view.pixels_per_point as f32;
+                if let Some(list) = obstacles.as_deref_mut()
+                    && let Some(reach) = crate::marker_obstacle_reach(sym, marks, ppp)
+                    && px >= -near
+                    && py >= -near
+                    && px <= w + near
+                    && py <= h + near
+                {
+                    let pp = ctx.view.pixels_per_point as f32;
+                    list.push((px / pp, py / pp, reach * ppp / pp));
+                }
+                let halo = p.2.then_some(crate::SELECTION);
+                if crate::point_marks::plain(marks, *turn) && halo.is_none() {
+                    // Stamped from the sprite the layer's own points use.
+                    ctx.stamp_px(pm, px, py, sym);
+                } else if crate::point_marks::plain(marks, *turn) {
+                    let _ = crate::draw_marker(pm, px, py, sym, 1.0, halo, ppp);
+                } else {
+                    crate::point_marks::draw(pm, px, py, sym, marks, *turn, halo, ppp);
+                }
             }
         }
     }

@@ -616,12 +616,15 @@ impl Style {
         if let Some(h) = self.heat.as_ref().filter(|_| layer.geometry_type() == rustgis_data::GeometryType::Point) {
             let mut a = layer.aggregation.take().unwrap_or_else(|| crate::effects::Aggregation::bins(true, 24.0));
             a.heat = Some(h.clone());
-            // A heat map takes the clusters' place, keeping none of their settings, as
-            // `layer.aggregation` does.
+            // A heat map takes the place of clusters or displacement, keeping none of their
+            // settings, as `layer.aggregation` does.
             a.cluster = None;
+            a.displacement = None;
             layer.aggregation = Some(a);
-        } else if self.renderer.is_some() && layer.aggregation.as_ref().is_some_and(|a| a.heat.is_some() || a.cluster.is_some()) {
-            // Clusters too: in QGIS a point cluster renderer is the layer's renderer.
+        } else if self.renderer.is_some()
+            && layer.aggregation.as_ref().is_some_and(|a| a.heat.is_some() || a.cluster.is_some() || a.displacement.is_some())
+        {
+            // Clusters and displacement too: in QGIS each is the layer's renderer.
             layer.aggregation = None;
         }
     }
@@ -775,6 +778,20 @@ impl Style {
     pub fn heat_replaces_clusters(&self, layer: &crate::Layer) -> bool {
         let clustered = layer.aggregation.as_ref().is_some_and(|a| a.cluster.is_some());
         clustered && self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point
+    }
+
+    /// Whether a style applied to `layer` takes its point displacement away, as
+    /// [`Style::replaces_clusters`] asks of clusters.
+    pub fn replaces_displacement(&self, layer: &crate::Layer) -> bool {
+        let displaced = layer.aggregation.as_ref().is_some_and(|a| a.displacement.is_some() && a.heat.is_none() && a.cluster.is_none());
+        displaced && self.renderer.is_some() && !(self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point)
+    }
+
+    /// Whether a style's heat map applied to `layer` takes its point displacement away, as
+    /// [`Style::heat_replaces_clusters`] asks of clusters.
+    pub fn heat_replaces_displacement(&self, layer: &crate::Layer) -> bool {
+        let displaced = layer.aggregation.as_ref().is_some_and(|a| a.displacement.is_some());
+        displaced && self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point
     }
 
     /// Checks an applied 2.5D extrusion against the layer it went on: its height field must be

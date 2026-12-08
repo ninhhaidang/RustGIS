@@ -1377,7 +1377,8 @@
           "raster-relief-preset",
           "raster-scaled",
           "point-clusters",
-          "layout-element-anchor"
+          "layout-element-anchor",
+          "point-displacement"
         ],
         "type": "string"
       },
@@ -1566,7 +1567,8 @@
     "raster-relief-preset",
     "raster-scaled",
     "point-clusters",
-    "layout-element-anchor"
+    "layout-element-anchor",
+    "point-displacement"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2
