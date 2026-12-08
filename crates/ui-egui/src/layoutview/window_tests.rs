@@ -994,3 +994,89 @@ fn inside_the_app_a_click_on_the_selected_element_leaves_the_main_windows_pane()
     assert_eq!(h.state().layout.selected, Some(text));
     assert_eq!(h.state().ui.right, None, "its Format pane is the window's");
 }
+
+fn elements(h: &Harness<'static, RustGisApp>) -> Option<usize> {
+    let li = h.state().session.active_layout?;
+    h.state().session.project.layouts.get(li).map(|l| l.elements.len())
+}
+
+#[test]
+fn two_ctrl_d_in_a_frame_of_the_system_window_duplicate_twice() {
+    let (mut h, _) = harness(true);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    let before = elements(&h).unwrap();
+    let d = |pressed| key(Key::D, pressed, false, Modifiers::COMMAND);
+    WINDOW.with_borrow_mut(|w| w.events.extend([d(true), d(false), d(true), d(false)]));
+    steps(&mut h);
+    assert_eq!(elements(&h), Some(before + 2), "one copy for each press");
+}
+
+#[test]
+fn an_arrow_held_in_the_system_window_nudges_once_a_frame() {
+    let (mut h, text) = harness(true);
+    run(&mut h, "ui.layout.window", json!({"detached": true}));
+    let x = element_x(&h, text).unwrap();
+    let arrow = |pressed, repeat| key(Key::ArrowRight, pressed, repeat, Modifiers::NONE);
+    // Pressed, and repeated on the same frame: the press nudges, the repeat doesn't.
+    WINDOW.with_borrow_mut(|w| w.events.extend([arrow(true, false), arrow(true, true)]));
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + super::NUDGE_MM));
+    // Two repeats in one frame: one nudge.
+    WINDOW.with_borrow_mut(|w| w.events.extend([arrow(true, true), arrow(true, true)]));
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + 2.0 * super::NUDGE_MM));
+    WINDOW.with_borrow_mut(|w| w.events.push(arrow(false, false)));
+    steps(&mut h);
+}
+
+#[test]
+fn with_no_layout_open_the_window_is_refused_and_putting_it_back_is_taken() {
+    let (mut h, _) = harness(true);
+    run(&mut h, "layout.close", Value::Null);
+    assert_eq!(h.state().session.active_layout, None);
+    for asked in [json!({"detached": true}), Value::Null, json!({})] {
+        let done = h.state_mut().run("ui.layout.window", asked.clone());
+        assert_eq!(done.err().as_deref(), Some("Open a layout first."), "{asked}");
+        steps(&mut h);
+        assert!(!h.state().layout.window.out, "{asked}");
+    }
+    // Junk is still refused as junk.
+    let junk = h.state_mut().run("ui.layout.window", json!({"detached": 1}));
+    assert_eq!(junk.err().as_deref(), Some("\"detached\" is true or false"));
+    // A window saved out can be put back with no layout open, and so can the toggle.
+    h.state_mut().layout.window.out = true;
+    run(&mut h, "ui.layout.window", json!({"detached": false}));
+    assert!(!h.state().layout.window.out);
+    h.state_mut().layout.window.out = true;
+    run(&mut h, "ui.layout.window", Value::Null);
+    assert!(!h.state().layout.window.out, "the toggle puts it back");
+}
+
+#[test]
+fn a_window_asked_for_then_the_layout_closed_is_taken_back_by_the_toggle() {
+    let (mut h, _) = harness(true);
+    // All before a frame draws the move.
+    let app = h.state_mut();
+    app.run("ui.layout.window", json!({"detached": true})).unwrap();
+    app.run("layout.close", Value::Null).unwrap();
+    let toggled = app.run("ui.layout.window", Value::Null);
+    assert!(toggled.is_ok(), "{toggled:?}");
+    steps(&mut h);
+    assert!(!h.state().layout.window.out, "the toggle took the move back");
+}
+
+#[test]
+fn inside_the_app_an_arrow_held_on_the_layout_nudges_once_a_frame() {
+    let (mut h, text) = harness(false);
+    layout_in_use(&mut h, text);
+    let x = element_x(&h, text).unwrap();
+    let arrow = |pressed, repeat| key(Key::ArrowRight, pressed, repeat, Modifiers::NONE);
+    h.input_mut().events.extend([arrow(true, false), arrow(true, true)]);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + super::NUDGE_MM));
+    h.input_mut().events.extend([arrow(true, true), arrow(true, true)]);
+    steps(&mut h);
+    assert_eq!(element_x(&h, text), Some(x + 2.0 * super::NUDGE_MM));
+    h.event(arrow(false, false));
+    steps(&mut h);
+}

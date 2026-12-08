@@ -1364,7 +1364,8 @@ selected, the layout opens the main window's Format pane on it (once Model Desig
 the view, is closed). Clicking another map's tab leaves the layout
 open in its window; clicking the layout's tab brings the window forward. **Layout
 Window** again, or closing the window, puts it back in the view, and `ui.layout.window` does either
-(`{"detached": true}` or `{"detached": false}`; the other of the two without it). Closing the layout
+(`{"detached": true}` or `{"detached": false}`; the other of the two without it; with no layout
+open, it only puts the window back). Closing the layout
 leaves the window shut, and the next layout opened goes to it until it is put back. In the window,
 the system's or the one inside the app, Delete and Backspace delete the selected element, the arrow
 keys nudge it, F2 renames the layout, Esc stops a drawing tool, and the shortcuts with Ctrl (⌘) work

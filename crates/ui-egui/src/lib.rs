@@ -5124,10 +5124,22 @@ impl RustGisApp {
             "ui.table.window" if self.chrome.is_some() => {
                 return Err(tl!("The attribute table goes to a window of its own only in the desktop interface.").to_string());
             }
+            // With nothing to show, a window asked for would only be saved, and the next table
+            // would open in it with nothing saying why; putting it back is still taken.
+            "ui.table.window"
+                if self.session.table_layer.is_none()
+                    && self.session.table_standalone.is_none()
+                    && detach::target::<table::Window>(self, p) == Ok(true) =>
+            {
+                return Err(tl!("Open an attribute table first.").to_string());
+            }
             "ui.table.window" => detach::command::<table::Window>(self, p)?,
             // The touch interface shows a layout in its own view, with no window for it.
             "ui.layout.window" if self.chrome.is_some() => {
                 return Err(tl!("A layout goes to a window of its own only in the desktop interface.").to_string());
+            }
+            "ui.layout.window" if self.session.active_layout.is_none() && detach::target::<layoutview::Window>(self, p) == Ok(true) => {
+                return Err(tl!("Open a layout first.").to_string());
             }
             "ui.layout.window" => detach::command::<layoutview::Window>(self, p)?,
             // The Directions pane; with "from"/"to" (and "via", "mode"), opened on that route.

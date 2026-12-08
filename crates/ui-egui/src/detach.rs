@@ -139,14 +139,21 @@ pub(crate) fn viewport<P: Part>() -> ViewportId {
     ViewportId::from_hash_of(("detached_window", P::KEY))
 }
 
+/// Where `ui.<part>.window` with `params` puts the part (`true`: in its window), a move already
+/// asked for counted: `{"detached": …}`; without it, the other of the two.
+pub(crate) fn target<P: Part>(app: &RustGisApp, params: &Value) -> Result<bool, String> {
+    let w = P::state_ref(app);
+    match params.get("detached") {
+        None | Some(Value::Null) => Ok(!w.asked.unwrap_or(w.out)),
+        Some(Value::Bool(out)) => Ok(*out),
+        Some(_) => Err(tl!("\"detached\" is true or false").to_string()),
+    }
+}
+
 /// `ui.<part>.window {"detached": …}`; without it, the other of the two.
 pub(crate) fn command<P: Part>(app: &mut RustGisApp, params: &Value) -> Result<(), String> {
+    let out = target::<P>(app, params)?;
     let w = P::state(app);
-    let out = match params.get("detached") {
-        None | Some(Value::Null) => !w.asked.unwrap_or(w.out),
-        Some(Value::Bool(out)) => *out,
-        Some(_) => return Err(tl!("\"detached\" is true or false").to_string()),
-    };
     w.asked = (out != w.out).then_some(out);
     Ok(())
 }

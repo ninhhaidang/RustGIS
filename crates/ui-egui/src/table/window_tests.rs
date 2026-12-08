@@ -496,3 +496,38 @@ fn settings_left_busy_are_tried_again_as_the_app_closes() {
     let now: Value = serde_json::from_str(&stored.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).unwrap_or_default();
     assert_eq!(now["table"]["out"], json!(true));
 }
+
+#[test]
+fn with_no_table_open_the_window_is_refused_and_putting_it_back_is_taken() {
+    let (mut h, _) = harness(RustGisApp::with_sample(), true);
+    h.state_mut().session.table_layer = None;
+    steps(&mut h);
+    for asked in [json!({"detached": true}), Value::Null, json!({})] {
+        let done = h.state_mut().run("ui.table.window", asked.clone());
+        assert_eq!(done.err().as_deref(), Some("Open an attribute table first."), "{asked}");
+        steps(&mut h);
+        assert!(!h.state().table.window.out, "{asked}");
+    }
+    // Junk is still refused as junk.
+    let junk = h.state_mut().run("ui.table.window", json!({"detached": 1}));
+    assert_eq!(junk.err().as_deref(), Some("\"detached\" is true or false"));
+    h.state_mut().table.window.out = true;
+    run(&mut h, "ui.table.window", json!({"detached": false}));
+    assert!(!h.state().table.window.out);
+    h.state_mut().table.window.out = true;
+    run(&mut h, "ui.table.window", Value::Null);
+    assert!(!h.state().table.window.out, "the toggle puts it back");
+}
+
+#[test]
+fn a_window_asked_for_then_the_table_closed_is_taken_back_by_the_toggle() {
+    let (mut h, _) = harness(RustGisApp::with_sample(), true);
+    // All before a frame draws the move.
+    let app = h.state_mut();
+    app.run("ui.table.window", json!({"detached": true})).unwrap();
+    app.session.table_layer = None;
+    let toggled = app.run("ui.table.window", Value::Null);
+    assert!(toggled.is_ok(), "{toggled:?}");
+    steps(&mut h);
+    assert!(!h.state().table.window.out, "the toggle took the move back");
+}

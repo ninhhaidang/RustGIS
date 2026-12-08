@@ -1171,7 +1171,17 @@ fn nudge_keys(
             k.modifiers.matches_logically(Modifiers::NONE).then_some(NUDGE_MM)
         }
     };
-    for k in take(&mut i.events, &|k| ARROWS.contains(&k.key) && step(k).is_some() && nudges(k.pane)) {
+    let pressed = take(&mut i.events, &|k| ARROWS.contains(&k.key) && step(k).is_some() && nudges(k.pane));
+    // A held arrow's repeats nudge once a frame, and not at all on a frame it was pressed, as a
+    // shortcut's repeats run.
+    let mut repeated: Vec<Key> = pressed.iter().filter(|k| !k.repeat).map(|k| k.key).collect();
+    for k in pressed {
+        if k.repeat {
+            if repeated.contains(&k.key) {
+                continue;
+            }
+            repeated.push(k.key);
+        }
         let Some(step) = step(&k) else { continue };
         let (dx, dy) = match k.key {
             Key::ArrowLeft => (-1.0, 0.0),
@@ -1238,8 +1248,12 @@ pub(crate) fn window_shortcuts(app: &mut RustGisApp, ctx: &egui::Context, pane: 
             {
                 continue;
             }
-            if i.consume_shortcut(&KeyboardShortcut::new(b.chord.modifiers(), b.chord.key)) {
-                let id = if sketching && plain_undo(b) { SKETCH_UNDO } else { b.command.as_str() };
+            // One command for each press, as in the main window; a held key's repeats run once a
+            // frame, and not at all on a frame it was pressed.
+            let wants = |k: &KeyPress| k.key == b.chord.key && k.modifiers.matches_logically(b.chord.modifiers());
+            let pressed = crate::inuse::take_keys(app, Some(pane), &mut i.events, wants);
+            let id = if sketching && plain_undo(b) { SKETCH_UNDO } else { b.command.as_str() };
+            for _ in 0..once_a_frame(&pressed) {
                 run.push((id.to_string(), b.params.clone(), pane));
             }
         }
@@ -1274,6 +1288,16 @@ fn dialogs_up(app: &RustGisApp) -> u64 {
     let asked = (app.map.deleting.is_some(), app.mb.asking(), crate::saveprompt::waiting(app));
     (app.dialogs.open, asked, app.ui.command_search.is_some(), app.ui.backstage, app.session.opened).hash(&mut hasher);
     hasher.finish()
+}
+
+/// How many times a binding runs for the presses of its key taken in a frame of a window that
+/// holds only a part of the app: once for each press, or once for its repeats if it wasn't
+/// pressed on the frame, as [`shortcuts`] runs them.
+fn once_a_frame(pressed: &[KeyPress]) -> usize {
+    match pressed.iter().filter(|k| !k.repeat).count() {
+        0 => usize::from(!pressed.is_empty()),
+        presses => presses,
+    }
 }
 
 /// Whether a held key's repeat of a command that acts on what a click picks ([`follows_click`])
@@ -2719,6 +2743,80 @@ mod tests {
         h.step();
         h.run();
         assert_eq!(h.state().ui.right, Some(RightPane::Labeling), "the first row runs");
+    }
+
+    /// An arrow held in the attribute table, then the table closed: the key's repeats are no
+    /// pane's, so Command Search, opened while it is still held, keeps its row (#4048).
+    #[test]
+    fn an_arrow_held_in_a_closed_table_leaves_command_searchs_row() {
+        let mut app = RustGisApp::with_sample();
+        app.ui.right_open.clear();
+        app.ui.right = None;
+        app.session.table_layer = app.session.map().layer_by_name("Cities").map(|l| l.id);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).with_max_steps(64).with_step_dt(0.25).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+        crate::inuse::use_for_tests(h.state_mut(), crate::inuse::Pane::Table);
+        h.key_down(Key::ArrowDown);
+        h.run_steps(2);
+        h.state_mut().session.table_layer = None;
+        h.run_steps(2);
+        h.state_mut().ui.command_search = Some(String::new());
+        h.run_steps(3);
+        let row = |h: &egui_kittest::Harness<'static, RustGisApp>| {
+            h.ctx.data(|d| d.get_temp::<SearchCursor>(egui::Id::unique("command_search_cursor"))).map(|c| c.row)
+        };
+        let before = row(&h);
+        // Still held: a repeat.
+        h.key_down(Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(row(&h), before, "the repeat of a key held in the closed table");
+        h.key_up(Key::ArrowDown);
+        h.run_steps(2);
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+        assert_ne!(row(&h), before, "pressed again, it moves");
+    }
+
+    /// Backspace held in the attribute table, then the table closed: Command Search's text field,
+    /// focused since, isn't given its repeats; pressed again, the key is the field's.
+    #[test]
+    fn backspace_held_in_a_closed_table_leaves_command_searchs_text() {
+        let mut app = RustGisApp::with_sample();
+        app.ui.right_open.clear();
+        app.ui.right = None;
+        app.session.table_layer = app.session.map().layer_by_name("Cities").map(|l| l.id);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).with_max_steps(64).with_step_dt(0.25).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+        crate::inuse::use_for_tests(h.state_mut(), crate::inuse::Pane::Table);
+        h.key_down(Key::Backspace);
+        h.run_steps(2);
+        h.state_mut().session.table_layer = None;
+        h.run_steps(2);
+        h.state_mut().ui.command_search = Some("buffer".into());
+        h.run_steps(3);
+        // Still held: a repeat.
+        h.key_down(Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(h.state().ui.command_search.as_deref(), Some("buffer"), "the repeat of a key held in the closed table");
+        h.key_up(Key::Backspace);
+        h.run_steps(2);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(h.state().ui.command_search.as_deref(), Some("buffe"), "pressed again, it is the field's");
     }
 
     /// Ctrl (⌘) with a digit runs that row of Command Search; one past the list does nothing.
