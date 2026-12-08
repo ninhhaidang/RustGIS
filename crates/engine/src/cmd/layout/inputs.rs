@@ -84,8 +84,39 @@ pub(in crate::cmd::layout) fn series_page_inputs(input: &crate::cmd::InputContex
 }
 /// Collects only the selectors the requested surround validates, including chart field precedence.
 pub(in crate::cmd::layout) fn element_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
-    let s = input;
     let kind = ps(p, "kind").ok_or("kind is required")?;
+    let mut inputs = element_reads(input, p, kind)?;
+    let unlisted = kind == "profile"
+        || (kind == "legend" && {
+            let layout = input.project.layouts.get(index(input, p)?).ok_or("no layout")?;
+            legend_may_read_source(input, layout, frame_of(layout, p)?)
+        });
+    if !unlisted {
+        bind_picture_file(&mut inputs, p, kind == "picture")?;
+    }
+    Ok(inputs)
+}
+
+/// Binds a picture's exact path, or an empty list for an element that reads no files.
+fn bind_picture_file(inputs: &mut crate::cmd::Inputs, p: &Value, picture: bool) -> Result<(), String> {
+    let path = if picture { picture::picture_path_param(p)?.map(std::path::PathBuf::from) } else { None };
+    inputs.file_given = path.clone();
+    inputs.file_places = Some(path.into_iter().collect());
+    Ok(())
+}
+
+/// Measuring legend fit can read whole streamed layers. Leave those reads unlisted until their
+/// files can be bound. A missing frame map also leaves the files unknown.
+fn legend_may_read_source(input: &crate::cmd::InputContext<'_>, layout: &Layout, frame: u32) -> bool {
+    frame_map(input, layout, frame).ok().is_none_or(|map| {
+        map.layers
+            .iter()
+            .any(|layer| layer.source.as_ref().is_some_and(|source| source.chunk_source().is_some() || source.count_source().is_some()))
+    })
+}
+
+fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) -> Result<crate::cmd::Inputs, String> {
+    let s = input;
     // A profile reads the raster it draws (#2863 part 2).
     if kind == "profile" {
         let layout = s.project.layouts.get(index(input, p)?).ok_or("no layout")?;
@@ -248,6 +279,21 @@ pub(in crate::cmd::layout) fn add_frame_inputs(input: &crate::cmd::InputContext<
 }
 /// Records only stored references actually validated by this element update.
 pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
+    let mut inputs = update_reads(input, p)?;
+    let layout = input.project.layouts.get(index(input, p)?).ok_or("no layout")?;
+    let kind = layout.element(element_id(p)?).map(|e| &e.kind);
+    let unlisted = match kind {
+        Some(ElementKind::Profile(_)) => true,
+        Some(ElementKind::Legend { frame, .. }) => legend_may_read_source(input, layout, *frame),
+        _ => false,
+    };
+    if !unlisted {
+        bind_picture_file(&mut inputs, p, matches!(kind, Some(ElementKind::Picture { .. })))?;
+    }
+    Ok(inputs)
+}
+
+fn update_reads(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     let s = input;
     let li = index(input, p)?;
     let id = element_id(p)?;
