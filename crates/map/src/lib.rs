@@ -241,6 +241,9 @@ pub struct Layer {
     /// A soft shadow drawn under the layer (#3734); vector layers only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<effects::DropShadow>,
+    /// A soft glow drawn round the layer (#3734); vector layers only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<effects::OuterGlow>,
     /// Scale-dependent feature filters.
     #[serde(default)]
     pub display_filters: Vec<effects::DisplayFilter>,
@@ -455,6 +458,7 @@ impl Layer {
             mask: _,
             raster_mask: _,
             shadow: _,
+            glow: _,
             display_filters: _,
             aggregation: _,
             extrusion: _,
@@ -745,6 +749,7 @@ impl Layer {
             mask: None,
             raster_mask: None,
             shadow: None,
+            glow: None,
             display_filters: Vec::new(),
             aggregation: None,
             extrusion: None,
@@ -4662,6 +4667,7 @@ impl Layer {
             mask: _,
             raster_mask: _,
             shadow: _,
+            glow: _,
             display_filters: _,
             aggregation: _,
             extrusion: _,

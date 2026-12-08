@@ -4,7 +4,7 @@
 
 use rustgis_data::GeometryType;
 use rustgis_map::effects::{
-    Aggregation, Blend, Cluster, Displacement, DisplayFilter, DropShadow, Extrusion, HeatMap, Placement, ValueMask,
+    Aggregation, Blend, Cluster, Displacement, DisplayFilter, DropShadow, Extrusion, HeatMap, OuterGlow, Placement, ValueMask,
 };
 use serde_json::{Value, json};
 
@@ -280,13 +280,84 @@ fn heat_map(s: &Session, p: &Value, id: u32, mut heat: HeatMap) -> Result<(HeatM
     Ok((heat, unchecked))
 }
 
-/// The keys `layer.shadow` sets.
-const SHADOW_KEYS: [&str; 5] = ["dx", "dy", "blur", "color", "opacity"];
+/// A vector layer's drop shadow or outer glow (#3734), as `layer.shadow` and `layer.glow` set it.
+trait Beneath: Copy + Default + PartialEq {
+    /// What a message calls it (with its article), and the key the command answers with.
+    const NAME: &'static str;
+    const KEY: &'static str;
+    /// The keys that set it, as `layer.shadow` and `layer.glow` list them.
+    const KEYS: &'static [&'static str];
+    fn of(l: &rustgis_map::Layer) -> Option<Self>;
+    fn put(l: &mut rustgis_map::Layer, v: Option<Self>);
+    /// Its numbers, by the keys that set them.
+    fn numbers(&mut self) -> Vec<(&'static str, &mut f64)>;
+    fn color(&mut self) -> &mut rustgis_map::Rgba;
+    fn drawn(&self) -> Self;
+    fn check(&self) -> Result<(), String>;
+    /// As the command takes it.
+    fn json(mut self) -> Value {
+        let mut v = json!({});
+        for (k, n) in self.numbers() {
+            v[k] = json!(*n);
+        }
+        v["color"] = json!(self.color().hex());
+        v
+    }
+}
 
-/// `layer.shadow` (#3734): sets, changes or removes a vector layer's drop shadow. A value out of
-/// range or of the wrong type is refused, changing nothing. A raster layer takes only `"off":
-/// true`, which clears a shadow saved with it (one it doesn't draw).
-fn drop_shadow(s: &mut Session, p: &Value) -> CmdResult {
+impl Beneath for DropShadow {
+    const NAME: &'static str = "a drop shadow";
+    const KEY: &'static str = "shadow";
+    const KEYS: &'static [&'static str] = &["dx", "dy", "blur", "color", "opacity"];
+    fn of(l: &rustgis_map::Layer) -> Option<Self> {
+        l.shadow
+    }
+    fn put(l: &mut rustgis_map::Layer, v: Option<Self>) {
+        l.shadow = v;
+    }
+    fn numbers(&mut self) -> Vec<(&'static str, &mut f64)> {
+        vec![("dx", &mut self.dx), ("dy", &mut self.dy), ("blur", &mut self.blur), ("opacity", &mut self.opacity)]
+    }
+    fn color(&mut self) -> &mut rustgis_map::Rgba {
+        &mut self.color
+    }
+    fn drawn(&self) -> Self {
+        DropShadow::drawn(self)
+    }
+    fn check(&self) -> Result<(), String> {
+        DropShadow::check(self)
+    }
+}
+
+impl Beneath for OuterGlow {
+    const NAME: &'static str = "an outer glow";
+    const KEY: &'static str = "glow";
+    const KEYS: &'static [&'static str] = &["spread", "blur", "color", "opacity"];
+    fn of(l: &rustgis_map::Layer) -> Option<Self> {
+        l.glow
+    }
+    fn put(l: &mut rustgis_map::Layer, v: Option<Self>) {
+        l.glow = v;
+    }
+    fn numbers(&mut self) -> Vec<(&'static str, &mut f64)> {
+        vec![("spread", &mut self.spread), ("blur", &mut self.blur), ("opacity", &mut self.opacity)]
+    }
+    fn color(&mut self) -> &mut rustgis_map::Rgba {
+        &mut self.color
+    }
+    fn drawn(&self) -> Self {
+        OuterGlow::drawn(self)
+    }
+    fn check(&self) -> Result<(), String> {
+        OuterGlow::check(self)
+    }
+}
+
+/// `layer.shadow` and `layer.glow` (#3734): sets, changes or removes a vector layer's drop shadow
+/// or outer glow. A key left out or null keeps the current value (the default when it has none).
+/// A value out of range or of the wrong type is refused, changing nothing. A raster layer takes
+/// only `"off": true`, which clears one saved with it (one it doesn't draw).
+fn set_beneath<E: Beneath>(s: &mut Session, p: &Value) -> CmdResult {
     let id = s.layer_id(p)?;
     let layer = s.map().layer(id).ok_or("no such layer")?;
     let off = match p.get("off") {
@@ -295,38 +366,30 @@ fn drop_shadow(s: &mut Session, p: &Value) -> CmdResult {
         Some(_) => return Err("off is true or false".into()),
     };
     if layer.is_raster() && !off {
-        return Err("a drop shadow is cast by feature layers, not rasters (\"off\": true clears one saved with a raster)".into());
+        return Err(format!("{} is cast by feature layers, not rasters (\"off\": true clears one saved with a raster)", E::NAME));
     }
+    // A value opened out of range (edited by hand) starts from what it draws with.
+    let mut effect = E::of(layer).map(|d| d.drawn()).unwrap_or_default();
     if off {
-        let given: Vec<&str> = SHADOW_KEYS.into_iter().filter(|k| p.get(*k).is_some_and(|v| !v.is_null())).collect();
+        let given: Vec<&str> = E::KEYS.iter().copied().filter(|k| p.get(*k).is_some_and(|v| !v.is_null())).collect();
         if !given.is_empty() {
             return Err(format!("{} can't be given with \"off\": true", given.join(", ")));
         }
-        with(s, p, |l| l.shadow = None)?;
-        return Ok(json!({"shadow": null}));
+        with(s, p, |l| E::put(l, None))?;
+        return Ok(json!({E::KEY: null}));
     }
-    // A shadow opened out of range (edited by hand) starts from what it draws with.
-    let mut shadow = layer.shadow.map(|d| d.drawn()).unwrap_or_default();
-    let number = |k: &str| match p.get(k) {
-        None | Some(Value::Null) => Ok(None),
-        Some(_) => f(p, k).map(Some).ok_or_else(|| format!("{k} is a number")),
-    };
-    for (key, value) in [("dx", &mut shadow.dx), ("dy", &mut shadow.dy), ("blur", &mut shadow.blur), ("opacity", &mut shadow.opacity)] {
-        if let Some(v) = number(key)? {
-            *value = v;
+    for (key, value) in effect.numbers() {
+        match p.get(key) {
+            None | Some(Value::Null) => {}
+            Some(_) => *value = f(p, key).ok_or_else(|| format!("{key} is a number"))?,
         }
     }
     if let Some(Some(c)) = super::opaque_color(p, "color")? {
-        shadow.color = c;
+        *effect.color() = c;
     }
-    shadow.check()?;
-    with(s, p, |l| l.shadow = Some(shadow))?;
-    Ok(json!({"shadow": shadow_json(&shadow)}))
-}
-
-/// A drop shadow as `layer.shadow` takes it.
-fn shadow_json(d: &DropShadow) -> Value {
-    json!({"dx": d.dx, "dy": d.dy, "blur": d.blur, "color": d.color.hex(), "opacity": d.opacity})
+    effect.check()?;
+    with(s, p, |l| E::put(l, Some(effect)))?;
+    Ok(json!({E::KEY: effect.json()}))
 }
 
 pub fn commands() -> Vec<C> {
@@ -340,12 +403,19 @@ pub fn commands() -> Vec<C> {
         .effects(crate::policy::Effects::NONE)
         .when(need_layer)
         .params(r#"{"layer"?, "mode": "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference"}"#),
-        C::new("layer.shadow", "Drop Shadow", "Style › Effects", drop_shadow)
+        C::new("layer.shadow", "Drop Shadow", "Style › Effects", set_beneath::<DropShadow>)
             .roles(&[])
             .effects(crate::policy::Effects::NONE)
             .when(need_layer)
             .params(
                 r##"{"layer"?, "dx"?: points across, -100 to 100 (default 1), "dy"?: points down, -100 to 100 (default 1.5), "blur"?: points the edge spreads, 0 to 50 (default 2; 0: a hard edge), "color"?: "#RRGGBB" (default black), "opacity"?: 0 to 1 (default 0.5), "off"?: bool} (a soft shadow drawn under a vector layer, cast by its features, not its labels; a key left out or null keeps the layer's shadow's value, or the default when it has none; "off": true removes the shadow and takes no other key; a raster layer takes only that)"##,
+            ),
+        C::new("layer.glow", "Outer Glow", "Style › Effects", set_beneath::<OuterGlow>)
+            .roles(&[])
+            .effects(crate::policy::Effects::NONE)
+            .when(need_layer)
+            .params(
+                r##"{"layer"?, "spread"?: points the features are widened by before the blur, 0 to 50 (default 1), "blur"?: points the edge spreads, 0 to 50 (default 3; 0: a hard edge), "color"?: "#RRGGBB" (default white), "opacity"?: 0 to 1 (default 0.9), "off"?: bool} (a soft glow drawn round a vector layer, under it and over its drop shadow, cast by its features, not its labels; a key left out or null keeps the layer's glow's value, or the default when it has none; "off": true removes the glow and takes no other key; a raster layer takes only that)"##,
             ),
         C::new("layer.mask", "Masking", "Style › Drawing", |s, p| {
             let id = s.layer_id(p)?;

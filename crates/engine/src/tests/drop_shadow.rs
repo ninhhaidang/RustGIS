@@ -219,3 +219,138 @@ fn a_shadow_notice_of_many_layers_translates_how_many_more() {
         "{names:?}"
     );
 }
+
+fn glow(s: &Session, layer: &str) -> Option<rustgis_map::effects::OuterGlow> {
+    s.map().layer_by_name(layer).unwrap().glow
+}
+
+/// `layer.glow` sets, changes and removes an outer glow, one undo step each, beside the layer's
+/// drop shadow, and the glow is left out of the file when off.
+#[test]
+fn layer_glow_sets_changes_and_removes_a_glow() {
+    use rustgis_map::effects::OuterGlow;
+    let mut s = super::world();
+    let r = s.run("layer.glow", &json!({"layer": "Countries"})).unwrap();
+    assert_eq!(glow(&s, "Countries"), Some(OuterGlow::default()), "the defaults when none is given");
+    assert_eq!(r["glow"], json!({"spread": 1.0, "blur": 3.0, "color": "#FFFFFF", "opacity": 0.9}));
+    assert_eq!(serde_json::to_value(&s.project).unwrap()["requires"], json!(["layer-glow"]));
+    // A key left out, or null, keeps the glow's value.
+    s.run("layer.glow", &json!({"layer": "Countries", "spread": "4", "color": "#204060", "blur": null})).unwrap();
+    let want = OuterGlow { spread: 4.0, color: rustgis_map::Rgba::rgb(0x20, 0x40, 0x60), ..OuterGlow::default() };
+    assert_eq!(glow(&s, "Countries"), Some(want));
+    // A shadow beside it is its own.
+    s.run("layer.shadow", &json!({"layer": "Countries"})).unwrap();
+    s.run("layer.glow", &json!({"layer": "Countries", "off": true})).unwrap();
+    assert_eq!((glow(&s, "Countries"), shadow(&s, "Countries")), (None, Some(DropShadow::default())));
+    assert_eq!(serde_json::to_value(&s.project).unwrap()["requires"], json!(["layer-shadow"]));
+    let layer = serde_json::to_value(s.map().layer_by_name("Countries").unwrap()).unwrap();
+    assert!(layer.get("glow").is_none(), "{layer}");
+    s.run("edit.undo", &serde_json::Value::Null).unwrap();
+    assert_eq!(glow(&s, "Countries"), Some(want));
+}
+
+#[test]
+fn a_glow_that_cant_be_drawn_is_refused_and_changes_nothing() {
+    let mut s = super::world();
+    s.run("layer.glow", &json!({"layer": "Countries", "spread": 2})).unwrap();
+    let (before, depth) = (glow(&s, "Countries"), s.undo_depth());
+    for (bad, says) in [
+        (json!({"spread": 51}), "spread is 0 to 50 points"),
+        (json!({"spread": -0.5}), "spread is 0 to 50 points"),
+        (json!({"spread": 1e20}), "spread is 0 to 50 points"),
+        (json!({"blur": 51}), "blur is 0 to 50 points"),
+        (json!({"opacity": -0.1}), "opacity is 0 to 1"),
+        (json!({"spread": "far"}), "spread is a number"),
+        (json!({"spread": false}), "spread is a number"),
+        (json!({"blur": [1]}), "blur is a number"),
+        (json!({"color": "#FFFFFF80"}), "color must be \"#RRGGBB\""),
+        (json!({"off": 1}), "off is true or false"),
+        (json!({"off": true, "spread": 3, "color": "#FFFFFF"}), "spread, color can't be given with \"off\": true"),
+    ] {
+        let mut p = bad.clone();
+        p["layer"] = json!("Countries");
+        let err = s.run("layer.glow", &p).expect_err(&bad.to_string());
+        assert!(err.contains(says), "{bad}: {err}");
+    }
+    assert_eq!((glow(&s, "Countries"), s.undo_depth()), (before, depth), "nothing changed");
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().id;
+    let err = s.run("layer.glow", &json!({"layer": dem})).unwrap_err();
+    assert!(err.contains("an outer glow is cast by feature layers, not rasters"), "{err}");
+    s.map_mut().layer_mut(dem).unwrap().glow = Some(Default::default());
+    s.run("layer.glow", &json!({"layer": dem, "off": true})).unwrap();
+    assert_eq!(s.map().layer(dem).unwrap().glow, None);
+}
+
+/// The fixture opens with its glow, saying nothing; one edited by hand out of range, or saved
+/// with a raster, is said with its exact text and loss code, and the next change keeps the value
+/// it is drawn with.
+#[test]
+fn a_saved_glow_opens_and_one_not_drawn_as_saved_is_said() {
+    use rustgis_map::effects::OuterGlow;
+    let text = include_str!("../../../../schema/fixtures/layer_glow.rgis");
+    let mut p = Project::from_json(text).unwrap();
+    let first = |p: &Project| p.maps.first().and_then(|m| m.layers.first()).and_then(|l| l.glow);
+    assert_eq!(first(&p), Some(OuterGlow::default()));
+    let said: Vec<String> = p.take_read_notices(&crate::project::ALL_PARTS).into_iter().map(|n| n.text.english()).collect();
+    assert!(!said.iter().any(|t| t.contains("glow")), "{said:?}");
+
+    let mut text: serde_json::Value = serde_json::from_str(text).unwrap();
+    text["maps"][0]["layers"][0]["glow"] = json!({"spread": 80.0});
+    let mut p = Project::from_json(&text.to_string()).unwrap();
+    let said: Vec<_> = p.take_read_notices(&crate::project::ALL_PARTS).into_iter().map(|n| (n.loss, n.text.english())).collect();
+    let want = "1 layer(s) ('Huts'): the outer glow's spread, blur or opacity is out of range, so it is drawn held to its range (the next change to the glow keeps that)";
+    let glows: Vec<_> = said.iter().filter(|(_, t)| t.contains("glow")).collect();
+    assert_eq!(glows, [&(Some(LossCode::ChangedRepaired), want.to_string())], "{said:?}");
+    let saved = first(&p).unwrap();
+    assert_eq!((saved.spread, saved.drawn().spread, saved.blur), (80.0, 50.0, 3.0), "the keys left out take their defaults");
+    let mut s = Session::new(p);
+    s.run("layer.glow", &json!({"layer": "Huts", "blur": 1})).unwrap();
+    assert_eq!(glow(&s, "Huts").map(|g| (g.spread, g.blur)), Some((50.0, 1.0)));
+
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().id;
+    s.map_mut().layer_mut(dem).unwrap().glow = Some(OuterGlow::default());
+    let name = s.map().layer(dem).unwrap().name.clone();
+    let said: Vec<_> =
+        crate::project::label_losses::effect_notices(s.map().layers.iter()).into_iter().map(|(code, t)| (code, t.english())).collect();
+    let want = format!(
+        "1 layer(s) ('{name}'): a raster layer casts no outer glow, so the one saved with it isn't drawn (layer.glow with \"off\": true clears it)"
+    );
+    assert_eq!(said, [(LossCode::ChangedRepaired, want)], "the 'Huts' glow in range says nothing");
+}
+
+/// A layer file, a map file and an offline map opened say a glow out of range, with its loss
+/// code, and nothing of one in range (each route reads it with the shadow's notices).
+#[test]
+fn each_route_that_reads_layers_says_a_glow_out_of_range() {
+    use rustgis_map::effects::OuterGlow;
+    let held = "1 layer(s) ('Countries'): the outer glow's spread, blur or opacity is out of range, so it is drawn held to its range (the next change to the glow keeps that)";
+    let glows_said = |s: &Session, mark: u64| -> Vec<(Option<LossCode>, String)> {
+        s.notices_since(mark).iter().filter(|n| n.text.contains("outer glow")).map(|n| (n.loss, n.text.clone())).collect()
+    };
+    let mut layer = super::world().map().layer_by_name("Countries").unwrap().clone();
+    for out_of_range in [false, true] {
+        layer.glow = Some(OuterGlow { opacity: if out_of_range { 2.0 } else { 0.5 }, ..OuterGlow::default() });
+        let want: Vec<_> = if out_of_range { vec![(Some(LossCode::ChangedRepaired), held.to_string())] } else { Vec::new() };
+        let mut map = super::world().map().clone();
+        map.layers = vec![layer.clone()];
+        map.groups.clear();
+        for (route, command, text) in [
+            ("layer file", "layer.addLayerFile", String::from_utf8(crate::project::layer_file_bytes(&layer).unwrap()).unwrap()),
+            ("map file", "map.import", String::from_utf8(crate::project::map_file_bytes(&map).unwrap()).unwrap()),
+        ] {
+            let mut s = Session::new(Project::default());
+            let mark = s.notices_given();
+            s.run(command, &json!({"text": text})).unwrap();
+            assert_eq!(glows_said(&s, mark), want, "{route}");
+        }
+        let mut s = super::world();
+        s.run("offline.download", &json!({"name": "Paris", "extent": [1.0, 48.0, 4.0, 50.0]})).unwrap();
+        let area = s.project.offline_areas.first_mut().unwrap();
+        area.data.layers.iter_mut().find(|l| l.name == "Countries").unwrap().glow = layer.glow;
+        let mark = s.notices_given();
+        s.run("offline.open", &json!({"name": "Paris"})).unwrap();
+        assert_eq!(glows_said(&s, mark), want, "offline map");
+    }
+}

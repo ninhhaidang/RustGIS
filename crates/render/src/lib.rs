@@ -2453,14 +2453,14 @@ pub(crate) fn flush_acc(pm: &mut Pixmap, cmds: &mut Vec<gpu_scene::DrawCmd>, dir
     Some(())
 }
 
-/// Draws layer `name`'s drop shadow, if it has one, under what `target` holds of it (its features,
-/// bins or heat map, extrusions, shore band); when the pictures it needs can't be allocated, the
-/// layer is left without it, that is said, and it gives `false`.
-fn cast_shadow(target: &mut Canvas, shadow: Option<&rustgis_map::effects::DropShadow>, name: &str, ppp: f32) -> bool {
-    if let Some(s) = shadow
-        && !shadow::under(target, s, ppp)
+/// Draws layer `name`'s drop shadow and outer glow, if it has them, under what `target` holds of
+/// it (its features, bins or heat map, extrusions, shore band); when the pictures they need can't
+/// be allocated, the layer is left without them, that is said, and it gives `false`.
+fn cast_shadow(target: &mut Canvas, beneath: Option<shadow::Beneath>, name: &str, ppp: f32) -> bool {
+    if let Some(b) = beneath
+        && !shadow::under(target, b, ppp)
     {
-        approximations::shadow_left_out(name);
+        approximations::shadow_left_out(name, b.what());
         return false;
     }
     true
@@ -4141,7 +4141,7 @@ pub fn gpu_may_turn(map: &Map, view: &View) -> bool {
             && l.mask.is_none()
             && l.raster_mask.is_none()
             && l.blend == rustgis_map::effects::Blend::Normal
-            && l.shadow.is_none_or(|s| !s.drawn().shows())
+            && shadow::Beneath::of(l.shadow, l.glow).is_none()
             && map.swipe.is_none_or(|(id, _)| id != l.id)
             && l.aggregation.is_none()
             && !l.graphics
@@ -4493,7 +4493,7 @@ fn stands_up(map: &Map, layer: &rustgis_map::Layer) -> bool {
         && layer.mask.is_none()
         && layer.raster_mask.is_none()
         && layer.blend == rustgis_map::effects::Blend::Normal
-        && layer.shadow.is_none_or(|s| !s.drawn().shows())
+        && shadow::Beneath::of(layer.shadow, layer.glow).is_none()
         && map.swipe.is_none_or(|(id, _)| id != layer.id)
         // Marks and turned markers stay on the ground, drawn as the flat map draws them.
         && !layer.has_strokes()
@@ -5106,9 +5106,10 @@ fn extrusions_tilted(
         if opacity <= 0.0 {
             continue;
         }
-        // Stood up apart from the layer's flat drawing, they cast none of its drop shadow (#3734).
-        if layer.shadow.is_some_and(|s| s.drawn().shows()) {
-            approximations::shadow_not_stood_up(&layer.name);
+        // Stood up apart from the layer's flat drawing, they cast none of its drop shadow or glow
+        // (#3734).
+        if let Some(b) = shadow::Beneath::of(layer.shadow, layer.glow) {
+            approximations::shadow_not_stood_up(&layer.name, b.what());
         }
         let mut rows = layer.drawn_rows_with(scale, env);
         // A masked or swiped layer's features stand up where its ground shows them.
@@ -6245,10 +6246,10 @@ fn render_frame_attempt(
         let opacity = layer.opacity() * group_opacity.get(&layer.id).copied().unwrap_or(1.0);
         let mask = masks.iter().find(|(id, _)| *id == layer.id).map(|(_, m)| m);
         let (blend, layer_blend) = (blend_mode(layer.blend), layer.blend);
-        // A vector layer's drop shadow (#3734), cast from its own drawing: none from one that
-        // shows nothing (no opacity, or a colour with no alpha), nor under a layer that shows
-        // nothing, so neither is drawn on a canvas of its own for it.
-        let mut drop_shadow = layer.shadow.filter(|s| layer.raster.is_none() && opacity > 0.0 && s.drawn().shows());
+        // A vector layer's drop shadow and outer glow (#3734), cast from its own drawing: none from
+        // one that shows nothing (no opacity, or a colour with no alpha), nor under a layer that
+        // shows nothing, so neither is drawn on a canvas of its own for it.
+        let mut drop_shadow = if layer.raster.is_none() && opacity > 0.0 { shadow::Beneath::of(layer.shadow, layer.glow) } else { None };
         // Drawn on its own and composited when it is see-through, masked, blended or casts a
         // shadow.
         let mut offscreen =
@@ -6620,14 +6621,14 @@ fn render_frame_attempt(
         // can't be, the layer is drawn as without the shadow, which is said.
         let size_factor = layer.size_factor(scale);
         let pad =
-            drop_shadow.filter(|_| !records).map_or(crate::shadow::Pad::default(), |s| crate::shadow::Pad::of(&s, ctx.ppp * size_factor));
+            drop_shadow.filter(|_| !records).map_or(crate::shadow::Pad::default(), |s| crate::shadow::Pad::of(s, ctx.ppp * size_factor));
         // A recording draws as far past its canvas as the pad (pictures it keeps, the replay the
         // shadow is cast from): within what memory allows, checked before anything is drawn.
         let reserved = drop_shadow
-            .filter(|s| !records || crate::shadow::pad_fits(w, h, crate::shadow::Pad::of(s, ctx.ppp * size_factor)))
+            .filter(|s| !records || crate::shadow::pad_fits(w, h, crate::shadow::Pad::of(*s, ctx.ppp * size_factor)))
             .and_then(|_| crate::shadow::try_padded(w, h, pad));
-        if drop_shadow.is_some() && reserved.is_none() {
-            approximations::shadow_left_out(&layer.name);
+        if let Some(b) = drop_shadow.filter(|_| reserved.is_none()) {
+            approximations::shadow_left_out(&layer.name, b.what());
             shadow_left_out = true;
             drop_shadow = None;
             // Drawn on its own only for its shadow: drawn directly instead.
@@ -6643,12 +6644,12 @@ fn render_frame_attempt(
             (false, ..) => Canvas::new(1, 1)?,
         };
         if let Some(s) = drop_shadow.filter(|_| records) {
-            target.keep_past(crate::shadow::Pad::of(&s, ctx.ppp * size_factor));
+            target.keep_past(crate::shadow::Pad::of(s, ctx.ppp * size_factor));
         }
         // How far past the map, in map units, the layer's features are drawn: as far as their
         // shadows reach onto it.
         let shadow_px = drop_shadow.map_or(0.0, |s| {
-            let p = crate::shadow::Pad::of(&s, ctx.ppp * size_factor);
+            let p = crate::shadow::Pad::of(s, ctx.ppp * size_factor);
             f64::from(p.left.max(p.top).max(p.right).max(p.bottom))
         });
         let shadow_reach = shadow_px * map_per_px;
@@ -7052,7 +7053,7 @@ fn render_frame_attempt(
                         if let (Some(grid), Some(env)) = (&mut heat_grid, &heat_env) {
                             add_heat(grid, ctx, ds_ptr, &geoms, &rows, heat.weight.as_deref(), env);
                             if grid.heat_past() {
-                                approximations::heat_shadow_short(&layer.name);
+                                approximations::heat_shadow_short(&layer.name, drop_shadow.map_or("drop shadow", |b| b.what()));
                                 // Not kept so: a frame drawn from the kept layer wouldn't say it.
                                 shadow_left_out = true;
                             }
@@ -7288,7 +7289,7 @@ fn render_frame_attempt(
                     layer_drew = true;
                 }
                 if !direct {
-                    shadow_left_out |= !cast_shadow(&mut target, drop_shadow.as_ref(), &layer.name, ctx.ppp);
+                    shadow_left_out |= !cast_shadow(&mut target, drop_shadow, &layer.name, ctx.ppp);
                     // The pad its shadow was cast from cut off.
                     let no_target = || rustgis_data::DataError::Format("cannot allocate render target".into());
                     let empty = Canvas::new(1, 1).ok_or_else(no_target)?;
@@ -9098,7 +9099,7 @@ fn render_frame_attempt(
                 layer_drew = true;
             }
             if !direct {
-                shadow_left_out |= !cast_shadow(&mut target, drop_shadow.as_ref(), &layer.name, ctx.ppp);
+                shadow_left_out |= !cast_shadow(&mut target, drop_shadow, &layer.name, ctx.ppp);
                 // The pad its shadow was cast from cut off.
                 let target = target.into_map()?;
                 if target.is_recording() {

@@ -4901,10 +4901,15 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
                 });
             });
         }
-        let (id, shadow) = (layer.id, layer.shadow);
+        let (id, shadow, glow) = (layer.id, layer.shadow, layer.glow);
         col(ui, |ui| {
-            small_form_menu(ui, app, "transparency", "Drop Shadow", "A soft shadow under the layer's features.", move |ui, app| {
+            small_form_menu(ui, app, "drop_shadow", "Drop Shadow", "A soft shadow under the layer's features.", move |ui, app| {
                 shadow_controls(app, ui, id, shadow)
+            });
+        });
+        col(ui, |ui| {
+            small_form_menu(ui, app, "outer_glow", "Outer Glow", "A soft glow round the layer's features.", move |ui, app| {
+                glow_controls(app, ui, id, glow)
             });
         });
     });
@@ -4998,31 +5003,71 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
 /// each change one `layer.shadow` step. A shadow saved out of range (edited by hand) shows as drawn.
 fn shadow_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, current: Option<rustgis_engine::map::effects::DropShadow>) {
     use rustgis_engine::map::effects::{SHADOW_BLUR_POINTS, SHADOW_OFFSET_POINTS};
+    let lim = SHADOW_OFFSET_POINTS;
+    let rows = current.map(|s| s.drawn()).map(|sh| {
+        (
+            vec![
+                ("dx", tl!("Across"), sh.dx, -lim, lim, 1.0, " pt"),
+                ("dy", tl!("Down"), sh.dy, -lim, lim, 1.0, " pt"),
+                ("blur", tl!("Blur"), sh.blur, 0.0, SHADOW_BLUR_POINTS, 1.0, " pt"),
+                ("opacity", tl!("Opacity"), sh.opacity, 0.0, 1.0, 100.0, " %"),
+            ],
+            sh.color,
+        )
+    });
+    beneath_controls(app, ui, id, "layer.shadow", tl!("Drop shadow"), rows);
+}
+
+/// A feature layer's outer glow (#3734): on or off, then its spread, blur, opacity and colour,
+/// each change one `layer.glow` step. A glow saved out of range (edited by hand) shows as drawn.
+fn glow_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, current: Option<rustgis_engine::map::effects::OuterGlow>) {
+    use rustgis_engine::map::effects::{GLOW_SPREAD_POINTS, SHADOW_BLUR_POINTS};
+    let rows = current.map(|g| g.drawn()).map(|g| {
+        (
+            vec![
+                ("spread", tl!("Spread"), g.spread, 0.0, GLOW_SPREAD_POINTS, 1.0, " pt"),
+                ("blur", tl!("Blur"), g.blur, 0.0, SHADOW_BLUR_POINTS, 1.0, " pt"),
+                ("opacity", tl!("Opacity"), g.opacity, 0.0, 1.0, 100.0, " %"),
+            ],
+            g.color,
+        )
+    });
+    beneath_controls(app, ui, id, "layer.glow", tl!("Outer glow"), rows);
+}
+
+/// A row of [`beneath_controls`]: the key it sets, its label, the value drawn, its range, the
+/// factor it is shown at and its unit.
+type BeneathRow = (&'static str, &'static str, f64, f64, f64, f64, &'static str);
+
+/// The controls of an effect drawn beneath layer `id` (a drop shadow or an outer glow): a box that
+/// turns it on or off with `command`, then, when it is on, its `rows` and its colour, each change
+/// one step.
+fn beneath_controls(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    id: u32,
+    command: &'static str,
+    on_label: &'static str,
+    rows: Option<(Vec<BeneathRow>, rustgis_engine::map::Rgba)>,
+) {
     let set = |app: &mut RustGisApp, key: &str, value: Value| {
         let mut p = json!({"layer": id});
         p[key] = value;
-        let _ = app.run("layer.shadow", p);
+        let _ = app.run(command, p);
     };
-    let mut on = current.is_some();
-    if ui.checkbox(&mut on, tl!("Drop shadow")).changed() {
+    let mut on = rows.is_some();
+    if ui.checkbox(&mut on, on_label).changed() {
         // Alone this frame: a value being typed, left as the box is clicked, isn't sent after it
-        // (it would turn the shadow back on).
+        // (it would turn the effect back on).
         set(app, "off", json!(!on));
         return;
     }
-    let Some(sh) = current.map(|s| s.drawn()) else { return };
-    let lim = SHADOW_OFFSET_POINTS;
-    egui::Grid::new(("shadow_grid", id)).num_columns(2).show(ui, |ui| {
-        let rows = [
-            ("dx", "Across", sh.dx, -lim, lim, 1.0, " pt"),
-            ("dy", "Down", sh.dy, -lim, lim, 1.0, " pt"),
-            ("blur", "Blur", sh.blur, 0.0, SHADOW_BLUR_POINTS, 1.0, " pt"),
-            ("opacity", "Opacity", sh.opacity, 0.0, 1.0, 100.0, " %"),
-        ];
+    let Some((rows, color)) = rows else { return };
+    egui::Grid::new((command, id)).num_columns(2).show(ui, |ui| {
         for (key, label, value, lo, hi, shown_as, suffix) in rows {
-            let input_label = ui.label(tl!(label));
+            let input_label = ui.label(label);
             let mut v = value * shown_as;
-            let drag = Dragged::lend(ui, egui::Id::unique(("layer_shadow", key, id)), &mut v);
+            let drag = Dragged::lend(ui, egui::Id::unique((command, key, id)), &mut v);
             let resp = ui
                 .add(
                     egui::DragValue::new(&mut v).update_while_editing(false).range(lo * shown_as..=hi * shown_as).speed(0.1).suffix(suffix),
@@ -5035,7 +5080,7 @@ fn shadow_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, current: Option<r
         }
     });
     ui.label(tl!("Colour"));
-    if let Some(c) = opaque_picker(ui, app, sh.color.with_alpha(255)) {
+    if let Some(c) = opaque_picker(ui, app, color.with_alpha(255)) {
         set(app, "color", json!(c.hex()));
     }
 }

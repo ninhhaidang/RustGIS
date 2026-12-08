@@ -493,17 +493,23 @@ pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -
 }
 
 /// One notice a kind, each a `changed.repaired` loss, for the drawing effects of `layers` not
-/// drawn as saved: a drop shadow (#3734), point clusters or displaced points (#882 piece 8c) edited
-/// by hand out of range, drawn held to it and kept as saved until next changed, and a drop shadow
-/// saved with a raster layer, which casts none.
+/// drawn as saved: a drop shadow or outer glow (#3734), point clusters or displaced points (#882
+/// piece 8c) edited by hand out of range, drawn held to it and kept as saved until next changed,
+/// and a drop shadow or outer glow saved with a raster layer, which casts none.
 pub(crate) fn effect_notices<'a>(
     layers: impl Iterator<Item = &'a rustgis_map::Layer>,
 ) -> Vec<(rustgis_data::loss::LossCode, crate::notice_text::NoticeText)> {
     let (mut held, mut raster, mut clusters, mut displaced) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut glow_held, mut glow_raster) = (Vec::new(), Vec::new());
     for l in layers {
         match l.shadow {
             Some(_) if l.is_raster() => raster.push(&l.name),
             Some(sh) if sh.check().is_err() => held.push(&l.name),
+            _ => {}
+        }
+        match l.glow {
+            Some(_) if l.is_raster() => glow_raster.push(&l.name),
+            Some(g) if g.check().is_err() => glow_held.push(&l.name),
             _ => {}
         }
         // Only what is drawn: not under a heat map, nor a displacement under clusters.
@@ -531,6 +537,18 @@ pub(crate) fn effect_notices<'a>(
         notices.push(say(
             "{n} layer(s) ({names}): a raster layer casts no drop shadow, so the one saved with it isn't drawn (layer.shadow with \"off\": true clears it)",
             &raster,
+        ));
+    }
+    if !glow_held.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): the outer glow's spread, blur or opacity is out of range, so it is drawn held to its range (the next change to the glow keeps that)",
+            &glow_held,
+        ));
+    }
+    if !glow_raster.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): a raster layer casts no outer glow, so the one saved with it isn't drawn (layer.glow with \"off\": true clears it)",
+            &glow_raster,
         ));
     }
     if !clusters.is_empty() {

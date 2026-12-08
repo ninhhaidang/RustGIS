@@ -727,6 +727,20 @@ pub fn paint(painter: &Painter, r: Rect, name: &str, ink: Color32, accent: Color
             }
             p.rect(3.0, 3.0, 18.0, 18.0, Some(p.tint(110)), Some((1.3, ink)), 1.0);
         }
+        // A square over its soft shadow, down and to the right (#3734).
+        "drop_shadow" => {
+            for (grow, alpha) in [(2.0, 0.15), (1.0, 0.3), (0.0, 0.5)] {
+                p.rect(7.0 - grow, 7.0 - grow, 14.0 + 2.0 * grow, 14.0 + 2.0 * grow, Some(ink.gamma_multiply(alpha)), None, 2.0 + grow);
+            }
+            p.rect(3.0, 3.0, 14.0, 14.0, Some(p.tint(110)), Some((1.3, ink)), 1.0);
+        }
+        // A dot in a soft halo (#3734).
+        "outer_glow" => {
+            for (r, alpha) in [(10.0, 0.2), (8.0, 0.4), (6.5, 0.7)] {
+                p.circle(12.0, 12.0, r, Some(amber.gamma_multiply(alpha)), None);
+            }
+            p.circle(12.0, 12.0, 4.5, Some(red), Some((1.2, ink)));
+        }
         "scale_range" => {
             p.globe(12.0, 9.0, 5.5);
             p.line(&[(3.0, 19.0), (21.0, 19.0)], 1.6, ink);
@@ -1504,6 +1518,8 @@ pub const ALL: &[&str] = &[
     "catalog",
     "symbology",
     "transparency",
+    "drop_shadow",
+    "outer_glow",
     "scale_range",
     "save",
     "save_as",
