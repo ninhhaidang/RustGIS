@@ -1947,6 +1947,18 @@ pub fn read_path_unplaced(path: &Path, subdataset: Option<&str>, crs: Option<&st
     read_path_with_placing(path, subdataset, crs, false)
 }
 
+/// A GeoTIFF's `bytes` (named `file_name`) read as [`read_path`] reads a file with its `.aux.xml`
+/// sidecar `pam` beside it: the sidecar's no-data keeps those pixels out of the rounded count, and
+/// its band names and statistics are applied. For a GeoTIFF taken out of an archive.
+pub fn read_tiff_with_sidecar(file_name: &str, bytes: &[u8], pam: Option<&pam::Pam>) -> Result<Raster> {
+    let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
+    let mut r = geotiff::read_with_pam(std::io::Cursor::new(bytes), name, pam)?;
+    if let Some(p) = pam {
+        r.apply_tiff_pam(p);
+    }
+    Ok(r)
+}
+
 /// [`read_path`], applying a picture's world file when `world` is true.
 fn read_path_placing(path: &Path, world: bool) -> Result<Raster> {
     // A Zarr store is a folder: its first variable.

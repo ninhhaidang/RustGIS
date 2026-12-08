@@ -271,7 +271,18 @@ pub fn read_matching(bytes: &[u8], want: impl Fn(&str) -> bool) -> Result<Vec<(S
 
 /// [`read_matching`] within `budget` inflated bytes in all (at most [`MAX_TOTAL`]).
 pub fn read_matching_within(bytes: &[u8], want: impl Fn(&str) -> bool, budget: usize) -> Result<Vec<(String, Vec<u8>)>, String> {
-    read_within(bytes, |name| !name.ends_with('/') && want(name), budget, false).map_err(Failure::message)
+    read_matching_each_within(bytes, want, budget, MAX_ENTRY)
+}
+
+/// [`read_matching_within`] with each entry at most `each` inflated bytes: one past it is refused
+/// before it is inflated.
+pub fn read_matching_each_within(
+    bytes: &[u8],
+    want: impl Fn(&str) -> bool,
+    budget: usize,
+    each: usize,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    read_within(bytes, |name| !name.ends_with('/') && want(name), budget, each, false).map_err(Failure::message)
 }
 
 /// Why a read failed.
@@ -353,11 +364,18 @@ fn effective_name<'a>(raw: &'a [u8], mut extra: &'a [u8]) -> Option<&'a [u8]> {
 /// within `budget` inflated bytes in all. Cancel is looked at between members; inflating one
 /// member, up to [`MAX_ENTRY`], isn't interrupted.
 pub(crate) fn read_all_within(bytes: &[u8], budget: usize) -> Result<Vec<(String, Vec<u8>)>, Failure> {
-    read_within(bytes, |_| true, budget, true)
+    read_within(bytes, |_| true, budget, MAX_ENTRY, true)
 }
 
-fn read_within(bytes: &[u8], want: impl Fn(&str) -> bool, budget: usize, spreadsheet: bool) -> Result<Vec<(String, Vec<u8>)>, Failure> {
+fn read_within(
+    bytes: &[u8],
+    want: impl Fn(&str) -> bool,
+    budget: usize,
+    each: usize,
+    spreadsheet: bool,
+) -> Result<Vec<(String, Vec<u8>)>, Failure> {
     let mut budget = budget.min(MAX_TOTAL);
+    let each = each.min(MAX_ENTRY);
     let bad = || Failure::Layout("not a zip archive (or a damaged one)".to_string());
     let eocd = if spreadsheet {
         spreadsheet_end(bytes)?
@@ -438,15 +456,15 @@ fn read_within(bytes: &[u8], want: impl Fn(&str) -> bool, budget: usize, spreads
         let lxl = u16_at(bytes, add(&[local, 28]).ok_or_else(bad)?).ok_or_else(bad)?;
         let data_at = add(&[local, 30, lnl, lxl]).ok_or_else(bad)?;
         let body = bytes.get(data_at..add(&[data_at, csize]).ok_or_else(bad)?).ok_or_else(bad)?;
-        if usize_ > MAX_ENTRY || usize_ > budget {
+        if usize_ > each || usize_ > budget {
             // Its expanded size, and the bound it passed: the archive's budget left (which follows
             // the computer's memory where the caller's does) or the most one member may hold.
-            let bound = MAX_ENTRY.min(budget);
+            let bound = each.min(budget);
             return Err(Failure::Member(format!(
                 "{name} is too large: it expands to {}, past the {} {}",
                 crate::io::size_said(usize_ as u64, true),
                 crate::io::size_said(bound as u64, false),
-                if budget < MAX_ENTRY { "left to expand from this archive" } else { "a member may expand to" }
+                if budget < each { "left to expand from this archive" } else { "a member may expand to" }
             )));
         }
         // Inflate no more than the entry says it holds (and the archive's budget allows).

@@ -268,6 +268,8 @@ mod layout_publication_moves;
 
 #[path = "tests/layer_ids.rs"]
 mod layer_ids;
+#[path = "tests/zip_geotiff.rs"]
+mod zip_geotiff;
 
 #[path = "tests/layout_table.rs"]
 mod layout_table;
