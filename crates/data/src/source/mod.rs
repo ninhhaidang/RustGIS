@@ -638,6 +638,17 @@ pub trait FeatureSource: Send + Sync {
     ) -> Option<Result<Batch>> {
         None
     }
+    /// Like `visit_whole_rows`, with the available decoder workspace in bytes.
+    /// Query it again after emitting a row, because the column builder can grow.
+    #[doc(hidden)]
+    fn visit_whole_rows_with_workspace(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        _workspace_left: &dyn Fn() -> usize,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        self.visit_whole_rows(check_workspace, visit)
+    }
     /// Whether [`FeatureSource::visit_ids_chunks`] is available.
     fn visits_ids(&self) -> bool {
         false
@@ -1368,7 +1379,8 @@ fn read_whole_rows(
     let check_workspace = |scratch: usize| {
         if held.get().saturating_add(scratch) > budget { Err(too_large()) } else { Ok(()) }
     };
-    let result = src.visit_whole_rows(&check_workspace, &mut |row, decoder| {
+    let workspace_left = || budget.saturating_sub(held.get());
+    let result = src.visit_whole_rows_with_workspace(&check_workspace, &workspace_left, &mut |row, decoder| {
         builder.push(row.id, row.geometry, row.attrs, budget.saturating_sub(decoder), &too_large)?;
         held.set(builder.held_bytes());
         Ok(())

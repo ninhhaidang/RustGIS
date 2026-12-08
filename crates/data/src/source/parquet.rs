@@ -92,7 +92,7 @@ impl Budget<'_> {
     fn refusal(&self, column: &str, bytes: u64) -> DataError {
         if bytes > self.limit {
             return DataError::Format(format!(
-                "Parquet: a value of {bytes} bytes in column '{column}' of row group {} exceeds the {} byte decoded-column budget by itself; simplify or split the value before writing the file",
+                "Parquet: decoding one value in column '{column}' of row group {} needs {bytes} bytes, exceeding the {} byte decoded-column budget; simplify or split the value before writing the file",
                 self.group, self.limit
             ));
         }
@@ -2343,11 +2343,10 @@ fn clock_kind(c: &ColumnDescPtr) -> Option<(parquet::basic::TimeUnit, bool)> {
     }
 }
 
-/// The bytes [`clock_value`] makes of `n` as text, counted without building it; `None` for a
-/// value that is no time of day.
-fn clock_len(n: i64, (unit, utc): (parquet::basic::TimeUnit, bool)) -> Option<usize> {
+/// A valid time of day, with the fractional digits kept in its text.
+fn clock_parts(n: i64, unit: parquet::basic::TimeUnit, utc: bool) -> Option<(i128, i128, usize)> {
     use parquet::basic::TimeUnit;
-    let (scale, width): (i128, usize) = match unit {
+    let (scale, mut width): (i128, usize) = match unit {
         TimeUnit::MILLIS => (1_000_000, 3),
         TimeUnit::MICROS => (1000, 6),
         TimeUnit::NANOS => (1, 9),
@@ -2356,35 +2355,37 @@ fn clock_len(n: i64, (unit, utc): (parquet::basic::TimeUnit, bool)) -> Option<us
     if !(0..86_400_000_000_000).contains(&ns) {
         return None;
     }
-    // "hh:mm:ss", then ".<fraction>Z" at a fixed width, or the fraction without its trailing zeros.
-    Some(match (utc, ns % 1_000_000_000) {
-        (true, _) => 8 + 1 + width + 1,
-        (false, 0) => 8,
-        (false, fraction) => 8 + 1 + format!("{fraction:09}").trim_end_matches('0').len(),
-    })
+    let mut fraction = (ns % 1_000_000_000) / scale;
+    if !utc {
+        while width > 0 && fraction % 10 == 0 {
+            width -= 1;
+            fraction /= 10;
+        }
+    }
+    Some((ns / 1_000_000_000, fraction, width))
+}
+
+fn clock_text_len(width: usize, utc: bool) -> usize {
+    8 + if width > 0 { 1 + width } else { 0 } + usize::from(utc)
+}
+
+/// The bytes [`clock_value`] makes of `n` as text, counted without building it.
+fn clock_len(n: i64, (unit, utc): (parquet::basic::TimeUnit, bool)) -> Option<usize> {
+    clock_parts(n, unit, utc).map(|(_, _, width)| clock_text_len(width, utc))
 }
 
 /// A time without a day is text rather than a date. Its fractional precision is retained.
 fn clock_value(n: i64, (unit, utc): (parquet::basic::TimeUnit, bool)) -> Value {
-    use parquet::basic::TimeUnit;
-    let (scale, width): (i128, usize) = match unit {
-        TimeUnit::MILLIS => (1_000_000, 3),
-        TimeUnit::MICROS => (1000, 6),
-        TimeUnit::NANOS => (1, 9),
-    };
-    let ns = i128::from(n) * scale;
-    if !(0..86_400_000_000_000).contains(&ns) {
-        return Value::Null;
+    use std::fmt::Write;
+
+    let Some((seconds, fraction, width)) = clock_parts(n, unit, utc) else { return Value::Null };
+    let mut text = String::with_capacity(clock_text_len(width, utc));
+    let _ = write!(text, "{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if width > 0 {
+        let _ = write!(text, ".{fraction:0width$}");
     }
-    let seconds = ns / 1_000_000_000;
-    let mut text = format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
-    let fraction = ns % 1_000_000_000;
     if utc {
-        // Fixed precision keeps a whole second before its fractions when both carry Z.
-        text.push_str(&format!(".{:0width$}Z", fraction / scale));
-    } else if fraction != 0 {
-        text.push('.');
-        text.push_str(format!("{fraction:09}").trim_end_matches('0'));
+        text.push('Z');
     }
     Value::Text(text)
 }
@@ -2631,8 +2632,8 @@ fn read_values(rg: &dyn RowGroupReader, col: usize, take: &[bool], budget: &Budg
             (Some(i), None) => Value::Int(i),
         }
     };
-    let values = if let Some(binary) = read_binary(rg, col, take, budget, text_len)? {
-        binary.into_iter().map(|v| v.map(|b| Value::Text(String::from_utf8_lossy(b.data()).into_owned())).unwrap_or_default()).collect()
+    let values = if let Some(binary) = read_binary(rg, col, take, budget, |bytes| crate::memory::allocation_block(text_len(bytes)))? {
+        binary.into_iter().map(|v| v.map(|b| Value::Text(parquet_text(b.data()))).unwrap_or_default()).collect()
     } else {
         match column_reader(rg, col)? {
             ColumnReader::BoolColumnReader(mut r) => {
@@ -2642,7 +2643,9 @@ fn read_values(rg: &dyn RowGroupReader, col: usize, take: &[bool], budget: &Budg
                 // A time is charged by its text's length as it is read, before the text is made; a
                 // refusal ends the read there.
                 let mut charge = |v: &i32| match clock {
-                    Some(unit) => clock_len(i64::from(*v), unit).map_or(Ok(()), |len| budget.charge(len, &name)),
+                    Some(unit) => {
+                        clock_len(i64::from(*v), unit).map_or(Ok(()), |len| budget.charge(crate::memory::allocation_block(len), &name))
+                    }
                     None => Ok(()),
                 };
                 read_column_with(&mut r, take, max_def, &Pace { watch: None }, None, &mut charge)?
@@ -2652,7 +2655,7 @@ fn read_values(rg: &dyn RowGroupReader, col: usize, take: &[bool], budget: &Budg
             }
             ColumnReader::Int64ColumnReader(mut r) => {
                 let mut charge = |v: &i64| match clock {
-                    Some(unit) => clock_len(*v, unit).map_or(Ok(()), |len| budget.charge(len, &name)),
+                    Some(unit) => clock_len(*v, unit).map_or(Ok(()), |len| budget.charge(crate::memory::allocation_block(len), &name)),
                     None => Ok(()),
                 };
                 read_column_with(&mut r, take, max_def, &Pace { watch: None }, None, &mut charge)?.into_iter().map(int).collect()
@@ -2729,6 +2732,21 @@ fn read_bytes(rg: &dyn RowGroupReader, col: usize, take: &[bool], budget: &Budge
 /// U+FFFD, which can be more than it held.
 fn text_len(bytes: &[u8]) -> usize {
     bytes.utf8_chunks().map(|c| c.valid().len() + if c.invalid().is_empty() { 0 } else { 3 }).sum()
+}
+
+/// Uses the capacity charged before conversion, including for invalid UTF-8.
+fn parquet_text(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let mut text = String::with_capacity(text_len(bytes));
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push('\u{fffd}');
+        }
+    }
+    text
 }
 
 /// The rows `take` marks of a BYTE_ARRAY column, charging `budget` for each value as it is read,
@@ -3936,13 +3954,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parquet_budget_charges_short_text_allocations() {
+        use arrow_array::{ArrayRef, RecordBatch, StringArray};
+        let rows = 512;
+        let column: ArrayRef = Arc::new(StringArray::from(vec!["x"; rows]));
+        let batch = RecordBatch::try_from_iter([("label", column)]).unwrap();
+        let mut bytes = Vec::new();
+        let mut writer = ::parquet::arrow::ArrowWriter::try_new(&mut bytes, batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let reader = SerializedFileReader::new(Bytes::from(bytes)).unwrap();
+        let rg = reader.get_row_group(0).unwrap();
+        let take = vec![true; rows];
+        let read = |bytes| read_values(rg.as_ref(), 0, &take, &Budget::new(bytes, 0));
+        let Err(error) = read(4096) else { panic!("short text allocations exceed the budget") };
+        assert!(error.to_string().contains("decoded-column budget"));
+        let decoded = read((rows * crate::memory::allocation_block(1)) as u64).unwrap();
+        assert_eq!(decoded.values.len(), rows);
+        assert_eq!(decoded.values.first(), Some(&Value::Text("x".into())));
+    }
+
     /// The length of text as `from_utf8_lossy` makes it, for any bytes.
     #[test]
     fn text_len_is_the_length_of_the_lossy_string() {
         for bytes in
             [&b""[..], b"abc", "h\u{e9}llo \u{4e2d}".as_bytes(), b"\xff", b"a\xffb\xfe\xfec", b"\xe2\x82", b"ok\xe2\x82", b"\xf0\x9f\x98"]
         {
-            assert_eq!(text_len(bytes), String::from_utf8_lossy(bytes).len(), "{bytes:?}");
+            let decoded = parquet_text(bytes);
+            assert_eq!(decoded, String::from_utf8_lossy(bytes), "{bytes:?}");
+            assert_eq!(text_len(bytes), decoded.len(), "{bytes:?}");
+            assert_eq!(crate::memory::allocation_block(decoded.capacity()), crate::memory::allocation_block(text_len(bytes)), "{bytes:?}");
         }
     }
 

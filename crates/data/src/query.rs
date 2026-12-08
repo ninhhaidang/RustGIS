@@ -910,34 +910,53 @@ pub(crate) fn whole_digits_round(t: &str) -> bool {
     if !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()) {
         return false;
     }
-    let digits = format!("{int}{frac}");
-    // Where the point falls in `digits`, the exponent moving it.
+    // Where the point falls in the written digits, the exponent moving it.
     let Some(point) = i64::try_from(int.len()).ok().and_then(|n| n.checked_add(exp)).and_then(|p| usize::try_from(p).ok()) else {
         return false;
     };
-    let written: String = digits.chars().take(point).collect();
-    let added = point.saturating_sub(digits.len());
-    if added == 0 {
-        // The whole part of the decimal read must be the one written: a decimal that can't hold
-        // those digits (`9007199254740993.0`) changes them, and so does a fraction that rounds up
-        // into them (`1000000000000000.99` reads as 1000000000000001).
-        let written = written.trim_start_matches('0');
-        let written = if written.is_empty() { "0" } else { written };
-        !t.parse::<f64>().is_ok_and(|x| x.is_finite() && format!("{:.0}", x.abs().trunc()) == written)
-    } else {
-        // Every digit written counts, trailing zeros too (`100000000000000000000000e1`): the decimal
-        // read, to as many significant digits, must give them back. The zeros the exponent adds
-        // weren't written, so `1e24` needs only its `1`.
-        let written = written.trim_start_matches('0');
-        if written.is_empty() {
-            return false;
-        }
-        let precision = written.len() - 1;
-        !t.parse::<f64>().is_ok_and(|x| {
-            let shown = format!("{:.*e}", precision, x.abs());
-            x.is_finite() && shown.split(['e', 'E']).next().is_some_and(|m| m.replace('.', "") == written)
-        })
+    let digits = int.bytes().chain(frac.bytes()).take(point).skip_while(|&b| b == b'0');
+    let added = point.saturating_sub(int.len().saturating_add(frac.len()));
+    let Ok(value) = t.parse::<f64>() else { return true };
+    if !value.is_finite() {
+        return added == 0 || digits.count() != 0;
     }
+    if added == 0 {
+        // Compare the formatted whole part while it is written. A zero whole part
+        // has no significant digits after trimming the input's leading zeros.
+        let written = digits.clone().next().is_none().then_some(b'0').into_iter().chain(digits);
+        !same_whole_digits(format_args!("{:.0}", value.abs().trunc()), written)
+    } else {
+        // Trailing written zeros count too. The extra zeros from the exponent
+        // are implicit, so compare just the significand.
+        let Some(precision) = digits.clone().count().checked_sub(1) else { return false };
+        !same_whole_digits(format_args!("{:.*e}", precision, value.abs()), digits)
+    }
+}
+
+/// Compares the display digits without allocating either the written or displayed number.
+fn same_whole_digits(shown: std::fmt::Arguments<'_>, written: impl Iterator<Item = u8>) -> bool {
+    struct Compare<I> {
+        written: I,
+        exponent: bool,
+    }
+
+    impl<I: Iterator<Item = u8>> std::fmt::Write for Compare<I> {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for byte in text.bytes() {
+                if self.exponent || matches!(byte, b'e' | b'E') {
+                    self.exponent = true;
+                    break;
+                }
+                if byte != b'.' && self.written.next() != Some(byte) {
+                    return Err(std::fmt::Error);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut compare = Compare { written, exponent: false };
+    std::fmt::write(&mut compare, shown).is_ok() && compare.written.next().is_none()
 }
 
 /// A number literal: whole numbers are integers.

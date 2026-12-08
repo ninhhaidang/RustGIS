@@ -1013,3 +1013,13 @@ fn text_equality_and_like_preserve_unicode_and_numeric_semantics() {
     assert_eq!(select("pop LIKE '21%'", &d).unwrap(), vec![0]);
     assert_eq!(select("name NOT LIKE '%york%'", &d).unwrap(), vec![0, 1, 2]);
 }
+
+#[test]
+fn whole_digit_rounding_with_long_literals() {
+    let padding = "0".repeat(32_768);
+    assert!(!whole_digits_round(&format!("{padding}9007199254740992.0")));
+    assert!(whole_digits_round(&format!("{padding}9007199254740993.0")));
+    assert!(whole_digits_round("1000000000000000.99"));
+    assert!(!whole_digits_round("1e307"));
+    assert!(whole_digits_round("1.2345678901234567891e19"));
+}
