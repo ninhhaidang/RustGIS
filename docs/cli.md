@@ -72,8 +72,9 @@ rustgis-cli run --sample \
 A relative `path` in a command is read from the saved project's folder (`--project`); with no
 saved project, from the folder you run `rustgis-cli` in, as `--project`, `--data` and `--save` are.
 A `path` of `~`, `~/…` (or `~\…` on Windows) is in your home folder; `~alice/map.png` is used as
-given, as is `gp.setGeolibre`'s `path` (a program). On Windows, `C:out.png` stays relative to
-drive C's working folder: give a full path.
+given. On Windows, `C:out.png` stays relative to drive C's working folder: give a full path.
+Not paths to resolve, and used as given: `sourcecoop.list`'s `path` (a prefix in the bucket),
+`gp.setGeolibre`'s `path` (a program) and a plugin command's parameters.
 
 Each non-null command result goes to standard output as JSON. `--cmd 'id'` runs a command with
 no parameters; otherwise use `--cmd 'id={json params}'`. What a command reports beside its result,

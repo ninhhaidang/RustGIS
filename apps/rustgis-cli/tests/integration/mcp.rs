@@ -288,6 +288,15 @@ fn mcp_save_refuses_an_existing_file_the_session_did_not_open() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("mcp --save ~/existing.rgis: that file exists"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), original);
+    // A folder names no file: refused before serving, not after the session (#4045).
+    for folder in [".", "..", "elsewhere/", "elsewhere/.", "~", "elsewhere/ ", "   "] {
+        // Home is the test's folder, so a `~` that slipped through couldn't save into the real one.
+        let out = command(&dir, &["mcp", "--sample", "--save", folder]).env("HOME", &dir.0).env("USERPROFILE", &dir.0).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{folder}: {err}");
+        assert!(err.contains(&format!("mcp --save {}: name the project file", folder.trim())), "{folder}: {err}");
+        assert!(!err.contains("MCP server ready"), "{folder}: {err}");
+    }
     // The project the session opened may be saved over.
     let out = command(&dir, &["mcp", "--project", "existing.rgis", "--save", "existing.rgis"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

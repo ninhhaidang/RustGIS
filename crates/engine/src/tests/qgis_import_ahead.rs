@@ -356,6 +356,28 @@ fn an_import_let_go_before_it_starts_holds_no_login() {
     drop(read);
 }
 
+/// A relative path is read beside the saved project (#3390), and the logins opened before the read
+/// are the ones that file's services need, so the import runs on a copy with them (#4045).
+#[test]
+fn a_relative_import_opens_the_logins_of_the_file_beside_the_project() {
+    let dir = Folder::new("relative");
+    let server = roads_server();
+    let path = project(&dir, &server.base);
+    let mut s = Session::new(Project::default());
+    let (id, _) = saved_login_with_a_tile(&mut s, &server.base);
+    let c = s.connections.connections.iter().find(|c| c.id == id).unwrap().clone();
+    s.path = Some(dir.0.join("saved.rgis"));
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(!std::path::Path::new(&name).exists(), "not in the working folder");
+    let read = crate::cmd::reads::read_ahead(&mut s, "project.importQgis", &json!({"path": name})).unwrap();
+    assert!(crate::service_logins::logged_in(&s, &c), "opened for the file beside the project");
+    assert!(read.reads(), "the import runs on a copy");
+    let done = read.run(&Control::new()).unwrap();
+    let answer = crate::cmd::reads::read_land(&mut s, done).unwrap();
+    // The file's own data, read from beside it.
+    assert!(answer["layers"].as_array().is_some_and(|l| l.contains(&json!("Towns"))), "{answer}");
+}
+
 /// Saved connections an import made are made here only all together: one that can't be leaves
 /// none saved and adds no map (#3120).
 #[test]
