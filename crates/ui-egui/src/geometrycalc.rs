@@ -215,8 +215,10 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     if calculate && f.unit == "projected" && epsg.is_none() {
         f.error = Some(tl!("Enter an EPSG code as a number, such as 32650").to_string());
     } else if calculate {
+        // The code is for projected X and Y only: sent with an area, perimeter or length, it would
+        // measure them planar in it (#4050), and the dialog measures them on the ellipsoid.
         let p = json!({"layer": f.layer, "field": f.field.trim(), "create": f.create, "overwrite": f.overwrite,
-            "property": f.property, "unit": f.unit, "epsg": epsg, "scope": if f.selected { "selected" } else { "all" }});
+            "property": f.property, "unit": f.unit, "epsg": epsg.filter(|_| f.unit == "projected"), "scope": if f.selected { "selected" } else { "all" }});
         match app.run("edit.calculateGeometry", p) {
             Ok(result) => {
                 app.session.notify(crate::i18n::fmt("Calculated {rows} features", &[("rows", &result["rows"].to_string())]), false);

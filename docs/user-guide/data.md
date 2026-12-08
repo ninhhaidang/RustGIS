@@ -360,7 +360,7 @@ fields, calculates field [expressions](expressions.md) and opens **Calculate Geo
 The geometry calculator fills a new double field or an existing numeric field with area,
 perimeter, length or point X/Y, for all or selected features. Point coordinates can be WGS 84
 degrees or a supported projected EPSG system's units. Areas, perimeters and lengths measure on
-the WGS 84 ellipsoid; how full-turn rings (globe-wide bands) and rings split at the antimeridian
+the WGS 84 ellipsoid, or planar in a projected system given as `epsg` (see [Editing](editing.md)); how full-turn rings (globe-wide bands) and rings split at the antimeridian
 are measured, and the exception for polar rings, are under
 [Geoprocessing](analysis.md#geoprocessing-tools).
 See [Editing](editing.md) for field

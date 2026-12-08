@@ -695,7 +695,8 @@ same for its chosen rows. Spatial Join's Largest overlap refuses affected select
 join features before writing output. Ordinary polar caps and whole-world rectangles remain
 measurable. Measure Area explains the ambiguity and still shows the perimeter.
 Spatial Join's **Largest overlap** ranks overlaps by their area or length on the same ellipsoid.
-The same WGS 84 measure backs the attribute table's **Calculate Geometry** (`edit.calculateGeometry`), the
+The same WGS 84 measure backs the attribute table's **Calculate Geometry** (`edit.calculateGeometry`,
+unless it is given a projected `epsg`, where it is planar and differs: see [Editing](editing.md)), the
 [expressions](expressions.md#values)' `$area`, `$perimeter` and `$length`, the map's
 **Measure** tools on the Earth, and every network tool's edge and route lengths, so all of these
 read the same number for the same geometry, with one exception. A polygon ring with a full-turn
