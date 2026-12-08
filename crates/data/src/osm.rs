@@ -27,9 +27,9 @@ const MAX_RELATIONS: usize = MAX_NODES / 40;
 /// The node references multipolygon assembly copies from member ways, as a multiple of those the
 /// ways hold: a border way is listed by the areas on both sides at each admin level, while one
 /// relation could list one long way up to [`MAX_MEMBERS`] times. Geofabrik's extracts of December
-/// 2026 copy 0.11 to 0.38 times the refs all ways hold, and 1.5 to 2.3 times those of the member
+/// 2026 copy 0.10 to 0.38 times the refs all ways hold, and 1.5 to 2.3 times those of the member
 /// ways alone, as a boundaries-only extract would hold (Luxembourg 0.17 and 2.26, Liechtenstein
-/// 0.22 and 1.51, Andorra 0.38 and 1.76, Belgium up to the reader's limit 0.11 and 2.24): 16 leaves
+/// 0.22 and 1.51, Andorra 0.38 and 1.76, Belgium up to the reader's limit 0.10 and 2.23): 16 leaves
 /// about 7 times headroom over the worst.
 const REF_COPIES_PER_WAY_REF: usize = 16;
 /// The copy limit's floor, so a small file reads whole (10 million references, about 320 MB, on the
