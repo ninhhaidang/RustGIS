@@ -507,6 +507,42 @@ pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -
         .collect()
 }
 
+/// One notice a kind, each a `changed.repaired` loss, for the drop shadows of `layers` (#3734) not
+/// drawn as saved: one edited by hand out of range, drawn held to it and kept as saved until the
+/// shadow is next changed, and one saved with a raster layer, which casts none.
+pub(crate) fn shadow_notices<'a>(
+    layers: impl Iterator<Item = &'a rustgis_map::Layer>,
+) -> Vec<(rustgis_data::loss::LossCode, crate::notice_text::NoticeText)> {
+    let (mut held, mut raster) = (Vec::new(), Vec::new());
+    for l in layers {
+        match l.shadow {
+            Some(_) if l.is_raster() => raster.push(&l.name),
+            Some(sh) if sh.check().is_err() => held.push(&l.name),
+            _ => {}
+        }
+    }
+    use crate::notice_text::NoticeText;
+    // The count and the names as arguments, so the sentence is translated.
+    let say = |key: &'static str, list: &[&String]| {
+        let text = NoticeText::format(key, [("n", list.len().to_string().into()), ("names", names_text(list))]);
+        (rustgis_data::loss::LossCode::ChangedRepaired, text)
+    };
+    let mut notices = Vec::new();
+    if !held.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): the drop shadow's offset, blur or opacity is out of range, so it is drawn held to its range (the next change to the shadow keeps that)",
+            &held,
+        ));
+    }
+    if !raster.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): a raster layer casts no drop shadow, so the one saved with it isn't drawn (layer.shadow with \"off\": true clears it)",
+            &raster,
+        ));
+    }
+    notices
+}
+
 /// The layers a notice names; the rest are counted.
 const MAX_NAMED: usize = 3;
 
@@ -516,6 +552,15 @@ fn names(names: &[&String]) -> String {
     match names.len().saturating_sub(MAX_NAMED) {
         0 => shown.join(", "),
         more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// [`names`] as notice text: the names stay literal, and "and N more" is translated.
+fn names_text(list: &[&String]) -> crate::notice_text::NoticeText {
+    let shown = names(list.get(..MAX_NAMED).unwrap_or(list));
+    match list.len().saturating_sub(MAX_NAMED) {
+        0 => shown.into(),
+        more => crate::notice_text::NoticeText::format("{names} and {n} more", [("names", shown.into()), ("n", more.to_string().into())]),
     }
 }
 

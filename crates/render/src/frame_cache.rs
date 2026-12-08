@@ -746,6 +746,61 @@ mod tests {
         assert!(!RECOMBINED.get(), "a layer showing a selection is drawn");
     }
 
+    /// A layer drawn without its drop shadow, as the pictures the shadow needs couldn't be had,
+    /// isn't kept so: once they can be, the next frame draws the layer again with its shadow
+    /// (#3734).
+    #[test]
+    fn a_layer_drawn_without_its_shadow_is_not_kept_so() {
+        let (mut map, view, squares, _) = map();
+        let set = |map: &mut Map, t: f32| {
+            map.layer_mut(squares).map(|l| {
+                l.transparency = t;
+                l.shadow = Some(rustgis_map::effects::DropShadow::default());
+            })
+        };
+        crate::shadow::GRID_LIMIT.with(|l| l.set(Some(1)));
+        for t in [20.0, 30.0] {
+            set(&mut map, t);
+            draw(&mut map, &view);
+        }
+        crate::shadow::GRID_LIMIT.with(|l| l.set(None));
+        let said: Vec<String> = crate::approximations::take().into_iter().map(|n| n.text).collect();
+        let left_out = "squares: its drop shadow isn't drawn, as there isn't memory for the pictures it is cast with; a smaller export or view may draw it";
+        assert_eq!(said, vec![left_out.to_string()]);
+        // Each frame drawn from a kept picture is checked against one drawn whole.
+        set(&mut map, 40.0);
+        draw(&mut map, &view);
+        assert!(!RECOMBINED.get(), "the layer without its shadow was kept");
+        set(&mut map, 50.0);
+        draw(&mut map, &view);
+        assert!(RECOMBINED.get(), "with its shadow, it is kept");
+        // And the frame shows the shadow.
+        let shadowed = render(&mut map, &view).expect("drawn");
+        let mut plain = map.clone();
+        if let Some(l) = plain.layer_mut(squares) {
+            l.shadow = None;
+        }
+        assert!(shadowed.pixmap.data() != render(&mut plain, &view).expect("drawn").pixmap.data(), "no shadow drawn");
+    }
+
+    /// A layer at no opacity casts no drop shadow, so its picture isn't placed at another opacity:
+    /// raised from none, it is drawn again with its shadow (#3734).
+    #[test]
+    fn a_shadowed_layer_raised_from_no_opacity_is_drawn_with_its_shadow() {
+        let (mut map, view, squares, _) = map();
+        let set = |map: &mut Map, t: f32| {
+            map.layer_mut(squares).map(|l| {
+                l.transparency = t;
+                l.shadow = Some(rustgis_map::effects::DropShadow::default());
+            })
+        };
+        for t in [100.0, 50.0, 100.0] {
+            set(&mut map, t);
+            // Each frame drawn from a kept picture is checked against one drawn whole.
+            draw(&mut map, &view);
+        }
+    }
+
     #[test]
     fn a_layer_moved_in_the_list_draws_whole_though_its_drawing_order_holds() {
         let (mut map, view, below, above) = map();

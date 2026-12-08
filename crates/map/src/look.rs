@@ -60,6 +60,7 @@ fn bare(layer: &Layer) -> Layer {
         blend,
         mask,
         raster_mask,
+        shadow,
         display_filters,
         aggregation,
         extrusion,
@@ -135,6 +136,7 @@ fn bare(layer: &Layer) -> Layer {
         blend: *blend,
         mask: mask.clone(),
         raster_mask: raster_mask.clone(),
+        shadow: *shadow,
         display_filters: display_filters.clone(),
         aggregation: aggregation.clone(),
         extrusion: extrusion.clone(),
@@ -241,6 +243,7 @@ impl LayerLook {
             blend,
             mask,
             raster_mask,
+            shadow,
             display_filters,
             aggregation,
             extrusion,
@@ -308,6 +311,7 @@ impl LayerLook {
             && *blend == layer.blend
             && *mask == layer.mask
             && *raster_mask == layer.raster_mask
+            && *shadow == layer.shadow
             && *display_filters == layer.display_filters
             && *aggregation == layer.aggregation
             && *extrusion == layer.extrusion
@@ -326,7 +330,9 @@ impl LayerLook {
             && *instance_id == layer.instance_id
             && *replacement_rev == layer.replacement_rev
             && *geometry_rev == layer.geometry_rev;
-        if !drawn {
+        // A layer at no opacity casts no drop shadow (#3734): its picture, without one, can't be
+        // placed at another opacity.
+        if !drawn || (self.layer.opacity() > 0.0) != (layer.opacity() > 0.0) {
             Change::Drawn
         } else if transparency.to_bits() != layer.transparency.to_bits() {
             Change::Transparency
@@ -584,6 +590,18 @@ mod tests {
             }),
             Change::Drawn
         );
+    }
+
+    /// To or from no opacity, where a layer casts no drop shadow, the layer is drawn again.
+    #[test]
+    fn opacity_to_or_from_none_is_drawn_again() {
+        assert_eq!(change(|l| l.transparency = 100.0), Change::Drawn);
+        let mut l = layer();
+        l.transparency = 100.0;
+        let before = LayerLook::of(&l).expect("a look");
+        l.transparency = 50.0;
+        assert_eq!(LayerLook::of(&l).map(|now| before.change(&now)), Some(Change::Drawn));
+        assert_eq!(change(|l| l.transparency = 99.0), Change::Transparency);
     }
 
     #[test]

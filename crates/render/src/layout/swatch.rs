@@ -250,6 +250,7 @@ pub(super) fn stacked_swatch(
         // (The swatch's own view: the stroke and fill paths don't cull today, and one that does
         // still keeps the swatch, where an empty extent would drop it.)
         cull: crate::cull_extent(&view, crate::CULL_MARGIN),
+        past: 0.0,
         globe: None,
         sprites: Default::default(),
         bursts: Default::default(),

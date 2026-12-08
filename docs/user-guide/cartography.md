@@ -1227,6 +1227,18 @@ the range** turns it round. Where the raster has no value, the layer is hidden. 
 as the map draws it, and it may be hidden itself. The Layer Properties pane's Display tab has the
 same choices (`layer.mask` with `{"raster", "min", "max", "inside", "feather"}`).
 
+A feature layer can cast a **Drop Shadow** (**Style › Drawing Effects › Drop Shadow**): a soft copy
+of its features, offset **Across** and **Down**, with a **Blur** (all in points, so the view and an
+export look alike), an **Opacity** and a **Colour**, drawn just beneath the layer. Its labels cast
+none; a diagram's value or percent text, drawn with its chart, casts one with it. The layer's transparency, blend and mask apply to the layer and its shadow together, so a
+polygon masked by the area around it shows only the shadow it casts there. A PNG draws the shadow
+at the export's resolution; a PDF or SVG keeps the layer as vectors over one picture of its shadow,
+unless something else already makes the layer a picture there (a mask, for one). Features just
+outside the map's edge cast their shadows onto it, except points drawn as bins, a heat map or
+clusters, markers along a line, and a graphic's picture, which cast none from there, and, in a PDF
+or SVG, what is drawn there as pixels (a shapeburst fill). A tilted view's extrusions cast none (the frame says so). `layer.shadow` sets it (`dx`, `dy`, `blur`, `color`, `opacity`; `"off": true` removes it,
+and clears one saved with a raster layer, which casts none).
+
 ## Graphics
 
 **Edit › Graphics** draws shapes in a graphics layer (**Home › Add › Add Data › Graphics Layer**, or

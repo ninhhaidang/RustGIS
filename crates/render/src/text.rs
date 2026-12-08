@@ -643,6 +643,13 @@ fn frame_box(l: &PlacedLabel) -> [f32; 4] {
     [cx - w / 2.0 - pad, l.y - h / 2.0 - pad, cx + w / 2.0 + pad, l.y + h / 2.0 + pad]
 }
 
+/// [`blend`] onto the canvas's map: on its pixels, moved by a padded canvas's pad
+/// ([`Canvas::padded`]).
+fn blend_on(pm: &mut Canvas, x: i32, y: i32, c: Rgba, cov: f32) {
+    let pad = pm.pad();
+    blend(pm.pixels(), x.saturating_add_unsigned(pad.left), y.saturating_add_unsigned(pad.top), c, cov);
+}
+
 fn blend(pm: &mut Pixmap, x: i32, y: i32, c: Rgba, cov: f32) {
     let (w, h) = (pm.width() as i32, pm.height() as i32);
     if x < 0 || y < 0 || x >= w || y >= h || cov <= 0.0 {
@@ -678,7 +685,7 @@ fn draw_text(pm: &mut Canvas, text: &str, cx: f32, cy: f32, px_size: f32, color:
         let g = id.with_scale_and_position(em(f, px_size), ab_glyph::point(x0 + x, base));
         if let Some(og) = f.outline_glyph(g) {
             let bb = og.px_bounds();
-            og.draw(|gx, gy, cov| blend(pm.pixels(), bb.min.x as i32 + gx as i32, bb.min.y as i32 + gy as i32, color, cov));
+            og.draw(|gx, gy, cov| blend_on(pm, bb.min.x as i32 + gx as i32, bb.min.y as i32 + gy as i32, color, cov));
         }
     }
 }
@@ -745,7 +752,7 @@ pub fn styled_at(pm: &mut Canvas, text: &str, left: f32, cy: f32, px: f32, color
         }
         og.draw(|gx, gy, cov| {
             // (Floored, so a row just above or left of the pixmap is clipped, not drawn on row 0.)
-            blend(pm.pixels(), (bb.min.x + gx as f32).floor() as i32, (bb.min.y + gy as f32).floor() as i32, color, cov);
+            blend_on(pm, (bb.min.x + gx as f32).floor() as i32, (bb.min.y + gy as f32).floor() as i32, color, cov);
         });
     }
 }
@@ -782,7 +789,7 @@ fn slanted_glyph(pm: &mut Canvas, og: &ab_glyph::OutlinedGlyph, base: f32, color
     for (i, cov) in acc.into_iter().enumerate() {
         if cov > 0.0 {
             let (col, row) = ((i % w) as f32, (i / w) as f32);
-            blend(pm.pixels(), (left + col) as i32, (bb.min.y + row).floor() as i32, color, cov);
+            blend_on(pm, (left + col) as i32, (bb.min.y + row).floor() as i32, color, cov);
         }
     }
 }
@@ -1404,7 +1411,7 @@ fn spread_halo(pm: &mut Canvas, bounds: [f32; 4], px: f32, r: f32, color: Rgba, 
         draw(&mut mask, (-x0, -y0));
         let (w, cover) = (mask.width() as usize, spread(mask.pixmap(), r));
         for (i, c) in cover.into_iter().enumerate() {
-            blend(pm.pixels(), x0 as i32 + (i % w) as i32, y0 as i32 + (i / w) as i32, color, c);
+            blend_on(pm, x0 as i32 + (i % w) as i32, y0 as i32 + (i / w) as i32, color, c);
         }
     }
 }

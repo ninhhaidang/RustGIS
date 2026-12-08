@@ -3,7 +3,7 @@
 //! shadows.
 
 use rustgis_data::GeometryType;
-use rustgis_map::effects::{Aggregation, Blend, Cluster, DisplayFilter, Extrusion, HeatMap, ValueMask};
+use rustgis_map::effects::{Aggregation, Blend, Cluster, DisplayFilter, DropShadow, Extrusion, HeatMap, ValueMask};
 use serde_json::{Value, json};
 
 use super::layer::with;
@@ -228,6 +228,55 @@ fn heat_map(s: &Session, p: &Value, id: u32, mut heat: HeatMap) -> Result<(HeatM
     Ok((heat, unchecked))
 }
 
+/// The keys `layer.shadow` sets.
+const SHADOW_KEYS: [&str; 5] = ["dx", "dy", "blur", "color", "opacity"];
+
+/// `layer.shadow` (#3734): sets, changes or removes a vector layer's drop shadow. A value out of
+/// range or of the wrong type is refused, changing nothing. A raster layer takes only `"off":
+/// true`, which clears a shadow saved with it (one it doesn't draw).
+fn drop_shadow(s: &mut Session, p: &Value) -> CmdResult {
+    let id = s.layer_id(p)?;
+    let layer = s.map().layer(id).ok_or("no such layer")?;
+    let off = match p.get("off") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("off is true or false".into()),
+    };
+    if layer.is_raster() && !off {
+        return Err("a drop shadow is cast by feature layers, not rasters (\"off\": true clears one saved with a raster)".into());
+    }
+    if off {
+        let given: Vec<&str> = SHADOW_KEYS.into_iter().filter(|k| p.get(*k).is_some_and(|v| !v.is_null())).collect();
+        if !given.is_empty() {
+            return Err(format!("{} can't be given with \"off\": true", given.join(", ")));
+        }
+        with(s, p, |l| l.shadow = None)?;
+        return Ok(json!({"shadow": null}));
+    }
+    // A shadow opened out of range (edited by hand) starts from what it draws with.
+    let mut shadow = layer.shadow.map(|d| d.drawn()).unwrap_or_default();
+    let number = |k: &str| match p.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => f(p, k).map(Some).ok_or_else(|| format!("{k} is a number")),
+    };
+    for (key, value) in [("dx", &mut shadow.dx), ("dy", &mut shadow.dy), ("blur", &mut shadow.blur), ("opacity", &mut shadow.opacity)] {
+        if let Some(v) = number(key)? {
+            *value = v;
+        }
+    }
+    if let Some(Some(c)) = super::opaque_color(p, "color")? {
+        shadow.color = c;
+    }
+    shadow.check()?;
+    with(s, p, |l| l.shadow = Some(shadow))?;
+    Ok(json!({"shadow": shadow_json(&shadow)}))
+}
+
+/// A drop shadow as `layer.shadow` takes it.
+fn shadow_json(d: &DropShadow) -> Value {
+    json!({"dx": d.dx, "dy": d.dy, "blur": d.blur, "color": d.color.hex(), "opacity": d.opacity})
+}
+
 pub fn commands() -> Vec<C> {
     vec![
         C::new("layer.blend", "Layer Blend", "Style › Effects", |s, p| {
@@ -239,6 +288,13 @@ pub fn commands() -> Vec<C> {
         .effects(crate::policy::Effects::NONE)
         .when(need_layer)
         .params(r#"{"layer"?, "mode": "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference"}"#),
+        C::new("layer.shadow", "Drop Shadow", "Style › Effects", drop_shadow)
+            .roles(&[])
+            .effects(crate::policy::Effects::NONE)
+            .when(need_layer)
+            .params(
+                r##"{"layer"?, "dx"?: points across, -100 to 100 (default 1), "dy"?: points down, -100 to 100 (default 1.5), "blur"?: points the edge spreads, 0 to 50 (default 2; 0: a hard edge), "color"?: "#RRGGBB" (default black), "opacity"?: 0 to 1 (default 0.5), "off"?: bool} (a soft shadow drawn under a vector layer, cast by its features, not its labels; a key left out or null keeps the layer's shadow's value, or the default when it has none; "off": true removes the shadow and takes no other key; a raster layer takes only that)"##,
+            ),
         C::new("layer.mask", "Masking", "Style › Drawing", |s, p| {
             let id = s.layer_id(p)?;
             let (mask, values) = mask_of(s, p, id)?;

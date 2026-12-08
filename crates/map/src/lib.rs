@@ -238,6 +238,9 @@ pub struct Layer {
     /// `mask`, never both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raster_mask: Option<effects::ValueMask>,
+    /// A soft shadow drawn under the layer (#3734); vector layers only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<effects::DropShadow>,
     /// Scale-dependent feature filters.
     #[serde(default)]
     pub display_filters: Vec<effects::DisplayFilter>,
@@ -446,6 +449,7 @@ impl Layer {
             blend: _,
             mask: _,
             raster_mask: _,
+            shadow: _,
             display_filters: _,
             aggregation: _,
             extrusion: _,
@@ -733,6 +737,7 @@ impl Layer {
             blend: effects::Blend::Normal,
             mask: None,
             raster_mask: None,
+            shadow: None,
             display_filters: Vec::new(),
             aggregation: None,
             extrusion: None,
@@ -4439,6 +4444,7 @@ impl Layer {
             blend: _,
             mask: _,
             raster_mask: _,
+            shadow: _,
             display_filters: _,
             aggregation: _,
             extrusion: _,

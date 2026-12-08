@@ -1157,6 +1157,7 @@ fn masks_skip_undrawn_targets_and_reuse_one_complete_source_with_distinct_swipes
         ppp: 1.0,
         wireframe: false,
         cull: Extent::EMPTY,
+        past: 0.0,
         globe: None,
         sprites: Default::default(),
         bursts: Default::default(),
@@ -2088,6 +2089,65 @@ fn a_kept_view_draws_the_frames_inside_it_without_reading_the_source() {
     view.camera.center = rustgis_geom::lonlat_to_merc(Coord::new(30.0, 0.3));
     assert_eq!(frame(&mut base, &mut actual, &view, "empty"), [true], "an empty view is read");
     assert_eq!(frame(&mut base, &mut actual, &view, "empty again"), [false; 0], "and kept, with nothing in it");
+}
+
+/// A streamed layer with a drop shadow reads, for the view it keeps, as far past the map as its
+/// shadows reach: a feature past the kept margin casts its shadow onto the map, in the frame that
+/// keeps the view and in the one drawn from it.
+#[test]
+fn a_kept_view_holds_the_features_whose_shadows_reach_the_map() {
+    use std::sync::{Arc, Mutex};
+    let center = rustgis_geom::lonlat_to_merc(Coord::new(0.0, 0.0));
+    let res = 2_000.0;
+    let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: Camera::new(center, res), sky: false };
+    // A square from `left` to `left + 10` points right of the map's centre, 10 points tall.
+    let square = |left: f64| {
+        let (x0, x1) = (center.x + left * res, center.x + (left + 10.0) * res);
+        let ring: Vec<Coord> = [(x0, -5.0 * res), (x1, -5.0 * res), (x1, 5.0 * res), (x0, 5.0 * res), (x0, -5.0 * res)]
+            .into_iter()
+            .map(|(x, y)| rustgis_geom::merc_to_lonlat(Coord::new(x, y)))
+            .collect();
+        Some(Geometry::Polygon(vec![vec![ring]]))
+    };
+    let mut squares = Dataset::new("squares", GeometryType::Polygon, vec![]);
+    // One in the map; one 85 points past its right edge, past the kept margin (a quarter of its
+    // width, 80 points) but within its shadow's reach (100 points to the left); one far away, so
+    // that the kept view isn't most of the layer.
+    for left in [-5.0, 160.0 + 85.0, 160.0 + 3_000.0] {
+        squares.push(square(left), vec![]);
+    }
+    let mut base = Map::new("kept shadow");
+    base.basemap = rustgis_map::Basemap::Blank;
+    base.add_dataset(squares.clone());
+    base.layers[0].renderer = Renderer::Single(Symbol {
+        fill: Rgba::rgb(220, 30, 30),
+        stroke_width: 0.0,
+        ..Symbol::default_for(GeometryType::Polygon, base.layers[0].id)
+    });
+    base.layers[0].shadow = Some(rustgis_map::effects::DropShadow { dx: -100.0, dy: 0.0, blur: 0.0, opacity: 1.0, ..Default::default() });
+    let expected = render(&mut base.clone(), &view).unwrap();
+    // The far square's shadow, 5 to 15 points in from the map's right edge, at mid-height.
+    let shade = expected.pixmap.pixel(320 - 10, 120).unwrap();
+    assert!(shade.red() < 60, "the square past the margin casts its shadow onto the map: {shade:?}");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let mut actual = base.clone();
+    let mut layer = streamed(&base.layers[0], usize::MAX);
+    let info = layer.source.as_ref().unwrap().info().unwrap().clone();
+    layer.source = Some(SourceLayer::from_path(
+        "kept.shp",
+        None,
+        Box::new(Near { chunks: Chunks { info, ds: squares, size: usize::MAX }, asked: asked.clone(), all_by_area: true }),
+    ));
+    actual.layers[0] = layer;
+    for what in ["the frame keeping the view", "the frame drawn from it"] {
+        let before = asked.lock().unwrap().len();
+        let Some(RenderOutput::Cpu(got)) = render_with_backend(&mut actual.clone(), &view, true, Backend::Cpu) else {
+            panic!("{what}: a complete frame")
+        };
+        let reads: Vec<bool> = asked.lock().unwrap()[before..].iter().map(Option::is_some).collect();
+        assert!(got.pixmap.data() == expected.pixmap.data(), "{what} (reads {reads:?}): the pixels changed");
+    }
+    assert!(asked.lock().unwrap().iter().any(Option::is_some), "the view was read by area");
 }
 
 /// A source that keeps each request a complete read asks, and answers as the one it wraps.

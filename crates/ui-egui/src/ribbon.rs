@@ -4852,6 +4852,12 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
                 });
             });
         }
+        let (id, shadow) = (layer.id, layer.shadow);
+        col(ui, |ui| {
+            small_form_menu(ui, app, "transparency", "Drop Shadow", "A soft shadow under the layer's features.", move |ui, app| {
+                shadow_controls(app, ui, id, shadow)
+            });
+        });
     });
     if gt == GeometryType::Polygon {
         let x = layer.extrusion.clone();
@@ -4936,6 +4942,52 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
                 });
             });
         }
+    }
+}
+
+/// A feature layer's drop shadow (#3734): on or off, then its offset, blur, opacity and colour,
+/// each change one `layer.shadow` step. A shadow saved out of range (edited by hand) shows as drawn.
+fn shadow_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, current: Option<rustgis_engine::map::effects::DropShadow>) {
+    use rustgis_engine::map::effects::{SHADOW_BLUR_POINTS, SHADOW_OFFSET_POINTS};
+    let set = |app: &mut RustGisApp, key: &str, value: Value| {
+        let mut p = json!({"layer": id});
+        p[key] = value;
+        let _ = app.run("layer.shadow", p);
+    };
+    let mut on = current.is_some();
+    if ui.checkbox(&mut on, tl!("Drop shadow")).changed() {
+        // Alone this frame: a value being typed, left as the box is clicked, isn't sent after it
+        // (it would turn the shadow back on).
+        set(app, "off", json!(!on));
+        return;
+    }
+    let Some(sh) = current.map(|s| s.drawn()) else { return };
+    let lim = SHADOW_OFFSET_POINTS;
+    egui::Grid::new(("shadow_grid", id)).num_columns(2).show(ui, |ui| {
+        let rows = [
+            ("dx", "Across", sh.dx, -lim, lim, 1.0, " pt"),
+            ("dy", "Down", sh.dy, -lim, lim, 1.0, " pt"),
+            ("blur", "Blur", sh.blur, 0.0, SHADOW_BLUR_POINTS, 1.0, " pt"),
+            ("opacity", "Opacity", sh.opacity, 0.0, 1.0, 100.0, " %"),
+        ];
+        for (key, label, value, lo, hi, shown_as, suffix) in rows {
+            let input_label = ui.label(tl!(label));
+            let mut v = value * shown_as;
+            let drag = Dragged::lend(ui, egui::Id::unique(("layer_shadow", key, id)), &mut v);
+            let resp = ui
+                .add(
+                    egui::DragValue::new(&mut v).update_while_editing(false).range(lo * shown_as..=hi * shown_as).speed(0.1).suffix(suffix),
+                )
+                .labelled_by(input_label.id);
+            if drag.settled(ui, &resp, &mut v) && v != value * shown_as {
+                set(app, key, json!(v / shown_as));
+            }
+            ui.end_row();
+        }
+    });
+    ui.label(tl!("Colour"));
+    if let Some(c) = opaque_picker(ui, app, sh.color.with_alpha(255)) {
+        set(app, "color", json!(c.hex()));
     }
 }
 

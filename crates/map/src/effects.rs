@@ -119,6 +119,73 @@ impl ValueMask {
     }
 }
 
+/// How far a [`DropShadow`] may be offset either way, in points.
+pub const SHADOW_OFFSET_POINTS: f64 = 100.0;
+/// The widest blur a [`DropShadow`] takes, in points.
+pub const SHADOW_BLUR_POINTS: f64 = 50.0;
+
+/// A soft shadow under a vector layer's drawing (#3734): the layer's shapes, offset across and
+/// down, blurred and tinted, drawn just beneath it. Sizes are in points, as strokes and markers
+/// are, so the view and a layout at another resolution look alike. Labels cast none. A key left
+/// out of a saved one takes its default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DropShadow {
+    /// The offset across (right) and down, in points ([`SHADOW_OFFSET_POINTS`] either way).
+    pub dx: f64,
+    pub dy: f64,
+    /// How far the edge spreads, in points (0 to [`SHADOW_BLUR_POINTS`]; 0: a hard edge).
+    pub blur: f64,
+    /// Its colour; a translucent one is drawn with its alpha times `opacity`.
+    pub color: crate::Rgba,
+    /// 0 to 1.
+    pub opacity: f64,
+}
+
+impl Default for DropShadow {
+    fn default() -> Self {
+        DropShadow { dx: 1.0, dy: 1.5, blur: 2.0, color: crate::Rgba::rgb(0, 0, 0), opacity: 0.5 }
+    }
+}
+
+impl DropShadow {
+    /// Why the settings can't be drawn as they are: an offset, a blur or an opacity outside its
+    /// range, or not a number.
+    pub fn check(&self) -> Result<(), String> {
+        let lim = SHADOW_OFFSET_POINTS;
+        if ![self.dx, self.dy].iter().all(|v| v.is_finite() && v.abs() <= lim) {
+            return Err(format!("dx and dy are -{lim} to {lim} points"));
+        }
+        if !(self.blur.is_finite() && (0.0..=SHADOW_BLUR_POINTS).contains(&self.blur)) {
+            return Err(format!("blur is 0 to {SHADOW_BLUR_POINTS} points"));
+        }
+        if !(self.opacity.is_finite() && (0.0..=1.0).contains(&self.opacity)) {
+            return Err("opacity is 0 to 1".into());
+        }
+        Ok(())
+    }
+
+    /// Whether it shows: its opacity and its colour's alpha above 0.
+    pub fn shows(&self) -> bool {
+        self.opacity > 0.0 && self.color.0[3] > 0
+    }
+
+    /// The shadow drawn: each setting held to its range (a file edited by hand may hold any
+    /// number; one that isn't a number takes the default), as [`DropShadow::check`] would have it.
+    pub fn drawn(&self) -> DropShadow {
+        let d = DropShadow::default();
+        let held = |v: f64, lo: f64, hi: f64, or: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        let lim = SHADOW_OFFSET_POINTS;
+        DropShadow {
+            dx: held(self.dx, -lim, lim, d.dx),
+            dy: held(self.dy, -lim, lim, d.dy),
+            blur: held(self.blur, 0.0, SHADOW_BLUR_POINTS, d.blur),
+            color: self.color,
+            opacity: held(self.opacity, 0.0, 1.0, d.opacity),
+        }
+    }
+}
+
 /// Points drawn as bins coloured by how many fall in each, or as a heat map.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Aggregation {

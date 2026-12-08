@@ -435,6 +435,9 @@ pub fn commands() -> Vec<C> {
                 for (_, text) in crate::project::label_losses::hidden(m.layers.iter()) {
                     s.notify(text, false);
                 }
+                for (code, text) in crate::project::label_losses::shadow_notices(m.layers.iter()) {
+                    s.notify_loss(code, text);
+                }
                 s.project.maps.push(m);
                 s.project.active_map = s.project.maps.len() - 1;
                 // Nor their generalisations out of range (#3145), which are set and said here.
