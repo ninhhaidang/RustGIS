@@ -396,6 +396,17 @@ pub fn clipped_text_notice(layout: &Layout, clipped: &[(u32, String)]) -> Option
     Some(format!("Text is cut off in {} layout element(s): {names}; {advice}", clipped.len()))
 }
 
+/// How many `names` there are, and the first ten of them joined, the rest counted: a notice of
+/// every scale bar a frame carries stays short.
+fn up_to_ten(names: Vec<String>) -> (usize, String) {
+    let n = names.len();
+    let mut joined = names.into_iter().take(10).collect::<Vec<_>>().join(", ");
+    if n > 10 {
+        joined.push_str(&format!(" and {} more", n - 10));
+    }
+    (n, joined)
+}
+
 /// What scale bars whose labels don't fit are told (#2581), from their [`TextLoss`]es: one notice
 /// a kind, with the bars' count and names. Their boxes too small for their labels and bars (a bar
 /// drawn below its box, or an end label past its side), a label off the page, and a unit label
@@ -403,8 +414,7 @@ pub fn clipped_text_notice(layout: &Layout, clipped: &[(u32, String)]) -> Option
 pub fn scale_bar_fit_notices(losses: &[TextLoss]) -> Vec<String> {
     let said = |small: bool| {
         let kind = |l: &&TextLoss| if small { l.below_box } else { l.off_page };
-        let names: Vec<String> = losses.iter().filter(kind).map(|l| format!("\"{}\"", l.name)).collect();
-        let (n, names) = (names.len(), names.join(", "));
+        let (n, names) = up_to_ten(losses.iter().filter(kind).map(|l| format!("\"{}\"", l.name)).collect());
         match (n, small) {
             (0, _) => None,
             (1, true) => Some(format!(
@@ -421,8 +431,7 @@ pub fn scale_bar_fit_notices(losses: &[TextLoss]) -> Vec<String> {
     };
     // A unit label shortened to fit, or left out with no room for it.
     let unit_said = |cut: UnitLabelCut| {
-        let names: Vec<String> = losses.iter().filter(|l| l.unit_label == Some(cut)).map(|l| format!("\"{}\"", l.name)).collect();
-        let (n, names) = (names.len(), names.join(", "));
+        let (n, names) = up_to_ten(losses.iter().filter(|l| l.unit_label == Some(cut)).map(|l| format!("\"{}\"", l.name)).collect());
         match (n, cut) {
             (0, _) => None,
             (1, UnitLabelCut::Shortened) => Some(format!(

@@ -268,3 +268,27 @@ fn texts_off_the_page_are_said_once_counted_and_one_as_before() {
     assert!(note.starts_with("12 texts run off the page, so part of each isn't drawn: \"Label 0\" (0), "), "{note}");
     assert!(note.contains("\"Label 9\" (9) and 2 more;") && !note.contains("\"Label 10\""), "{note}");
 }
+
+#[test]
+fn scale_bars_off_the_page_name_ten_and_count_the_rest() {
+    let bar = |id: u32| TextLoss {
+        id,
+        name: format!("Bar {id}"),
+        left_out: 0,
+        at_least: false,
+        below_box: false,
+        past_limit: false,
+        off_page: true,
+        unit_label: None,
+    };
+    let many: Vec<TextLoss> = (0..12).map(bar).collect();
+    let notes = scale_bar_fit_notices(&many);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].starts_with("12 scale bars (\"Bar 0\", "), "{notes:?}");
+    assert!(notes[0].contains("\"Bar 9\" and 2 more)") && !notes[0].contains("\"Bar 10\""), "{notes:?}");
+    // One bar reads as it always has.
+    assert_eq!(
+        scale_bar_fit_notices(&many[..1]),
+        vec!["Scale bar \"Bar 0\": a label runs off the page; move it inside the page or reduce its text size".to_string()]
+    );
+}
