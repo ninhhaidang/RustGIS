@@ -574,7 +574,8 @@ use the remembered token too; without them, and in the web app, a token lasts fo
 
 In the web app, searching and footprints work, and the pane takes a token too (there is no
 **Remember** box: it is kept until the page closes, never in the page's storage). The browser
-sends it as the desktop does, to the same servers and never with a connection's login, and only
+sends it to the same servers as the desktop (but, unlike the desktop, not again on a redirect to
+another server, and never with a connection's login), and only
 [Harmony](https://harmony.earthdata.nasa.gov/docs) accepts it from web pages: its subsets, such as
 a NISAR GeoTIFF of an area, are read there. Harmony answers such a request with a redirect to the
 file it made, which the browser follows without the token (it drops `Authorization` on a hop to

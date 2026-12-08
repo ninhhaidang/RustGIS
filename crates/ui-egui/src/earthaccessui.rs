@@ -483,7 +483,8 @@ fn auth(app: &mut RustGisApp, ui: &mut egui::Ui, w: f32) {
                 "Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another."
             ));
         }
-        ui.hyperlink_to(tl!("Generate a token"), earthdata::TOKEN_PAGE);
+        // In a new tab: in the web app, leaving the page would lose the token and the project.
+        ui.add(egui::Hyperlink::from_label_and_url(tl!("Generate a token"), earthdata::TOKEN_PAGE).open_in_new_tab(true));
     });
 }
 
@@ -611,8 +612,11 @@ fn granules(app: &mut RustGisApp, ui: &mut egui::Ui, t: &crate::theme::Tokens, w
                             if g.geometry.is_some() && ui.add(egui::Button::new(tl!("Zoom")).small()).clicked() {
                                 zoom = g.geometry.as_ref().and_then(bounds);
                             }
-                            ui.hyperlink_to(egui::RichText::new(tl!("Details")).small(), g.details_url())
-                                .on_hover_text(tl!("Open this granule in Earthdata Search"));
+                            ui.add(
+                                egui::Hyperlink::from_label_and_url(egui::RichText::new(tl!("Details")).small(), g.details_url())
+                                    .open_in_new_tab(true),
+                            )
+                            .on_hover_text(tl!("Open this granule in Earthdata Search"));
                         });
                     });
                 });

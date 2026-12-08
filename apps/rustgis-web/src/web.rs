@@ -758,7 +758,7 @@ async fn fetch_reached(
     diagnostics.omit_statuses(omit);
     let answer = async {
         use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{address, cache, copernicus, earthdata, logins};
-        let (promise, abort, range, tail, max, url, bound, authenticated, follows) = crate::request::prepare_and_send(
+        let (promise, abort, range, tail, max, url, bound, authenticated, follows, carries) = crate::request::prepare_and_send(
             &still,
             || async {
                 let window = web_sys::window().ok_or("no window")?;
@@ -817,7 +817,7 @@ async fn fetch_reached(
                 address::check_reach(&normalized.href(), ceiling)?;
                 let others = prepared.signed || arcgis.is_some() || login.is_some() || copernicus.is_some();
                 let authenticated = others || earthdata.is_some();
-                let redirects = crate::request::redirects(authenticated, earthdata.is_some() && !others);
+                let redirects = crate::request::redirects_for(earthdata.is_some(), others, url);
                 let err = |e: wasm_bindgen::JsValue| {
                     if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
                 };
@@ -853,8 +853,9 @@ async fn fetch_reached(
                     init.set_headers(&headers);
                 }
                 // Fetch hides a manual redirect's Location, so the app cannot check its next
-                // destination: refused unless the Earthdata token is the request's one credential,
-                // whose redirect is followed and its destination checked below (`redirects`).
+                // destination: refused unless the Earthdata token is the request's one credential and
+                // it goes to Harmony, whose redirect is followed and its landing address checked
+                // below (`redirects_for`).
                 init.set_redirect(redirect_mode(redirects));
                 // A credential-bearing address goes nowhere else: no referrer from it, no cookies with it.
                 // An anonymous request sends no cookies either.
@@ -863,10 +864,10 @@ async fn fetch_reached(
                     init.set_credentials(web_sys::RequestCredentials::Omit);
                 }
                 let follows = redirects == crate::request::Redirects::Follow;
-                Ok((window, normalized.href(), init, abort, range, tail, max, destination, bound.to_string(), authenticated, follows))
+                Ok((window, normalized.href(), init, abort, range, tail, max, destination, bound.to_string(), authenticated, follows, !bare && login.is_none()))
             },
-            |(window, request, init, abort, range, tail, max, url, bound, authenticated, follows)| {
-                (window.fetch_with_str_and_init(&request, &init), abort, range, tail, max, url, bound, authenticated, follows)
+            |(window, request, init, abort, range, tail, max, url, bound, authenticated, follows, carries)| {
+                (window.fetch_with_str_and_init(&request, &init), abort, range, tail, max, url, bound, authenticated, follows, carries)
             },
         )
         .await?;
@@ -925,7 +926,7 @@ async fn fetch_reached(
                 return Err(copernicus::refused_message(&url));
             }
             // As on the desktop, by the address that answered: a presigned hop isn't NASA's.
-            if resp.status() == 401 && earthdata::is_data_host(reached.as_deref().unwrap_or(&url)) {
+            if crate::request::earthdata_refused(resp.status(), carries, reached.as_deref().unwrap_or(&url)) {
                 return Err(earthdata::refused_message(&url));
             }
             if !resp.ok() {
@@ -1159,7 +1160,7 @@ async fn head(
                 // The Earthdata Login token, as `fetch_reached` sends it (#3884).
                 let earthdata = crate::request::earthdata_authorization(prepared.anonymous, login.is_some(), &destination);
                 let authenticated = login.is_some() || earthdata.is_some();
-                let redirects = crate::request::redirects(authenticated, earthdata.is_some() && login.is_none());
+                let redirects = crate::request::redirects_for(earthdata.is_some(), login.is_some(), &destination);
                 let err = |e: wasm_bindgen::JsValue| {
                     if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
                 };
@@ -1188,16 +1189,16 @@ async fn head(
                     init.set_credentials(web_sys::RequestCredentials::Omit);
                 }
                 let follows = redirects == crate::request::Redirects::Follow;
-                Ok(Some((window, request, init, destination, authenticated, follows)))
+                Ok(Some((window, request, init, destination, authenticated, follows, !prepared.anonymous && login.is_none())))
             },
             |request| {
-                request.map(|(window, request, init, url, authenticated, follows)| {
-                    (window.fetch_with_str_and_init(&request, &init), url, authenticated, follows)
+                request.map(|(window, request, init, url, authenticated, follows, carries)| {
+                    (window.fetch_with_str_and_init(&request, &init), url, authenticated, follows, carries)
                 })
             },
         )
         .await?;
-        let Some((promise, reached, authenticated, follows)) = sent else { return Ok(cache::Head::default()) };
+        let Some((promise, reached, authenticated, follows, carries)) = sent else { return Ok(cache::Head::default()) };
         let err = |e: wasm_bindgen::JsValue| {
             if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
         };
@@ -1230,7 +1231,7 @@ async fn head(
                 None
             };
             // As the GET does, by the address that answered: a presigned hop isn't NASA's.
-            if resp.status() == 401 && earthdata::is_data_host(answered.as_deref().unwrap_or(&reached)) {
+            if crate::request::earthdata_refused(resp.status(), carries, answered.as_deref().unwrap_or(&reached)) {
                 return Err(earthdata::refused_message(&reached));
             }
             if !resp.ok() {
