@@ -1,7 +1,5 @@
 //! Adapters for the vector format table.
 
-use crate::capped::Buffer;
-
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -31,7 +29,7 @@ pub(crate) enum Losses {
 
 #[derive(Clone, Copy)]
 pub(crate) struct TextWriter {
-    write: fn(TextInput<'_>, &mut Buffer<'_>) -> Result<usize>,
+    write: fn(TextInput<'_>, &mut dyn std::io::Write) -> Result<usize>,
     pub(super) zip_document: bool,
 }
 
@@ -51,39 +49,42 @@ impl TextWriter {
     pub(crate) const GPX: Self = Self::new(gpx);
     pub(super) const WKT: Self = Self::new(wkt);
 
-    const fn new(write: fn(TextInput<'_>, &mut Buffer<'_>) -> Result<usize>) -> Self {
+    const fn new(write: fn(TextInput<'_>, &mut dyn std::io::Write) -> Result<usize>) -> Self {
         Self { write, zip_document: false }
     }
 
-    pub(super) fn write(self, input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+    /// Writes the file to `out` as it goes: a capped buffer for a download, or the staged file
+    /// of a path ([`super::write_path_as`]).
+    pub(super) fn write(self, input: TextInput<'_>, out: &mut dyn std::io::Write) -> Result<usize> {
         (self.write)(input, out)
     }
 }
 
-fn geojson(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+fn geojson(input: TextInput<'_>, out: &mut dyn std::io::Write) -> Result<usize> {
     write_geojson_of(input.ds, input.walk.rows(Some(input.tally)), false, out)?;
     Ok(0)
 }
 
-fn csv(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
-    write_csv_of(input.ds, input.walk.rows(Some(input.tally)), input.crs, out)?;
+// `mut out` so `&mut out` can go to writers that take a sized `impl Write`.
+fn csv(input: TextInput<'_>, mut out: &mut dyn std::io::Write) -> Result<usize> {
+    write_csv_of(input.ds, input.walk.rows(Some(input.tally)), input.crs, &mut out)?;
     Ok(0)
 }
 
-fn kml(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
-    crate::interop::write_kml_of(input.ds, input.walk.rows(Some(input.tally)), input.name_field, out)?;
+fn kml(input: TextInput<'_>, mut out: &mut dyn std::io::Write) -> Result<usize> {
+    crate::interop::write_kml_of(input.ds, input.walk.rows(Some(input.tally)), input.name_field, &mut out)?;
     Ok(input.tally.get().without_geometry)
 }
 
-fn gpx(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+fn gpx(input: TextInput<'_>, mut out: &mut dyn std::io::Write) -> Result<usize> {
     // GPX visits the features twice. Count them on the first pass.
     let mut counted = Some(input.tally);
-    crate::interop::write_gpx_of(input.ds, || input.walk.rows(counted.take()), input.name_field, out)?;
+    crate::interop::write_gpx_of(input.ds, || input.walk.rows(counted.take()), input.name_field, &mut out)?;
     Ok(input.tally.get().gpx_left_out)
 }
 
-fn wkt(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
-    crate::interop::write_wkt_csv_of(input.ds, input.walk.rows(Some(input.tally)), out)?;
+fn wkt(input: TextInput<'_>, mut out: &mut dyn std::io::Write) -> Result<usize> {
+    crate::interop::write_wkt_csv_of(input.ds, input.walk.rows(Some(input.tally)), &mut out)?;
     Ok(0)
 }
 

@@ -1312,10 +1312,22 @@ fn write_path_as(
         notes
     };
     let writer = write_spec(&ext).map_or(PathWriter::Atomic, |write| write.path);
-    let mut written = match writer {
-        PathWriter::Special(write) => write(PathInput { ds, path, crs, gpkg, leaving_out, compare })?,
+    // A text file goes to its staged file as it is made (CSV, GeoJSON, KML, GPX), never held
+    // whole: only a KMZ's document is zipped once made.
+    let streamed = write_spec(&ext).and_then(|write| match write.bytes {
+        ByteWriter::Text(text) if !text.zip_document => Some(text),
+        _ => None,
+    });
+    let mut written = match (writer, streamed) {
+        (PathWriter::Special(write), _) => write(PathInput { ds, path, crs, gpkg, leaving_out, compare })?,
         _ if crs != Crs::LonLat && !holds_a_system(&ext) => {
             return Err(DataError::Unsupported(format!(".{ext} in {} (it holds longitude/latitude only)", crs.label())));
+        }
+        (_, Some(text)) => {
+            crate::progress::begin(ds.features.len());
+            let input = TextInput { ds, walk: Walk::held(ds), tally: &Cell::default(), name_field: name_field(ds), crs };
+            let left_out = write_atomic_with(path, |file| text.write(input, file))?;
+            PathWritten { left_out, table: None, notes: Vec::new(), declaration_changes: DeclarationChanges::Unchanged }
         }
         _ => {
             let (bytes, left_out) = projected_bytes(ds, &ext, crs)?;
@@ -2038,7 +2050,10 @@ fn atomic_write_at<T, E: From<std::io::Error>>(
     path: std::path::PathBuf,
     write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
-    let (staged, value) = stage_at(path, 8 << 10, write)?;
+    // Owner-only while written: [`StagedWrite::commit`] gives it the destination's mode.
+    let (staged, mut out) = open_staged_with(path, 8 << 10, true)?;
+    let value = write(&mut out)?;
+    sync_staged(out)?;
     staged.commit()?;
     Ok(value)
 }
@@ -2057,11 +2072,33 @@ fn stage_at<T, E: From<std::io::Error>>(
 }
 
 fn open_staged(path: std::path::PathBuf, buffer: usize) -> std::io::Result<(StagedWrite, std::io::BufWriter<std::fs::File>)> {
+    open_staged_with(path, buffer, false)
+}
+
+/// [`open_staged`]; `private` (for a write installed only by [`StagedWrite::commit`]) makes a
+/// file replacing another owner-only (0600) while it is written, as a long write leaves time for
+/// the destination's mode to be narrowed meanwhile, and `commit` gives it the mode it has then.
+fn open_staged_with(
+    path: std::path::PathBuf,
+    buffer: usize,
+    private: bool,
+) -> std::io::Result<(StagedWrite, std::io::BufWriter<std::fs::File>)> {
     #[cfg(unix)]
     let destination_permissions = destination_permissions(&path)?;
     let tmp = temp_beside(&path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(not(unix))]
+    let _ = private;
+    #[cfg(unix)]
+    let private = private && destination_permissions.is_some();
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
     // Opened before the guard, so a name already taken is never removed.
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let file = options.open(&tmp)?;
     let staged = StagedWrite {
         path,
         tmp: Some(tmp),
@@ -2074,7 +2111,8 @@ fn open_staged(path: std::path::PathBuf, buffer: usize) -> std::io::Result<(Stag
     // (0600) never becomes readable by others. On Windows a new file inherits its folder's access
     // rules, and copying a read-only flag would only make the rename fail.
     #[cfg(unix)]
-    if let Some(permissions) = &staged.destination_permissions
+    if !private
+        && let Some(permissions) = &staged.destination_permissions
         && file.metadata()?.permissions() != *permissions
     {
         // Mounts that cannot chmod need no syscall when the mode already matches.
@@ -2127,6 +2165,15 @@ impl StagedWrite {
             return Err(std::io::Error::other(DataError::Cancelled));
         }
         if let Some(tmp) = &self.tmp {
+            // A file written as it goes takes a while: a mode the destination was given meanwhile
+            // is the one installed, not the one copied at staging. Mounts that can't chmod need no
+            // call when the staged file already has it.
+            #[cfg(unix)]
+            if let Some(mode) = destination_permissions(&self.path)?.or_else(|| self.destination_permissions.clone())
+                && std::fs::metadata(tmp)?.permissions() != mode
+            {
+                std::fs::set_permissions(tmp, mode)?;
+            }
             std::fs::rename(tmp, &self.path)?;
             self.tmp = None;
             (self.reserved, self.folder) = (None, None);
@@ -9503,6 +9550,46 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         assert!(open_lock_file(&path, false, 0o600).is_ok());
         assert!(open_lock_file(&path, true, 0o600).is_ok());
+    }
+
+    /// A mode the destination is given while a file is written to replace it is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_changed_during_a_write_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.csv");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomic_with(&path, |out| {
+            let staged = std::fs::read_dir(dir.path())?.flatten().find(|e| e.file_name() != "out.csv").map(|e| e.path());
+            let staged = staged.ok_or_else(|| std::io::Error::other("no staged file"))?;
+            assert_eq!(std::fs::metadata(staged)?.permissions().mode() & 0o777, 0o600, "owner-only while written");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            out.write_all(b"new")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    /// A text file written to a path is made as it goes, byte for byte the file the buffered
+    /// writer gives a download, with the same features left out.
+    #[test]
+    fn a_text_file_written_to_a_path_is_the_buffered_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let fields = vec![Field::new("name", FieldType::Text), Field::new("n", FieldType::Double)];
+        let mut ds = Dataset::new("places", GeometryType::Point, fields);
+        ds.push(Some(Geometry::Point(Coord::new(-93.27, 44.98))), vec![Value::Text("a, \"quoted\" one".into()), Value::Float(1.5)]);
+        ds.push(None, vec![Value::Text("no place".into()), Value::Null]);
+        ds.push(Some(Geometry::Point(Coord::new(2.35, 48.86))), vec![Value::Text("ü".into()), Value::Float(-0.0)]);
+        for ext in ["csv", "geojson", "kml", "gpx"] {
+            let path = dir.path().join(format!("places.{ext}"));
+            let left_out = write_path(&ds, &path).unwrap();
+            let (bytes, buffered_left_out) = projected_bytes(&ds, ext, Crs::LonLat).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "{ext}");
+            assert_eq!(left_out, buffered_left_out, "{ext}");
+        }
     }
 
     /// CSV and WKT CSV share header protection, including collisions with an existing guarded name.
