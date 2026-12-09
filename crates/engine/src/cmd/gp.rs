@@ -53,6 +53,7 @@ pub fn commands() -> Vec<C> {
         C::new("gp.geolibre", "GeoLibre Tools", "Analyze › Geoprocessing", |_, _| {
             let mut status = geolibre_status();
             status["passedOver"] = json!(geolibre_passed_over());
+            status["outdated"] = json!(geolibre_outdated());
             status["languages"] = geolibre_languages();
             Ok(status)
         }).roles(&[]).effects(crate::policy::Effects::NONE).view(),
@@ -153,6 +154,20 @@ pub fn geolibre_passed_over() -> Option<String> {
     #[cfg(all(feature = "geolibre", not(target_arch = "wasm32")))]
     {
         rustgis_geolibre::runner::passed_over()
+    }
+    #[cfg(not(all(feature = "geolibre", not(target_arch = "wasm32"))))]
+    None
+}
+
+/// That the GeoLibre runner in use is older than the release this RustGIS was built for, and how
+/// to update it (#4076): `gp.geolibre` reports it as `outdated`, the Tools pane shows it with an
+/// Update button, and the first run of that runner says it. Kept out of [`geolibre_status`] as
+/// [`geolibre_passed_over`] is. `None` in the browser, whose runner is the pinned release, and in
+/// builds without the suite.
+pub fn geolibre_outdated() -> Option<String> {
+    #[cfg(all(feature = "geolibre", not(target_arch = "wasm32")))]
+    {
+        rustgis_geolibre::runner::outdated()
     }
     #[cfg(not(all(feature = "geolibre", not(target_arch = "wasm32"))))]
     None

@@ -489,8 +489,8 @@ fn file_name(path: &str) -> &str {
     std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
 }
 
-/// Whether a read is under way or waiting.
-fn busy(app: &RustGisApp) -> bool {
+/// Whether a read is under way or waiting: a file or layer read, a model or a script run.
+pub(crate) fn busy(app: &RustGisApp) -> bool {
     app.reads.job.is_some() || !app.reads.waiting.is_empty() || !app.reads.cancelled.is_empty()
 }
 

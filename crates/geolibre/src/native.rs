@@ -89,7 +89,13 @@ pub(crate) fn run_pinned(job: &Job, pin: &runner::ResolvedRunner, live: &dyn Fn(
     }
     let lines = runner::run_pinned(pin, &job.tool, &job.argv(&scratch.0.display().to_string()), &scratch.0, live)?;
     let files = new_files(&scratch.0, job);
-    Ok(finish(job, &files, &lines, Some(&scratch.0)))
+    let mut result = finish(job, &files, &lines, Some(&scratch.0));
+    // A runner older than the one this RustGIS was built for, said on its first run (#4076):
+    // first, so the run's own last message (what `gp.batch` takes as an item's error) stays last.
+    if let Some(note) = pin.older_once() {
+        result.messages.insert(0, note);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

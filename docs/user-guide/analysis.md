@@ -1666,6 +1666,17 @@ fix it (also when another runner is used instead; `gp.geolibre` gives it as `pas
 the tools, or locate a runner in that range. A download that fails or is refused
 leaves an installed runner as it was.
 
+A runner in that range but older than the release this RustGIS was built for (the one **Install**
+fetches) is still used, but fixes made since it don't reach its tools. The Tools pane then says so
+under **GeoLibre**, with an **Update** button that installs that release. It can't be pressed while
+a tool, a model, a script or the Assistant runs, and while it installs, a GeoLibre tool's **Run** in
+the Tools pane waits. `gp.geolibre` gives the note as `outdated`, and the first tool run of that
+runner, finished or failed, normally says it too. The desktop remembers the runner Update, Install
+or **Locate…** picks and uses it again at the next start, while it is still there, ahead of
+`RUSTGIS_GEOLIBRE`. Where no runner is remembered (the command line, Python, MCP),
+`RUSTGIS_GEOLIBRE` comes ahead of the installed runner, so when it names the older runner the note
+says to point it at a newer runner or unset it.
+
 Field-name parameters (`field`, `*_field`, `fields` and `*_fields`) have a **Fields** menu beside
 the text box. Pick an input layer or table first, then choose one of its fields. For tools with
 several inputs, the longest matching input-name prefix selects the source: for example,
