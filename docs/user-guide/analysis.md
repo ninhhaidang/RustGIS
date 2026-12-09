@@ -96,7 +96,10 @@ Undo takes the rename back. Scripts and the Assistant rename a column with `edit
 
 **Statistics…** in the same menu shows the count, sum, mean, minimum, maximum and standard
 deviation of a number column in a small window, without making a table. With **Selected only** on
-it covers the selected rows, otherwise every row; the window says which. Empty values are counted
+it covers the selected rows, otherwise every row; the window says which. Rows the layer's
+definition query hides are left out, of the selection too, as the tools read a layer; the window
+and a notice say how many. A query that hides every row gives no numbers rather than an error, and
+a query that no longer reads isn't applied, with a notice. Empty values are counted
 apart, and numbers that aren't finite (NaN, infinity) are left out and counted in a notice. The
 standard deviation is the population one (divided by n), as in Summary Statistics. A column of
 whole numbers is added up exactly, so a sum, minimum or maximum past 2^53 keeps all its digits;
@@ -105,10 +108,12 @@ sum or mean too large for a decimal number is left out, with a notice. A text or
 its count, distinct values (up to 100,000 entries or 8 MiB of distinct text; beyond either bound, a notice gives the lower bound), and
 first and last in order. The count runs in the background in the desktop app, with progress and
 Cancel. Scripts run `table.statistics` (`"layer"`, `"field"` or `"index"` (the field's zero-based position in dataset order, for columns of the same name; Move Left/Right does not change it), and `"selected"` for the selected rows only), which
-answers the same numbers as JSON. Headless scripts can call it synchronously. In a desktop
+answers the same numbers as JSON, with `"definitionQuery"` (whether a query was applied) and
+`"hiddenByQuery"` (how many rows it left out). Headless scripts can call it synchronously. In a desktop
 window, use the column menu or a direct attached-MCP command; synchronous script and embedded
 assistant calls are refused rather than holding the window. It changes nothing in the project,
-so there is nothing to undo. Selected-only results close when the selection changes.
+so there is nothing to undo. Selected-only results close when the selection changes, and any
+result closes when the definition query changes.
 
 A text column's menu also has **Convert to Date** and **Convert to Date and Time**
 (`edit.convertField`, `"type"`: `date` or `datetime`). A dialog lists only presets that read

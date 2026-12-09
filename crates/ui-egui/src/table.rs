@@ -256,6 +256,9 @@ struct ColumnStats {
     rows: std::sync::Weak<rustgis_engine::data::Table>,
     /// Selected-only answers cease to match when the layer's selection changes.
     selection: Option<Vec<usize>>,
+    /// The layer's definition query it counted under: the count leaves out the rows it hides, so
+    /// another query stops it matching.
+    query: Option<String>,
     answer: Value,
 }
 
@@ -271,6 +274,7 @@ impl ColumnStats {
                 l.instance_id() == self.instance
                     && l.dataset.features.allocation_key().ptr_eq(&self.rows)
                     && self.selection.as_ref().is_none_or(|s| *s == l.selection)
+                    && self.query == l.definition_query
             })
     }
 }
@@ -299,6 +303,7 @@ pub(crate) fn statistics_landed(app: &mut RustGisApp, landed: crate::Landed) {
         map: app.session.map().instance_id(),
         rows: l.dataset.features.allocation_key(),
         selection: (answer.get("selected").and_then(Value::as_bool) == Some(true)).then(|| l.selection.clone()),
+        query: l.definition_query.clone(),
         answer,
     });
 }
@@ -1416,12 +1421,22 @@ fn stats_title(answer: &Value) -> String {
     crate::i18n::fmt("{layer} › {field}", &[("layer", &text("layer")), ("field", &text("field"))])
 }
 
-/// Which rows the statistics cover: all of them, or the selected ones.
+/// Which rows the statistics cover: all of them, or the selected ones, and how many of those the
+/// layer's definition query left out (the table itself lists them all).
 fn stats_coverage(answer: &Value) -> String {
     let n = answer.get("rows").and_then(Value::as_u64).unwrap_or(0);
     let selected = answer.get("selected").and_then(Value::as_bool).unwrap_or(false);
+    let hidden = answer.get("hiddenByQuery").and_then(Value::as_u64).unwrap_or(0);
     let count = fmt_stat(n as f64);
-    let args = [("n", count.as_str())];
+    let left_out = fmt_stat(hidden as f64);
+    let args = [("n", count.as_str()), ("hidden", left_out.as_str())];
+    if hidden > 0 {
+        return if selected {
+            crate::i18n::fmt("{n} selected row(s) counted; {hidden} hidden by the definition query", &args)
+        } else {
+            crate::i18n::fmt("{n} row(s) counted; {hidden} hidden by the definition query", &args)
+        };
+    }
     match (selected, n) {
         (true, 1) => crate::i18n::fmt("The 1 selected row", &args),
         (true, _) => crate::i18n::fmt("The {n} selected rows", &args),
@@ -3205,6 +3220,12 @@ mod tests {
         assert_eq!(stats_coverage(&all), "All 1,234 rows");
         let some = json!({"layer": "L", "field": "f", "selected": true, "rows": 12});
         assert_eq!(stats_coverage(&some), "The 12 selected rows");
+        let kept = json!({"layer": "L", "field": "f", "selected": false, "rows": 1234, "hiddenByQuery": 2});
+        assert_eq!(stats_coverage(&kept), "1,234 row(s) counted; 2 hidden by the definition query");
+        let kept = json!({"layer": "L", "field": "f", "selected": true, "rows": 1, "hiddenByQuery": 1});
+        assert_eq!(stats_coverage(&kept), "1 selected row(s) counted; 1 hidden by the definition query");
+        let none = json!({"layer": "L", "field": "f", "selected": false, "rows": 4, "hiddenByQuery": 0});
+        assert_eq!(stats_coverage(&none), "All 4 rows", "nothing left out: as before");
         let numbers = json!({"kind": "number", "count": 3, "nulls": 1, "skipped": 0, "sum": 12000.5, "mean": 4000.1667, "min": 2.0, "max": 6.0, "stdDev": 1.5});
         let lines = stats_lines(&numbers);
         assert_eq!(lines.iter().find(|(n, _, _)| n == "Sum").map(|l| l.1.as_str()), Some("12,000.5"));
@@ -3344,6 +3365,7 @@ mod tests {
             map: st.map,
             rows: st.rows.clone(),
             selection: st.selection.clone(),
+            query: st.query.clone(),
             answer: Value::Null,
         };
         assert!(!other_project.of(&app, Some(id)), "another project");
@@ -3417,6 +3439,25 @@ mod tests {
             output.textures_delta.clear();
             assert_eq!(app.table.stats.is_some(), !selected, "only the selected-row window closes");
         }
+    }
+
+    /// The count leaves out the rows the definition query hides, so the window stops matching once
+    /// the query changes, as it does once the rows do.
+    #[test]
+    fn statistics_stop_matching_when_the_definition_query_changes() {
+        use rustgis_engine::data::{FieldType, GeometryType};
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let mut ds = Dataset::new("counted", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        ds.push(None, vec![V::Int(1)]);
+        ds.push(None, vec![V::Int(2)]);
+        let id = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+        app.session.run("layer.definitionQuery", &json!({"layer": id, "where": "n > 1"})).unwrap();
+        let answer = app.run("table.statistics", json!({"layer": id, "field": "n"})).unwrap();
+        assert_eq!((answer["sum"].clone(), answer["hiddenByQuery"].clone()), (json!(2.0), json!(1)));
+        statistics_landed(&mut app, crate::Landed::Ran(Ok(answer)));
+        assert!(app.table.stats.as_ref().is_some_and(|s| s.of(&app, Some(id))), "kept while the query is as counted");
+        app.session.run("layer.definitionQuery", &json!({"layer": id, "where": ""})).unwrap();
+        assert!(app.table.stats.as_ref().is_some_and(|s| !s.of(&app, Some(id))), "a cleared query changes the rows counted");
     }
 
     /// Replacing the project via `open_peer_text` prunes stale column views from the previous project.

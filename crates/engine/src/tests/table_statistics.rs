@@ -396,3 +396,126 @@ fn the_count_ahead_reports_progress_over_every_row() {
         assert_eq!(control.progress(), Some((n as u64, n as u64)), "{n} rows");
     }
 }
+
+/// The four points of #4072: `days` 40 on the last, which `days >= 183` hides.
+fn stations() -> Session {
+    let mut s = Session::new(Project::default());
+    let text = "name,lon,lat,v,days\nA,-43.94,-19.92,6,300\nB,-42.54,-19.47,9,250\nC,-46.87,-17.22,16,197\nD,-43.62,-19.71,33,40\n";
+    s.run("layer.addDataText", &json!({"fileName": "pts.csv", "text": text})).unwrap();
+    s
+}
+
+/// Only the rows the definition query keeps are counted, as Summary Statistics counts them (#4072),
+/// and the answer and a notice say how many it left out.
+#[test]
+fn a_definition_query_leaves_its_hidden_rows_out_as_the_tools_do() {
+    let mut s = stations();
+    s.run("layer.definitionQuery", &json!({"layer": "pts", "where": "days >= 183"})).unwrap();
+    let mark = s.notice_mark();
+    let v = stats(&mut s, json!({"layer": "pts", "field": "v"}));
+    assert_eq!((v["rows"].clone(), v["count"].clone(), v["sum"].clone()), (json!(3), json!(3), json!(31.0)), "{v}");
+    assert!((v["mean"].as_f64().unwrap() - 31.0 / 3.0).abs() < 1e-12, "{v}");
+    assert_eq!((v["definitionQuery"].clone(), v["hiddenByQuery"].clone()), (json!(true), json!(1)));
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["pts: the statistics of 'v' leave out the 1 feature(s) its definition query hides"]);
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()), "the layer's data is intact");
+    s.run("gp.run", &json!({"tool": "summaryStatistics", "params": {"input": "pts", "field": "v"}})).unwrap();
+    let out = s.project.tables.last().unwrap();
+    assert_eq!(out.value(0, out.field_index("SUM_v").unwrap()), &V::Float(31.0), "the tool's sum is the same");
+    // A text column too.
+    let v = stats(&mut s, json!({"layer": "pts", "field": "name"}));
+    assert_eq!((v["count"].clone(), v["max"].clone(), v["hiddenByQuery"].clone()), (json!(3), json!("C"), json!(1)));
+}
+
+/// "selected" counts the selection within the query: a selected row it hides is left out.
+#[test]
+fn a_selection_is_counted_within_the_definition_query() {
+    let mut s = stations();
+    s.run("layer.definitionQuery", &json!({"layer": "pts", "where": "days >= 183"})).unwrap();
+    s.run("select.rows", &json!({"layer": "pts", "rows": [0, 3, 3], "mode": "new"})).unwrap();
+    let mark = s.notice_mark();
+    let v = stats(&mut s, json!({"layer": "pts", "field": "v", "selected": true}));
+    assert_eq!((v["rows"].clone(), v["sum"].clone(), v["selected"].clone()), (json!(1), json!(6.0), json!(true)), "{v}");
+    assert_eq!((v["definitionQuery"].clone(), v["hiddenByQuery"].clone()), (json!(true), json!(1)));
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["pts: the statistics of 'v' leave out the 1 selected feature(s) its definition query hides"]);
+    // Only hidden rows selected: none counted, each said.
+    s.run("select.rows", &json!({"layer": "pts", "rows": [3], "mode": "new"})).unwrap();
+    let v = stats(&mut s, json!({"layer": "pts", "field": "v", "selected": true}));
+    assert_eq!(
+        (v["rows"].clone(), v["count"].clone(), v["mean"].clone(), v["hiddenByQuery"].clone()),
+        (json!(0), json!(0), Value::Null, json!(1))
+    );
+    // Nothing selected: still no rows, and nothing hidden of them.
+    s.run("select.clear", &Value::Null).unwrap();
+    let mark = s.notice_mark();
+    let v = stats(&mut s, json!({"layer": "pts", "field": "v", "selected": true}));
+    assert_eq!((v["rows"].clone(), v["hiddenByQuery"].clone()), (json!(0), json!(0)));
+    assert!(s.notices_since(mark).is_empty());
+}
+
+/// A layer with no query, or one that keeps every row, is counted whole and says nothing; a query
+/// that no longer reads is not applied, and that is said.
+#[test]
+fn without_a_query_that_hides_rows_every_row_is_counted() {
+    let mut s = stations();
+    for query in ["", "days > 0"] {
+        s.run("layer.definitionQuery", &json!({"layer": "pts", "where": query})).unwrap();
+        let mark = s.notice_mark();
+        let v = stats(&mut s, json!({"layer": "pts", "field": "v"}));
+        assert_eq!((v["rows"].clone(), v["mean"].clone(), v["hiddenByQuery"].clone()), (json!(4), json!(16.0), json!(0)), "{query}");
+        assert_eq!(v["definitionQuery"], !query.is_empty(), "{query}");
+        assert!(s.notices_since(mark).is_empty(), "{query}");
+    }
+    let id = s.map().layer_by_name("pts").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().definition_query = Some("nope >= 183".into());
+    let mark = s.notice_mark();
+    let v = stats(&mut s, json!({"layer": "pts", "field": "v"}));
+    assert_eq!((v["rows"].clone(), v["definitionQuery"].clone(), v["hiddenByQuery"].clone()), (json!(4), json!(false), json!(0)));
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    let why = rustgis_data::rows::Query::compile(Some("nope >= 183"), &s.map().layer(id).unwrap().dataset).err().unwrap();
+    assert_eq!(said, [format!("1 layer with an unreadable definition query; reading without that query: pts: {why}")]);
+}
+
+/// A count made ahead under one query is refused when it lands under another, as one made under
+/// another selection is.
+#[test]
+fn a_query_changed_while_the_count_ran_is_refused() {
+    use crate::cmd::reads::{read_ahead, read_land};
+    use rustgis_analysis::control::Control;
+    let mut s = stations();
+    let p = json!({"layer": "pts", "field": "v"});
+    let read = read_ahead(&mut s, "table.statistics", &p).unwrap().run(&Control::stoppable()).unwrap();
+    s.run("layer.definitionQuery", &json!({"layer": "pts", "where": "days >= 183"})).unwrap();
+    let e = read_land(&mut s, read).unwrap_err();
+    assert_eq!(e, "pts: the layer, its selection or its definition query changed while the statistics were counted: ask again");
+    // Asked again, the count made ahead (the desktop's path) leaves the hidden row out and says so.
+    let read = read_ahead(&mut s, "table.statistics", &p).unwrap().run(&Control::stoppable()).unwrap();
+    let mark = s.notice_mark();
+    let v = read_land(&mut s, read).unwrap();
+    assert_eq!((v["rows"].clone(), v["hiddenByQuery"].clone(), v["sum"].clone()), (json!(3), json!(1), json!(31.0)), "{v}");
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["pts: the statistics of 'v' leave out the 1 feature(s) its definition query hides"]);
+}
+
+/// The definition query is matched inside the count, so its walk over the rows it hides reports
+/// progress and looks at Cancel too, and no list of the rows it keeps is made first.
+#[test]
+fn the_query_is_matched_within_the_counts_progress_and_cancel() {
+    use crate::cmd::reads::read_ahead;
+    use rustgis_analysis::control::Control;
+    // 3,000 rows, the first 2,000 hidden: the count's second look at Cancel (row 1,024) falls among
+    // the hidden rows, so a Cancel there stops the query's walk. Matched before the count, the
+    // query would leave 1,000 rows and a single look, and the count would finish.
+    let rows: Vec<Vec<V>> = (0..3000).map(|i| vec![V::Int(i)]).collect();
+    let mut s = layer_of("w", vec![Field::new("n", FieldType::Integer)], rows);
+    s.run("layer.definitionQuery", &json!({"layer": "w", "where": "n >= 2000"})).unwrap();
+    let control = Control::cancelled_at_look(2);
+    let e = read_ahead(&mut s, "table.statistics", &json!({"layer": "w", "field": "n"})).unwrap().run(&control).err();
+    assert_eq!(e.as_deref(), Some("Column Statistics was cancelled 34% of the way through its current step"));
+    let mut s = stations();
+    s.run("layer.definitionQuery", &json!({"layer": "pts", "where": "days >= 183"})).unwrap();
+    let control = Control::stoppable();
+    read_ahead(&mut s, "table.statistics", &json!({"layer": "pts", "field": "v"})).unwrap().run(&control).unwrap();
+    assert_eq!(control.progress(), Some((4, 4)), "every row walked, the hidden one included");
+}
