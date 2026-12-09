@@ -88,11 +88,11 @@ pub(crate) const MAX_LAYOUT: u64 = 64 << 20;
 pub fn commands() -> Vec<C> {
     vec![
         C::new("layout.new", "New Layout", "Home › Project", new_layout).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"name"?: string, "page"?: "letter"|"legal"|"tabloid"|"a5"|"a4"|"a3"|"a2"|"a1"|"a0", "orientation"?: "landscape"|"portrait", "width"?: mm, "height"?: mm, "template"?: "map" (frame, title, legend, north arrow, scale bar; the default)|"blank"}"#,
+            r#"{"name"?: string, "page"?: "letter"|"legal"|"tabloid"|"a5"|"a4"|"a3"|"a2"|"a1"|"a0"|"slide-16x9"|"slide-4x3" (slide presets are landscape only), "orientation"?: "landscape"|"portrait", "width"?: mm, "height"?: mm, "template"?: "map" (frame, title, legend, north arrow, scale bar; the default)|"blank"}"#,
         ),
         C::new("layout.publication", "New Publication Layout", "Publish › Layout", publication).inputs(publication_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
             concat!(
-                r#"{"profile"?: "a4" (the default) | "letter"|"legal"|"tabloid"|"a5"|"a3"|"a2"|"a1"|"a0" (a sheet turned to portrait or landscape, whichever the area's map comes out larger on: its extent east to west against north to south, on the map's projection) | a size with its orientation: "a4-portrait"|"a4-landscape"|"letter-portrait"|"tabloid-landscape"|… for each of those sizes (a sheet: frame, title, subtitle, the map, a boxed footer, all scaled to the sheet)|"figure-1col" (90 mm)|"figure-1.5col" (140 mm)|"figure-2col" (190 mm)|"thesis-full" (160 × 225 mm)|"thesis-half" (160 × 110 mm) (a figure: the map edge to edge, its title and sources left to the caption), "#,
+                r#"{"profile"?: "a4" (the default) | "letter"|"legal"|"tabloid"|"a5"|"a3"|"a2"|"a1"|"a0" (a sheet turned to portrait or landscape, whichever the area's map comes out larger on: its extent east to west against north to south, on the map's projection) | a size with its orientation: "a4-portrait"|"a4-landscape"|"letter-portrait"|"tabloid-landscape"|… for each of those sizes (a sheet: frame, title, subtitle, the map, a boxed footer, all scaled to the sheet)|"slide-16x9" (338.67 × 190.5 mm)|"slide-4x3" (254 × 190.5 mm) (fixed landscape slides, Panel by default, 30 pt titles and larger captions)|"figure-1col" (90 mm)|"figure-1.5col" (140 mm)|"figure-2col" (190 mm)|"thesis-full" (160 × 225 mm)|"thesis-half" (160 × 110 mm) (a figure: the map edge to edge, its title and sources left to the caption), "#,
                 r#""extent"?: [west, south, east, north] in degrees that must fit (default: the map view), or in the map's coordinates with "crs", "#,
                 r#""crs"?: the map's own coordinate system ("EPSG:32633" on a map in it, "EPSG:3857" on a Web Mercator map): "extent" is then a rectangle in it, framed as it is rather than as the box in degrees around it; refused for any other system, on the globe and on another body's map, "#,
                 r#""name"?: string, "#,
@@ -116,7 +116,7 @@ pub fn commands() -> Vec<C> {
                 r#""scaleBar"?: "none" | {a scale bar's options as layout.update takes them: style, units, divisions, color, fill, textSize, decimals, subdivisions, divisionsBeforeZero, labelPosition, unitLabel, unitLabelPosition, fit, divisionValue; textSize in points as given, not scaled with the sheet} (none on a globe shown whole, whatever is asked), "#,
                 r#""legend"?: "none" (no legend; a colorbar keeps its box, and the answer's "legendColumns" is null) | {"title"?: text, "columns"?: 1 to 6 (that many; the placement picks 1 to 3 otherwise), "exclude"?: [layer names] (left out besides the context ones)}, "#,
                 r#""legendBox"?: "auto" (the default: over the map, the legend has no box where the map shows nothing under it but its light plain paper or water, with no layer, context, basemap shape or graticule line there and no veil; the answer's "legendBox" says whether it has one) | "always", "#,
-                r#""style"?: "classic" (the default: the title over the map, the footer under it) | "banner" (the title and subtitle in a band of the accent colour across the top) | "panel" (the map at the left, a panel at the right with the title, locator, legend, sources and reference) | "editorial" (the title large in serif, a column at the right with the note, the locator and the legend) | "modular" (cards on a light page: the map, the locator and the legend each in one, the sources and reference in tinted ones) | "poster" (the page in the accent colour, the title in light text, the map in a light card, the footer in darker blocks) | "edge" (the map from one side of the page to the other with no border, a kicker and the title over it, the footer with no boxes under a thin rule) | "mosaic" (the classic sheet with its map area split into a key map, which takes the legend, scale bar, north arrow and locator, and a grid of detail maps that "panels" lists, each numbered as the key map numbers its outline) (a sheet's arrangement; figures leave it to the caption), "#,
+                r#""style"?: "classic" (the paper default: the title over the map, the footer under it) | "banner" (the title and subtitle in a band of the accent colour across the top) | "panel" (the slide default: the map at the left, a panel at the right with the title, locator, legend, sources and reference) | "editorial" (the title large in serif, a column at the right with the note, the locator and the legend) | "modular" (cards on a light page: the map, the locator and the legend each in one, the sources and reference in tinted ones) | "poster" (the page in the accent colour, the title in light text, the map in a light card, the footer in darker blocks) | "edge" (the map from one side of the page to the other with no border, a kicker and the title over it, the footer with no boxes under a thin rule) | "mosaic" (the classic sheet with its map area split into a key map, which takes the legend, scale bar, north arrow and locator, and a grid of detail maps that "panels" lists, each numbered as the key map numbers its outline) (a sheet's arrangement; figures leave it to the caption), "#,
                 r#""panels"?: 1 to 6 [west, south, east, north] in degrees, or {"extent": [w, s, e, n] | "bookmark": a bookmark's name, "label"?: text (on the number's plate), "scale"?: N (1:N, centred on the extent)} (a mosaic sheet's detail maps, each fitted at a round scale unless given one; without "extent" the key map holds them all; "crs" doesn't apply to them), "#,
                 r##""paper"?: "#RRGGBB" (an edge sheet's page colour, as layout.page's "color"; white by default; on a dark one its texts are light), "##,
                 r#""kicker"?: text (an edge sheet's short line in spaced capitals over the title, in the accent colour), "#,
@@ -204,7 +204,7 @@ pub fn commands() -> Vec<C> {
         }).inputs(named_object_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r#"{"name"?: string, "layout"?: name|index (instead of name; default: the open layout), "newName"?: string (default: "<layout> copy")}"#),
         C::new("layout.page", "Page Size", "Publish › Page Setup", page).inputs(object_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r##"{"layout"?, "page"?: page id, "orientation"?: "landscape"|"portrait", "width"?: mm, "height"?: mm, "decimal"?: "."|"," (the decimal mark of the numbers its surrounds print), "date"?: "yyyy-mm-dd"|"dd/mm/yyyy" (how its texts' {date} reads; left out: as it was), "color"?: "#RRGGBB" (the page's colour, painted under every element in the view and every export; opaque only; null or #FFFFFF: white, the default; left out: as it was)}"##,
+            r##"{"layout"?, "page"?: page id (including "slide-16x9"|"slide-4x3", landscape only when named; saved pages keep dimensions, so an orientation-only edit can turn any page), "orientation"?: "landscape"|"portrait", "width"?: mm, "height"?: mm, "decimal"?: "."|"," (the decimal mark of the numbers its surrounds print), "date"?: "yyyy-mm-dd"|"dd/mm/yyyy" (how its texts' {date} reads; left out: as it was), "color"?: "#RRGGBB" (the page's colour, painted under every element in the view and every export; opaque only; null or #FFFFFF: white, the default; left out: as it was)}"##,
         ),
         C::new("layout.addFrame", "Map Frame", "Publish › Map Frames", add_frame).inputs(add_frame_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layout"?, "shape"?: "rectangle"|"circle"|"ellipse"|"polygon"|"lasso", "points"?: [[u, v], …] (polygon/lasso, 0..1 across the frame), "map"?: name, "x"?, "y"?, "w"?, "h"?: mm}"#,
@@ -613,14 +613,19 @@ fn unique_name(s: &Session, command: &str, whose: &str, base: &str) -> (String, 
 
 /// (width, height) in mm from page/orientation/width/height parameters.
 pub(crate) fn page_size(p: &Value, current: Option<(f64, f64)>) -> Result<(f64, f64), String> {
-    let (mut w, mut h) = match ps(p, "page") {
-        Some(id) => PAGES
-            .iter()
-            .find(|(pid, label, ..)| pid.eq_ignore_ascii_case(id) || label.eq_ignore_ascii_case(id))
-            .map(|(_, _, w, h)| (*w, *h))
-            .ok_or_else(|| format!("unknown page size '{id}'"))?,
-        None => current.unwrap_or((215.9, 279.4)),
+    let preset = match ps(p, "page") {
+        Some(id) => Some(
+            PAGES
+                .iter()
+                .find(|(pid, label, ..)| pid.eq_ignore_ascii_case(id) || label.eq_ignore_ascii_case(id))
+                .ok_or_else(|| format!("unknown page size '{id}'"))?,
+        ),
+        None => None,
     };
+    if preset.is_some_and(|(id, ..)| rustgis_map::layout::is_slide_page(id)) && ps(p, "orientation") == Some("portrait") {
+        return Err("slide presets are landscape only; use custom dimensions for a portrait page".into());
+    }
+    let (mut w, mut h) = preset.map(|(_, _, w, h)| (*w, *h)).unwrap_or_else(|| current.unwrap_or((215.9, 279.4)));
     if let Some(v) = f(p, "width") {
         w = v;
     }

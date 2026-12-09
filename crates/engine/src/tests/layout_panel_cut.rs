@@ -128,8 +128,8 @@ fn a_panels_tall_sources_never_fail_a_wide_area() {
 }
 
 #[test]
-fn a_wide_area_is_cut_on_every_page_size() {
-    for profile in crate::cmd::layout::PUBLICATION_PROFILES.iter().filter(|p| p.sheet) {
+fn a_wide_area_is_cut_on_every_paper_page_size() {
+    for profile in crate::cmd::layout::PUBLICATION_PROFILES.iter().filter(|p| p.sheet && !rustgis_map::layout::is_slide_page(p.id)) {
         let id = profile.id;
         let uncut = frame(&panel(json!({"profile": id, "extent": TALL})).unwrap());
         let l = panel(json!({"profile": id})).unwrap_or_else(|e| panic!("{id}: {e}"));

@@ -123,6 +123,8 @@ pub struct Draft {
     /// The layout's name; empty leaves it to the command.
     pub name: String,
     pub style: String,
+    /// A deliberate style choice survives changing between paper and slide sizes.
+    pub style_chosen: bool,
     /// A mosaic sheet's detail maps, from 1 to [`PUBLICATION_MAX_PANELS`]; sent only with the mosaic style.
     pub panels: Vec<PanelDraft>,
     /// The identity the next panel added takes ([`PanelDraft::id`]).
@@ -184,6 +186,7 @@ impl Draft {
             coords: None,
             name: String::new(),
             style: "classic".into(),
+            style_chosen: false,
             panels: vec![PanelDraft::from_view(s, 0)],
             next_panel: 1,
             title: s.map().name.clone(),
@@ -269,10 +272,14 @@ impl Draft {
     /// `layout.publication`'s parameters: the fields set; one left empty is left to the command's
     /// default, but for the title, which empty means none.
     pub fn params(&self) -> Value {
-        let profile = match (self.figure(), self.orientation) {
-            (true, _) | (false, Orientation::Auto) => self.size.clone(),
-            (false, Orientation::Portrait) => format!("{}-portrait", self.size),
-            (false, Orientation::Landscape) => format!("{}-landscape", self.size),
+        let profile = if rustgis_engine::map::layout::is_slide_page(&self.size) {
+            self.size.clone()
+        } else {
+            match (self.figure(), self.orientation) {
+                (true, _) | (false, Orientation::Auto) => self.size.clone(),
+                (false, Orientation::Portrait) => format!("{}-portrait", self.size),
+                (false, Orientation::Landscape) => format!("{}-landscape", self.size),
+            }
         };
         let mut p = json!({"profile": profile});
         if let Some(arrangement) = self.arrangement.value() {

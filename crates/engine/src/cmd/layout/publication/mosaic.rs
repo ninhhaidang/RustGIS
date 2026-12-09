@@ -167,6 +167,7 @@ pub(super) fn add_panels(
     labels: &[Option<String>],
     drawn: &dyn Fn(&str) -> String,
     k: f64,
+    text_k: f64,
     ink: Rgba,
 ) -> Vec<String> {
     let outlined: Vec<ExtentIndicator> = cells
@@ -198,7 +199,7 @@ pub(super) fn add_panels(
             ExtentIndicator { of, color: rustgis_map::layout::INDICATOR_COLOR, width: rustgis_map::layout::INDICATOR_WIDTH }
         })
         .collect();
-    let pt = 10.0 * k;
+    let pt = 10.0 * text_k;
     let (white, clear) = (Rgba::rgb(0xFF, 0xFF, 0xFF), Rgba::new(0, 0, 0, 0));
     let line = crate::render::layout::line_pitch_mm(pt);
     let (w, h) = (6.0 * k, line + k);

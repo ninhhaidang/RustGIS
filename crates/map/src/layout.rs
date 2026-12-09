@@ -60,7 +60,7 @@ pub const MIN_ELEMENT_MM: f64 = 0.05;
 /// The largest element id a layout keeps (imported ones above it are renumbered).
 const MAX_ID: u32 = 1_000_000;
 
-/// Page sizes: (id, label, width mm, height mm), portrait.
+/// Page sizes: (id, label, width mm, height mm). Paper is portrait; slides are landscape.
 pub const PAGES: &[(&str, &str, f64, f64)] = &[
     ("letter", "Letter", 215.9, 279.4),
     ("legal", "Legal", 215.9, 355.6),
@@ -71,7 +71,15 @@ pub const PAGES: &[(&str, &str, f64, f64)] = &[
     ("a2", "A2", 420.0, 594.0),
     ("a1", "A1", 594.0, 841.0),
     ("a0", "A0", 841.0, 1189.0),
+    ("slide-16x9", "Slide 16:9", 190.5 * 16.0 / 9.0, 190.5),
+    ("slide-4x3", "Slide 4:3", 254.0, 190.5),
 ];
+
+/// Slide presets keep their landscape aspect; other page presets can turn either way.
+/// Layouts still save only their dimensions, not a preset identity.
+pub fn is_slide_page(id: &str) -> bool {
+    matches!(id, "slide-16x9" | "slide-4x3")
+}
 
 fn is_false(v: &bool) -> bool {
     !*v

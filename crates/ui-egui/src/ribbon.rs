@@ -1329,6 +1329,8 @@ pub(crate) fn publication_style(id: &str) -> Option<(&'static str, &'static str)
 /// are named by their page size, as New Layout names it.
 pub(crate) fn publication_label(id: &str) -> Option<&'static str> {
     Some(match id {
+        "slide-16x9" => tl!("Slide 16:9"),
+        "slide-4x3" => tl!("Slide 4:3"),
         "figure-1col" => tl!("Journal figure, 1 column (90 mm)"),
         "figure-1.5col" => tl!("Journal figure, 1.5 columns (140 mm)"),
         "figure-2col" => tl!("Journal figure, 2 columns (190 mm)"),
@@ -1340,7 +1342,14 @@ pub(crate) fn publication_label(id: &str) -> Option<&'static str> {
 
 /// A sheet of `size` (a page size's id) turned `orientation`, as `layout.publication` names it.
 fn publication_sheet(size: &str, orientation: &str) -> Option<&'static rustgis_engine::cmd::layout::PublicationProfile> {
-    let id = format!("{size}-{orientation}");
+    let id = if rustgis_engine::map::layout::is_slide_page(size) {
+        if orientation != "landscape" {
+            return None;
+        }
+        size.to_string()
+    } else {
+        format!("{size}-{orientation}")
+    };
     rustgis_engine::cmd::layout::PUBLICATION_PROFILES.iter().find(|p| p.sheet && p.id == id)
 }
 
@@ -3493,7 +3502,7 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
     group(ui, "Page", |ui| {
         big_form_menu(ui, app, "new_layout", "Page\nSize", "Change the page size and orientation.", |ui, app| {
             for (id, label, w, h) in rustgis_engine::map::layout::PAGES {
-                let landscape = layout.width > layout.height;
+                let landscape = layout.width > layout.height || rustgis_engine::map::layout::is_slide_page(id);
                 let (pw, ph) = if landscape { (h.max(*w), h.min(*w)) } else { (*w, *h) };
                 let on = (layout.width - pw).abs() < 0.5 && (layout.height - ph).abs() < 0.5;
                 if ui.radio(on, page_label(label, *w, *h)).clicked() {
@@ -7677,14 +7686,18 @@ mod tests {
     #[test]
     fn every_publication_profile_is_in_the_menu() {
         use rustgis_engine::cmd::layout::PUBLICATION_PROFILES;
-        for p in PUBLICATION_PROFILES.iter().filter(|p| !p.sheet) {
+        for p in PUBLICATION_PROFILES.iter().filter(|p| !p.sheet || rustgis_engine::map::layout::is_slide_page(p.id)) {
             assert_eq!(publication_label(p.id), Some(p.label), "{}", p.id);
         }
         let pages = rustgis_engine::map::layout::PAGES;
+        let mut sheets = 0;
         for (id, ..) in pages {
-            assert!(publication_sheet(id, "portrait").is_some() && publication_sheet(id, "landscape").is_some(), "{id}");
+            let slide = rustgis_engine::map::layout::is_slide_page(id);
+            assert_eq!(publication_sheet(id, "portrait").is_some(), !slide, "{id}");
+            assert!(publication_sheet(id, "landscape").is_some(), "{id}");
+            sheets += if slide { 1 } else { 2 };
         }
-        assert_eq!(PUBLICATION_PROFILES.iter().filter(|p| p.sheet).count(), 2 * pages.len());
+        assert_eq!(PUBLICATION_PROFILES.iter().filter(|p| p.sheet).count(), sheets);
     }
 
     /// Every sheet style has its literal name in the menu, the engine's name word for word, and

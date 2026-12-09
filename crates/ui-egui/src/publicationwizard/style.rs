@@ -37,9 +37,12 @@ pub(super) fn style_step(ui: &mut egui::Ui, d: &mut Draft, app_accent: egui::Col
                     }
                     if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         d.style = id.to_string();
+                        d.style_chosen = true;
                     }
                     ui.vertical(|ui| {
-                        ui.radio_value(&mut d.style, id.to_string(), name);
+                        if ui.radio_value(&mut d.style, id.to_string(), name).clicked() {
+                            d.style_chosen = true;
+                        }
                         ui.label(egui::RichText::new(about).small().weak());
                     });
                 });

@@ -99,6 +99,7 @@ pub(in crate::cmd::layout) fn landscape_suits(aspect: f64, short: f64, long: f64
 pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResult {
     let (auto, profile) = publication_profile(p)?;
     let (sheet, page_w, page_h) = (profile.sheet, profile.width, profile.height);
+    let slide = rustgis_map::layout::is_slide_page(profile.id);
     let whole_globe = shows_whole_globe(s.map(), p);
     // Its error is raised once the style is known: another style is told panels isn't for it.
     let panels = publication_panels(s, p);
@@ -167,6 +168,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         }
     }
     let style = match ps(p, "style") {
+        None if slide => Style::Panel,
         None => Style::Classic,
         Some(raw) => Style::parse(raw).ok_or_else(|| {
             let x = raw.trim();
@@ -227,10 +229,12 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // A sheet's sizes follow its short side (A4's 210 mm is 1); a figure keeps its texts at their
     // printed size, whatever its width.
     let k = if sheet { page_w.min(page_h) / 210.0 } else { 1.0 };
+    // Slides keep the page geometry but use larger text, not larger margins or ornament.
+    let text_k = if slide { 1.5 } else { k };
     // So do its legend's rows, its scale bar's and graticule's labels and the strips those take
     // inside the frame (#2581): A4's sizes times k, within the 4 to 100 points a text size takes
     // on every sheet size (k from 0.70 on A5 to 4.0 on A0).
-    let (legend_pt, bar_pt, grid_pt) = (rustgis_map::layout::LEGEND_TEXT_PT * k, SCALE_BAR_TEXT_PT * k, GRID_LABEL_PT * k);
+    let (legend_pt, bar_pt, grid_pt) = (rustgis_map::layout::LEGEND_TEXT_PT * text_k, SCALE_BAR_TEXT_PT * text_k, GRID_LABEL_PT * text_k);
     // Labels along the left and bottom edges of a figure's frame, along all four of a sheet's,
     // unless "grid" says otherwise.
     let edges = GridEdges { top: sheet, bottom: true, left: true, right: sheet };
@@ -246,7 +250,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // The edges that carry labels, and the strips they take inside the frame.
     let labelled =
         grid.as_ref().filter(|g| g.labels).map_or(GridEdges { top: false, bottom: false, left: false, right: false }, |g| g.edges);
-    let strip_scale = grid.as_ref().map_or(k, |g| k * (g.label_size / grid_pt));
+    // Reserve space for the drawn labels, including the larger slide type, not just the margins.
+    let strip_scale = grid.as_ref().map_or(k, |g| text_k * (g.label_size / grid_pt));
     let room_side = if labelled.left || labelled.right { LABEL_ROOM_SIDE * strip_scale } else { 0.0 };
     let room_end = if labelled.top || labelled.bottom { LABEL_ROOM_END * strip_scale } else { 0.0 };
     let reference = reference.unwrap_or_else(|| language.reference(step.is_some()).map(Into::into).to_vec());
@@ -470,7 +475,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             Ok(if sheet {
                 let (m, pad) = (10.0 * k, 5.0 * k);
                 let (x0, iw) = (m + pad, page_w - 2.0 * (m + pad));
-                let (title_pt, sub_pt, head_pt, body_pt, small_pt) = (18.0 * k, 10.5 * k, 7.5 * k, 7.0 * k, 6.5 * k);
+                let (title_pt, sub_pt, head_pt, body_pt, small_pt) =
+                    if slide { (30.0, 16.0, 13.0, 12.0, 12.0) } else { (18.0 * k, 10.5 * k, 7.5 * k, 7.0 * k, 6.5 * k) };
                 // A neatline round the sheet, but on a poster's coloured page, a page of cards or a
                 // sheet whose map runs to its edges.
                 if !style.cards() && !edge {
@@ -595,7 +601,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         }
                         let mut top = m + pad;
                         if title.is_some() || subtitle.is_some() {
-                            let big = title_pt * 1.2;
+                            let big = if slide { 30.0 } else { title_pt * 1.2 };
                             let t_max = if subtitle.is_some() { 0.42 * iw } else { iw };
                             let mut t_lines = title.as_deref().map(|t| wrap_as(t, t_max, big, true)).unwrap_or_default();
                             let t_w = t_lines
@@ -682,7 +688,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         let mut y = m + pad;
                         let tw = 0.75 * iw;
                         if let Some(t) = &title {
-                            let big = title_pt * 1.3;
+                            let big = if slide { 30.0 } else { title_pt * 1.3 };
                             let lines = wrap_as(t, tw, big, true);
                             let th = lines.lines.len() as f64 * pitch(big);
                             around.push(("Title".into(), (x0, y, tw, th), pub_text(lines, big, ink, true, TextAlign::Left)));
@@ -726,7 +732,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         let (ink, soft) = if dark_paper.is_some() { (light_ink, Rgba::rgb(0xCF, 0xC6, 0xB8)) } else { (ink, soft) };
                         let mut y = m + pad;
                         if let Some(t) = &kicker {
-                            let pt = 9.0 * k;
+                            let pt = 9.0 * text_k;
                             // Letter spacing in points, and the millimetres it adds to each character.
                             let spacing = 0.18 * pt;
                             // As the renderer spaces them: 1.33 points of the drawing per point of spacing.
@@ -762,7 +768,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                             y += kh;
                         }
                         if let Some(t) = &title {
-                            let big = title_pt * 1.3;
+                            let big = if slide { 30.0 } else { title_pt * 1.3 };
                             let lines = wrap_as(t, iw, big, true);
                             let th = lines.lines.len() as f64 * pitch(big);
                             around.push(("Title".into(), (x0, y, iw, th), pub_text(lines, big, ink, true, TextAlign::Left)));
@@ -786,7 +792,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         // as tall as the tallest.
                         let mut bottom = rule - 3.0 * k;
                         if !headlines.is_empty() {
-                            let (gap, value_pt) = (5.0 * k, 22.0 * k);
+                            let (gap, value_pt) = (5.0 * k, if slide { 30.0 } else { 22.0 * k });
                             let n = headlines.len() as f64;
                             let cw = (iw - gap * (n - 1.0)) / n;
                             let columns: Vec<(Broken, Broken)> = headlines
@@ -824,7 +830,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         // the title and subtitle, then the locator and the legend, and the sources and the
                         // reference at its foot; the note and authorship across the bottom.
                         let gap = 5.0 * k;
-                        let pw = (0.3 * iw).max(48.0 * k).min(0.45 * iw);
+                        let pw = ((if slide { 0.36 } else { 0.3 }) * iw).max(48.0 * k).min(0.45 * iw);
                         let (mw, px) = (iw - pw - gap, x0 + iw - pw);
                         let top = m + pad;
                         // With its frame cut to the area, the sources and reference go under the map, in
@@ -919,7 +925,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         let cw = (0.3 * iw).max(45.0 * k).min(0.4 * iw);
                         let (mw, cx) = (iw - cw - gap, x0 + iw - cw);
                         let serif_wrap = |t: &str, w: f64, pt: f64, bold: bool| broken(t, w, pt, bold, TextAlign::Left, FontFamily::Serif);
-                        let (big, sub) = (30.0 * k, 13.0 * k);
+                        let (big, sub) = if slide { (30.0, 16.0) } else { (30.0 * k, 13.0 * k) };
                         let mut y = m + pad;
                         if let Some(t) = &title {
                             let lines = serif_wrap(t, mw, big, true);
@@ -1039,7 +1045,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         // footer can grow (a panel's sources move under the map) and so need a pass or two more.
         if passes == 0 {
             // The frame's height for the area at its width, with a seventh more of its surroundings.
-            let area = (sheet && matches!(style, Style::Panel | Style::Editorial))
+            // Slides keep their fixed canvas even for a wide map; paper can shorten as before.
+            let area = (sheet && !slide && matches!(style, Style::Panel | Style::Editorial))
                 .then(|| aspect(&plane))
                 .flatten()
                 .map(|a| (((lw - 2.0 * room_side).max(1.0) * a + 2.0 * room_end) * 1.15).max(40.0 * k));
@@ -1207,7 +1214,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     );
     if mosaic {
         let labels: Vec<Option<String>> = panels.iter().map(|panel| panel.label.clone()).collect();
-        warnings.extend(add_panels(&mut l, &s.map().name, frame, &cells, &panel_views, &labels, &drawn, k, ink));
+        warnings.extend(add_panels(&mut l, &s.map().name, frame, &cells, &panel_views, &labels, &drawn, k, text_k, ink));
     }
     // Over the map, clear of the grid's labels (drawn inside the frame along its labelled
     // edges): the north arrow, the legend sized to what it lists, the scale bar with the numeric
@@ -1217,7 +1224,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // bottom right.
     let paper = dark_paper.map_or(Rgba::new(0xFF, 0xFF, 0xFF, 225), |c| Rgba::new(c.r(), c.g(), c.b(), 225));
     let surround_ink = dark_paper.map(|_| light_ink);
-    let (e, small_pt) = if sheet { (4.0 * k, 6.5 * k) } else { (2.0, 6.0) };
+    let (e, small_pt) = if sheet { (4.0 * k, if slide { 12.0 } else { 6.5 * k }) } else { (2.0, 6.0) };
     let room = |labelled: bool, side: bool| {
         e + if !labelled {
             0.0
@@ -1389,7 +1396,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         Some(ElementKind::ScaleBar { text_size, .. }) => (text_size / bar_pt).max(1.0),
         _ => 1.0,
     };
-    let bar_h = if sheet { 8.0 * k } else { 6.0 };
+    let bar_h = if sheet { 8.0 * text_k } else { 6.0 };
     let (sh, nh) = (bar_h * text_growth, pitch(small_pt) + 0.5);
     // The scale bar's box at a scale: the size of its bar and labels and of the scale under them,
     // with the padding (#1379). The bar is the one a box 30 % of the frame's width (25 mm at least)
@@ -2292,7 +2299,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     tick_side: TickSide::End,
                     reverse: false,
                     color: legend_ink,
-                    text_size: COLORBAR_TEXT_PT,
+                    text_size: COLORBAR_TEXT_PT * if slide { text_k } else { 1.0 },
                     decimals: None,
                 },
             );
@@ -2725,13 +2732,14 @@ pub(in crate::cmd::layout) fn publication_profile(p: &Value) -> Result<(Option<S
     };
     // A sheet's size alone ("a4", the default, or any page size `layout.new` takes): its
     // orientation chosen below, from the area's shape, portrait until then.
-    let auto = PAGES.iter().any(|(size, ..)| *size == id).then(|| id.clone());
+    let auto = PAGES.iter().any(|(size, ..)| *size == id && !rustgis_map::layout::is_slide_page(size)).then(|| id.clone());
     let id = match &auto {
         Some(size) => format!("{size}-portrait"),
         None => id,
     };
     let profile = PUBLICATION_PROFILES.iter().find(|pr| pr.id == id).ok_or_else(|| {
-        let sizes: Vec<&str> = PAGES.iter().map(|(size, ..)| *size).collect();
+        let sizes: Vec<&str> =
+            PAGES.iter().filter(|(size, ..)| !rustgis_map::layout::is_slide_page(size)).map(|(size, ..)| *size).collect();
         let names: Vec<&str> = PUBLICATION_PROFILES.iter().map(|pr| pr.id).collect();
         format!("unknown profile '{id}': {} (turned to the area's shape), {}", sizes.join(", "), names.join(", "))
     })?;

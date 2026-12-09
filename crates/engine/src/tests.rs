@@ -317,6 +317,9 @@ mod layout_north_font;
 #[path = "tests/layout_scale_font.rs"]
 mod layout_scale_font;
 
+#[path = "tests/layout_publication_slides.rs"]
+mod layout_publication_slides;
+
 #[path = "tests/layout_publication_sheet_options.rs"]
 mod layout_publication_sheet_options;
 #[path = "tests/layout_scale_division.rs"]
@@ -18207,13 +18210,22 @@ fn a_publication_on_a5_portrait_keeps_its_legend_at_the_scale_that_fits() {
     assert!(!r["warnings"].to_string().contains("veiled"), "{r}");
 }
 
-/// Every page size `layout.new` offers has a publication sheet, portrait and landscape, of its
-/// size turned, and none other (#2309).
+/// Every page size has its publication profiles: paper in either orientation (#2309),
+/// slides once at their fixed landscape size (#3860), and none other.
 #[test]
 fn publication_sheets_follow_the_page_sizes() {
     use crate::cmd::layout::PUBLICATION_PROFILES;
     let pages = rustgis_map::layout::PAGES;
+    let mut sheets = 0;
     for (id, label, w, h) in pages {
+        if rustgis_map::layout::is_slide_page(id) {
+            let slide = PUBLICATION_PROFILES.iter().find(|p| p.id == *id).unwrap();
+            assert!(slide.sheet);
+            assert_eq!((slide.width, slide.height, slide.label), (*w, *h, *label));
+            sheets += 1;
+            continue;
+        }
+        sheets += 2;
         let sheet = |o: &str| PUBLICATION_PROFILES.iter().find(|p| p.id == format!("{id}-{o}")).unwrap_or_else(|| panic!("{id}-{o}"));
         let (portrait, landscape) = (sheet("portrait"), sheet("landscape"));
         assert!(portrait.sheet && landscape.sheet, "{id}");
@@ -18222,12 +18234,12 @@ fn publication_sheets_follow_the_page_sizes() {
         assert_eq!(portrait.label, format!("{label} portrait sheet"));
         assert_eq!(landscape.label, format!("{label} landscape sheet"));
     }
-    assert_eq!(PUBLICATION_PROFILES.iter().filter(|p| p.sheet).count(), 2 * pages.len());
+    assert_eq!(PUBLICATION_PROFILES.iter().filter(|p| p.sheet).count(), sheets);
     // Each sheet's surrounds, A4's sizes scaled by its short side, take a size a text size can
     // have, so none is brought into range when the project is read again (#2581).
     let range = rustgis_map::layout::LAYOUT_TEXT_SIZE;
     for (id, _, w, h) in pages {
-        let k = w.min(*h) / 210.0;
+        let k = if rustgis_map::layout::is_slide_page(id) { 1.5 } else { w.min(*h) / 210.0 };
         for pt in [rustgis_map::layout::LEGEND_TEXT_PT, rustgis_map::layout::SCALE_BAR_TEXT_PT, rustgis_map::layout::GRID_LABEL_PT] {
             assert!(range.contains(&(pt * k)), "{id}: {} pt", pt * k);
         }
