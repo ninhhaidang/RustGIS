@@ -287,6 +287,41 @@ pub struct Batch {
     pub not_utf8: Vec<usize>,
 }
 
+/// A vector area read leaves out features whose geometry has no location: counted by its tally,
+/// which [`read_area`] takes to say them with the area's unreadable rows in one notice.
+fn unlocated_area_note(count: usize) -> Option<crate::loss::Note> {
+    use crate::loss::{Counted, Finder, LossCode, Note, Tally};
+    let text = match count {
+        0 => return None,
+        1 => "1 feature without a location was left out of the area".into(),
+        _ => format!("{count} features without a location were left out of the area"),
+    };
+    let tally = Tally::new(Finder::Rustgis, Counted::RowsWithoutGeometry, Some(count as u64));
+    Some(Note::loss(LossCode::DroppedFeature, text).with_tally(tally))
+}
+
+/// The features an area read left out, without a location and unreadable, said in one notice.
+fn area_losses_note(name: &str, unlocated: u64, unreadable: usize) -> Option<crate::loss::Note> {
+    let mut parts = Vec::new();
+    match unlocated {
+        0 => {}
+        1 => parts.push("1 feature without a location".to_string()),
+        n => parts.push(format!("{n} features without a location")),
+    }
+    match unreadable {
+        0 => {}
+        1 => parts.push("1 unreadable row".to_string()),
+        n => parts.push(format!("{n} unreadable rows")),
+    }
+    let verb = if unlocated + unreadable as u64 == 1 { "was" } else { "were" };
+    (!parts.is_empty()).then(|| {
+        crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedFeature,
+            format!("{name}: {} {verb} left out of the area", parts.join(" and ")),
+        )
+    })
+}
+
 /// Counts one more value of the field at `k` that wasn't a date, or one date-time rounded to the
 /// microsecond ([`Batch::unread_dates`], [`Batch::rounded_dates`]).
 pub(crate) fn unread_date(counts: &mut Vec<usize>, k: usize) {
@@ -705,6 +740,10 @@ pub trait FeatureSource: Send + Sync {
     fn read_complete_extent(&self, _req: &Request) -> Result<Batch> {
         Err(DataError::Unsupported("a complete read by extent from this source".into()))
     }
+    /// Reads a complete box for Add From URL. Unlocated rows do not match an area.
+    fn read_url_area(&self, _req: &Request, _filter: Option<&AreaQuery>) -> Result<Batch> {
+        Err(DataError::Unsupported("a URL area read from this source".into()))
+    }
     /// The window's ordering, when it proves the positions of its rows in the whole layer.
     /// Physical record positions alone are insufficient when earlier records can be skipped.
     fn window_row_order(&self, _batch: &Batch) -> Option<WindowRowOrder> {
@@ -915,12 +954,16 @@ pub fn open_url_now(url: &str) -> Result<Box<dyn FeatureSource>> {
 /// [`open_url_now`] from `file`: a drive's reads note what they miss on the file it fetches for,
 /// even after other files pushed it out of those kept.
 fn open_file_now(file: std::sync::Arc<remote::Remote>) -> Result<Box<dyn FeatureSource>> {
+    open_file_for(file, false)
+}
+
+fn open_file_for(file: std::sync::Arc<remote::Remote>, area: bool) -> Result<Box<dyn FeatureSource>> {
     let url = crate::login_address::inner(crate::s3_address::inner(file.url()));
     let name = url_name(url);
     let lower = url.to_ascii_lowercase();
     let path = lower.split(['?', '#']).next().unwrap_or(&lower);
     if path.ends_with(".fgb") {
-        Ok(Box::new(fgb::FgbSource::open_remote(file, &name)?))
+        Ok(Box::new(fgb::FgbSource::open_remote_for(file, &name, area)?))
     } else if path.ends_with(".parquet") || path.ends_with(".geoparquet") {
         Ok(Box::new(parquet::ParquetSource::open_remote(file, &name)?))
     } else {
@@ -944,6 +987,141 @@ pub fn open_url_blocking(url: &str) -> Result<Box<dyn FeatureSource>> {
     let file = remote::file(url);
     let f = file.clone();
     remote::drive_blocking(file, std::sync::Arc::new(move || open_file_now(f.clone())))
+}
+
+/// A definition-query expression evaluated against decoded rows in file order.
+pub struct AreaQuery {
+    schema: Dataset,
+    expression: crate::query::Expr,
+    /// With an area measure, what a Definition Query on the same rows would refuse
+    /// ([`AreaQuery::refusal`]): the schema has no rows to check when the filter is parsed, so
+    /// each candidate is counted as it is decoded. Counts only, never the geometries.
+    ambiguous: Option<std::sync::Mutex<crate::AreaAmbiguity>>,
+}
+
+impl AreaQuery {
+    fn compile(src: &dyn FeatureSource, text: &str) -> Result<Self> {
+        // Rows are filtered before there is a layer to number them, and the file's order isn't
+        // the layer's: a row number here would pick other rows than on the layer.
+        if crate::query::reads_row_number(text) {
+            return Err(DataError::Format(
+                "an area filter runs before the layer has row numbers, so it can't use @row_number: filter on a field instead".into(),
+            ));
+        }
+        let info = src.info();
+        let mut schema = Dataset::new(info.name.clone(), info.geometry_type, info.fields.clone());
+        schema.crs = info.coordinate_system();
+        schema.held_in = src.coord_crs();
+        let expression = crate::query::parse(text, &schema).map_err(DataError::Format)?;
+        let ambiguous = crate::query::uses_area(&expression).then(|| std::sync::Mutex::new(crate::AreaAmbiguity::for_dataset(&schema)));
+        Ok(Self { schema, expression, ambiguous })
+    }
+
+    fn matches(&self, feature: &Feature) -> bool {
+        // Every candidate in the box counts, whether or not the expression reaches its measure.
+        if let (Some(tally), Some(g)) = (&self.ambiguous, &feature.geometry) {
+            tally.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(g);
+        }
+        let row = usize::try_from(feature.id.saturating_sub(1)).unwrap_or(usize::MAX);
+        crate::query::matches_feature(&self.expression, &self.schema, feature, row)
+    }
+
+    /// Why a Definition Query measuring area would refuse the rows read, as it says it.
+    fn refusal(&self) -> Option<String> {
+        let message = self.ambiguous.as_ref()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner).message()?;
+        Some(format!("{}: {message}", self.schema.name))
+    }
+}
+
+/// Reads an ordinary vector dataset within a box in the file's coordinates. The range driver
+/// retries the reader as bytes land, on the fetcher's callback thread or the browser event loop.
+pub fn read_url_extent(url: &str, extent: Extent, filter: Option<String>, done: Box<dyn FnOnce(Result<(Dataset, ReadReport)>) + Send>) {
+    let file = remote::file(url);
+    let input = file.clone();
+    let progress = crate::progress::current();
+    remote::drive(
+        file,
+        std::sync::Arc::new(move || {
+            read_area_with_progress(progress.clone(), || {
+                let src = open_file_for(input.clone(), true)?;
+                read_area(src.as_ref(), extent, filter.as_deref(), true)
+            })
+        }),
+        done,
+    );
+}
+
+/// Reads the same area after a server or file that cannot be read by range was downloaded.
+pub fn read_downloaded_extent(url: &str, bytes: Vec<u8>, extent: Extent, filter: Option<&str>) -> Result<(Dataset, ReadReport)> {
+    read_area_with_progress(crate::progress::current(), || {
+        let name = url_name(url);
+        let path = crate::login_address::inner(crate::s3_address::inner(url)).split(['?', '#']).next().unwrap_or(url);
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".fgb") {
+            read_area(&fgb::FgbSource::open_area_bytes(bytes, &name)?, extent, filter, false)
+        } else if lower.ends_with(".parquet") || lower.ends_with(".geoparquet") {
+            read_area(&parquet::ParquetSource::open_bytes(bytes, &name)?, extent, filter, false)
+        } else {
+            Err(DataError::Unsupported(crate::diagnostics::message_with_address(
+                url,
+                "only FlatGeobuf and GeoParquet are read by area from an address",
+            )))
+        }
+    })
+}
+
+fn read_area_with_progress(
+    progress: Option<std::sync::Arc<dyn crate::progress::Probe>>,
+    read: impl FnOnce() -> Result<(Dataset, ReadReport)>,
+) -> Result<(Dataset, ReadReport)> {
+    struct AreaProgress {
+        still: Option<remote::Still>,
+        progress: Option<std::sync::Arc<dyn crate::progress::Probe>>,
+    }
+    impl crate::progress::Probe for AreaProgress {
+        fn cancelled(&self) -> bool {
+            self.still.as_ref().is_some_and(|still| !still()) || self.progress.as_ref().is_some_and(|p| p.cancelled())
+        }
+        fn begin(&self, total: u64) {
+            if let Some(p) = &self.progress {
+                p.begin(total);
+            }
+        }
+        fn advance(&self, n: u64) {
+            if let Some(p) = &self.progress {
+                p.advance(n);
+            }
+        }
+    }
+    let probe = AreaProgress { still: remote::current_still(), progress };
+    let _guard = crate::progress::install(Some(std::sync::Arc::new(probe)));
+    crate::progress::check()?;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
+        .unwrap_or_else(|payload| Err(DataError::Format(crate::incident::bug("Reading the area", payload.as_ref()))))
+}
+
+fn read_area(src: &dyn FeatureSource, extent: Extent, filter: Option<&str>, ranged: bool) -> Result<(Dataset, ReadReport)> {
+    let req = Request { extent: Some(extent), own: Some((src.coord_crs(), extent)), limit: MAX_LIMIT };
+    let filter = filter.filter(|s| !s.trim().is_empty()).map(|text| AreaQuery::compile(src, text)).transpose()?;
+    let mut batch = src.read_url_area(&req, filter.as_ref())?;
+    if let Some(why) = filter.as_ref().and_then(AreaQuery::refusal) {
+        return Err(DataError::Format(why));
+    }
+    // The features without a location the reader counted, said below with the unreadable rows.
+    fn unlocated(n: &crate::loss::Note) -> Option<u64> {
+        n.tally.as_ref().filter(|t| t.counted == crate::loss::Counted::RowsWithoutGeometry).map(|t| t.count.unwrap_or(0))
+    }
+    let without_location: u64 = batch.notes.iter().filter_map(unlocated).sum();
+    batch.notes.retain(|n| unlocated(n).is_none());
+    let (ds, mut report) = finish_extent(src, batch, read_budget::bytes(), "box")?;
+    report.messages.extend(area_losses_note(&ds.name, without_location, report.skipped));
+    let method = if ranged { "read by range" } else { "read after downloading the whole file" };
+    let count = ds.features.len();
+    let noun = if count == 1 { "feature" } else { "features" };
+    report
+        .messages
+        .push(crate::loss::Note::plain(format!("{}: {count} {noun} {method}; the layer holds only the requested area", ds.name)));
+    Ok((ds, report))
 }
 
 /// What reads a Parquet table by its web address, by range with only the columns `fields` names
@@ -1207,16 +1385,22 @@ fn materialize_bounded_extent(src: &std::sync::Arc<dyn FeatureSource>, req: &Req
     };
     #[cfg(target_arch = "wasm32")]
     let batch = src.read_complete_extent(req)?;
+    finish_extent(src.as_ref(), batch, budget, "clip area")
+}
+
+/// The rows of a complete area read, held within `budget`; `smaller` names what to make smaller
+/// when they aren't (the box drawn, or the area clipped to).
+fn finish_extent(src: &dyn FeatureSource, batch: Batch, budget: u64, smaller: &str) -> Result<(Dataset, ReadReport)> {
     if !batch.complete || batch.features.len() > MAX_LIMIT {
         return Err(DataError::Format(format!("{}: the requested area exceeds the {MAX_LIMIT} feature read limit", src.info().name)));
     }
     if chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64 > budget {
         return Err(DataError::Format(format!(
-            "{}: the requested area exceeds the feature memory budget; use a smaller clip area",
+            "{}: the requested area exceeds the feature memory budget; use a smaller {smaller}",
             src.info().name
         )));
     }
-    materialize_batch(src.as_ref(), batch, None)
+    materialize_batch(src, batch, None)
 }
 
 fn materialize_batch(src: &dyn FeatureSource, batch: Batch, held: Option<crate::Features>) -> Result<(Dataset, ReadReport)> {

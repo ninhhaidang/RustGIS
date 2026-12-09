@@ -1923,6 +1923,14 @@ pub fn value_or_fault_at(e: &Expr, ds: &Dataset, row: usize, env: &Env, offset: 
     (v, fault)
 }
 
+/// Matches a decoded source feature before inserting it into a dataset's columns.
+pub(crate) fn matches_feature(e: &Expr, ds: &Dataset, feature: &crate::Feature, row: usize) -> bool {
+    let env = Env::default();
+    let mut eval = Eval::new(ds, row, &env);
+    eval.feature = Some(feature);
+    eval.cond(e) == Some(true)
+}
+
 /// The expression's value for one row.
 pub fn value(e: &Expr, ds: &Dataset, row: usize, env: &Env) -> Value {
     Eval::new(ds, row, env).value(e).into_owned()
@@ -2062,6 +2070,7 @@ fn channel(v: f64) -> u8 {
 
 struct Eval<'a> {
     ds: &'a Dataset,
+    feature: Option<&'a crate::Feature>,
     row: usize,
     row_offset: usize,
     env: &'a Env,
@@ -2073,7 +2082,14 @@ struct Eval<'a> {
 
 impl<'a> Eval<'a> {
     fn new(ds: &'a Dataset, row: usize, env: &'a Env) -> Self {
-        Eval { ds, row, row_offset: env.row_offset, env, like_steps: Cell::new(MAX_ROW_LIKE_STEPS), fault: Cell::new(None) }
+        Eval { ds, feature: None, row, row_offset: env.row_offset, env, like_steps: Cell::new(MAX_ROW_LIKE_STEPS), fault: Cell::new(None) }
+    }
+
+    fn field_value(&self, i: usize) -> &'a Value {
+        match self.feature {
+            Some(feature) => feature.attrs.get(i).unwrap_or(&Value::Null),
+            None => self.ds.value(self.row, i),
+        }
     }
 
     /// Null, for the error `fault`, kept when it is the row's first.
@@ -2135,7 +2151,6 @@ impl<'a> Eval<'a> {
 
     /// [`cond`](Self::cond), before keeping or dropping the errors met inside it.
     fn cond_of(&self, e: &'a Expr) -> Option<bool> {
-        let (ds, row) = (self.ds, self.row);
         match e {
             Expr::And(terms) => {
                 let mut all = Some(true);
@@ -2160,9 +2175,9 @@ impl<'a> Eval<'a> {
                 any
             }
             Expr::Not(a) => self.cond(a).map(|v| !v),
-            Expr::IsNull { field, negate } => Some(ds.value(row, *field).is_null() != *negate),
+            Expr::IsNull { field, negate } => Some(self.field_value(*field).is_null() != *negate),
             Expr::Like { field, pattern, negate } => {
-                let v = ds.value(row, *field);
+                let v = self.field_value(*field);
                 // Out of steps for this row: unknown, without copying the text.
                 if v.is_null() || self.like_steps.get() == 0 {
                     return None;
@@ -2178,10 +2193,10 @@ impl<'a> Eval<'a> {
                 like_within_compiled(text, pattern, &self.like_steps).map(|m| m != *negate)
             }
             Expr::In { field, values, negate } => {
-                let v = ds.value(row, *field);
+                let v = self.field_value(*field);
                 (!v.is_null()).then(|| values.iter().any(|x| !x.is_null() && eq(v, x)) != *negate)
             }
-            Expr::Cmp { field, op, lit } => compare(ds.value(row, *field), *op, lit),
+            Expr::Cmp { field, op, lit } => compare(self.field_value(*field), *op, lit),
             Expr::Compare(op, l, r) => {
                 let (a, b) = (self.value(l), self.value(r));
                 compare(&a, *op, &b)
@@ -2256,7 +2271,7 @@ impl<'a> Eval<'a> {
     fn value_of(&self, e: &'a Expr) -> Cow<'a, Value> {
         match e {
             Expr::Lit(v) => Cow::Borrowed(v),
-            Expr::Field(i) => Cow::Borrowed(self.ds.value(self.row, *i)),
+            Expr::Field(i) => Cow::Borrowed(self.field_value(*i)),
             Expr::Var(v) => Cow::Owned(match v {
                 Var::MapScale => self.env.map_scale.map(real).unwrap_or(Value::Null),
                 Var::PageFeatureId => {
@@ -2269,8 +2284,18 @@ impl<'a> Eval<'a> {
                     .and_then(|r| r.checked_add(1))
                     .map(Value::Int)
                     .unwrap_or(Value::Null),
-                Var::Id => self.ds.features.row(self.row).and_then(|f| i64::try_from(f.id()).ok()).map(Value::Int).unwrap_or(Value::Null),
-                Var::Measure(m, size) => match self.ds.features.row(self.row).and_then(|f| f.geometry()) {
+                Var::Id => self
+                    .feature
+                    .map(|f| f.id)
+                    .or_else(|| self.ds.features.row(self.row).map(|f| f.id()))
+                    .and_then(|id| i64::try_from(id).ok())
+                    .map(Value::Int)
+                    .unwrap_or(Value::Null),
+                Var::Measure(m, size) => match if let Some(feature) = self.feature {
+                    feature.geometry.as_ref()
+                } else {
+                    self.ds.features.row(self.row).and_then(|f| f.geometry())
+                } {
                     None => Value::Null,
                     // Measured in longitude/latitude: a place that can't be converted is an error.
                     Some(g) => match self.ds.wgs84_measure(g, *m) {

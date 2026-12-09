@@ -948,7 +948,7 @@ pub fn open_connection(s: &mut Session, c: &Connection) -> Result<(), String> {
 /// Marks an outbound fetch address anonymous when `anonymous` is set, preventing implicit S3
 /// signing and Earthdata/Copernicus/ArcGIS sign-in tokens on that request without altering the
 /// plain URL kept in layers or parameters.
-pub(crate) fn fetch_url(anonymous: bool, url: &str) -> String {
+pub fn fetch_url(anonymous: bool, url: &str) -> String {
     if anonymous { crate::render::rustgis_tiles::s3::anonymous_once(url) } else { url.to_string() }
 }
 
@@ -960,7 +960,7 @@ pub fn request_params<'a>(s: &mut Session, p: &'a Value) -> Result<std::borrow::
         Some(Value::String(id)) => Some(id.as_str()),
         Some(_) => return Err(CONNECTION_TEXT.into()),
     };
-    if id.is_none() && (s.web_logins.anonymous || p.get("anonymous").and_then(Value::as_bool) == Some(true)) {
+    if id.is_none() && (s.web_logins.anonymous || crate::cmd::asks_anonymous(p)) {
         // An address bound to a web login or saved S3 connection is no authority for it here either.
         let mut plain = url;
         for _ in 0..8 {

@@ -3762,3 +3762,31 @@ mod arcgis_tokens {
         assert!(s.web_logins.pending.is_empty());
     }
 }
+
+/// `"anonymous"` given as text reads as the engine reads any true/false parameter: a read asked
+/// anonymously sheds a login binding on its address whichever way it says so.
+#[test]
+fn anonymous_text_sheds_a_login_binding_as_true_does() {
+    let plain = "https://example.com/points.fgb";
+    let bound = rustgis_data::login_address::bind("0123456789abcdef", "https://example.com", plain).unwrap();
+    let mut s = Session::new(Project::default());
+    for asked in [json!(true), json!("true"), json!("yes"), json!(1)] {
+        let p = json!({"url": bound, "anonymous": asked});
+        let prepared = web::request_params(&mut s, &p).unwrap();
+        assert_eq!(prepared["url"], plain, "{asked}");
+    }
+    for asked in [json!(false), json!("false"), json!("auto")] {
+        assert!(!crate::cmd::asks_anonymous(&json!({"anonymous": asked})), "{asked}");
+    }
+}
+
+/// A download left to the app keeps its read flags as the booleans the app forwards, so text such
+/// as `"true"` completes as `true` does instead of reading as a changed request.
+#[test]
+fn queued_download_keeps_text_flags_as_booleans() {
+    let mut s = Session::new(Project::default());
+    let p = json!({"url": "https://example.com/points.geojson", "anonymous": "true"});
+    assert_eq!(s.run_leaving_downloads("layer.addUrl", &p).unwrap()["pending"], true);
+    let request = s.take_url_requests().pop().unwrap();
+    assert_eq!(request.params()["anonymous"], true);
+}

@@ -18,6 +18,11 @@ pub fn ambiguous_area_message<G: std::borrow::Borrow<Geometry>>(geometries: impl
             rings += count;
         }
     }
+    ambiguous_area_counted(rings, features)
+}
+
+/// [`ambiguous_area_message`] for rings and features already counted.
+pub(crate) fn ambiguous_area_counted(rings: usize, features: usize) -> Option<String> {
     (rings > 0).then(|| {
         format!("area is ambiguous for {rings} ring(s) in {features} feature(s): a ring through both poles winds beyond one whole surface")
     })

@@ -12,8 +12,19 @@ const MAX_DEPTH: usize = 8;
 
 /// Decodes a WKB geometry. `None` when it is malformed, empty or of an unsupported type.
 pub fn decode(bytes: &[u8]) -> Option<Geometry> {
-    let mut r = Reader { b: bytes, pos: 0 };
-    r.geometry(0).flatten()
+    decode_with_empty(bytes).flatten()
+}
+
+/// Tells an empty geometry from unreadable WKB: `Some(None)` only for a well-formed geometry
+/// with no coordinates at all (an empty point, line, polygon or collection, which has no
+/// location), and `None` for malformed WKB and for a degenerate shape that has coordinates but
+/// can't be used (a one-vertex line, a ring of fewer than three points, a non-finite coordinate,
+/// a collection with no usable member).
+pub(crate) fn decode_with_empty(bytes: &[u8]) -> Option<Option<Geometry>> {
+    match (Reader { b: bytes, pos: 0 }).geometry(0)? {
+        Some(g) => Some(Some(g)),
+        None => Reader { b: bytes, pos: 0 }.empty(0).filter(|empty| *empty).map(|_| None),
+    }
 }
 
 /// Upper bound on a decode's buffers, obtained from the same counts as the decoder without
@@ -304,6 +315,48 @@ impl Reader<'_> {
         Some((exterior_ok && !rings.is_empty()).then_some(rings))
     }
 
+    /// Whether the next geometry holds no coordinates: an empty point (NaN, NaN), a line or
+    /// rings without points, or a collection whose members are all empty. `None` when malformed.
+    fn empty(&mut self, depth: usize) -> Option<bool> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let h = self.head()?;
+        match h.ty {
+            1 => {
+                let c = self.coord(h)?;
+                Some(c.x.is_nan() && c.y.is_nan())
+            }
+            2 => Some(self.skip_coords(h)? == 0),
+            3 => {
+                let rings = self.count(h, 4)?;
+                let mut points = 0usize;
+                for _ in 0..rings {
+                    points = points.saturating_add(self.skip_coords(h)?);
+                }
+                Some(points == 0)
+            }
+            4..=7 => {
+                let n = self.count(h, 5)?;
+                let mut all = true;
+                // Every member is read, so a malformed one later still makes it malformed.
+                for _ in 0..n {
+                    all &= self.empty(depth + 1)?;
+                }
+                Some(all)
+            }
+            _ => None,
+        }
+    }
+
+    /// Passes over a coordinate sequence, giving how many coordinates it held.
+    fn skip_coords(&mut self, h: Head) -> Option<usize> {
+        let stride = h.dims * 8;
+        let n = self.count(h, stride)?;
+        self.pos = self.pos.checked_add(n.checked_mul(stride)?)?;
+        (self.pos <= self.b.len()).then_some(n)
+    }
+
     /// The next geometry: `None` when malformed (where the bytes after it start is unknown),
     /// `Some(None)` when it is well formed but empty or unusable.
     fn geometry(&mut self, depth: usize) -> Option<Option<Geometry>> {
@@ -377,6 +430,24 @@ mod tests {
     fn square() -> Geometry {
         let r = vec![Coord::new(0.0, 0.0), Coord::new(1.0, 0.0), Coord::new(1.0, 1.0), Coord::new(0.0, 0.0)];
         Geometry::Polygon(vec![vec![r]])
+    }
+
+    #[test]
+    fn empty_geometry_is_told_from_a_degenerate_one() {
+        let line = |points: &[(f64, f64)]| encode(&Geometry::Line(vec![points.iter().map(|&(x, y)| Coord::new(x, y)).collect()]));
+        let nan = f64::NAN;
+        // No coordinates: no location.
+        assert_eq!(decode_with_empty(&line(&[])), Some(None));
+        assert_eq!(decode_with_empty(&encode(&Geometry::Point(Coord::new(nan, nan)))), Some(None));
+        assert_eq!(decode_with_empty(&encode(&Geometry::Polygon(vec![]))), Some(None));
+        assert_eq!(decode_with_empty(&encode(&Geometry::MultiPoint(vec![]))), Some(None));
+        // Coordinates that make no shape: unreadable.
+        assert_eq!(decode_with_empty(&line(&[(1.0, 1.0)])), None);
+        assert_eq!(decode_with_empty(&line(&[(1.0, 1.0), (nan, 2.0)])), None);
+        assert_eq!(decode_with_empty(&encode(&Geometry::Point(Coord::new(1.0, nan)))), None);
+        let thin = vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)];
+        assert_eq!(decode_with_empty(&encode(&Geometry::Polygon(vec![vec![thin]]))), None);
+        assert!(decode_with_empty(&line(&[(1.0, 1.0), (2.0, 2.0)])).is_some_and(|g| g.is_some()));
     }
 
     #[test]

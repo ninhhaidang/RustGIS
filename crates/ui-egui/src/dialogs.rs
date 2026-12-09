@@ -91,6 +91,8 @@ pub struct Dialogs {
     pub a: String,
     pub b: String,
     pub c: String,
+    /// Add Data From URL: the area of a vector file to read, as typed (empty for the whole file).
+    pub area: String,
     /// Go To XY: the system its X and Y are in: empty for degrees, `map` for the map's own, or a
     /// layer's name for the system it was read in.
     pub xy_system: String,
@@ -2436,6 +2438,7 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         tl!("GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.")
     };
     ui.label(egui::RichText::new(hint).weak());
+    let vector = rustgis_engine::data::source::is_remote_name(app.dialogs.text.trim());
     egui::Grid::new("url").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Address"));
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.text).hint_text("https://…/data.geojson").desired_width(400.0))
@@ -2445,6 +2448,13 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.a).hint_text(tl!("from the address")).desired_width(400.0))
             .labelled_by(input_label.id);
         ui.end_row();
+        if vector {
+            let input_label = ui.label(tl!("Area (optional)"));
+            ui.add(egui::TextEdit::singleline(&mut app.dialogs.area).hint_text(tl!("min x, min y, max x, max y")).desired_width(400.0))
+                .labelled_by(input_label.id)
+                .on_hover_text(tl!("Use the file's coordinate system. The layer will contain only features whose bounds meet this box."));
+            ui.end_row();
+        }
     });
     // What the address can be asked besides itself, as the engine lists it; the ticked ones are
     // kept by key, so an option the address no longer has isn't sent.
@@ -2469,6 +2479,16 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             return Err(tl!("Give the file's web address").to_string());
         }
         let mut p = json!({"url": url, "name": app.dialogs.a.trim()});
+        if vector && !app.dialogs.area.trim().is_empty() {
+            let bbox = app
+                .dialogs
+                .area
+                .split(',')
+                .map(|v| v.trim().parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| tl!("Enter four comma-separated coordinates for the area.").to_string())?;
+            p["bbox"] = json!(bbox);
+        }
         for option in &options {
             if app.dialogs.list.iter().any(|k| k == option.key) {
                 p[option.key] = option.value.clone();

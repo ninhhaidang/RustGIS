@@ -1207,8 +1207,7 @@ impl Session {
                         // An add command asked to read anonymously runs as an anonymous scope
                         // does, so what it adds is marked so too and never adopts a login.
                         let anonymous = s.web_logins.is_anonymous()
-                            || (crate::service_logins::ADD_COMMANDS.contains(&spec.id)
-                                && params.get("anonymous").and_then(Value::as_bool) == Some(true));
+                            || (crate::service_logins::ADD_COMMANDS.contains(&spec.id) && crate::cmd::asks_anonymous(&params));
                         let result = crate::service_logins::anonymously(s, anonymous, add)
                             .unwrap_or_else(|payload| {
                                 let incident = rustgis_data::incident::caught(payload.as_ref());

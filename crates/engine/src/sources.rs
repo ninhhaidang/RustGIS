@@ -235,7 +235,7 @@ impl Sources {
             for mut row in rows {
                 // An outer source address supplies context for the keys directly inside extra,
                 // including in raw rows retained past the list limit.
-                let has_secret = holds_secret(&row);
+                let has_secret = holds_secret(&row) || row.pointer("/extra/where").is_some_and(private_filter);
                 let web = row.get("address").is_some_and(|address| web_address(address, 0));
                 if web
                     && !has_secret
@@ -727,6 +727,10 @@ impl Sources {
 
     /// Notes a source just added (the most recent first, each once).
     pub fn note(&mut self, s: Source) {
+        if private_source_filter(&s) {
+            self.kept.secrets += 1;
+            return;
+        }
         let Ok(s) = clean(s) else { return };
         // Only details this session changed from what it had drop the kept ones (a new name or
         // place keeps them). A source new here brings details of its own, which win over a
@@ -933,6 +937,9 @@ pub fn secrets_notice(n: usize) -> String {
 
 /// A source made safe to keep: a known kind, bounded text, and an address without secrets.
 pub fn clean(mut s: Source) -> Result<Source, String> {
+    if private_source_filter(&s) {
+        return Err("a source's filter holds a password, key or token".into());
+    }
     if !KINDS.contains(&s.kind.as_str()) {
         return Err(format!("unknown kind '{}' ({})", s.kind, KINDS.join(", ")));
     }
@@ -960,7 +967,15 @@ pub fn clean(mut s: Source) -> Result<Source, String> {
     // What else adds it: a small object of short strings, never anything that looks secret.
     s.extra = match s.extra {
         Value::Object(o) => Value::Object(
-            o.into_iter().filter(|(k, v)| k.len() <= 32 && !secret_key(k) && v.as_str().is_some_and(|t| t.len() <= 512)).take(8).collect(),
+            o.into_iter()
+                .filter(|(k, v)| {
+                    k.len() <= 32
+                        && !secret_key(k)
+                        && v.as_str()
+                            .is_some_and(|t| if k == "where" { t.chars().count() <= rustgis_data::query::MAX_LEN } else { t.len() <= 512 })
+                })
+                .take(8)
+                .collect(),
         ),
         _ => Value::Null,
     };
@@ -968,6 +983,56 @@ pub fn clean(mut s: Source) -> Result<Source, String> {
         s.extra = Value::Null;
     }
     Ok(s)
+}
+
+fn private_source_filter(source: &Source) -> bool {
+    source.extra.get("where").is_some_and(private_filter)
+}
+
+/// Whether a filter (a source's `extra.where`, an area read's `where`) holds a secret or names a
+/// secret's field.
+pub fn private_filter(filter: &Value) -> bool {
+    holds_secret(filter) || filter.as_str().is_some_and(names_secret_field)
+}
+
+/// Whether a filter names a field called like a password, secret or token (`password = '…'`):
+/// what it compares that field with may be one. A plain `key` is as often a lookup key. Quoted as
+/// the expression language quotes: `'…'` is text, which is passed over, and `"…"` and `!…!` are
+/// field names, which an apostrophe inside doesn't end.
+fn names_secret_field(filter: &str) -> bool {
+    let secret = |name: &str| !name.trim().eq_ignore_ascii_case("key") && secret_key(name.trim());
+    let mut names = Vec::new();
+    let mut bare = String::new();
+    let mut chars = filter.chars().peekable();
+    while let Some(c) = chars.next() {
+        let close = match c {
+            '\'' | '"' => Some(c),
+            '!' if chars.peek().is_some_and(|n| *n != '=') => Some('!'),
+            _ => None,
+        };
+        let Some(close) = close else {
+            bare.push(if c.is_alphanumeric() || c == '_' { c } else { ' ' });
+            continue;
+        };
+        bare.push(' ');
+        let mut quoted = String::new();
+        while let Some(ch) = chars.next() {
+            if ch != close {
+                quoted.push(ch);
+            } else if close != '!' && chars.peek() == Some(&close) {
+                // Doubled, the quote is part of what it quotes.
+                quoted.push(ch);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if close != '\'' {
+            names.push(quoted);
+        }
+    }
+    names.iter().any(|n| secret(n) || n.split(|c: char| !c.is_alphanumeric() && c != '_').any(secret))
+        || bare.split_whitespace().any(secret)
 }
 
 /// A name from an address: its last part, without the extension.
@@ -1346,8 +1411,17 @@ pub fn added_by(id: &str, p: &Value) -> Option<Source> {
             {
                 extra.insert("coverageCrs".into(), json!(crs));
             }
+            let url = text(p, "url")?;
+            if crate::cmd::layer::vector_url_extent(p, url).is_ok_and(|e| e.is_some())
+                && let Some(bbox) = p.get("bbox")
+            {
+                extra.insert("bbox".into(), json!(bbox.to_string()));
+                if let Some(filter) = text(p, "where") {
+                    extra.insert("where".into(), json!(filter));
+                }
+            }
             let extra = if extra.is_empty() { Value::Null } else { Value::Object(extra) };
-            Some(src("url", text(p, "url")?, text(p, "name"), extra))
+            Some(src("url", url, text(p, "name"), extra))
         }
         "map.addTiles" => {
             let url = text(p, "url")?;
@@ -2329,6 +2403,57 @@ MIIE
         let message = message_with_address(shp, &label);
         assert!(message.contains("roads.dbf") && message.contains("404") && !message.contains("hidden"), "{message}");
         assert_eq!(message.matches("://").count(), 1, "{message}");
+    }
+
+    #[test]
+    fn recent_area_sources_keep_multibyte_filters_and_refuse_private_ones() {
+        let source = |filter: &str| Source {
+            kind: "url".into(),
+            name: "Area".into(),
+            address: "https://example.com/points.fgb".into(),
+            extra: serde_json::json!({"bbox": "[0,0,2,2]", "where": filter}),
+        };
+        let text = format!("name = '{}'", "山".repeat(4000));
+        let mut session = crate::Session::new(crate::Project::default());
+        session.note_source(source(&text));
+        assert_eq!(session.sources.recent[0].extra["where"], text);
+        let mut private = source("asset = 'https://example.com/tile?token=fixture'");
+        private.address = "https://example.com/private.fgb".into();
+        let mark = session.notice_mark();
+        session.note_source(private);
+        assert_eq!(session.sources.recent.len(), 1);
+        assert_eq!(session.sources.recent[0].extra["where"], text);
+        assert_eq!(session.sources.secrets_left_out(), 1);
+        assert!(session.notices_since(mark).iter().any(|n| n.text.contains("password, key or token")));
+        assert!(!session.sources.to_json().contains("token=fixture"));
+        let mut compared = source("\"Password\" = 'hunter2-fixture'");
+        compared.address = "https://example.com/compared.fgb".into();
+        session.note_source(compared);
+        assert_eq!(session.sources.recent.len(), 1);
+        assert_eq!(session.sources.secrets_left_out(), 2);
+        assert!(!session.sources.to_json().contains("hunter2-fixture"));
+        // Nor is one read from stored preferences kept as it was written.
+        let stored = json!({"recent": [{"kind": "url", "name": "Area", "address": "https://example.com/stored.fgb",
+            "extra": {"bbox": "[0,0,2,2]", "where": "\"Password\" = 'hunter4-fixture'"}}]});
+        let stored = Sources::from_json(&stored.to_string());
+        assert!(stored.recent.is_empty());
+        assert_eq!(stored.secrets_left_out(), 1);
+        assert!(!stored.to_json().contains("hunter4-fixture"));
+        // An apostrophe inside a quoted field name doesn't hide the field after it.
+        let mut hidden = source("\"owner's name\" = 'x' AND password = 'hunter3-fixture'");
+        hidden.address = "https://example.com/hidden.fgb".into();
+        session.note_source(hidden);
+        assert_eq!(session.sources.recent.len(), 1);
+        assert!(!session.sources.to_json().contains("hunter3-fixture"));
+        let mut bang = source("!api_token! = 'x'");
+        bang.address = "https://example.com/bang.fgb".into();
+        session.note_source(bang);
+        assert_eq!(session.sources.recent.len(), 1);
+        // A lookup key or a word inside a literal isn't a secret's field.
+        let mut plain = source("key = 'token' AND kind = 2 AND kind != 3 AND \"owner's name\" = 'password'");
+        plain.address = "https://example.com/plain.fgb".into();
+        session.note_source(plain);
+        assert_eq!(session.sources.recent.len(), 2);
     }
 
     #[test]

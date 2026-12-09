@@ -1295,6 +1295,8 @@ pub struct Session {
     /// Set by [`Session::run_leaving_downloads`]: `layer.addUrl` leaves what it would wait for
     /// to the front end ([`Session::request_url`]), as in the browser.
     leave_downloads: bool,
+    /// This session is attached to an app that completes vector area downloads off the frame.
+    pub vector_area_off_frame: bool,
     /// Set by [`Session::receiving`]: the files the commands run now open were downloaded from an
     /// address reached at this reach, which what they name is held within
     /// ([`Session::file_reach`]).
@@ -1820,6 +1822,7 @@ impl Session {
             request_only: false,
             shared_steps: StepTally::default(),
             leave_downloads: false,
+            vector_area_off_frame: false,
             received: None,
             saved_secrets_opted_in: false,
             plugin_retries: Vec::new(),
@@ -1930,9 +1933,8 @@ impl Session {
         self.downloaded_reach.push((id, reach));
     }
 
-    /// Hands over a download read already (an ArcGIS layer's protocol buffer pages, joined, see
-    /// [`ogc::Step::Decoded`](rustgis_data::ogc::Step::Decoded)), for `layer.addDownload {"id"}`
-    /// as [`Session::download_landed`] does.
+    /// Hands over a decoded vector area or a service layer's joined feature pages for
+    /// `layer.addDownload {"id"}`, as [`Session::download_landed`] does for bytes.
     pub fn download_landed_read(&mut self, id: u64, dataset: rustgis_data::Dataset, report: rustgis_data::ReadReport) -> bool {
         let landed = self.landed(id);
         if landed {
@@ -2024,7 +2026,8 @@ impl Session {
     /// Runs a command as [`Session::run`] does, except that the downloads `layer.addUrl` would
     /// wait for (on the desktop) are left to the front end, as in the browser: the app runs the
     /// commands of plugins this way, so a plugin adding data by address doesn't freeze it. The
-    /// command line, scripts and the assistant run commands that wait, and see what was added.
+    /// Headless callers can let commands wait and see what was added. An attached app also
+    /// defers vector area reads made directly on its session, including by the assistant.
     pub fn run_leaving_downloads(&mut self, id: &str, params: &serde_json::Value) -> CmdResult {
         self.with_deferred_downloads(|s| s.run(id, params))
     }

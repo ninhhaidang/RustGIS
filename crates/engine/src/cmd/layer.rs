@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use rustgis_data::{Dataset, GeometryType, photo};
+use rustgis_geom::Extent;
 use rustgis_map::symbology::{ClassRef, ClassStyle, LABEL_SIZE, MAX_LABEL, MAX_STROKES};
 use rustgis_map::{
     ClassMethod, Glyph, HiddenFills, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, Marker, NoFill, Picture, Placements, Ramp,
@@ -59,10 +60,10 @@ pub fn commands() -> Vec<C> {
             .read_ahead("Load All Features", false, prepare_load_all)
             .params(r#"{"layer"?: name|id}"#),
         C::new("layer.addUrl", "Add Data From URL", "Home › Add › Add Data", add_url).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
-            r#"{"url": "https://…/data.geojson|.csv|.parquet|.fgb|.gpkg|.las|.laz|.zip|.dbf|.shp (its .dbf fetched beside it, and its .shx, .prj and .cpg when there)|.kml|.kmz|.gpx|.tif|.grb|.grib|.grb2|.grib2 (GRIB)|.jp2 (JPEG 2000: desktop, through GDAL) (the format from the address, else the contents) | a .pmtiles archive", "bytes"?: "[first, last]: only these octets of a GRIB file (counted from 0, both included, as HTTP's Range and curl -r write them; at most 64 MiB), read as the file (desktop and command line): a record found in its wgrib inventory; with bbox (desktop and command line), only the headers (a bitmap with them) and the rows of the box are downloaded from a record of simple packing, and any other record is downloaded whole and cut to the box, with a notice", "format"?: "grib: with bytes, the address is a GRIB file whatever its name says", "name"?: text, "layer"?: "one layer of a zip, KML or GPX; for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (the archive is downloaded whole, the member read whole, its .aux.xml applied)", "zoom"?: "bool: true frames everything added; false keeps the view, even on an empty map; omitted, the first content on an empty map is framed (a GeoParquet, FlatGeobuf or cloud-optimised GeoTIFF read in place likewise; a PMTiles or MBTiles archive ignores zoom and is framed on its bounds unless it covers the whole world)", "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?: "scan" (a TIFF, PNG, JPEG or PDF as a picture with no coordinates; without it a JPEG address is read as a photo), "pdfLayers"?, "fields"? (as layer.addData), "whole"?: "bool: download a cloud-optimised GeoTIFF whole (as a raster layer) instead of reading it in place (an address without a file name is read in place when its first bytes are a cloud-optimised GeoTIFF)", "cog"?: "bool: the address is a cloud-optimised GeoTIFF whatever its name says (the app's probe found it so)", "bbox"?: "[west, south, east, north] in degrees | "view": a cloud-optimised GeoTIFF's window as a raster layer (in the web app read off the page's frame and answered pending, as a download), read by range at full resolution, in the file's coordinate system, with its colour table and class names; at most 64 million values (all bands); with bytes, the cells of a GRIB record the box touches, also across the antimeridian (west greater than east)", "cellSize"?: "with bbox: the coarsest overview whose cells are at most this size is read (the file's units; metres for longitude/latitude, a degree taken as 111.32 km); a GeoTIFF in strips, its overviews in strips too when it has some, then takes one strip and column in as many as that size holds on that level", "cube"?: "bool: a data cube's file: a tile layer that follows the time slider (stac.addCube adds them), kept one when the project opens again", "start"?, "end"?, "unit"?, "interval"?, "dates"?: "a GeoTIFF address with date placeholders ({date:YYYY}, {YYYY}{MM}{DD}), one file per date: the dates it spans and steps through (as time.set), turning the time slider on", "connection"?: "the id of the saved web-service connection it comes from (as service.add)", "allPages"?: "bool: a web service's features (an ArcGIS query, WFS GetFeature, OGC API Features items): read every page, up to the limit, as service.add reads them, known by the address as its layers are, and an ArcGIS layer drawn as its description says; without it the first answer only is added, and a cut one is said", "service"?: "bool: the older name of allPages", "bounds"?: "with service: [west, south, east, north], the layer's longitude/latitude bounds its axes are checked against", "from"?: "the web document address that named url (internal: enforces public-address reach)", "fromDocument"?: bool, "anonymous"?: bool (internal: a plugin-origin download must never adopt a saved login), "coverage"?: bool (a WCS coverage's GetCoverage address, service.coverage's: a GeoTIFF, else the service's error; one that doesn't say its system is read in the one the address asks for), "coverageCrs"?: "EPSG:<code> (with coverage: the system it was asked in, service.coverage's coverageCrs, when the address doesn't say it)", "request"?: "number (internal: the download a plugin command left to the app, #1202)", "scaled"?: "bool (as layer.addData; with bbox, the window's values)"}"#,
+            r#"{"url": "https://…/data.geojson|.csv|.parquet|.fgb|.gpkg|.las|.laz|.zip|.dbf|.shp (its .dbf fetched beside it, and its .shx, .prj and .cpg when there)|.kml|.kmz|.gpx|.tif|.grb|.grib|.grb2|.grib2 (GRIB)|.jp2 (JPEG 2000: desktop, through GDAL) (the format from the address, else the contents) | a .pmtiles archive", "bytes"?: "[first, last]: only these octets of a GRIB file (counted from 0, both included, as HTTP's Range and curl -r write them; at most 64 MiB), read as the file (desktop and command line): a record found in its wgrib inventory; with bbox (desktop and command line), only the headers (a bitmap with them) and the rows of the box are downloaded from a record of simple packing, and any other record is downloaded whole and cut to the box, with a notice", "format"?: "grib: with bytes, the address is a GRIB file whatever its name says", "name"?: text, "layer"?: "one layer of a zip, KML or GPX; for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (the archive is downloaded whole, the member read whole, its .aux.xml applied)", "zoom"?: "bool: true frames everything added; false keeps the view, even on an empty map; omitted, the first content on an empty map is framed (a GeoParquet, FlatGeobuf or cloud-optimised GeoTIFF read in place likewise; a PMTiles or MBTiles archive ignores zoom and is framed on its bounds unless it covers the whole world)", "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?: "scan" (a TIFF, PNG, JPEG or PDF as a picture with no coordinates; without it a JPEG address is read as a photo), "pdfLayers"?, "fields"? (as layer.addData), "whole"?: "bool: download a cloud-optimised GeoTIFF whole (as a raster layer) instead of reading it in place (an address without a file name is read in place when its first bytes are a cloud-optimised GeoTIFF)", "cog"?: "bool: the address is a cloud-optimised GeoTIFF whatever its name says (the app's probe found it so)", "bbox"?: "[min x, min y, max x, max y] for a FlatGeobuf or GeoParquet address, in the file's coordinate system: an ordinary vector layer with whole features whose bounds meet the box, read by range through the file's spatial index or bbox covering, else downloaded whole within a size cap and cut to the box; otherwise [west, south, east, north] in degrees | 'view': a cloud-optimised GeoTIFF's window as a raster layer (in the web app read off the page's frame and answered pending, as a download), read by range at full resolution, in the file's coordinate system, with its colour table and class names; at most 64 million values (all bands); with bytes, the cells of a GRIB record the box touches, also across the antimeridian (west greater than east)", "where"?: sql (with a vector bbox: definition query applied before the feature limit), "cellSize"?: "with bbox: the coarsest overview whose cells are at most this size is read (the file's units; metres for longitude/latitude, a degree taken as 111.32 km); a GeoTIFF in strips, its overviews in strips too when it has some, then takes one strip and column in as many as that size holds on that level", "cube"?: "bool: a data cube's file: a tile layer that follows the time slider (stac.addCube adds them), kept one when the project opens again", "start"?, "end"?, "unit"?, "interval"?, "dates"?: "a GeoTIFF address with date placeholders ({date:YYYY}, {YYYY}{MM}{DD}), one file per date: the dates it spans and steps through (as time.set), turning the time slider on", "connection"?: "the id of the saved web-service connection it comes from (as service.add)", "allPages"?: "bool: a web service's features (an ArcGIS query, WFS GetFeature, OGC API Features items): read every page, up to the limit, as service.add reads them, known by the address as its layers are, and an ArcGIS layer drawn as its description says; without it the first answer only is added, and a cut one is said", "service"?: "bool: the older name of allPages", "bounds"?: "with service: [west, south, east, north], the layer's longitude/latitude bounds its axes are checked against", "from"?: "the web document address that named url (internal: enforces public-address reach)", "fromDocument"?: bool, "anonymous"?: bool (internal: a plugin-origin download must never adopt a saved login), "coverage"?: bool (a WCS coverage's GetCoverage address, service.coverage's: a GeoTIFF, else the service's error; one that doesn't say its system is read in the one the address asks for), "coverageCrs"?: "EPSG:<code> (with coverage: the system it was asked in, service.coverage's coverageCrs, when the address doesn't say it)", "request"?: "number (internal: the download a plugin command left to the app, #1202)", "scaled"?: "bool (as layer.addData; with bbox, the window's values)"}"#,
         ),
         C::new("layer.addDownload", "Add Downloaded Data", "Home › Add", add_download).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved).with(crate::policy::Effect::Files))
-            .params(r#"{"id": a download the app finished (Home › Add › Add Data › From URL), "url": its address, "name"?: text, "layer"?: "as layer.addUrl", "zoom"?: bool, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "service"?: bool (a service's features: their axes (when they came as GeoJSON) and paging are checked, and the address is kept as the layer's source), "bounds"?: [west, south, east, north] (with service: the layer's longitude/latitude bounds from its capabilities, which its axes are checked against; without bounds they are left as they come; ignored without service), "coverage"?: bool (a WCS coverage: a GeoTIFF, else the service's error, and its request kept as the layer's source), "coverageCrs"?: "EPSG:<code>" (internal, with coverage: the system service.coverage's request asks it in (its coverageCrs), for an answer that doesn't say its own, when the address doesn't say it), "drawingInfo"?: object (internal, with service: an ArcGIS layer's drawingInfo from its description, which the layer is drawn with), "geolibreProject"?: bool (internal: downloaded project JSON), "geolibreLayer"?: {"token", "record"} (internal: reserved imported layer and its saved style), "geolibreZarr"?: bool (internal: an imported Zarr slice as GeoTIFF), "connection"?: "as layer.addUrl", "anonymous"?: bool (internal: preserves a plugin-origin download's anonymous reads), "request"?: number (internal: the download a plugin command left to the app, #1202), "window"?: {"bbox", "cellSize"?, "cog"?} (internal: what a cloud-optimised GeoTIFF's window the app read off the frame asked for, for a task to read it again, #1330), "scaled"?: bool (as layer.addData)}"#),
+            .params(r#"{"id": a download the app finished (Home › Add › Add Data › From URL), "url": its address, "name"?: text, "layer"?: "as layer.addUrl", "zoom"?: bool, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "service"?: bool (a service's features: their axes (when they came as GeoJSON) and paging are checked, and the address is kept as the layer's source), "bounds"?: [west, south, east, north] (with service: the layer's longitude/latitude bounds from its capabilities, which its axes are checked against; without bounds they are left as they come; ignored without service), "coverage"?: bool (a WCS coverage: a GeoTIFF, else the service's error, and its request kept as the layer's source), "coverageCrs"?: "EPSG:<code>" (internal, with coverage: the system service.coverage's request asks it in (its coverageCrs), for an answer that doesn't say its own, when the address doesn't say it), "drawingInfo"?: object (internal, with service: an ArcGIS layer's drawingInfo from its description, which the layer is drawn with), "geolibreProject"?: bool (internal: downloaded project JSON), "geolibreLayer"?: {"token", "record"} (internal: reserved imported layer and its saved style), "geolibreZarr"?: bool (internal: an imported Zarr slice as GeoTIFF), "connection"?: "as layer.addUrl", "anonymous"?: bool (internal: preserves a plugin-origin download's anonymous reads), "request"?: number (internal: the download a plugin command left to the app, #1202), "bbox"?: "[min x, min y, max x, max y] (internal: requires a vector area the app has already read; use layer.addUrl to start the read)", "where"?: sql (internal: the filter applied to that finished vector area), "window"?: {"bbox", "cellSize"?, "cog"?} (internal: what a cloud-optimised GeoTIFF's window the app read off the frame asked for, for a task to read it again, #1330), "scaled"?: bool (as layer.addData)}"#),
         C::new("layer.addEncodedPolyline", "Add Encoded Polyline", "Home › Add", add_encoded_polyline).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"polyline": "encoded polyline text" | [texts] (one line each), "precision"?: 5 (Google) | 6 (OSRM, Valhalla), "name"?: text}"#,
         ),
@@ -6057,7 +6058,9 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     let wanted = s.asked_for(p);
     // A window of the view is answered by the one asked in the view the command sees now.
     let wanted = match p.get("bbox") {
-        Some(b) if s.leave_downloads && is_view(Some(b)) => {
+        Some(bbox)
+            if s.leave_downloads && is_view(Some(bbox)) && (!rustgis_data::source::is_remote_name(url) || b(p, "cog") == Some(true)) =>
+        {
             let at = ps(p, "url").map(str::trim).unwrap_or_default();
             Session::with_view(&wanted, Some(window_settled(s, p, at, None)?.bbox))
         }
@@ -6112,6 +6115,7 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     // A scan (`"as"`) keeps the pixels and none of the coordinates: the file is downloaded whole and
     // read as one (`add_named_bytes` checks it is an image), never read in place.
     let scan = super::raster::as_scan(p)?;
+    let vector_area = vector_url_extent(p, url)?;
     // A byte range of a GRIB file (`"bytes"`, #2428): only that range is downloaded, and read as
     // the file. The browser refuses it ([`byte_range`]).
     // With a box (`"bbox"`, #3055), only the record's headers and the rows of the box. A `false`
@@ -6130,6 +6134,38 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     }
     #[cfg(target_arch = "wasm32")]
     byte_range(p, url)?;
+    if let Some(extent) = vector_area {
+        // A plugin's host call is also a step, but its explicit download handoff resumes the
+        // plugin with the result. Script lines have no such continuation.
+        let ordered = s.task_running || s.notebook_running || (s.steps_running > 0 && !s.policy_plugin());
+        // The app runs a task's, a notebook's and a script's steps on its window's thread, where
+        // waiting would hold the window with Cancel out of reach, and the steps after it can't
+        // run until the read lands: refused there, before anything is fetched.
+        #[cfg(not(target_arch = "wasm32"))]
+        if ordered && s.on_window_thread {
+            return Err(crate::sources::message_with_address(
+                url,
+                "a vector area is read off the window, which a task, notebook or script step can't wait for: add it on its own, then run the steps",
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if ordered || (!s.leave_downloads && !s.vector_area_off_frame) {
+            dbf_encoding_ignored(s, encoding.as_deref());
+            let address = crate::service_logins::fetch_url(anonymous, url);
+            let read = wait_for_vector_url_extent(&address, extent, ps(p, "where").map(str::to_string))?;
+            return add_read(s, p, read, b(p, "zoom"));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = extent;
+            if ordered {
+                return Err("read the vector area before running this automation in the browser".into());
+            }
+        }
+        let mut asked = p.clone();
+        asked["url"] = json!(url);
+        return s.request_url(&asked);
+    }
     // A window of a cloud-optimised GeoTIFF, read as a raster (opengeos/RustGIS#1204). A `false`
     // box is no box, as with a range ([`asks_rows`]).
     let window = p.get("bbox").is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
@@ -7346,6 +7382,121 @@ fn no_geolibre_state(p: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// A box for one GeoParquet or FlatGeobuf address, in the coordinates stored in the file.
+pub fn vector_url_extent(p: &Value, url: &str) -> Result<Option<Extent>, String> {
+    let bbox = p.get("bbox").filter(|v| !v.is_null() && v.as_bool() != Some(false));
+    let filter = match p.get("where") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_str().ok_or("\"where\" needs a definition-query expression")?.trim()),
+    };
+    let vector = rustgis_data::source::is_remote_name(url) && b(p, "cog") != Some(true);
+    let Some(bbox) = bbox.filter(|_| vector) else {
+        if filter.is_some_and(|f| !f.is_empty()) {
+            return Err("\"where\" needs a GeoParquet or FlatGeobuf address with \"bbox\"".into());
+        }
+        return Ok(None);
+    };
+    no_geolibre_state(p)?;
+    let invalid = || "\"bbox\" needs four finite numbers [min x, min y, max x, max y] in the file's coordinate system".to_string();
+    let Some([min_x, min_y, max_x, max_y]) = bbox.as_array().map(Vec::as_slice) else { return Err(invalid()) };
+    let number = |v: &Value| v.as_f64().filter(|n| n.is_finite()).ok_or_else(invalid);
+    let (min_x, min_y, max_x, max_y) = (number(min_x)?, number(min_y)?, number(max_x)?, number(max_y)?);
+    if min_x >= max_x || min_y >= max_y {
+        return Err(invalid());
+    }
+    for key in WINDOW_UNREAD.into_iter().chain(["whole", "as", "cellSize", "cube", "fields", "bytes", "format"]) {
+        if p.get(key).is_some_and(|v| !v.is_null() && v.as_bool() != Some(false)) {
+            return Err(format!("a vector area read does not use \"{key}\": leave it out"));
+        }
+    }
+    Ok(Some(Extent::new(min_x, min_y, max_x, max_y)))
+}
+
+/// Headless callers and ordered automation need the finished layer before the next command
+/// runs. A task on the live session waits here because its next step may use the new layer.
+/// A caller's cancellation probe stops the wait and the underlying read. Interactive app
+/// requests run on a worker and land as downloads.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_vector_url_extent(url: &str, extent: Extent, filter: Option<String>) -> Result<(Dataset, rustgis_data::ReadReport), String> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+    let live = Arc::new(AtomicBool::new(true));
+    let wanted = live.clone();
+    let progress = rustgis_data::progress::current();
+    let check = progress.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    rustgis_data::source::remote::with_still(
+        Arc::new(move || wanted.load(Ordering::Relaxed) && check.as_ref().is_none_or(|p| !p.cancelled())),
+        || {
+            read_vector_url_extent(
+                url,
+                extent,
+                filter,
+                Box::new(move |result| {
+                    let _ = send.send(result);
+                }),
+            );
+        },
+    );
+    let deadline = web_time::Instant::now() + Duration::from_secs(120);
+    let result = loop {
+        if progress.as_ref().is_some_and(|p| p.cancelled()) {
+            break Err("the area read was cancelled".into());
+        }
+        let left = deadline.saturating_duration_since(web_time::Instant::now());
+        if left.is_zero() {
+            break Err("no answer in two minutes".into());
+        }
+        let wait = if progress.is_some() { left.min(Duration::from_millis(100)) } else { left };
+        match receive.recv_timeout(wait) {
+            Ok(result) => break result,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("the area read ended without a result".into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    };
+    live.store(false, Ordering::Relaxed);
+    result
+}
+
+/// Reads the vector area by range, or downloads a small file whole if it cannot be read by range.
+pub fn read_vector_url_extent(
+    url: &str,
+    extent: Extent,
+    filter: Option<String>,
+    done: Box<dyn FnOnce(Result<(Dataset, rustgis_data::ReadReport), String>) + Send>,
+) {
+    use rustgis_data::source::{self, parquet, read_budget, remote};
+    let address = url.to_string();
+    let progress = rustgis_data::progress::current();
+    let fallback_filter = filter.clone();
+    source::read_url_extent(
+        url,
+        extent,
+        filter,
+        Box::new(move |result| match result {
+            Err(e) if remote::reads_whole(&e.to_string()) && !remote::own_words(&e.to_string()).contains(parquet::TABLE_BY_ADDRESS) => {
+                // Leave room in the whole-read budget for decoding the features in the box.
+                let max = usize::try_from(read_budget::bytes() / 4).unwrap_or(usize::MAX).min(128 << 20);
+                let saved = address.clone();
+                crate::render::rustgis_tiles::cache::download_limited(
+                    &address,
+                    max,
+                    Box::new(move |r| {
+                        let _progress = rustgis_data::progress::install(progress);
+                        done(r.and_then(|bytes| {
+                            source::read_downloaded_extent(&saved, bytes, extent, fallback_filter.as_deref()).map_err(|e| e.to_string())
+                        }));
+                    }),
+                );
+            }
+            result => done(result.map_err(|e| e.to_string())),
+        }),
+    );
+}
+
 /// Refuses what can't be a window of `url`, before anything is fetched.
 fn window_checks(p: &Value, url: &str, scan: bool) -> Result<(), String> {
     no_geolibre_state(p)?;
@@ -8321,13 +8472,18 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
         let shown = crate::sources::address_in_message(&url);
         return Err(format!("{shown}: \"window\" is for a window the app read off the frame: use layer.addUrl with \"bbox\""));
     }
-    // A download read already (an ArcGIS layer's protocol buffer pages, joined): added as read,
-    // with no axes to check against bounds.
+    // A decoded vector area supplies bbox and where as provenance for Recent and task replay.
+    let area = vector_url_extent(p, &url)?;
+    // The app already decoded these rows off the frame, whether for a vector area or a service
+    // that delivered feature pages. Add them without reading the web file again.
     if let Some(i) = s.landed_reads.iter().position(|(d, _)| *d == id) {
         dbf_encoding_ignored(s, encoding.as_deref());
         let (_, read) = s.landed_reads.remove(i);
         let r = add_read(s, p, *read, b(p, "zoom"))?;
         return added_download(s, p, r, service || coverage, &url);
+    }
+    if area.is_some() {
+        return Err("no decoded vector area for this download; start its read with layer.addUrl and \"bbox\"".into());
     }
     let bounds = if service { super::service::bounds_of(p.get("bounds"))? } else { None };
     let i = s.downloaded.iter().position(|(d, _)| *d == id).ok_or("no such download (it was dropped when another project opened)")?;

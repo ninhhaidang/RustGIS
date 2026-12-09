@@ -43252,6 +43252,140 @@ fn flatgeobuf_and_geoparquet_by_address_are_read_in_place() {
     assert!(s.run("layer.addUrl", &json!({"url": format!("{base}/x.fgb")})).is_err());
 }
 
+#[test]
+fn area_import_finishes_before_the_next_automation_step() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let mut rows = Dataset::new("points", GeometryType::Point, Vec::new());
+    rows.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), Vec::new());
+    let bytes = rustgis_data::source::fgb::write(&rows).unwrap();
+    for script in [false, true] {
+        let (base, _) = serve_ranges(bytes.clone());
+        let mut s = Session::new(Project::default());
+        s.vector_area_off_frame = true;
+        let import = json!({"url": format!("{base}/points.fgb"), "bbox": [0, 0, 2, 2], "name": "Area"});
+        let rename = json!({"layer": "Area", "name": "Renamed"});
+        if script {
+            s.run("script.run", &json!({"script": format!("layer.addUrl {import}\nlayer.rename {rename}")})).unwrap();
+        } else {
+            s.run(
+                "task.new",
+                &json!({"name": "Import and rename", "steps": [
+                    {"title": "Import", "command": "layer.addUrl", "params": import},
+                    {"title": "Rename", "command": "layer.rename", "params": rename},
+                ]}),
+            )
+            .unwrap();
+            let cancel = rustgis_analysis::control::Control::new();
+            cancel.cancel();
+            {
+                let _progress = rustgis_data::progress::install(Some(cancel));
+                let error = s.run("task.run", &json!({"task": "Import and rename"})).unwrap_err();
+                assert!(error.contains("cancelled"), "{error}");
+                assert!(s.map().layer_by_name("Area").is_none());
+            }
+            s.run("task.run", &json!({"task": "Import and rename"})).unwrap();
+        }
+        assert_eq!(s.map().layer_by_name("Renamed").unwrap().dataset.features.len(), 1);
+        assert!(s.take_url_requests().is_empty());
+    }
+}
+
+/// On the app's window thread a step can't wait for an area read: refused before anything is
+/// fetched (the address answers nothing), so the window is never held.
+#[test]
+fn area_import_step_is_refused_on_the_window_thread() {
+    let import = json!({"url": "http://127.0.0.1:1/points.fgb", "bbox": [0, 0, 2, 2], "name": "Area"});
+    let mut s = Session::new(Project::default());
+    s.vector_area_off_frame = true;
+    s.on_window_thread = true;
+    s.run("task.new", &json!({"name": "Import", "steps": [{"title": "Import", "command": "layer.addUrl", "params": import}]})).unwrap();
+    s.run("notebook.new", &json!({"name": "Import"})).unwrap();
+    let cell = s.run("notebook.addCell", &json!({"source": format!("layer.addUrl {import}")})).unwrap()["cell"].clone();
+    for (command, p) in [("task.run", json!({"task": "Import"})), ("script.run", json!({"script": format!("layer.addUrl {import}")}))] {
+        let error = s.run(command, &p).unwrap_err();
+        assert!(error.contains("can't wait for"), "{command}: {error}");
+    }
+    // A notebook keeps its cell's error as the cell's output.
+    assert_eq!(s.run("notebook.run", &json!({"cell": cell})).unwrap()["error"], cell);
+    let at = usize::try_from(cell.as_u64().unwrap()).unwrap();
+    assert!(s.project.notebooks[0].cells[at].output.as_deref().is_some_and(|text| text.contains("can't wait for")));
+    assert!(s.map().layer_by_name("Area").is_none());
+    assert!(s.take_url_requests().is_empty());
+    // Run on its own, the app reads it off the window.
+    assert_eq!(s.run("layer.addUrl", &import).unwrap()["pending"], true);
+}
+
+#[test]
+fn add_url_bbox_materializes_whole_features_from_both_range_readers() {
+    use rustgis_data::{Coord, Dataset, Feature, Geometry, GeometryType};
+    let mut roads = Dataset::new("Roads", GeometryType::Polyline, Vec::new());
+    roads.features.push_row(Feature::new(1, Some(Geometry::Line(vec![vec![Coord::new(-2.0, 0.0), Coord::new(2.0, 0.0)]])), vec![]));
+    roads.features.push_row(Feature::new(2, Some(Geometry::Line(vec![vec![Coord::new(10.0, 10.0), Coord::new(20.0, 20.0)]])), vec![]));
+    for (ext, file) in
+        [("fgb", rustgis_data::source::fgb::write(&roads).unwrap()), ("parquet", rustgis_data::source::parquet::write(&roads).unwrap())]
+    {
+        let (base, _) = serve_ranges(file);
+        let url = format!("{base}/roads.{ext}");
+        let mut s = Session::new(Project::default());
+        let p = json!({"url": url, "name": "Area", "bbox": [-1, -1, 1, 1]});
+        let r = s.run("layer.addUrl", &p).unwrap();
+        assert_eq!(r["features"], 1, "{ext}");
+        let l = s.map().layer_by_name("Area").unwrap();
+        assert!(!l.is_streamed());
+        assert_eq!(l.dataset.features.row(0).unwrap().geometry(), roads.features.row(0).unwrap().geometry());
+        assert!(s.notices.iter().any(|n| n.text.contains("1 feature read by range") && n.text.contains("only the requested area")));
+        s.run(
+            "layer.addDataText",
+            &json!({
+                "fileName": "Mask.geojson",
+                "text": r#"{"type":"Polygon","coordinates":[[[-1,-1],[1,-1],[1,1],[-1,1],[-1,-1]]]}"#
+            }),
+        )
+        .unwrap();
+        s.run("gp.run", &json!({"tool": "clip", "params": {"input": "Area", "clip": "Mask", "output": "Clipped"}})).unwrap();
+        assert_eq!(s.map().layer_by_name("Clipped").unwrap().dataset.features.len(), 1);
+    }
+}
+
+#[test]
+fn add_url_bbox_applies_a_definition_query_to_both_formats() {
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value};
+    let mut ds = Dataset::new("points", GeometryType::Point, vec![Field::new("kind", FieldType::Integer)]);
+    ds.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), vec![Value::Int(1)]);
+    ds.push(Some(Geometry::Point(Coord::new(2.0, 2.0))), vec![Value::Int(2)]);
+    for (ext, bytes) in
+        [("fgb", rustgis_data::source::fgb::write(&ds).unwrap()), ("parquet", rustgis_data::source::parquet::write(&ds).unwrap())]
+    {
+        let (base, _) = serve_ranges(bytes);
+        let mut s = Session::new(Project::default());
+        let p = json!({"url": format!("{base}/points.{ext}"), "name": "Area", "bbox": [0, 0, 3, 3], "where": "kind = 2"});
+        let r = s.run("layer.addUrl", &p).unwrap();
+        assert_eq!(r["features"], 1, "{ext}");
+        let l = s.map().layer_by_name("Area").unwrap();
+        assert_eq!(l.dataset.features.value(0, 0), &Value::Int(2));
+    }
+}
+
+#[test]
+fn add_url_bbox_downloads_a_small_parquet_whole_when_ranges_are_unavailable() {
+    use rustgis_data::{Coord, Dataset, Feature, Geometry, GeometryType};
+    let mut points = Dataset::new("Points", GeometryType::Point, Vec::new());
+    for (id, x) in [(1, 0.0), (2, 40.0)] {
+        points.features.push_row(Feature::new(id, Some(Geometry::Point(Coord::new(x, x))), vec![]));
+    }
+    let mut bytes = rustgis_data::source::parquet::write(&points).unwrap();
+    // A whole response bigger than the initial footer probe cannot be mistaken for a range.
+    let footer_len = 8 + u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap()) as usize;
+    let footer = bytes.split_off(bytes.len() - footer_len);
+    bytes.resize(512 << 10, 0);
+    bytes.extend(footer);
+    let (base, _) = serve_file(bytes, false);
+    let mut s = Session::new(Project::default());
+    let r = s.run("layer.addUrl", &json!({"url": format!("{base}/points.parquet"), "bbox": [-1, -1, 1, 1]})).unwrap();
+    assert_eq!(r["features"], 1);
+    assert!(s.notices.iter().any(|n| n.text.contains("after downloading the whole file") && n.text.contains("only the requested area")));
+}
+
 /// Data sources: what was added lands in Recent (once, newest first); favourites and saved
 /// sources are kept and removed by command; nothing kept holds a secret; the library lists
 /// well-known public sources.
@@ -45192,6 +45326,8 @@ fn expression_keys_are_marked_by_their_type() {
         "labels.by text",
         "labels.class.add where",
         "labels.class.update where",
+        "layer.addDownload where",
+        "layer.addUrl where",
         "layer.aggregation weight",
         "layer.definitionQuery where",
         "layer.symbolBy angle",
@@ -58856,7 +58992,7 @@ fn a_cog_window_comes_in_as_a_raster() {
     // An address that names another kind of file is refused before anything is fetched.
     let before = sent.load(std::sync::atomic::Ordering::Relaxed);
     for (url, ext) in
-        [(format!("{base}/roads.geojson"), "geojson"), (format!("{base}/a.FGB?x=1"), "fgb"), (format!("{base}/t.pmtiles"), "pmtiles")]
+        [(format!("{base}/roads.geojson"), "geojson"), (format!("{base}/a.GPKG?x=1"), "gpkg"), (format!("{base}/t.pmtiles"), "pmtiles")]
     {
         let e = s.run("layer.addUrl", &json!({"url": url, "bbox": [10.25, 45.5, 10.5, 45.75]})).unwrap_err();
         assert!(e.contains(&format!("this address names a .{ext} file")), "{e}");

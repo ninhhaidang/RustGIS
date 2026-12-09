@@ -1963,7 +1963,7 @@ fn coverage(s: &mut Session, p: &Value) -> CmdResult {
     let anonymous = source.crossed_origin
         || crosses_origin(&source.address, &c.endpoint)
         || s.web_logins.is_anonymous()
-        || p.get("anonymous").and_then(Value::as_bool) == Some(true);
+        || crate::cmd::asks_anonymous(p);
     let (get, area, describe, asked) = coverage_request(s, p, c, anonymous, source.public)?;
     let mut out = json!({"url": get, "name": layer.title, "bbox": area, "describe": describe});
     // The system the request asks the coverage in, when its own: given to the add as

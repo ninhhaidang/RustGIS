@@ -1026,6 +1026,7 @@ fn asked_by(asked: &Value, params: &Value) -> bool {
         "x" | "y" | "wkt" | "delimiter" | "paperSpace" | "blocks" | "stream" | "as" => !v.is_null(),
         "service" | "coverage" | "anonymous" => v == &json!(true),
         "bounds" => v.is_array(),
+        "where" => v.is_string(),
         _ => false,
     };
     let given = o.iter().all(|(k, v)| match k.as_str() {
@@ -1043,6 +1044,7 @@ fn asked_by(asked: &Value, params: &Value) -> bool {
     // The rows of a box of a range (`"bbox"` with `"bytes"`, #3055) come back with their box marked
     // (`"window"`, as the app reads them off the frame), or as asked: the range with another box,
     // or with none (the whole record), isn't it, nor is a box for a range asked without one.
+    // A vector area comes back with its original box on the download parameters.
     let boxed = |q: &Value| {
         q.get("window")
             .and_then(|w| w.get("bbox"))
@@ -1050,7 +1052,9 @@ fn asked_by(asked: &Value, params: &Value) -> bool {
             .filter(|b| !b.is_null() && b.as_bool() != Some(false))
             .cloned()
     };
-    let boxes = range.is_none() || boxed(asked) == boxed(params);
+    let vector =
+        asked.get("url").and_then(Value::as_str).is_some_and(rustgis_data::source::is_remote_name) && super::b(asked, "cog") != Some(true);
+    let boxes = (range.is_none() && !vector) || boxed(asked) == boxed(params);
     // ... and nothing it passes on that wasn't asked for (another import of the address).
     given && boxes && params.as_object().is_none_or(|p| p.iter().all(|(k, v)| k == "url" || !passed_on(k, v) || o.get(k) == Some(v)))
 }
@@ -1291,6 +1295,12 @@ impl Session {
             // Only the session tells windows of the view apart ([`Session::with_view`]): a caller's
             // own `viewAsked` is left out.
             o.remove(VIEW_ASKED);
+            // Kept as the booleans the app reads them as, so completing the download matches.
+            for key in crate::cmd::READ_FLAGS {
+                if let Some(read) = o.get(key).and_then(crate::cmd::bool_value) {
+                    o.insert(key.into(), json!(read));
+                }
+            }
             if self.web_logins.is_anonymous() {
                 o.insert("anonymous".into(), json!(true));
             }

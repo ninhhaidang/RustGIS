@@ -1446,24 +1446,9 @@ impl Dataset {
     /// ring through both poles is one; it also counts those that can't be given there, whose area
     /// can't be measured either.
     pub fn ambiguous_area_message<'a>(&self, geometries: impl Iterator<Item = &'a Geometry>) -> Option<String> {
-        let unplaced = std::cell::Cell::new(0usize);
-        let to = self.lonlat_conversion();
-        let ambiguous = ambiguous_area_message(geometries.filter_map(|g| {
-            match to.as_ref().map_err(String::clone).and_then(|to| Self::geometry_to_lonlat_by(to, g)) {
-                Ok(g) => Some(g),
-                Err(_) => {
-                    unplaced.set(unplaced.get() + 1);
-                    None
-                }
-            }
-        }));
-        let unplaced = (unplaced.get() > 0).then(|| {
-            format!("area can't be measured for {} feature(s) with a place that can't be given in longitude/latitude", unplaced.get())
-        });
-        match (ambiguous, unplaced) {
-            (Some(a), Some(u)) => Some(format!("{a}; {u}")),
-            (a, u) => a.or(u),
-        }
+        let mut tally = AreaAmbiguity::for_dataset(self);
+        geometries.for_each(|g| tally.add(g));
+        tally.message()
     }
 
     /// The dataset in longitude/latitude, the space most analysis tools work in: borrowed while its
@@ -1893,6 +1878,49 @@ fn convert_keeping_missing(to: &raster::Reprojection, g: &Geometry, held: &HeldP
         })
     });
     (!lost.get()).then_some(out)
+}
+
+/// The counts behind [`Dataset::ambiguous_area_message`], kept a geometry at a time without
+/// keeping the geometries: rings whose area is ambiguous, the features holding them, and the
+/// features whose place can't be given in longitude/latitude.
+pub(crate) struct AreaAmbiguity {
+    to: std::result::Result<raster::Reprojection, String>,
+    rings: usize,
+    features: usize,
+    unplaced: usize,
+}
+
+impl AreaAmbiguity {
+    /// Counts for geometries of `ds`, read in longitude/latitude.
+    pub(crate) fn for_dataset(ds: &Dataset) -> Self {
+        Self { to: ds.lonlat_conversion(), rings: 0, features: 0, unplaced: 0 }
+    }
+
+    /// Counts one geometry.
+    pub(crate) fn add(&mut self, g: &Geometry) {
+        match self.to.as_ref().map_err(String::clone).and_then(|to| Dataset::geometry_to_lonlat_by(to, g)) {
+            Ok(g) => {
+                let rings = g.ambiguous_area_rings();
+                if rings > 0 {
+                    self.features += 1;
+                    self.rings += rings;
+                }
+            }
+            Err(_) => self.unplaced += 1,
+        }
+    }
+
+    /// The message [`Dataset::ambiguous_area_message`] gives for what was counted, if any.
+    pub(crate) fn message(&self) -> Option<String> {
+        let ambiguous = geometry::ambiguous_area_counted(self.rings, self.features);
+        let unplaced = (self.unplaced > 0).then(|| {
+            format!("area can't be measured for {} feature(s) with a place that can't be given in longitude/latitude", self.unplaced)
+        });
+        match (ambiguous, unplaced) {
+            (Some(a), Some(u)) => Some(format!("{a}; {u}")),
+            (a, u) => a.or(u),
+        }
+    }
 }
 
 #[cfg(test)]

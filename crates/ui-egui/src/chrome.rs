@@ -409,6 +409,11 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                 let room = ui.available_width() - ui.data(|d| d.get_temp::<f32>(right)).unwrap_or(0.0) - 10.0;
                 let size = vec2(room.max(0.0), ui.available_height());
                 ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // Download controls stay in reach while the map readouts scroll past them.
+                    if !app.ui.downloads.is_empty() || reads_under_way(app) {
+                        downloads_status(app, ui, &t);
+                        sep(ui, &t);
+                    }
                     crate::widgets::floating_scrolling_row(ui, "status_readouts", |ui| readouts(app, ui, &t));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -692,11 +697,6 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     #[cfg(not(target_arch = "wasm32"))]
     summaries_status(app, ui, t);
     crate::geocodeui::status(app, ui);
-    // Downloads and windows being read off the frame, each with its Cancel.
-    if !app.ui.downloads.is_empty() || reads_under_way(app) {
-        sep(ui, t);
-        downloads_status(app, ui, t);
-    }
 }
 
 /// How the strip of work running off the frame is drawn: in the desktop's status bar, or at a
@@ -899,33 +899,34 @@ fn downloads_status(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 }
 
 /// One download in the status bar: what it is doing, its address (cut short, whole on hover), its
-/// progress and its Cancel. A file's whole download shows a bar once the server said its size and
-/// the megabytes read before; a window's read ("Reading…", as its start notice says) isn't
-/// counted, nor is a download in the browser.
+/// progress and its Cancel. A whole download counts bytes and a vector area read counts candidate
+/// rows. The spinner shows work while its total is unknown.
 fn download_row(ui: &mut Ui, t: &Tokens, size: StripSize, d: &crate::UnderWay, cancel: &mut Option<u64>) {
     let hint = tl!("Stop this download; nothing is added");
-    if size.cancel_first(ui, true) {
+    if size.cancel_first(ui, true) || (!size.finger && ui.small_button(tl!("Cancel")).on_hover_text(hint).clicked()) {
         *cancel = Some(d.id);
     }
     let received = d.progress.as_ref().map_or(0, |p| p.received());
     let fraction = d.progress.as_ref().and_then(|p| p.fraction());
     let doing = match (&d.progress, fraction) {
-        (None, _) => tl!("Reading…").to_string(),
+        (None, _) => match d.rows {
+            Some((done, total)) => {
+                crate::i18n::fmt("Reading… {done} / {total} rows", &[("done", &done.to_string()), ("total", &total.to_string())])
+            }
+            None => tl!("Reading…").to_string(),
+        },
         (Some(_), None) if received > 0 => {
             crate::i18n::fmt("Downloading… {mb} MB", &[("mb", &format!("{:.1}", received as f64 / 1_048_576.0))])
         }
         (Some(_), _) => tl!("Downloading…").to_string(),
     };
-    ui.label(egui::RichText::new(doing).size(size.text).color(t.text_dim));
-    let short: String =
-        if d.shown.chars().count() > 48 { format!("{}…", d.shown.chars().take(47).collect::<String>()) } else { d.shown.clone() };
-    ui.label(egui::RichText::new(short).size(size.text)).on_hover_text(&d.shown);
-    if let Some(f) = fraction {
+    ui.add(egui::Label::new(egui::RichText::new(doing).size(size.text).color(t.text_dim)).truncate());
+    if let Some(f) = fraction.or_else(|| d.rows.map(|(done, total)| done as f32 / total as f32)) {
         size.progress(ui, f);
     }
-    if !size.finger && ui.small_button(tl!("Cancel")).on_hover_text(hint).clicked() {
-        *cancel = Some(d.id);
-    }
+    let short: String =
+        if d.shown.chars().count() > 48 { format!("{}…", d.shown.chars().take(47).collect::<String>()) } else { d.shown.clone() };
+    ui.add(egui::Label::new(egui::RichText::new(short).size(size.text)).truncate()).on_hover_text(&d.shown);
 }
 
 fn sep(ui: &mut Ui, t: &Tokens) {
