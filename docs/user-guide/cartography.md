@@ -60,7 +60,8 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   while those stay under 40% of the values they were taken from: for a few very large values among
   many small ones (city sizes, incomes). It sets its own number of classes, at most the number
   asked. Manual keeps the bounds you type: each class's upper bound is a number to edit or take out, **Split the widest
-  class** adds one, and the field's largest value closes the last class. On a layer read in
+  class** adds one, and the field's largest value closes the last class. A first bound below the field's
+  smallest value leaves the first class empty, and its legend row reads "up to" that bound. On a layer read in
   place, whose values aren't all at hand, a GeoParquet file's column statistics give the field's
   smallest and largest values, which close the classes (the whole file's, even when a definition
   query keeps fewer rows); without them the range is unknown: the

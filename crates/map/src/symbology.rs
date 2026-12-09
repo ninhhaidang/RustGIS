@@ -1564,6 +1564,9 @@ impl Renderer {
         vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let breaks = breaks(&vals)?;
         let min = vals.first().copied().unwrap_or(0.0);
+        // A first bound below the smallest value leaves the first class empty: it stays open
+        // ("up to"), so its range never reads backwards (as `graduated_manual_within`).
+        let min = if breaks.first().is_some_and(|b| *b < min) { OPEN_BELOW } else { min };
         Ok(Self::graduated_on(ds, fi, method, ramp, base, breaks, min))
     }
 
@@ -2648,7 +2651,10 @@ impl Renderer {
                 },
             ) if field == of => {
                 // A Graduated Colors edit belongs to a range: it stays only while the ranges do.
-                if breaks != ob || min != om {
+                // A project saved before a first bound below the smallest value kept that class open
+                // stored the smallest value: the same class as the open one.
+                let om = if ob.first().is_some_and(|b| b < om) { OPEN_BELOW } else { *om };
+                if breaks != ob || *min != om {
                     return;
                 }
                 class_labels.clone_from(ol);
@@ -5408,6 +5414,46 @@ mod tests {
         // The field must be there and numeric.
         assert!(Renderer::graduated_manual_open(&d, "nope", &[1.0], Ramp::Ember, base).is_err());
         assert!(Renderer::graduated_manual_open(&d, "name", &[1.0], Ramp::Ember, base).is_err());
+    }
+
+    #[test]
+    fn manual_classes_with_a_first_bound_below_the_smallest_value_stay_open_there() {
+        let base = Symbol::default_for(GeometryType::Polygon, 0);
+        let d = heights(&[Some(6.0), Some(9.0), Some(16.0), Some(33.0)]);
+        let manual = |b: &[f64]| Renderer::graduated_manual(&d, &[], "height", b, Ramp::Ember, base).unwrap();
+        // The first class is empty: it reads "up to 5", not "6 – 5".
+        let r = manual(&[5.0, 10.0, 20.0]);
+        assert_eq!(labels_of(&r), ["up to 5", "5 – 10", "10 – 20", "20 – 33"]);
+        assert!(matches!(&r, Renderer::Graduated { min, .. } if *min == OPEN_BELOW));
+        // A first bound at or above the smallest value closes the class there.
+        // A bound equal to the smallest value reads "6 – 6": the existing behaviour.
+        assert_eq!(labels_of(&manual(&[6.0, 10.0])), ["6 – 6", "6 – 10", "10 – 33"]);
+        assert_eq!(labels_of(&manual(&[8.0])), ["6 – 8", "8 – 33"]);
+        // A last bound past the largest value never reads backwards.
+        assert_eq!(labels_of(&manual(&[10.0, 40.0])), ["6 – 10", "10 – 40"]);
+    }
+
+    #[test]
+    fn hand_edits_survive_applying_the_same_breaks_to_a_project_saved_with_a_closed_first_bound() {
+        let g = GeometryType::Polygon;
+        let base = Symbol::default_for(g, 0);
+        let d = heights(&[Some(6.0), Some(9.0), Some(16.0), Some(33.0)]);
+        let apply = || Renderer::graduated_manual(&d, &[], "height", &[5.0, 10.0, 20.0], Ramp::Ember, base).unwrap();
+        // What an earlier RustGIS saved: the first class closed at the data's smallest value.
+        let mut old = apply();
+        let red = Rgba::rgb(0xC0, 0x30, 0x20);
+        old.set_class_style(&ClassRef::Index(1), &ClassStyle { color: Some(red), label: Some("Low".into()), ..Default::default() }, g)
+            .unwrap();
+        if let Renderer::Graduated { min, .. } = &mut old {
+            *min = 6.0;
+        }
+        let mut again = apply();
+        again.carry_edits_from(&old, g);
+        assert_eq!(labels_of(&again), ["up to 5", "Low", "10 – 20", "20 – 33"]);
+        // Other breaks are another range: the edits go.
+        let mut other = Renderer::graduated_manual(&d, &[], "height", &[5.0, 12.0], Ramp::Ember, base).unwrap();
+        other.carry_edits_from(&old, g);
+        assert_eq!(labels_of(&other), ["up to 5", "5 – 12", "12 – 33"]);
     }
 
     #[test]
