@@ -181,8 +181,29 @@ pub(crate) fn add_reach(p: &Value) -> crate::policy::Effects {
 pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: web_time::Duration) -> CmdResult {
     let bound = crate::service_logins::request_params(s, p)?;
     let p = bound.as_ref();
-    let url = ps(p, "url").map(str::trim).filter(|u| !u.is_empty()).ok_or("url is required")?;
-    let kind = add_kind(p, url)?;
+    let raw_url = ps(p, "url").map(str::trim).filter(|u| !u.is_empty()).ok_or("url is required")?;
+    let explicit_kind = match ps(p, "kind") {
+        Some(k) => Some(TileKind::from_code(k).ok_or_else(|| format!("unknown kind '{k}' (raster, vector, style, pmtiles or mbtiles)"))?),
+        None => None,
+    };
+    let mut decoded_template = None;
+    let decoded_url =
+        if rustgis_map::tiles::is_web(raw_url) && explicit_kind.is_none_or(|k| matches!(k, TileKind::Raster | TileKind::Vector)) {
+            let inner = rustgis_data::login_address::inner(raw_url);
+            let prefix = raw_url.get(..raw_url.len().saturating_sub(inner.len())).unwrap_or_default();
+            rustgis_render::rustgis_tiles::template::decode_placeholders(inner).and_then(|decoded| {
+                let candidate = format!("{prefix}{}", decoded.url);
+                let kind = explicit_kind.unwrap_or_else(|| TileKind::guess(&candidate));
+                matches!(kind, TileKind::Raster | TileKind::Vector).then(|| {
+                    decoded_template = Some(decoded);
+                    candidate
+                })
+            })
+        } else {
+            None
+        };
+    let url = decoded_url.as_deref().unwrap_or(raw_url);
+    let kind = explicit_kind.unwrap_or_else(|| TileKind::guess(url));
     // A dated address (`{date:YYYY-MM-DD}`) follows the time slider, which the layer's span
     // (`start`, `end`) turns on when it is off.
     let dated = rustgis_data::time::is_template(url);
@@ -330,6 +351,9 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
         if archive {
             out["zoomed"] = json!(zoomed);
         }
+    }
+    if let Some(decoded) = decoded_template {
+        s.notify(decoded.notice(&repaired_name), false);
     }
     for notice in crate::project::tile_notices(repairs, &repaired_name) {
         s.notify_text(notice, false);
@@ -1326,5 +1350,61 @@ mod tests {
         let err = b.run("layer.addDownload", &json!({"id": id, "url": theirs})).unwrap_err();
         assert_eq!(err, NOT_THIS_SESSION);
         assert!(b.downloaded.iter().any(|(d, _)| *d == id));
+    }
+
+    #[test]
+    fn percent_encoded_tile_templates_decode_with_a_notice() {
+        let mut s = Session::new(Project::default());
+        // Encoded OSM template (QGIS form) → decoded url stored, one factual notice.
+        let mark = s.notice_mark();
+        let osm = "https://tile.openstreetmap.org/%7Bz%7D/%7Bx%7D/%7By%7D.png";
+        s.run("map.addTiles", &json!({"url": osm, "name": "OSM"})).unwrap();
+        assert_eq!(s.map().tiles[0].url, "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+        let notices = s.notices_since(mark);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(!notices[0].error);
+        assert_eq!(notices[0].text, "'OSM': read %7Bz%7D/%7Bx%7D/%7By%7D in the address as {z}/{x}/{y}");
+
+        // Lowercase hex and percent-encoded query string: placeholders decode, `?key=a%2Bb` stays.
+        let mark = s.notice_mark();
+        let keyed = "https://tiles.example.com/%7bz%7d/%7bx%7d/%7by%7d.png?key=a%2Bb";
+        s.run("map.addTiles", &json!({"url": keyed, "name": "Keyed", "overlay": true})).unwrap();
+        assert_eq!(s.map().tiles[0].url, "https://tiles.example.com/{z}/{x}/{y}.png?key=a%2Bb");
+        let notices = s.notices_since(mark);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].text, "'Keyed': read %7Bz%7D/%7Bx%7D/%7By%7D in the address as {z}/{x}/{y}");
+
+        // Mixed literal `{z}` and encoded `%7B` → left unchanged, no notice.
+        let mark = s.notice_mark();
+        let mixed = "https://mixed.example.com/{z}/%7Bx%7D/%7By%7D.png";
+        s.run("map.addTiles", &json!({"url": mixed, "name": "Mixed", "overlay": true})).unwrap();
+        assert_eq!(s.map().tiles[0].url, mixed);
+        assert!(s.notices_since(mark).is_empty());
+
+        // No placeholder at all (valid raster TileJSON address) → unchanged, no notice.
+        let mark = s.notice_mark();
+        let tilejson = "https://tiles.example.com/tilejson.json?assets=a%7Cb";
+        s.run("map.addTiles", &json!({"url": tilejson, "name": "TileJSON", "overlay": true})).unwrap();
+        assert_eq!(s.map().tiles[0].url, tilejson);
+        assert!(s.notices_since(mark).is_empty());
+
+        // Clean template → unchanged, no notice.
+        let mark = s.notice_mark();
+        let clean = "https://clean.example.com/{z}/{x}/{y}.png";
+        s.run("map.addTiles", &json!({"url": clean, "name": "Clean", "overlay": true})).unwrap();
+        assert_eq!(s.map().tiles[0].url, clean);
+        assert!(s.notices_since(mark).is_empty());
+
+        // Non-template kinds (PMTiles, style) leave `%7B…%7D` alone, no notice.
+        let mark = s.notice_mark();
+        let pmtiles = "https://archive.example.com/world.pmtiles?q=%7Bz%7D";
+        s.run("map.addTiles", &json!({"url": pmtiles, "name": "Archive", "overlay": true})).unwrap();
+        assert_eq!(s.map().tiles[0].url, pmtiles);
+        assert!(s.notices_since(mark).is_empty());
+
+        // A refused add emits no decode notice (only the command's own error).
+        let mark = s.notice_mark();
+        assert!(s.run("map.addTiles", &json!({"url": osm, "view": true})).is_err());
+        assert!(s.notices_since(mark).iter().all(|n| n.error), "{:?}", s.notices_since(mark));
     }
 }

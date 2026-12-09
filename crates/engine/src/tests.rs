@@ -44238,6 +44238,70 @@ fn connection_xyz_kind_is_saved_detected_and_checked() {
 }
 
 #[test]
+fn connection_xyz_decodes_percent_encoded_placeholders_with_a_notice() {
+    use crate::connections::XYZ_ADDRESS;
+    let mut s = Session::new(Project::default());
+
+    // Encoded OSM template for kind xyz → stored decoded, one factual notice, not marked stripped.
+    let mark = s.notice_mark();
+    let encoded = "https://tile.openstreetmap.org/%7Bz%7D/%7Bx%7D/%7By%7D.png";
+    let added = s.run("connection.new", &json!({"kind": "xyz", "address": encoded, "name": "OSM"})).unwrap();
+    assert_eq!(added["kind"], "xyz");
+    assert_eq!(added["address"], "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+    assert!(added.get("stripped").is_none());
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(!notices[0].error);
+    assert_eq!(notices[0].text, "'OSM': read %7Bz%7D/%7Bx%7D/%7By%7D in the address as {z}/{x}/{y}");
+
+    // Query string percent-encoding is preserved when decoding braces.
+    let mark = s.notice_mark();
+    let with_query = "https://tiles.example/%7bz%7d/%7bx%7d/%7by%7d.png?style=a%2Bb";
+    let kept = s.run("connection.new", &json!({"kind": "xyz", "address": with_query, "name": "Styled"})).unwrap();
+    assert_eq!(kept["address"], "https://tiles.example/{z}/{x}/{y}.png?style=a%2Bb");
+    assert_eq!(s.notices_since(mark).len(), 1);
+
+    // Auto-detected `service` kind with encoded XYZ placeholders becomes `xyz` with decoded address.
+    let mark = s.notice_mark();
+    let detected =
+        s.run("connection.new", &json!({"kind": "service", "address": "https://relief.example/%7Bz%7D/%7Bx%7D/%7B-y%7D.jpg"})).unwrap();
+    assert_eq!(detected["kind"], "xyz");
+    assert_eq!(detected["address"], "https://relief.example/{z}/{x}/{-y}.jpg");
+    assert_eq!(s.notices_since(mark).len(), 1);
+
+    // Clean template → no notice.
+    let mark = s.notice_mark();
+    s.run("connection.new", &json!({"kind": "xyz", "address": "https://clean.example/{z}/{x}/{y}.png"})).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+
+    // Mixed literal `{z}` and `%7B`, or incomplete encoded template → refused with XYZ_ADDRESS and no decode notice.
+    for bad in ["https://tiles.example/{z}/%7Bx%7D/%7By%7D.png", "https://tiles.example/%7Bz%7D/%7Bx%7D.png"] {
+        let mark = s.notice_mark();
+        assert_eq!(s.run("connection.new", &json!({"kind": "xyz", "address": bad})).unwrap_err(), XYZ_ADDRESS, "{bad}");
+        assert!(s.notices_since(mark).iter().all(|n| n.error), "{:?}", s.notices_since(mark));
+    }
+
+    // Non-xyz connection leaves `%7B…%7D` untouched with no notice.
+    let mark = s.notice_mark();
+    let wms_url = "https://maps.example/wms?tag=%7Bz%7D";
+    let wms = s.run("connection.new", &json!({"kind": "wms", "address": wms_url})).unwrap();
+    assert_eq!(wms["address"], wms_url);
+    assert!(s.notices_since(mark).is_empty());
+
+    // Editing an xyz connection with encoded braces also decodes and notifies once.
+    let mark = s.notice_mark();
+    let edited = s.run("connection.edit", &json!({"id": added["id"], "address": "https://aerial.example/%7Bq%7D.jpg"})).unwrap();
+    assert_eq!(edited["address"], "https://aerial.example/{q}.jpg");
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].text, "'OSM': read %7Bq%7D in the address as {q}");
+
+    // Unsaved `connection.test` probe expands an encoded xyz template cleanly.
+    let probed = s.run("connection.test", &json!({"kind": "xyz", "address": encoded, "probe": true})).unwrap();
+    assert_eq!(probed["fetch"], "https://tile.openstreetmap.org/0/0/0.png");
+}
+
+#[test]
 fn connection_xyz_browses_to_its_tiles_and_adds_them_with_its_login() {
     let mut s = Session::new(Project::default());
     let url = "https://keyed.example/{z}/{x}/{y}.png";
