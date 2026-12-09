@@ -970,6 +970,17 @@ or Equal Earth) stay in the Coordinate System dialog's box. The window closes wi
 serves. The boxes inside the graticule and
 start-up menus have no globe button yet.
 
+**View** lays the systems out as one list (**List**), or in groups to browse: **By type** puts
+geographic systems in one group and projected ones in a group for each projection method, and **By
+place** puts each system under the places its area of use names (an area that names several places
+puts the system under each of them; a system with no place to name, such as a band of longitude, is
+under **Other areas**, last). A place that is named only inside a list of places may not have a
+group of its own, so a system whose area names it can be missing from the groups, or under
+**Other areas**, though it is always in the list and in the search. A header opens and closes its
+group and says how many systems it holds. The search and the filters narrow the groups as they
+narrow the list, and while text is in the search box every group is open. A star works in a group
+as it does in the list. Each time the window opens it starts on the list.
+
 A star beside each system, and the **Add to Favourites** button on its card, keep it as a favourite
 between sessions. Favourites come first in the window's list, then the systems used lately, and in
 every coordinate system box's list under **Favourites**; **Favourites only** narrows the window's
