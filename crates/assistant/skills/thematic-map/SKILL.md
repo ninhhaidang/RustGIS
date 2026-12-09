@@ -30,6 +30,6 @@ description: Style a layer by its data (graduated colours, categories, proportio
 4. Labels, if they help: `labels.field`, then `labels.enable` `{"on": true}`. Keep them sparse with `labels.style`
    (size, halo) or a visibility range.
 5. Frame the view with `layer.zoomTo`, then export with `share.exportMap` `{"path": "<folder>/map.png"}`. Exporting writes a
-   file, so the user is asked first. Give the path in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`); `~` is the home folder, and a relative path is read from the saved project's folder. For a page with a legend and title, load the `print-layout` skill.
+   file, so the user is asked first. Give the path in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`); `~` is the home folder, and a relative path is read from the saved project's folder. For a page with a legend and title, load the `print-layout` skill, or `poster-map`, when it is listed, for a striking poster.
 
 Say what you did in a sentence or two: which field, how many classes, which method. Everything can be undone.

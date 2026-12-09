@@ -429,6 +429,7 @@ complete instructions do not fit. RustGIS comes with these:
 | `thematic-map` | Styling a layer by its data (graduated colours, categories, proportional symbols), labelling it and exporting the map |
 | `explore-data` | What's in a layer: fields, value ranges, top records, counts, filters and summary statistics |
 | `print-layout` | A page layout with a map frame, title, legend, north arrow and scale bar, exported to PDF or PNG |
+| `poster-map` | A striking map for a post, slide or wall: an infographic that states a finding with figures and a chart, or a minimal art print |
 | `geoprocessing` | Running and chaining tools: buffer, clip, erase, dissolve, select by location, summarize within |
 | `add-data` | Adding files, web addresses, DuckDB SQL queries, databases, STAC catalogs and Overture Maps |
 | `share-web-map` | Sharing the map or a layer as files that work without a server: a web map, a web layer, a style, an image |
