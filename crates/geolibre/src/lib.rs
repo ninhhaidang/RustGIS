@@ -1146,6 +1146,15 @@ fn load(
                             None => messages.push(note.text),
                         }
                     }
+                    // A vector output with no features isn't a table, though none of its rows has a
+                    // geometry (#4091). It isn't added as a layer either: no reader gives an empty
+                    // file a geometry type, so the layer's would be a guess. Said, as having none
+                    // that could be read when the reader left out the ones it had (said above).
+                    if ds.features.is_empty() && ext != "csv" {
+                        let none = if report.skipped > 0 { "no features that could be read" } else { "no features" };
+                        messages.push(format!("{}: the output '{layer_name}' has {none}, so no layer is added", job.name));
+                        return None;
+                    }
                     // An output that says its system (a .prj, a GeoJSON `crs`) is held in it as
                     // read; one in the working system that doesn't is relabelled to it.
                     if job.crs != Crs::LonLat && ds.coord_crs() == Crs::LonLat && looks_projected(&ds) {

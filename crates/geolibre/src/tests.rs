@@ -1054,6 +1054,62 @@ fn a_vector_written_into_a_tif_comes_back_as_a_vector() {
     assert!(junk.messages.iter().any(|m| m.starts_with("Flowpaths:")), "{:?}", junk.messages);
 }
 
+/// A vector output with no features is neither added as a standalone table, which the next
+/// command that wants a layer can't find (#4091: Polygonize giving `{"tables": ["PR"]}` without a
+/// word), nor as a layer whose geometry type would be a guess: it is left out, and said. An empty
+/// table output (`.csv`) is still a table, and a GeoJSON output whose features have no geometry
+/// still comes back as one.
+#[test]
+fn a_vector_output_with_no_features_is_said_and_not_added_as_a_table() {
+    let job = Job {
+        tool: "polygonize".into(),
+        name: "Polygonize".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("output.geojson".into(), "PR".into())],
+        crs: Crs::from_epsg(31983).unwrap(),
+        notes: Vec::new(),
+    };
+    let said = ["Polygonize: the output 'PR' has no features, so no layer is added"];
+    let empty = br#"{"type":"FeatureCollection","features":[]}"#;
+    let r = finish(&job, &[("output.geojson".into(), empty.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
+    assert_eq!(r.messages, said);
+    assert!(r.losses.is_empty(), "{:?}", r.losses);
+    // The same when the tool writes it into the `.tif` it was given (#2762).
+    let tif = Job { outputs: vec![("output.tif".into(), "PR".into())], ..job.clone() };
+    let r = finish(&tif, &[("output.tif".into(), empty.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
+    assert_eq!(r.messages, said);
+    // And in a `.json`, as GeoJSON.
+    let json = Job { outputs: vec![("output.json".into(), "PR".into())], ..job.clone() };
+    let r = finish(&json, &[("output.json".into(), empty.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
+    assert_eq!(r.messages, said);
+    // Features the reader left out (their geometry can't be read) are a loss, said as such, and
+    // the output then has none that could be read.
+    let unreadable =
+        br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":"x"}}]}"#;
+    let r = finish(&job, &[("output.geojson".into(), unreadable.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
+    assert_eq!(r.messages, ["Polygonize: the output 'PR' has no features that could be read, so no layer is added"]);
+    assert!(r.losses.iter().any(|l| l.text.starts_with("PR: 1 features had unreadable geometry")), "{:?}", r.losses);
+    // Features without a geometry are still a table, said by nothing new.
+    let rows = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":null}]}"#;
+    let r = finish(&job, &[("output.geojson".into(), rows.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if matches!(l.first(), Some(OutputLayer::Table(_)))), "{:?}", r.output);
+    assert!(r.messages.iter().all(|m| !m.contains("has no features")), "{:?}", r.messages);
+    // An empty table output is a table with no rows.
+    let csv = Job { outputs: vec![("output.csv".into(), "PR".into())], ..job.clone() };
+    let r = finish(&csv, &[("output.csv".into(), b"n,name\n".to_vec())], &[], None);
+    assert!(
+        matches!(r.output, Output::Layers(ref l) if matches!(l.first(), Some(OutputLayer::Table(t)) if t.features.is_empty())),
+        "{:?}",
+        r.output
+    );
+    assert!(r.messages.iter().all(|m| !m.contains("has no features")), "{:?}", r.messages);
+}
+
 /// Features that lie outside the working coordinate system are passed without geometry, which is
 /// a loss with its code, and a clean input says nothing; `finish` hands the code on as a
 /// `LossMessage` and keeps the plain notes as messages (the native and browser runners both end
