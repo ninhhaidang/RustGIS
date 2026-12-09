@@ -107,6 +107,19 @@ If saving fails, the session login still works and a warning says it was not rem
 session until an explicit `connection.login`. See [Web-service logins](user-guide/data.md#web-service-logins)
 for exact-origin matching and HTTP confirmation.
 
+A GeoLens publish uses a saved connection with its remembered API key, and saves the project
+that keeps the dataset's key ([Publishing to GeoLens](user-guide/sharing.md#publishing-to-geolens)).
+The save after Analyze keeps the key even when Publish then fails and the run stops, so the next
+run publishes to the same dataset:
+
+```sh
+rustgis-cli run --use-saved-secrets --project parcels.rgis \
+  --cmd 'share.analyzeGeoLens={"layer":"parcels","connection":"GeoLens"}' \
+  --cmd 'project.save' \
+  --cmd 'share.publishGeoLens={"layer":"parcels","connection":"GeoLens"}' \
+  --save parcels.rgis
+```
+
 An ArcGIS token is pasted with `connection.login {"id":"c1","token":"…"}`. A token made from a user
 name and password (`connection.generateToken`) lands only when `connection.tokenStatus` asks, so it
 suits a session that keeps asking, such as Python or the app, more than one `--cmd` per run.

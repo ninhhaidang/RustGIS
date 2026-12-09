@@ -23,6 +23,7 @@ pub mod extensions;
 pub mod field;
 pub(crate) mod field_changes;
 pub mod geocode;
+pub mod geolens;
 pub mod geolibre;
 pub mod given_paths;
 pub mod gp;
@@ -139,6 +140,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(plugins::commands());
     v.extend(extensions::commands());
     v.extend(sharing::commands());
+    v.extend(geolens::commands());
     v.extend(stac::commands());
     v.extend(stac_area::commands());
     v.extend(stac_bands::commands());

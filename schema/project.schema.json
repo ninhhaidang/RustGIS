@@ -1382,7 +1382,8 @@
           "point-clusters",
           "layout-element-anchor",
           "point-displacement",
-          "displacement-centre-outline"
+          "displacement-centre-outline",
+          "shared-item-remote"
         ],
         "type": "string"
       },
@@ -1576,7 +1577,8 @@
     "point-clusters",
     "layout-element-anchor",
     "point-displacement",
-    "displacement-centre-outline"
+    "displacement-centre-outline",
+    "shared-item-remote"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

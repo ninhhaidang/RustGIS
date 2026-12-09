@@ -148,6 +148,9 @@ mod remembered_database_packets;
 #[path = "tests/service_logins.rs"]
 mod service_logins;
 
+#[path = "tests/geolens_publish.rs"]
+mod geolens_publish;
+
 #[path = "tests/scopes_and_redaction.rs"]
 mod scopes_and_redaction;
 
@@ -45410,9 +45413,11 @@ fn params_name_every_key_a_command_reads() {
         ("gp.zonalStats", "input"),
         ("gp.zonalStats", "target"),
         ("profile.alongSelected", "row"),
-        // The scan sees `exports::write_here`'s shared read of `path`, which `source.publish`
-        // never reaches: `takes_path` there guards it.
+        // The scan sees `exports::write_here`'s shared read of `path`, which these exports never
+        // reach: `takes_path` there guards it.
         ("source.publish", "path"),
+        ("share.analyzeGeoLens", "path"),
+        ("share.publishGeoLens", "path"),
         ("sources.remove", "name"),
         ("sources.remove", "extra"),
     ];

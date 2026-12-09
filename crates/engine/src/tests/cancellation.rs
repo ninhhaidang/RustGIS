@@ -163,6 +163,17 @@ pub(super) fn long_commands(boundaries: bool) {
         ("source.publish", json!({"layer": "towns"})),
         ("offline.package", json!({"path": out("crew.rgisfield")})),
     ];
+    // Background exports that aren't run here, and why.
+    let exempt = [
+        ("share.analyzeGeoLens", "swept at every check against a GeoLens stand-in in geolens_publish: it needs a logged-in connection"),
+        (
+            "share.publishGeoLens",
+            "swept at every check against a GeoLens stand-in in geolens_publish: it needs a logged-in connection and a saved project",
+        ),
+    ];
+    for (command, why) in exempt {
+        assert!(!listed(&exports).contains(command), "{command} is run here: take it out of the exemptions ({why})");
+    }
     s.run("report.new", &json!({"layer": "Cities"})).unwrap();
     // A standalone table to export ranked and limited.
     s.run("layer.addDataText", &json!({"fileName": "ranks.csv", "text": "name,score\na,1\nb,3\n"})).unwrap();
@@ -170,7 +181,8 @@ pub(super) fn long_commands(boundaries: bool) {
         .into_iter()
         .filter_map(|spec| matches!(spec.off_the_window, crate::OffTheWindow::Export { .. }).then_some(spec.id))
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(listed(&exports), registered, "add a new background export here");
+    let known = listed(&exports).into_iter().chain(exempt.iter().map(|(c, _)| *c)).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(known, registered, "add a new background export here, or exempt it with the reason it isn't run");
     // Reuse the same origin and generation on every retry (each package's own identity is new, and
     // `comparable` blanks it). The open area includes a real streamed layer to exercise
     // cancellation during its source traversal as well as the write.

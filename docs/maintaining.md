@@ -154,6 +154,8 @@ applied, stored as `scaled`, which an older reader would read as stored and save
 GeoTIFF tile layer's `#scaled=1`, or a saved step that adds or switches one so),
 `shaded-relief-texture` (a Shaded Relief's texture shading, stored as `texture`, left out at 0, or
 set by a saved step's `"texture"` on a Shaded Relief, where 0 and `null` are none),
+`shared-item-remote` (a shared item published to a server, such as a GeoLens dataset, whose
+`remote` holds the dataset key every publish of it sends, which an older reader would save without),
 `blank-paper` (a blank basemap's paper colour), `blank-paper-white` (a saved command that fixes a Blank map's paper to white) and
 `normalized-legend-urls` for normalized legend addresses. Project
 requirements include offline map snapshots. `table-export-order` protects saved task commands,
