@@ -12,6 +12,15 @@ use tiny_skia::{FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixm
 
 use crate::{Ctx, View, paint};
 
+/// A bin's outline, in points.
+const BIN_OUTLINE: f32 = 0.8;
+
+/// How far a bin's outline reaches past its side, in pixels at `ppp` pixels a point: half the
+/// outline, and a pixel for its smoothing.
+fn outline_past(ppp: f32) -> f32 {
+    BIN_OUTLINE * ppp / 2.0 + 1.0
+}
+
 /// Points binned into hexagons or squares, each bin coloured by its count.
 #[derive(Default)]
 pub(crate) struct AggregationBins {
@@ -25,10 +34,12 @@ pub(crate) struct AggregationBins {
 impl AggregationBins {
     pub fn add(&mut self, size: (u32, u32), ctx: &Ctx, geoms: &[Option<&Geometry>], rows: &[bool], a: &Aggregation) {
         let s = (a.size.clamp(4.0, 400.0) * ctx.ppp as f64) as f32;
-        // Points a bin past the picture, and with a drop shadow as far again as it reaches onto
-        // it: a hexagon's far side is up to twice its size from a point in it.
-        let far = if a.hexagons { 2.0 * s } else { s };
-        let reach = if ctx.past > 0.0 { far + ctx.past as f32 } else { s };
+        // The points as far past the picture as a bin that reaches onto it, with its outline
+        // (`draw`'s `off`), holds: a hexagon's far corner is up to twice its size from a point in
+        // it (#4080), a square's far side its size.
+        let far = (if a.hexagons { 2.0 * s } else { s }) + outline_past(ctx.ppp);
+        // With a drop shadow, as far again as it reaches onto the picture.
+        let reach = if ctx.past > 0.0 { far + ctx.past as f32 } else { far };
         let (w, h) = (size.0 as f32, size.1 as f32);
         let (bins, past) = (&mut self.bins, &mut self.past);
         let sqrt3 = 3f32.sqrt();
@@ -47,7 +58,7 @@ impl AggregationBins {
                 if !(x.is_finite() && y.is_finite()) || x < -reach || y < -reach || x > w + reach || y > h + reach {
                     continue;
                 }
-                let near = x >= -s && y >= -s && x <= w + s && y <= h + s;
+                let near = x >= -far && y >= -far && x <= w + far && y <= h + far;
                 let key = if a.hexagons {
                     // Pointy-top hexagons in axial coordinates, rounded through cube coordinates.
                     let q = (sqrt3 / 3.0 * x - y / 3.0) / s;
@@ -76,13 +87,12 @@ impl AggregationBins {
         let bins = &self.bins;
         let s = (a.size.clamp(4.0, 400.0) * ctx.ppp as f64) as f32;
         let sqrt3 = 3f32.sqrt();
-        let max = bins.values().copied().max().unwrap_or(1).max(1) as f64;
         let ramp = Ramp::Ember;
-        let stroke = Stroke { width: 0.8 * ctx.ppp, ..Stroke::default() };
+        let stroke = Stroke { width: BIN_OUTLINE * ctx.ppp, ..Stroke::default() };
         // The bins past the edge only for their shadow, where no bin is: the bins on the map keep
         // their counts and shades.
-        // Off the picture with its outline (half the stroke, and a pixel for its smoothing).
-        let (w, h, edge) = (pm.width() as f32, pm.height() as f32, stroke.width / 2.0 + 1.0);
+        // Off the picture with its outline.
+        let (w, h, edge) = (pm.width() as f32, pm.height() as f32, outline_past(ctx.ppp));
         let off = |&(q, r): &(i64, i64)| {
             let (x0, y0, x1, y1) = if a.hexagons {
                 let (cx, cy) = (s * sqrt3 * (q as f32 + r as f32 / 2.0), s * 1.5 * r as f32);
@@ -92,6 +102,10 @@ impl AggregationBins {
             };
             x1 + edge <= 0.0 || y1 + edge <= 0.0 || x0 - edge >= w || y0 - edge >= h
         };
+        // The shades run up to the most points a bin reaching the picture (by its box, as `off`
+        // tells) holds: a bin wholly off it, kept for a point near the edge, may miss its further
+        // points, and isn't seen.
+        let max = bins.iter().filter(|(k, _)| !off(k)).map(|(_, &n)| n).max().unwrap_or(1).max(1) as f64;
         let shadowed = self.past.iter().filter(|(k, _)| !bins.contains_key(k) && off(k));
         for (&(q, r), &n) in bins.iter().chain(shadowed) {
             let t = if max > 1.0 { ((n as f64).ln() / max.ln()).min(1.0) } else { 1.0 };
