@@ -141,6 +141,8 @@ fn hold(
     progress::check()?;
     // Walker work is bounded by the number of retained and skipped IFDs in the layout scan.
     let metadata_ranges = crate::raster::geotiff::metadata_ranges(header.reader(), MAX_LEVELS + MAX_SKIPPED)?;
+    // Its workers open the file by path: checked here, on the thread whose run admitted it (#4005).
+    crate::open_guard::check(path)?;
     crate::provenance::path(path);
     let data = (0..bands)
         .map(|_| {

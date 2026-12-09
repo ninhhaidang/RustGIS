@@ -83,6 +83,16 @@ impl Kept {
     pub fn check(&self, path: &Path) -> std::io::Result<()> {
         with_guard(self.0.clone(), || check(path))
     }
+
+    /// Runs `f` under the kept guard, in place of this thread's, when one was kept: a later read
+    /// of a layer's file, which starts reads of its own on other threads that carry it there. With
+    /// none kept, this thread's stays: a run that names the file is checked by its own.
+    pub fn with<T>(&self, f: impl FnOnce() -> T) -> T {
+        match &self.0 {
+            Some(guard) => with_guard(Some(guard.clone()), f),
+            None => f(),
+        }
+    }
 }
 
 /// A file [`check`] refused, in the words the reader's error shows as they are

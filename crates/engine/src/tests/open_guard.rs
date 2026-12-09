@@ -130,11 +130,16 @@ fn approve_then_swap(s: &mut Session, scope: Scope, swap: &Swap, call: &Call) ->
 /// A session saved in a project folder, and a swap whose folder is `folder` (`/`-separated) under
 /// the same root.
 fn in_project(test: &str, folder: &str) -> (Session, Swap) {
+    in_project_with(test, folder, "roads.geojson", GEOJSON.as_bytes())
+}
+
+/// [`in_project`], its file `name` written as `bytes`.
+fn in_project_with(test: &str, folder: &str, name: &str, bytes: &[u8]) -> (Session, Swap) {
     let root = std::env::temp_dir().join(format!("rustgis-open-guard-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let mut s = world();
     let folder = folder.split('/').fold(root.clone(), |path, part| path.join(part));
-    let swap = Swap::new(&root, &folder, "roads.geojson", GEOJSON.as_bytes());
+    let swap = Swap::new(&root, &folder, name, bytes);
     std::fs::create_dir_all(root.join("project")).unwrap();
     s.run("project.saveAs", &json!({"path": root.join("project").join("atlas.rgis")})).unwrap();
     (s, swap)
@@ -465,4 +470,198 @@ fn open_guard_leaves_the_users_own_file_read_in_place_through_a_link() {
     let added = s.run("layer.addData", &json!({"path": swap.file, "stream": true, "qgisStyle": false}));
     let error = read_again_swapped(&mut s, added, &swap);
     assert!(!error.as_deref().is_some_and(|e| e.contains("RustGIS's own settings")), "{error:?}");
+}
+
+/// A large tiled GeoTIFF (`super::tiled_files::checkerboard`), as `checks.tif` in a fresh swap's
+/// folder and in the plugin folder: read in place when added past the size held whole.
+fn tiled(test: &str) -> Swap {
+    tiled_alike(Swap::fresh(test, "checks.tif", &tiled_bytes(test)))
+}
+
+/// The bytes of a large tiled GeoTIFF (`super::tiled_files::checkerboard`).
+fn tiled_bytes(test: &str) -> Vec<u8> {
+    let made = std::env::temp_dir().join(format!("rustgis-open-guard-{}-{test}-made", std::process::id()));
+    std::fs::create_dir_all(&made).unwrap();
+    let bytes = std::fs::read(super::tiled_files::checkerboard(&made)).unwrap();
+    let _ = std::fs::remove_dir_all(&made);
+    bytes
+}
+
+/// The tiled file made to pass for the plugin folder's copy ([`alike`]).
+fn tiled_alike(swap: Swap) -> Swap {
+    alike(&swap);
+    // A raster's version on Windows is its creation time too, which a file made to pass for
+    // another can set as well.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTimesExt;
+        let kept = std::fs::metadata(swap.protected.join("checks.tif")).unwrap();
+        let times = std::fs::FileTimes::new().set_modified(kept.modified().unwrap()).set_created(kept.created().unwrap());
+        std::fs::File::options().write(true).open(&swap.file).unwrap().set_times(times).unwrap();
+    }
+    swap
+}
+
+/// The start of the error a read of a file read in place gives when the file's version (its size
+/// and times, on Unix its inode too) isn't the one it was read at.
+const CHANGED: &str = "the file changed while it was read";
+
+/// The map zoomed in on 80 of the tiled file's pixels a side, drawn 320 pixels a side: read from
+/// its full-size tiles.
+fn drawn_zoomed_in(s: &mut Session) -> Result<Vec<u8>, String> {
+    let side = 80.0 / 1024.0;
+    s.run("map.zoomToExtent", &json!({"extent": [10.4, 45.4, 10.4 + side, 45.4 + side]})).unwrap();
+    crate::cmd::share::map_png(s, Some(320.0), Some(320.0), None)
+}
+
+/// The tiled file added for the assistant at Full access, read in place, then its folder swapped.
+fn tiled_added_then_swapped(s: &mut Session, swap: &Swap) {
+    let added = s.run_scoped(assistant(AssistantAccess::Full), &swap.add()).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    assert!(s.map().layer(id).and_then(|l| l.raster.as_ref()).is_some_and(|rl| rl.tiled), "read in place");
+    swap.swap();
+}
+
+/// Added for the assistant at Full access, a large tiled GeoTIFF is read in place: its header and
+/// sidecar on the tile workers, its overview on threads of its own. Swapped after its admission,
+/// it is refused there, and nothing is added.
+#[test]
+fn open_guard_refuses_a_tiled_raster_swapped_after_admission_for_the_assistant_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_swapped_after_admission_for_the_assistant_at_full_access")
+    {
+        return;
+    }
+    let mut s = world();
+    let swap = tiled("tiled-add");
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    refused(&swap, add_swapped(&mut s, Some(assistant(AssistantAccess::Full)), &swap), YOURSELF);
+}
+
+/// Added for the assistant at Full access and read in place, then swapped: the map drawn zoomed
+/// in, as the user sees it, reads the file's tiles under the guard the layer kept.
+#[test]
+fn open_guard_refuses_a_tiled_raster_drawn_after_it_was_swapped_for_the_assistant_at_full_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_tiled_raster_drawn_after_it_was_swapped_for_the_assistant_at_full_access",
+    ) {
+        return;
+    }
+    let mut s = world();
+    let swap = tiled("tiled-draw");
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    tiled_added_then_swapped(&mut s, &swap);
+    // A tile's error isn't kept with its words, only that it failed: the same swap of the user's
+    // own file draws (`open_guard_leaves_the_users_own_tiled_raster_drawn_through_a_link`). On
+    // Unix the swap changes the file's inode, which its version check refuses first.
+    let drawn = drawn_zoomed_in(&mut s).unwrap_err();
+    let refused = drawn == "checks: some of its tiles couldn't be read, so the image isn't written";
+    assert!(refused || cfg!(unix) && drawn.contains(CHANGED), "{drawn}");
+}
+
+/// Added for the assistant at Full access and read in place, then swapped: the user's Reload Data
+/// reads the file again under the guard the layer kept.
+#[test]
+fn open_guard_refuses_a_tiled_raster_reloaded_after_it_was_swapped_for_the_assistant_at_full_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_tiled_raster_reloaded_after_it_was_swapped_for_the_assistant_at_full_access",
+    ) {
+        return;
+    }
+    let mut s = world();
+    let swap = tiled("tiled-reload");
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    tiled_added_then_swapped(&mut s, &swap);
+    let error = s.run("layer.reloadData", &json!({"layer": "checks"})).unwrap_err();
+    assert!(error.contains(&swap.refusal(YOURSELF)) || cfg!(unix) && error.contains("changed"), "{error}");
+}
+
+/// Unchanged: the user's own tiled file, read in place and drawn through a link, isn't refused.
+#[test]
+fn open_guard_leaves_the_users_own_tiled_raster_drawn_through_a_link() {
+    if isolate_process_test("tests::open_guard::open_guard_leaves_the_users_own_tiled_raster_drawn_through_a_link") {
+        return;
+    }
+    let mut s = world();
+    let swap = tiled("tiled-user");
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    s.run("layer.addData", &json!({"path": swap.file, "qgisStyle": false})).unwrap();
+    swap.swap();
+    let drawn = drawn_zoomed_in(&mut s);
+    assert!(drawn.is_ok() || cfg!(unix) && drawn.as_ref().err().is_some_and(|e| e.contains(CHANGED)), "{drawn:?}");
+}
+
+/// The tiled file added at `scope`, read in place, swapped after its admission: refused there, and
+/// nothing is added.
+fn tiled_refused(test: &str, scope: Scope, yourself: &str) {
+    let mut s = world();
+    let swap = tiled(test);
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    refused(&swap, add_swapped(&mut s, Some(scope), &swap), yourself);
+}
+
+/// A tiled file for a standalone server at `--access full`.
+#[test]
+fn open_guard_refuses_a_tiled_raster_swapped_after_admission_for_a_standalone_server_at_full_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_tiled_raster_swapped_after_admission_for_a_standalone_server_at_full_access",
+    ) {
+        return;
+    }
+    tiled_refused("tiled-mcp-full", standalone(AgentAccess::Level(AssistantAccess::Full)), STANDALONE);
+}
+
+/// A tiled file for a standalone server started with `--yes`.
+#[test]
+fn open_guard_refuses_a_tiled_raster_swapped_after_admission_for_a_standalone_server_with_yes() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_swapped_after_admission_for_a_standalone_server_with_yes")
+    {
+        return;
+    }
+    tiled_refused("tiled-mcp-yes", standalone(AgentAccess::CliYes), STANDALONE);
+}
+
+/// A tiled file for an agent connected through the relay at Full access.
+#[test]
+fn open_guard_refuses_a_tiled_raster_swapped_after_admission_for_a_connected_agent_at_full_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_tiled_raster_swapped_after_admission_for_a_connected_agent_at_full_access",
+    ) {
+        return;
+    }
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::Full), true, "relay", Some("relay".into()), Arc::new(Live));
+    tiled_refused("tiled-relay-full", scope, YOURSELF);
+}
+
+/// A tiled file in the project's folder, which `scope` at Project folder access asks for (the
+/// level runs only the formats `policy::folder` lists): approved, then swapped before the run reads
+/// it.
+fn tiled_approved(test: &str, scope: Scope) {
+    let (mut s, swap) = in_project_with(test, "project/data", "checks.tif", &tiled_bytes(test));
+    let swap = tiled_alike(swap);
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    let call = swap.add();
+    refused(&swap, approve_then_swap(&mut s, scope, &swap, &call), YOURSELF);
+}
+
+/// The assistant at Project folder access.
+#[test]
+fn open_guard_refuses_a_tiled_raster_swapped_after_the_users_approval_for_the_assistant_at_project_folder_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_tiled_raster_swapped_after_the_users_approval_for_the_assistant_at_project_folder_access",
+    ) {
+        return;
+    }
+    tiled_approved("tiled-approved-assistant", assistant(AssistantAccess::ProjectFolder));
+}
+
+/// An agent connected through the relay at Project folder access.
+#[test]
+fn open_guard_refuses_a_tiled_raster_swapped_after_the_users_approval_for_a_connected_agent_at_project_folder_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_tiled_raster_swapped_after_the_users_approval_for_a_connected_agent_at_project_folder_access",
+    ) {
+        return;
+    }
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::ProjectFolder), true, "relay", Some("relay".into()), Arc::new(Live));
+    tiled_approved("tiled-approved-relay", scope);
 }

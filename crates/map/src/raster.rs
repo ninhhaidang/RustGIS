@@ -40,6 +40,11 @@ pub struct RasterLayer {
     /// [`set_tiled_probe`]). Never saved: a project keeps it as the file it is.
     #[serde(skip)]
     pub tiled: bool,
+    /// For a file read in place ([`RasterLayer::tiled`]), the open guard of the run that added it,
+    /// which each later read of the file runs under: an agent's admitted run's, none for the
+    /// user's own (#4005). Never saved: a project opened is the user's.
+    #[serde(skip)]
+    pub open_guard: rustgis_data::open_guard::Kept,
     /// The file's own name (for its format) when it is embedded.
     #[serde(default)]
     pub file_name: Option<String>,
@@ -345,6 +350,16 @@ impl RasterLayer {
 
     /// Reads a replacement without silently changing the renderer or resetting its style.
     pub fn relinked(&self, path: &str, subdataset: Option<&str>) -> Result<RasterLayer, String> {
+        // Its own file is read again under the open guard it kept, another under the run's that
+        // names it; the new layer keeps the one it was read under (#4005).
+        if self.path.as_deref() == Some(path) {
+            self.open_guard.with(|| self.relinked_here(path, subdataset))
+        } else {
+            self.relinked_here(path, subdataset)
+        }
+    }
+
+    fn relinked_here(&self, path: &str, subdataset: Option<&str>) -> Result<RasterLayer, String> {
         if self.embedded.is_some() {
             return Err("the raster's data is kept in the project: there's no file to repair".into());
         }
@@ -386,6 +401,7 @@ impl RasterLayer {
             // In the units the layer had, read whole or in place.
             scaled: self.scaled,
             tiled,
+            open_guard: rustgis_data::open_guard::Kept::now(),
             file_name: None,
             embedded: None,
             embedded_same: None,
@@ -449,6 +465,7 @@ impl RasterLayer {
             in_place: false,
             scaled: false,
             tiled: false,
+            open_guard: Default::default(),
             file_name: None,
             embedded: None,
             embedded_same: None,
@@ -513,6 +530,7 @@ impl RasterLayer {
             in_place: false,
             scaled: false,
             tiled: false,
+            open_guard: Default::default(),
             file_name: Some(file_name.into()),
             embedded: Some(bytes),
             embedded_same: None,
@@ -559,8 +577,9 @@ impl RasterLayer {
 
     /// A large tiled GeoTIFF on this computer read in place ([`RasterLayer::tiled`]), its overview
     /// `raster` read.
+    /// Made on the thread of the run that added it, whose open guard it keeps.
     pub fn tiled_file(raster: Raster, path: impl Into<String>) -> RasterLayer {
-        RasterLayer { tiled: true, ..RasterLayer::from_path(raster, path) }
+        RasterLayer { tiled: true, open_guard: rustgis_data::open_guard::Kept::now(), ..RasterLayer::from_path(raster, path) }
     }
 
     /// A cloud-optimised GeoTIFF read in place by its address, its overview not read yet: drawn,
@@ -571,6 +590,7 @@ impl RasterLayer {
             in_place: true,
             scaled: false,
             tiled: false,
+            open_guard: Default::default(),
             file_name: None,
             embedded: None,
             embedded_same: None,
@@ -1127,6 +1147,8 @@ impl RasterLayer {
             scaled: _,
             // Read in place too.
             tiled,
+            // Who may read its file, not how it draws.
+            open_guard: _,
             // Read into `data`, compared itself.
             file_name: _,
             embedded: _,
@@ -3688,6 +3710,7 @@ impl RasterLayer {
     pub(crate) fn output_slots(&self) -> Vec<(crate::LayerRole, &str, bool, bool)> {
         let RasterLayer {
             path,
+            open_guard: _,
             file_name: _,
             embedded,
             embedded_same: _,

@@ -6375,13 +6375,15 @@ fn render_frame_attempt(
                     // Drawn from less than the view needs (a coarser level, tiles that couldn't be
                     // read): shown, and said with the tile errors.
                     Some(a) => {
+                        // Its file read under the open guard the layer kept (#4005).
                         #[cfg(not(target_arch = "wasm32"))]
-                        let result =
+                        let result = rl.open_guard.with(|| {
                             if full_res_rasters && !NO_TILE_WAIT.with(std::cell::Cell::get) && !NO_SHADOW_WAIT.with(std::cell::Cell::get) {
                                 raster::export_in_place(pm, a, data, &rl.style, stats, view, opacity, place, light)
                             } else {
                                 raster::draw_in_place(pm, a, data, &rl.style, stats, view, opacity, full_res_rasters, place, light)
-                            };
+                            }
+                        });
                         #[cfg(target_arch = "wasm32")]
                         let result = raster::draw_in_place(pm, a, data, &rl.style, stats, view, opacity, full_res_rasters, place, light);
                         match result {

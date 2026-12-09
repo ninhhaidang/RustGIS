@@ -2790,10 +2790,12 @@ mod native {
     /// Requests waiting beyond this many are dropped, oldest first: the view moved on.
     const QUEUE: usize = 512;
 
+    use rustgis_data::open_guard::{Guard, with_guard};
+
     struct Jobs {
-        /// Waiting, oldest first: the address, its server, callback, initiating owner, and the statuses
-        /// whose failures the caller expects.
-        waiting: Vec<(String, String, FetchedDone, Capture, &'static [u16], Option<super::Still>, Reach)>,
+        /// Waiting, oldest first: the address, its server, callback, initiating owner, the statuses
+        /// whose failures the caller expects, and the open guard of the run that asked (#4005).
+        waiting: Vec<(String, String, FetchedDone, Capture, &'static [u16], Option<super::Still>, Reach, Option<Guard>)>,
         /// Fetches under way, by server.
         active: HashMap<String, usize>,
     }
@@ -2862,13 +2864,13 @@ mod native {
         let dropped = {
             let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
             let host = host(&url);
-            jobs.waiting.push((url, host, done, capture, omit, super::current_still(), ceiling));
+            jobs.waiting.push((url, host, done, capture, omit, super::current_still(), ceiling, rustgis_data::open_guard::current()));
             (jobs.waiting.len() > QUEUE).then(|| jobs.waiting.remove(0))
         };
         // Every worker may be waiting for a server at its cap, and only some can take this one.
         q.ready.notify_all();
         // Answered once the queue is unlocked: `done` takes the cache's lock and wakes the app.
-        if let Some((_, _, done, _, _, _, _)) = dropped {
+        if let Some((_, _, done, _, _, _, _, _)) = dropped {
             done(Err(DROPPED.into()));
         }
     }
@@ -3553,26 +3555,30 @@ mod native {
     fn work() {
         let q = queue();
         loop {
-            let (url, done, host, capture, omit, still, ceiling) = {
+            let (url, done, host, capture, omit, still, ceiling, guard) = {
                 let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
-                    let hosts: Vec<&str> = jobs.waiting.iter().map(|(_, h, _, _, _, _, _)| h.as_str()).collect();
+                    let hosts: Vec<&str> = jobs.waiting.iter().map(|(_, h, _, _, _, _, _, _)| h.as_str()).collect();
                     if let Some(i) = pick(&hosts, &jobs.active) {
-                        let (url, host, done, capture, omit, still, ceiling) = jobs.waiting.remove(i);
+                        let (url, host, done, capture, omit, still, ceiling, guard) = jobs.waiting.remove(i);
                         *jobs.active.entry(host.clone()).or_insert(0) += 1;
-                        break (url, done, host, capture, omit, still, ceiling);
+                        break (url, done, host, capture, omit, still, ceiling, guard);
                     }
                     jobs = q.ready.wait(jobs).unwrap_or_else(|e| e.into_inner());
                 }
             };
             let _scope = capture.enter();
-            let result = super::with_optional_still(still.clone(), || {
-                super::check_current()?;
-                // A file's first read says what a refusing server answered (#3938); later reads and
-                // map tiles keep the status alone, so a server refusing many costs nothing more.
-                let detail = super::first_read(&url);
-                fetch_answer(worker_agent(&url, ceiling), &url, ceiling, detail, omit)
-                    .map_err(|f| if detail { f.text() } else { f.message })
+            // A local file is opened, and its answer read, under the guard of the run that asked:
+            // an agent's admitted read reaches the file it was admitted for only here (#4005).
+            let result = with_guard(guard.clone(), || {
+                super::with_optional_still(still.clone(), || {
+                    super::check_current()?;
+                    // A file's first read says what a refusing server answered (#3938); later reads and
+                    // map tiles keep the status alone, so a server refusing many costs nothing more.
+                    let detail = super::first_read(&url);
+                    fetch_answer(worker_agent(&url, ceiling), &url, ceiling, detail, omit)
+                        .map_err(|f| if detail { f.text() } else { f.message })
+                })
             });
             {
                 let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -3585,7 +3591,7 @@ mod native {
             }
             // A job waiting for this server may go now.
             q.ready.notify_all();
-            super::with_optional_still(still, || done(result));
+            with_guard(guard, || super::with_optional_still(still, || done(result)));
         }
     }
 

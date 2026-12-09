@@ -119,21 +119,25 @@ fn local_overview(path: String, done: Box<dyn FnOnce(Result<Raster, String>) + S
     }
     let still = crate::cache::current_still();
     let probe = progress::current();
+    // The file is read under the open guard of the run that asked, as its header is (#4005).
+    let guard = rustgis_data::open_guard::current();
     let done = Arc::new(Mutex::new(Some(done)));
     let worker = done.clone();
     let started = std::thread::Builder::new().name("TIFF overview".into()).spawn(move || {
-        crate::cache::with_optional_still(still, || {
-            let _probe = progress::install(probe);
-            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let answer = super::area::info_blocking(&path)
-                    .and_then(|info| super::drawn(info, false))
-                    .and_then(|info| local_overview_blocking(&path, info));
-                crate::cache::check_still(&crate::cache::current_still()).and(answer)
-            }))
-            .unwrap_or_else(|_| Err(format!("{path}: reading the TIFF overview panicked")));
-            if let Some(done) = worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                done(answer);
-            }
+        rustgis_data::open_guard::with_guard(guard, || {
+            crate::cache::with_optional_still(still, || {
+                let _probe = progress::install(probe);
+                let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let answer = super::area::info_blocking(&path)
+                        .and_then(|info| super::drawn(info, false))
+                        .and_then(|info| local_overview_blocking(&path, info));
+                    crate::cache::check_still(&crate::cache::current_still()).and(answer)
+                }))
+                .unwrap_or_else(|_| Err(format!("{path}: reading the TIFF overview panicked")));
+                if let Some(done) = worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    done(answer);
+                }
+            })
         });
     });
     if let Err(error) = started

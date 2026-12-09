@@ -30,10 +30,10 @@ fn dir(name: &str) -> Dir {
 }
 
 /// Holds files whole up to `max` samples on this thread while it lives, then as before.
-struct HeldWhole;
+pub(super) struct HeldWhole;
 
 impl HeldWhole {
-    fn at(max: usize) -> HeldWhole {
+    pub(super) fn at(max: usize) -> HeldWhole {
         HELD_WHOLE.with(|c| c.set(Some(max)));
         HeldWhole
     }
@@ -48,7 +48,7 @@ impl Drop for HeldWhole {
 /// A 1024-pixel RGB cloud-optimised GeoTIFF over 10°–11° E, 45°–46° N in tiles of 512, with its
 /// 512 overview: 3.1 million samples. Its red band is a checkerboard of single pixels (200 and
 /// 20), which an overview averages away; green and blue climb across and down it.
-fn checkerboard(dir: &std::path::Path) -> String {
+pub(super) fn checkerboard(dir: &std::path::Path) -> String {
     const N: u32 = 1024;
     let at = |f: fn(u32, u32) -> f32| (0..N * N).map(|i| f(i % N, i / N)).collect::<Vec<f32>>();
     let bands = vec![at(|x, y| if (x + y) % 2 == 0 { 200.0 } else { 20.0 }), at(|x, _| (x / 4) as f32), at(|_, y| (y / 4) as f32)];
