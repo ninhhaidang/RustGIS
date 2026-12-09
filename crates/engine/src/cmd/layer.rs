@@ -8824,7 +8824,7 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
     }
     let shared = new.is_some_and(|n| named(s, n) > 1);
     let map = s.map().name.clone();
-    let (mut unlabelled, mut unclassed) = (0usize, 0usize);
+    let (mut unlabelled, mut unclassed, mut unhidden) = (0usize, 0usize, 0usize);
     for layout in &mut s.project.layouts {
         let frames: Vec<u32> = layout
             .elements
@@ -8833,8 +8833,16 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
             .map(|e| e.id)
             .collect();
         for e in &mut layout.elements {
-            if let rustgis_map::layout::ElementKind::Legend { frame, exclude, layer_order, column_breaks, labels, class_labels, .. } =
-                &mut e.kind
+            if let rustgis_map::layout::ElementKind::Legend {
+                frame,
+                exclude,
+                layer_order,
+                column_breaks,
+                labels,
+                class_labels,
+                hidden_classes,
+                ..
+            } = &mut e.kind
                 && frames.contains(frame)
             {
                 // Its label (#1654), taken off the old name; onto the new one unless another layer
@@ -8849,17 +8857,9 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
                     (Some(_), Some(_), true) => unlabelled += 1,
                     _ => {}
                 }
-                // Its classes' labels (#3187) go the same way.
-                let keys: Vec<String> = class_labels.by_layer.keys().filter(|n| n.eq_ignore_ascii_case(old)).cloned().collect();
-                let classes = keys.iter().filter_map(|k| class_labels.by_layer.remove(k)).last();
-                match (new, classes, shared) {
-                    (Some(n), Some(c), false) => {
-                        class_labels.by_layer.retain(|x, _| !x.eq_ignore_ascii_case(n));
-                        class_labels.by_layer.insert(n.to_string(), c);
-                    }
-                    (Some(_), Some(_), true) => unclassed += 1,
-                    _ => {}
-                }
+                // Its classes' labels (#3187) and the classes it leaves out (#3735) go the same way.
+                unclassed += usize::from(follow_name(&mut class_labels.by_layer, old, new, shared));
+                unhidden += usize::from(follow_name(&mut hidden_classes.by_layer, old, new, shared));
                 match new {
                     // Another layer the legend lists bears the new name: carrying the exclusion
                     // over would take that one out too, so the renamed layer is listed with it.
@@ -8881,19 +8881,50 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
             }
         }
     }
+    if let Some(n) = new.filter(|_| unhidden > 0) {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedLegendSetting,
+            crate::notice_text::NoticeText::format(
+                "'{old}', renamed '{new}', lost its hidden classes in {count} legend(s): another layer is called '{new}', and a legend leaves classes out by layer name",
+                [("old", old.to_string().into()), ("new", n.to_string().into()), ("count", unhidden.to_string().into())],
+            ),
+        );
+    }
     if let Some(n) = new.filter(|_| unclassed > 0) {
-        s.notify(
-            format!("'{old}', renamed '{n}', lost its class labels in {unclassed} legend(s): another layer is called '{n}', and a legend labels layers by name"),
-            false,
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedLegendSetting,
+            crate::notice_text::NoticeText::format(
+                "'{old}', renamed '{new}', lost its class labels in {count} legend(s): another layer is called '{new}', and a legend labels layers by name",
+                [("old", old.to_string().into()), ("new", n.to_string().into()), ("count", unclassed.to_string().into())],
+            ),
         );
     }
     // The text given for the layer goes while the layer stays: said. (A removed layer's goes
     // with its row.)
     if let Some(n) = new.filter(|_| unlabelled > 0) {
-        s.notify(
-            format!("'{old}', renamed '{n}', lost its label in {unlabelled} legend(s): another layer is called '{n}', and a legend labels layers by name"),
-            false,
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedLegendSetting,
+            crate::notice_text::NoticeText::format(
+                "'{old}', renamed '{new}', lost its label in {count} legend(s): another layer is called '{new}', and a legend labels layers by name",
+                [("old", old.to_string().into()), ("new", n.to_string().into()), ("count", unlabelled.to_string().into())],
+            ),
         );
+    }
+}
+
+/// The entry of `by_layer` for the layer `old` (any case), taken off it; onto `new` unless another
+/// layer bears that name (`shared`). Whether an entry was lost that way.
+fn follow_name<V>(by_layer: &mut std::collections::BTreeMap<String, V>, old: &str, new: Option<&str>, shared: bool) -> bool {
+    let keys: Vec<String> = by_layer.keys().filter(|n| n.eq_ignore_ascii_case(old)).cloned().collect();
+    let entry = keys.iter().filter_map(|k| by_layer.remove(k)).last();
+    match (new, entry, shared) {
+        (Some(n), Some(v), false) => {
+            by_layer.retain(|x, _| !x.eq_ignore_ascii_case(n));
+            by_layer.insert(n.to_string(), v);
+            false
+        }
+        (Some(_), Some(_), true) => true,
+        _ => false,
     }
 }
 

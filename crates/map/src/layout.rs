@@ -896,6 +896,7 @@ impl Layout {
                     fit,
                     show_layer_names,
                     class_labels,
+                    hidden_classes,
                     show_counts,
                     subtitle,
                     sizes,
@@ -922,6 +923,7 @@ impl Layout {
                         .filter(|w| w.is_finite() && *w > 0.0)
                         .map(|w| w.clamp(*LEGEND_WRAP_RANGE.start(), *LEGEND_WRAP_RANGE.end()));
                     cut |= class_labels.clamp();
+                    cut |= hidden_classes.clamp();
                     *text_size = layout_text_in_range(*text_size, LEGEND_TEXT_PT);
                     // A file's unknown name or wrong kind of value is read as a marker: back to the
                     // default.

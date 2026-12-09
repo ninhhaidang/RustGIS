@@ -604,6 +604,18 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             _ => None,
         }
     };
+    // And the classes it leaves out (#3735), each layer's list in place of its own.
+    let new_hidden_classes = {
+        let l = s.project.layouts.get(li).ok_or("no layout")?;
+        match l.element(id).map(|e| &e.kind) {
+            Some(ElementKind::Legend { frame, hidden_classes, .. }) => match legend_hidden_classes(s, (l, *frame), hidden_classes, p)? {
+                Some(given) => Some(with_hidden_classes(hidden_classes, given)?),
+                None => None,
+            },
+            _ if p.get("hiddenClasses").is_some_and(|v| !v.is_null()) => return Err(ONLY_LEGEND_HIDDEN_CLASSES.into()),
+            _ => None,
+        }
+    };
     // Its background (#2257): the keys given over those it has, or none with null.
     let new_background = {
         let e = s.project.layouts.get(li).and_then(|l| l.element(id)).ok_or_else(|| format!("no element {id}"))?;
@@ -866,6 +878,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             fit,
             show_layer_names,
             class_labels,
+            hidden_classes,
             show_counts,
             subtitle,
             sizes,
@@ -909,6 +922,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(given) = new_class_labels {
                 *class_labels = given;
+            }
+            if let Some(given) = new_hidden_classes {
+                *hidden_classes = given;
             }
             if let Some(names) = new_exclude {
                 *exclude = names;

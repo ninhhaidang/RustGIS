@@ -1,7 +1,7 @@
 //! The legend: its rows, columns, sizes and the wait for service legend pictures.
 
 use super::*;
-use rustgis_map::layout::{ClassLabels, LegendLevel, LegendSizes, LegendStyles};
+use rustgis_map::layout::{ClassLabels, HiddenClasses, LegendLevel, LegendSizes, LegendStyles};
 
 /// Each visible layer's legend for what it draws at a scale denominator (#207), by layer id; a
 /// layer that draws nothing there isn't listed. The scale is the one the renderer draws the frame
@@ -213,6 +213,8 @@ pub(super) struct LegendOptions<'a> {
     pub(super) one_row: bool,
     pub(super) labels: &'a BTreeMap<String, String>,
     pub(super) class_labels: &'a ClassLabels,
+    /// The classes it leaves out, by the label their layer gives them (#3735).
+    pub(super) hidden_classes: &'a HiddenClasses,
     /// Its features' numbers (#3237); none, no numbers.
     pub(super) counts: Option<Counts<'a>>,
     pub(super) scale: f64,
@@ -1351,9 +1353,9 @@ pub fn class_row_labels(l: &rustgis_map::Layer) -> Vec<String> {
 
 /// The rows of the legend of a frame's map. With `drawn` (from [`shown_legends`]) it shows what the
 /// frame draws: only the layers listed there, with their classes. Without, every class of every
-/// visible layer. `opts` leaves out `<all other values>` and the layers it names, either way, and
-/// without `names` the name over a layer's classes or its legend picture: a layer drawn in one
-/// symbol keeps its row, whose name labels its swatch.
+/// visible layer. `opts` leaves out `<all other values>`, the classes it hides and the layers it
+/// names, either way, and without `names` the name over a layer's classes or its legend picture: a
+/// layer drawn in one symbol keeps its row, whose name labels its swatch.
 pub(super) fn legend_rows<'a>(map: &'a Map, drawn: Option<&[(u32, Vec<LegendEntry>)]>, opts: &LegendOptions<'a>) -> Vec<LegendRow<'a>> {
     legend_rows_missing(map, drawn, opts).0
 }
@@ -1453,6 +1455,14 @@ pub(super) fn legend_rows_missing<'a>(
         // A layer with a diagram lists its categories under its classes.
         if let Some(d) = &l.diagram {
             entries.extend(d.legend(l.geometry_type()));
+        }
+        // The classes the legend leaves out, by the label the layer gives them (#3735): with none
+        // left, the layer goes, as one whose fallback row alone is hidden does.
+        if let Some(hidden) = opts.hidden_classes.of(&l.name).filter(|h| entries.iter().any(|e| h.contains(&e.label))) {
+            entries.retain(|e| !hidden.contains(&e.label));
+            if entries.is_empty() {
+                continue;
+            }
         }
         if entries.is_empty() {
             // A Unique Values layer that lists nothing draws nothing visible (#207); a raster has
@@ -1881,7 +1891,7 @@ pub fn legend_sizes_in_columns_mm<const N: usize>(
     // Measured with no class labels: publication's legends have none, and the public sizers that
     // come here (`legend_sizes_mm`, `legend_sizes_with_no_data_mm`) take none. A saved legend is
     // measured through `LegendAsked`, which carries its own.
-    let class_labels = &ClassLabels::NONE;
+    let (class_labels, hidden_classes) = (&ClassLabels::NONE, &HiddenClasses::NONE);
     let asked = LegendAsked {
         all_classes,
         hide_other,
@@ -1895,6 +1905,7 @@ pub fn legend_sizes_in_columns_mm<const N: usize>(
         one_row: false,
         labels,
         class_labels,
+        hidden_classes,
         show_counts: false,
         sizes: Default::default(),
         patch: (rustgis_map::layout::LEGEND_PATCH_WIDTH_PT, rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT),
@@ -1922,6 +1933,8 @@ pub struct LegendAsked<'a> {
     pub one_row: bool,
     pub labels: &'a BTreeMap<String, String>,
     pub class_labels: &'a ClassLabels,
+    /// The classes it leaves out (#3735).
+    pub hidden_classes: &'a HiddenClasses,
     pub show_counts: bool,
     pub sizes: LegendSizes,
     /// How wide and how tall its line and polygon patches are, in points at its default text
@@ -1973,6 +1986,7 @@ fn asked_rows<T>(map: &mut Map, scale: f64, asked: &LegendAsked, with: impl FnOn
         one_row,
         labels,
         class_labels,
+        hidden_classes,
         show_counts,
         sizes,
         patch,
@@ -1996,6 +2010,7 @@ fn asked_rows<T>(map: &mut Map, scale: f64, asked: &LegendAsked, with: impl FnOn
         one_row,
         labels,
         class_labels,
+        hidden_classes,
         counts,
         scale,
         size,

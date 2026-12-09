@@ -309,6 +309,20 @@ A relief preset held settings this version doesn't apply from a preset (a newer 
 
 **What to do:** Apply the preset in the RustGIS that saved it, or set those settings on the layer by hand where this version has them.
 
+### `dropped.legend-setting` { #dropped.legend-setting }
+
+A legend dropped what it held for a layer, such as its label, its class labels or the classes it
+leaves out, because the layer was renamed to a name another layer already has, and a legend holds
+them by layer name.
+
+**Where you see it:** renaming a layer (`layer.rename`, or `map.setTiles` giving a web layer a
+new name) to the name of another layer on the same map, when a legend gives the renamed layer its
+own label or class labels, or leaves some of its classes out. The legend then treats the renamed
+layer as it treats the other layer of that name.
+
+**What to do:** Rename the layer to a name no other layer has, then set the label, class labels or
+hidden classes on the legend again.
+
 ## Changed
 
 Changed means data is still there but was altered, such as cut short or rounded.

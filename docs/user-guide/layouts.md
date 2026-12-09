@@ -622,7 +622,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"wrapWidth"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"`,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"hiddenClasses"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"wrapWidth"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"`,
     `"labelBold"`, `"titleSizeFactor"`, `"layerNameSizeFactor"` or `"labelSizeFactor"` (each of these six
     also when it is `null`), and,
     in columns, at a text size of its own or with a fit, when its box, the order of its layers or
@@ -755,9 +755,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     on. Each entry replaces that class's text; `null` or `""` shows the layer's label again, a
     layer's `null` all of its own, and `{}` every layer's. A layer or class that isn't there is
     refused, and a layer drawn in one symbol has no classes to rename (use `"labels"`). The text
-    follows a renamed layer. If the layer's label for a class changes later, the legend shows the
+    follows a renamed layer, unless another layer has the new name: then it is dropped, said with
+    [`dropped.legend-setting`](loss-codes.md#dropped.legend-setting), and the layer takes the text
+    the legend gives that name's classes. If the layer's label for a class changes later, the legend shows the
     new one. A project or layout file with such a legend lists it in its `requires`, so a RustGIS
     that checks that list and doesn't know the capability refuses to open it.
+  - **Hidden classes** (`"hiddenClasses"`): the classes a legend leaves out though the map draws
+    them, a white class on white paper say:
+    `layout.update {"element": 3, "hiddenClasses": {"Streets": ["Local street"]}}`. A class is named
+    as in `"classLabels"`, by the label the layer shows for it, `<all other values>` included; a
+    layer with every class left out goes from the legend, its name too. Each layer's list replaces
+    the one it had; a layer's `null` or `[]` lists all of its classes again, and `{}` every
+    layer's. A layer the map hasn't is refused, and so is a class the layer doesn't list unless the
+    legend already leaves that class out; a layer with no class rows has none to leave out (use
+    `"exclude"`). The list follows a renamed layer, unless another layer has the new name: then it
+    is dropped, said with [`dropped.legend-setting`](loss-codes.md#dropped.legend-setting), and the
+    layer leaves out what the legend leaves out for that name. If the layer's label for a class
+    changes later, the legend lists that class again. A project or layout file with such a legend lists it in its
+    `requires`.
   - **Text size** (`"textSize"`, 4 to 100 points, 9 by default; a size outside that range is
     refused): the size of its layers' names and classes' labels. Its title, rows, indents and the
     gap between columns follow in proportion, and so do a web layer's legend pictures and the length

@@ -514,6 +514,13 @@ layer's labels and saving the legend again without its own (#3187). Saved `layou
 an empty object need nothing. A saved `layout.import` whose `text` has such a legend requires it as
 well, and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend that leaves a class out (`hidden_classes` on a legend element) require
+`layout-legend-hidden-classes`, so an older reader refuses them instead of listing every class
+and saving the legend again without them (#3735). Saved `layout.addElement` and `layout.update`
+commands whose `hiddenClasses` name a class require it too; `null`, an empty list and an empty
+object need nothing. A saved `layout.import` whose `text` has such a legend requires it as well,
+and a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that has a subtitle (`subtitle` on a legend element) require
 `layout-legend-subtitle`, so an older reader refuses them instead of drawing no subtitle and
 saving the legend again without it (#3324). Saved `layout.addElement` and `layout.update` commands

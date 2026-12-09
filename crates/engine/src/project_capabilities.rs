@@ -519,6 +519,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-text-size", command_uses_text_size),
     ("layout-legend-fit", command_uses_legend_fit),
     ("layout-legend-class-labels", command_uses_legend_class_labels),
+    ("layout-legend-hidden-classes", command_uses_legend_hidden_classes),
     ("layout-legend-counts", command_uses_legend_counts),
     ("layout-legend-subtitle", command_uses_legend_subtitle),
     ("layout-legend-patch-size", command_uses_legend_patch_size),
@@ -1127,6 +1128,26 @@ fn command_uses_legend_class_labels(id: &str, params: &Value) -> bool {
 /// Whether a layout element is a legend with its own text for a class.
 fn legend_labels_classes(e: &rustgis_map::layout::Element) -> bool {
     e.kind.legend_labels_classes()
+}
+
+/// A layout command that leaves a class out of a legend (#3735): an older reader ignores
+/// `hiddenClasses`, and a legend saved with them, listing every class. `null`, an empty list and
+/// an empty object only list them again.
+fn command_uses_legend_hidden_classes(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => params
+            .get("hiddenClasses")
+            .and_then(Value::as_object)
+            .is_some_and(|layers| layers.values().filter_map(Value::as_array).any(|classes| !classes.is_empty())),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"hidden_classes\""], legend_hides_classes),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_hidden_classes)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a legend that leaves a class out.
+fn legend_hides_classes(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.legend_hides_classes()
 }
 
 /// A layout command that gives a legend its own order of layers (#3279): an older reader ignores
@@ -3118,6 +3139,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(|e| e.anchor.is_some()), "layout-element-anchor"),
         (elements().any(legends_fitting), "layout-legend-fit"),
         (elements().any(legend_labels_classes), "layout-legend-class-labels"),
+        (elements().any(legend_hides_classes), "layout-legend-hidden-classes"),
         (elements().any(legend_counts_features), "layout-legend-counts"),
         (elements().any(legend_subtitle_features), "layout-legend-subtitle"),
         (elements().any(legend_patch_features), "layout-legend-patch-size"),
@@ -4403,6 +4425,7 @@ mod tests {
             (&["layout-text-size"], "layout.update", json!({"element": 1, "textSize": 12})),
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),
+            (&["layout-legend-hidden-classes"], "layout.update", json!({"element": 1, "hiddenClasses": {"a": ["x"]}})),
             (&["layout-legend-counts"], "layout.update", json!({"element": 1, "showCounts": true})),
             (&["layout-legend-nested-sizes"], "layout.update", json!({"element": 1, "sizes": "nested"})),
             (&["layout-extent-indicators"], "layout.addElement", json!({"kind": "extentIndicator", "frame": 1, "of": 2})),

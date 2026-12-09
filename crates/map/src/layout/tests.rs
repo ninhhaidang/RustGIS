@@ -2830,3 +2830,44 @@ fn a_grids_y_step_is_left_out_unless_set() {
     let old: Grid = serde_json::from_value(json!({"step": 5.0, "color": [1, 2, 3, 255]})).unwrap();
     assert_eq!(old.step_y, None);
 }
+
+/// A legend's hidden classes (#3735) save only when set; a hand-edited file's are brought into
+/// range and counted, and never fail the read.
+#[test]
+fn legend_hidden_classes_save_only_when_set_and_load_into_range() {
+    use serde_json::json;
+    let plain = r#"{"Legend":{"frame":1,"title":"L","all_classes":false,"hide_other":false}}"#;
+    let set = r#"{"Legend":{"frame":1,"title":"L","all_classes":false,"hide_other":false,"hidden_classes":{"a":["x"]}}}"#;
+    for (text, hides) in [(plain, false), (set, true)] {
+        let k: ElementKind = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&k).unwrap(), text);
+        assert_eq!(k.legend_hides_classes(), hides);
+    }
+    let many: Vec<String> = (0..=MAX_LEGEND_LABELS).map(|i| format!("c{i:05}")).collect();
+    // (what the file holds, what is kept, adjusted, cut: a cut element counts as adjusted too)
+    let cases = [
+        (json!(7), json!(null), 1, 0),
+        (json!({"a": ["x", 3], "b": "y"}), json!({"a": ["x"]}), 1, 0),
+        (json!(null), json!(null), 0, 0),
+        // A layer left with no class means every class listed.
+        (json!({"a": []}), json!(null), 1, 0),
+        (json!({"A": ["x"], "a": ["y"]}), json!({"A": ["x"]}), 1, 1),
+        // A long class name is kept whole: cut, it would match no class.
+        (json!({"a": ["x".repeat(500)]}), json!({"a": ["x".repeat(500)]}), 0, 0),
+    ];
+    let load = |given: &serde_json::Value| {
+        let frame = json!({"id": 1, "name": "f", "x": 0, "y": 0, "w": 100, "h": 100,
+            "kind": {"MapFrame": {"map": "M", "center": {"x": 0, "y": 0}, "scale": 1e6}}});
+        let legend = json!({"id": 2, "name": "l", "x": 0, "y": 0, "w": 50, "h": 50,
+            "kind": {"Legend": {"frame": 1, "title": "L", "all_classes": false, "hide_other": false, "hidden_classes": given}}});
+        let mut l: Layout = serde_json::from_value(json!({"name": "x", "width": 297, "height": 210, "elements": [frame, legend]})).unwrap();
+        let repairs = l.clamp();
+        let saved = serde_json::to_value(&l.element(2).unwrap().kind).unwrap()["Legend"]["hidden_classes"].clone();
+        (saved, repairs.elements_adjusted, repairs.elements_cut)
+    };
+    for (given, kept, adjusted, cut) in cases {
+        assert_eq!(load(&given), (kept, adjusted, cut), "{given}");
+    }
+    let (saved, _, cut) = load(&json!({"a": many}));
+    assert_eq!((saved["a"].as_array().unwrap().len(), cut), (MAX_LEGEND_LABELS, 1));
+}

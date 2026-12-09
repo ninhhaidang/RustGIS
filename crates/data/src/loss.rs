@@ -269,6 +269,12 @@ loss_codes! {
         "A relief preset held settings this version doesn't apply from a preset (a newer RustGIS saved them, or a key a preset doesn't take): the light was applied without them, the preset itself keeping them, or the preset was removed with them.",
         "Apply the preset in the RustGIS that saved it, or set those settings on the layer by hand where this version has them.",
     ),
+    DroppedLegendSetting => (
+        "dropped.legend-setting",
+        Dropped,
+        "A legend dropped what it held for a layer, such as its label, its class labels or the classes it leaves out, because the layer was renamed to a name another layer already has, and a legend holds them by layer name.",
+        "Rename the layer to a name no other layer has, then set the label, class labels or hidden classes on the legend again.",
+    ),
     ChangedRepaired => (
         "changed.repaired",
         Changed,
