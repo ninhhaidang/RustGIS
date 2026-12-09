@@ -74,6 +74,8 @@ webpki-roots = { workspace = true }
 # Native web clients verify servers with the system's trust (see `http`).
 # Hashes a source's files, to tell whether they changed since a layer was read (`sync`).
 sha2 = { workspace = true }
+# Identifies accidental changes to the saved project used for desktop recovery.
+twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_128"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "platform-verifier"] }
 # Private temporary workspaces for downloaded JPEG 2000 conversion through GDAL.
 tempfile = "3"

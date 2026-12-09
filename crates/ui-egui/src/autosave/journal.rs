@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use super::Recovery;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+const RESUME_PREFIX: &[u8] = b"{\"resume_offset\":";
 const GAP_CLEAR: u64 = u64::MAX;
 const FILE_BYTES: u64 = 64 << 20;
 /// Why replay stopped when the journal itself can't be read past a point.
@@ -35,6 +36,14 @@ struct Header {
     rustgis: String,
     id: u64,
     position: u64,
+}
+
+/// An adopted journal switches from the old session's state IDs to the IDs assigned
+/// to the recovered Undo history in the new live session.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Resume {
+    resume_offset: u64,
 }
 
 fn path(dir: &Path, id: u64) -> PathBuf {
@@ -120,6 +129,33 @@ pub(super) struct Writer {
 }
 
 impl Writer {
+    /// Whether the first missing change was already marked on disk.
+    pub(super) fn gap_recorded(&self) -> bool {
+        self.gap_durable
+    }
+
+    pub(super) fn resume(&mut self, dir: &Path, offset: u64) -> Result<(), String> {
+        let changed = || tl!("The saved changes were modified while RustGIS was restoring them.").to_string();
+        let file = self.file.as_mut().ok_or_else(changed)?;
+        if file.seek(io::SeekFrom::End(0)).map_err(|e| e.to_string())? != self.bytes {
+            return Err(changed());
+        }
+        let gap = self.gap.as_mut().ok_or_else(changed)?;
+        let mut bytes = [0; 8];
+        gap.rewind().and_then(|()| gap.read_exact(&mut bytes)).map_err(|e| e.to_string())?;
+        if u64::from_le_bytes(bytes) != GAP_CLEAR {
+            return Err(changed());
+        }
+        let marker = serde_json::to_vec(&Resume { resume_offset: offset }).map_err(|e| e.to_string())?;
+        if marker.len() as u64 + 1 > FILE_BYTES.saturating_sub(self.bytes) {
+            return Err(tl!("The record of your changes is full.").to_string());
+        }
+        if !self.append(dir, &marker)? {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
     /// Starts an identity unused by either live or parked copies.
     pub(super) fn anchor(&mut self, dir: &Path, state: u64) -> Anchor {
         if self.id == 0 {
@@ -176,7 +212,7 @@ impl Writer {
             return Ok(());
         }
         self.stopped = true;
-        let file = self.gap.as_mut().ok_or_else(|| io::Error::other("the gap record could not be opened"))?;
+        let file = self.gap.as_mut().ok_or_else(|| io::Error::other(tl!("Its file isn't open.").to_string()))?;
         file.rewind()?;
         file.write_all(&self.position.to_le_bytes())?;
         file.sync_all()?;
@@ -185,14 +221,17 @@ impl Writer {
     }
 
     /// A failed write leaves its synced prefix in place and never appends past a possible torn line.
-    pub(super) fn append(&mut self, dir: &Path, bytes: &[u8]) -> Result<(), String> {
+    /// Returns whether the entry reached disk.
+    pub(super) fn append(&mut self, dir: &Path, bytes: &[u8]) -> Result<bool, String> {
         if self.id == 0 {
-            return Ok(());
+            return Ok(false);
         }
         if self.stopped {
-            return self.stop().map_err(|e| format!("the gap is not on disk: {e}"));
+            return self.stop().map(|()| false).map_err(|e| {
+                crate::i18n::fmt("The record of which changes are missing couldn't be saved. {error}", &[("error", &e.to_string())])
+            });
         }
-        self.append_inner(dir, bytes).map_err(|error| {
+        self.append_inner(dir, bytes).map(|()| true).map_err(|error| {
             if let Err(gap) = self.stop() {
                 log::warn!("autosave: could not record the gap: {gap}");
             }
@@ -204,9 +243,9 @@ impl Writer {
         self.start(dir)?;
         let size = bytes.len() as u64 + 1;
         if size > FILE_BYTES.saturating_sub(self.bytes) {
-            return Err(io::Error::other("the recovery journal reached 64 MiB"));
+            return Err(io::Error::other(tl!("The record of your changes is full.").to_string()));
         }
-        let file = self.file.as_mut().ok_or_else(|| io::Error::other("the journal file was not opened"))?;
+        let file = self.file.as_mut().ok_or_else(|| io::Error::other(tl!("The record of your changes couldn't be opened.").to_string()))?;
         file.write_all(bytes)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
@@ -216,9 +255,9 @@ impl Writer {
     }
 }
 
-fn open_read_only(path: &Path) -> io::Result<File> {
+fn open_record(path: &Path, write: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.read(true);
+    options.read(true).write(write);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -231,9 +270,19 @@ fn open_read_only(path: &Path) -> io::Result<File> {
     if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other("the recovery journal is not a regular file")) }
 }
 
+/// Restore works with read-only files too, but it can only continue a writable journal.
+fn open_for_restore(path: &Path, resume: bool) -> io::Result<(File, bool)> {
+    if resume && let Ok(file) = open_record(path, true) {
+        return Ok((file, true));
+    }
+    open_record(path, false).map(|file| (file, false))
+}
+
+#[derive(Default)]
 pub(super) struct Replayed {
     pub(super) count: usize,
     pub(super) stopped: Option<Refusal>,
+    pub(super) resume: Option<Writer>,
 }
 
 impl Replayed {
@@ -251,10 +300,10 @@ pub(super) enum ReplayError {
 /// Reads at most one entry at a time. A line without its ending newline was never a complete
 /// entry. Recognize the header before replaying anything, including when the base covers a prefix.
 pub(super) fn replay(dir: &Path, about: &Recovery, session: &mut Session, control: &Arc<Control>) -> Result<Replayed, ReplayError> {
-    let mut result = Replayed { count: 0, stopped: None };
+    let mut result = Replayed::default();
     let Some(anchor) = about.journal else { return Ok(result) };
-    let file = match open_read_only(&path(dir, anchor.id)) {
-        Ok(file) => file,
+    let (file, writable) = match open_for_restore(&path(dir, anchor.id), about.file_stamp.is_some()) {
+        Ok(opened) => opened,
         Err(e) => {
             log::warn!("autosave: could not open the journal: {e}");
             return Err(ReplayError::Unavailable);
@@ -288,15 +337,15 @@ pub(super) fn replay(dir: &Path, about: &Recovery, session: &mut Session, contro
         return Ok(result);
     }
 
-    let gap = match open_read_only(&gap_path(dir, anchor.id)) {
-        Ok(mut file) => {
+    let (gap, gap_file, gap_writable) = match open_for_restore(&gap_path(dir, anchor.id), writable) {
+        Ok((mut file, writable)) => {
             let mut bytes = [0; 8];
             if file.read_exact(&mut bytes).is_err() {
                 result.stop(DAMAGED);
                 return Ok(result);
             }
             let at = u64::from_le_bytes(bytes);
-            (at != GAP_CLEAR).then_some(at)
+            ((at != GAP_CLEAR).then_some(at), file, writable)
         }
         Err(e) => {
             log::warn!("autosave: could not read the journal gap: {e}");
@@ -310,6 +359,7 @@ pub(super) fn replay(dir: &Path, about: &Recovery, session: &mut Session, contro
     use rustgis_engine::data::progress;
     progress::begin(usize::try_from(size).unwrap_or(usize::MAX));
 
+    let mut eof = false;
     loop {
         if gap.is_some_and(|last| position >= last) {
             result.stop("some changes couldn't be kept");
@@ -317,7 +367,10 @@ pub(super) fn replay(dir: &Path, about: &Recovery, session: &mut Session, contro
         }
         line.clear();
         let consumed = match reader.by_ref().take((ENTRY_BYTES + 2) as u64).read_until(b'\n', &mut line) {
-            Ok(0) => break,
+            Ok(0) => {
+                eof = true;
+                break;
+            }
             Ok(n) if n > ENTRY_BYTES + 1 => {
                 result.stop(DAMAGED);
                 break;
@@ -337,6 +390,13 @@ pub(super) fn replay(dir: &Path, about: &Recovery, session: &mut Session, contro
             result.stop("you cancelled");
             break;
         }
+        if header.version == VERSION && about.file_stamp.is_some() && line.starts_with(RESUME_PREFIX) {
+            if serde_json::from_slice::<Resume>(&line).is_ok_and(|marker| replay.continue_after_restore(session, marker.resume_offset)) {
+                continue;
+            }
+            result.stop(DAMAGED);
+            break;
+        }
         let ctl = control.clone();
         let step = progress::without_counting(|| {
             rustgis_engine::data::source::remote::with_still(Arc::new(move || !ctl.is_cancelled()), || replay.step(session, &line))
@@ -351,6 +411,16 @@ pub(super) fn replay(dir: &Path, about: &Recovery, session: &mut Session, contro
     }
     if (position < anchor.position || gap.is_some()) && result.stopped.is_none() {
         result.stop(DAMAGED);
+    }
+    if eof && result.stopped.is_none() && header.version == VERSION && writable && gap_writable {
+        result.resume = Some(Writer {
+            id: anchor.id,
+            position,
+            file: Some(reader.into_inner().into_inner()),
+            bytes: size,
+            gap: Some(gap_file),
+            ..Writer::default()
+        });
     }
     drop(progress);
     Ok(result)
@@ -410,7 +480,7 @@ mod tests {
         writer.append(dir, b"{}").unwrap();
         writer.bytes = FILE_BYTES;
         let error = writer.append(dir, b"{\"edit\":2}").unwrap_err();
-        assert!(error.contains("64 MiB"));
+        assert_eq!(error, "The record of your changes is full.");
         writer.append(dir, b"{\"edit\":3}").unwrap();
         assert_eq!(writer.anchor(dir, 0).position, 1);
         let text = std::fs::read_to_string(path(dir, anchor.id)).unwrap();

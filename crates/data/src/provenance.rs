@@ -339,6 +339,197 @@ fn modified_ns(metadata: Option<&Metadata>) -> Option<String> {
     })
 }
 
+/// Identity of the exact bytes used to open or save a project. Stored only in desktop recovery
+/// metadata, so old readers can continue to use the ordinary project format.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStamp {
+    size: u64,
+    modified_ns: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xxh3_128: Option<[u8; 16]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StampedReadError {
+    Unavailable,
+    Changed,
+    Unverifiable,
+    TooLarge,
+    Cancelled,
+}
+
+/// Accumulates the bytes passing through a project read or write.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct FileHash {
+    size: u64,
+    hash: twox_hash::xxhash3_128::RawHasher<&'static [u8; twox_hash::xxhash3_128::DEFAULT_SECRET_LENGTH]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for FileHash {
+    fn default() -> Self {
+        use twox_hash::xxhash3_128::{RawHasher, SecretBuffer};
+        Self { size: 0, hash: RawHasher::new(SecretBuffer::default()) }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FileHash {
+    pub fn track<T>(&mut self, stream: T) -> HashingIo<'_, T> {
+        HashingIo { stream, hash: self }
+    }
+
+    pub fn stamp(self, metadata: &Metadata) -> Option<FileStamp> {
+        if !metadata.is_file() || self.size != metadata.len() {
+            return None;
+        }
+        Some(FileStamp { size: self.size, modified_ns: modified_ns(Some(metadata))?, xxh3_128: Some(self.digest()) })
+    }
+
+    fn digest(&self) -> [u8; 16] {
+        self.hash.finish_128().to_le_bytes()
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        self.size += bytes.len() as u64;
+        self.hash.write(bytes);
+    }
+}
+
+/// Hashes just the bytes the wrapped I/O operation transferred.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct HashingIo<'a, T> {
+    stream: T,
+    hash: &'a mut FileHash,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: std::io::Read> std::io::Read for HashingIo<'_, T> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let size = self.stream.read(bytes)?;
+        let part = bytes.get(..size).ok_or(std::io::ErrorKind::InvalidData)?;
+        self.hash.update(part);
+        Ok(size)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: std::io::Write> std::io::Write for HashingIo<'_, T> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let size = self.stream.write(bytes)?;
+        let part = bytes.get(..size).ok_or(std::io::ErrorKind::InvalidData)?;
+        self.hash.update(part);
+        Ok(size)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FileStamp {
+    /// Earlier development builds stored a different fingerprint.
+    pub fn can_verify(&self) -> bool {
+        self.xxh3_128.is_some()
+    }
+
+    pub fn matches_metadata(&self, meta: &Metadata) -> bool {
+        self.can_verify() && self.verify_metadata(meta).is_ok()
+    }
+
+    /// Checks whether the saved file can be opened without reading its contents.
+    pub fn check_file(&self, path: &Path, max: u64) -> Result<(), StampedReadError> {
+        self.open_checked(path, max).map(drop)
+    }
+
+    fn open_checked(&self, path: &Path, max: u64) -> Result<File, StampedReadError> {
+        use StampedReadError::{TooLarge, Unavailable, Unverifiable};
+        if !self.can_verify() {
+            return Err(Unverifiable);
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+        }
+        let file = options.open(path).map_err(|_| Unavailable)?;
+        self.verify_metadata(&file.metadata().map_err(|_| Unavailable)?)?;
+        if self.size > max {
+            return Err(TooLarge);
+        }
+        Ok(file)
+    }
+
+    /// Reads and verifies once on one handle, returning the verified bytes to the parser.
+    /// Checks for cancellation without changing the caller's progress count.
+    pub fn read_verified(&self, path: &Path, max: u64) -> Result<Vec<u8>, StampedReadError> {
+        use StampedReadError::{Cancelled, Changed, TooLarge, Unavailable, Unverifiable};
+        crate::progress::check().map_err(|_| Cancelled)?;
+        let expected = self.xxh3_128.ok_or(Unverifiable)?;
+        let mut file = self.open_checked(path, max)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(usize::try_from(self.size).map_err(|_| TooLarge)?).map_err(|_| TooLarge)?;
+        let digest = hash_project_file(&mut file, self.size, |part| bytes.extend_from_slice(part))?;
+        self.verify_metadata(&file.metadata().map_err(|_| Unavailable)?)?;
+        if digest != expected {
+            return Err(Changed);
+        }
+        crate::progress::check().map_err(|_| Cancelled)?;
+        Ok(bytes)
+    }
+
+    fn verify_metadata(&self, meta: &Metadata) -> Result<(), StampedReadError> {
+        use StampedReadError::{Changed, Unavailable};
+        let modified = modified_ns(Some(meta)).ok_or(Unavailable)?;
+        if !meta.is_file() {
+            return Err(Unavailable);
+        }
+        if self.size != meta.len() || self.modified_ns != modified {
+            return Err(Changed);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hash_project_file(file: impl std::io::Read, mut remaining: u64, mut read: impl FnMut(&[u8])) -> Result<[u8; 16], StampedReadError> {
+    use StampedReadError::{Cancelled, Changed, Unavailable};
+    use std::io::Read as _;
+    let mut hash = FileHash::default();
+    let mut file = hash.track(file);
+    let mut block = [0; 64 << 10];
+    while remaining > 0 {
+        crate::progress::check().map_err(|_| Cancelled)?;
+        let n = remaining.min(block.len() as u64) as usize;
+        let part = block.get_mut(..n).ok_or(Changed)?;
+        file.read_exact(part).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { Changed } else { Unavailable })?;
+        read(part);
+        remaining -= n as u64;
+    }
+    if file.read(&mut [0]).map_err(|_| Unavailable)? != 0 {
+        return Err(Changed);
+    }
+    Ok(hash.digest())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn a_project_read_error_is_distinct_from_a_short_file() {
+    struct FailedRead;
+    impl std::io::Read for FailedRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("test read failure"))
+        }
+    }
+    assert_eq!(hash_project_file(FailedRead, 16, |_| {}), Err(StampedReadError::Unavailable));
+    assert_eq!(hash_project_file(std::io::empty(), 16, |_| {}), Err(StampedReadError::Changed));
+}
+
 /// Reuses a digest an existing reader already computed; this adds no hashing or file read.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn hashed(path: &Path, metadata: Option<&Metadata>, sha256: String) {

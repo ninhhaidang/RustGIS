@@ -237,6 +237,59 @@ pub enum Recorded {
 /// Installed only by the native shell that owns recovery.
 pub type Observe = Box<dyn FnMut(&Session, Recorded) + Send>;
 
+/// The local project file that supplied a saved state. The stamp comes from the bytes and
+/// handle used by the original open or save.
+pub(crate) struct SavedBase {
+    pub(crate) state: u64,
+    pub(crate) unsaved_marks: u64,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) name: String,
+    pub(crate) stamp: FileStamp,
+}
+
+type FileStamp = rustgis_data::provenance::FileStamp;
+
+impl Session {
+    /// Enables observing future opens and saves while desktop autosave is on.
+    pub fn set_recovery_file_capture(&mut self, enabled: bool) {
+        self.capture_recovery_file = enabled;
+        if !enabled {
+            self.recovery_file = None;
+        }
+    }
+
+    pub(crate) fn remember_recovery_file(&mut self, path: &std::path::Path, stamp: Option<FileStamp>) {
+        self.recovery_file = stamp.map(|stamp| SavedBase {
+            state: self.state,
+            unsaved_marks: self.unsaved_marks,
+            path: path.to_owned(),
+            name: self.project.name.clone(),
+            stamp,
+        });
+    }
+
+    /// Changes made outside Undo, such as a published layer's new sync state.
+    pub fn recovery_unsaved_marks(&self) -> u64 {
+        self.unsaved_marks
+    }
+
+    /// File-backed recovery is only valid at the exact state supplied by a successful open
+    /// or save, and only when its path can be kept without private details.
+    pub fn recovery_file(&self, state: u64) -> Option<(&str, &str, &FileStamp)> {
+        let base = self
+            .recovery_file
+            .as_ref()
+            .filter(|b| b.state == state && b.unsaved_marks == self.unsaved_marks && self.path.as_ref() == Some(&b.path))?;
+        let path = base.path.to_str()?;
+        (path.len() <= 4096
+            && matches!(
+                crate::project_log::journal_privacy("project.open", &serde_json::json!({"path": path})),
+                crate::project_log::JournalPrivacy::Checked
+            ))
+        .then_some((path, &base.name, &base.stamp))
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct Record<P> {
     command: String,
@@ -361,7 +414,9 @@ impl Before {
             record.context = self.context;
             record.shape = Some(Shape::of(&s.project));
             if let Ok(bytes) = encode(&record) {
-                return Recorded::Entry { bytes, checkpoint: matches!(id, "edit.undo" | "edit.redo"), before: self.state };
+                // A later checkpoint keeps imported data even if its input file goes away.
+                let checkpoint = !record.inputs.is_empty() || matches!(id, "edit.undo" | "edit.redo");
+                return Recorded::Entry { bytes, checkpoint, before: self.state };
             }
             record.stop = Some(Stop::Size);
         }
@@ -475,9 +530,10 @@ impl Session {
     }
 
     /// Installs the recovered project and its Undo and Redo steps into the live desktop session.
-    pub fn adopt_recovery(&mut self, mut recovered: Self) -> Result<(), String> {
+    /// Returns the offset applied to those states so its journal can continue recording.
+    pub fn adopt_recovery(&mut self, mut recovered: Self) -> Result<u64, String> {
         use std::mem::take;
-        crate::cmd::project::reset_to(self, take(&mut recovered.project))?;
+        crate::cmd::project::install_replayed_project(self, take(&mut recovered.project))?;
         crate::cmd::connections::resolve_project(self);
         for notice in recovered.notices {
             self.relay_notice(notice);
@@ -495,11 +551,12 @@ impl Session {
         self.active_layout = recovered.active_layout;
         self.constructions = recovered.constructions;
         self.edit_counts = recovered.edit_counts;
+        self.terrain_blocks_checked = recovered.terrain_blocks_checked;
         self.restore_recovery_paths(recovered.path, recovered.opened_package);
         self.revision = self.revision.wrapping_add(1);
         self.trim_undo_memory();
         self.undo_memory.publish(&self.project, &self.undo, &self.redo, self.state);
-        Ok(())
+        Ok(offset)
     }
 }
 
@@ -512,6 +569,17 @@ pub struct Replay {
 impl Replay {
     pub fn new(base: u64, s: &Session) -> Self {
         Self { states: [(base, s.state())].into(), previous: base }
+    }
+
+    /// Keeps prior Undo targets usable when recording resumes under the new session's IDs.
+    pub fn continue_after_restore(&mut self, s: &mut Session, offset: u64) -> bool {
+        if s.states.checked_add(offset).is_none() {
+            return false;
+        }
+        self.states = self.states.values().map(|&state| (offset + state, state)).collect();
+        self.previous = offset + s.state();
+        s.merged = None;
+        true
     }
 
     /// Runs one bounded record. Errors or mismatched shapes never commit an edit.

@@ -162,6 +162,12 @@ pub(crate) fn reset_to(s: &mut Session, p: Project) -> Result<(), String> {
     reset(s, p)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn install_replayed_project(s: &mut Session, p: Project) -> Result<(), String> {
+    // The replay session already reported opening-time view notices.
+    reset_with_reports(s, p, false)
+}
+
 /// One kind of loss on opening, gathered over the layers that said it.
 struct ConversionLoss {
     layers: usize,
@@ -397,7 +403,11 @@ pub(crate) fn say_block_layers(s: &mut Session, range: std::ops::Range<usize>) {
 }
 
 /// Replaces project authority, clearing the exchange record, item trust and active connections.
-fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
+fn reset(s: &mut Session, p: Project) -> Result<(), String> {
+    reset_with_reports(s, p, true)
+}
+
+fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool) -> Result<(), String> {
     // Complete the new project's point cloud opens under the authority that started them.
     let warnings = match Session::wait_in_place_point_clouds(&mut p, s.in_place_wait) {
         Ok(warnings) => warnings,
@@ -425,16 +435,17 @@ fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
     // Kept until the command ends: a failure gives the project back with its history.
     s.put_aside();
     s.project = p;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.recovery_file = None;
+    }
     for warning in warnings {
         s.warn(warning);
     }
     // Reads begun for the previous project aren't joined by the new one's layers.
     #[cfg(not(target_arch = "wasm32"))]
     s.zarr_reads.forget_shared(None);
-    for notice in s.project.take_read_notices(&crate::project::ALL_PARTS) {
-        s.say_read(notice);
-    }
-    s.say_unread_styles();
+    say_project_read_notices(s);
     s.opened_package = None;
     s.opened = s.opened.wrapping_add(1);
     s.sync_policy_generation();
@@ -475,6 +486,12 @@ fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
     // Its rasters read in place, begun together as it was read: waited for where the session
     // waits (the command line, Python), landing as the map draws on the desktop.
     s.wait_in_place_raster_reads();
+    say_opened_raster_losses(s);
+    repair_and_report_opened_views(s, report_views);
+    Ok(())
+}
+
+fn say_opened_raster_losses(s: &mut Session) {
     // What reading a raster left out (a colour table, names, a sidecar's scale) is said again as
     // the project opens, as when it was added. One still read in the background isn't here yet.
     let mut lost: Vec<(String, rustgis_data::loss::Note)> = Vec::new();
@@ -484,7 +501,28 @@ fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
         }
     }
     super::raster::say_losses(s, lost);
+}
+
+fn repair_and_report_opened_views(s: &mut Session, report_views: bool) {
     say_conversion_fallbacks(s);
+    drop_invalid_terrain_blocks(s);
+    if report_views {
+        say_terrain_blocks(s);
+    }
+    repair_terrain_water(s);
+    if report_views {
+        say_shared_dem_names(s);
+    }
+}
+
+fn say_project_read_notices(s: &mut Session) {
+    for notice in s.project.take_read_notices(&crate::project::ALL_PARTS) {
+        s.say_read(notice);
+    }
+    s.say_unread_styles();
+}
+
+fn drop_invalid_terrain_blocks(s: &mut Session) {
     // A block diagram the terrain command would refuse (a box turned inside out, say) is dropped
     // as the project opens, and said: the terrain then draws the whole map.
     let mut dropped: Vec<(String, String)> = Vec::new();
@@ -535,6 +573,9 @@ fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
             );
         }
     }
+}
+
+fn say_terrain_blocks(s: &mut Session) {
     // A block cut to polygons (#2318) whose layer is missing or picks no polygon with an area
     // isn't drawn: said, and kept, so a polygon layer of that name, or an edit, brings it back.
     // One whose outline was simplified to stay under 65 535 sides is said as `map.terrain` says
@@ -574,6 +615,9 @@ fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
     }
     say_block_layers(s, 0..s.project.maps.len());
     super::raster::say_relief_out_of_range(s, 0..s.project.maps.len(), |_| true);
+}
+
+fn repair_terrain_water(s: &mut Session) {
     // Water on a layer read a view at a time (#2305), which `map.terrain` refuses, would come
     // from the rows the view holds (the map draws none from it): dropped and said, as the project
     // opens.
@@ -719,6 +763,9 @@ fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
             );
         }
     }
+}
+
+fn say_shared_dem_names(s: &mut Session) {
     // A terrain saved on a DEM name two layers share draws the first of them: said, as the
     // project opens (its layers keep their names).
     let shared: Vec<(String, String)> = s
@@ -753,7 +800,6 @@ fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
             );
         }
     }
-    Ok(())
 }
 
 /// Window sessions start assigned point cloud opens under the replacement generation.
@@ -809,21 +855,29 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
     // What it names is held within this as it is read, before anything it names is read.
     let reach = s.file_reach(p);
     let defer_point_clouds = defer_point_clouds(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut stamp = None;
     let proj = (|| -> Result<_, String> {
         if is_field {
             let bytes = crate::project::read_file(&path, MAX_PACKAGE)?;
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let (dir, text, notes) = super::field::unpack(&bytes, &stem)?;
             let (proj, named) = super::field::project_in_within(&text, &dir, reach, defer_point_clouds)?;
-            Ok((proj, named, notes))
-        } else if is_package {
+            return Ok((proj, named, notes));
+        }
+        if is_package {
             let bytes = crate::project::read_file(&path, MAX_PACKAGE)?;
             let (proj, named) = Project::from_import_json_within(&super::items::package_text(&bytes)?, None, reach, defer_point_clouds)?;
-            Ok((proj, named, Vec::new()))
-        } else {
-            let (proj, named) = Project::load_within(&path, Some(reach), defer_point_clouds)?;
-            Ok((proj, named, Vec::new()))
+            return Ok((proj, named, Vec::new()));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if s.capture_recovery_file && s.policy_user() && crate::project::is_project_file(&path.to_string_lossy()) {
+            let (proj, named, observed) = Project::load_observed(&path, Some(reach), defer_point_clouds)?;
+            stamp = observed;
+            return Ok((proj, named, Vec::new()));
+        }
+        let (proj, named) = Project::load_within(&path, Some(reach), defer_point_clouds)?;
+        Ok((proj, named, Vec::new()))
     })();
     let (proj, named, notes) = match proj {
         Ok(proj) => proj,
@@ -855,6 +909,8 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
         s.opened_package = Some(origin);
         s.path = None;
     } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        s.remember_recovery_file(&origin, stamp);
         s.path = Some(origin);
     }
     s.notify(format!("Opened {}", s.project.name), false);
@@ -931,9 +987,22 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
 /// activation belong to the live session, after the desktop accepts the replay result.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn recovery_base(text: &str, package: bool) -> Result<Session, String> {
-    let (project, named) = Project::from_import_json_within(text, None, crate::render::rustgis_tiles::address::Reach::Local, false)?;
+    recovery_base_in(text, package, None)
+}
+
+/// Parses the verified file buffer with the same recovery restrictions, resolving relative
+/// paths from the original project folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn recovery_base_in(text: &str, package: bool, dir: Option<&std::path::Path>) -> Result<Session, String> {
+    let (project, named) = Project::from_import_json_within(text, dir, crate::render::rustgis_tiles::address::Reach::Local, false)?;
     let mut s = Session::new(project);
     s.log.set_on(false);
+    // Match Open's persisted repairs before any command takes an Undo snapshot. Keep
+    // live login activation and project replacement out of the isolated replay session.
+    say_project_read_notices(&mut s);
+    s.wait_in_place_raster_reads();
+    say_opened_raster_losses(&mut s);
+    repair_and_report_opened_views(&mut s, true);
     let legacy_field = package && legacy_field_package(&s.project);
     unlink_partial_copies(&mut s, legacy_field);
     let title = s.project.name.clone();
@@ -951,6 +1020,17 @@ fn write(s: &mut Session, path: PathBuf) -> CmdResult {
     let path = project_path(path)?;
     let destination = std::path::absolute(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let construction_notes = s.construction_output_notes()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let report = if s.capture_recovery_file && s.policy_user() {
+        let (report, stamp) = s.project.save_stamped(&destination)?;
+        s.remember_recovery_file(&destination, stamp);
+        report
+    } else {
+        let report = s.project.save(&destination)?;
+        s.remember_recovery_file(&destination, None);
+        report
+    };
+    #[cfg(target_arch = "wasm32")]
     let report = s.project.save(&destination)?;
     let stripped = report.layer_addresses();
     s.mark_saved();
