@@ -666,7 +666,7 @@ Inside a request, `host::call(op, params)` sends one of these to RustGIS:
 | `host.view` | `{center: [lon, lat], scale, projection, bearing, pitch}` (bearing and pitch in degrees, 0 for a flat north-up map) |
 | `host.notify` `{text, error?}` | shows a message in the status bar |
 | `host.addLayer` `{name, geojson}` | adds a layer (`edit`) |
-| `host.fetch` `{url, json?, maxBytes?, range?, tail?, encoding?}` | `{url, text, json?}`, or `{url, bytes}` with `encoding: "base64"`: the document at a web address, or a byte range of it; `json: false` leaves out `json` (`network`; see [Fetching a document](#fetching-a-document)) |
+| `host.fetch` `{url, json?, maxBytes?, range?, tail?, encoding?, method?, body?, contentType?}` | `{url, text, json?}`, or `{url, bytes}` with `encoding: "base64"`: the document at a web address, a byte range of it, or the answer to a POST; `json: false` leaves out `json` (`network`; see [Fetching a document](#fetching-a-document)) |
 | `host.settings` | the plugin's saved settings as an object, `{}` when it has none (commands only, no permission; see [Remembering settings](#remembering-settings)) |
 | `host.setSettings` `{values}` | merges `values` into the saved settings and answers the whole object; a `null` value removes its key (commands only, no permission; see [Remembering settings](#remembering-settings)) |
 | `map.addTiles` `{url, kind?, name?, attribution?, maxZoom?, overlay?, replace?, blend?, …}` | adds a tile layer (`edit` and `network`); accepts the built-in command's parameters |
@@ -758,7 +758,8 @@ so they don't run it again.
 
 `host.fetch {"url": "https://…"}` reads a small text document, such as a web API's JSON
 answer, with a GET request (or part of a file, or its octets: see
-[below](#a-larger-answer-a-byte-range-binary-octets)). It needs the `network` permission. The answer is
+[below](#a-larger-answer-a-byte-range-binary-octets); or with a POST: see
+[Sending a request body](#sending-a-request-body-post)). It needs the `network` permission. The answer is
 `{"url", "text", "json"?}`: `url` is the address fetched, `text` the document, and `json` the
 document parsed when it is a JSON object or array.
 
@@ -791,9 +792,11 @@ that needs it left out.
   query value. In the web app the browser hides the answer: the error ends in `HTTP <status>` only.
 - Answers are kept for 10 minutes (up to 256 documents and 16 MiB in all, besides those fetched
   with more than 2 MiB, below) while RustGIS runs,
-  so asking for the same address again costs nothing. Each plugin has answers of its own: one
+  so asking for the same address again costs nothing (a POST's are not: see
+  [below](#sending-a-request-body-post)). Each plugin has answers of its own: one
   never reads what another fetched. Errors are kept for 30 seconds,
-  so every command waiting for an address sees its error; after that it is fetched again.
+  so every command waiting for an address sees its error; after that it is fetched again (a POST's
+  error is kept longer, for its own command: see below).
 - On the desktop and the command line the request waits for the answer: at most 20 seconds for
   one, and 60 seconds for all the fetches of one plugin call. A call makes at most 64 fetches. In
   a command the desktop app runs (from its button, panel or menu), one that asks for more than
@@ -859,6 +862,50 @@ only what you need (see [Heavy work](#heavy-work)). Files larger than that belon
 ```rust
 // The last 64 KiB of a zip: its central directory.
 let end = host::call("host.fetch", json!({"url": url, "tail": 65536, "encoding": "base64"}))?;
+```
+
+##### Sending a request body (POST)
+
+`"method": "POST"` with `"body"` sends the body to the address and answers as a GET does
+(`{"url", "text", "json"?}`, or `{"url", "bytes"}` with `encoding: "base64"`), for a service that
+takes its request as a body: a WPS `Execute` document, a search as JSON, a form. They are new in
+RustGIS 0.11.0, as the keys above: earlier versions ignore them and send a GET.
+
+- `"method"` is `"GET"` (the default) or `"POST"`, in capitals. `"body"` is a string of at most
+  1 MiB (1,048,576 bytes) and `"contentType"` one of `application/json` (the default),
+  `application/xml`, `text/xml` and `application/x-www-form-urlencoded`, written as here. The
+  request asks for JSON back (`Accept: application/json`) with a JSON body, and for anything
+  (`*/*`) with the others. Anything else is an error, before anything is sent; so are `body` or
+  `contentType` without `"method": "POST"`, `range` or `tail` with it (a POST's answer is
+  read whole), and any key a POST doesn't take (`content_type`, `headers`): it sends what it was
+  given or nothing.
+- The same rules as a GET hold: the `network` permission, internet addresses only, no credentials,
+  no headers of the plugin's, the answer's limit (`maxBytes`) and its encoding. On the desktop and
+  the command line one waited for takes at most 20 seconds, as a GET; one over 2 MiB made off the
+  frame in the desktop app, a minute. In the web app the browser sets no time limit. No redirect
+  is followed: one is an error (`http status: 302` on the desktop and the command line), so the
+  body never reaches another address. In the web app the server must allow the request from web pages (CORS): the browser
+  asks it first for the types other than a form's.
+- A new command run's POST is never answered from what was kept, nor is its error: each one is sent, two alike in
+  one call too, since it may change something on the server. In the web app (and for one over
+  2 MiB in a command the desktop app runs) it answers `{"pending": true, "url"}` as a GET does,
+  and the command's next runs get its answer without sending it again; the same command run again
+  afresh sends it again. A command the desktop app runs, whose next runs wait for what it left to
+  the app (`layer.addUrl`, say), reads its POSTs' answers the same way. The next runs must send the same
+  POSTs, in the same order, with the same bodies (no time or random number in them): one that
+  differs is sent too, and the command runs again for it. If a POST's answer hasn't come in
+  2 minutes, or was dropped before the command ran again, the next run gets an error saying so
+  instead of sending it again, however long it waited (RustGIS remembers the last 65,536 POSTs
+  sent while it runs); asked for again in that run, it is refused again, and so are the same
+  POSTs after it in that run. A POST's error is kept
+  for those next runs as long as an answer is, so a command that tried it again after the error
+  reads both again while that error is kept; once it is dropped, the retry is refused too.
+
+```rust
+let answer = host::call("host.fetch", json!({
+    "url": "https://example.org/wps", "method": "POST",
+    "body": execute_xml, "contentType": "application/xml", "json": false,
+}))?;
 ```
 
 #### Remembering settings

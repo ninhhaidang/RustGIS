@@ -22,6 +22,8 @@ serde_ignored = { workspace = true }
 log = { workspace = true }
 web-time = { workspace = true }
 base64 = { workspace = true }
+# A POST's body in the plugin fetch cache's key (#3885).
+sha2 = { workspace = true }
 rustgis-plugins = { workspace = true }
 # The system's time zone and locales, to pick the worldview of the built-in countries.
 iana-time-zone = { version = "0.1", features = ["fallback"] }

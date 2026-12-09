@@ -26,6 +26,8 @@ mod held_databases;
 mod own_grid_edits;
 #[path = "tests/own_segments.rs"]
 mod own_segments;
+#[path = "tests/plugin_fetch_post.rs"]
+mod plugin_fetch_post;
 #[path = "tests/plugin_fetch_ranges.rs"]
 mod plugin_fetch_ranges;
 #[path = "tests/raster_mask.rs"]
