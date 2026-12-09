@@ -34,6 +34,10 @@ fn a_grid_in_the_grid_folder_is_used_once_it_is_there() {
     let texas = Crs::Epsg(32040);
     let _ = texas.transformer().unwrap();
     assert!(crs::grid_note(texas).is_some());
+    // Converted through then, it is known to have been approximated when the thread that converted
+    // looks, though the grids arrive before it does (a background run landing after a download).
+    let _ = crs::take_converted();
+    let _ = texas.transformer().unwrap().to_lonlat(Coord::new(2_000_000.0, 700_000.0));
     // What to download for it, as PROJ names the grids of that transformation.
     let mut names: Vec<(String, String)> = crs::missing_grids(texas).into_iter().map(|g| (g.name, g.url)).collect();
     names.sort();
@@ -65,6 +69,7 @@ fn a_grid_in_the_grid_folder_is_used_once_it_is_there() {
 
     crs::grids_changed();
     assert!(crs::grid_generation() > generation);
+    assert!(crs::take_approximated().iter().any(|(_, label)| label == "EPSG:32040"));
     let after = nad27(Crs::Epsg(4267));
     for t in [&kept, &kept_def, &kept_wkt] {
         assert!(close(t.to_lonlat(at).unwrap(), (-100.00040583667015, 40.00000589472259)), "{:?}", t.to_lonlat(at));

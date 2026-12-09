@@ -2346,7 +2346,8 @@ fn ordered(b: [f64; 4]) -> Option<[f64; 4]> {
 /// A box in `crs` as a longitude/latitude one: its edges' places, sixteen along each; `None`
 /// when one has no place in longitude/latitude.
 fn lonlat_of(b: [f64; 4], crs: crate::raster::Crs) -> Option<[f64; 4]> {
-    let t = crs.transformer().ok()?;
+    // A box, its probes too: not a missing grid's loss.
+    let t = crs.transformer().ok()?.unnoted();
     let [x0, y0, x1, y1] = b;
     let mut out = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     const STEPS: usize = 16;
@@ -2387,7 +2388,7 @@ fn lonlat_of(b: [f64; 4], crs: crate::raster::Crs) -> Option<[f64; 4]> {
 /// A longitude/latitude `area` as a box in `crs` (its edges' places, sixteen along each), within
 /// `envelope`; `None` when an edge has no place there or they don't meet.
 fn area_in(area: [f64; 4], crs: crate::raster::Crs, envelope: [f64; 4]) -> Option<[f64; 4]> {
-    let t = crs.transformer().ok()?;
+    let t = crs.transformer().ok()?.unnoted();
     let [w, s, e, n] = area;
     let mut out = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     const STEPS: usize = 16;
@@ -5614,7 +5615,7 @@ fn bounds_in(bounds: [f64; 4], crs: crate::raster::Crs) -> Option<[f64; 4]> {
     // Web Mercator has no place for the poles: a world layer's box is taken to its edge.
     let pole = if crs == crate::raster::Crs::WebMercator { MERCATOR_EDGE } else { 90.0 };
     let (w, e, s, n) = ((w - mx).max(-180.0), (e + mx).min(180.0), (s - my).max(-pole), (n + my).min(pole));
-    let t = crs.transformer().ok()?;
+    let t = crs.transformer().ok()?.unnoted();
     let mut out = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     const STEPS: usize = 16;
     for i in 0..=STEPS {

@@ -4019,7 +4019,7 @@ impl Map {
             return true;
         }
         let min_pad = if e.width() > 0.0 || e.height() > 0.0 { 1e-6 } else { 0.02 };
-        let m = flat.extent(&e.padded(0.06, min_pad));
+        let m = flat.unnoted().extent(&e.padded(0.06, min_pad));
         if m.is_empty() {
             return false;
         }
@@ -4041,12 +4041,12 @@ impl Map {
     /// Switches projection, keeping the centre and the ground scale.
     /// Bookmarks move with it, so they still show the same place.
     pub fn set_projection(&mut self, p: Projection) {
-        let old = self.flat();
+        let old = self.flat().unnoted();
         let ground_of = |c: &Camera| (old.inverse(c.center).unwrap_or(Coord::new(0.0, 0.0)), c.res * old.ground_per_unit(c.center));
         let camera = ground_of(&self.camera);
         let marks: Vec<_> = self.bookmarks.iter().map(|b| ground_of(&b.camera)).collect();
         self.projection = p;
-        let flat = self.flat();
+        let flat = self.flat().unnoted();
         let place = |cam: &mut Camera, (center, ground): (Coord, f64)| {
             // A centre the new projection can't show moves to its origin.
             cam.center = flat.forward_checked(center).or_else(|| flat.forward(Coord::new(0.0, 0.0))).unwrap_or(Coord::new(0.0, 0.0));

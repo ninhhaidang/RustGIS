@@ -471,6 +471,8 @@ pub fn external_complete(s: &mut Session, id: u64, ran: ExternalOutput) -> Resul
             result,
             started: t0,
             millis: now_ms().saturating_sub(t0),
+            crs_converted: Vec::new(),
+            crs_used: Vec::new(),
         });
         if s.pending.len() > MAX_ASYNC_RUNS {
             s.pending.remove(0);
@@ -684,6 +686,8 @@ fn complete(
         result,
         started: run.t0,
         millis: now_ms().saturating_sub(run.t0),
+        crs_converted: Vec::new(),
+        crs_used: Vec::new(),
     });
     if s.pending.len() > MAX_ASYNC_RUNS {
         s.pending.remove(0);
@@ -712,6 +716,10 @@ pub struct ToolDone {
     inputs: Vec<rustgis_data::provenance::Fingerprint>,
     result: Result<rustgis_analysis::ToolResult, String>,
     full_ids: FullIds,
+    /// The coordinate systems its thread converted through ([`crate::PendingRun::crs_converted`]).
+    crs_converted: Vec<(String, String)>,
+    /// And those it asked for ([`crate::PendingRun::crs_used`]).
+    crs_used: Vec<(String, String)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -724,13 +732,21 @@ impl ToolRun {
         let spec = pin.spec();
         let name = spec.name;
         if let Err(e) = continuation.check() {
-            return ToolDone { inputs: Vec::new(), result: Err(e), full_ids: FullIds::new() };
+            return ToolDone {
+                inputs: Vec::new(),
+                result: Err(e),
+                full_ids: FullIds::new(),
+                crs_converted: Vec::new(),
+                crs_used: Vec::new(),
+            };
         }
         if control.is_cancelled() {
             return ToolDone {
                 inputs: Vec::new(),
                 result: Err(format!("{name} was cancelled before it started")),
                 full_ids: FullIds::new(),
+                crs_converted: Vec::new(),
+                crs_used: Vec::new(),
             };
         }
         // Reading and converting the inputs stops on Cancel too, as the tool does: the
@@ -741,33 +757,60 @@ impl ToolRun {
         let still = std::sync::Arc::new(move || current.check().is_ok()) as crate::render::rustgis_tiles::cache::Still;
         // A bug in reading the inputs, like one in a tool, must not take the app down.
         let mut done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::render::rustgis_tiles::cache::with_still(still, || {
-                let inputs = match inputs_of(snap, Some(spec), &params, tiled_for(&pin)) {
-                    Ok(inputs) => inputs,
-                    // A Cancel while the inputs are read names the tool, as one while it runs does.
-                    Err(_) if control.is_cancelled() => {
-                        let result = Err(format!("{name} was cancelled while it read its inputs"));
-                        return ToolDone { inputs: Vec::new(), result, full_ids: FullIds::new() };
+            rustgis_data::raster::crs::on_worker(|| {
+                crate::render::rustgis_tiles::cache::with_still(still, || {
+                    let inputs = match inputs_of(snap, Some(spec), &params, tiled_for(&pin)) {
+                        Ok(inputs) => inputs,
+                        // A Cancel while the inputs are read names the tool, as one while it runs does.
+                        Err(_) if control.is_cancelled() => {
+                            let result = Err(format!("{name} was cancelled while it read its inputs"));
+                            return ToolDone {
+                                inputs: Vec::new(),
+                                result,
+                                full_ids: FullIds::new(),
+                                crs_converted: Vec::new(),
+                                crs_used: Vec::new(),
+                            };
+                        }
+                        Err(e) => {
+                            return ToolDone {
+                                inputs: Vec::new(),
+                                result: Err(e),
+                                full_ids: FullIds::new(),
+                                crs_converted: Vec::new(),
+                                crs_used: Vec::new(),
+                            };
+                        }
+                    };
+                    let mut result = pin.run(&inputs, &params, control, &|| continuation.check());
+                    if let Ok(r) = &mut result {
+                        r.messages.extend(inputs.messages.iter().cloned());
+                        r.losses.extend(inputs.losses.iter().cloned());
                     }
-                    Err(e) => return ToolDone { inputs: Vec::new(), result: Err(e), full_ids: FullIds::new() },
-                };
-                let mut result = pin.run(&inputs, &params, control, &|| continuation.check());
-                if let Ok(r) = &mut result {
-                    r.messages.extend(inputs.messages.iter().cloned());
-                    r.losses.extend(inputs.losses.iter().cloned());
-                }
-                if let Err(e) = result.as_mut().map_or(Ok(()), |r| inputs.hold_results(r)) {
-                    result = Err(e);
-                }
-                ToolDone { inputs: Vec::new(), result, full_ids: full_ids(&inputs.loaded) }
+                    if let Err(e) = result.as_mut().map_or(Ok(()), |r| inputs.hold_results(r)) {
+                        result = Err(e);
+                    }
+                    ToolDone {
+                        inputs: Vec::new(),
+                        result,
+                        full_ids: full_ids(&inputs.loaded),
+                        crs_converted: Vec::new(),
+                        crs_used: Vec::new(),
+                    }
+                })
             })
         }))
         .unwrap_or_else(|payload| ToolDone {
             inputs: Vec::new(),
             result: Err(crate::bug(name, payload.as_ref())),
             full_ids: FullIds::new(),
+            crs_converted: Vec::new(),
+            crs_used: Vec::new(),
         });
         done.inputs = captured.as_ref().map_or_else(Vec::new, rustgis_data::provenance::Capture::inputs);
+        // What it converted through on this thread, for the loss of `gp.finish` that applies it.
+        done.crs_converted = rustgis_data::raster::crs::take_approximated();
+        done.crs_used = rustgis_data::raster::crs::take_used();
         done
     }
 }
@@ -840,6 +883,8 @@ pub fn tool_complete(s: &mut Session, id: u64, done: ToolDone) -> Result<(), Str
     complete(s, id, done.result, Some(done.full_ids))?;
     if let Some(run) = s.pending.iter_mut().find(|run| run.id == id) {
         run.inputs = done.inputs;
+        run.crs_converted = done.crs_converted;
+        run.crs_used = done.crs_used;
     }
     Ok(())
 }
@@ -859,6 +904,10 @@ pub(crate) struct ToolAhead {
     millis: u64,
     /// Runtime identities of successfully installed outputs on the worker, in return order.
     grid_outputs: Vec<rustgis_map::Layer>,
+    /// The coordinate systems the run converted through, for the loss of the run that takes it.
+    crs_converted: Vec<(String, String)>,
+    /// And those it asked for, as a background run's (`crate::PendingRun::crs_used`).
+    crs_used: Vec<(String, String)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1301,6 +1350,10 @@ fn finish(s: &mut Session, p: &Value) -> CmdResult {
     s.check_gp_finish(&s.pending[i].continuation, landing(&s.pending[i].result))?;
     let r = s.pending.remove(i);
     rustgis_data::provenance::record(r.inputs.clone());
+    // What its thread converted through is this command's: said after it, as the loss of a
+    // missing datum grid said before.
+    s.crs_converted_elsewhere.extend(r.crs_converted.iter().cloned());
+    s.crs_used_elsewhere.extend(r.crs_used.iter().cloned());
     let c = r.continuation.clone();
     s.resume_gp(&c, landing(&r.result), |s| {
         apply(s, Ran { name: r.tool, id: r.tool_id, command: None, started: r.started }, r.params, r.result, r.millis)
@@ -2673,7 +2726,8 @@ fn env_rows(
             // the run says none is inside).
             let own = std::cell::OnceCell::new();
             let by_own = |g: &rustgis_data::Geometry| g.extent().intersects(own.get_or_init(|| ds.extent_from_lonlat(&e)));
-            let to_lonlat = ds.lonlat_conversion().ok();
+            // A test of each, the features kept as they are: not a missing grid's loss.
+            let to_lonlat = ds.lonlat_conversion().ok().map(rustgis_data::raster::Reprojection::unnoted);
             let meets = |g: &rustgis_data::Geometry| match &to_lonlat {
                 Some(to) if to.is_identity() => g.extent().intersects(&e),
                 Some(to) => Dataset::geometry_to_lonlat_by(to, g).map_or_else(|_| by_own(g), |g| g.extent().intersects(&e)),
@@ -3898,7 +3952,12 @@ pub(crate) fn execute(
     #[cfg(not(target_arch = "wasm32"))]
     let replayed_outputs = ran.as_mut().map(|tool| std::mem::take(&mut tool.grid_outputs));
     #[cfg(not(target_arch = "wasm32"))]
-    let ran = ran.map(|tool| (tool.result, tool.full_ids, tool.millis));
+    let ran = ran.map(|tool| {
+        // Converted on the copy's thread, the run taking it says them as its own.
+        s.crs_converted_elsewhere.extend(tool.crs_converted);
+        s.crs_used_elsewhere.extend(tool.crs_used);
+        (tool.result, tool.full_ids, tool.millis)
+    });
     #[cfg(target_arch = "wasm32")]
     let ran = None;
     let (mut res, ids, millis) = match ran {
@@ -3963,6 +4022,11 @@ pub(crate) fn execute(
             let millis = now_ms().saturating_sub(t0);
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(read), Some(Ahead::Recording(ran))) = (read, &mut s.tools_ahead) {
+                // Kept for the run that takes it, and still this command's on the copy.
+                let crs_converted = rustgis_data::raster::crs::take_approximated();
+                s.crs_converted_elsewhere.extend(crs_converted.iter().cloned());
+                let crs_used = rustgis_data::raster::crs::take_used();
+                s.crs_used_elsewhere.extend(crs_used.iter().cloned());
                 ran.push(RanAhead::Tool(Box::new(ToolAhead {
                     pin: pin.clone(),
                     params: params.clone(),
@@ -3972,6 +4036,8 @@ pub(crate) fn execute(
                     full_ids: ids.clone(),
                     millis,
                     grid_outputs: Vec::new(),
+                    crs_converted,
+                    crs_used,
                 })));
             }
             (res, ids, millis)

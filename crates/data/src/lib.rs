@@ -788,7 +788,8 @@ impl Dataset {
     /// looking at Cancel every 256 features; nothing while its coordinates are longitude/latitude
     /// or its system can't be converted (the map says that).
     pub fn kept_unplaced_notes(&self) -> std::result::Result<Vec<String>, String> {
-        let Ok(to) = self.lonlat_conversion() else { return Ok(Vec::new()) };
+        // A count, none kept: not a missing grid's loss ([`raster::Reprojection::unnoted`]).
+        let Ok(to) = self.lonlat_conversion().map(raster::Reprojection::unnoted) else { return Ok(Vec::new()) };
         if to.is_identity() {
             return Ok(Vec::new());
         }
@@ -1400,8 +1401,9 @@ impl Dataset {
     /// not the converted box of their box (which a projection's grid, turned and curved against
     /// longitude/latitude, makes larger). Their box itself while they are longitude/latitude;
     /// a place that can't be converted is left out; empty when its system can't be converted.
+    /// A measure, not data placed: not a missing grid's loss ([`raster::Reprojection::unnoted`]).
     pub fn lonlat_extent_of<'a>(&self, geometries: impl Iterator<Item = &'a Geometry>) -> Extent {
-        let Ok(to) = self.lonlat_conversion() else { return Extent::EMPTY };
+        let Ok(to) = self.lonlat_conversion().map(raster::Reprojection::unnoted) else { return Extent::EMPTY };
         if to.is_identity() {
             return geometries.fold(Extent::EMPTY, |e, g| e.union(&g.extent()));
         }
@@ -1537,7 +1539,8 @@ impl Dataset {
     /// `extent_from_lonlat`, it isn't refused. Empty when its system can't be converted, which
     /// longitude/latitude never fails to be (see [`Dataset::extent_to_lonlat`]).
     pub fn extent_from_lonlat(&self, e: &Extent) -> Extent {
-        match raster::Crs::LonLat.to(self.coord_crs()) {
+        // A box to ask with, not data placed: not a missing grid's loss.
+        match raster::Crs::LonLat.to(self.coord_crs()).map(raster::Reprojection::unnoted) {
             Ok(to) => to.extent(e),
             Err(_) => Extent::EMPTY,
         }

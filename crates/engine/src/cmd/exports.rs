@@ -50,6 +50,11 @@ pub struct Wrote {
     /// say which needed a missing datum grid (`Session::say_grid_notes`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) crs_used: Vec<(String, String)>,
+    /// The coordinate systems the worker thread converted coordinates through that a missing
+    /// datum grid placed then, as (definition, label), for the session to say
+    /// (`Session::note_grid_conversions`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) crs_converted: Vec<(String, String)>,
 }
 
 impl Wrote {
@@ -566,6 +571,8 @@ pub(crate) fn download_command(
         owner: None,
         #[cfg(not(target_arch = "wasm32"))]
         crs_used: Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        crs_converted: Vec::new(),
     };
     let mut out = match super::gp::queue_export(s, wrote) {
         Ok(out) => out,
@@ -778,6 +785,8 @@ pub(crate) fn drawn(
         owner: None,
         #[cfg(not(target_arch = "wasm32"))]
         crs_used: Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        crs_converted: Vec::new(),
     })
 }
 
@@ -914,19 +923,26 @@ impl ExportRun {
         let still = std::sync::Arc::new(move || current.check().is_ok());
         // A bug in a writer must not take the app down.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::render::rustgis_tiles::cache::with_still(still, || {
-                if uses_fonts(command) {
-                    rustgis_render::fonts::with_blocking_cjk_scan(|| written_under(name, control, work))
-                } else {
-                    written_under(name, control, work)
-                }
+            rustgis_data::raster::crs::on_worker(|| {
+                crate::render::rustgis_tiles::cache::with_still(still, || {
+                    if uses_fonts(command) {
+                        rustgis_render::fonts::with_blocking_cjk_scan(|| written_under(name, control, work))
+                    } else {
+                        written_under(name, control, work)
+                    }
+                })
             })
         }))
         .unwrap_or_else(|payload| {
             let incident = rustgis_data::incident::caught(payload.as_ref());
             Err(rustgis_data::incident::message(name, false, &incident.id))
         })
-        .map(|w| Wrote { owner: Some(owner), crs_used: rustgis_data::raster::crs::take_used(), ..w });
+        .map(|w| Wrote {
+            owner: Some(owner),
+            crs_used: rustgis_data::raster::crs::take_used(),
+            crs_converted: rustgis_data::raster::crs::take_approximated(),
+            ..w
+        });
         if let Some(inputs) = inputs {
             started.inputs.lock().unwrap_or_else(|e| e.into_inner()).extend(inputs.inputs());
         }
@@ -989,23 +1005,24 @@ fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, St
     let Started { command, params, at, start, owner, project, .. } = started;
     let before = s.diagnostic_source.replace(command);
     let mark = s.notice_mark();
+    let mut converted: Vec<(String, String)> = Vec::new();
     let landed: CmdResult = (|| {
         if let Ok(wrote) = &done {
+            s.crs_used_elsewhere.extend(wrote.crs_used.iter().cloned());
+            converted.extend(wrote.crs_converted.iter().cloned());
             let completed = wrote.owner.as_ref().ok_or("the export has no initiating authority")?;
             if !owner.same_run(completed) {
                 return Err("this export result belongs to another run".into());
             }
         }
         let written_path = done.as_ref().ok().and_then(|wrote| wrote.written_path.clone());
-        if let Ok(wrote) = &done {
-            s.crs_used_elsewhere.extend(wrote.crs_used.iter().cloned());
-        }
         let notes = done.as_ref().ok().map(Wrote::completion_notes).unwrap_or_default();
         s.finish_export(&owner, |s| done.and_then(|wrote| said(s, wrote)))
             .map_err(|why| completion_with_notes(command, written_path.as_deref(), &notes, why))?
     })();
     // The coordinate systems its worker used that needed a missing datum grid, as the command
     // run here says them after it.
+    s.note_grid_conversions(&converted);
     s.say_grid_notes();
     // Its failure said once, under the command, as `Session::run` says one.
     if let Err(e) = &landed {
@@ -1047,6 +1064,8 @@ mod tests {
                 owner: None,
                 #[cfg(not(target_arch = "wasm32"))]
                 crs_used: Vec::new(),
+                #[cfg(not(target_arch = "wasm32"))]
+                crs_converted: Vec::new(),
             })
         });
         let wrote = written_under("Export Raster", &control, work).unwrap();

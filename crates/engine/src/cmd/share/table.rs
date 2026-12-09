@@ -234,6 +234,8 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
             owner: None,
             #[cfg(not(target_arch = "wasm32"))]
             crs_used: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            crs_converted: Vec::new(),
         })
     }))
 }

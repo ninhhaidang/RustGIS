@@ -1787,7 +1787,8 @@ impl Reproject {
             None => Some(g.extent()),
             Some(t) => {
                 let mut box_ = Some(Extent::EMPTY);
-                g.for_each_coord(|c| match (t.to_lonlat(c).filter(|l| l.is_finite()), &mut box_) {
+                // Its box, to test against the request; the geometry is kept as held.
+                g.for_each_coord(|c| match (t.to_lonlat_unnoted(c).filter(|l| l.is_finite()), &mut box_) {
                     (Some(l), Some(b)) => b.expand(l),
                     _ => box_ = None,
                 });
@@ -1827,7 +1828,8 @@ impl Reproject {
     pub(crate) fn extent_to_lonlat(&self, e: &Extent) -> Extent {
         match &self.t {
             None => *e,
-            Some(t) => around(e, |c| t.to_lonlat(c)),
+            // A box, not data placed: not a missing grid's loss.
+            Some(t) => around(e, |c| t.to_lonlat_unnoted(c)),
         }
     }
 

@@ -662,7 +662,8 @@ fn convert_pass(file: &mut File, places: &[Place], t: &crate::raster::Transforme
             // every place that converts to a finite one, beyond longitude/latitude too; each
             // place converted once.
             let (mut all, mut e) = (true, Extent::EMPTY);
-            g.for_each_coord(|c| match t.to_lonlat(c).filter(|l| l.is_finite()) {
+            // Boxes and a count, the places kept as the file holds them: not a missing grid's loss.
+            g.for_each_coord(|c| match t.to_lonlat_unnoted(c).filter(|l| l.is_finite()) {
                 Some(l) => {
                     pass.extent.expand(l);
                     e.expand(l);

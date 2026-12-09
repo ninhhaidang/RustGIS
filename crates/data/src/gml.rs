@@ -800,7 +800,8 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
                 (Some((Some(t), _)), Some(g)) => {
                     let lonlat = std::cell::Cell::new(rustgis_geom::Extent::EMPTY);
                     let missing = std::cell::Cell::new(false);
-                    let kept = g.map_coords(&|c| match t.to_lonlat(c) {
+                    // Each place checked and kept as the file holds it: not a missing grid's loss.
+                    let kept = g.map_coords(&|c| match t.to_lonlat_unnoted(c) {
                         Some(l) if l.is_finite() => {
                             let mut b = lonlat.get();
                             b.expand(l);

@@ -2562,7 +2562,8 @@ pub(crate) fn is_epsg_or_crs84_name(name: &str) -> bool {
 pub(crate) fn places_lonlat_extent(g: &Geometry, t: &crate::raster::Transformer) -> Option<rustgis_geom::Extent> {
     let mut ok = true;
     let mut e = rustgis_geom::Extent::EMPTY;
-    g.for_each_coord(|c: Coord| match t.to_lonlat(c).filter(|l| l.is_finite()) {
+    // A check, none kept: not a missing grid's loss ([`crate::raster::Transformer::to_lonlat_unnoted`]).
+    g.for_each_coord(|c: Coord| match t.to_lonlat_unnoted(c).filter(|l| l.is_finite()) {
         Some(l) => e.expand(l),
         None => ok = false,
     });
@@ -8728,7 +8729,8 @@ pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>
             // they are held; for a projected one the degree count isn't read
             // (`coordinates_note_in`).
             let losses = if crs == Crs::LonLat {
-                let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
+                // Counts of what is written, not the writing: not a missing grid's loss.
+                let to = ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).map_err(DataError::of_conversion)?;
                 match csv_losses_in_lonlat(ds, &to)? {
                     (losses, 0) => losses,
                     // A place that can't be given there (written without its geometry, and said
@@ -8790,7 +8792,8 @@ pub fn export_losses_notes_in_lonlat(ds: &Dataset, ext: &str, name_field: Option
     if export_loss_kind(ext) != Losses::Csv {
         return export_losses_notes(ds, ext, name_field, target);
     }
-    let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
+    // Counts of what is written, not the writing: not a missing grid's loss.
+    let to = ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).map_err(DataError::of_conversion)?;
     let (losses, _) = csv_losses_in_lonlat(ds, &to)?;
     let mut notes = csv_notes(&losses, &ds.fields, target, Crs::LonLat);
     notes.extend(text_losses_written(ds, ext, name_field)?.notes(&ds.fields, target));
@@ -8802,8 +8805,9 @@ pub fn export_losses_notes_in_lonlat(ds: &Dataset, ext: &str, name_field: Option
 /// puts them: a run of features' geometry converted at a time (no copy of the layer), one with a place
 /// that can't be given there without its geometry, as it is written.
 fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Result<TextLosses> {
+    // Counts of what is written, not the writing: not a missing grid's loss.
     let to = if matches!(export_loss_kind(ext), Losses::Kml | Losses::Gpx) {
-        Some(ds.lonlat_conversion().map_err(DataError::of_conversion)?)
+        Some(ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).map_err(DataError::of_conversion)?)
     } else {
         None
     };
@@ -8969,7 +8973,8 @@ impl XmlLosses {
 /// system whose place can't be given there.
 /// One pass over the features, looking at Cancel between them.
 fn written_with_geometry(ds: &Dataset) -> Result<Vec<bool>> {
-    let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
+    // A check of each, none kept: not a missing grid's loss.
+    let to = ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).map_err(DataError::of_conversion)?;
     let to = (!to.is_identity()).then_some(to);
     ds.features
         .rows()

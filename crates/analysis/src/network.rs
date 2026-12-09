@@ -1196,7 +1196,8 @@ pub fn within_report(ds: &Dataset, rows: &[usize], at: Coord, radius_m: f64) -> 
     }
     // Nothing reached when its system can't be converted, which longitude/latitude never fails to
     // be (`Dataset::coord_crs`).
-    let Ok(lonlat) = ds.lonlat_conversion() else { return WithinReport::default() };
+    // A search, its features kept as they are: not a missing grid's loss.
+    let Ok(lonlat) = ds.lonlat_conversion().map(rustgis_data::raster::Reprojection::unnoted) else { return WithinReport::default() };
     let m = rustgis_geom::lonlat_to_merc(at);
     let k = radius_scale(at);
     let polar_point = at.y.abs() > MAX_LAT;

@@ -445,6 +445,9 @@ pub struct Made {
     /// The file the work wrote, put in its place as the raster is added: a run cancelled or
     /// abandoned before then leaves the file there as it was.
     staged: Option<(rustgis_data::io::StagedWrite, Vec<String>)>,
+    /// Coordinate systems used and approximated on the worker thread, carried back to the landing command.
+    crs_used: Vec<(String, String)>,
+    crs_converted: Vec<(String, String)>,
 }
 
 impl Made {
@@ -526,7 +529,18 @@ pub(crate) fn made_noted(
 
 /// A layer made (styled, say), to be added as `name`.
 pub(crate) fn made_layer(name: String, layer: rustgis_map::RasterLayer, extra: Option<Value>, then: Option<Then>) -> Made {
-    Made { name, layer, extra, then, ran: None, continuation: None, inputs: Vec::new(), staged: None }
+    Made {
+        name,
+        layer,
+        extra,
+        then,
+        ran: None,
+        continuation: None,
+        inputs: Vec::new(),
+        staged: None,
+        crs_used: Vec::new(),
+        crs_converted: Vec::new(),
+    }
 }
 
 /// Adds a made raster as a layer: the command's answer is the layer's (its id, size and bands) and
@@ -664,6 +678,8 @@ pub(crate) fn made_or_ran(s: &mut Session, p: &Value, command: &str) -> CmdResul
         let c = s.raster_results[at].1.continuation.clone().ok_or("the raster has no initiating authority")?;
         s.continuation_owner(&c)?;
         let (_, m) = s.raster_results.remove(at);
+        s.crs_used_elsewhere.extend(m.crs_used.iter().cloned());
+        s.crs_converted_elsewhere.extend(m.crs_converted.iter().cloned());
         return s.resume(&c, |s| add_made(s, m))?;
     }
     let owner = s.continuation()?;
@@ -704,19 +720,27 @@ impl RasterRun {
         let current = continuation.clone();
         let still = std::sync::Arc::new(move || current.check().is_ok()) as crate::render::rustgis_tiles::cache::Still;
         // A bug in the work, as one in a tool, must not take the app down.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::render::rustgis_tiles::cache::with_still(still, || {
-                rustgis_analysis::run_under(name, control, || reading_files(name, work))
+        let _ = rustgis_data::raster::crs::take_used();
+        let _ = rustgis_data::raster::crs::take_approximated();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rustgis_data::raster::crs::on_worker(|| {
+                crate::render::rustgis_tiles::cache::with_still(still, || {
+                    rustgis_analysis::run_under(name, control, || reading_files(name, work))
+                })
             })
         }))
         .unwrap_or_else(|payload| {
             let incident = rustgis_data::incident::caught(payload.as_ref());
             Err(rustgis_data::incident::message(name, false, &incident.id))
-        })
-        .map(|m| Made {
+        });
+        let crs_used = rustgis_data::raster::crs::take_used();
+        let crs_converted = rustgis_data::raster::crs::take_approximated();
+        result.map(|m| Made {
             ran: Some((name, map)),
             continuation: Some(continuation),
             inputs: inputs.as_ref().map_or_else(Vec::new, rustgis_data::provenance::Capture::inputs),
+            crs_used,
+            crs_converted,
             ..m
         })
     }
@@ -2968,6 +2992,8 @@ pub(crate) fn convert_work(s: &Session, p: &Value) -> Result<super::exports::Wor
             owner: None,
             #[cfg(not(target_arch = "wasm32"))]
             crs_used: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            crs_converted: Vec::new(),
         })
     }))
 }

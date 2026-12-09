@@ -608,7 +608,8 @@ impl Projector {
         let esri = esri_wkt_of(&def, &label);
         // Noted as used, so a background export of a map drawn in it says its missing grid: under
         // the key its transformer is kept by ([`transformer_key`]).
-        rustgis_data::raster::crs::note_used(&transformer_key(&def, &label), || label.to_string());
+        let key = transformer_key(&def, &label);
+        rustgis_data::raster::crs::note_used(&key, || label.to_string());
         let crs = match (epsg, esri) {
             (Some(c), _) => Some(Crs::Epsg(c)),
             (None, Some(_)) => {
@@ -616,16 +617,16 @@ impl Projector {
             }
             (None, None) => None,
         };
-        let t = match (epsg, esri) {
+        let engine = match (epsg, esri) {
             // Without the code its error already starts with.
             (Some(c), _) => rustgis_data::raster::Crs::Epsg(c)
                 .transformer()
                 .map_err(|e| e.strip_prefix(&format!("{label}: ")).unwrap_or(&e).to_string()),
-            (None, Some(wkt)) => rustgis_data::raster::crs::transformer_of_wkt(wkt),
-            (None, None) => rustgis_data::raster::crs::transformer_of(&def),
+            (None, Some(wkt)) => rustgis_data::raster::crs::transformer_of_wkt(wkt).map(|t| t.marked(&key, || label.to_string())),
+            (None, None) => rustgis_data::raster::crs::transformer_of(&def).map(|t| t.marked(&key, || label.to_string())),
         }
         .map_err(|e| refusal(code, proj, &e))?;
-        let params = t.params().cloned();
+        let params = engine.params().cloned();
         let to_meter = params.as_ref().map_or(1.0, |p| p.to_meter);
         // The prime and central meridians the projection is computed with, so the area of use,
         // the edge and the projection all agree.
@@ -634,9 +635,24 @@ impl Projector {
         let lon0 = params.as_ref().map_or(0.0, |p| finite(p.lon_0)) + pm;
         let lat0 = params.as_ref().map_or(0.0, |p| finite(p.lat_0));
         let domain = Domain::of(preset, &def, (lon0, lat0), pm);
-        let engine = t;
         let to_meter = if to_meter.is_finite() && to_meter > 0.0 { to_meter } else { 1.0 };
         Ok(Projector { engine, to_meter, domain, lon0, edge: std::sync::OnceLock::new(), crs })
+    }
+
+    /// This projector, its conversions not noted: for camera positioning rather than placing data.
+    pub fn unnoted(&self) -> Projector {
+        let edge = std::sync::OnceLock::new();
+        if let Some(e) = self.edge.get() {
+            let _ = edge.set(*e);
+        }
+        Projector {
+            engine: self.engine.clone().unnoted(),
+            to_meter: self.to_meter,
+            domain: self.domain,
+            lon0: self.lon0,
+            edge,
+            crs: self.crs,
+        }
     }
 
     /// The central meridian, in WGS84 longitudes, of a projection that shows the whole world: the
@@ -843,6 +859,15 @@ impl Flat {
             }
         }
         Ok(())
+    }
+
+    /// This projection, its conversions not noted: for camera positioning (`Map::fit_lonlat`,
+    /// `place_at`) rather than placing data onto the map.
+    pub fn unnoted(&self) -> Flat {
+        match self {
+            Flat::Mercator => Flat::Mercator,
+            Flat::Custom(p) => Flat::Custom(std::sync::Arc::new(p.unnoted())),
+        }
     }
 
     /// A longitude/latitude geometry in map coordinates, for drawing. Under a world projection it

@@ -135,9 +135,17 @@ pub(crate) fn for_each_row<T: Send, S>(
             }
         })
     };
+    let worker = rustgis_data::raster::crs::worker_scope();
     std::thread::scope(|scope| {
-        let others: Vec<_> =
-            (1..threads).filter_map(|_| std::thread::Builder::new().stack_size(STACK_BYTES).spawn_scoped(scope, work).ok()).collect();
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                let worker = worker.clone();
+                std::thread::Builder::new()
+                    .stack_size(STACK_BYTES)
+                    .spawn_scoped(scope, move || rustgis_data::raster::crs::with_worker_scope(&worker, work))
+                    .ok()
+            })
+            .collect();
         work();
         for h in others {
             if let Err(e) = h.join() {
@@ -258,9 +266,17 @@ fn try_map_by<S, R: Send, E: Send + From<Cancelled>>(
     };
 
     let mut parts = Vec::with_capacity(threads);
+    let worker = rustgis_data::raster::crs::worker_scope();
     std::thread::scope(|scope| {
-        let others: Vec<_> =
-            (1..threads).filter_map(|_| std::thread::Builder::new().stack_size(STACK_BYTES).spawn_scoped(scope, work).ok()).collect();
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                let worker = worker.clone();
+                std::thread::Builder::new()
+                    .stack_size(STACK_BYTES)
+                    .spawn_scoped(scope, move || rustgis_data::raster::crs::with_worker_scope(&worker, work))
+                    .ok()
+            })
+            .collect();
         parts.push(work());
         for h in others {
             // The worker's panic, raised again here as a serial run would raise it, for
