@@ -224,8 +224,8 @@ loss_codes! {
     DroppedEffect => (
         "dropped.effect",
         Dropped,
-        "A layer's drop shadow or outer glow was left out of a drawing, in whole or in part, because there wasn't memory for it, or because a tilted view's extrusions cast none of it.",
-        "Export a smaller map or page, or draw a smaller view, which may leave memory for it. In a tilted view, set the tilt to 0: a view with no tilt casts the effect under the extruded layer.",
+        "A layer's drop shadow or outer glow was left out of a drawing, in whole or in part, because there wasn't memory for it, because a tilted view's extrusions cast none of it, or because a shadow's offset moved it mostly outside the layer's legend rows.",
+        "Export a smaller map or page, or draw a smaller view, which may leave memory for it. In a tilted view, set the tilt to 0: a view with no tilt casts the effect under the extruded layer. In a legend, a taller legend patch or a smaller shadow offset may show it.",
     ),
     DroppedOffPage => (
         "dropped.off-page",

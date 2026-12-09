@@ -1782,7 +1782,8 @@ pub(super) fn legend_column(
             }
             LegendRow::Sizes(l, block) => nested::draw(
                 pm,
-                (r.x() + swatch_in, y, sw),
+                // Its room left of the column: its indent and what lies left of the column.
+                (r.x() + swatch_in, y, sw, lead + swatch_in),
                 (l, block.as_slice()),
                 (map.layer_opacity(l), opts.scale),
                 (size, text),

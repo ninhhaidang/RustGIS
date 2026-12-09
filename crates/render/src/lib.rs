@@ -11229,7 +11229,7 @@ const SAME_PLACE: f32 = 1.0;
 const PICTURE_MARKER_MAX_PX: f32 = 1e5;
 
 /// Whether a marker has no shape to draw: a space no font here shapes (`marker_path`).
-fn blank_marker(marker: Marker) -> bool {
+pub(crate) fn blank_marker(marker: Marker) -> bool {
     matches!(marker, Marker::Char(g) if g.ch.is_whitespace() && glyphs::shape(g).is_none())
 }
 

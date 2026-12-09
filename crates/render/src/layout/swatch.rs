@@ -11,7 +11,8 @@ use rustgis_map::layout::LegendPatchShape;
 /// right, in pixels) its row leaves empty: left, its indent and what lies left of its column, none
 /// at the legend's edge; right, the gap before its text. Stacked, see-through (`opacity`), grown
 /// with the layer's reference scale at 1:`scale` or reaching past that, it is composited as one and
-/// cut there.
+/// cut there. A layer's drop shadow and outer glow ([`beneath`]) are cast under any swatch, a
+/// point's too, and it is then cut to its row and that room alike.
 pub(super) fn swatch(
     pm: &mut Canvas,
     (x, y, w, h): (f32, f32, f32, f32),
@@ -23,6 +24,41 @@ pub(super) fn swatch(
 ) {
     let gt = l.geometry_type();
     let k = l.size_factor(scale);
+    let plain = if gt == GeometryType::Polyline { strokes.is_empty() } else { fills.is_empty() };
+    if let Some(b) = beneath(l, opacity) {
+        // Cast as the map casts them, at the swatch's own scale, and cut with it.
+        let (lo, hi) = (x - lead, x + w + gap);
+        let ink = if gt == GeometryType::Point {
+            let (r, (cx, cy)) = (point_marks::reach(s, strokes) * ppp * k, (x + w / 2.0, y + h / 2.0));
+            Rect::from_ltrb(cx - r, cy - r, cx + r, cy + r)
+        } else {
+            swatch_ink((x, y, w, h), gt, (s, strokes, fills), (across, ppp * k))
+        };
+        let mut capped = false;
+        let cast = composited(pm, (lo, y, hi - lo, h), opacity, |c, (cl, ct)| {
+            // Said only of a row that shows, as its marks are. A swatch that shows no ink casts no
+            // shadow: none of it is cut off.
+            say_past_row(l, b, ink.filter(|_| shows_ink(gt, s, strokes, fills)), (lo, y, hi - lo, h), ppp * k);
+            let cell = (x - cl, y - ct, w, h);
+            if gt == GeometryType::Point {
+                draw_point(c, (x + w / 2.0 - cl, y + h / 2.0 - ct), s, strokes, ppp * k);
+            } else if plain {
+                flat_swatch(c, cell, gt, s, (across, ppp * k));
+            } else {
+                capped = stacked_swatch(c, cell, l, (s, strokes, fills), (ppp, across), k);
+            }
+            cast_beneath(c, l, b, ppp * k);
+        });
+        if cast {
+            // A line's marks left out, said as below (its opacity is above 0 here).
+            if capped {
+                crate::approximations::marks_capped();
+            }
+            return;
+        }
+        // No picture to cast them in: the swatch alone, as without them, and said.
+        crate::approximations::legend_shadow_left_out(&l.name, b.what());
+    }
     if gt == GeometryType::Point {
         point_swatch(pm, (x, y, w, h), (s, strokes), opacity, ppp * k);
         return;
@@ -31,7 +67,6 @@ pub(super) fn swatch(
     // or shifted off it, doesn't paint over the rows beside it (#2518), and at its sides to the room
     // its row leaves empty, so it doesn't paint over its label, the column before or past the
     // legend's edge; within those it keeps its ink, as wide as the map draws it (#2581).
-    let plain = if gt == GeometryType::Polyline { strokes.is_empty() } else { fills.is_empty() };
     let ink = swatch_ink((x, y, w, h), gt, (s, strokes, fills), (across, ppp * k));
     let (lo, hi) = (x - lead, x + w + gap);
     let within = ink.is_none_or(|b| b.top() >= y - 0.01 && b.bottom() <= y + h + 0.01 && b.left() >= lo - 0.01 && b.right() <= hi + 0.01);
@@ -54,6 +89,70 @@ pub(super) fn swatch(
     // to nothing.
     if capped && opacity > 0.0 {
         crate::approximations::marks_capped();
+    }
+}
+
+/// The drop shadow and outer glow (#3734) layer `l`'s legend swatches cast at the layer's
+/// `opacity`, as the map casts them under the layer: those that show, none for a raster or a layer
+/// of no opacity (which the map draws without them).
+pub(super) fn beneath(l: &rustgis_map::Layer, opacity: f32) -> Option<crate::shadow::Beneath> {
+    if l.raster.is_some() || opacity <= 0.0 {
+        return None;
+    }
+    crate::shadow::Beneath::of(l.shadow, l.glow)
+}
+
+/// Casts `b` under what a swatch's picture `c` holds, `ppp` pixels a point (the swatch's own, its
+/// layer's reference scale included), from its own drawing as the map casts it
+/// ([`crate::shadow::under`]); said when the pictures it needs can't be allocated.
+pub(super) fn cast_beneath(c: &mut Canvas, l: &rustgis_map::Layer, b: crate::shadow::Beneath, ppp: f32) {
+    if !crate::shadow::under(c, b, ppp) {
+        crate::approximations::legend_shadow_left_out(&l.name, b.what());
+    }
+}
+
+/// Says when `b`'s drop shadow falls mostly outside the box (`x`, `y`, `w`, `h`) its swatch is cut
+/// to: its offset, `ppp` pixels a point, moves less than half of the swatch's `ink` within it. What
+/// falls within is still drawn. A glow, cast round the ink, isn't moved off it, though its row may
+/// cut it.
+pub(super) fn say_past_row(
+    l: &rustgis_map::Layer,
+    b: crate::shadow::Beneath,
+    ink: Option<Rect>,
+    (x, y, w, h): (f32, f32, f32, f32),
+    ppp: f32,
+) {
+    let (Some(s), Some(ink)) = (b.shadow, ink) else { return };
+    let s = s.drawn();
+    let (dx, dy) = (s.dx as f32 * ppp, s.dy as f32 * ppp);
+    // Half a pixel round it, so that a line's ink, as thin as a pixel, still has an area.
+    let (l0, t0, r0, b0) = (ink.left() + dx - 0.5, ink.top() + dy - 0.5, ink.right() + dx + 0.5, ink.bottom() + dy + 0.5);
+    let within = (r0.min(x + w) - l0.max(x)).max(0.0) * (b0.min(y + h) - t0.max(y)).max(0.0);
+    if within < (r0 - l0) * (b0 - t0) / 2.0 {
+        crate::approximations::legend_shadow_past_row(&l.name);
+    }
+}
+
+/// Whether a swatch of `s`, with its stacked `strokes` and `fills`, shows any ink, as it is drawn:
+/// a point's marks that have ink ([`point_marks::ink_reach`]); a line's or a plain area's outline
+/// with some alpha, whatever its width (a line is stroked at least a hairline, an area's outline
+/// at least half a point); a plain area's fill; a stacked area's fills that draw
+/// ([`rustgis_map::fills::FillLayer::draws`]), or its outline with some alpha and some width. A
+/// line's stack of strokes counts as showing; an area's isn't drawn, so it doesn't count. One that
+/// shows none casts no shadow, so [`say_past_row`] has nothing to say of it.
+pub(super) fn shows_ink(
+    gt: GeometryType,
+    s: &rustgis_map::Symbol,
+    strokes: &[rustgis_map::LineStroke],
+    fills: &[rustgis_map::fills::FillLayer],
+) -> bool {
+    let outline = s.stroke.a() > 0;
+    match gt {
+        GeometryType::Point => point_marks::ink_reach(s, strokes).is_some(),
+        GeometryType::Polyline => !strokes.is_empty() || outline,
+        // An area's stacked strokes aren't drawn ([`flat_swatch`], [`stacked_swatch`], as on the map).
+        _ if fills.is_empty() => outline || s.fill.a() > 0,
+        _ => (outline && s.stroke_width > 0.0) || fills.iter().any(|f| f.draws(s.fill)),
     }
 }
 
@@ -87,7 +186,11 @@ pub(super) fn swatch_ink(
         .filter_map(|st| {
             let (c, w) = st.resolve(s);
             let w = if w.is_finite() { w.max(0.0) } else { 0.0 };
-            if st.markers.is_some() {
+            if let Some(m) = &st.markers {
+                // Marks the map skips (no colour, no outline) put no ink.
+                if !crate::line_markers::shows(m, c, w) {
+                    return None;
+                }
                 let r = crate::line_markers::reach(std::slice::from_ref(st), w) * wppp;
                 return Rect::from_ltrb(b.left() - r, b.top() - r, b.right() + r, b.bottom() + r);
             }
@@ -313,14 +416,21 @@ pub(super) fn point_swatch(
     composited(pm, (x, y, w, h), opacity, |c, (left, top)| draw_point(c, (cx - left, cy - top), s, strokes, ppp));
 }
 
-/// Draws by `draw` into a picture of the box (`x`, `y`, `w`, `h`), no larger than the page, and
-/// composites it as one at `opacity`, cut to the box. `draw` gets the picture and where its corner
-/// sits on the canvas, in pixels. A box wholly off the canvas isn't drawn.
-pub(super) fn composited(pm: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), opacity: f32, draw: impl FnOnce(&mut Canvas, (f32, f32))) {
+/// Draws by `draw` into a picture of the box (`x`, `y`, `w`, `h`), no larger than the room the
+/// canvas leaves past its corner, and composites it as one at `opacity`, cut to the box. `draw`
+/// gets the picture and where its corner sits on the canvas, in pixels. A box wholly off the canvas,
+/// covering no pixel or not finite isn't drawn, and needs no picture: true, as when it is drawn. False when
+/// the picture couldn't be allocated, and nothing is drawn.
+pub(super) fn composited(
+    pm: &mut Canvas,
+    (x, y, w, h): (f32, f32, f32, f32),
+    opacity: f32,
+    draw: impl FnOnce(&mut Canvas, (f32, f32)),
+) -> bool {
     // A box wholly off the canvas shows nothing: not drawn, so its marks left out aren't said as if
     // they showed (#4079).
     if x >= pm.width() as f32 || y >= pm.height() as f32 || x + w <= 0.0 || y + h <= 0.0 {
-        return;
+        return true;
     }
     // Kept on the canvas: a picture no larger than the room the canvas leaves past its corner then
     // covers all of it that shows, and no more, for marks past the canvas's edge not to count as
@@ -328,22 +438,26 @@ pub(super) fn composited(pm: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), op
     let (left, top) = (x.floor().max(0.0), y.floor().max(0.0));
     let (cw, ch) = (((x + w).ceil() - left) as u32, ((y + h).ceil() - top) as u32);
     let (cw, ch) = (cw.min(pm.width() - left as u32), ch.min(pm.height() - top as u32));
-    if let Some(mut picture) = pm.sub(cw, ch) {
-        draw(&mut picture, (left, top));
-        let Some(r) = Rect::from_xywh(x, y, w, h) else { return };
-        let clip = if picture.is_recording() {
-            // A recording keeps what lies past its picture's edge, so it is cut here, at the box.
-            Some(crate::vector::Clip { path: PathBuilder::from_rect(r), rule: FillRule::Winding, transform: Transform::identity() })
-        } else {
-            // Pixels are cut in the picture, by a mask its size rather than the page's.
-            if let Some(mut m) = Mask::new(cw, ch) {
-                m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, true, Transform::from_translate(-left, -top));
-                picture.pixels().apply_mask(&m);
-            }
-            None
-        };
-        pm.place(picture, Transform::from_translate(left, top), opacity, rustgis_map::effects::Blend::Normal, clip);
+    // A box of no size shows nothing: none is needed.
+    if cw == 0 || ch == 0 {
+        return true;
     }
+    let Some(r) = Rect::from_xywh(x, y, w, h) else { return true };
+    let Some(mut picture) = pm.sub(cw, ch) else { return false };
+    draw(&mut picture, (left, top));
+    let clip = if picture.is_recording() {
+        // A recording keeps what lies past its picture's edge, so it is cut here, at the box.
+        Some(crate::vector::Clip { path: PathBuilder::from_rect(r), rule: FillRule::Winding, transform: Transform::identity() })
+    } else {
+        // Pixels are cut in the picture, by a mask its size rather than the page's.
+        if let Some(mut m) = Mask::new(cw, ch) {
+            m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, true, Transform::from_translate(-left, -top));
+            picture.pixels().apply_mask(&m);
+        }
+        None
+    };
+    pm.place(picture, Transform::from_translate(left, top), opacity, rustgis_map::effects::Blend::Normal, clip);
+    true
 }
 
 #[cfg(test)]

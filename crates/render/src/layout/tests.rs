@@ -6,6 +6,7 @@ mod grid_halo;
 mod grid_labels_outside;
 mod grid_step_y;
 mod legend_breaks;
+mod legend_effects;
 mod legend_flush;
 mod legend_font;
 mod legend_halo;

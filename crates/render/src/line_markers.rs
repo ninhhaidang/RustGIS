@@ -297,12 +297,12 @@ pub(crate) enum Pass {
 /// edge where they cast its drop shadow or outer glow.
 #[expect(clippy::too_many_arguments, reason = "the marks, the stroke they come with and the pass they are drawn in")]
 pub(crate) fn draw(pm: &mut Canvas, runs: &[Run], m: &LineMarkers, color: Rgba, width: f32, offset: f32, ppp: f32, pass: Pass) -> bool {
+    if !shows(m, color, width) {
+        return false;
+    }
     let picture = drawn_picture(m);
     let outline = m.outline.filter(|c| c.a() > 0 && width > 0.0);
     let hash = matches!(m.mark, LineMark::Hash);
-    if picture.is_none() && ((hash && (width <= 0.0 || color.a() == 0)) || (!hash && color.a() == 0 && outline.is_none())) {
-        return false;
-    }
     let size = m.size.max(0.0) * ppp;
     // The mark at the origin, the line running along x: a marker, or a hash mark across it.
     let shape: Option<Path> = match m.mark {
@@ -399,6 +399,18 @@ pub(crate) fn reach(strokes: &[LineStroke], width: f32) -> f32 {
             }
         })
         .fold(0.0, f32::max)
+}
+
+/// Whether marks `m` of a stroke of `color`, `width` points wide, show anything as [`draw`] draws
+/// them: an image that decodes, a hash mark of some width and colour, or a marker with a shape
+/// (not a blank character, [`crate::blank_marker`]) and a fill or an outline that shows.
+pub(crate) fn shows(m: &LineMarkers, color: Rgba, width: f32) -> bool {
+    let outline = m.outline.is_some_and(|c| c.a() > 0 && width > 0.0);
+    drawn_picture(m).is_some()
+        || match m.mark {
+            LineMark::Hash => width > 0.0 && color.a() > 0,
+            LineMark::Marker(shape) => !crate::blank_marker(shape) && (color.a() > 0 || outline),
+        }
 }
 
 /// The image marks `m` draw, if they are images that decode (one that doesn't is drawn as a circle).

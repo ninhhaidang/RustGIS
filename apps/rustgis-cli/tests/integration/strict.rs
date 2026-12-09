@@ -210,3 +210,43 @@ fn a_strict_run_stops_at_an_export_that_leaves_a_shadow_out() {
     let (code, err, wrote) = run(0.0, &["--strict"]);
     assert_eq!((code, wrote), (Some(0), true), "no tilt: {err}");
 }
+
+/// A layout whose legend row has its layer's drop shadow moved mostly past it loses part of the
+/// effect: a strict run stops at the layout's export with `dropped.effect` (#4109), unless allowed.
+/// A shadow that stays within its row says no loss and passes.
+#[test]
+fn a_strict_run_stops_at_a_legend_that_cuts_a_shadow_off() {
+    let dir = TempDir(std::env::temp_dir().join(format!("rustgis-cli-strict-legend-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let png = dir.0.join("page.png");
+    let square = serde_json::json!({"type":"FeatureCollection", "features":[{"type":"Feature", "properties":{},
+        "geometry":{"type":"Polygon","coordinates":[[[0.0,0.0],[0.01,0.0],[0.01,0.01],[0.0,0.01],[0.0,0.0]]]}}]});
+    let add = format!("layer.addDataText={}", serde_json::json!({"fileName":"parks.geojson", "text":square.to_string()}));
+    let export = format!("layout.export={}", serde_json::json!({"path": png, "dpi": 72}));
+    let run = |dy: f64, strict: &[&str]| {
+        let _ = std::fs::remove_file(&png);
+        let shadow = format!("layer.shadow={}", serde_json::json!({"dx": 0, "dy": dy}));
+        let mut args = vec![
+            "--cmd",
+            &add,
+            "--cmd",
+            &shadow,
+            "--cmd",
+            // The "map" template has a frame and a legend of the map's layers.
+            r#"layout.new={"name":"Page","template":"map"}"#,
+            "--cmd",
+            &export,
+        ];
+        args.extend(strict);
+        let out = cli(&args);
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned(), png.exists())
+    };
+    let (code, err, wrote) = run(9.0, &["--strict"]);
+    assert_eq!((code, wrote), (Some(3), true), "the page is written, then the run stops: {err}");
+    assert!(err.contains("stopped after layout.export") && err.contains("dropped.effect (1 notice)"), "{err}");
+    let (code, err, wrote) = run(9.0, &["--strict", "--allow", "dropped.effect"]);
+    assert_eq!((code, wrote), (Some(0), true), "{err}");
+    assert!(err.contains("its drop shadow's offset moves it mostly outside its legend rows"), "an allowed loss is still said: {err}");
+    let (code, err, wrote) = run(2.0, &["--strict"]);
+    assert_eq!((code, wrote), (Some(0), true), "a shadow within its row: {err}");
+}

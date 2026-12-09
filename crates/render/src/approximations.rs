@@ -590,6 +590,31 @@ pub(crate) fn shadow_not_stood_up(name: &str, what: &str) {
     );
 }
 
+/// Layer `name`'s legend rows leave out its drop shadow or outer glow (#3734), `what`: the
+/// pictures they are cast with under a swatch couldn't be allocated. Said as a dropped effect
+/// (#4109), as the map's [`shadow_left_out`] is.
+pub(crate) fn legend_shadow_left_out(name: &str, what: &str) {
+    let isnt = if what.contains(" and ") { "aren't" } else { "isn't" };
+    note_loss(
+        format!(" legend shadow {name}"),
+        LossCode::DroppedEffect,
+        format!("{name}: its {what} {isnt} drawn in its legend rows, as there isn't memory for the pictures cast under their swatches"),
+    );
+}
+
+/// Layer `name`'s drop shadow (#3734) falls mostly outside a legend row of it: its offset moves
+/// more than half of the swatch's shape out of the room the row gives it. Said as a dropped effect
+/// (#4109): the rows cut off what they don't show of it.
+pub(crate) fn legend_shadow_past_row(name: &str) {
+    note_loss(
+        format!(" legend shadow past {name}"),
+        LossCode::DroppedEffect,
+        format!(
+            "{name}: its drop shadow's offset moves it mostly outside its legend rows, so a row shows only part of it or none; a taller legend patch or a smaller offset may show it"
+        ),
+    );
+}
+
 /// Layer `name`'s clusters or displaced groups (#882 piece 8c) left `n` of its points ungrouped,
 /// drawn alone at their own place, as a frame's grouping holds only as many as memory allows.
 pub(crate) fn grouping_left_out(name: &str, n: usize) {

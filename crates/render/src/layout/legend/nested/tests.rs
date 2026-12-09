@@ -299,7 +299,7 @@ fn every_mark_stands_on_the_base_and_its_leader_meets_its_top() {
                 crate::canvas::with_canvas(&mut pm, |c| {
                     draw(
                         c,
-                        (0.0, 0.0, 400.0),
+                        (0.0, 0.0, 400.0, 0.0),
                         (l, &block),
                         (opacity, 1e6),
                         (1.0, (super::super::Pass::Ink, Default::default(), 4.0)),

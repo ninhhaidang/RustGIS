@@ -205,7 +205,8 @@ For Japanese, Chinese or Korean, try Noto Sans CJK.
 ### `dropped.effect` { #dropped.effect }
 
 A layer's drop shadow or outer glow was left out of a drawing, in whole or in part, because there
-wasn't memory for it, or because a tilted view's extrusions cast none of it.
+wasn't memory for it, because a tilted view's extrusions cast none of it, or because a shadow's
+offset moved it mostly outside the layer's legend rows.
 
 **Where you see it:** drawing a map on screen, or anything that draws one (a map export, a layout,
 report or presentation, a preview, an animation or a shared item), with a layer that has a drop
@@ -216,11 +217,15 @@ shadow or an outer glow, when:
   its grid there, so that heat casts none;
 - the view is tilted and the layer's polygons are extruded: the extrusions stood up cast none of
   it, while the flat map under them draws it. This is said for such a layer whether or not its
-  extrusions are in view.
+  extrusions are in view;
+- a layout's legend has rows of the layer, and there isn't memory for the pictures a row casts the
+  effect with under its swatch, so the row draws its swatch without it;
+- a layout's legend has rows of the layer, and the shadow's offset moves the swatch's shape more
+  than half out of its row, so the row shows only part of the shadow or none.
 
 **What to do:** Export a smaller map or page, or draw a smaller view, which may leave memory for
 it. In a tilted view, set the tilt to 0: a view with no tilt casts the effect under the extruded
-layer.
+layer. In a legend, a taller legend patch or a smaller shadow offset may show it.
 
 ### `dropped.off-page` { #dropped.off-page }
 
