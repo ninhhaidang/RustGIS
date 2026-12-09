@@ -810,7 +810,9 @@ fn out_name(p: &Value, default: String) -> Result<String, String> {
 /// `gp.env`: sets what it's given of the geoprocessing environment (the extent, the projected
 /// system rasters are made in, the cell size in that system's units or in degrees), and answers
 /// the whole environment with this computer's memory limits. A system and cell size given together
-/// are both checked before either is set.
+/// are both checked before either is set. The extent is in longitude/latitude: four numbers that
+/// degrees can't hold are refused ([`rustgis_analysis::beyond_degrees`]); a view wider than a
+/// turn of longitude is the whole world's, and one panned past ±360 is cut there.
 fn environments(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(v) = p.get("extent") {
         let e = match v {
@@ -828,16 +830,30 @@ fn environments(s: &mut Session, p: &Value) -> CmdResult {
                         ll.expand(x);
                     }
                 }
+                // The view can show the world repeated (#4071). Wider than a turn of longitude it
+                // is the whole world's longitudes. Otherwise it stays where it is, as the tools
+                // compare longitudes without wrapping at ±180, cut only past ±360, where degrees
+                // end. Latitude stays within ±90, which an inverse may pass by its rounding
+                // tolerance.
+                if !ll.is_empty() {
+                    let (min_x, max_x) = if ll.width() > 360.0 { (-180.0, 180.0) } else { (ll.min_x.max(-360.0), ll.max_x.min(360.0)) };
+                    ll = Extent::new(min_x, ll.min_y.max(-90.0), max_x, ll.max_y.min(90.0));
+                }
                 Some(ll)
             }
             Value::String(t) if t == "full" => Some(s.map().full_extent()),
             Value::String(t) => Some(s.map().layer_by_name(t).map(|l| l.extent()).ok_or_else(|| format!("no layer '{t}'"))?),
             Value::Array(a) if a.len() == 4 => {
                 let n: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
-                match n.as_slice() {
-                    [a, b, c, d] if a < c && b < d => Some(Extent::new(*a, *b, *c, *d)),
+                let e = match n.as_slice() {
+                    [a, b, c, d] if a < c && b < d => Extent::new(*a, *b, *c, *d),
                     _ => return Err("extent is [minLon, minLat, maxLon, maxLat]".into()),
+                };
+                // Numbers in metres made the Geostatistical Wizard's grid far past the pole (#4071).
+                if rustgis_analysis::beyond_degrees(&e) {
+                    return Err(format!("extent is [minLon, minLat, maxLon, maxLat] in degrees ({})", rustgis_analysis::DEGREES_HOLD));
                 }
+                Some(e)
             }
             _ => return Err("extent is \"view\", \"full\", a layer name, four numbers or null".into()),
         };
@@ -2362,6 +2378,13 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
     };
     let crs_note = rustgis_analysis::in_its_units(p, crs, crs_note, &Extent::EMPTY, &[], &["cellSize"]);
     let env_extent = env.extent;
+    // One saved before `gp.env` refused it would make the grid far past the pole (#4071).
+    if env_extent.is_some_and(|e| rustgis_analysis::beyond_degrees(&e)) {
+        return Err(format!(
+            "the environment's extent is not in degrees ({}); if it was taken from a layer whose coordinates don't match its system (metres read as degrees), fix that layer with Define Projection first; then set it again with gp.env",
+            rustgis_analysis::DEGREES_HOLD
+        ));
+    }
     let given_cell = f(p, "cellSize").or(env.cell_in(crs));
     // The environment's cell sizes this run doesn't use are said: the projected one when the run is
     // in another system, the degree one when it isn't in degrees. Run in the environment's own

@@ -849,7 +849,18 @@ before `crs` was there; so does a layer read in a system that can't hold a raste
 geocentric one) or that this version can't project to, with a notice saying which. A script
 written when these tools worked in degrees is told: the notice names the extent, pixel size or range
 it gave, now read in the layer's units, and says when a given extent holds none of the points. Another geographic `crs` is refused, and points the system can't
-hold are left out and counted.
+hold are left out and counted. A raster made in degrees refuses an extent that degrees can't
+hold (a latitude past ±90, a longitude past ±360, or more than 360° across), such as one in
+metres given without `crs`; the error says to set `crs` to the extent's projected system. The
+environment's extent is in longitude and latitude (a layer's or the full extent is converted to
+them) and is held to the same limits: Environments refuses four numbers past them; a view
+showing the world repeated is taken as the whole world's longitudes when it is wider than a turn,
+or cut at ±360 when it is panned past them (the tools compare longitudes without wrapping at
+±180, so a view from 170 to 370 holds the features at 170 to 180, not those at -180 to -170); and the
+Geostatistical Wizard refuses an extent past them however it was set (one saved in an older
+project, for example), asking to set it again. A layer whose coordinates don't match its system,
+such as metres read as degrees, can give one too, and its points land in the wrong place wherever
+they are converted: fix its system with Define Projection, then set the environment's extent again.
 
 **Ordinary Kriging** (`kriging`) estimates both a value and its uncertainty. Set `input` and a
 numeric `field`, then choose a `model`: **Spherical** (default), **Exponential** or **Gaussian**.

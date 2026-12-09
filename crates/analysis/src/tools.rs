@@ -5448,14 +5448,7 @@ fn idw_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             // Points in a row span no area: give the grid some.
             if e.width() > 0.0 && e.height() > 0.0 { e } else { e.padded(0.05, min_pad(crs)) }
         }
-        t => {
-            // Every component must parse: dropping a bad one would shift the rest.
-            let v: Option<Vec<f64>> = t.split(',').map(|x| x.trim().parse().ok().filter(|x: &f64| x.is_finite())).collect();
-            let Some([x0, y0, x1, y1]) = v.as_deref().and_then(|v| <[f64; 4]>::try_from(v).ok()) else {
-                return Err("the extent is xmin,ymin,xmax,ymax".into());
-            };
-            Extent::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
-        }
+        t => interpolation_extent(t, crs)?,
     };
     // Defaults only when a value is not given: a bad one is refused, not replaced.
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()));
@@ -5491,6 +5484,35 @@ fn idw_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
 /// The losses an interpolated raster's notes give, such as cells past the range of 32-bit floats.
 fn raster_losses(r: &rustgis_data::raster::Raster) -> Vec<rustgis_data::loss::LossMessage> {
     r.lost.iter().filter_map(|n| n.loss.map(|code| rustgis_data::loss::LossMessage { code, text: n.text.clone() })).collect()
+}
+
+/// Whether `e`, read in degrees, holds what degrees can't: a latitude outside -90..90, a longitude
+/// outside -360..360, or more than 360 of longitude across. Such an extent is in other units, such
+/// as metres (#4071).
+pub fn beyond_degrees(e: &Extent) -> bool {
+    e.min_y < -90.0 || e.max_y > 90.0 || e.min_x < -360.0 || e.max_x > 360.0 || e.width() > 360.0
+}
+
+/// What an extent [`beyond_degrees`] is refused with.
+pub const DEGREES_HOLD: &str = "latitude within -90..90, longitude within -360..360 and at most 360 across";
+
+/// The extent IDW Interpolation and Ordinary Kriging are given, `t` (xmin,ymin,xmax,ymax in the
+/// units of `crs`, the system the raster is made in). Every component must parse: dropping a bad
+/// one would shift the rest. In degrees, an extent [`beyond_degrees`] is refused: it was made into
+/// a grid far past the pole, every cell near the points' mean, without a word (#4071).
+fn interpolation_extent(t: &str, crs: Crs) -> Result<Extent, String> {
+    let v: Option<Vec<f64>> = t.split(',').map(|x| x.trim().parse().ok().filter(|x: &f64| x.is_finite())).collect();
+    let Some([x0, y0, x1, y1]) = v.as_deref().and_then(|v| <[f64; 4]>::try_from(v).ok()) else {
+        return Err("the extent is xmin,ymin,xmax,ymax".into());
+    };
+    let e = Extent::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+    if crs.is_geographic() && beyond_degrees(&e) {
+        return Err(format!(
+            "the extent {t} is not in degrees ({DEGREES_HOLD}), the units of the system the raster is made in ({}); if it is in metres or feet, set crs to the projected system it is in (e.g. EPSG:32618)",
+            crs.label()
+        ));
+    }
+    Ok(e)
 }
 
 /// The automatic IDW cell size: 300 cells across the extent, coarsened until every cell weighing
@@ -5585,13 +5607,7 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
             pts.iter().for_each(|(c, _)| e.expand(*c));
             if e.width() > 0.0 && e.height() > 0.0 { e } else { e.padded(0.05, min_pad(crs)) }
         }
-        t => {
-            let v: Option<Vec<f64>> = t.split(',').map(|x| x.trim().parse().ok().filter(|x: &f64| x.is_finite())).collect();
-            let Some([x0, y0, x1, y1]) = v.as_deref().and_then(|v| <[f64; 4]>::try_from(v).ok()) else {
-                return Err("the extent is xmin,ymin,xmax,ymax".into());
-            };
-            Extent::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
-        }
+        t => interpolation_extent(t, crs)?,
     };
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()));
     let crs_note = in_its_units(p, crs, crs_note, &extent, &pts, &["extent", "pixelSize", "range"]);
@@ -13322,6 +13338,64 @@ mod tests {
                 r.losses
             );
             assert!(!r.messages.iter().any(|m| m.contains("was read in")), "{tool}: {:?}", r.messages);
+        }
+    }
+
+    /// #4071: points in degrees given an extent in metres without `crs` are refused, with the
+    /// system to set, rather than made into a raster on the North Pole holding their mean. The
+    /// same extent with that `crs`, and an extent in degrees, are made.
+    #[test]
+    fn an_extent_past_what_degrees_hold_is_refused_and_names_crs() {
+        let mut pts = Dataset::new("pts", GeometryType::Point, vec![Field::new("v", FieldType::Double)]);
+        for (x, y, v) in [(-43.94, -19.92, 6.0), (-42.54, -19.47, 9.0), (-46.87, -17.22, 16.0), (-43.62, -19.71, 33.0)] {
+            pts.push(Some(Geometry::Point(Coord::new(x, y))), vec![Value::Float(v)]);
+        }
+        pts.crs = Some(Crs::LonLat);
+        let m = Map(HashMap::from([("pts".to_string(), pts)]));
+        let raster = |tool: &str, p: &serde_json::Value| {
+            let r = crate::run(tool, &m, p).unwrap_or_else(|e| panic!("{tool} {p}: {e}"));
+            let Output::Layers(out) = r.output else { panic!("{tool}: expected layers") };
+            let Some(OutputLayer::Raster { file_name, bytes, .. }) = out.first() else { panic!("{tool}: expected a raster") };
+            rustgis_data::raster::read_bytes(file_name, bytes).unwrap_or_else(|e| panic!("{tool}: {e}"))
+        };
+        for tool in ["idwInterpolation", "kriging"] {
+            // IDW stays within the inputs' values; kriging's weights may reach a little past them.
+            let (least, most) = if tool == "kriging" { (0.0, 40.0) } else { (6.0, 33.0) };
+            let spread = |g: &rustgis_data::raster::Raster| {
+                let d = &g.bands[0].data;
+                let (lo, hi) = d.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+                assert!(lo >= least && hi <= most, "{tool}: {lo}..{hi}");
+                hi - lo
+            };
+            // The issue's run, with 10 km cells to keep the test quick.
+            let metres = serde_json::json!({"input": "pts", "field": "v", "extent": "5303000,7394000,6526000,8424000", "pixelSize": 10000});
+            let refusal = "the extent 5303000,7394000,6526000,8424000 is not in degrees (latitude within -90..90, longitude within -360..360 and at most 360 across), the units of the system the raster is made in (EPSG:4326); if it is in metres or feet, set crs to the projected system it is in (e.g. EPSG:32618)";
+            assert_eq!(crate::run(tool, &m, &metres).err().as_deref(), Some(refusal), "{tool}");
+            // So is it with degrees asked for.
+            let mut in_degrees = metres.clone();
+            in_degrees["crs"] = "EPSG:4326".into();
+            assert_eq!(crate::run(tool, &m, &in_degrees).err().as_deref(), Some(refusal), "{tool}: EPSG:4326");
+            let mut in_5880 = metres.clone();
+            in_5880["crs"] = "EPSG:5880".into();
+            let g = raster(tool, &in_5880);
+            assert_eq!((g.crs, g.width, g.height), (Crs::Epsg(5880), 123, 103), "{tool}");
+            assert!(spread(&g) > 1.0, "{tool}: the cells differ");
+            // An extent in degrees is made in degrees, as it was.
+            let g = raster(tool, &serde_json::json!({"input": "pts", "field": "v", "extent": "-47,-20.5,-42,-17", "pixelSize": 0.1}));
+            assert_eq!((g.crs, g.width, g.height), (Crs::LonLat, 50, 35), "{tool}");
+            assert!(spread(&g) > 1.0, "{tool}: the cells differ");
+            // The edges: the whole world, and a turn of longitude reaching a turn from Greenwich,
+            // are degrees; half a degree past a pole, past a turn from Greenwich, or wider than a
+            // turn is not.
+            for ok in ["-180,-90,180,90", "-360,-20,0,-17", "0,-20,360,-17"] {
+                let p = serde_json::json!({"input": "pts", "field": "v", "extent": ok, "pixelSize": 10});
+                assert_eq!(raster(tool, &p).crs, Crs::LonLat, "{tool}: {ok}");
+            }
+            for bad in ["-47,-20.5,-42,90.5", "-47,-90.5,-42,-17", "-360.5,-20,-42,-17", "-47,-20,360.5,-17", "-180.5,-20,180,-17"] {
+                let p = serde_json::json!({"input": "pts", "field": "v", "extent": bad, "pixelSize": 10});
+                let e = crate::run(tool, &m, &p).err().unwrap_or_default();
+                assert!(e.starts_with(&format!("the extent {bad} is not in degrees")), "{tool}: {bad}: {e}");
+            }
         }
     }
 
