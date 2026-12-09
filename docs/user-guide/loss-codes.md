@@ -389,6 +389,14 @@ A number or time was rounded to what the format or the field holds.
 
 **What to do:** Keep the source file where finer values matter, or write to a format that holds them (times finer than the format keeps, numbers past a dBase field's precision, or whole numbers past 2^53 in a decimal field).
 
+### `changed.grid-step` { #changed.grid-step }
+
+A map frame's graticule was drawn at a wider step than asked, because its step was too fine for the frame: it would have taken more than about 200 lines (400 across, for a step across of its own).
+
+**Where you see it:** drawing or exporting a layout whose map frame has a graticule with a fine **Interval** (`step`, or `stepY`) over a large extent.
+
+**What to do:** Give the graticule a larger step, or draw it over a smaller frame, to keep the step asked.
+
 ### `changed.position` { #changed.position }
 
 Positions were moved to fit the coordinate system they were written in, for example vertices beyond 85.05 degrees north or south in Web Mercator.

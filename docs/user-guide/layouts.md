@@ -433,7 +433,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   `layout.addElement={"kind":"grid","step":0.5,"style":"ticks","format":"dms","edges":["top","bottom","left","right"],"labelOrientation":"vertical"}`
   (given again, it changes only the options it names; `"stepY"` spaces the lines across, latitudes
   or northings, apart from `"step"`, which then spaces the ones up; 0 or null makes it the same as
-  `"step"` again, and a negative one is refused. A change of grid type clears both steps, as degrees and metres don't carry
+  `"step"` again, and a negative one is refused. A graticule draws at most 200 lines up and 400 across with a `"stepY"` (without one, the two share a budget of 400, and one step serves both); a step that would take more is widened to about 50 lines, each way over its own side of the frame with a `"stepY"` and over the longer side without, and a notice (`changed.grid-step`) says so, rather than the lines covering only the first part of the frame. A step that fits is left as it is. A change of grid type clears both steps, as degrees and metres don't carry
   over. An MGRS grid has one step: a stored step across is kept for when MGRS is off and not drawn
   while it is on, and giving `"stepY"` with MGRS is refused), or `layout.update` with
   `"grid": {…}` (`false` removes the grid). On a map on the globe the lines are drawn on the

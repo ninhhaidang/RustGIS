@@ -21,13 +21,13 @@ fn a_graticule_without_a_y_step_keeps_one_step_both_ways() {
 /// The lines across have a count of their own, not what the lines up leave of one.
 #[test]
 fn a_fine_step_up_leaves_the_lines_across_their_own_count() {
-    // 0.1° up is cut at 200 lines; 0.2° across is 201, all drawn.
-    assert_eq!(counts(&Grid { step: 0.1, step_y: Some(0.2), ..Grid::default() }), (200, 201));
-    // With no step across the two share the budget, as before: 400 lines in all.
-    assert_eq!(counts(&Grid { step: 0.1, ..Grid::default() }), (200, 200));
+    // 0.25° up is 161 lines; 0.125° across is 321, all drawn. (A step that would take 200 or more
+    // is widened, #4068, so the shared budget of 400 can't cut the lines across short any more.)
+    assert_eq!(counts(&Grid { step: 0.25, step_y: Some(0.125), ..Grid::default() }), (161, 321));
+    assert_eq!(counts(&Grid { step: 0.25, ..Grid::default() }), (161, 161));
     // A step across that isn't above zero is no step across, for the budget too.
-    assert_eq!(counts(&Grid { step: 0.1, step_y: Some(0.0), ..Grid::default() }), (200, 200));
-    assert_eq!(counts(&Grid { step: 0.1, step_y: Some(-1.0), ..Grid::default() }), (200, 200));
+    assert_eq!(counts(&Grid { step: 0.25, step_y: Some(0.0), ..Grid::default() }), (161, 161));
+    assert_eq!(counts(&Grid { step: 0.25, step_y: Some(-1.0), ..Grid::default() }), (161, 161));
 }
 
 #[test]

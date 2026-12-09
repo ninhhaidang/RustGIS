@@ -2,6 +2,7 @@ use super::*;
 
 mod colorbar_labels;
 mod element_rotation;
+mod grid_fine_step;
 mod grid_halo;
 mod grid_labels_outside;
 mod grid_step_y;

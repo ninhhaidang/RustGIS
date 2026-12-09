@@ -9,6 +9,11 @@ pub(super) fn grid_label(g: &Grid, v: f64, lon: bool, step: f64) -> String {
     if text::covers(&s, false) { s } else { s.replace('′', "'").replace('″', "\"") }
 }
 
+/// The most lines a graticule draws up, and across (the lines across share the budget with the
+/// lines up unless a step across is set, #4019): a step that would take more is widened.
+const MAX_UP_LINES: usize = 200;
+const MAX_ACROSS_LINES: usize = 400;
+
 /// A graticule's lines over `ext` (longitude/latitude), each with its label.
 pub(super) fn graticule_lines(g: &Grid, ext: Extent, comma: bool, lines: &mut Vec<(Vec<Coord>, String, bool)>) {
     if ext.is_empty() {
@@ -20,15 +25,36 @@ pub(super) fn graticule_lines(g: &Grid, ext: Extent, comma: bool, lines: &mut Ve
     } else {
         *[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 45.0].iter().find(|s| span / **s <= 8.0).unwrap_or(&60.0)
     };
+    // A step too fine for the frame would be cut off from its bottom and left, leaving the rest bare:
+    // widened to about `WIDENED_LINES` lines, as a measured grid's is, and said (#4068). Only where
+    // the loops below would cut it, counting the lines as they do. With a step across of its own, each
+    // way is counted and widened along its own side; without, one step serves both, which share the
+    // budget, and is widened over the longer side.
+    let own_y = g.step_y.filter(|y| *y > 0.0).map(|y| y.max(0.001));
+    let count = |lo: f64, hi: f64, step: f64| ((hi + step * 1e-9) / step).floor() - (lo / step).floor() + 1.0;
+    let (up, across) = (|s: f64| count(ext.min_x, ext.max_x, s), |s: f64| count(ext.min_y, ext.max_y, s));
+    let wider = |asked: f64, along: f64| if along.is_finite() { nice_step(along * 8.0 / WIDENED_LINES, asked) } else { asked };
+    let asked = step;
+    let step = match own_y {
+        Some(_) if up(asked) > MAX_UP_LINES as f64 => wider(asked, ext.width()),
+        None if up(asked) > MAX_UP_LINES as f64 || up(asked) + across(asked) > MAX_ACROSS_LINES as f64 => wider(asked, span),
+        _ => asked,
+    };
     // The lines across keep the same step unless a Y step is given.
-    let step_y = g.step_y.filter(|y| *y > 0.0).map_or(step, |y| y.max(0.001));
+    let step_y = own_y.map_or(step, |y| if across(y) > MAX_ACROSS_LINES as f64 { wider(y, ext.height()) } else { y });
+    if step > asked {
+        crate::approximations::grid_step_widened(asked, step, MAX_UP_LINES);
+    }
+    if let Some(y) = own_y.filter(|y| step_y > *y) {
+        crate::approximations::grid_step_widened(y, step_y, MAX_ACROSS_LINES);
+    }
     // Lines run a little past the frame so they cross its edges rather than end on them.
     let pad = span * 0.02;
     let (lat0, lat1) = ((ext.min_y - pad).max(-89.9), (ext.max_y + pad).min(89.9));
     let (lon0, lon1) = (ext.min_x - pad, ext.max_x + pad);
     let mut n = 0;
     let mut lon = (ext.min_x / step).floor() * step;
-    while lon <= ext.max_x + step * 1e-9 && n < 200 {
+    while lon <= ext.max_x + step * 1e-9 && n < MAX_UP_LINES {
         let pts = (0..=48).map(|i| Coord::new(lon, lat0 + (lat1 - lat0) * i as f64 / 48.0)).collect();
         lines.push((pts, decimal(grid_label(g, lon, true, step), comma), true));
         lon += step;
@@ -38,7 +64,7 @@ pub(super) fn graticule_lines(g: &Grid, ext: Extent, comma: bool, lines: &mut Ve
     // one the lines share the budget, as they always have.)
     let mut m = if g.step_y.is_some_and(|y| y > 0.0) { 0 } else { n };
     let mut lat = (ext.min_y / step_y).floor() * step_y;
-    while lat <= ext.max_y + step_y * 1e-9 && m < 400 {
+    while lat <= ext.max_y + step_y * 1e-9 && m < MAX_ACROSS_LINES {
         if lat.abs() <= 90.0 {
             let pts = (0..=48).map(|i| Coord::new(lon0 + (lon1 - lon0) * i as f64 / 48.0, lat)).collect();
             lines.push((pts, decimal(grid_label(g, lat, false, step_y), comma), false));
