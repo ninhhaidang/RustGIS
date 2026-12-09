@@ -28,7 +28,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("layer.addData", "Add Data", "Home › Add", add_data).inputs(add_data_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Data", false, |_, p, _| Ok(with_style_beside_ahead(p, add_data_ahead(p)).into()))
-            .params(r#"{"path": string, "name"?: "string; for a PDF opened as its layers, the group's (its layers keep the PDF's names)", "layer"?: "GeoPackage, GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo, a GeoTIFF or a GeoPDF, as a picture with no coordinates), "crs"?: "EPSG:… (or WKT) for Shapefile coordinates (overrides .prj), LAS or LAZ coordinates (overrides the file's CRS), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs"}"#),
+            .params(r#"{"path": string, "name"?: "string; for a PDF opened as its layers, or a CityJSON or CityGML model added by itself that gives several layers, the group's (its layers keep their names; in a zip it goes to the first layer)", "layer"?: "GeoPackage, GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo, a GeoTIFF or a GeoPDF, as a picture with no coordinates), "crs"?: "EPSG:… (or WKT) for Shapefile coordinates (overrides .prj), LAS or LAZ coordinates (overrides the file's CRS), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs"}"#),
         C::new("layer.addPhotos", "Add Photos", "Home › Add", add_photos).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
             r#"{"paths"?: [JPEG photo files], "folder"?: "a folder of photos (every JPEG in it)", "name"?: "the layer (default Photos; photos join it when it exists)"}"#,
         ),
@@ -2144,8 +2144,11 @@ fn add_geodatabase(s: &mut Session, p: &Value, path: &str) -> CmdResult {
         }
         Err(e) => return Err(format!("{path}: {e}")),
     };
-    let reads =
-        read.layers.into_iter().map(|(dataset, report)| rustgis_data::io::LayerRead { dataset, report, styles: Vec::new() }).collect();
+    let reads = read
+        .layers
+        .into_iter()
+        .map(|(dataset, report)| rustgis_data::io::LayerRead { dataset, report, styles: Vec::new(), group: None })
+        .collect();
     // The tables read, then those it couldn't read (compressed, raster fields), through GDAL when it
     // is installed; else, or if GDAL can't either, said. The second go on whether the first added.
     let mut results: Vec<Value> = Vec::new();
@@ -2738,7 +2741,7 @@ fn city_reads(file_name: &str, bytes: &[u8], crs: Option<rustgis_data::raster::C
         .into_iter()
         .map(|(mut dataset, report)| {
             dataset.source.get_or_insert_with(|| file_name.to_string());
-            rustgis_data::io::LayerRead { dataset, report, styles: Vec::new() }
+            rustgis_data::io::LayerRead { dataset, report, styles: Vec::new(), group: Some(file_name.to_string()) }
         })
         .collect())
 }
@@ -2898,7 +2901,7 @@ fn dxf_reads(
     Ok(rustgis_data::dxf::read(name, bytes, &opts)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .map(|(dataset, report)| rustgis_data::io::LayerRead { dataset, report, styles: Vec::new() })
+        .map(|(dataset, report)| rustgis_data::io::LayerRead { dataset, report, styles: Vec::new(), group: None })
         .collect())
 }
 
@@ -3480,7 +3483,7 @@ pub(crate) fn add_layers(
             rustgis_data::landxml::read(file_name, bytes, Some(crs))
                 .map_err(|e| e.to_string())?
                 .into_iter()
-                .map(|(dataset, report)| rustgis_data::io::LayerRead { dataset, report, styles: Vec::new() })
+                .map(|(dataset, report)| rustgis_data::io::LayerRead { dataset, report, styles: Vec::new(), group: None })
                 .collect()
         }
         None => match rustgis_data::io::read_layers(file_name, bytes) {
@@ -3594,16 +3597,50 @@ fn add_reads(
         }
     }
     reads.sort_by_key(|r| stack_rank(r.dataset.geometry_type));
+    // A city model that gives two or more layers goes in a group of its own (#4135). One pass over
+    // the reads: only the layers drawn count (a type with no geometry comes in as a table), and the
+    // models that don't fit under the map's group limit are added loose, said below.
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    {
+        let mut slot: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for r in &reads {
+            let Some(g) = r.group.as_deref() else { continue };
+            let at = *slot.entry(g).or_insert_with(|| {
+                counted.push((g.to_string(), 0));
+                counted.len() - 1
+            });
+            counted[at].1 += usize::from(r.dataset.geometry_type != GeometryType::None);
+        }
+    }
+    let mut models: Vec<(String, Vec<u32>)> = counted.into_iter().filter(|(_, drawn)| *drawn > 1).map(|(m, _)| (m, Vec::new())).collect();
+    let room = rustgis_map::MAX_GROUPS.saturating_sub(s.map().groups.len());
+    let ungrouped = models.len().saturating_sub(room);
+    models.truncate(room);
+    let slot: std::collections::HashMap<String, usize> = models.iter().enumerate().map(|(i, (m, _))| (m.clone(), i)).collect();
     let mut q = p.clone();
+    // A name given names the group of a model added by itself; a zip's goes to its first layer.
+    let group_name = ps(p, "name")
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && models.len() == 1 && !file_name.to_ascii_lowercase().ends_with(".zip"))
+        .map(str::to_string);
+    if group_name.is_some()
+        && let Some(o) = q.as_object_mut()
+    {
+        o.remove("name");
+    }
     for read in reads {
         let name = read.dataset.name.clone();
         let styles = read.styles;
+        let group = read.group;
         // A layer that can't be added is skipped and said; the others are still added. A name
         // given goes to the first layer actually added.
         match add_read(s, &q, (read.dataset, read.report), read_zoom) {
             Ok(r) => {
                 if let Some(id) = r.get("layer").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()) {
                     apply_styles(s, id, &styles);
+                    if let Some(at) = group.as_deref().and_then(|g| slot.get(g)) {
+                        models[*at].1.push(id);
+                    }
                 }
                 // A standalone table isn't drawn, so it frames nothing.
                 if r.get("layer").is_some() {
@@ -3630,10 +3667,64 @@ fn add_reads(
     for f in &failed {
         s.notify(format!("{file_name}: {f}"), true);
     }
+    if ungrouped > 0 {
+        use crate::notice_text::NoticeText;
+        let template = if ungrouped == 1 {
+            "{file_name}: {count} city model added without a group: a map holds at most {max} groups"
+        } else {
+            "{file_name}: {count} city models added without a group: a map holds at most {max} groups"
+        };
+        let args = [
+            ("file_name", file_name.to_string().into()),
+            ("count", ungrouped.to_string().into()),
+            ("max", rustgis_map::MAX_GROUPS.to_string().into()),
+        ];
+        s.notify_text(NoticeText::format(template, args), false);
+    }
+    let mut groups: Vec<u32> = Vec::new();
+    let mut cut = 0usize;
+    for (model, mut ids) in models {
+        // Only one layer got in (the others failed, said above): loose, with the name given.
+        if let ([id], Some(name)) = (ids.as_slice(), &group_name) {
+            // As `layer.rename` names a layer: both names, the name given its own (a repeat of
+            // another layer's is allowed there), here cut to the limit and said.
+            let (name, was_cut) = cut_name(name);
+            if let Some(layer) = s.map_mut().layer_mut(*id) {
+                layer.dataset.name.clone_from(&name);
+                layer.name = name;
+            }
+            cut += usize::from(was_cut);
+        }
+        if ids.len() < 2 {
+            continue;
+        }
+        let (title, was_cut) = cut_name(group_name.as_deref().unwrap_or(&rustgis_data::io::city_model_group_name(&model)));
+        cut += usize::from(was_cut);
+        // Top first, as the map draws them (the layers went in bottom first).
+        ids.reverse();
+        let mut group = rustgis_map::LayerGroup::new(title);
+        group.children = ids;
+        groups.push(s.map_mut().add_group(group));
+    }
+    if cut > 0 {
+        use crate::notice_text::NoticeText;
+        let template = if cut == 1 {
+            "{file_name}: {count} group or layer name cut to {max} characters"
+        } else {
+            "{file_name}: {count} group or layer names cut to {max} characters"
+        };
+        let args =
+            [("file_name", file_name.to_string().into()), ("count", cut.to_string().into()), ("max", MAX_LAYER_NAME.to_string().into())];
+        s.notify_loss(rustgis_data::loss::LossCode::ChangedCut, NoticeText::format(template, args));
+    }
     let layers: Vec<Value> = added.iter().filter_map(|r| r.get("layer").cloned()).collect();
     let tables: Vec<Value> = added.iter().filter_map(|r| r.get("table").cloned()).collect();
     let features = added.iter().filter_map(|r| r.get("features").and_then(Value::as_u64)).fold(0, u64::saturating_add);
     let mut out = json!({"layers": layers, "tables": tables, "features": features});
+    if let Some(first) = groups.first() {
+        out["group"] = json!(first);
+        out["groups"] = json!(groups);
+    }
     // The first layer, as the result of adding a single file says it.
     if let Some(first) = layers.first() {
         out["layer"] = first.clone();
@@ -5325,6 +5416,15 @@ pub(crate) fn add_converted(s: &mut Session, p: &Value, label: &str, original: &
         );
     }
     Ok(json!({"layer": ids.first(), "layers": ids, "features": features, "streamed": streamed}))
+}
+
+/// A name cut to [`MAX_LAYER_NAME`] characters, its last one an ellipsis, and whether it was cut
+/// (as a PDF's group name is; `layer.rename` refuses a longer one instead, #1817).
+fn cut_name(name: &str) -> (String, bool) {
+    if name.chars().count() <= MAX_LAYER_NAME {
+        return (name.to_string(), false);
+    }
+    (format!("{}\u{2026}", name.chars().take(MAX_LAYER_NAME - 1).collect::<String>()), true)
 }
 
 fn unique_name(s: &Session, base: &str) -> String {

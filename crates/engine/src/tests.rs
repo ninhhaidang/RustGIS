@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 use crate::{Project, Session, sample};
 
+#[path = "tests/city_model_group.rs"]
+mod city_model_group;
 #[path = "tests/drop_shadow.rs"]
 mod drop_shadow;
 #[path = "tests/raster_palette.rs"]

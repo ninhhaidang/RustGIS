@@ -317,8 +317,13 @@ pub(super) fn first(input: ReadInput<'_>) -> Result<(Dataset, ReadReport)> {
     Ok((first.dataset, first.report))
 }
 
+/// A city model's layers, each carrying the model's path for Add Data's group (#4135).
+fn city_layers(file_name: &str, data: Vec<(Dataset, ReadReport)>) -> Vec<LayerRead> {
+    plain(data).into_iter().map(|r| LayerRead { group: Some(file_name.to_string()), ..r }).collect()
+}
+
 fn plain(data: impl IntoIterator<Item = (Dataset, ReadReport)>) -> Vec<LayerRead> {
-    data.into_iter().map(|(dataset, report)| LayerRead { dataset, report, styles: Vec::new() }).collect()
+    data.into_iter().map(|(dataset, report)| LayerRead { dataset, report, styles: Vec::new(), group: None }).collect()
 }
 
 pub(crate) fn geojson(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
@@ -450,7 +455,7 @@ pub(crate) fn zip(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
 pub(crate) fn kml(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
     Ok(crate::kml::read(input.file_name, &input.bytes)?
         .into_iter()
-        .map(|l| LayerRead { dataset: l.dataset, report: l.report, styles: l.styles })
+        .map(|l| LayerRead { dataset: l.dataset, report: l.report, styles: l.styles, group: None })
         .collect())
 }
 
@@ -467,7 +472,7 @@ pub(crate) fn landxml(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
 }
 
 fn citygml(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
-    Ok(plain(crate::citygml::read(input.file_name, &input.bytes, input.options.csv.crs)?))
+    Ok(city_layers(input.file_name, crate::citygml::read(input.file_name, &input.bytes, input.options.csv.crs)?))
 }
 
 pub(crate) fn xml(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
@@ -524,7 +529,7 @@ pub(crate) fn json(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
     if crate::cityjson::is_cityjson_name(input.file_name)
         || std::str::from_utf8(&input.bytes).is_ok_and(crate::cityjson::looks_like_cityjson)
     {
-        return Ok(plain(crate::cityjson::read(input.file_name, &input.bytes, input.options.csv.crs)?));
+        return Ok(city_layers(input.file_name, crate::cityjson::read(input.file_name, &input.bytes, input.options.csv.crs)?));
     }
     let text = input.text()?;
     if crate::topojson::looks_like_topojson(text) {

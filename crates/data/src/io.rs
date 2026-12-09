@@ -216,6 +216,24 @@ pub struct LayerRead {
     pub dataset: Dataset,
     pub report: ReadReport,
     pub styles: Vec<(String, crate::kml::Style)>,
+    /// A city model's layers carry the model's path (in a zip, the member's), which tells two models
+    /// of one file name apart: Add Data puts each model's layers in a group (#4135).
+    pub group: Option<String>,
+}
+
+/// The name of the group a city model's layers go in: its file's, without `.city.json` or its
+/// extension, and without the folders of a zip member.
+pub fn city_model_group_name(file_name: &str) -> String {
+    // The host's own path grammar: a backslash is a separator on Windows only; a zip member's separator is `/`.
+    let leaf = Path::new(file_name).file_name().and_then(|n| n.to_str()).unwrap_or(file_name);
+    let stem = if crate::cityjson::is_cityjson_name(leaf) {
+        leaf.get(..leaf.len() - ".city.json".len())
+    } else {
+        // `Delft.city.gml` is Delft's model, as `Delft.city.json` is.
+        leaf.rsplit_once('.').map(|(s, _)| s.strip_suffix(".city").filter(|c| !c.is_empty()).unwrap_or(s))
+    };
+    // A file named only by its extension keeps it as the name.
+    stem.filter(|s| !s.is_empty()).unwrap_or(leaf).to_string()
 }
 
 /// Whether a file holds several layers ([`read_layers`] reads them all): a zip, KML, KMZ, GPX or
@@ -6609,7 +6627,7 @@ fn read_zip_layers_budget(
                 report.messages.extend(advisory.prefixed(&name));
                 dataset.source = Some(format!("{file_name}/{n}"));
                 read_shp_stems.insert(base);
-                out.push(LayerRead { dataset, report, styles: Vec::new() });
+                out.push(LayerRead { dataset, report, styles: Vec::new(), group: None });
             }
             Err(DataError::Cancelled) => return Err(DataError::Cancelled),
             Err(e) => skipped.push(format!("{n} ({e})")),
@@ -6631,7 +6649,7 @@ fn read_zip_layers_budget(
         match crate::mapinfo::read_bytes(&mif, mid.as_deref(), &name) {
             Ok((mut dataset, report)) => {
                 dataset.source = Some(format!("{file_name}/{n}"));
-                out.push(LayerRead { dataset, report, styles: Vec::new() });
+                out.push(LayerRead { dataset, report, styles: Vec::new(), group: None });
             }
             Err(DataError::Cancelled) => return Err(DataError::Cancelled),
             Err(e) => skipped.push(format!("{n} ({e})")),
@@ -6682,7 +6700,7 @@ fn read_zip_layers_budget(
         }
         let leaf = n.rsplit('/').next().unwrap_or(&n);
         let plain = |reads: Vec<(Dataset, ReadReport)>| {
-            reads.into_iter().map(|(dataset, report)| LayerRead { dataset, report, styles: Vec::new() }).collect::<Vec<_>>()
+            reads.into_iter().map(|(dataset, report)| LayerRead { dataset, report, styles: Vec::new(), group: None }).collect::<Vec<_>>()
         };
         let mut table = false;
         // The ground overlays of a KML member, said once the member is read.
@@ -6705,7 +6723,12 @@ fn read_zip_layers_budget(
                 plain(vec![(ds, report)])
             })
         } else if is_city_model(leaf, &b) {
-            read_city_member(leaf, &b, crs).map(plain)
+            let group = n.clone();
+            read_city_member(leaf, &b, crs).map(|reads| {
+                let mut reads = plain(reads);
+                reads.iter_mut().for_each(|r| r.group = Some(group.clone()));
+                reads
+            })
         } else if is_delimited_name(leaf) {
             table = true;
             read_delimited_bytes_budget(leaf, &b, &member, budget).map(|r| plain(vec![r]))
