@@ -2446,9 +2446,13 @@ impl<'a> Eval<'a> {
                     (Value::Int(i), Some(p)) if p >= 0 => Value::Int(i),
                     (v, Some(p)) => match number(&v) {
                         Some(x) => {
-                            let m = 10f64.powi(p);
+                            // An exact power of ten (up to 10^15): to round to tens and beyond, x is
+                            // divided by it, as 10^-p isn't held exactly (1e-5 is
+                            // 1.0000000000000002e-5) and round(100000, -5) came out 99999.
+                            let m = 10f64.powi(p.abs());
+                            let r = if p >= 0 { (x * m).round() / m } else { (x / m).round() * m };
                             // So large it has no places to round: as it is.
-                            let r = if (x * m).is_finite() { (x * m).round() / m } else { x };
+                            let r = if r.is_finite() { r } else { x };
                             if p <= 0 { whole(r) } else { real(r) }
                         }
                         None => Value::Null,

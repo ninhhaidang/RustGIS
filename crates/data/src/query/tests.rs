@@ -192,6 +192,22 @@ fn functions() {
 }
 
 #[test]
+fn rounding_to_negative_places_gives_the_whole_number() {
+    // 10^-5 isn't held exactly as a float (1.0000000000000002e-5): dividing by it gave
+    // 99999.99999999999 for round(100000, -5), cut to 99999.
+    assert_eq!(v("round(100000, -5)"), Value::Int(100_000));
+    assert_eq!(v("round(pop, -5)"), Value::Int(2_100_000));
+    assert_eq!(v("round(-150000, -5)"), Value::Int(-200_000));
+    assert_eq!(v("round(1234.5, -1)"), Value::Int(1230));
+    for places in 1..=15u32 {
+        // Below 9e15, past which a whole result is kept as a float.
+        for n in (1..=40i64).map(|k| k * 10i64.pow(places)).take_while(|n| *n < 9_000_000_000_000_000) {
+            assert_eq!(v(&format!("round({n}, -{places})")), Value::Int(n), "round({n}, -{places})");
+        }
+    }
+}
+
+#[test]
 fn errors_name_what_is_wrong() {
     let d = ds();
     let err = |s: &str| parse(s, &d).err().unwrap_or_default();
