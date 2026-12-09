@@ -49,6 +49,12 @@ pub(crate) fn list_is_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(open_id())).is_some_and(|open| open + 1 >= pass)
 }
 
+/// A text field of a coordinate system window has the focus: [`list_is_open`] says so this pass and the next.
+pub(crate) fn mark_open(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(open_id(), pass));
+}
+
 /// Where the pass a box's list was last shown is kept.
 fn shown_id() -> Id {
     Id::unique("crs_box_shown")

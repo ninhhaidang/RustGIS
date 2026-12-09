@@ -9295,8 +9295,9 @@ pub(crate) mod tests {
     }
 
     /// A right-click on the map's entry at the top of the layer list opens the map's menu, whose
-    /// Coordinate System… opens that dialog. The menu of a map not in view greys the row, as the
-    /// dialog changes only the map in view.
+    /// Coordinate System… asks for the Coordinate Systems window (`ui.dialog`, which the window takes
+    /// over when it is drawn). The menu of a map not in view greys the row, as the window changes only
+    /// the map in view.
     #[test]
     fn right_clicking_the_map_entry_offers_its_coordinate_system() {
         use egui::{Event, Modifiers, PointerButton, Role};

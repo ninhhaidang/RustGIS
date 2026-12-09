@@ -87,7 +87,6 @@ const DIALOGS: &[&str] = &[
     "calculateGeometry",
     "renameLayer",
     "renameMap",
-    "coordinateSystem",
     "projectProperties",
     "defineProjection",
     "addShapefile",
@@ -199,14 +198,18 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("assistant connect", vec![("ui.pane.assistant", json!({"connect": true}))], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.view
     }));
-    // The coordinate systems window has no command: the globe beside a box opens it, which the
-    // fixture does as that box would.
+    // A box's coordinate systems window has no command: the globe beside the box opens it, which the
+    // fixture does as that box would. The map's own is opened by `coordinateSystem` below.
     all.push(
         Surface::new("coordinate systems window", vec![cities.clone(), ("ui.dialog", json!({"name": "projectProperties"}))], |_, ctx| {
             crate::crsexplorer::is_open(ctx)
         })
         .then(|_, ctx| crate::crsexplorer::open_for(ctx, "projectProperties", crate::crspicker::Offer::All, "EPSG:2056")),
     );
+    // Home › Coordinate System opens the same window, for the map's own system.
+    all.push(Surface::new("coordinate systems window for the map", vec![("ui.dialog", json!({"name": "coordinateSystem"}))], |_, ctx| {
+        crate::crsexplorer::is_open(ctx)
+    }));
     all.push(
         Surface::new("connected agent approval", vec![], |_, ctx| {
             ctx.memory(|m| m.area_rect(Id::unique("connected_agent_approval")).is_some())
