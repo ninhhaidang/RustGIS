@@ -2215,6 +2215,12 @@ fn file_inputs(_: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, 
 
 /// The files a read of the file at `path` opens, when RustGIS can list them before it runs, or why not.
 fn read_file_places(path: &Path) -> Result<Vec<std::path::PathBuf>, super::Unlisted> {
+    // A GrADS descriptor names its data file in its text, under any name: the files of its base
+    // name beside it aren't all it opens, and its text isn't read to list them, so the call asks
+    // (#3888).
+    if rustgis_data::raster::grads::is_descriptor_name(&path.to_string_lossy()) {
+        return Err(super::Unlisted::Unknown);
+    }
     if delimited_or_workbook(path) || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gpx")) {
         Ok(vec![path.to_path_buf()])
     } else if native_raster(path) {
@@ -10280,6 +10286,12 @@ mod tests {
         std::fs::write(&greek, "x").unwrap();
         std::fs::write(dir.join("ΟΣ.pgw"), "x").unwrap();
         assert!(super::raster_file_places(&greek, 10).unwrap().contains(&dir.join("ΟΣ.pgw")));
+        // A GrADS descriptor's data file may have any name: its files aren't listed, so it asks.
+        let ctl = dir.join("rain.CTL");
+        std::fs::write(&ctl, "DSET ^other.bin").unwrap();
+        std::fs::write(dir.join("rain.bin"), "x").unwrap();
+        assert!(super::native_raster(&ctl));
+        assert_eq!(super::read_file_places(&ctl), Err(crate::cmd::Unlisted::Unknown));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

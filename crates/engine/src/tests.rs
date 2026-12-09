@@ -160,6 +160,8 @@ mod tiled_files;
 
 #[path = "tests/elevation_tiles.rs"]
 mod elevation_tiles;
+#[path = "tests/grads.rs"]
+mod grads;
 
 #[path = "tests/layout_files.rs"]
 mod layout_files;

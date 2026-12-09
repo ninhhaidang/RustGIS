@@ -20,6 +20,7 @@ pub use file_revision::FileRevision;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gdal;
 pub mod geotiff;
+pub mod grads;
 pub mod grib;
 pub mod hgt;
 mod image_grid;
@@ -159,9 +160,10 @@ fn void_note(voids: u64, total: u64, value: i16) -> Option<String> {
 pub const MAX_ASCII_BYTES: u64 = 1 << 30;
 /// File extensions read as rasters. SRTM height tiles (`.hgt`) and DTED (`.dt0`–`.dt2`) are
 /// read natively ([`hgt`], [`dted`]), on the desktop and in the browser: the last four are
-/// [`ELEVATION_EXTENSIONS`] (a test holds them to it).
+/// [`ELEVATION_EXTENSIONS`] (a test holds them to it). A GrADS descriptor (`.ctl`, [`grads`]) is
+/// read by its path only, as it names a data file beside it.
 pub const READ_EXTENSIONS: &[&str] =
-    &["tif", "tiff", "asc", "png", "jpg", "jpeg", "grb", "grib", "grb2", "grib2", "hgt", "dt0", "dt1", "dt2"];
+    &["tif", "tiff", "asc", "png", "jpg", "jpeg", "grb", "grib", "grb2", "grib2", "ctl", "hgt", "dt0", "dt1", "dt2"];
 /// The extensions of the elevation files read natively: SRTM height tiles and DTED levels 0–2.
 pub const ELEVATION_EXTENSIONS: [&str; 4] = ["hgt", "dt0", "dt1", "dt2"];
 
@@ -2096,6 +2098,8 @@ fn read_path_placing(path: &Path, world: bool) -> Result<Raster> {
                 dted::read_file(file_name, meta.len(), source)?
             }
         }
+        // A GrADS descriptor and the data file it names beside it, read a row at a time.
+        "ctl" => grads::read_file(path)?,
         #[cfg(not(target_arch = "wasm32"))]
         _ if gdal::is_gdal_raster_name(&path.to_string_lossy()) => {
             // Converted once to a GeoTIFF in the cache; the layer still names this file.
@@ -2421,14 +2425,26 @@ fn unused_gps(exif: &[u8]) -> Option<crate::loss::Note> {
 /// system (`"crs"`) says: they hold one band and give their own coordinates, so neither applies,
 /// and the file is read without them. A command may give them, and so may a project saved when
 /// these files went through GDAL. `None` for other files, or when neither is given.
+///
+/// A GrADS descriptor says the same of them: its first variable is read, as WGS 84.
 pub fn elevation_ignores(name: &str, subdataset: Option<&str>, crs: Option<&str>) -> Option<String> {
+    let given = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
+    if grads::is_descriptor_name(name) {
+        const FIRST: &str = "a GrADS descriptor is read at its first variable, level and time";
+        const PLACE: &str = "a GrADS grid is read as WGS 84 longitude/latitude";
+        return match (given(subdataset), given(crs)) {
+            (true, true) => Some(format!("the \"layer\" and \"crs\" given are ignored: {FIRST}, and {PLACE}")),
+            (true, false) => Some(format!("the \"layer\" given is ignored: {FIRST}")),
+            (false, true) => Some(format!("the \"crs\" given is ignored: {PLACE}")),
+            (false, false) => None,
+        };
+    }
     if !is_elevation_name(name) {
         return None;
     }
     // A DTED file naming a datum other than WGS 84 says so as it is read (`dted::read`).
     const PLACE: &str = "give their own coordinates, read as WGS 84 longitude/latitude (a DTED file naming another datum says so)";
     const BAND: &str = "hold one band of heights, with no layers to choose from";
-    let given = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
     Some(match (given(subdataset), given(crs)) {
         (true, true) => format!("the \"layer\" and \"crs\" given are ignored: SRTM and DTED files {BAND}, and {PLACE}"),
         (true, false) => format!("the \"layer\" given is ignored: SRTM and DTED files {BAND}"),
@@ -2797,6 +2813,7 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<Raster> {
         // An upload keeps its file name, which places an SRTM tile.
         "hgt" => hgt::read(file_name, bytes),
         e if ELEVATION_EXTENSIONS.contains(&e) => dted::read(file_name, bytes),
+        "ctl" => Err(DataError::Format(grads::NEEDS_ITS_DATA.into())),
         other => Err(DataError::Unsupported(format!(".{other}"))),
     }
 }

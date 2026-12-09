@@ -6027,6 +6027,9 @@ impl RustGisApp {
                         ][..],
                         // SRTM height tiles and DTED, read natively.
                         &rustgis_engine::data::raster::ELEVATION_EXTENSIONS[..],
+                        // GrADS descriptors, read by path with the data file they name (#3888).
+                        #[cfg(not(target_arch = "wasm32"))]
+                        &["ctl"][..],
                         // Rasters GDAL reads (every one it is asked to read).
                         #[cfg(not(target_arch = "wasm32"))]
                         rustgis_engine::data::raster::gdal::EXTENSIONS,
