@@ -825,6 +825,49 @@ mod tests {
         assert!(RECOMBINED.get(), "with room for its grid, it is kept");
     }
 
+    /// A layer with a line whose marks weren't all drawn, past what a stroke draws, isn't kept
+    /// so: a frame drawn from the kept layer wouldn't say it. With all its marks drawn, it is
+    /// kept (#4079).
+    #[test]
+    fn a_layer_with_marks_left_out_is_not_kept_so() {
+        use rustgis_map::{LineMarkers, LineStroke};
+        let (mut map, view, _, _) = map();
+        // 70 sweeps of 180 pixels across the view: 25,200 marks at a mark every half point.
+        let at = |x: f64, y: f64| Coord::new(0.04 + x * 12.0 / 111_319.49, 0.025 + y * 12.0 / 111_319.49);
+        let mut d = Dataset::new("marked", GeometryType::Polyline, Vec::new());
+        d.push(
+            Some(Geometry::Line(vec![(0..=70).map(|i| at(if i % 2 == 0 { -90.0 } else { 90.0 }, f64::from(i) * 2.0 - 70.0)).collect()])),
+            Vec::new(),
+        );
+        let line = map.add_dataset(d);
+        let set = |map: &mut Map, t: f32, interval: f32| {
+            map.layer_mut(line).map(|l| {
+                l.transparency = t;
+                let markers = LineMarkers { size: 1.0, interval, ..LineMarkers::default() };
+                l.line_strokes = vec![LineStroke {
+                    color: Some(Rgba::rgb(200, 0, 0)),
+                    width: Some(0.0),
+                    markers: Some(markers),
+                    ..LineStroke::default()
+                }];
+            })
+        };
+        for t in [20.0, 30.0, 40.0] {
+            set(&mut map, t, 0.5);
+            draw(&mut map, &view);
+        }
+        assert!(!RECOMBINED.get(), "the layer with marks left out was kept");
+        let said: Vec<String> = crate::approximations::take().into_iter().map(|n| n.text).collect();
+        let capped = "marked: 1 line(s) have more marks than are drawn, as a stroke draws at most 20,000 marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
+        assert_eq!(said, vec![capped.to_string()]);
+        for t in [50.0, 60.0, 70.0] {
+            set(&mut map, t, 5.0);
+            draw(&mut map, &view);
+        }
+        assert!(RECOMBINED.get(), "with all its marks drawn, it is kept");
+        assert!(crate::approximations::take().is_empty());
+    }
+
     /// A layer at no opacity casts no drop shadow, so its picture isn't placed at another opacity:
     /// raised from none, it is drawn again with its shadow (#3734).
     #[test]

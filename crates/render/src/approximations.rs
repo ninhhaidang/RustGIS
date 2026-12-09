@@ -1,6 +1,7 @@
 //! What frames drew otherwise than their layers ask (Never silent): a dashed line drawn solid,
-//! a fill left off a block diagram's walls, ground with no height taken as 0 under a block, and,
-//! in an export's drawing, a layer drawn from less than it needs (the map view says its own).
+//! a line's marks left out past what a stroke draws, a fill left off a block diagram's walls,
+//! ground with no height taken as 0 under a block, and, in an export's drawing, a layer drawn
+//! from less than it needs (the map view says its own).
 //!
 //! The drawing code has no session to tell, and a frame comes many times a second, so a frame
 //! keeps what it approximated on the thread drawing it, one notice per layer and kind (its key),
@@ -104,6 +105,8 @@ thread_local! {
     static LAYER: RefCell<Option<String>> = const { RefCell::new(None) };
     /// How many dashed lines of [`LAYER`] were drawn solid ([`dashes_drawn_solid`]).
     static SOLID_DASHES: Cell<u32> = const { Cell::new(0) };
+    /// How many lines of [`LAYER`] had marks left out past what a stroke draws ([`marks_capped`]).
+    static CAPPED_MARKS: Cell<u32> = const { Cell::new(0) };
     /// Distinct glyphs omitted while drawing. `None` while a layout probe draws.
     static MISSING_GLYPHS: RefCell<Option<MissingGlyphs>> = const { RefCell::new(Some(MissingGlyphs {
         chars: BTreeSet::new(), more: false, label_left_out: false,
@@ -125,6 +128,7 @@ pub(crate) struct Checkpoint {
     said: Vec<Entry>,
     layer: Option<String>,
     solid_dashes: u32,
+    capped_marks: u32,
     missing_glyphs: Option<MissingGlyphs>,
     element: Option<String>,
     obstacles_left: std::collections::BTreeMap<String, usize>,
@@ -139,6 +143,7 @@ impl Checkpoint {
             said: SAID.with_borrow(Clone::clone),
             layer: LAYER.with_borrow(Clone::clone),
             solid_dashes: SOLID_DASHES.get(),
+            capped_marks: CAPPED_MARKS.get(),
             missing_glyphs: MISSING_GLYPHS.with_borrow(Clone::clone),
             element: ELEMENT.with_borrow(Clone::clone),
             obstacles_left: OBSTACLES_LEFT.with_borrow(Clone::clone),
@@ -152,6 +157,7 @@ impl Checkpoint {
         SAID.set(self.said);
         LAYER.set(self.layer);
         SOLID_DASHES.set(self.solid_dashes);
+        CAPPED_MARKS.set(self.capped_marks);
         MISSING_GLYPHS.set(self.missing_glyphs);
         ELEMENT.set(self.element);
         OBSTACLES_LEFT.set(self.obstacles_left);
@@ -262,12 +268,12 @@ pub(crate) fn take() -> Vec<Note> {
 }
 
 /// What frames drawn on this thread approximated so far, with their kinds, and how many kinds were
-/// turned away; forgotten here, for [`restore`] or to say. Lines drawn solid outside any layer
-/// since the last layer ended are noted first ([`flush_stray_dashes`]), as no later layer call
-/// may come to say them.
+/// turned away; forgotten here, for [`restore`] or to say. Lines drawn solid, or with marks left
+/// out, outside any layer since the last layer ended are noted first ([`flush_stray_lines`]), as
+/// no later layer call may come to say them.
 pub(crate) fn keep() -> (Vec<Entry>, usize) {
     flush_missing_glyphs();
-    flush_stray_dashes();
+    flush_stray_lines();
     flush_obstacles_left();
     (SAID.with(|s| std::mem::take(&mut *s.borrow_mut())), TURNED_AWAY.with(|c| c.replace(0)))
 }
@@ -314,6 +320,7 @@ pub(crate) fn restore((kept, n): (Vec<Entry>, usize)) {
 pub(crate) fn layer(name: Option<&str>) {
     flush_missing_glyphs();
     let solid = SOLID_DASHES.with(|c| c.replace(0));
+    let capped = CAPPED_MARKS.with(|c| c.replace(0));
     LAYER.with(|l| {
         let mut l = l.borrow_mut();
         if solid > 0 {
@@ -322,6 +329,9 @@ pub(crate) fn layer(name: Option<&str>) {
                 // Counted outside any layer (a legend's swatch, say): said on its own.
                 None => note_stray_dashes(solid),
             }
+        }
+        if capped > 0 {
+            note_capped_marks(l.as_deref(), capped);
         }
         match name {
             Some(n) if l.as_deref() != Some(n) => *l = Some(n.to_string()),
@@ -355,14 +365,18 @@ fn note_stray_dashes(n: u32) {
     note("\0dashes\0outside".to_string(), solid_dashes_text("Lines outside any layer", n));
 }
 
-/// Notes lines drawn solid outside any layer since the last layer ended: whoever reads
-/// ([`keep`]) reads them too, though no later [`layer`] call would say them. A layer still being
-/// drawn keeps its count for [`layer`] to say.
-fn flush_stray_dashes() {
+/// Notes lines drawn solid, or with marks left out, outside any layer since the last layer
+/// ended: whoever reads ([`keep`]) reads them too, though no later [`layer`] call would say them.
+/// A layer still being drawn keeps its counts for [`layer`] to say.
+fn flush_stray_lines() {
     if LAYER.with(|l| l.borrow().is_none()) {
         let n = SOLID_DASHES.with(|c| c.replace(0));
         if n > 0 {
             note_stray_dashes(n);
+        }
+        let n = CAPPED_MARKS.with(|c| c.replace(0));
+        if n > 0 {
+            note_capped_marks(None, n);
         }
     }
 }
@@ -451,6 +465,7 @@ fn discard() {
         }
     });
     SOLID_DASHES.with(|c| c.set(0));
+    CAPPED_MARKS.with(|c| c.set(0));
     LAYER.with(|l| *l.borrow_mut() = None);
 }
 
@@ -501,6 +516,41 @@ fn solid_dashes_text(name: &str, n: u32) -> String {
         max / 1000,
         max % 1000
     )
+}
+
+/// A line of the layer being drawn ([`layer`]) had marks left out, past what a stroke draws on a
+/// line ([`crate::line_markers::MAX_MARKS`]): on the map, or past its edge for its drop shadow or
+/// outer glow.
+/// Its callers call it once for a line however many of its strokes, or of its symbol levels, left
+/// marks out, and not for a selected line's highlight, which draws the line again: the notice
+/// counts lines. A line of a layer wholly transparent is counted only when selected, as only its
+/// highlight shows its marks.
+pub(crate) fn marks_capped() {
+    CAPPED_MARKS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Whether a line of the layer being drawn had marks left out ([`marks_capped`]), not said yet:
+/// for a frame not to keep the layer so, as a frame drawn from it wouldn't say it.
+pub(crate) fn marks_capped_in_layer() -> bool {
+    CAPPED_MARKS.with(Cell::get) > 0
+}
+
+/// Notes `n` lines of layer `name` with marks left out ([`marks_capped`]); outside any layer
+/// (`None`, a legend's swatch, say), under a key no layer's (`{layer}\0marks`) can be.
+fn note_capped_marks(name: Option<&str>, n: u32) {
+    let (key, name) = match name {
+        Some(name) => (format!("{name}\0marks"), name),
+        None => ("\0marks\0outside".to_string(), "Lines outside any layer"),
+    };
+    let max = crate::line_markers::MAX_MARKS;
+    note(
+        key,
+        format!(
+            "{name}: {n} line(s) have more marks than are drawn, as a stroke draws at most {},{:03} marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all",
+            max / 1000,
+            max % 1000
+        ),
+    );
 }
 
 /// Layer `name`'s drop shadow or outer glow (#3734), `what` ([`crate::shadow::Beneath::what`]),

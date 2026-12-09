@@ -880,6 +880,41 @@ mod tests {
         assert!(shaded_green < 60 && (shaded_red - red).abs() <= 2, "and with one: {:?}", (shaded_red, shaded_green));
     }
 
+    /// A line whose marks on the map all draw, but with those past its edge that cast its drop
+    /// shadow, or its outer glow, are more than a stroke draws, says so with either, and nothing
+    /// without (#4079).
+    #[test]
+    fn marks_past_the_edge_left_out_for_the_shadow_are_said() {
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+        use rustgis_map::{Basemap, Camera, LineMark, LineMarkers, LineStroke, Map, Marker, Rgba};
+        // 70 sweeps of 100 points across the map, a mark every half point (14,000 marks), then 56
+        // of 90 points between 70 and 81 points right of its centre (over 10,000), past its right
+        // edge (60) and within the shadow's 40 points.
+        let mut pts: Vec<_> = (0..=70).map(|i| from_centre(if i % 2 == 0 { -50.0 } else { 50.0 }, f64::from(i) - 35.0)).collect();
+        pts.extend((0..57).map(|i| from_centre(70.0 + f64::from(i) * 0.2, if i % 2 == 0 { -45.0 } else { 45.0 })));
+        let mut line = Dataset::new("line", GeometryType::Polyline, Vec::new());
+        line.push(Some(Geometry::Line(vec![pts])), Vec::new());
+        let mut map = Map::new("Map");
+        map.basemap = Basemap::Blank;
+        map.graticule = false;
+        let id = map.add_dataset(line);
+        let marks = LineMarkers { mark: LineMark::Marker(Marker::Circle), size: 1.0, interval: 0.5, ..LineMarkers::default() };
+        let markers = LineStroke { color: Some(Rgba([200, 0, 0, 255])), width: Some(0.0), markers: Some(marks), ..LineStroke::default() };
+        map.layer_mut(id).unwrap().line_strokes = vec![markers];
+        let camera = Camera { center: Coord::new(0.0, 0.0), res: 20.0, bearing: 0.0, pitch: 0.0 };
+        let view = crate::View { width: 120.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        let said = |map: &mut Map| crate::shadows_said(|| crate::render_pixmap(map, &view).unwrap()).1.notices;
+        assert!(said(&mut map).is_empty(), "without a shadow, the marks on the map all draw");
+        map.layer_mut(id).unwrap().shadow = Some(DropShadow { dx: -40.0, dy: 0.0, blur: 0.0, opacity: 1.0, ..DropShadow::default() });
+        let capped = "line: 1 line(s) have more marks than are drawn, as a stroke draws at most 20,000 marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
+        assert_eq!(said(&mut map).into_iter().map(|n| n.text).collect::<Vec<_>>(), vec![capped.to_string()]);
+        // An outer glow alone, reaching 40 points past every edge, places them the same way.
+        let layer = map.layer_mut(id).unwrap();
+        layer.shadow = None;
+        layer.glow = Some(OuterGlow { spread: 40.0, blur: 0.0, opacity: 1.0, ..OuterGlow::default() });
+        assert_eq!(said(&mut map).into_iter().map(|n| n.text).collect::<Vec<_>>(), vec![capped.to_string()]);
+    }
+
     /// A graphic's picture 20 to 40 points past the map's right edge casts its shadow onto it, on
     /// pixels and in a recording.
     #[test]

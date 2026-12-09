@@ -1354,6 +1354,7 @@ impl Ctx<'_> {
             self.ring_path_at(&mut pb, part, false, &mut starts);
         }
         let Some(path) = pb.finish() else { return };
+        // Drawn again over the line as selected: marks it leaves out were counted with the line.
         self.stacked_path(pm, &path, s, strokes, &starts, parts, pass);
     }
 
@@ -1374,6 +1375,9 @@ impl Ctx<'_> {
     ///
     /// `parts` is the line `path` was made from: markers along it are placed along the line as a
     /// whole ([`line_markers`]). `pass`: the line, or its halo as selected, drawn under it.
+    ///
+    /// Gives whether a stroke's marks were left out, past what it draws (#4079), for its caller to
+    /// count the line once however many levels it is drawn at ([`approximations::marks_capped`]).
     #[expect(clippy::too_many_arguments, reason = "a line's path, what it was made from and how it is drawn")]
     fn stacked_path(
         &self,
@@ -1384,18 +1388,20 @@ impl Ctx<'_> {
         starts: &DashStarts,
         parts: &[Vec<Coord>],
         pass: line_markers::Pass,
-    ) {
+    ) -> bool {
         // Shifted once per offset: a casing and its core usually share one.
         let mut shifted: Vec<(f32, Option<tiny_skia::Path>)> = Vec::new();
         // The line in device pixels, made for the first stroke of markers.
         let mut runs: Option<Vec<line_markers::Run>> = None;
         // Whether a dashed stroke of the line was drawn solid: said once for the line.
         let mut solid = false;
+        // Whether a stroke of the line left marks out, past what it draws.
+        let mut capped = false;
         for st in strokes {
             let (c, w) = st.resolve(s);
             if let Some(m) = &st.markers {
                 let runs = runs.get_or_insert_with(|| self.marker_runs(parts));
-                line_markers::draw(pm, runs, m, c, if w.is_nan() { 0.0 } else { w }, st.offset, self.ppp, pass);
+                capped |= line_markers::draw(pm, runs, m, c, if w.is_nan() { 0.0 } else { w }, st.offset, self.ppp, pass);
                 continue;
             }
             if w.is_nan() || w <= 0.0 || c.a() == 0 {
@@ -1438,6 +1444,7 @@ impl Ctx<'_> {
         if solid {
             approximations::dashes_drawn_solid();
         }
+        capped
     }
 
     /// A line's parts in device pixels, for markers along it: each broken where the projection
@@ -5816,7 +5823,8 @@ fn render_frame_attempt(
     let mut drawn_alone: Option<(usize, std::sync::Arc<Pixmap>)> = None;
     let mut captured_alone: Option<(usize, frame_cache::Alone)> = None;
     // A layer drawn without its drop shadow, as the pictures it needs couldn't be had: the frame
-    // isn't kept, so the next one draws the layer again, with its shadow once they can be.
+    // isn't kept, so the next one draws the layer again, with its shadow once they can be. Nor is
+    // one with a line that left marks out (#4079): a frame drawn from it wouldn't say so.
     let mut shadow_left_out = false;
     // The label candidates each layer drawn gives the frame, kept for the next (see `frame_cache`).
     let mut layer_labels: frame_cache::LayerLabels = Vec::new();
@@ -6173,6 +6181,7 @@ fn render_frame_attempt(
         // Each layer drawn is a layer of the recording (#1815); what comes between them isn't.
         pm.layer(None);
         // And what it approximates is said under its name (see `approximations`).
+        shadow_left_out |= approximations::marks_capped_in_layer();
         approximations::layer(None);
         // A frame no longer wanted stops between layers (see `cancel`).
         if cancel::requested() {
@@ -7103,9 +7112,13 @@ fn render_frame_attempt(
                     // after the rest (each batch of a streamed layer on its own).
                     let has_strokes = layer.has_strokes();
                     let levels = layer.stroke_levels && has_strokes;
+                    // Whether row's marks show, for those it left out to be said: not in a layer wholly
+                    // transparent, but for a selected line's, its highlight drawing them over it.
+                    let marks_show = |row: usize| opacity > 0.0 || selection.contains(&row);
                     // Polygons with stacked fills (patterns) draw them in place of their single fill.
                     let has_fills = layer.has_fills();
-                    let mut stacked: Vec<(&[Vec<Coord>], Symbol, &[LineStroke])> = Vec::new();
+                    // Each with its row, and whether it left marks out at any of its levels.
+                    let mut stacked: Vec<(&[Vec<Coord>], Symbol, &[LineStroke], usize, bool)> = Vec::new();
                     // Vertices drawn since the stop was last looked at (see `cancel`).
                     let mut since_look = 0usize;
                     for (row, g) in drawn.iter().enumerate() {
@@ -7206,8 +7219,12 @@ fn render_frame_attempt(
                             Geometry::MultiPoint(v) if !point_marks::plain(&marks, turn) => {
                                 v.iter().for_each(|c| ctx.marks(dest, *c, &sym, &marks, turn, None))
                             }
-                            Geometry::Line(parts) if !strokes.is_empty() && levels => stacked.push((parts, sym, strokes)),
-                            Geometry::Line(parts) if !strokes.is_empty() => stroke_paths.draw(ctx, dest, parts, &sym, strokes),
+                            Geometry::Line(parts) if !strokes.is_empty() && levels => stacked.push((parts, sym, strokes, row, false)),
+                            Geometry::Line(parts) if !strokes.is_empty() => {
+                                if stroke_paths.draw(ctx, dest, parts, &sym, strokes) && marks_show(row) {
+                                    approximations::marks_capped();
+                                }
+                            }
                             Geometry::Polygon(polys) if !fills.is_empty() => ctx.filled(dest, polys, &sym, fills),
                             _ => ctx.feature(dest, g, &sym),
                         }
@@ -7217,16 +7234,22 @@ fn render_frame_attempt(
                     let mut turns: Vec<(u8, usize)> = stacked
                         .iter()
                         .enumerate()
-                        .flat_map(|(f, (.., st))| st.iter().enumerate().map(move |(i, s)| (s.level_at(i), f)))
+                        .flat_map(|(f, (_, _, st, ..))| st.iter().enumerate().map(move |(i, s)| (s.level_at(i), f)))
                         .collect();
                     turns.sort_unstable();
                     turns.dedup();
                     let mut one: Vec<LineStroke> = Vec::with_capacity(rustgis_map::symbology::MAX_STROKES);
                     for (level, f) in turns {
-                        let Some((parts, sym, strokes)) = stacked.get(f) else { continue };
+                        let Some((parts, sym, strokes, _, capped)) = stacked.get_mut(f) else { continue };
                         one.clear();
                         one.extend(strokes.iter().enumerate().filter(|(i, s)| s.level_at(*i) == level).map(|(_, s)| *s));
-                        stroke_paths.draw(ctx, dest, parts, sym, &one);
+                        *capped |= stroke_paths.draw(ctx, dest, parts, sym, &one);
+                    }
+                    // A feature that left marks out at any of its levels: counted once.
+                    for (.., row, capped) in &stacked {
+                        if *capped && marks_show(*row) {
+                            approximations::marks_capped();
+                        }
                     }
                     // Diagrams: a small chart on each feature from several fields, over the
                     // renderer's own symbol (pie or bars, as ArcGIS Pro's Chart symbology draws).
@@ -9123,6 +9146,7 @@ fn render_frame_attempt(
         }
     }
     pm.layer(None);
+    shadow_left_out |= approximations::marks_capped_in_layer();
     approximations::layer(None);
     // A frame stopped part-way (see `cancel`) is no frame: its tiles, labels and effects aren't
     // worth working out. Nor is one the last layer left a picture in (see `pictureless`).
@@ -9147,7 +9171,7 @@ fn render_frame_attempt(
         }
     }
     // Kept once the frame is done: not a GPU scene that the CPU draws whole instead, nor a frame
-    // that left a layer's shadow out.
+    // that left a layer's shadow out or a line's marks.
     let keep =
         cached.take().filter(|_| !shadow_left_out).map(|plan| move || frame_cache::keep(plan, captured, captured_alone, layer_labels));
     // A band of a tilted view: the sun's glint on the terrain's water, over the water's own fill.
