@@ -554,11 +554,13 @@ fn note_capped_marks(name: Option<&str>, n: u32) {
 }
 
 /// Layer `name`'s drop shadow or outer glow (#3734), `what` ([`crate::shadow::Beneath::what`]),
-/// wasn't drawn: the pictures it is cast with couldn't be allocated.
+/// wasn't drawn: the pictures it is cast with couldn't be allocated. Said as a dropped effect
+/// (#4109), as are [`heat_shadow_short`] and [`shadow_not_stood_up`].
 pub(crate) fn shadow_left_out(name: &str, what: &str) {
     let (isnt, it_is) = if what.contains(" and ") { ("aren't", "they are") } else { ("isn't", "it is") };
-    note(
+    note_loss(
         format!("{name} shadow"),
+        LossCode::DroppedEffect,
         format!(
             "{name}: its {what} {isnt} drawn, as there isn't memory for the pictures {it_is} cast with; a smaller export or view may draw it"
         ),
@@ -569,8 +571,9 @@ pub(crate) fn shadow_left_out(name: &str, what: &str) {
 /// past the map's edge: the grid over the pad round the map couldn't be held, and a point's heat
 /// reaches the pad.
 pub(crate) fn heat_shadow_short(name: &str, what: &str) {
-    note(
+    note_loss(
         format!("{name} shadow heat"),
+        LossCode::DroppedEffect,
         format!(
             "{name}: its heat just past the map's edge casts no {what}, as there isn't memory for it; a smaller export or view may draw it"
         ),
@@ -580,7 +583,11 @@ pub(crate) fn heat_shadow_short(name: &str, what: &str) {
 /// Layer `name`'s extrusions, stood up in a tilted view apart from its flat drawing, cast none of
 /// its drop shadow or outer glow (#3734), `what`.
 pub(crate) fn shadow_not_stood_up(name: &str, what: &str) {
-    note(format!("{name} shadow tilted"), format!("{name}: its extrusions cast no {what} in a tilted view; the flat map draws it"));
+    note_loss(
+        format!("{name} shadow tilted"),
+        LossCode::DroppedEffect,
+        format!("{name}: its extrusions cast no {what} in a tilted view; the flat map draws it"),
+    );
 }
 
 /// Layer `name`'s clusters or displaced groups (#882 piece 8c) left `n` of its points ungrouped,

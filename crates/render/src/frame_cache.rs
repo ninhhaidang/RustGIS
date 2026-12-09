@@ -764,9 +764,9 @@ mod tests {
             draw(&mut map, &view);
         }
         crate::shadow::GRID_LIMIT.with(|l| l.set(None));
-        let said: Vec<String> = crate::approximations::take().into_iter().map(|n| n.text).collect();
+        let said: Vec<_> = crate::approximations::take().into_iter().map(|n| (n.loss, n.text)).collect();
         let left_out = "squares: its drop shadow isn't drawn, as there isn't memory for the pictures it is cast with; a smaller export or view may draw it";
-        assert_eq!(said, vec![left_out.to_string()]);
+        assert_eq!(said, [(Some(rustgis_data::loss::LossCode::DroppedEffect), left_out.to_string())]);
         // Each frame drawn from a kept picture is checked against one drawn whole.
         set(&mut map, 40.0);
         draw(&mut map, &view);
@@ -809,9 +809,9 @@ mod tests {
             set(&mut map, t);
             draw(&mut map, &view);
         }
-        let said: Vec<String> = crate::approximations::take().into_iter().map(|n| n.text).collect();
+        let said: Vec<_> = crate::approximations::take().into_iter().map(|n| (n.loss, n.text)).collect();
         let short = "heat: its heat just past the map's edge casts no drop shadow, as there isn't memory for it; a smaller export or view may draw it";
-        assert!(said.iter().any(|s| s == short), "{said:?}");
+        assert!(said.iter().any(|s| *s == (Some(rustgis_data::loss::LossCode::DroppedEffect), short.to_string())), "{said:?}");
         set(&mut map, 40.0);
         draw(&mut map, &view);
         crate::shadow::PAD_LIMIT.with(|l| l.set(None));

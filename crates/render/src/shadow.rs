@@ -806,7 +806,7 @@ mod tests {
     }
 
     /// A heat map whose grid over the pad doesn't fit the pad's budget is worked out over the map
-    /// alone: its heat past the edge casts no shadow, and that is said.
+    /// alone: its heat past the edge casts no shadow, and that is said as a dropped effect (#4109).
     #[test]
     fn heat_past_the_edge_without_room_for_its_grid_casts_no_shadow_and_says_so() {
         use rustgis_map::effects::{Aggregation, HeatMap};
@@ -819,14 +819,16 @@ mod tests {
         PAD_LIMIT.with(|l| l.set(None));
         let at = |pm: &Pixmap, x: u32| pm.pixel(x, 50).map_or(0, |p| i32::from(p.red()));
         assert!((60..120).all(|x| (at(&shaded, x) - at(&plain, x)).abs() <= 2), "no shadow from past the edge");
-        assert!(format!("{said:?}").contains("its heat just past the map's edge casts no drop shadow"), "{said:?}");
+        let short = "points: its heat just past the map's edge casts no drop shadow, as there isn't memory for it; a smaller export or view may draw it";
+        let said: Vec<_> = said.into_iter().map(|n| (n.loss, n.text)).collect();
+        assert_eq!(said, [(Some(rustgis_data::loss::LossCode::DroppedEffect), short.to_string())]);
         // Heat that doesn't reach the pad (20 points in from the left edge, the pad on the right)
         // loses nothing: nothing is said.
         PAD_LIMIT.with(|l| l.set(Some(5_000)));
         with_and_without_a_shadow(points_at(&[-40.0]), |l| l.aggregation = Some(heat.clone()));
         let said = crate::approximations::take();
         PAD_LIMIT.with(|l| l.set(None));
-        assert!(!format!("{said:?}").contains("casts no drop shadow"), "{said:?}");
+        assert!(said.is_empty(), "{said:?}");
     }
 
     /// A layer with a glow and no shadow, whose heat past the edge has no room for its grid, says
@@ -1452,5 +1454,57 @@ mod tests {
         assert!((61..80).any(lit), "lit round the marker");
         assert!(lit(119), "lit at the edge by the point past it");
         assert!(holds_a_picture(&crate::render_drawing(&mut map, &view).unwrap().finish().2), "kept as a picture in a recording");
+    }
+
+    /// What frames drawn on this thread said since the last take, each with its loss code.
+    fn said_with_codes() -> Vec<(Option<rustgis_data::loss::LossCode>, String)> {
+        crate::approximations::take().into_iter().map(|n| (n.loss, n.text)).collect()
+    }
+
+    /// A see-through layer whose shadow has no memory for its pictures is said as a dropped
+    /// effect (#4109), so a strict run, Python and the MCP tools see it; drawn whole, it says
+    /// nothing.
+    #[test]
+    fn a_shadow_without_memory_for_its_pictures_is_a_dropped_effect() {
+        let inward = DropShadow { dx: -20.0, dy: 0.0, blur: 2.0, opacity: 1.0, ..DropShadow::default() };
+        let (mut map, view) = square_past_the_edge(-30.0, Some(inward));
+        map.layers[0].transparency = 50.0;
+        crate::approximations::take();
+        crate::render_pixmap(&mut map, &view).unwrap();
+        let whole = said_with_codes();
+        assert!(whole.is_empty(), "drawn whole: {whole:?}");
+        // Room for a picture of the map, not for one with the pad round it.
+        PIXMAP_LIMIT.with(|l| l.set(Some(120 * 100)));
+        crate::render_pixmap(&mut map, &view).unwrap();
+        PIXMAP_LIMIT.with(|l| l.set(None));
+        let left_out = "squares: its drop shadow isn't drawn, as there isn't memory for the pictures it is cast with; a smaller export or view may draw it";
+        assert_eq!(said_with_codes(), [(Some(rustgis_data::loss::LossCode::DroppedEffect), left_out.to_string())]);
+    }
+
+    /// A tilted view's extrusions of a shadowed or glowing layer cast none of the effect, said as
+    /// a dropped effect (#4109); flat, or without either effect, nothing is said.
+    #[test]
+    fn tilted_extrusions_casting_no_shadow_are_a_dropped_effect() {
+        let inward = DropShadow { dx: -20.0, dy: 0.0, blur: 2.0, opacity: 1.0, ..DropShadow::default() };
+        let (mut map, mut view) = square_at(35.0, Some(inward));
+        map.layers[0].extrusion = Some(rustgis_map::effects::Extrusion { height: 500.0, ..Default::default() });
+        crate::approximations::take();
+        crate::render_pixmap(&mut map, &view).unwrap();
+        let flat = said_with_codes();
+        assert!(flat.is_empty(), "flat: {flat:?}");
+        view.camera.pitch = 30.0;
+        crate::render_pixmap(&mut map, &view).unwrap();
+        let tilted = "squares: its extrusions cast no drop shadow in a tilted view; the flat map draws it";
+        assert_eq!(said_with_codes(), [(Some(rustgis_data::loss::LossCode::DroppedEffect), tilted.to_string())]);
+        // A glow alone is named as such.
+        map.layers[0].shadow = None;
+        map.layers[0].glow = Some(OuterGlow::default());
+        crate::render_pixmap(&mut map, &view).unwrap();
+        let glowing = "squares: its extrusions cast no outer glow in a tilted view; the flat map draws it";
+        assert_eq!(said_with_codes(), [(Some(rustgis_data::loss::LossCode::DroppedEffect), glowing.to_string())]);
+        map.layers[0].glow = None;
+        crate::render_pixmap(&mut map, &view).unwrap();
+        let unshadowed = said_with_codes();
+        assert!(unshadowed.is_empty(), "tilted without a shadow or glow: {unshadowed:?}");
     }
 }

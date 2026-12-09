@@ -1286,7 +1286,11 @@ at the export's resolution; a PDF or SVG keeps the layer as vectors over one pic
 unless something else already makes the layer a picture there (a mask, for one). Features just
 outside the map's edge cast their shadows onto it, except a water layer's shore band and, in a PDF
 or SVG, what is drawn there as pixels (a shapeburst fill, a heat map); a heat map without the memory
-for its heat past the edge casts none from there, and says so. A tilted view's extrusions cast none (the frame says so). `layer.shadow` sets it (`dx`, `dy`, `blur`, `color`, `opacity`; `"off": true` removes it,
+for its heat past the edge casts none from there, and says so. A tilted view's extrusions cast none (the frame says so). When there
+isn't memory for the pictures a shadow is cast with, the layer is drawn without it, and the frame
+says so. These notices carry the loss code [`dropped.effect`](loss-codes.md#dropped.effect), so
+`rustgis-cli run --strict` stops at them unless `--allow dropped.effect` (or `dropped`) is given.
+`layer.shadow` sets it (`dx`, `dy`, `blur`, `color`, `opacity`; `"off": true` removes it,
 and clears one saved with a raster layer, which casts none).
 
 A feature layer can also have an **Outer Glow** (**Style › Drawing Effects › Outer Glow**): a soft
@@ -1302,7 +1306,7 @@ then spread a stronger part's glow under it). Fainter parts (a fill under a quar
 opacity, a line thinner than a quarter of a pixel) are blurred but not widened, and within the
 spread of a stronger part (a faint fill inside an opaque outline) the glow under them is as strong
 as round that part. When there isn't memory for one of them, the layer is drawn without both, and
-the frame says so. `layer.glow` sets it (`spread`, `blur`, `color`, `opacity`; `"off": true`
+the frame says so, with the same [`dropped.effect`](loss-codes.md#dropped.effect) code. `layer.glow` sets it (`spread`, `blur`, `color`, `opacity`; `"off": true`
 removes it, and clears one saved with a raster layer, which casts none).
 
 ## Graphics
