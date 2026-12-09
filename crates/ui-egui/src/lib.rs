@@ -145,6 +145,7 @@ mod shortcutui;
 mod showme;
 mod sourcespane;
 mod spectralui;
+mod splitwindow;
 mod sqlbox;
 mod sqlpane;
 mod stacui;
@@ -6554,13 +6555,16 @@ impl RustGisApp {
             "ui.linkCursors" => self.ws.link_cursors = p.get("on").and_then(Value::as_bool).unwrap_or(!self.ws.link_cursors),
             // A second map beside the active one (for linked views and cursors).
             "ui.splitView" => {
+                // With "window", the second map is shown, beside the active one or in its window.
+                let window = splitwindow::asked(self, p)?;
                 // On while its map is there: a name left by a deleted or renamed map counts as off.
                 let on = mapview::split_map(self).is_some();
                 let (maps, active) = (&self.session.project.maps, self.session.project.active_map);
-                self.ws.split = match (on, p.get("map").and_then(Value::as_str)) {
+                let split = match (on, p.get("map").and_then(Value::as_str)) {
                     (_, Some(n)) => {
                         Some(maps.iter().find(|m| m.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no map '{n}'"))?.name.clone())
                     }
+                    (true, None) if window.is_some() => self.ws.split.clone(),
                     (true, None) => None,
                     (false, None) => Some(
                         maps.iter()
@@ -6570,6 +6574,17 @@ impl RustGisApp {
                             .ok_or("add a second map first (Data › New Map)")?,
                     ),
                 };
+                // Asked for where it goes, the second map is to be shown: the active one isn't.
+                if window.is_some() && split.as_deref().is_some_and(|n| maps.get(active).is_some_and(|m| m.name.eq_ignore_ascii_case(n))) {
+                    return Err(tl!("The second map is the active map: name another one with \"map\".").to_string());
+                }
+                self.ws.split = split;
+                if let Some(window) = window {
+                    splitwindow::go(self, window)?;
+                }
+                // Shown again, or another map, while it is in its window: the window comes forward,
+                // unless it is going back beside the active one.
+                self.ws.split_window.forward |= window != Some(false) && self.ws.split_window.out && splitwindow::other(self).is_some();
             }
             "ui.paneSet" => {
                 if let Some(n) = p.get("save").and_then(Value::as_str) {
@@ -8984,6 +8999,7 @@ impl RustGisApp {
         table::show_window(self, &ctx);
         layoutview::show_window(self, &ctx);
         panewindow::show(self, &ctx);
+        splitwindow::show(self, &ctx);
         // After every place the Layer Properties pane is drawn, its window included: a count no
         // pane drew this frame is dropped.
         if self.definition_query_count.as_ref().is_some_and(|(pass, _)| *pass != ctx.cumulative_pass_nr()) {

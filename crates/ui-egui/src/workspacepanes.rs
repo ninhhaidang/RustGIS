@@ -55,6 +55,8 @@ pub struct WorkspaceState {
     /// command) turns the split off, undoing that brings it back, and deleting other maps
     /// doesn't move it. Read it through `mapview::split_map`.
     pub split: Option<String>,
+    /// The second map in a window of its own (#3930): [`crate::splitwindow`].
+    pub(crate) split_window: crate::detach::Detached,
     pub playing: Option<(f64, usize)>,
     /// Diagnostics (refreshed every second) and infographics (when the view or data change),
     /// with what they were worked out for.

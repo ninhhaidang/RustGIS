@@ -173,6 +173,9 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("Symbology window", vec![cities.clone(), symbology.clone(), symbology_out], |a, _| {
         a.ui.pane_out(RightPane::Symbology)
     }));
+    // The side-by-side view's second map in a window of its own: the map and its Attach.
+    let second_map = vec![("map.new", json!({"name": "Other"})), ("ui.splitView", json!({"window": true}))];
+    all.push(Surface::new("second map window", second_map, |a, _| a.ws.split_window.out && crate::splitwindow::other(a).is_some()));
     all.push(Surface::new("layout window", vec![layout.clone(), ("ui.layout.window", json!({"detached": true}))], |a, _| {
         a.layout.window.out && a.session.active_layout.is_some()
     }));

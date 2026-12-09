@@ -1028,11 +1028,19 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     // A text selected on the map opens the Format pane (#516).
     crate::graphicformat::follow(app, ui.ctx());
     animate(app, ui);
-    // Side by side: the other map on the right, following this one when views are linked.
-    if let Some(other) = split_map(app).filter(|i| *i != app.session.project.active_map) {
+    // Side by side: the other map on the right, following this one when views are linked. In its
+    // window of its own, the active map has the room.
+    if let Some(other) = crate::splitwindow::other(app).filter(|_| !crate::splitwindow::detached(app)) {
         let full = ui.available_rect_before_wrap();
         let right = Rect::from_min_max(pos2(full.center().x + 1.0, full.min.y), full.max);
         split_view(app, ui, other, right, &t);
+        // Not in the touch interface, which has no such window.
+        if app.chrome.is_none()
+            && crate::splitwindow::corner_button(ui, right, tl!("Detach"), tl!("Show the second map in a window of its own"))
+            && let Err(why) = app.run("ui.splitView", json!({"window": true}))
+        {
+            app.session.notify(why, false);
+        }
         let mut left = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(full.min, pos2(full.center().x - 1.0, full.max.y))));
         main_view(app, &mut left, &t);
         ui.allocate_rect(full, Sense::hover());
@@ -1064,8 +1072,9 @@ fn animate(app: &mut RustGisApp, ui: &mut Ui) {
     ui.ctx().request_repaint();
 }
 
-/// The second map of a side-by-side view: drawn read-only at its own (or the linked) camera.
-fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &Tokens) {
+/// The second map of a side-by-side view: drawn read-only at its own (or the linked) camera, beside
+/// the active map or in its window.
+pub(crate) fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &Tokens) {
     let ppp = ui.ctx().pixels_per_point();
     rustgis_engine::render::rustgis_tiles::template::with_display_scale(ppp, || paint_split_view(app, ui, other, rect, t));
 }

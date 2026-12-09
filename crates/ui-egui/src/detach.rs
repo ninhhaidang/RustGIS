@@ -1,9 +1,9 @@
 //! A part of the main window in a window of its own (#3824, #3930): a system window where the app
 //! can open one, and a window inside it where it can't (the browser). The Script editor, the
-//! attribute table, the layout and the right pane's tabs use it. Each part is a [`Part`]: what it
-//! draws, and what it does as it leaves the main window and comes back; this module does the
-//! rest, the same for each: the window, the wait for a question in the main window, the keys,
-//! going back, and remembering the window.
+//! attribute table, the layout, the right pane's tabs and the side-by-side view's second map use
+//! it. Each part is a [`Part`]: what it draws, and what it does as it leaves the main window and
+//! comes back; this module does the rest, the same for each: the window, the wait for a question
+//! in the main window, the keys, going back, and remembering the window.
 //!
 //! Which parts are out, and where each system window was, are the user's settings
 //! ([`PREF`]), not the project's: the monitors belong to the computer.
@@ -525,6 +525,7 @@ pub(crate) fn restore(app: &mut RustGisApp, text: Option<&str>) {
     read_entry(&mut app.workflow.script_window, all.get(crate::scriptwindow::Script::KEY));
     read_entry(&mut app.table.window, all.get(crate::table::Window::KEY));
     read_entry(&mut app.layout.window, all.get(crate::layoutview::Window::KEY));
+    read_entry(&mut app.ws.split_window, all.get(crate::splitwindow::Window::KEY));
     for (w, (_, key)) in app.ui.pane_windows.iter_mut().zip(crate::panewindow::PANES) {
         read_entry(w, all.get(key));
     }
@@ -539,6 +540,7 @@ impl RustGisApp {
             && (opening::<crate::scriptwindow::Script>(self)
                 || opening::<crate::table::Window>(self)
                 || opening::<crate::layoutview::Window>(self)
+                || opening::<crate::splitwindow::Window>(self)
                 || self.ui.pane_windows.iter().any(opens))
     }
 
