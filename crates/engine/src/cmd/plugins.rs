@@ -951,7 +951,7 @@ impl Session {
         let outer_summaries = std::mem::take(&mut self.call_summaries);
         let mark = self.notice_mark();
         let res = self.guarded(label, mutates, |s| {
-            let fetches = fetch::Calls::for_plugin(&plugin.manifest.id);
+            let fetches = fetch::Calls::for_plugin(&plugin.manifest.id).leaving(s.leave_downloads);
             let mut bridge = Bridge { s, plugin, fetches };
             let res = rustgis_plugins::run_command_with_panel(&cmd, &mut bridge, params, request);
             #[cfg(not(target_arch = "wasm32"))]

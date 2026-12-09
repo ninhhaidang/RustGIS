@@ -26,6 +26,8 @@ mod held_databases;
 mod own_grid_edits;
 #[path = "tests/own_segments.rs"]
 mod own_segments;
+#[path = "tests/plugin_fetch_ranges.rs"]
+mod plugin_fetch_ranges;
 #[path = "tests/raster_mask.rs"]
 mod raster_mask;
 #[cfg(not(target_arch = "wasm32"))]

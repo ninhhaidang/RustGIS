@@ -5,12 +5,14 @@
 //! or a forbidden address (see `rustgis_tiles::address`), and no redirect may lead there. It is
 //! read anonymously, with no credential at any hop: never signed with an S3 connection's
 //! credentials, and without a login or a sign-in's token (Earthdata, Copernicus Data Space,
-//! ArcGIS; [`s3::Prepared::anonymous`]). At most [`MAX_BYTES`], and it must be UTF-8. Answers
-//! are kept for a while ([`TTL`]) in a small cache, so a plugin walking the same chain of
-//! documents again doesn't fetch them again.
+//! ArcGIS; [`s3::Prepared::anonymous`]). At most [`MAX_BYTES`] unless the call asks for more
+//! (`maxBytes`, up to [`MAX_ASKED`]), and UTF-8 text unless it asks for base64. A call may ask for
+//! one byte range of the file (`range` or `tail`, #3885). Answers are kept for a while ([`TTL`]) in
+//! a small cache, so a plugin walking the same chain of documents again doesn't fetch them again.
 //!
 //! Natively the request waits for the answer, at most [`TIMEOUT`] each and [`CALL_BUDGET`] for
-//! all of one plugin call's fetches. In the browser nothing may wait: the fetch starts, the
+//! all of one plugin call's fetches, except one over [`MAX_BYTES`] in a command the desktop app
+//! runs ([`Calls::leaves`]), which goes as in the browser. In the browser nothing may wait: the fetch starts, the
 //! request answers `{"pending": true, "url"}`, and once every pending answer has landed the
 //! plugin command runs again from the start ([`Session::poll_plugin_retries`]), when the cache
 //! answers at once.
@@ -35,8 +37,14 @@ use web_time::{Duration, Instant};
 use crate::render::rustgis_tiles::{address, s3};
 use crate::{CmdResult, Session};
 
-/// The most bytes a fetched document may have.
+/// The most bytes a fetched document may have, unless the call asks for more (`maxBytes`).
 pub const MAX_BYTES: usize = 2 << 20;
+/// The most bytes one fetch may ask for with `maxBytes` (#3885): the size of the whole cache.
+pub const MAX_ASKED: usize = CACHE_BYTES;
+/// The most bytes all the fetches of one plugin call asking for more than [`MAX_BYTES`] may ask
+/// for together, so the answers one call waits for in the browser fit [`LARGE_BYTES`] together
+/// (several commands waiting at once share it: one pushed out is fetched again by its next run).
+pub const CALL_ASKED: usize = 16 << 20;
 /// How long one fetch may take (natively).
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// How long all the fetches of one plugin call may take together (natively): the app waits.
@@ -51,12 +59,20 @@ pub const ERROR_TTL: Duration = Duration::from_secs(30);
 /// The most answers kept, and their bytes.
 const CACHE_ENTRIES: usize = 256;
 const CACHE_BYTES: usize = 16 << 20;
-/// The browser: the most fetches one call may leave pending, and how many times a command is
-/// run again for its fetches (a chain of documents, one a run) before it is given up.
+/// The bytes of the answers fetched with a limit above [`MAX_BYTES`], kept apart from the rest so
+/// one large answer doesn't push every small one out: kept only where the command's next run reads
+/// them (the browser, and the desktop app: [`Calls::leaves`]), and without their parsed `json` (made again for each call that wants it),
+/// so they hold at most what [`Cache::keep`] counts. One call's such answers (at most 7: each asks
+/// for over [`MAX_BYTES`]) fit, with their keys and addresses.
+const LARGE_BYTES: usize = 2 * CALL_ASKED + MAX_PENDING * 2 * MAX_URL;
+/// The browser (and a large fetch in the desktop app): the most fetches one call may leave
+/// pending, and how many times a command is run again for its fetches (a chain of documents, one
+/// a run) before it is given up.
 pub const MAX_PENDING: usize = 8;
 pub const MAX_RETRIES: u32 = 64;
-/// The browser: how long a fetch is waited for before it is taken as lost (a request that
-/// never answers), so the commands waiting for it run again and it can be fetched again.
+/// The browser (and a large fetch in the desktop app): how long a fetch is waited for before it is
+/// taken as lost (a request that never answers), so the commands waiting for it run again and it
+/// can be fetched again.
 const IN_FLIGHT_FOR: Duration = Duration::from_secs(2 * 60);
 /// Plugin commands waiting for their fetches.
 const MAX_WAITING: usize = 8;
@@ -67,6 +83,8 @@ struct Entry {
     url: String,
     at: Instant,
     size: usize,
+    /// Fetched with a limit above [`MAX_BYTES`]: counted against [`LARGE_BYTES`].
+    large: bool,
     answer: Result<Value, String>,
 }
 
@@ -90,16 +108,24 @@ impl Cache {
         Some(answer)
     }
 
-    fn keep(&mut self, url: &str, answer: Result<Value, String>) {
-        // About the bytes kept: an answer holds its text twice, as `text` and parsed as `json`.
-        let size = url.len() + answer.as_ref().map_or_else(String::len, |v| v.get("text").and_then(Value::as_str).map_or(0, str::len) * 2);
+    /// Keeps `url`'s answer, `large` when it was fetched with a limit above [`MAX_BYTES`]: those
+    /// have a budget of their own ([`LARGE_BYTES`]), the rest share [`CACHE_BYTES`].
+    fn keep(&mut self, url: &str, answer: Result<Value, String>, large: bool) {
+        // About the bytes kept: an answer holds its text twice, as `text` and parsed as `json` (a
+        // large one is kept without `json`, so it holds less), and a binary one its base64 once.
+        let len = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map_or(0, str::len);
+        let size = url.len() + answer.as_ref().map_or_else(String::len, |v| len(v, "text") * 2 + len(v, "bytes"));
         self.in_flight.retain(|(u, _)| u != url);
         self.entries.retain(|e| e.url != url);
-        self.entries.push_back(Entry { url: url.to_string(), at: Instant::now(), size, answer });
-        let mut bytes: usize = self.entries.iter().map(|e| e.size).sum();
-        while self.entries.len() > CACHE_ENTRIES || bytes > CACHE_BYTES {
-            let Some(e) = self.entries.pop_front() else { break };
-            bytes = bytes.saturating_sub(e.size);
+        self.entries.push_back(Entry { url: url.to_string(), at: Instant::now(), size, large, answer });
+        for (class, budget) in [(false, CACHE_BYTES), (true, LARGE_BYTES)] {
+            let (mut count, mut bytes) =
+                self.entries.iter().filter(|e| e.large == class).fold((0usize, 0usize), |(n, b), e| (n + 1, b.saturating_add(e.size)));
+            // The oldest of the class go first; the newest always fits its budget.
+            while count > CACHE_ENTRIES || bytes > budget {
+                let Some(e) = self.entries.iter().position(|e| e.large == class).and_then(|i| self.entries.remove(i)) else { break };
+                (count, bytes) = (count - 1, bytes.saturating_sub(e.size));
+            }
         }
     }
 
@@ -315,17 +341,166 @@ fn is_web_address(v: &str) -> bool {
     ["http://", "https://", "s3://"].iter().any(|scheme| plain.starts_with(scheme))
 }
 
-/// The answer for a fetched document: `{url, text}`, and `json` when the text is a JSON object
-/// or array.
-pub fn answer(url: &str, bytes: &[u8]) -> Result<Value, String> {
-    if bytes.len() > MAX_BYTES {
-        return Err(crate::sources::message_with_address(url, &format!("larger than {MAX_BYTES} bytes")));
+/// The part of a file one fetch asks for (#3885).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// Octets `first..=last` (`Range: bytes=first-last`).
+    Range(u64, u64),
+    /// The last `n` octets (`Range: bytes=-n`).
+    Tail(u64),
+}
+
+/// How one `host.fetch` reads its address: its byte limit, the part of the file it asks for and
+/// whether the answer is base64 rather than text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    max: usize,
+    part: Option<Part>,
+    base64: bool,
+}
+
+impl Asked {
+    /// Reads `maxBytes`, `range`, `tail` and `encoding`, refusing a value out of bounds or of the
+    /// wrong type (never clamped).
+    fn read(p: &Value) -> Result<Asked, String> {
+        let max = match p.get("maxBytes") {
+            None => MAX_BYTES,
+            Some(v) => match v.as_u64() {
+                Some(n @ 1..) if n <= MAX_ASKED as u64 => n as usize,
+                _ => return Err(format!("maxBytes must be a whole number of bytes from 1 to {MAX_ASKED}")),
+            },
+        };
+        let range = match p.get("range") {
+            None => None,
+            Some(v) => {
+                let pair = v.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a.first()?.as_u64()?, a.get(1)?.as_u64()?)));
+                let Some((first, last)) = pair else {
+                    return Err("range must be [first, last]: two whole numbers of bytes, counted from 0".into());
+                };
+                if last < first {
+                    return Err(format!("range [{first}, {last}] ends before it starts"));
+                }
+                let len = (last - first).saturating_add(1);
+                if len > max as u64 {
+                    return Err(format!("range [{first}, {last}] is {len} bytes, more than this fetch's {max}: {}", limit_hint(max)));
+                }
+                Some(Part::Range(first, last))
+            }
+        };
+        let tail = match p.get("tail") {
+            None => None,
+            Some(v) => match v.as_u64() {
+                Some(n @ 1..) if n <= max as u64 => Some(Part::Tail(n)),
+                _ => return Err(format!("tail must be a whole number of bytes from 1 to this fetch's {max}: {}", limit_hint(max))),
+            },
+        };
+        if range.is_some() && tail.is_some() {
+            return Err("give range or tail, not both".into());
+        }
+        let base64 = match p.get("encoding") {
+            None => false,
+            Some(v) => match v.as_str() {
+                Some("text") => false,
+                Some("base64") => true,
+                _ => return Err("encoding must be \"text\" or \"base64\"".into()),
+            },
+        };
+        if base64 && p.get("json").is_some() {
+            return Err("json is for text answers: a base64 answer has none".into());
+        }
+        Ok(Asked { max, part: range.or(tail), base64 })
+    }
+
+    /// Fetched with a limit above [`MAX_BYTES`]: counted against [`CALL_ASKED`] and kept apart.
+    fn large(&self) -> bool {
+        self.max > MAX_BYTES
+    }
+
+    /// `url` as fetched: read anonymously, its part marked for the fetcher, which sends it as a
+    /// `Range` header (`cache::RANGE`, `cache::TAIL`).
+    fn fetched(&self, url: &str) -> String {
+        use crate::render::rustgis_tiles::cache::{RANGE, TAIL};
+        s3::anonymous(&match self.part {
+            None => url.to_string(),
+            Some(Part::Range(first, last)) => format!("{url}{RANGE}{first}-{last}"),
+            Some(Part::Tail(n)) => format!("{url}{TAIL}{n}"),
+        })
+    }
+
+    /// The cache's key for `plugin`'s fetch of `url` (see [`key`]): a fetch asking for anything
+    /// but the defaults has its own, after a `#` ([`checked`] addresses have none), so a range,
+    /// a limit or base64 never answers from another's.
+    fn key(&self, plugin: &str, url: &str) -> String {
+        let key = key(plugin, url);
+        if *self == Asked::default() {
+            return key;
+        }
+        let part = match self.part {
+            None => String::new(),
+            Some(Part::Range(first, last)) => format!("{first}-{last}"),
+            Some(Part::Tail(n)) => format!("-{n}"),
+        };
+        format!("{key}#{}:{part}:{}", self.max, if self.base64 { "base64" } else { "text" })
+    }
+}
+
+impl Default for Asked {
+    fn default() -> Self {
+        Asked { max: MAX_BYTES, part: None, base64: false }
+    }
+}
+
+/// What a plugin can do about an answer larger than its fetch's limit `max`.
+fn limit_hint(max: usize) -> String {
+    if max < MAX_ASKED {
+        format!("maxBytes raises it, up to {MAX_ASKED}")
+    } else {
+        format!("{MAX_ASKED} bytes is the most a plugin's fetch may read")
+    }
+}
+
+/// A fetcher's error, with [`limit_hint`] when it refused an answer larger than `max`: the
+/// desktop's and the command line's "larger than `max` bytes", and the browser's "`n` bytes is too
+/// large" (from the answer's length), which gets the limit too.
+fn with_limit_hint(e: String, max: usize) -> String {
+    if e == format!("larger than {max} bytes") {
+        format!("{e}: {}", limit_hint(max))
+    } else if e.strip_suffix(" bytes is too large").is_some_and(|n| n.parse::<u64>().is_ok()) {
+        format!("{e}, more than this fetch's {max}: {}", limit_hint(max))
+    } else {
+        e
+    }
+}
+
+/// A fetcher's error for `url`, read within `max` bytes, naming the address once, as the plugin
+/// gave it: a fetcher naming the address as fetched (a refused range does) names it wrapped in
+/// [`s3::ANONYMOUS`], with its query left out.
+fn fetch_error(url: &str, e: String, max: usize) -> String {
+    let named = format!("{}: ", rustgis_data::diagnostics::address_in_message(&s3::anonymous(url)));
+    let e = e.strip_prefix(&named).map_or_else(|| e.replace(s3::ANONYMOUS, ""), str::to_string);
+    crate::sources::message_with_address(url, &with_limit_hint(e, max))
+}
+
+/// `text` parsed, when it is a JSON object or array.
+fn parsed(text: &str) -> Option<Value> {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') { serde_json::from_str::<Value>(text).ok() } else { None }
+}
+
+/// The answer for a fetched document read within `max` bytes: `{url, bytes}` with the octets in
+/// standard padded base64 when `base64`, else `{url, text}`, and, when `parse`, `json` when the
+/// text is a JSON object or array.
+pub fn answer(url: &str, bytes: &[u8], max: usize, base64: bool, parse: bool) -> Result<Value, String> {
+    if bytes.len() > max {
+        return Err(crate::sources::message_with_address(url, &with_limit_hint(format!("larger than {max} bytes"), max)));
+    }
+    if base64 {
+        use base64::Engine as _;
+        return Ok(json!({"url": url, "bytes": base64::engine::general_purpose::STANDARD.encode(bytes)}));
     }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| crate::sources::message_with_address(url, "the answer isn't UTF-8 text"))?;
-    let trimmed = text.trim_start();
-    let parsed = if trimmed.starts_with('{') || trimmed.starts_with('[') { serde_json::from_str::<Value>(text).ok() } else { None };
-    Ok(match parsed {
+    Ok(match parse.then(|| parsed(text)).flatten() {
         Some(v) => json!({"url": url, "text": text, "json": v}),
         None => json!({"url": url, "text": text}),
     })
@@ -337,8 +512,8 @@ fn key(plugin: &str, url: &str) -> String {
     format!("{plugin} {url}")
 }
 
-/// Starts fetching `url` off the frame under `key`, unless it is already under way.
-fn start(key: &str, url: &str) {
+/// Starts fetching `url` as `asked` off the frame under `key`, unless it is already under way.
+fn start(key: &str, url: &str, asked: Asked) {
     {
         let mut c = cache();
         if !c.landed(key) {
@@ -349,12 +524,20 @@ fn start(key: &str, url: &str) {
         c.in_flight.push((key.to_string(), Instant::now()));
     }
     let (key, url) = (key.to_string(), url.to_string());
-    crate::render::rustgis_tiles::cache::download_limited(
-        &s3::anonymous(&url),
-        MAX_BYTES,
+    // Held to the internet and given up after [`TIMEOUT`] natively, as a fetch waited for is (a
+    // large one in the desktop app), well before it would be taken as lost ([`IN_FLIGHT_FOR`]).
+    let reach = if allow_local() { address::Reach::Local } else { address::Reach::Public };
+    crate::render::rustgis_tiles::cache::download_limited_reaching_with_origin(
+        &asked.fetched(&url),
+        asked.max,
+        Some(TIMEOUT),
+        reach,
         Box::new(move |r| {
-            let answer = r.map_err(|e| crate::sources::message_with_address(&url, &e)).and_then(|bytes| answer(&url, &bytes));
-            cache().keep(&key, answer);
+            let answer = r
+                .map(|fetched| fetched.bytes)
+                .map_err(|e| fetch_error(&url, e, asked.max))
+                .and_then(|bytes| answer(&url, &bytes, asked.max, asked.base64, !asked.large()));
+            cache().keep(&key, answer, asked.large());
         }),
     );
 }
@@ -365,6 +548,12 @@ pub(super) struct Calls {
     /// The plugin fetching: the cache keeps each plugin's answers apart.
     plugin: String,
     count: usize,
+    /// The bytes this call's fetches over [`MAX_BYTES`] asked for, in all ([`CALL_ASKED`]).
+    asked: usize,
+    /// The desktop app: the command runs again for what it leaves to the app
+    /// (`Session::run_leaving_downloads`), so a fetch over [`MAX_BYTES`] is made off the frame,
+    /// as in the browser, instead of holding the window.
+    leaves: bool,
     started: Option<Instant>,
     /// Cache keys of the answers pending (the browser).
     pub(super) pending: Vec<String>,
@@ -375,9 +564,16 @@ impl Calls {
         Calls { plugin: plugin.to_string(), ..Calls::default() }
     }
 
-    /// Runs `host.fetch {url, json?}` for a plugin that may. `json: false` leaves `json` out of
-    /// the answer (a plugin that only passes `text` on doesn't parse it in its fuel); the cache
-    /// keeps the whole answer, so a later call without it still gets `json`.
+    /// These calls, made off the frame when over [`MAX_BYTES`] if `leaves` ([`Calls::leaves`]).
+    pub(super) fn leaving(self, leaves: bool) -> Calls {
+        Calls { leaves, ..self }
+    }
+
+    /// Runs `host.fetch {url, json?, maxBytes?, range?, tail?, encoding?}` for a plugin that may.
+    /// `json: false` leaves `json` out of the answer (a plugin that only passes `text` on doesn't
+    /// parse it in its fuel); the cache keeps the whole answer, so a later call without it still
+    /// gets `json`. `maxBytes` sets this fetch's limit (default [`MAX_BYTES`]), `range` or `tail`
+    /// asks for one byte range of the file, and `encoding: "base64"` answers its octets as `bytes`.
     pub(super) fn fetch(&mut self, p: &Value) -> CmdResult {
         let url = checked(p.get("url").and_then(Value::as_str).ok_or("url is required")?)?;
         let with_json = match p.get("json") {
@@ -385,36 +581,60 @@ impl Calls {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err("json must be true or false".into()),
         };
+        let asked = Asked::read(p)?;
         if self.count >= MAX_PER_CALL {
             return Err(format!("a plugin call may fetch at most {MAX_PER_CALL} documents"));
         }
+        if asked.large() {
+            let total = self.asked.saturating_add(asked.max);
+            if total > CALL_ASKED {
+                return Err(format!(
+                    "a plugin call's fetches may ask for at most {CALL_ASKED} bytes with maxBytes above {MAX_BYTES} in all; this one asks for {} more than that",
+                    total - CALL_ASKED
+                ));
+            }
+            self.asked = total;
+        }
         self.count += 1;
-        let key = key(&self.plugin, &url);
+        let key = asked.key(&self.plugin, &url);
         let kept = cache().get(&key);
         let answer = if let Some(answer) = kept {
             answer
-        } else if !waits() {
+        } else if !waits() || (self.leaves && asked.large()) {
             if !self.pending.contains(&key) {
                 if self.pending.len() >= MAX_PENDING {
+                    // Nothing fetched: what was counted for it above is given back.
+                    self.count -= 1;
+                    if asked.large() {
+                        self.asked -= asked.max;
+                    }
                     return Err(format!("a plugin call may wait for at most {MAX_PENDING} documents at once"));
                 }
                 self.pending.push(key.clone());
-                start(&key, &url);
+                start(&key, &url, asked);
             }
             return Ok(json!({"pending": true, "url": url}));
         } else {
-            self.blocking(&key, &url)
+            self.blocking(&key, &url, asked)
         };
         answer.map(|mut a| {
-            if !with_json && let Some(o) = a.as_object_mut() {
-                o.remove("json");
+            if let Some(o) = a.as_object_mut() {
+                if !with_json {
+                    o.remove("json");
+                } else if asked.large()
+                    && let Some(v) = o.get("text").and_then(Value::as_str).and_then(parsed)
+                {
+                    // A large answer is kept without its parsed copy, whose size isn't known
+                    // beforehand: parsed for the call that wants it.
+                    o.insert("json".into(), v);
+                }
             }
             a
         })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn blocking(&mut self, key: &str, url: &str) -> CmdResult {
+    fn blocking(&mut self, key: &str, url: &str, asked: Asked) -> CmdResult {
         let started = *self.started.get_or_insert_with(Instant::now);
         let left = CALL_BUDGET.saturating_sub(started.elapsed());
         if left.is_zero() {
@@ -425,21 +645,26 @@ impl Calls {
         }
         // Names are checked again where they resolve: a public-looking name for a local address
         // (or a redirect to one) is refused there. Tests fetch from a server on this computer.
-        let (fetched, within) = (&s3::anonymous(url), TIMEOUT.min(left));
+        let (fetched, within) = (&asked.fetched(url), TIMEOUT.min(left));
         let bytes = if allow_local() {
-            crate::render::rustgis_tiles::cache::download_blocking_within(fetched, MAX_BYTES, within)
+            crate::render::rustgis_tiles::cache::download_blocking_within(fetched, asked.max, within)
         } else {
-            crate::render::rustgis_tiles::cache::download_public_within(fetched, MAX_BYTES, within)
+            crate::render::rustgis_tiles::cache::download_public_within(fetched, asked.max, within)
         };
         // Errors are kept too (for `ERROR_TTL`), so a plugin run again and again on an address
-        // that doesn't answer doesn't wait for it each time.
-        let answer = bytes.map_err(|e| crate::sources::message_with_address(url, &e)).and_then(|bytes| answer(url, &bytes));
-        cache().keep(key, answer.clone());
+        // that doesn't answer doesn't wait for it each time. A large answer isn't: here (the command
+        // line, the Assistant, a script) no run waits for it, and it would only hold memory (#3885).
+        let answer = bytes
+            .map_err(|e| fetch_error(url, e, asked.max))
+            .and_then(|bytes| answer(url, &bytes, asked.max, asked.base64, !asked.large()));
+        if !(asked.large() && answer.is_ok()) {
+            cache().keep(key, answer.clone(), false);
+        }
         answer
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn blocking(&mut self, _key: &str, url: &str) -> CmdResult {
+    fn blocking(&mut self, _key: &str, url: &str, _asked: Asked) -> CmdResult {
         let _ = self.started;
         Err(crate::sources::message_with_address(url, "the web app can't wait for a fetch"))
     }
@@ -1043,7 +1268,15 @@ impl Session {
         }
         // `urls` are cache keys (`<plugin> <url>`; plugin ids have no spaces): the answer names
         // the addresses, without their keys: the assistant and MCP get it as it is.
-        let fetching: Vec<String> = urls.iter().map(|k| crate::sources::redact(k.split_once(' ').map_or(k.as_str(), |(_, u)| u))).collect();
+        // A key's `#…` names what the fetch asked for ([`Asked::key`]), not the address.
+        let address = |k: &str| {
+            let u = k.split_once(' ').map_or(k, |(_, u)| u);
+            u.split_once('#').map_or(u, |(u, _)| u).to_string()
+        };
+        let mut fetching: Vec<String> = urls.iter().map(|k| crate::sources::redact(&address(k))).collect();
+        // Two ranges of one file are one address.
+        let mut seen = std::collections::HashSet::new();
+        fetching.retain(|u| seen.insert(u.clone()));
         let mut answer = json!({"pending": true});
         if !fetching.is_empty() {
             answer["fetching"] = json!(fetching);
@@ -1827,22 +2060,107 @@ mod tests {
 
     #[test]
     fn answers_text_and_json() {
-        let a = answer("https://x.org/t", br#"{"select": [49059], "valid": true}"#).unwrap();
+        let a = answer("https://x.org/t", br#"{"select": [49059], "valid": true}"#, MAX_BYTES, false, true).unwrap();
         assert_eq!(a["json"]["select"][0], 49059);
         assert_eq!(a["url"], "https://x.org/t");
-        let a = answer("https://x.org/t", b"\xEF\xBB\xBFplain").unwrap();
+        let a = answer("https://x.org/t", b"\xEF\xBB\xBFplain", MAX_BYTES, false, true).unwrap();
         assert_eq!(a["text"], "plain");
         assert!(a.get("json").is_none());
-        assert!(answer("https://x.org/t", b"{broken").unwrap().get("json").is_none());
-        assert!(answer("https://x.org/t", b"\xff\xfe").unwrap_err().contains("UTF-8"));
-        assert!(answer("https://x.org/t", &vec![b' '; MAX_BYTES + 1]).unwrap_err().contains("larger"));
+        assert!(answer("https://x.org/t", b"{broken", MAX_BYTES, false, true).unwrap().get("json").is_none());
+        // Not parsed when not asked to be (a large answer): `text` only.
+        let a = answer("https://x.org/t", br#"{"a": 1}"#, MAX_BYTES, false, false).unwrap();
+        assert_eq!(a, json!({"url": "https://x.org/t", "text": r#"{"a": 1}"#}));
+        assert!(answer("https://x.org/t", b"\xff\xfe", MAX_BYTES, false, true).unwrap_err().contains("UTF-8"));
+        assert!(answer("https://x.org/t", &vec![b' '; MAX_BYTES + 1], MAX_BYTES, false, true).unwrap_err().contains("larger"));
+    }
+
+    #[test]
+    fn a_refusal_for_size_says_the_limit_and_what_raises_it() {
+        let hint = format!("maxBytes raises it, up to {MAX_ASKED}");
+        assert_eq!(with_limit_hint("larger than 10 bytes".into(), 10), format!("larger than 10 bytes: {hint}"));
+        assert_eq!(
+            with_limit_hint("5000 bytes is too large".into(), 10),
+            format!("5000 bytes is too large, more than this fetch's 10: {hint}")
+        );
+        let most = format!("{MAX_ASKED} bytes is the most a plugin's fetch may read");
+        assert_eq!(with_limit_hint(format!("larger than {MAX_ASKED} bytes"), MAX_ASKED), format!("larger than {MAX_ASKED} bytes: {most}"));
+        // Anything else is left as it is: another limit's refusal, a server's answer.
+        for other in ["larger than 11 bytes", "http status: 413: bytes is too large", "many bytes is too large"] {
+            assert_eq!(with_limit_hint(other.into(), 10), other);
+        }
+        // An address named as fetched is said once, as the plugin gave it, its query left out.
+        let url = "https://h.example.org/api?year=2024";
+        let e = format!(
+            "{}: the server doesn't answer byte-range requests",
+            rustgis_data::diagnostics::address_in_message(&s3::anonymous(url))
+        );
+        let said = fetch_error(url, e, 10);
+        assert!(!said.contains("rustgis-") && said.matches("h.example.org/api").count() == 1 && !said.contains("2024"), "{said}");
+    }
+
+    /// Answers fetched with a larger limit have their own budget: they never push the small ones
+    /// out, and the newest always stays.
+    #[test]
+    fn large_answers_are_kept_apart() {
+        let mut c = Cache::default();
+        for i in 0..10 {
+            c.keep(&format!("https://cache.test/small{i}"), Ok(json!({"text": "x"})), false);
+        }
+        let big = "x".repeat(CALL_ASKED / 2);
+        for i in 0..3 {
+            c.keep(&format!("https://cache.test/large{i}"), Ok(json!({"text": big})), true);
+        }
+        assert!((0..10).all(|i| c.get(&format!("https://cache.test/small{i}")).is_some()), "small answers stay");
+        // Each counts twice its text: two fit the budget, the oldest went.
+        assert!(c.get("https://cache.test/large0").is_none());
+        assert!(c.get("https://cache.test/large1").is_some() && c.get("https://cache.test/large2").is_some());
+        let large: usize = c.entries.iter().filter(|e| e.large).map(|e| e.size).sum();
+        assert!(large <= LARGE_BYTES, "{large}");
+    }
+
+    /// One call's fetches above the default limit add up to at most `CALL_ASKED`, counted before
+    /// anything is fetched; fetches within the default aren't counted.
+    #[test]
+    fn a_call_asks_for_a_bounded_total() {
+        let url = "https://budget.example.org/a";
+        let ceiling = Asked { max: MAX_ASKED, part: None, base64: false };
+        cache().keep(&ceiling.key("eng-budget", url), Ok(json!({"url": url, "text": "x"})), true);
+        cache().keep(&key("eng-budget", url), Ok(json!({"url": url, "text": "y"})), false);
+        let mut calls = Calls::for_plugin("eng-budget");
+        assert_eq!(calls.fetch(&json!({"url": url, "maxBytes": MAX_ASKED})).unwrap()["text"], "x");
+        assert_eq!(calls.fetch(&json!({"url": url})).unwrap()["text"], "y", "the default isn't counted");
+        let e = calls.fetch(&json!({"url": url, "maxBytes": MAX_BYTES + 1})).unwrap_err();
+        assert!(
+            e.contains(&format!(
+                "at most {CALL_ASKED} bytes with maxBytes above {MAX_BYTES} in all; this one asks for {} more",
+                MAX_BYTES + 1
+            )),
+            "{e}"
+        );
+        assert_eq!(calls.count, 2, "a refused fetch isn't counted");
+        // Nor is one refused for waiting for too many at once (the browser).
+        let mut waiting = Calls::for_plugin("eng-budget-waiting");
+        waiting.pending = (0..MAX_PENDING).map(|i| format!("eng-budget-waiting https://w.example.org/{i}")).collect();
+        TEST.with(|t| t.set((false, false)));
+        let e = waiting.fetch(&json!({"url": "https://w.example.org/more", "maxBytes": MAX_ASKED}));
+        TEST.with(|t| t.set((false, true)));
+        assert!(e.unwrap_err().contains(&format!("at most {MAX_PENDING} documents at once")));
+        assert_eq!((waiting.count, waiting.asked), (0, 0), "given back");
+        // The same for a large fetch the desktop app leaves off the frame, which doesn't wait.
+        let mut app = Calls::for_plugin("eng-budget-waiting").leaving(true);
+        app.pending = waiting.pending.clone();
+        let e = app.fetch(&json!({"url": "https://w.example.org/more", "maxBytes": MAX_ASKED})).unwrap_err();
+        assert!(e.contains(&format!("at most {MAX_PENDING} documents at once")), "{e}");
+        assert_eq!((app.count, app.asked), (0, 0), "given back");
+        // A new call starts again.
+        assert_eq!(Calls::for_plugin("eng-budget").fetch(&json!({"url": url, "maxBytes": MAX_ASKED})).unwrap()["text"], "x");
     }
 
     #[test]
     fn each_plugin_has_answers_of_its_own() {
         let mut c = Cache::default();
         let url = "https://cache.test/t?token=1";
-        c.keep(&key("one", url), Ok(json!({"text": "secret"})));
+        c.keep(&key("one", url), Ok(json!({"text": "secret"})), false);
         assert!(c.get(&key("one", url)).is_some());
         assert!(c.get(&key("two", url)).is_none(), "another plugin's answer");
     }
@@ -1851,7 +2169,7 @@ mod tests {
     fn the_cache_is_bounded_and_keeps_errors_briefly() {
         let mut c = Cache::default();
         for i in 0..CACHE_ENTRIES + 10 {
-            c.keep(&format!("https://cache.test/{i}"), Ok(json!({"text": ""})));
+            c.keep(&format!("https://cache.test/{i}"), Ok(json!({"text": ""})), false);
         }
         assert!(c.get("https://cache.test/0").is_none(), "the oldest went first");
         assert!(c.get(&format!("https://cache.test/{}", CACHE_ENTRIES + 9)).is_some());
@@ -1863,7 +2181,7 @@ mod tests {
             c.in_flight.push(("https://cache.test/lost".into(), lost));
             assert!(c.landed("https://cache.test/lost"));
         }
-        c.keep("https://cache.test/err", Err("HTTP 500".into()));
+        c.keep("https://cache.test/err", Err("HTTP 500".into()), false);
         assert!(c.landed("https://cache.test/err"));
         // An address no longer fetched counts as landed even once its answer is gone: the
         // command waiting for it runs again (and fetches it again) instead of waiting forever.
@@ -1878,7 +2196,7 @@ mod tests {
         // Large answers count by their bytes.
         let big = "x".repeat(MAX_BYTES / 2);
         for i in 0..40 {
-            c.keep(&format!("https://cache.test/big{i}"), Ok(json!({"text": big})));
+            c.keep(&format!("https://cache.test/big{i}"), Ok(json!({"text": big})), false);
         }
         assert!(c.entries.iter().map(|e| e.size).sum::<usize>() <= CACHE_BYTES);
         assert!(c.get("https://cache.test/big39").is_some());
