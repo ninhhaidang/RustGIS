@@ -506,12 +506,13 @@ pub fn package_text_within(bytes: &[u8], budget: usize) -> Result<String, String
 pub(crate) const MAX_EMBED: u64 = rustgis_data::zip::MAX_TOTAL as u64 / 2;
 
 /// A raster layer with its file embedded (so the copy stands alone), within what's left of
-/// `budget`. A file that doesn't fit stays linked by its path.
+/// `budget`. A file that doesn't fit stays linked by its path, as does one the open guard the
+/// layer kept refuses (#4005).
 pub(crate) fn embed_layer(mut l: Layer, budget: &mut u64) -> Layer {
     if let Some(rl) = &mut l.raster
         && rl.embedded.is_none()
         && let Some(path) = rl.path.clone()
-        && let Ok(bytes) = crate::project::read_file(Path::new(&path), *budget)
+        && let Ok(bytes) = rl.open_guard.with(|| crate::project::read_file(Path::new(&path), *budget))
     {
         *budget -= bytes.len() as u64;
         rl.file_name = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string());

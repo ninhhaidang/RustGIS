@@ -26,6 +26,9 @@ pub(super) struct Plan {
     zone: Option<Box<spectral_zone::Plan>>,
     /// In the units of the layer's overview, as identify gives them.
     units: crate::cmd::raster::InUnits,
+    /// The open guard the layer kept, which its file is read under (#4005).
+    #[cfg(not(target_arch = "wasm32"))]
+    open_guard: rustgis_data::open_guard::Kept,
 }
 #[derive(Clone)]
 pub(crate) struct Prepared {
@@ -110,6 +113,8 @@ pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
             outside: 0,
             zone: Some(Box::new(spectral_zone::prepare(s, p)?)),
             units: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            open_guard: Default::default(),
         });
     }
     let multiple = p.get("points").is_some_and(|v| !v.is_null());
@@ -163,6 +168,8 @@ pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
         outside: 0,
         zone: None,
         units,
+        #[cfg(not(target_arch = "wasm32"))]
+        open_guard: raster.open_guard.clone(),
     })
 }
 impl Plan {
@@ -197,7 +204,7 @@ impl Plan {
         for i in 0..self.points.len() {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let at = *self.points.get(i).ok_or("no spectral point")?;
-            let point = cog::point_from_displayed_blocking(self.path.clone(), at, &self.raster)?;
+            let point = self.open_guard.with(|| cog::point_from_displayed_blocking(self.path.clone(), at, &self.raster))?;
             self.answer(at, point)?;
             rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
         }

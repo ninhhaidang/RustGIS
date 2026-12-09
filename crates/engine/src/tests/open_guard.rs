@@ -665,3 +665,339 @@ fn open_guard_refuses_a_tiled_raster_swapped_after_the_users_approval_for_a_conn
     let scope = Scope::agent(AgentAccess::Level(AssistantAccess::ProjectFolder), true, "relay", Some("relay".into()), Arc::new(Live));
     tiled_approved("tiled-approved-relay", scope);
 }
+
+/// A later command that names a tiled layer the assistant added at Full access, not its file,
+/// after the layer's folder was swapped: its read of the file runs under the guard the layer kept,
+/// not the run's, which binds no file. `test` names the test's folders.
+fn later(test: &str) -> (Session, Swap, super::tiled_files::HeldWhole) {
+    let mut s = world();
+    let swap = tiled(test);
+    let held = super::tiled_files::HeldWhole::at(1_000_000);
+    s.run("layer.addDataText", &json!({"fileName": "zone.geojson", "text": ZONE, "name": "zone"})).unwrap();
+    tiled_added_then_swapped(&mut s, &swap);
+    (s, swap, held)
+}
+
+/// A polygon over part of the tiled file.
+const ZONE: &str = r#"{"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"id": 1},
+    "geometry": {"type": "Polygon", "coordinates": [[[10.40, 45.40], [10.42, 45.40], [10.42, 45.42], [10.40, 45.42], [10.40, 45.40]]]}}]}"#;
+
+/// Whether `said` is the refusal of `swap`'s file: in the admission's words, or on Unix, where the
+/// swap changes the file's inode, the version check's.
+fn refused_now(swap: &Swap, said: &str) -> bool {
+    said.contains(&swap.refusal(YOURSELF)) || cfg!(unix) && said.contains("changed")
+}
+
+/// The assistant's later run of `command` on the layer, its error. The commands that read pixels
+/// of a layer read in place, other than a tool's run and Process, ask first when an agent runs
+/// them, as RustGIS can't list the files they read: `by_user` runs those as the user, or an agent
+/// the user approved, does, under the guard the layer kept all the same.
+fn later_error(s: &mut Session, command: &str, p: Value, by_user: bool) -> String {
+    let ran = if by_user { s.run(command, &p) } else { s.run_scoped(assistant(AssistantAccess::Full), &Call::command(command, p)) };
+    match ran {
+        Ok(v) => format!("ran: {v}"),
+        Err(e) => e,
+    }
+}
+
+/// Identify.
+#[test]
+fn open_guard_refuses_a_tiled_raster_identified_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_identified_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-identify");
+    let found = s.run("identify", &json!({"lon": 10.41, "lat": 45.41})).unwrap();
+    let checks = found["results"].as_array().into_iter().flatten().find(|r| r["layer"] == "checks").cloned().unwrap_or(found.clone());
+    assert_eq!(checks["pixelState"], "failed", "{found}");
+    assert!(refused_now(&swap, checks["pixelError"].as_str().unwrap_or("")), "{found}");
+}
+
+/// A spectral profile at a point.
+#[test]
+fn open_guard_refuses_a_tiled_raster_profiled_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_profiled_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-spectral");
+    let error = later_error(&mut s, "raster.spectral", json!({"layer": "checks", "lon": 10.41, "lat": 45.41}), true);
+    assert!(refused_now(&swap, &error), "{error}");
+}
+
+/// A spectral profile over a zone.
+#[test]
+fn open_guard_refuses_a_tiled_raster_zone_profiled_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_zone_profiled_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-zone");
+    let error = later_error(&mut s, "raster.spectral", json!({"layer": "checks", "zone": "zone"}), true);
+    assert!(refused_now(&swap, &error), "{error}");
+}
+
+/// Heights from the layer as an elevation surface, for a point added.
+#[test]
+fn open_guard_refuses_a_tiled_raster_used_as_a_surface_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_used_as_a_surface_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-surface");
+    s.run("layer.template", &json!({"template": "points", "name": "Target"})).unwrap();
+    s.run("edit.elevation", &json!({"mode": "surface", "surface": "checks"})).unwrap();
+    let error = later_error(&mut s, "edit.addPoint", json!({"layer": "Target", "x": 10.41, "y": 45.41}), true);
+    assert!(refused_now(&swap, &error), "{error}");
+}
+
+/// A tool that reads the whole file.
+#[test]
+fn open_guard_refuses_a_tiled_raster_read_by_a_tool_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_read_by_a_tool_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-tool");
+    let p = json!({"tool": "zonalStats", "params": {"raster": "checks", "polygons": "zone", "output": "stats"}});
+    let error = later_error(&mut s, "gp.run", p, false);
+    assert!(refused_now(&swap, &error) && s.map().layer_by_name("stats").is_none(), "{error}");
+}
+
+/// A command that reads only its part of the file.
+#[test]
+fn open_guard_refuses_a_tiled_raster_clipped_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_clipped_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-clip");
+    let p = json!({"layer": "checks", "operation": "clip", "extent": [10.4, 45.4, 10.42, 45.42], "name": "clip"});
+    let error = later_error(&mut s, "raster.process", p, false);
+    assert!(refused_now(&swap, &error) && s.map().layer_by_name("clip").is_none(), "{error}");
+}
+
+/// A command that reads the whole file in its run (`workflows::Input::read`).
+#[test]
+fn open_guard_refuses_a_tiled_raster_read_whole_by_a_command_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_read_whole_by_a_command_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-whole");
+    let p = json!({"layer": "checks", "index": "ndvi", "red": 1, "nir": 2, "name": "index"});
+    let error = later_error(&mut s, "raster.index", p, true);
+    assert!(refused_now(&swap, &error) && s.map().layer_by_name("index").is_none(), "{error}");
+}
+
+/// A command that reads the file a block at a time.
+#[test]
+fn open_guard_refuses_a_tiled_raster_read_in_blocks_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_read_in_blocks_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-blocks");
+    crate::cmd::in_blocks::BLOCKS_PAST.with(|c| c.set(Some(1_000_000)));
+    let p = json!({"layer": "checks", "index": "ndvi", "red": 1, "nir": 2, "name": "index"});
+    let error = later_error(&mut s, "raster.index", p, true);
+    crate::cmd::in_blocks::BLOCKS_PAST.with(|c| c.set(None));
+    assert!(refused_now(&swap, &error) && s.map().layer_by_name("index").is_none(), "{error}");
+}
+
+/// Original Image Grid, which reads the file's own grid (`image_grid::read`).
+#[test]
+fn open_guard_refuses_a_tiled_raster_image_grid_read_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_image_grid_read_after_it_was_swapped") {
+        return;
+    }
+    let (s, swap, _held) = later("later-grid");
+    let error = crate::image_grid::read(s.map().layer_by_name("checks").unwrap().raster.as_ref().unwrap()).err().unwrap_or_default();
+    assert!(refused_now(&swap, &error), "{error}");
+}
+
+/// Raster to PMTiles, which draws the file as the map does.
+#[test]
+fn open_guard_refuses_a_tiled_raster_exported_to_pmtiles_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_exported_to_pmtiles_after_it_was_swapped") {
+        return;
+    }
+    let (mut s, swap, _held) = later("later-pmtiles");
+    // A file the run does make (as on `main`) lands in the test's own folder, in its own process.
+    std::env::set_current_dir(&swap.root).unwrap();
+    let error = later_error(
+        &mut s,
+        "gp.run",
+        json!({"tool": "rasterToPmtiles", "params": {"input": "checks", "minZoom": 10, "maxZoom": 10}}),
+        true,
+    );
+    assert!(s.take_gp_files().is_empty(), "{error}");
+    // A refused tile keeps no words: the archive isn't written for a tile that couldn't be read.
+    assert!(error.contains("couldn't be read") || refused_now(&swap, &error), "{error}");
+}
+
+/// A package, which embeds a raster's file: the file is left linked by its path.
+#[test]
+fn open_guard_leaves_a_tiled_raster_swapped_after_admission_out_of_a_package() {
+    if isolate_process_test("tests::open_guard::open_guard_leaves_a_tiled_raster_swapped_after_admission_out_of_a_package") {
+        return;
+    }
+    let (s, _swap, _held) = later("later-package");
+    let layer = s.map().layer_by_name("checks").unwrap().clone();
+    let embedded = crate::cmd::items::embed_layer(layer, &mut crate::cmd::items::MAX_EMBED.clone());
+    let rl = embedded.raster.unwrap();
+    assert!(rl.embedded.is_none() && rl.path.is_some(), "left linked by its path");
+}
+
+/// A suite tool (`geolibre`) with a raster input, an input of several files it takes as text, and
+/// a text option: what its staging (`gp::tiled_inputs`) makes of `p`.
+#[cfg(feature = "geolibre")]
+fn suite_staged(s: &Session, p: Value) -> Result<usize, String> {
+    crate::cmd::gp::external_load_manifests(
+        &json!([{"id": "staging", "display_name": "Staging", "params": [
+            {"name": "raster", "io_role": "input", "data_kind": "raster"},
+            {"name": "files", "io_role": "input", "data_kind": "file", "schema": {"cardinality": "many"}},
+            {"name": "expression", "data_kind": "string"},
+            {"name": "output", "io_role": "output", "data_kind": "raster"}
+        ]}])
+        .to_string(),
+    )
+    .unwrap();
+    let spec = rustgis_analysis::tool("geolibre:staging").unwrap();
+    let tiled = crate::cmd::gp::Tiled::ByPath;
+    crate::cmd::gp::tiled_inputs(s.map(), Some(spec), &p, tiled, &mut Vec::new(), &mut Vec::new(), &mut Vec::new()).map(|r| r.len())
+}
+
+/// A suite tool, which opens the file in a process of its own: checked before it's staged, in each
+/// way the suite reads a layer's name (`rustgis_analysis::layer_list`): one of several separated by
+/// `;`, padded, or in an array, for a raster input or one of several files it takes as text.
+#[cfg(feature = "geolibre")]
+#[test]
+fn open_guard_refuses_a_tiled_raster_staged_for_a_suite_tool_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_tiled_raster_staged_for_a_suite_tool_after_it_was_swapped") {
+        return;
+    }
+    let (s, swap, _held) = later("later-suite");
+    let staged: Vec<_> = [
+        json!({"raster": "checks"}),
+        json!({"raster": "zone; checks"}),
+        json!({"raster": [" checks "]}),
+        json!({"files": "zone;checks"}),
+        json!({"files": [" checks "]}),
+    ]
+    .into_iter()
+    .map(|p| (suite_staged(&s, p.clone()), p))
+    .filter(|(staged, _)| !staged.as_ref().is_err_and(|e| e.contains(&swap.refusal(YOURSELF))))
+    .collect();
+    assert!(staged.is_empty(), "{staged:?}");
+}
+
+/// A suite tool whose tools were loaded again since it was found is refused: the names its staging
+/// checks are those of the load it came from, which the suite's metadata no longer is.
+#[cfg(feature = "geolibre")]
+#[test]
+fn open_guard_refuses_a_suite_tool_from_an_earlier_load() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_suite_tool_from_an_earlier_load") {
+        return;
+    }
+    let (s, _swap, _held) = later("later-suite-reload");
+    suite_staged(&s, json!({"expression": "checks"})).unwrap();
+    let earlier = rustgis_analysis::tool("geolibre:staging").unwrap();
+    suite_staged(&s, json!({"expression": "checks"})).unwrap();
+    let tiled = crate::cmd::gp::Tiled::ByPath;
+    let staged = crate::cmd::gp::tiled_inputs(s.map(), Some(earlier), &json!({}), tiled, &mut Vec::new(), &mut Vec::new(), &mut Vec::new());
+    assert!(staged.as_ref().is_err_and(|e| e.contains("different loads")), "{:?}", staged.map(|r| r.len()));
+}
+
+/// A suite tool's text option, and its output's name, name no layer it stages: one equal to the
+/// swapped layer's name is no refusal.
+#[cfg(feature = "geolibre")]
+#[test]
+fn open_guard_leaves_a_suite_tools_text_option_named_after_a_swapped_raster() {
+    if isolate_process_test("tests::open_guard::open_guard_leaves_a_suite_tools_text_option_named_after_a_swapped_raster") {
+        return;
+    }
+    let (s, _swap, _held) = later("later-suite-option");
+    let refused: Vec<_> = [json!({"expression": "checks"}), json!({"expression": "zone;checks"}), json!({"output": "checks"})]
+        .into_iter()
+        .map(|p| (suite_staged(&s, p.clone()), p))
+        .filter(|(staged, _)| staged.is_err())
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// The same file, added by `run` (the assistant at Full access, or the user) at the size held
+/// whole, then its folder swapped. Held whole, it is read again only by its path: when packaged,
+/// and when a suite tool stages it.
+fn whole_added_then_swapped(test: &str, run: impl FnOnce(&mut Session, &Swap) -> Value) -> (Session, Swap) {
+    let mut s = world();
+    let swap = tiled(test);
+    let added = run(&mut s, &swap);
+    let id = added["layer"].as_u64().unwrap() as u32;
+    assert!(s.map().layer(id).and_then(|l| l.raster.as_ref()).is_some_and(|rl| !rl.tiled && rl.path.is_some()), "held whole");
+    swap.swap();
+    (s, swap)
+}
+
+/// What a package and a suite tool's staging make of the layer `checks`: whether its file was
+/// embedded, and the staging's error.
+fn packaged_and_staged(s: &Session) -> (bool, Option<String>) {
+    let layer = s.map().layer_by_name("checks").unwrap().clone();
+    let embedded = crate::cmd::items::embed_layer(layer, &mut crate::cmd::items::MAX_EMBED.clone()).raster.unwrap().embedded.is_some();
+    #[cfg(feature = "geolibre")]
+    let staged = suite_staged(s, json!({"raster": "checks"})).err();
+    // Without the suite, nothing is staged.
+    #[cfg(not(feature = "geolibre"))]
+    let staged = None;
+    (embedded, staged)
+}
+
+/// A raster the assistant added held whole, its file swapped after: a package leaves it linked by
+/// its path, and a suite tool's staging refuses it, as a tiled one.
+#[test]
+fn open_guard_refuses_a_raster_held_whole_packaged_or_staged_after_it_was_swapped() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_raster_held_whole_packaged_or_staged_after_it_was_swapped") {
+        return;
+    }
+    let (s, swap) = whole_added_then_swapped("whole-agent", |s, swap| s.run_scoped(assistant(AssistantAccess::Full), &swap.add()).unwrap());
+    let (embedded, staged) = packaged_and_staged(&s);
+    assert!(!embedded, "left linked by its path");
+    assert!(cfg!(not(feature = "geolibre")) || staged.as_deref().is_some_and(|e| e.contains(&swap.refusal(YOURSELF))), "{staged:?}");
+}
+
+/// Unchanged: the user's own raster held whole, swapped the same way, is packaged and staged.
+#[test]
+fn open_guard_leaves_the_users_own_raster_held_whole_packaged_and_staged_through_a_link() {
+    if isolate_process_test("tests::open_guard::open_guard_leaves_the_users_own_raster_held_whole_packaged_and_staged_through_a_link") {
+        return;
+    }
+    let (s, _swap) =
+        whole_added_then_swapped("whole-user", |s, swap| s.run("layer.addData", &json!({"path": swap.file, "qgisStyle": false})).unwrap());
+    let (embedded, staged) = packaged_and_staged(&s);
+    assert!(embedded && staged.is_none(), "{staged:?}");
+}
+
+/// Unchanged: the user's own tiled file, swapped the same way, is read by each of these.
+#[test]
+fn open_guard_leaves_the_users_own_tiled_raster_read_by_later_commands_through_a_link() {
+    if isolate_process_test("tests::open_guard::open_guard_leaves_the_users_own_tiled_raster_read_by_later_commands_through_a_link") {
+        return;
+    }
+    let mut s = world();
+    let swap = tiled("later-user");
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    s.run("layer.addDataText", &json!({"fileName": "zone.geojson", "text": ZONE, "name": "zone"})).unwrap();
+    s.run("layer.addData", &json!({"path": swap.file, "qgisStyle": false})).unwrap();
+    swap.swap();
+    // On Unix the swap changes the file's inode, which the version check refuses, as on `main`;
+    // any other error fails the test there too.
+    let ran = |s: &mut Session, command: &str, p: Value| -> Result<Value, String> {
+        match s.run(command, &p) {
+            Err(e) if cfg!(unix) && e.contains("changed") => Ok(json!(e)),
+            r => r,
+        }
+    };
+    ran(&mut s, "raster.spectral", json!({"layer": "checks", "lon": 10.41, "lat": 45.41})).unwrap();
+    ran(&mut s, "raster.spectral", json!({"layer": "checks", "zone": "zone"})).unwrap();
+    ran(&mut s, "gp.run", json!({"tool": "zonalStats", "params": {"raster": "checks", "polygons": "zone", "output": "stats"}})).unwrap();
+    ran(&mut s, "raster.process", json!({"layer": "checks", "operation": "clip", "extent": [10.4, 45.4, 10.42, 45.42], "name": "clip"}))
+        .unwrap();
+    #[cfg(feature = "geolibre")]
+    suite_staged(&s, json!({"raster": "checks"})).unwrap();
+    let layer = s.map().layer_by_name("checks").unwrap().clone();
+    let embedded = crate::cmd::items::embed_layer(layer, &mut crate::cmd::items::MAX_EMBED.clone());
+    assert!(embedded.raster.unwrap().embedded.is_some(), "embedded");
+}

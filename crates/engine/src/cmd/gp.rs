@@ -1569,6 +1569,20 @@ fn tiled_for(pin: &crate::policy::ToolPin) -> Tiled {
     if pin.plugin().is_some() { Tiled::Overview } else { Tiled::File }
 }
 
+/// The layer names a suite tool (`geolibre`) stages from `params`, by their files' paths.
+#[cfg(not(target_arch = "wasm32"))]
+fn staged_by_suite<'a>(spec: &rustgis_analysis::ToolSpec, params: &'a Value) -> Result<Vec<&'a str>, String> {
+    #[cfg(feature = "geolibre")]
+    {
+        rustgis_geolibre::staged_names(spec, params)
+    }
+    #[cfg(not(feature = "geolibre"))]
+    {
+        let _ = (spec, params);
+        Ok(Vec::new())
+    }
+}
+
 /// [`inputs_of`] from the session as it is; `tiled` as there.
 fn map_inputs<'a>(
     s: &'a Session,
@@ -1672,66 +1686,75 @@ pub(crate) fn tiled_inputs(
     let Some(spec) = spec.filter(|t| t.id != "rasterToPmtiles") else { return Ok(read) };
     let mut seen = std::collections::HashSet::new();
     let (mut said, mut held_overviews) = (Vec::new(), Vec::new());
-    for parameter in spec.params {
-        let value = params.get(parameter.name).unwrap_or(&Value::Null);
-        let names: Vec<&str> = match parameter.kind {
-            // A name, or (as a suite tool may take it) an array of names.
-            ParamKind::RasterLayer => match value {
-                Value::Array(v) => v.iter().filter_map(Value::as_str).collect(),
-                v => v.as_str().into_iter().collect(),
-            },
-            ParamKind::RasterLayers => rustgis_analysis::layer_list(value).unwrap_or_default(),
-            // A suite tool stages any input layer or path a parameter names, not what it writes.
-            ParamKind::Layer
-            | ParamKind::PolygonLayer
-            | ParamKind::PointLayer
-            | ParamKind::VectorLayer
-            | ParamKind::VectorLayers
-            | ParamKind::Path
-                if tiled == Tiled::ByPath =>
-            {
-                match value {
-                    Value::String(t) => t.split(';').map(str::trim).collect(),
-                    Value::Array(v) => v.iter().filter_map(Value::as_str).collect(),
-                    _ => continue,
-                }
+    let names: Vec<&str> = if tiled == Tiled::ByPath {
+        // A suite tool stages each layer its inputs name, read as it reads them: of any kind, and
+        // its options and output's name name none.
+        staged_by_suite(spec, params)?
+    } else {
+        let mut names = Vec::new();
+        for parameter in spec.params {
+            let value = params.get(parameter.name).unwrap_or(&Value::Null);
+            match parameter.kind {
+                // A name, or (as a suite tool may take it) an array of names.
+                ParamKind::RasterLayer => match value {
+                    Value::Array(v) => names.extend(v.iter().filter_map(Value::as_str)),
+                    v => names.extend(v.as_str()),
+                },
+                ParamKind::RasterLayers => names.extend(rustgis_analysis::layer_list(value).unwrap_or_default()),
+                _ => {}
             }
-            _ => continue,
-        };
-        for name in names {
-            let Some(l) = map.layer_by_name(name) else { continue };
-            let key = l.name.to_ascii_lowercase();
-            let Some(path) = l.raster.as_ref().filter(|rl| rl.tiled).and_then(|rl| rl.path.as_deref()) else { continue };
-            if !seen.insert(key.clone()) {
-                continue;
-            }
-            // A suite tool stages the file by its path: one no longer there would have it stage
-            // the overview the layer holds instead, so it is refused.
-            if tiled == Tiled::ByPath {
-                if !std::path::Path::new(path).is_file() {
-                    return Err(format!("{}: its file {path} is no longer there: Reload Data or Repair Data Source first", l.name));
-                }
-                continue;
-            }
-            if tiled == Tiled::Overview {
-                if let Some(overview) = l.raster.as_ref().and_then(|rl| rl.data.as_ref())
-                    && let Some((fw, fh)) = overview.overview
-                {
-                    held_overviews.push(format!(
-                        "{} at the {} × {} overview of the {fw} × {fh} raster it holds",
-                        l.name, overview.width, overview.height
-                    ));
-                }
-                continue;
-            }
-            let displayed =
-                l.raster.as_ref().and_then(|r| r.data.as_deref()).ok_or("the raster pixels are unavailable. Use Reload Data")?;
-            // In the units the layer holds.
-            let (r, count, lost) = read_tiled(&l.name, path, displayed)?;
-            held.push(count);
-            said.push(ReadNote::of(&l.name, &r).losses(lost));
-            read.insert(key, r);
         }
+        names
+    };
+    for name in names {
+        let Some(l) = map.layer_by_name(name) else { continue };
+        let key = l.name.to_ascii_lowercase();
+        // A raster held whole is staged by its path too while its file is there (`geolibre`):
+        // checked under the open guard the layer kept (#4005).
+        // As `geolibre::stage` does: by its path while that is there, unless it is part of
+        // its file (a subdataset), given as its pixels.
+        if tiled == Tiled::ByPath
+            && let Some(rl) = l.raster.as_ref().filter(|rl| !rl.tiled && !rl.in_place && rl.subdataset.is_none())
+            && let Some(path) = rl.path.as_deref().map(std::path::Path::new).filter(|p| p.exists())
+        {
+            rl.open_guard.check(path).map_err(|e| format!("{}: {e}", l.name))?;
+            continue;
+        }
+        let Some(path) = l.raster.as_ref().filter(|rl| rl.tiled).and_then(|rl| rl.path.as_deref()) else { continue };
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        // A suite tool stages the file by its path: one no longer there would have it stage
+        // the overview the layer holds instead, so it is refused.
+        if tiled == Tiled::ByPath {
+            if !std::path::Path::new(path).is_file() {
+                return Err(format!("{}: its file {path} is no longer there: Reload Data or Repair Data Source first", l.name));
+            }
+            // The suite opens it in a process of its own: checked here, under the open guard
+            // the layer kept (#4005).
+            if let Some(rl) = &l.raster {
+                rl.open_guard.check(std::path::Path::new(path)).map_err(|e| format!("{}: {e}", l.name))?;
+            }
+            continue;
+        }
+        if tiled == Tiled::Overview {
+            if let Some(overview) = l.raster.as_ref().and_then(|rl| rl.data.as_ref())
+                && let Some((fw, fh)) = overview.overview
+            {
+                held_overviews.push(format!(
+                    "{} at the {} × {} overview of the {fw} × {fh} raster it holds",
+                    l.name, overview.width, overview.height
+                ));
+            }
+            continue;
+        }
+        let rl = l.raster.as_ref().ok_or("the raster pixels are unavailable. Use Reload Data")?;
+        let displayed = rl.data.as_deref().ok_or("the raster pixels are unavailable. Use Reload Data")?;
+        // In the units the layer holds.
+        let (r, count, lost) = read_tiled(&l.name, path, displayed, &rl.open_guard)?;
+        held.push(count);
+        said.push(ReadNote::of(&l.name, &r).losses(lost));
+        read.insert(key, r);
     }
     // Said once for the run, every raster named.
     if !held_overviews.is_empty() {
@@ -1751,7 +1774,8 @@ pub(crate) fn tiled_inputs(
 /// [`read_tiled`] fallback verifies the displayed revision again before reading pixels.
 /// Each batch item reads its own part. In the units `held` is in: in physical units when the
 /// layer's overview was put in them
-/// ([`Raster::applied_scales`](rustgis_data::raster::Raster::applied_scales)).
+/// ([`Raster::applied_scales`](rustgis_data::raster::Raster::applied_scales)). Read under the
+/// open guard the layer kept, `guard` (#4005).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_tiled_part(
     name: &str,
@@ -1759,14 +1783,16 @@ pub(crate) fn read_tiled_part(
     part: rustgis_data::raster::Part,
     share: usize,
     held: &rustgis_data::raster::Raster,
+    guard: &rustgis_data::open_guard::Kept,
 ) -> Result<Option<TiledPart>, String> {
     let _turn = tiled_turn().map_err(|e| format!("{name}: {e}"))?;
     // Planned in its turn, with what the reads before it hold counted.
     let max = rustgis_data::raster::max_samples() / share.max(1);
     #[cfg(test)]
     let max = PART_SAMPLES.with(std::cell::Cell::get).unwrap_or(max);
-    let read =
-        rustgis_data::raster::read_path_part(std::path::Path::new(path), part, max, Some(held)).map_err(|e| format!("{name}: {e}"))?;
+    let read = guard
+        .with(|| rustgis_data::raster::read_path_part(std::path::Path::new(path), part, max, Some(held)))
+        .map_err(|e| format!("{name}: {e}"))?;
     let Some(mut read) = read else { return Ok(None) };
     let lost = rustgis_map::raster::physical_units(&mut read.raster, !held.applied_scales.is_empty());
     let bytes: usize = read.raster.bands.iter().map(|b| b.data.len().saturating_mul(4)).sum();
@@ -1920,9 +1946,15 @@ pub(crate) fn tiled_read_notes(read: &[ReadNote], whose: &str) -> Vec<String> {
 /// read of it while the file is unchanged ([`BATCH_READS`]), else read now, in its turn
 /// ([`tiled_turn`]). The GeoTIFF reader looks at Cancel between its chunks through the progress
 /// probe the run installed. In physical units when `displayed`, the layer's overview, is
-/// ([`rustgis_map::raster::physical_units`]), in place on the bands read.
+/// ([`rustgis_map::raster::physical_units`]), in place on the bands read. Read under the open
+/// guard the layer kept, `guard` (#4005).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_tiled(name: &str, path: &str, displayed: &rustgis_data::raster::Raster) -> Result<TiledRead, String> {
+pub(crate) fn read_tiled(
+    name: &str,
+    path: &str,
+    displayed: &rustgis_data::raster::Raster,
+    guard: &rustgis_data::open_guard::Kept,
+) -> Result<TiledRead, String> {
     let on_disk = std::path::Path::new(path);
     displayed.check_original_file(on_disk).map_err(|e| format!("{name}: {e}"))?;
     let world = rustgis_data::raster::world::beside(on_disk).and_then(|(p, _)| rustgis_data::raster::FileRevision::of(&p));
@@ -1943,7 +1975,7 @@ pub(crate) fn read_tiled(name: &str, path: &str, displayed: &rustgis_data::raste
                 }
             });
             let _turn = tiled_turn().map_err(|e| format!("{name}: {e}"))?;
-            let mut r = rustgis_data::raster::read_displayed_tiff(on_disk, displayed).map_err(|e| format!("{name}: {e}"))?;
+            let mut r = guard.with(|| rustgis_data::raster::read_displayed_tiff(on_disk, displayed)).map_err(|e| format!("{name}: {e}"))?;
             let lost = rustgis_map::raster::physical_units(&mut r, scaled);
             let r = std::sync::Arc::new(r);
             // Counted as held from before the next run's turn, for as long as anything (this
@@ -2767,8 +2799,11 @@ impl Inputs for MapInputs<'_> {
         let layer = map.layer_by_name(layer).ok_or_else(|| format!("no raster layer named '{layer}'"))?;
         let raster = layer.raster.as_ref().ok_or_else(|| format!("no raster layer named '{}'", layer.name))?;
         let opacity = map.layer_opacity(layer);
+        // Drawn from its file as the map draws it, under the open guard the layer kept (#4005).
         self.file_within(file_name, |limit| {
-            crate::render::raster_export::export_within(raster, layer.anonymous, min_zoom, max_zoom, opacity, limit)
+            raster
+                .open_guard
+                .with(|| crate::render::raster_export::export_within(raster, layer.anonymous, min_zoom, max_zoom, opacity, limit))
         })
     }
     fn dataset(&self, layer: &str) -> Option<&Dataset> {

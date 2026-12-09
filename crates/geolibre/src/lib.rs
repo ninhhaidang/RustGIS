@@ -768,22 +768,48 @@ pub fn prepare(spec: &ToolSpec, inputs: &dyn Inputs, params: &Value) -> Result<J
     prepare_with(spec, &meta, inputs, params)
 }
 
+/// The value `params` gives the input `name`, unless it gives none.
+fn value_of<'a>(params: &'a Value, name: &str) -> Option<&'a Value> {
+    params.get(name).filter(|v| !v.is_null() && v.as_str() != Some(""))
+}
+
+/// The names `params` gives the inputs of a tool, in order: each a layer's, or a file's path,
+/// which [`prepare`] stages.
+fn input_names<'a>(meta: &Meta, params: &'a Value) -> Result<Vec<&'a str>, String> {
+    let mut names = Vec::new();
+    for p in meta.params.iter().filter(|p| p.role == Role::Input) {
+        names.extend(value_of(params, &p.name).map(rustgis_analysis::layer_list).transpose()?.unwrap_or_default());
+    }
+    Ok(names)
+}
+
+/// The names [`prepare`] would stage for `spec` (a GeoLibre tool) from `params`, read as it reads
+/// them: a layer's name stages that layer's file by its path. An error where it would refuse them,
+/// and for a tool whose metadata isn't of the load `spec` came from (as [`ResolvedTool::capture`]),
+/// which could list other inputs.
+pub fn staged_names<'a>(spec: &ToolSpec, params: &'a Value) -> Result<Vec<&'a str>, String> {
+    let id = spec.id.strip_prefix(PREFIX).ok_or("not a GeoLibre tool")?;
+    let meta = META.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(id)).cloned()).ok_or("the GeoLibre metadata is unavailable")?;
+    if !std::ptr::eq(meta.schema, spec.params) {
+        return Err("the GeoLibre metadata and analysis schema belong to different loads".into());
+    }
+    input_names(&meta, params)
+}
+
 /// Validates input name lists before choosing a CRS or staging files, preserving their order.
 fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Value) -> Result<Job, String> {
     let id = spec.id.strip_prefix(PREFIX).ok_or("not a GeoLibre tool")?;
-    let value_of = |name: &str| params.get(name).filter(|v| !v.is_null() && v.as_str() != Some(""));
+    let value_of = |name: &str| value_of(params, name);
     let names = rustgis_analysis::layer_list;
 
     // Rasters set the coordinate system; otherwise the vector data's UTM zone.
     let mut raster_crs = Vec::new();
     let mut vector_extents = Vec::new();
-    for p in meta.params.iter().filter(|p| p.role == Role::Input) {
-        for n in value_of(&p.name).map(names).transpose()?.unwrap_or_default() {
-            if let Some(r) = inputs.raster(n) {
-                raster_crs.push(r.raster.crs);
-            } else if let Some(ds) = inputs.dataset(n) {
-                vector_extents.push(ds.lonlat_extent());
-            }
+    for n in input_names(meta, params)? {
+        if let Some(r) = inputs.raster(n) {
+            raster_crs.push(r.raster.crs);
+        } else if let Some(ds) = inputs.dataset(n) {
+            vector_extents.push(ds.lonlat_extent());
         }
     }
     let crs = working_crs(&raster_crs, &vector_extents);

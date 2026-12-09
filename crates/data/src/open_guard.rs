@@ -308,6 +308,24 @@ mod tests {
         }
     }
 
+    /// The header reads that open a GeoTIFF by path for a command reading it a block at a time
+    /// (its sample width and tile size) check the guard first, and read nothing from a file it
+    /// refuses.
+    #[test]
+    fn a_tiffs_header_read_by_path_checks_its_guard() {
+        use crate::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let (_dir, protected, _ordinary) = folders("tiff-header").unwrap();
+        let tiff = protected.join("checks.tif");
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 16.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("checks", 16, 16, vec![vec![1.0; 256]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+        crate::raster::cogwrite::write_file(&r, 0, &tiff).unwrap();
+        assert!(crate::raster::stored_sample_bits(&tiff).is_some() && crate::raster::chunk_size(&tiff).is_some());
+        with_guard(Some(Guard::new(vec![protected.clone()], std::slice::from_ref(&tiff), YOURSELF)), || {
+            assert_eq!(crate::raster::stored_sample_bits(&tiff), None);
+            assert_eq!(crate::raster::chunk_size(&tiff), None);
+        });
+    }
+
     /// The same through a Windows junction, which any user can make.
     #[cfg(windows)]
     #[test]

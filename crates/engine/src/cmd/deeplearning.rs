@@ -332,7 +332,8 @@ fn classify(s: &mut Session, p: &Value) -> CmdResult {
 /// The model a classification uses: one of the project's, or one it trains first.
 enum Model {
     Saved(DlModel),
-    Train(Training),
+    /// Boxed: what trains a model holds its rasters' inputs, far larger than a saved model.
+    Train(Box<Training>),
 }
 
 /// What a deep learning classification reads of the session (the raster, and the model or what
@@ -342,7 +343,7 @@ pub(crate) fn classify_work(s: &Session, p: &Value) -> Result<super::workflows::
     let r = super::imagery::input(s, p)?;
     r.held().require_coordinates()?;
     let model = if p.get("training").is_some() {
-        Model::Train(training(s, p)?)
+        Model::Train(Box::new(training(s, p)?))
     } else {
         let i = model_index(s, p)?;
         Model::Saved(s.project.dl_models.get(i).cloned().ok_or("no model")?)
@@ -353,6 +354,7 @@ pub(crate) fn classify_work(s: &Session, p: &Value) -> Result<super::workflows::
         let (m, trained) = match model {
             Model::Saved(m) => (m, None),
             Model::Train(t) => {
+                let t = *t;
                 let auto = t.auto.clone();
                 let (m, unread) = t.fit()?;
                 (m, Some((auto, unread)))

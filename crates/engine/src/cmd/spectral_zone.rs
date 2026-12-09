@@ -58,6 +58,9 @@ pub(super) struct Plan {
     raster: Arc<Raster>,
     crs: Crs,
     rings: Vec<Vec<Vec<Coord>>>,
+    /// The open guard the layer kept, which its file is read under (#4005).
+    #[cfg(not(target_arch = "wasm32"))]
+    open_guard: rustgis_data::open_guard::Kept,
 }
 pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
     let name = spectral_zone(s.map(), p)?.ok_or("no spectral zone")?;
@@ -75,6 +78,8 @@ pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
         raster: raster.data.clone().ok_or("raster pixels are not loaded")?,
         crs,
         rings,
+        #[cfg(not(target_arch = "wasm32"))]
+        open_guard: raster.open_guard.clone(),
     })
 }
 // Two heaps hold at most one row span per part: the seed and the active merge.
@@ -321,16 +326,18 @@ impl Scan {
 impl Plan {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read(self) -> Result<spectral_point::Prepared, String> {
-        rustgis_data::progress::check().map_err(|e| e.to_string())?;
-        let info = cog::area::info_for_display_blocking(&self.path, &self.raster)?;
-        let mut scan = Scan::new(self, info)?;
-        while let Some(index) = scan.next()? {
+        self.open_guard.clone().with(|| {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let tile = scan.reader.tile_blocking(index)?;
-            rustgis_data::progress::without_counting(|| scan.answer(tile))?;
-            rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
-        }
-        scan.finish()
+            let info = cog::area::info_for_display_blocking(&self.path, &self.raster)?;
+            let mut scan = Scan::new(self, info)?;
+            while let Some(index) = scan.next()? {
+                rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                let tile = scan.reader.tile_blocking(index)?;
+                rustgis_data::progress::without_counting(|| scan.answer(tile))?;
+                rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
+            }
+            scan.finish()
+        })
     }
     #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn read_async(self, done: Box<dyn FnOnce(Result<spectral_point::Prepared, String>) + Send>) {

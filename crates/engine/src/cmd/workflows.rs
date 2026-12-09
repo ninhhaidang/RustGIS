@@ -164,6 +164,8 @@ pub(crate) struct Input {
     layer_name: String,
     /// The local file, for a raster read in place.
     file: Option<String>,
+    /// The open guard the layer kept, which its file is read under (#4005).
+    open_guard: rustgis_data::open_guard::Kept,
 }
 
 impl Input {
@@ -174,7 +176,7 @@ impl Input {
         let (l, rl) = rl.ok_or_else(|| format!("no raster layer '{name}'"))?;
         let held = rl.data.clone().ok_or_else(|| format!("no raster layer '{name}'"))?;
         let file = rl.path.clone().filter(|_| rl.tiled);
-        Ok(Input { held, layer_name: l.name.clone(), file })
+        Ok(Input { held, layer_name: l.name.clone(), file, open_guard: rl.open_guard.clone() })
     }
 
     /// The raster the layer holds: for one read in place from a file, its overview, with the
@@ -187,6 +189,12 @@ impl Input {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn file(&self) -> Option<(&str, &str)> {
         self.file.as_deref().map(|path| (self.layer_name.as_str(), path))
+    }
+
+    /// The open guard the layer kept, which its file is read under (#4005).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_guard(&self) -> &rustgis_data::open_guard::Kept {
+        &self.open_guard
     }
 
     /// The raster the work reads: within a run ([`reading_files`]), a layer read in place from a
@@ -215,7 +223,7 @@ impl Input {
                     k
                 }
                 None => {
-                    let (raster, count, lost) = super::gp::read_tiled(name, path, &self.held)?;
+                    let (raster, count, lost) = super::gp::read_tiled(name, path, &self.held, &self.open_guard)?;
                     let note = super::gp::ReadNote::of(name, &raster).losses(lost);
                     RUN_READS.with(|r| {
                         if let Some(read) = r.borrow_mut().as_mut() {
@@ -229,7 +237,7 @@ impl Input {
         }
         // The browser has no files to read by path: none is read in place from one there.
         #[cfg(target_arch = "wasm32")]
-        let _ = &self.file;
+        let _ = (&self.file, &self.open_guard);
         Ok(Read {
             raster: self.held.clone(),
             _count: None,
@@ -250,7 +258,7 @@ impl Input {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((name, path)) = self.file()
             && RUN_READS.with(|r| r.borrow().is_some())
-            && let Some((read, count, lost)) = super::gp::read_tiled_part(name, path, part, share, &self.held)?
+            && let Some((read, count, lost)) = super::gp::read_tiled_part(name, path, part, share, &self.held, &self.open_guard)?
         {
             let rustgis_data::raster::PartRead { raster, at, grid, bounds, full } = read;
             let note = super::gp::ReadNote::of_part(name, &raster, (grid.1, grid.2), full).losses(lost);

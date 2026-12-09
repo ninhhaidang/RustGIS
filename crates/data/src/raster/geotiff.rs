@@ -957,6 +957,8 @@ pub(super) fn is_ycbcr_jpeg<R: Read + Seek>(dec: &mut Decoder<R>) -> bool {
 /// Bits per sample of the GeoTIFF at `path`'s first image (the most of any sample): the width its
 /// samples are decoded at, whatever type they are held as once read. `None` when it can't be read.
 pub(crate) fn sample_bits(path: &std::path::Path) -> Option<u16> {
+    // Opened by path: checked under the thread's open guard first (#4005).
+    crate::open_guard::check(path).ok()?;
     let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut dec = Decoder::new(reader(file).ok()?).ok()?.with_limits(Limits::default());
     Some(bits(&mut dec))
@@ -1327,6 +1329,8 @@ impl Span {
 /// the GeoTIFF at `path`, as its tags give them; `None` when it can't be read.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn chunk_size(path: &std::path::Path) -> Option<(u32, u32)> {
+    // Opened by path: checked under the thread's open guard first (#4005).
+    crate::open_guard::check(path).ok()?;
     let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut dec = Decoder::new(reader(file).ok()?).ok()?.with_limits(Limits::default());
     let (w, h) = dec.dimensions().ok()?;

@@ -87,9 +87,12 @@ pub(crate) fn read(r: &RasterLayer) -> Result<Frame, String> {
                 return Err("Original image grids require a GeoTIFF source. Export this image as a GeoTIFF and add that file.".into());
             }
             placed()?;
-            let input = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
-            let displayed = r.data.as_ref().ok_or("The image pixels are not loaded. Use Reload Data, then retry the operation.")?;
-            displayed.read_original_image_grid(&input, std::path::Path::new(path))
+            // Under the open guard the layer kept (#4005), as its other later reads.
+            r.open_guard.with(|| {
+                let input = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
+                let displayed = r.data.as_ref().ok_or("The image pixels are not loaded. Use Reload Data, then retry the operation.")?;
+                displayed.read_original_image_grid(&input, std::path::Path::new(path))
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {
