@@ -127,6 +127,8 @@ pub struct FgbSource {
     /// Kept after the input so all readers close before the private workspace is removed.
     #[cfg(not(target_arch = "wasm32"))]
     _workspace: Option<Arc<super::gdal::ReloadWorkspace>>,
+    /// The guard it was opened under, checked again at each read ([`crate::open_guard::Kept`]).
+    guard: crate::open_guard::Kept,
 }
 
 /// A header read whose native date schema may still need a complete scan. It cannot read
@@ -295,6 +297,7 @@ impl FgbSource {
             info.drop_zm((count > 0).then_some(count));
         }
         let src = FgbSource {
+            guard: crate::open_guard::Kept::now(),
             info,
             input,
             reproject,
@@ -859,9 +862,14 @@ impl FeatureSource for FgbSource {
 
     fn read(&self, req: &Request) -> Result<Batch> {
         match &self.input {
-            Input::Path(p, original) => {
-                self.read_with(&|| Ok(BufReader::new(open_input_file(p, original.as_deref().map(Vec::as_slice))?)), req, false)
-            }
+            Input::Path(p, original) => self.read_with(
+                &|| {
+                    self.guard.check(p)?;
+                    Ok(BufReader::new(open_input_file(p, original.as_deref().map(Vec::as_slice))?))
+                },
+                req,
+                false,
+            ),
             Input::Bytes(b) => self.read_with(&|| Ok(Cursor::new(b.clone())), req, false),
             Input::Remote(f) => self.read_remote(f, req),
         }
@@ -884,9 +892,14 @@ impl FeatureSource for FgbSource {
     fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
         let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
         match &self.input {
-            Input::Path(p, original) => {
-                self.visit_with(&|| Ok(BufReader::new(open_input_file(p, original.as_deref().map(Vec::as_slice))?)), extent, &mut chunks)
-            }
+            Input::Path(p, original) => self.visit_with(
+                &|| {
+                    self.guard.check(p)?;
+                    Ok(BufReader::new(open_input_file(p, original.as_deref().map(Vec::as_slice))?))
+                },
+                extent,
+                &mut chunks,
+            ),
             Input::Bytes(b) => self.visit_with(&|| Ok(Cursor::new(b.clone())), extent, &mut chunks),
             Input::Remote(_) => Err(DataError::Unsupported("a whole FlatGeobuf by its web address read a chunk at a time".into())),
         }

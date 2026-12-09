@@ -309,3 +309,160 @@ fn open_guard_leaves_an_approved_protected_file() {
     s.run_permitted(scope, approved.allow(), &swap.add()).unwrap();
     assert_eq!(s.map().layers.len() - before, 1);
 }
+
+/// Makes the file pass for the plugin folder's copy, as one swapped for it would be: the same size
+/// and modification time, which is all a file's version compares on Windows.
+fn alike(swap: &Swap) {
+    let kept = std::fs::metadata(swap.protected.join(swap.file.file_name().unwrap())).unwrap();
+    std::fs::File::options().write(true).open(&swap.file).unwrap().set_modified(kept.modified().unwrap()).unwrap();
+}
+
+/// Add Data reading the file in place, made to pass for the copy ([`alike`]).
+fn in_place(swap: &Swap) -> Call {
+    alike(swap);
+    Call::command("layer.addData", json!({"path": swap.file, "stream": true, "qgisStyle": false}))
+}
+
+/// The file added in place (`added`, the command's result), its folder then swapped, and the
+/// layer read again as the map reads it after the run: the error that read leaves on the layer.
+fn read_again_swapped(s: &mut Session, added: CmdResult, swap: &Swap) -> Option<String> {
+    let id = added.unwrap()["layer"].as_u64().unwrap() as u32;
+    assert!(s.map().layer(id).unwrap().is_streamed(), "{} is read in place", swap.file.display());
+    swap.swap();
+    s.map_mut().sync_sources(&rustgis_geom::Extent::new(-180.0, -90.0, 180.0, 90.0), 1000.0, true);
+    s.map().layer(id).unwrap().source.as_ref().unwrap().read_error()
+}
+
+/// The later read refused the file in exactly these words.
+fn refused_later(swap: &Swap, error: Option<String>, yourself: &str) {
+    let error = error.expect("the swapped file was read");
+    assert!(error.contains(&swap.refusal(yourself)), "{error}");
+}
+
+/// A file read in place at `scope`, swapped after the run: its later read is refused.
+fn in_place_refused(test: &str, folder: Option<&str>, scope: Scope, yourself: &str) {
+    let (mut s, swap) = match folder {
+        Some(folder) => in_project(test, folder),
+        None => (world(), Swap::fresh(test, "roads.geojson", GEOJSON.as_bytes())),
+    };
+    let added = s.run_scoped(scope, &in_place(&swap));
+    refused_later(&swap, read_again_swapped(&mut s, added, &swap), yourself);
+}
+
+/// Read in place for a standalone server at `--access full`.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_and_swapped_for_a_standalone_server_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_read_in_place_and_swapped_for_a_standalone_server_at_full_access")
+    {
+        return;
+    }
+    in_place_refused("later-mcp-full", None, standalone(AgentAccess::Level(AssistantAccess::Full)), STANDALONE);
+}
+
+/// Read in place for a standalone server at `--access project-folder`, in the project's folder.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_and_swapped_for_a_standalone_server_at_project_folder_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_file_read_in_place_and_swapped_for_a_standalone_server_at_project_folder_access",
+    ) {
+        return;
+    }
+    in_place_refused("later-mcp-folder", Some("project/data"), standalone(AgentAccess::Level(AssistantAccess::ProjectFolder)), STANDALONE);
+}
+
+/// Read in place for a standalone server started with `--yes`.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_and_swapped_for_a_standalone_server_with_yes() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_read_in_place_and_swapped_for_a_standalone_server_with_yes") {
+        return;
+    }
+    in_place_refused("later-mcp-yes", None, standalone(AgentAccess::CliYes), STANDALONE);
+}
+
+/// Read in place for the assistant at Full access.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_and_swapped_for_the_assistant_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_read_in_place_and_swapped_for_the_assistant_at_full_access") {
+        return;
+    }
+    in_place_refused("later-assistant-full", None, assistant(AssistantAccess::Full), YOURSELF);
+}
+
+/// Read in place for the assistant at Project folder access, in the project's folder.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_and_swapped_for_the_assistant_at_project_folder_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_file_read_in_place_and_swapped_for_the_assistant_at_project_folder_access",
+    ) {
+        return;
+    }
+    in_place_refused("later-assistant-folder", Some("project/data"), assistant(AssistantAccess::ProjectFolder), YOURSELF);
+}
+
+/// Read in place for an agent connected through the relay at Full access.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_and_swapped_for_a_connected_agent_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_read_in_place_and_swapped_for_a_connected_agent_at_full_access") {
+        return;
+    }
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::Full), true, "relay", Some("relay".into()), Arc::new(Live));
+    in_place_refused("later-relay-full", None, scope, YOURSELF);
+}
+
+/// Read in place for an agent connected through the relay at Project folder access.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_and_swapped_for_a_connected_agent_at_project_folder_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_file_read_in_place_and_swapped_for_a_connected_agent_at_project_folder_access",
+    ) {
+        return;
+    }
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::ProjectFolder), true, "relay", Some("relay".into()), Arc::new(Live));
+    in_place_refused("later-relay-folder", Some("project/data"), scope, YOURSELF);
+}
+
+/// Read in place once the user approved it for the assistant at Project folder access (a file
+/// outside the folder), swapped after the run.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_and_swapped_after_the_users_approval() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_read_in_place_and_swapped_after_the_users_approval") {
+        return;
+    }
+    let (mut s, swap) = in_project("later-approved", "outside");
+    let scope = assistant(AssistantAccess::ProjectFolder);
+    let Outcome::NeedsApproval(approved) = s.review(&scope, &in_place(&swap)) else { panic!("a file outside the folder asks") };
+    let added = s.run_permitted(scope, approved.allow(), &in_place(&swap));
+    refused_later(&swap, read_again_swapped(&mut s, added, &swap), YOURSELF);
+}
+
+/// Read in place for the assistant at Full access as the desktop adds it, on a read made on a
+/// thread of its own (`reads::ahead`), which opens the source: swapped after it lands.
+#[test]
+fn open_guard_refuses_a_file_read_in_place_ahead_and_swapped_for_the_assistant_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_read_in_place_ahead_and_swapped_for_the_assistant_at_full_access")
+    {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("later-ahead", "roads.geojson", GEOJSON.as_bytes());
+    alike(&swap);
+    let p = json!({"path": swap.file, "stream": true, "qgisStyle": false});
+    let ahead = s.with_scope(assistant(AssistantAccess::Full), |s| read_ahead(s, "layer.addData", &p)).unwrap().unwrap();
+    let added = ahead.run(&Control::new()).and_then(|read| read_land(&mut s, read));
+    refused_later(&swap, read_again_swapped(&mut s, added, &swap), YOURSELF);
+}
+
+/// Unchanged: the user's own file read in place isn't refused through a link; only its version
+/// is compared, as it always has been.
+#[test]
+fn open_guard_leaves_the_users_own_file_read_in_place_through_a_link() {
+    if isolate_process_test("tests::open_guard::open_guard_leaves_the_users_own_file_read_in_place_through_a_link") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("later-user", "roads.geojson", GEOJSON.as_bytes());
+    alike(&swap);
+    let added = s.run("layer.addData", &json!({"path": swap.file, "stream": true, "qgisStyle": false}));
+    let error = read_again_swapped(&mut s, added, &swap);
+    assert!(!error.as_deref().is_some_and(|e| e.contains("RustGIS's own settings")), "{error:?}");
+}

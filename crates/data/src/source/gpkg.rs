@@ -54,6 +54,9 @@ pub struct GpkgSource {
     /// it may be past them (an `INSERT OR REPLACE` leaves it high, a file may say any number), so
     /// a read doesn't start its sample's step from it.
     count_kept: bool,
+    /// The guard it was opened under, checked again as a traversal opens the file
+    /// ([`crate::open_guard::Kept`]).
+    guard: crate::open_guard::Kept,
 }
 
 impl Drop for GpkgSource {
@@ -400,6 +403,7 @@ impl GpkgSource {
             temp: None,
             file,
             count_kept: kept.is_some(),
+            guard: crate::open_guard::Kept::now(),
         };
         if src.info.geometry_type == GeometryType::None {
             src.info.geometry_type = src.peek_kind();
@@ -733,6 +737,7 @@ impl GpkgSource {
         workspace_left: Option<&dyn Fn() -> usize>,
     ) -> Result<Batch> {
         let Some((path, id)) = &self.file else { return Err(DataError::Format("GeoPackage: no file to read".into())) };
+        self.guard.check(path)?;
         let same_file = || {
             // A missing file is an error of its own, not a replacement.
             std::fs::metadata(path)?;

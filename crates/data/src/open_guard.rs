@@ -68,6 +68,23 @@ pub fn check(path: &Path) -> std::io::Result<()> {
     })
 }
 
+/// The guard a source read in place was opened under, kept for the reads that open its file
+/// again later: on threads of their own and after the run, where no guard is in place.
+#[derive(Clone, Debug, Default)]
+pub struct Kept(Option<Guard>);
+
+impl Kept {
+    /// The guard of the run on this thread, as a source is opened.
+    pub fn now() -> Self {
+        Self(current())
+    }
+
+    /// [`check`] under the kept guard, just before the file is opened again.
+    pub fn check(&self, path: &Path) -> std::io::Result<()> {
+        with_guard(self.0.clone(), || check(path))
+    }
+}
+
 /// A file [`check`] refused, in the words the reader's error shows as they are
 /// ([`crate::io_text`]), not as a failure of the computer.
 #[derive(Debug)]
@@ -225,6 +242,60 @@ mod tests {
                 )
             );
         });
+    }
+
+    /// Swaps `folder` for a link to `to`, as another process may: a symbolic link on Unix, a
+    /// junction (which any user can make) on Windows.
+    fn swap(folder: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::rename(folder, folder.with_extension("was"))?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, folder)?;
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(folder).arg(to).output()?;
+            if !made.status.success() {
+                return Err(std::io::Error::other(String::from_utf8_lossy(&made.stderr).into_owned()));
+            }
+        }
+        Ok(())
+    }
+
+    /// A source read in place keeps the guard it was opened under for the reads that open its
+    /// file again later, on threads of their own and after the run, where none is in place: its
+    /// folder swapped for a link into a protected folder after the opening is refused then.
+    #[test]
+    fn a_source_read_in_place_checks_its_guard_again_at_each_later_read() {
+        use crate::source::FeatureSource;
+        let (_dir, protected, ordinary) = folders("in-place").unwrap();
+        let mut roads = crate::Dataset::new("roads", crate::GeometryType::Point, Vec::new());
+        roads.push_next(Some(crate::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), Vec::new());
+        // Windows can't rename a folder while SQLite holds a file in it open: a GeoPackage's
+        // folder can't be swapped there.
+        let formats: &[&str] = if cfg!(unix) { &["geojson", "fgb", "shp", "gpkg"] } else { &["geojson", "fgb", "shp"] };
+        for &ext in formats {
+            let (folder, kept) = (ordinary.join(ext), protected.join(ext));
+            let file = folder.join(format!("roads.{ext}"));
+            for dir in [&folder, &kept] {
+                std::fs::create_dir_all(dir).unwrap();
+                crate::io::write_path(&roads, &dir.join(format!("roads.{ext}"))).unwrap();
+            }
+            let guard = Guard::new(vec![protected.clone()], std::slice::from_ref(&file), YOURSELF);
+            let source = with_guard(Some(guard), || -> Box<dyn FeatureSource> {
+                match ext {
+                    "geojson" => Box::new(crate::source::geojson::GeoJsonSource::open_path(&file, "roads").unwrap()),
+                    "fgb" => Box::new(crate::source::fgb::FgbSource::open_path(&file, "roads").unwrap()),
+                    "shp" => Box::new(crate::source::shp::ShpSource::open_path(&file, "roads").unwrap()),
+                    _ => Box::new(crate::source::gpkg::GpkgSource::open(&file, Some("roads")).unwrap()),
+                }
+            });
+            swap(&folder, &kept).unwrap_or_else(|e| panic!("{ext}: {e}"));
+            let visited = source.visit_chunks(None, 1 << 20, &mut |_| Ok(())).unwrap_err().to_string();
+            assert!(visited.contains(&protected_text(&file)), "{ext}: {visited}");
+            if ext != "gpkg" {
+                let read = source.read(&crate::source::Request::all()).unwrap_err().to_string();
+                assert!(read.contains(&protected_text(&file)), "{ext}: {read}");
+            }
+        }
     }
 
     /// The same through a Windows junction, which any user can make.
