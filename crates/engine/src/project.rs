@@ -209,6 +209,7 @@ pub const CAPABILITIES: &[&str] = &[
     POINT_CLUSTERS,
     "layout-element-anchor",
     POINT_DISPLACEMENT,
+    DISPLACEMENT_CENTRE_OUTLINE,
 ];
 /// An offline area keeping the versions that lost a sync or a Bring Back
 /// (`OfflineArea::conflicts`, #2468): an older reader would save it again without them.
@@ -236,6 +237,9 @@ pub(crate) const CLASSES_OFF: &str = "classes-switched-off";
 /// A point layer drawn displaced (`Aggregation::displacement`, #882 piece 8c): an older reader
 /// would draw it as bins and save it so.
 pub(crate) const POINT_DISPLACEMENT: &str = "point-displacement";
+/// A displacement's centre outline other than dark grey, or none (`Displacement::centre_outline`,
+/// #882 piece 8c): an older reader would draw it dark grey and save it so.
+pub(crate) const DISPLACEMENT_CENTRE_OUTLINE: &str = "displacement-centre-outline";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// A source using an explicit CRS for LAS/LAZ coordinates.

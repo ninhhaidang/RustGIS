@@ -677,9 +677,10 @@ fn cluster_symbol(sym: Node, c: &mut crate::effects::Cluster, note: &mut impl Fn
     }
 }
 
-/// A displacement's centre symbol (`sym`) into `d`: its first simple marker's fill and size, the
-/// circle RustGIS draws (outlined dark grey); none with no layer drawn. Another layer or shape, or
-/// an outline of another colour or none, noted.
+/// A displacement's centre symbol (`sym`) into `d`: its first simple marker's fill, outline and
+/// size, the circle RustGIS draws; none with no layer drawn. A clear one keeps its room and draws
+/// nothing, as QGIS's does. One with no simple marker keeps its room (its first layer's size), its
+/// layers not drawn, noted; another shape, or layers past the first simple marker, noted.
 fn centre_symbol(sym: Node, d: &mut crate::effects::Displacement, note: &mut impl FnMut(NoteKind, String)) {
     let (layers, alpha) = marker_layers(sym);
     let first = layers.iter().position(|l| l.attribute("class") == Some("SimpleMarker"));
@@ -688,12 +689,20 @@ fn centre_symbol(sym: Node, d: &mut crate::effects::Displacement, note: &mut imp
         let drawn = if first.is_some() {
             "RustGIS draws a circle"
         } else {
-            "no simple marker among them: the centre is left out, the points laid out without its room"
+            "no simple marker among them: the centre is drawn empty, its room kept"
         };
         note(NoteKind::Skipped, format!("{others} of its point displacement centre symbol's layers ({drawn})"));
     }
     let Some(&centre) = first.and_then(|i| layers.get(i)) else {
-        d.centre = None;
+        // QGIS lays the points out around the symbol's size whatever it draws.
+        match layers.first() {
+            Some(l) => {
+                d.centre = Some(crate::Rgba::new(0, 0, 0, 0));
+                d.centre_outline = None;
+                centre_size(&super::props(*l), d, note);
+            }
+            None => d.centre = None,
+        }
         return;
     };
     data_defined_notes(centre, "point displacement centre symbol", None, note);
@@ -703,36 +712,32 @@ fn centre_symbol(sym: Node, d: &mut crate::effects::Displacement, note: &mut imp
         let shown = super::quoted_expression(shape);
         note(NoteKind::Approximated, format!("its point displacement centre symbol's {shown} shape, drawn as a circle"));
     }
-    // A partly or wholly clear one fades its fill, not the outline RustGIS draws; it keeps its
+    // Its opacity fades its fill and outline alike; wholly clear, it draws nothing and keeps its
     // place among the displaced points, as QGIS's does whatever its opacity.
-    if alpha <= 0.0 {
-        note(
-            NoteKind::Approximated,
-            "its point displacement centre symbol, wholly clear: its place kept and its outline drawn opaque (QGIS draws nothing there)"
-                .into(),
-        );
-    } else if alpha < 1.0 {
-        note(
-            NoteKind::Approximated,
-            format!(
-                "its point displacement centre symbol's opacity of {}, given to its fill only (its outline drawn opaque)",
-                two_places(f64::from(alpha))
-            ),
-        );
-    }
     d.centre =
         Some(faded(colour_or(&p, "color", crate::Rgba::rgb(255, 0, 0), "point displacement centre symbol's colour", "red", note), alpha));
-    // RustGIS outlines it dark grey: another outline, or none, noted.
-    if super::prop(&p, "outline_style").map(str::trim) == Some("no") {
-        note(NoteKind::Approximated, "its point displacement centre symbol, which has no outline: drawn outlined dark grey".into());
+    d.centre_outline = if super::prop(&p, "outline_style").map(str::trim) == Some("no") {
+        None
     } else {
-        if super::prop(&p, "outline_color").is_some_and(|o| super::color(o) != Some(crate::Rgba::rgb(35, 35, 35))) {
-            note(NoteKind::Approximated, "its point displacement centre symbol's outline, drawn dark grey".into());
-        }
         outline_notes(&p, "point displacement centre symbol", note);
-    }
+        let o = colour_or(
+            &p,
+            "outline_color",
+            crate::effects::CENTRE_OUTLINE,
+            "point displacement centre symbol's outline colour",
+            "dark grey",
+            note,
+        );
+        Some(faded(o, alpha)).filter(|o| o.a() > 0)
+    };
+    centre_size(&p, d, note);
+}
+
+/// The centre symbol's size from its marker layer's settings `p` into `d`, held to RustGIS's
+/// range; one RustGIS can't size (in map units, or not a number), QGIS's default 2 mm, noted.
+fn centre_size(p: &[(String, String)], d: &mut crate::effects::Displacement, note: &mut impl FnMut(NoteKind, String)) {
     let hi = crate::effects::DISPLACEMENT_CENTRE_POINTS;
-    match marker_size(&p) {
+    match marker_size(p) {
         Ok(s) => {
             if !(0.0..=hi).contains(&s) {
                 note(

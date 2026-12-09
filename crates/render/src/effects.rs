@@ -544,12 +544,14 @@ impl DisplacedGroups {
                     pm.stroke_path(&path, &paint(colour, 1.0), &st, Transform::identity(), None);
                 }
             }
-            if let Some(fill) = d.centre.filter(|_| centre > 0.0) {
-                // Outlined dark grey, as QGIS's default centre symbol and a cluster's circle are.
+            // Outlined as set (dark grey, as QGIS's default centre symbol is); one clear and with no
+            // outline keeps its room and draws nothing.
+            let outline = d.centre_outline.filter(|o| o.a() > 0);
+            if let Some(fill) = d.centre.filter(|f| centre > 0.0 && (f.a() > 0 || outline.is_some())) {
                 let s = Symbol {
                     fill,
-                    stroke: Rgba::rgb(35, 35, 35),
-                    stroke_width: 0.5,
+                    stroke: outline.unwrap_or(Rgba::new(0, 0, 0, 0)),
+                    stroke_width: if outline.is_some() { 0.5 } else { 0.0 },
                     size: centre as f32,
                     marker: rustgis_map::Marker::Circle,
                 };

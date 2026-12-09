@@ -5292,30 +5292,45 @@ fn displacement_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, d: &rustgis
     for (label, key, current, tip) in [
         ("Show ring", "ring", d.ring, "Draw the ring, or a grid's lines, joining the points."),
         ("Show center", "center", d.centre, "Draw a circle at the points' middle."),
+        (
+            "Center outline",
+            "centerOutline",
+            d.centre_outline,
+            "Outline the center circle. A clear center with none draws nothing but keeps its room.",
+        ),
     ] {
         let mut on = current.is_some();
-        if ui.checkbox(&mut on, tl!(label)).on_hover_text(tl!(tip)).changed() {
+        // The outline only with a centre to draw it round.
+        let enabled = key != "centerOutline" || d.centre.is_some();
+        if ui.add_enabled(enabled, egui::Checkbox::new(&mut on, tl!(label))).on_hover_text(tl!(tip)).changed() {
             set(app, json!({key: on}));
         }
     }
     let which = egui::Id::unique(("displacement_colour", id));
-    let mut centre_colour = ui.data(|m| m.get_temp::<bool>(which)).unwrap_or(false);
-    let shown: Vec<(&str, &str, rustgis_engine::map::Rgba, bool)> =
-        [("Ring color", "ring", d.ring, false), ("Center color", "center", d.centre, true)]
-            .into_iter()
-            .filter_map(|(label, key, c, is_centre)| c.map(|c| (label, key, c, is_centre)))
-            .collect();
+    let mut chosen = ui.data(|m| m.get_temp::<usize>(which)).unwrap_or(0);
+    let shown: Vec<(&str, &str, rustgis_engine::map::Rgba, usize)> = [
+        ("Ring color", "ring", d.ring, 0),
+        ("Center color", "center", d.centre, 1),
+        ("Outline color", "centerOutline", d.centre_outline.filter(|_| d.centre.is_some()), 2),
+    ]
+    .into_iter()
+    .filter_map(|(label, key, c, n)| c.map(|c| (label, key, c, n)))
+    .collect();
+    // The one chosen if shown, else the first: the one the picker below edits, highlighted.
+    if !shown.iter().any(|(.., n)| *n == chosen) {
+        chosen = shown.first().map_or(0, |s| s.3);
+    }
     if shown.len() > 1 {
         ui.horizontal(|ui| {
-            for (label, _, _, is_centre) in &shown {
-                if ui.selectable_label(centre_colour == *is_centre, tl!(*label)).clicked() {
-                    centre_colour = *is_centre;
+            for (label, _, _, n) in &shown {
+                if ui.selectable_label(chosen == *n, tl!(*label)).clicked() {
+                    chosen = *n;
                 }
             }
         });
-        ui.data_mut(|m| m.insert_temp(which, centre_colour));
+        ui.data_mut(|m| m.insert_temp(which, chosen));
     }
-    let picked = shown.iter().find(|(.., is_centre)| *is_centre == centre_colour).or(shown.first());
+    let picked = shown.iter().find(|(.., n)| *n == chosen);
     if let Some((_, key, colour, _)) = picked {
         if shown.len() == 1 {
             ui.label(tl!(shown[0].0));

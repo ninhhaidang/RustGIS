@@ -543,6 +543,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::HEAT_MAP, command_draws_heat_map),
     (super::POINT_CLUSTERS, command_draws_clusters),
     (super::POINT_DISPLACEMENT, command_displaces),
+    (super::DISPLACEMENT_CENTRE_OUTLINE, command_outlines_centre),
     ("label-clearance", command_clears_labels),
     ("label-duplicates", command_removes_duplicate_labels),
     ("label-stack", command_stacks_labels),
@@ -2683,6 +2684,18 @@ fn command_displaces(id: &str, params: &Value) -> bool {
     }
 }
 
+/// A saved `layer.aggregation` that sets a displacement's centre outline (#882 piece 8c): an older
+/// reader ignores the key, drawing it dark grey.
+fn command_outlines_centre(id: &str, params: &Value) -> bool {
+    match id {
+        // Null too, which takes the outline away; and true, which puts it back where it was taken
+        // away, while an older reader, not knowing the key, would leave it away.
+        "layer.aggregation" => params.get("centerOutline").is_some(),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_outlines_centre)),
+        _ => false,
+    }
+}
+
 /// Whether a line layer's widths come from a field (#3684), which an older reader would keep
 /// unused. A mapping kept unused here too (a layer of graphics) draws alike in both.
 fn sizes_lines(layer: &Layer) -> bool {
@@ -2705,6 +2718,16 @@ fn clusters(layer: &Layer) -> bool {
 /// as [`clusters`] is.
 fn displaced(layer: &Layer) -> bool {
     layer.aggregation.as_ref().is_some_and(|a| a.displacement.is_some())
+}
+
+/// Whether a layer's displacement outlines its centre otherwise than dark grey, or not at all
+/// (#882 piece 8c), kept as `displaced` keeps it.
+fn outlines_centre(layer: &Layer) -> bool {
+    layer
+        .aggregation
+        .as_ref()
+        .and_then(|a| a.displacement.as_ref())
+        .is_some_and(|d| d.centre_outline != rustgis_map::effects::Displacement::default().centre_outline)
 }
 
 fn has_lidar_crs_override(layer: &Layer) -> bool {
@@ -2730,6 +2753,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (heat_map(layer), super::HEAT_MAP),
         (clusters(layer), super::POINT_CLUSTERS),
         (displaced(layer), super::POINT_DISPLACEMENT),
+        (outlines_centre(layer), super::DISPLACEMENT_CENTRE_OUTLINE),
         (layer.has_picture_markers(), "picture-markers"),
         (layer.any_picture(svg_picture), "svg-markers"),
         (zarr_window(layer), "zarr-window"),
@@ -2783,6 +2807,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut polygon, mut svg, mut raster_mask, mut class_order, mut shared, mut credit) = (false, false, false, false, false, false);
     let mut scaled = false;
     let mut classes_off = false;
+    let mut centre_outline = false;
     let (mut shadow, mut glow) = (false, false);
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
         (false, false, false, false, false, false, false, false);
@@ -2857,6 +2882,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         heat |= map.layers.iter().any(heat_map);
         clustered |= map.layers.iter().any(clusters);
         displacing |= map.layers.iter().any(displaced);
+        centre_outline |= map.layers.iter().any(outlines_centre);
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
         svg |= map.layers.iter().any(|layer| layer.any_picture(svg_picture));
         zarr |= map.layers.iter().any(zarr_window);
@@ -2901,6 +2927,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (heat, super::HEAT_MAP),
         (clustered, super::POINT_CLUSTERS),
         (displacing, super::POINT_DISPLACEMENT),
+        (centre_outline, super::DISPLACEMENT_CENTRE_OUTLINE),
         (pictures, "picture-markers"),
         (svg, "svg-markers"),
         (zarr, "zarr-window"),
@@ -4400,6 +4427,11 @@ mod tests {
             (&[crate::project::HEAT_MAP], "layer.aggregation", json!({"shape": "heatmap"})),
             (&[crate::project::POINT_CLUSTERS], "layer.aggregation", json!({"shape": "cluster"})),
             (&[crate::project::POINT_DISPLACEMENT], "layer.aggregation", json!({"shape": "displacement"})),
+            (
+                &[crate::project::POINT_DISPLACEMENT, crate::project::DISPLACEMENT_CENTRE_OUTLINE],
+                "layer.aggregation",
+                json!({"shape": "displacement", "centerOutline": false}),
+            ),
             (&["unique-keep-order"], "style.add", json!({"text": kept_order_style()})),
             (&["label-clearance"], "labels.placement", json!({"clearance": 9})),
             (&["label-duplicates"], "labels.placement", json!({"removeDuplicates": 20})),

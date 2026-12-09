@@ -4686,7 +4686,7 @@ fn point_cluster_and_displacement_renderers_are_read() {
     assert!(t.iter().any(|t| t.contains("point displacement distance in map units, taken as QGIS's default 3 mm")), "{t:?}");
     assert!(t.iter().any(|t| t.contains("centre symbol's square shape, drawn as a circle")), "{t:?}");
     // A centre outline dashed and 0.5 mm wide: drawn solid and half a point wide, noted; a clear
-    // centre symbol keeps its place, its outline noted.
+    // centre symbol keeps its place and draws nothing, as in QGIS, unnoted.
     let text = std::fs::read_to_string(dir.join("renderer-pointDisplacement.qml")).unwrap();
     let (head, centre) = text.split_once("name=\"centerSymbol\"").unwrap();
     let dashed = centre
@@ -4703,14 +4703,11 @@ fn point_cluster_and_displacement_renderers_are_read() {
     let clear = format!("{}alpha=\"0\"{}", &head[..at], &head[at + "alpha=\"1\"".len()..]);
     let mut report = Report::default();
     let st = read_style(&format!("{clear}name=\"centerSymbol\"{centre}"), "points", &mut report).unwrap();
-    // Its place kept, its fill clear, its outline (drawn opaque) noted.
-    assert_eq!(st.displacement.unwrap().centre.map(|c| c.a()), Some(0), "{:?}", texts(&report));
-    assert!(
-        texts(&report).iter().any(|t| t.contains("centre symbol, wholly clear: its place kept and its outline drawn opaque")),
-        "{:?}",
-        texts(&report)
-    );
-    // A centre with no outline: drawn outlined dark grey, noted.
+    // Its place kept, its fill clear and no outline.
+    let d2 = st.displacement.unwrap();
+    assert_eq!((d2.centre.map(|c| c.a()), d2.centre_outline), (Some(0), None), "{:?}", texts(&report));
+    assert!(!texts(&report).iter().any(|t| t.contains("centre symbol") && t.contains("opacity")), "{:?}", texts(&report));
+    // A centre with no outline, or one of another colour: drawn so, unnoted.
     let text = std::fs::read_to_string(dir.join("renderer-pointDisplacement.qml")).unwrap();
     let (head, centre) = text.split_once("name=\"centerSymbol\"").unwrap();
     let centre = centre.replacen(
@@ -4719,9 +4716,29 @@ fn point_cluster_and_displacement_renderers_are_read() {
         1,
     );
     let mut report = Report::default();
-    read_style(&format!("{head}name=\"centerSymbol\"{centre}"), "points", &mut report).unwrap();
-    let t = texts(&report);
-    assert!(t.iter().any(|t| t.contains("centre symbol, which has no outline: drawn outlined dark grey")), "{t:?}");
+    let st = read_style(&format!("{head}name=\"centerSymbol\"{centre}"), "points", &mut report).unwrap();
+    assert_eq!(st.displacement.unwrap().centre_outline, None);
+    assert!(!texts(&report).iter().any(|t| t.contains("outline")), "{:?}", texts(&report));
+    let blue = centre.replacen("outline_style\" type=\"QString\" value=\"no\"", "outline_style\" type=\"QString\" value=\"solid\"", 1);
+    let at = blue.find("name=\"outline_color\"").expect("an outline colour in the fixture");
+    let value = blue[at..].find("value=\"").unwrap() + at + "value=\"".len();
+    let end = blue[value..].find('"').unwrap() + value;
+    let blue = format!("{}0,0,255,255{}", &blue[..value], &blue[end..]);
+    let st = read_style(&format!("{head}name=\"centerSymbol\"{blue}"), "points", &mut Report::default()).unwrap();
+    assert_eq!(st.displacement.unwrap().centre_outline, Some(Rgba::rgb(0, 0, 255)));
+    // A centre with no simple marker (an SVG marker of 5 mm): its room kept, nothing drawn, noted.
+    let svg = r#"name="centerSymbol" type="marker"><layer class="SvgMarker" enabled="1"><Option type="Map"><Option name="size" type="QString" value="5"/></Option></layer></symbol>"#;
+    let at = centre.find("</symbol>").unwrap() + "</symbol>".len();
+    let mut report = Report::default();
+    let st = read_style(&format!("{head}{svg}{}", &centre[at..]), "points", &mut report).unwrap();
+    let d3 = st.displacement.unwrap();
+    assert_eq!((d3.centre.map(|c| c.a()), d3.centre_outline), (Some(0), None), "{:?}", texts(&report));
+    assert!(near(d3.centre_size, 5.0 * PT_PER_MM), "{d3:?}");
+    assert!(
+        texts(&report).iter().any(|t| t.contains("no simple marker among them: the centre is drawn empty, its room kept")),
+        "{:?}",
+        texts(&report)
+    );
 
     // On a point layer, in place of its heat map (its bins kept); on another, the renderer inside.
     let mut l = points_in(rustgis_data::raster::Crs::LonLat);

@@ -1224,12 +1224,19 @@ beside **Aggregation** sets:
   grid are its lines;
 - **Center size** (7.6 points by default, QGIS's 2 mm; up to 100) and **Show center**, a circle at
   the group's middle;
-- **Ring color** (grey by default) or **Center color** (red by default), picked one at a time.
+- **Center outline**, the circle's outline (dark grey by default). A clear center with no outline
+  draws nothing but keeps its room, as QGIS's clear center symbol does;
+- **Ring color** (grey by default), **Center color** (red by default) or **Outline color**, picked
+  one at a time.
+
+A center outline other than dark grey, or none, is saved with the `displacement-centre-outline`
+capability, so a RustGIS from before it refuses the project instead of drawing it dark grey.
 
 ```text
 layer.aggregation={"layer":"Museums","shape":"displacement"}
 layer.aggregation={"layer":"Museums","shape":"displacement","placement":"grid","gap":4,"ring":"#2850C8"}
 layer.aggregation={"layer":"Museums","shape":"displacement","center":false,"ringWidth":0.5}
+layer.aggregation={"layer":"Museums","shape":"displacement","center":"#00000000","centerOutline":false}
 ```
 
 A displacement key left out keeps the layer's setting; switching from clusters, or back to

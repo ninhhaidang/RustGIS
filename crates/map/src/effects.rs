@@ -383,12 +383,18 @@ pub struct Displacement {
     /// Points more between the middle and the ring, or between a grid's places, in points.
     #[serde(default)]
     pub gap: f64,
-    /// The centre symbol's fill, a circle outlined dark grey; None: no centre symbol.
+    /// The centre symbol's fill, a circle outlined in `centre_outline`; None: no centre symbol (nor
+    /// room kept for one).
     #[serde(default = "centre_fill")]
     pub centre: Option<crate::Rgba>,
     /// The centre symbol's diameter in points.
     #[serde(default = "centre_size")]
     pub centre_size: f64,
+    /// The centre symbol's outline colour (dark grey by default); None: no outline. A centre clear
+    /// and with no outline draws nothing but keeps its room, as QGIS's clear centre symbol does.
+    /// Written only when not the default.
+    #[serde(default = "centre_outline", skip_serializing_if = "is_centre_outline")]
+    pub centre_outline: Option<crate::Rgba>,
 }
 
 /// How a displaced group's points are placed around its middle ([`displaced_layout`]).
@@ -431,6 +437,17 @@ fn centre_size() -> f64 {
     2.0 * MM
 }
 
+/// QGIS's default centre symbol's outline, dark grey.
+pub const CENTRE_OUTLINE: crate::Rgba = crate::Rgba::rgb(35, 35, 35);
+
+fn centre_outline() -> Option<crate::Rgba> {
+    Some(CENTRE_OUTLINE)
+}
+
+fn is_centre_outline(o: &Option<crate::Rgba>) -> bool {
+    *o == centre_outline()
+}
+
 impl Default for Displacement {
     /// QGIS 4.4.0's: 3 millimetres apart, on a ring 0.4 millimetres wide in grey, with no gap, and
     /// a red centre circle of 2 millimetres.
@@ -443,6 +460,7 @@ impl Default for Displacement {
             gap: 0.0,
             centre: centre_fill(),
             centre_size: centre_size(),
+            centre_outline: centre_outline(),
         }
     }
 }
