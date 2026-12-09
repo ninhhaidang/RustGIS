@@ -244,6 +244,7 @@ fn read_disk(path: &Path, options: ReadOptions<'_>, mode: Mode) -> Result<Vec<La
 
 /// Rejects oversized files before allocating a buffer and also bounds the read if a file grows.
 fn read_bounded(path: &Path, file_name: &str, limit: u64) -> Result<Vec<u8>> {
+    crate::open_guard::check(path)?;
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     let size = metadata.len();

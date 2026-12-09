@@ -353,6 +353,19 @@ pub(crate) struct Node {
     pub(super) graph_output: bool,
     pub(super) fixed_tool: Option<ToolPin>,
     pub(super) auth: Option<Arc<super::scope::RuntimeAccounts>>,
+    /// Set by its review and admission ([`super::decide::open_guard`]).
+    pub(super) open_guard: OpenGuard,
+}
+/// The guard a node's run opens its files under, fixed when it is admitted (#4005): a file then
+/// swapped for a link into RustGIS's own folders is refused as it is opened, even where a later
+/// check (a read's landing) would find it there and run it unguarded. It isn't part of what is
+/// planned or approved: nodes compare equal whatever it holds.
+#[derive(Clone, Default)]
+pub(crate) struct OpenGuard(pub(super) Option<rustgis_data::open_guard::Guard>);
+impl PartialEq for OpenGuard {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 /// An in-memory layer incarnation qualified by its owning map; numeric ids repeat across maps.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -654,6 +667,7 @@ impl<'a> Builder<'a> {
             graph_output: false,
             fixed_tool: None,
             auth: None,
+            open_guard: OpenGuard::default(),
         }
     }
     /// Parses each line through the execution parser and preserves its order in the plan.
@@ -1403,13 +1417,7 @@ impl Node {
         fn visit(s: &Session, scope: &Scope, n: &Node, context: &DecisionContext) -> Result<Decision, String> {
             let own = decide::decide(s, scope, n, context);
             let mut d = Decision::Allow;
-            let scope = if let Some((kind, name, false, _)) = &n.item {
-                let mut scope = scope.clone();
-                scope.kind = super::scope::Kind::Item { kind, name: name.clone(), within: Box::new(scope.kind) };
-                scope
-            } else {
-                scope.clone()
-            };
+            let scope = n.children_scope(scope);
             // Report the actual pinned child operation before its vehicle's broad effects.
             // Both decisions still finish before the vehicle's first effect.
             for c in &n.children {
@@ -1420,6 +1428,25 @@ impl Node {
             Ok(d.max(own?))
         }
         visit(s, scope, self, context)
+    }
+    /// The scope this node's children are decided in: an untrusted item's content-bound restriction.
+    fn children_scope(&self, scope: &Scope) -> Scope {
+        let mut scope = scope.clone();
+        if let Some((kind, name, false, _)) = &self.item {
+            scope.kind = super::scope::Kind::Item { kind, name: name.clone(), within: Box::new(scope.kind) };
+        }
+        scope
+    }
+    /// Fixes, as the plan is reviewed, the guard each step opens its files under, so a file
+    /// swapped for a link into RustGIS's own folders between the approval and the run is refused
+    /// as it is opened; the step's admission keeps it ([`Session::admit`], #4005).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn guard_opens(&mut self, context: &DecisionContext, scope: &Scope) {
+        self.open_guard = OpenGuard(decide::open_guard(context, scope, self, None));
+        let scope = self.children_scope(scope);
+        for c in &mut self.children {
+            c.guard_opens(context, &scope);
+        }
     }
 }
 impl Plan {

@@ -577,8 +577,10 @@ pub fn still_matches(expected: &Fingerprint) -> bool {
 }
 
 /// Opens a streamed or random-access input, retaining the original `File` API and I/O behavior.
+/// A file the run's guard forbids is refused ([`crate::open_guard::check`]).
 pub fn open(path: impl AsRef<Path>) -> std::io::Result<File> {
     let path = path.as_ref();
+    crate::open_guard::check(path)?;
     let file = File::open(path)?;
     opened(path, &file);
     Ok(file)
@@ -594,10 +596,12 @@ pub(crate) fn opened(path: &Path, file: &File) {
     }
 }
 
-/// Reads once; a cheap digest uses those bytes, never a second file read.
+/// Reads once; a cheap digest uses those bytes, never a second file read. A file the run's guard
+/// forbids is refused ([`crate::open_guard::check`]).
 pub fn read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let path = path.as_ref();
+    crate::open_guard::check(path)?;
     if !active() {
         return std::fs::read(path);
     }
@@ -614,10 +618,11 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Reads UTF-8 text with the same input capture as a byte read.
+/// Reads UTF-8 text with the same input capture and guard as a byte read.
 pub fn read_to_string(path: impl AsRef<Path>) -> std::io::Result<String> {
     use std::io::Read;
     let path = path.as_ref();
+    crate::open_guard::check(path)?;
     if !active() {
         return std::fs::read_to_string(path);
     }

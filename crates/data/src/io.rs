@@ -352,8 +352,10 @@ fn check_size(path: &Path) -> Result<()> {
     check_size_with(path, file_size_error)
 }
 
-/// Refuses an oversized file with advice supplied by its reader.
+/// Refuses an oversized file with advice supplied by its reader, and one the run's guard forbids
+/// before its size is looked at ([`crate::open_guard::check`]).
 fn check_size_with(path: &Path, message: impl FnOnce(&str, u64) -> String) -> Result<()> {
+    crate::open_guard::check(path)?;
     let len = std::fs::metadata(path)?.len();
     let max = max_bytes();
     if len > max {

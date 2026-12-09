@@ -41,6 +41,7 @@ pub mod mapinfo;
 pub mod mbtiles;
 pub mod memory;
 pub mod ogc;
+pub mod open_guard;
 pub mod osm;
 pub mod overlay;
 pub mod photo;
@@ -133,9 +134,14 @@ impl DataError {
 }
 
 /// An I/O error in words: what the computer ran into and what to do, for a failure of the computer
-/// rather than the data, then the system's own words; `i/o: …` for any other.
+/// rather than the data, then the system's own words; a file a run's guard refused, as it says it;
+/// `i/o: …` for any other.
 pub fn io_text(e: &std::io::Error) -> String {
     use std::io::ErrorKind as K;
+    // A file a run's guard refused says why in its own words ([`open_guard::check`]).
+    if let Some(refused) = e.get_ref().and_then(|inner| inner.downcast_ref::<open_guard::Refused>()) {
+        return refused.to_string();
+    }
     let plain = match e.kind() {
         K::StorageFull => "the disk is full: free some space, or save somewhere else",
         K::QuotaExceeded => "the storage quota on this disk is used up: free some space, or save somewhere else",

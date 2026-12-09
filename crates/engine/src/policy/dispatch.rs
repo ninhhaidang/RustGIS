@@ -560,6 +560,12 @@ impl Session {
                 ));
             }
             let review = plan.review(decision == Decision::Remember, full_access)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let plan = {
+                let mut plan = plan;
+                plan.root.guard_opens(&context, scope);
+                plan
+            };
             Ok(Outcome::NeedsApproval(Pending { plan: Arc::new(plan), review: Box::new(review), request: call.request.clone() }))
         })();
         result.unwrap_or_else(Outcome::Refused)
@@ -873,9 +879,16 @@ impl Session {
         if node.effects.contains(super::Effect::Network) {
             self.hold_plugin_addresses(&node.params)?;
         }
+        // A step approved while its files were outside RustGIS's own folders keeps the guard its
+        // review fixed, wherever they lead now ([`Node::guard_opens`]).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let approved = node.open_guard.0.take();
+            node.open_guard = super::plan::OpenGuard(super::decide::open_guard(&context, &scope, &node, approved));
+        }
         Ok(Arc::new(node))
     }
-    /// Keeps the admitted node and synchronous request predicate through nested execution; restores both on panic.
+    /// Keeps the admitted node, synchronous request predicate and open guard through nested execution; restores them on panic.
     fn with_node<T>(&mut self, node: Arc<Node>, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
         let before_layers = self.project.maps.iter().flat_map(|m| m.layers.iter().map(move |l| LayerKey::of(m, l))).collect::<Vec<_>>();
         let before_tables = self.project.tables.iter().map(|t| t.id).collect::<Vec<_>>();
@@ -886,6 +899,9 @@ impl Session {
             cursor.frames.push((node.children.clone(), 0));
         }
         let still = continuation.map(|c| Arc::new(move || c.check().is_ok()) as crate::render::rustgis_tiles::cache::Still);
+        // A file its admission let through is checked again as it is opened, in place of any
+        // check of an enclosing operation's (#4005).
+        let guard = node.open_guard.0.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // Plugins reach only the internet: so does every request a command one runs makes,
             // whether it declares Network directly or reads a file that names web addresses.
@@ -894,9 +910,11 @@ impl Session {
             // script is only the order its commands run in: each of them is held to what it was
             // approved for, so one approved for connections signs and its siblings don't.
             let unsigned = !self.policy_allows_reserved() && !matches!(node.op, Op::Adapter("script"));
-            crate::render::rustgis_tiles::cache::with_optional_still(still, || {
-                crate::render::rustgis_tiles::cache::held_to_public(held, || {
-                    crate::render::rustgis_tiles::cache::without_implicit_signing(unsigned, || f(self))
+            rustgis_data::open_guard::with_guard(guard, || {
+                crate::render::rustgis_tiles::cache::with_optional_still(still, || {
+                    crate::render::rustgis_tiles::cache::held_to_public(held, || {
+                        crate::render::rustgis_tiles::cache::without_implicit_signing(unsigned, || f(self))
+                    })
                 })
             })
         }));
@@ -1396,6 +1414,7 @@ impl Session {
             graph_output: false,
             fixed_tool: None,
             auth: None,
+            open_guard: Default::default(),
         };
         if node.decision(self, &self.scope())? != Decision::Allow {
             return Err("this host request needs approval".into());

@@ -94,6 +94,10 @@ mod scan_gps;
 #[path = "tests/permission_policy.rs"]
 mod permission_policy;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/open_guard.rs"]
+pub(crate) mod open_guard;
+
 #[path = "tests/review_boundaries.rs"]
 mod review_boundaries;
 
