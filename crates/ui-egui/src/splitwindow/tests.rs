@@ -182,6 +182,35 @@ fn detach_on_the_right_half_and_attach_in_the_window_inside_the_app() {
     assert!(h.query_by_label("Detach").is_some());
 }
 
+/// A map tab's menu has Detach: that map goes to the second map's window. It is off for the map
+/// already there, and for the active map, which stays in the main window (#4113).
+#[test]
+fn detach_in_a_map_tabs_menu_shows_it_in_the_second_maps_window() {
+    let mut h = harness(true);
+    // Side by side off: no Detach over a right half.
+    run(&mut h, json!({}));
+    assert_eq!(crate::mapview::split_map(h.state()), None);
+    assert!(h.query_by_label("Detach").is_none());
+    h.get_by_label("Other").click_secondary();
+    steps(&mut h);
+    crate::detach::menu_detach(&h).click();
+    steps(&mut h);
+    assert!(out(&h));
+    assert_eq!(h.state().ws.split.as_deref(), Some("Other"));
+    assert!(drawn_in_window().iter().any(|t| t == "Other"), "{:?}", drawn_in_window());
+    // Already in its window, its tab's Detach is off.
+    h.get_by_label("Other").click_secondary();
+    steps(&mut h);
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&crate::detach::menu_detach(&h)).is_disabled());
+    h.key_press(egui::Key::Escape);
+    steps(&mut h);
+    // The active map's tab, the topmost of the rows that name it (the Contents pane names it too).
+    let first = h.state().session.map().name.clone();
+    h.query_all_by_label(&first).min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("its tab").click_secondary();
+    steps(&mut h);
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&crate::detach::menu_detach(&h)).is_disabled());
+}
+
 #[test]
 fn closing_the_system_window_puts_the_second_map_back() {
     let mut h = harness(true);

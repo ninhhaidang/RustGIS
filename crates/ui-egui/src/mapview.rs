@@ -1034,12 +1034,12 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         let full = ui.available_rect_before_wrap();
         let right = Rect::from_min_max(pos2(full.center().x + 1.0, full.min.y), full.max);
         split_view(app, ui, other, right, &t);
-        // Not in the touch interface, which has no such window.
-        if app.chrome.is_none()
-            && crate::splitwindow::corner_button(ui, right, tl!("Detach"), tl!("Show the second map in a window of its own"))
-            && let Err(why) = app.run("ui.splitView", json!({"window": true}))
-        {
-            app.session.notify(why, false);
+        // Detach at the right half's top right. Not in the touch interface, which has no such
+        // window.
+        let at = Rect::from_min_size(pos2(right.max.x - crate::detach::BUTTON.x - 8.0, right.min.y + 6.0), crate::detach::BUTTON);
+        // A refusal is told by `run`, as for any command.
+        if app.chrome.is_none() && crate::detach::button(ui, Some(at), tl!("Show the second map in a window of its own"), true) {
+            let _ = app.run("ui.splitView", json!({"window": true}));
         }
         let mut left = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(full.min, pos2(full.center().x - 1.0, full.max.y))));
         main_view(app, &mut left, &t);
@@ -5234,12 +5234,14 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     app.ui.in_use.drawn(crate::inuse::Pane::Tabs, ui.layer_id(), r);
     ui.painter().rect_filled(r, 0.0, t.tab_strip);
     ui.painter().line_segment([pos2(r.min.x, r.max.y - 0.5), pos2(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, t.border));
-    // The tabs take the strip but the New Map button's room and the gaps around it.
-    let room = (r.width() - 6.0 - 4.0 - NEW_TAB_W - 4.0).max(60.0);
-    let p = &app.session.project;
-    let model = model_tab_name(app);
     // A layout in a window of its own isn't in view: the active map's tab is.
     let layout = app.session.active_layout.filter(|_| !crate::layoutview::detached(app));
+    // A layout in view has Detach at the strip's right end (#4113).
+    let detach_w = if layout.is_some() && !app.mb.shown() { crate::detach::BUTTON.x + 8.0 } else { 0.0 };
+    // The tabs take the strip but the New Map button's room and the gaps around it.
+    let room = (r.width() - 6.0 - 4.0 - NEW_TAB_W - 4.0 - detach_w).max(60.0);
+    let p = &app.session.project;
+    let model = model_tab_name(app);
     let in_view = if app.mb.shown() { (2, 0) } else { layout.map_or((0, p.active_map), |i| (1, i)) };
     // Where the tab in view starts in the row, and how wide it is: it moves when a tab before it
     // changes width, even when the row's total width doesn't (two names swapped across it).
@@ -5278,6 +5280,12 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.painter().text(pr.center(), Align2::CENTER_CENTER, "+", regular(15.0), t.text_dim);
     if resp.on_hover_text(tl!("New Map")).clicked() {
         let _ = app.run("map.new", Value::Null);
+    }
+    if detach_w > 0.0 {
+        let at = Rect::from_center_size(pos2(r.max.x - detach_w / 2.0, r.center().y), crate::detach::BUTTON);
+        if crate::detach::button(ui, Some(at), tl!("Show the layout in a window of its own"), false) {
+            let _ = app.run("ui.layout.window", json!({"detached": true}));
+        }
     }
     if close.is_some() {
         app.map.deleting = close;
@@ -5337,7 +5345,10 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, mos
         if resp.double_clicked() {
             let _ = app.run("ui.dialog", json!({"name": "renameMap", "target": n}));
         }
-        resp.context_menu(|ui| crate::panes::map_menu(app, ui, n));
+        resp.context_menu(|ui| {
+            crate::panes::map_menu(app, ui, n);
+            detach_map_item(app, ui, n);
+        });
     }
     // Layouts, after the maps.
     let layouts: Vec<String> = app.session.project.layouts.iter().map(|l| l.name.clone()).collect();
@@ -5383,7 +5394,10 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, mos
         if resp.double_clicked() {
             let _ = app.run("ui.dialog", json!({"name": "renameLayout", "target": n}));
         }
-        resp.context_menu(|ui| crate::panes::layout_menu(app, ui, n));
+        resp.context_menu(|ui| {
+            crate::panes::layout_menu(app, ui, n);
+            detach_layout_item(app, ui, i, n);
+        });
     }
     // Model Designer, after the layouts.
     if let Some(n) = model_tab_name(app) {
@@ -5423,6 +5437,43 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, mos
     let (tabs, names) = if layout { (layout_tabs, layouts) } else { (map_tabs, names) };
     tab_drop(app, ui, t, &tabs, &names, layout, false);
     close
+}
+
+/// Detach in a map tab's menu (#4113): the map `n` as the second map, in the second map's window. The
+/// active map stays in the main window; a refusal is told by `run`.
+fn detach_map_item(app: &mut RustGisApp, ui: &mut Ui, n: &str) {
+    ui.separator();
+    let active = app.session.map().name.eq_ignore_ascii_case(n);
+    let maps = &app.session.project.maps;
+    let out = crate::splitwindow::detached(app)
+        && crate::splitwindow::other(app).and_then(|i| maps.get(i)).is_some_and(|m| m.name.eq_ignore_ascii_case(n));
+    let off = if active { tl!("The active map stays in the main window") } else { tl!("This map is in a window of its own") };
+    let item = ui
+        .add_enabled(!active && !out, egui::Button::new(tl!("Detach")))
+        .on_hover_text(tl!("Show this map in a window of its own"))
+        .on_disabled_hover_text(off);
+    if item.clicked() {
+        let _ = app.run("ui.splitView", json!({"map": n, "window": true}));
+        ui.close();
+    }
+}
+
+/// Detach in a layout tab's menu (#4113): the layout `n`, at `i`, opened in the layout's window,
+/// as Layout Window does for the open one; a refusal is told by `run`.
+fn detach_layout_item(app: &mut RustGisApp, ui: &mut Ui, i: usize, n: &str) {
+    ui.separator();
+    let out = crate::layoutview::detached(app) && app.session.active_layout == Some(i);
+    let item = ui
+        .add_enabled(!out, egui::Button::new(tl!("Detach")))
+        .on_hover_text(tl!("Show this layout in a window of its own"))
+        .on_disabled_hover_text(tl!("This layout is in a window of its own"));
+    if item.clicked() {
+        let opened = app.session.active_layout == Some(i) || app.run("layout.activate", json!({"name": n})).is_ok();
+        if opened {
+            let _ = app.run("ui.layout.window", json!({"detached": true}));
+        }
+        ui.close();
+    }
 }
 
 /// A map or layout tab, or its row in the Browser (#2829), being dragged to another place among

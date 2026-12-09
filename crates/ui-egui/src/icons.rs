@@ -1094,6 +1094,12 @@ pub fn paint(painter: &Painter, r: Rect, name: &str, ink: Color32, accent: Color
             p.rect(10.0, 14.0, 12.0, 7.0, Some(accent), None, 2.0);
             p.text(16.0, 17.5, "C:\\", 5.0, Color32::WHITE);
         }
+        "detach" => {
+            // A window, and an arrow leaving it at the top right: to a window of its own (#4113).
+            p.rect(3.0, 7.0, 14.0, 14.0, Some(p.tint(40)), Some((1.3, ink)), 2.0);
+            p.line(&[(10.0, 14.0), (20.0, 4.0)], 1.7, accent);
+            p.line(&[(14.0, 4.0), (20.0, 4.0), (20.0, 10.0)], 1.7, accent);
+        }
         "popup" => {
             p.rect(3.0, 3.0, 18.0, 12.0, Some(p.tint(50)), Some((1.3, ink)), 2.0);
             p.fill(&[(8.0, 15.0), (13.0, 15.0), (9.0, 20.0)], ink);
@@ -1541,6 +1547,7 @@ pub const ALL: &[&str] = &[
     "command",
     "pane",
     "pane_right",
+    "detach",
     "unique",
     "graduated",
     "proportional",

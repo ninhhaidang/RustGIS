@@ -2688,13 +2688,9 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
         if clear.clicked() {
             clear_keeping_undo(app, ui, box_id);
         }
-        let (label, hover) = if detached {
-            (tl!("Attach"), tl!("Put the editor back in the side pane"))
-        } else {
-            (tl!("Detach"), tl!("Edit the script in a window of its own, with line numbers"))
-        };
-        if ui.button(label).on_hover_text(hover).clicked() {
-            let _ = app.run("ui.script.window", serde_json::json!({"detached": !detached}));
+        // In its window, the way back; Detach is on the side pane's header, as for the other panes.
+        if detached && ui.button(tl!("Attach")).on_hover_text(tl!("Put the editor back in the side pane")).clicked() {
+            let _ = app.run("ui.script.window", serde_json::json!({"detached": false}));
         }
         ui.checkbox(&mut app.workflow.script_collapse, tl!("Collapse long lines"))
             .on_hover_text(tl!("Show each line that doesn't fit one row as its beginning and …, except the one with the cursor"));

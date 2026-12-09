@@ -130,6 +130,14 @@ impl Detached {
     }
 }
 
+/// In a test, the Detach of an open menu: the lowest of them, under a header's (#4113).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[expect(clippy::expect_used, reason = "a test with no Detach in sight fails there")]
+pub(crate) fn menu_detach<'h>(h: &'h egui_kittest::Harness<'static, RustGisApp>) -> egui_kittest::Node<'h> {
+    use egui_kittest::kittest::Queryable;
+    h.query_all_by_label("Detach").max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("a Detach")
+}
+
 #[cfg(test)]
 impl Saved {
     pub(crate) fn monitors_for_tests(&self) -> Option<&[Rect]> {
@@ -199,6 +207,34 @@ pub(crate) fn show<P: Part>(app: &mut RustGisApp, ctx: &egui::Context) {
     P::moved(app, out);
     save::<P>(app);
     ctx.request_repaint();
+}
+
+/// The Detach button's size: the same in each part's header.
+pub(crate) const BUTTON: Vec2 = Vec2::new(22.0, 22.0);
+
+/// The Detach button (#4113): the same icon and size in the parts' headers (by the right pane's
+/// and the table's ✕, at the end of the view's tab strip, at the second map's top right), named
+/// "Detach" for screen readers, with `hover` saying what goes to a window of its own.
+/// At `at`, or next in `ui`'s layout. `backed` gives it the pane's colour behind it, for a button
+/// over the map. Whether it was clicked.
+pub(crate) fn button(ui: &mut Ui, at: Option<Rect>, hover: &str, backed: bool) -> bool {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let resp = match at {
+        Some(r) => ui.interact(r, ui.scope_id().with(("detach_button", hover)), egui::Sense::click()),
+        None => ui.allocate_exact_size(BUTTON, egui::Sense::click()).1,
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Detach")));
+    let r = resp.rect;
+    let painter = ui.painter();
+    if backed {
+        painter.rect_filled(r, egui::CornerRadius::same(4), t.pane);
+        painter.rect_stroke(r, egui::CornerRadius::same(4), egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+    }
+    if resp.hovered() {
+        painter.rect_filled(r, egui::CornerRadius::same(4), t.hover);
+    }
+    crate::icons::paint(painter, r.shrink(4.0), "detach", t.text_dim, t.accent);
+    resp.on_hover_text(hover).clicked()
 }
 
 /// The system window gone: where it was, moved and gone before it settled, is kept all the same,

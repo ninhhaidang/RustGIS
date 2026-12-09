@@ -217,9 +217,11 @@ fn opening_a_pane_that_is_out_brings_its_window_forward() {
 #[test]
 fn detach_in_the_tabs_menu_and_attach_in_the_window_inside_the_app() {
     let mut h = harness(false);
+    assert_eq!(h.query_all_by_label("Detach").count(), 1, "the header's");
     h.get_by_label("Bookmarks").click_secondary();
     steps(&mut h);
-    h.get_by_label("Detach").click();
+    assert_eq!(h.query_all_by_label("Detach").count(), 2, "and the menu's");
+    crate::detach::menu_detach(&h).click();
     steps(&mut h);
     assert!(h.state().ui.pane_out(RightPane::Bookmarks));
     // A window inside the app, within the screen.
@@ -230,6 +232,49 @@ fn detach_in_the_tabs_menu_and_attach_in_the_window_inside_the_app() {
     steps(&mut h);
     assert!(!h.state().ui.pane_out(RightPane::Bookmarks));
     assert_eq!(h.state().ui.right_open, vec![RightPane::Bookmarks, RightPane::History]);
+}
+
+/// Detach at the right end of the panes' header, by the ✕ that closes them all, sends the pane in
+/// view to its window; the one in view next offers the same (#4113).
+#[test]
+fn detach_in_the_header_sends_the_pane_in_view_to_its_window() {
+    let mut h = harness(false);
+    let at = h.get_by_label("Detach").rect();
+    let all = h.get_by_label("Close all panes").rect();
+    assert!(at.max.x <= all.min.x && all.min.x - at.max.x < 12.0 && (at.center().y - all.center().y).abs() < 1.0, "{at:?} {all:?}");
+    h.get_by_label("Detach").click();
+    steps(&mut h);
+    assert!(h.state().ui.pane_out(RightPane::Bookmarks));
+    assert_eq!(h.state().ui.right, Some(RightPane::History));
+    h.get_by_label("Detach").click();
+    steps(&mut h);
+    assert!(h.state().ui.pane_out(RightPane::History));
+    // The touch interface has no such windows: no Detach.
+    run(&mut h, "ui.pane.window", json!({"pane": "History", "detached": false}));
+    h.state_mut().chrome = Some(crate::mapview::show);
+    steps(&mut h);
+    assert!(h.query_by_label("Close all panes").is_some());
+    assert!(h.query_by_label("Detach").is_none());
+}
+
+#[test]
+fn a_long_tab_in_view_keeps_its_close_clear_of_detach() {
+    let mut h = harness(false);
+    let id = h.state().session.map().layers.iter().find(|l| l.name == "Countries").unwrap().id;
+    // Layer Properties names its layer, up to 24 letters: at some length its tab reaches Detach.
+    for n in 1..=24 {
+        let name: String = "Wide layer name, longer!".chars().take(n).collect();
+        h.state_mut().session.map_mut().layer_mut(id).unwrap().name = name;
+        run(&mut h, "ui.pane.layerProperties", json!({"layer": id}));
+        let tab = crate::layerprops::tab_name(h.state());
+        let close = h.get_by_label(&format!("Close {tab}")).rect();
+        let detach = h.get_by_label("Detach").rect();
+        let all = h.get_by_label("Close all panes").rect();
+        assert!(!close.intersects(detach) && !close.intersects(all), "{n}: {close:?} {detach:?} {all:?}");
+        // Wider still, Bookmarks and History go to the » menu: the ✕ stays clear of it too.
+        let more = h.query_by_label("2 more panes").map(|m| m.rect());
+        assert!(more.is_none_or(|m| !close.intersects(m)), "{n}: {close:?} {more:?}");
+    }
 }
 
 #[test]

@@ -256,6 +256,38 @@ fn the_touch_interface_offers_no_layout_window() {
     assert!(!super::detached(h.state()));
 }
 
+/// The layout in view has Detach at the right end of the view's tab strip, which opens its window;
+/// a layout tab's menu has Detach too, which opens that layout there (#4113).
+#[test]
+fn detach_at_the_tab_strips_end_and_in_a_layout_tabs_menu() {
+    let (mut h, _) = harness(true);
+    let (at, tab) = (h.get_by_label("Detach").rect(), h.get_by_label("Sheet").rect());
+    assert!(at.max.x > 1000.0 - 40.0 && (at.center().y - tab.center().y).abs() < 4.0, "at the strip's right end: {at:?} {tab:?}");
+    h.get_by_label("Detach").click();
+    steps(&mut h);
+    assert!(super::detached(h.state()));
+    assert!(page_in_window() && !page_in_main(&h));
+    // With the layout out, the map is in view: no Detach on the strip.
+    assert!(h.query_by_label("Detach").is_none());
+    // Back, then another layout's tab: its menu sends that one to the window.
+    run(&mut h, "ui.layout.window", json!({"detached": false}));
+    run(&mut h, "layout.new", json!({"name": "Poster"}));
+    run(&mut h, "layout.activate", json!({"name": "Sheet"}));
+    h.get_by_label("Poster").click_secondary();
+    steps(&mut h);
+    assert_eq!(h.query_all_by_label("Detach").count(), 2, "the strip's and the menu's");
+    crate::detach::menu_detach(&h).click();
+    steps(&mut h);
+    let app = h.state();
+    let open = app.session.active_layout.and_then(|i| app.session.project.layouts.get(i)).map(|l| l.name.clone());
+    assert_eq!(open.as_deref(), Some("Poster"));
+    assert!(super::detached(app) && page_in_window() && !page_in_main(&h));
+    // Already in the window, its menu's Detach is off.
+    h.get_by_label("Poster").click_secondary();
+    steps(&mut h);
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&crate::detach::menu_detach(&h)).is_disabled());
+}
+
 #[test]
 fn the_window_is_read_back_from_the_settings() {
     let mut app = RustGisApp::with_sample();

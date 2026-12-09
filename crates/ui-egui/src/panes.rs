@@ -310,10 +310,22 @@ fn web_data(app: &mut RustGisApp, ui: &mut Ui) {
     }
 }
 
+/// What Detach runs for right pane `pane`, in its tab's menu and on the header (#4113): the Script
+/// editor's window, or the pane's, where it has one. None for the Script pane while the editor is
+/// in its window already: the pane says so, with the way back.
+fn detach_command(app: &RustGisApp, pane: RightPane) -> Option<(&'static str, Value)> {
+    if pane == RightPane::Script {
+        return (!app.workflow.script_window.out).then(|| ("ui.script.window", json!({"detached": true})));
+    }
+    crate::panewindow::name(pane).map(|key| ("ui.pane.window", json!({"pane": key, "detached": true})))
+}
+
 /// The right side's header (#303): a tab for each pane open, in the order opened, the one in view
 /// underlined. A tab's ✕ closes its pane, a click on another tab shows it, and a right-click
 /// closes it, the others or all. Tabs that don't fit are listed in a » menu, and the pane in view
-/// always keeps its tab on the strip. The ✕ at the end closes every pane.
+/// always keeps its tab on the strip. The ✕ at the end closes every pane, and Detach beside it
+/// sends the pane in view to a window of its own, where the pane has one, outside the touch
+/// interface.
 fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens) {
     let r = header_strip(ui, t);
     let (pad, cross, gap, more_w) = (9.0, 16.0, 2.0, 28.0);
@@ -323,9 +335,12 @@ fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens)
     let widths: Vec<f32> =
         open.iter().zip(&names).map(|(p, n)| pad + crate::widgets::text_w(ui, n, font(*p == right)) + 4.0 + cross + 5.0).collect();
     // Which tabs fit (by index): all, or the first that leave room for the » and the one in view.
-    // Room left of the ✕ that closes them all.
+    // Room left of the ✕ that closes them all, and of Detach for the pane in view where it has a
+    // window (not in the touch interface).
     let all_w = 30.0;
-    let room = r.width() - 6.0 - 4.0 - all_w;
+    let detach = detach_command(app, right).filter(|_| app.chrome.is_none());
+    let detach_w = if detach.is_some() { crate::detach::BUTTON.x + 4.0 } else { 0.0 };
+    let room = r.width() - 6.0 - 4.0 - all_w - detach_w;
     let mut shown: Vec<usize> = (0..open.len()).collect();
     if widths.iter().map(|w| w + gap).sum::<f32>() > room {
         let room = room - more_w;
@@ -344,11 +359,15 @@ fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens)
             shown.push(on);
         }
     }
+    // A tab ends before the », Detach and the ✕ that closes all: the one in view, alone and wider
+    // than the room, is cut there, with its own ✕ kept clear of theirs.
+    let end = r.min.x + 6.0 + room - if shown.len() < open.len() { more_w } else { 0.0 };
     let mut x = r.min.x + 6.0;
     for &i in &shown {
         let (Some(pane), Some(name), Some(w)) = (open.get(i).copied(), names.get(i).map(String::as_str), widths.get(i).copied()) else {
             continue;
         };
+        let w = w.min(end - x).max(pad + cross + 5.0);
         let (_, cmd) = right_title(pane);
         let on = pane == right;
         let tr = Rect::from_min_size(pos2(x, r.min.y), vec2(w, r.height()));
@@ -359,7 +378,8 @@ fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens)
             p.rect_filled(tr.shrink2(vec2(1.0, 5.0)), CornerRadius::same(4), t.hover);
         }
         let ink = if on { t.text } else { t.text_dim };
-        p.with_clip_rect(tr).text(pos2(tr.min.x + pad, tr.center().y), Align2::LEFT_CENTER, name, font(on), ink);
+        let label = tr.with_max_x(tr.max.x - 5.0 - cross - 2.0);
+        p.with_clip_rect(label).text(pos2(tr.min.x + pad, tr.center().y), Align2::LEFT_CENTER, name, font(on), ink);
         if on {
             p.line_segment([pos2(tr.min.x + 4.0, r.max.y - 1.5), pos2(tr.max.x - 4.0, r.max.y - 1.5)], Stroke::new(2.0, t.accent));
         }
@@ -393,10 +413,10 @@ fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens)
             }
             // To a window of its own, for a second monitor (#3930). Not in the touch interface.
             if app.chrome.is_none()
-                && let Some(key) = crate::panewindow::name(pane)
+                && let Some((cmd, params)) = detach_command(app, pane)
                 && ui.button(tl!("Detach")).on_hover_text(tl!("Show this pane in a window of its own")).clicked()
             {
-                let _ = app.run("ui.pane.window", json!({"pane": key, "detached": true}));
+                let _ = app.run(cmd, params);
                 ui.close();
             }
         });
@@ -413,10 +433,17 @@ fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens)
     if all_resp.on_hover_text(tl!("Close all panes")).clicked() {
         close_right_panes(app, &open);
     }
+    // Detach, left of it: the pane in view to a window of its own, as its tab's menu does.
+    if let Some((cmd, params)) = detach {
+        let at = Rect::from_center_size(pos2(r.max.x - all_w - detach_w / 2.0, r.center().y), crate::detach::BUTTON);
+        if crate::detach::button(ui, Some(at), tl!("Show this pane in a window of its own"), false) {
+            let _ = app.run(cmd, params);
+        }
+    }
     // The rest, in a » menu.
     let hidden: Vec<RightPane> = (0..open.len()).filter(|i| !shown.contains(i)).filter_map(|i| open.get(i).copied()).collect();
     if !hidden.is_empty() {
-        let mr = Rect::from_center_size(pos2(r.max.x - all_w - more_w / 2.0, r.center().y), vec2(more_w - 4.0, 22.0));
+        let mr = Rect::from_center_size(pos2(r.max.x - all_w - detach_w - more_w / 2.0, r.center().y), vec2(more_w - 4.0, 22.0));
         let more = ui.interact(mr, egui::Id::unique("right_pane_more"), Sense::click());
         let tip = crate::i18n::fmt("{n} more panes", &[("n", &hidden.len().to_string())]);
         more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
