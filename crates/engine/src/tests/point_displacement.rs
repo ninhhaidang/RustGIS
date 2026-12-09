@@ -222,3 +222,43 @@ fn hand_edited_displacement_out_of_range_is_said_on_open() {
     let said = said(&text);
     assert!(said.iter().any(|t| t.contains("displacement's distance, ring width, gap or center size is out of range")), "{said:?}");
 }
+
+/// A QGIS point cluster or displacement style imported onto a point layer draws it so (#882
+/// piece 8c), one of the other kind taking the place of the layer's, its own settings replacing
+/// the layer's: each said. On a layer of other features, the renderer inside draws it, said.
+#[test]
+fn a_qgis_cluster_or_displacement_style_is_imported() {
+    let mut s = world();
+    let qml = |name: &str| {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/qml").join(name))
+            .unwrap()
+    };
+    let aggregation = |s: &Session| s.map().layer_by_name("Cities").unwrap().aggregation.clone();
+    let r = s.run("style.importQgis", &json!({"layer": "Cities", "text": qml("renderer-pointCluster-symbol-mm.qml")})).unwrap();
+    let c = aggregation(&s).and_then(|a| a.cluster).unwrap();
+    assert_eq!(c.fill, Some(rustgis_map::Rgba::rgb(30, 100, 200)), "{r}");
+    // Displacement in place of the clusters, said.
+    let r = s.run("style.importQgis", &json!({"layer": "Cities", "text": qml("renderer-pointDisplacement-rings-labels.qml")})).unwrap();
+    let a = aggregation(&s).unwrap();
+    assert!(a.cluster.is_none() && a.displacement.is_some(), "{r}");
+    assert!(
+        r["notes"]
+            .to_string()
+            .contains("the layer's point clusters, which the style's point displacement takes the place of (their settings aren't kept)"),
+        "{r}"
+    );
+    assert!(r["notes"].to_string().contains("labels of `name` beside each displaced point"), "{r}");
+    // Its own displacement, other settings: said.
+    let r = s.run("style.importQgis", &json!({"layer": "Cities", "text": qml("renderer-pointDisplacement.qml")})).unwrap();
+    assert!(
+        r["notes"].to_string().contains("the layer's own point displacement settings, which the style's point displacement replaces"),
+        "{r}"
+    );
+    // Not on a layer of lines: the renderer inside draws it, and what the displacement would draw
+    // otherwise isn't said.
+    s.map_mut().add_dataset(rustgis_data::Dataset::new("Roads", rustgis_data::GeometryType::Polyline, vec![]));
+    let r = s.run("style.importQgis", &json!({"layer": "Roads", "text": qml("renderer-pointDisplacement-rings-labels.qml")})).unwrap();
+    assert!(r["notes"].to_string().contains("its point displacement renderer, which groups only points"), "{r}");
+    assert!(!r["notes"].to_string().contains("beside each displaced point"), "{r}");
+    assert!(s.map().layer_by_name("Roads").unwrap().aggregation.is_none(), "{r}");
+}

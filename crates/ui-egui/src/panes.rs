@@ -10037,6 +10037,8 @@ pub(crate) mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let listed = stroke_classes(&r);
         let refs: Vec<&ClassRef> = listed.iter().map(|(c, ..)| c).collect();

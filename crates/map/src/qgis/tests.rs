@@ -1125,7 +1125,7 @@ fn every_corpus_file_reads() {
     };
     // Pin the corpus sizes so a regeneration cannot silently drop fixtures.
     let styles = files("generated/qml", &["qml"]);
-    assert_eq!(styles.len(), 132, "style corpus changed: {styles:?}");
+    assert_eq!(styles.len(), 135, "style corpus changed: {styles:?}");
     // Raster image markers' files are found from the style's folder and the project's.
     let mut read = |source: &str, _: Option<&SvgColours>| {
         use base64::Engine;
@@ -2483,6 +2483,8 @@ fn a_categorized_renderer_by_an_expression_classes_by_it() {
         other_fills: Vec::new(),
         expression: None,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     };
     assert!(!rename_class(&mut r, "true", "x") && !rename_class(&mut r, "nosuch", "y"));
     assert!(rename_class(&mut r, "true", "True"));
@@ -4588,4 +4590,238 @@ fn gradient_stops_that_dont_read_are_counted_past_those_kept() {
 fn two_places_says_a_huge_number() {
     assert_eq!(super::two_places(12.345), "12.35");
     assert_eq!(super::two_places(1e307), "1e307");
+}
+
+/// QGIS's point cluster and displacement renderers are RustGIS's clusters and displacement (#882
+/// piece 8c): their distance on the page, a cluster's circle and number, a displacement's
+/// placement, ring and centre symbol, in QGIS's millimetres as RustGIS's points (1/96 inch); the
+/// renderer inside as the layer's. What differs is noted, and both go only on a point layer.
+#[test]
+fn point_cluster_and_displacement_renderers_are_read() {
+    use crate::effects::Placement;
+    use crate::layout::PT_PER_MM;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/qgis/generated/qml");
+    let read = |file: &str| {
+        let mut report = Report::default();
+        let s = read_style(&std::fs::read_to_string(dir.join(file)).unwrap(), "points", &mut report).unwrap();
+        (s, report)
+    };
+    let texts = |r: &Report| r.notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+    // QGIS's own: 3 mm apart, a 4 mm circle in its red, outlined dark grey, the number in white.
+    let (s, report) = read("renderer-pointCluster.qml");
+    let c = s.cluster.clone().unwrap();
+    assert!(near(c.distance, 3.0 * PT_PER_MM) && near(c.size, 4.0 * PT_PER_MM), "{c:?}");
+    assert_eq!((c.fill, c.outline, c.count), (Some(Rgba::rgb(245, 75, 80)), Rgba::rgb(35, 35, 35), Some(Rgba::rgb(255, 255, 255))));
+    assert!(s.grouping_notes.is_empty() && s.renderer.is_some() && s.displacement.is_none(), "{:?}", texts(&report));
+    assert!(!texts(&report).iter().any(|t| t.contains("cluster")), "{:?}", texts(&report));
+    // A symbol with no simple marker: drawn as RustGIS's circle (noted), QGIS's 3.2 mm number
+    // being four fifths of the 4 mm circle drawn (not noted).
+    let text = std::fs::read_to_string(dir.join("renderer-pointCluster.qml")).unwrap();
+    let (head, centre) = text.split_once("name=\"centerSymbol\"").unwrap();
+    let text = format!("{head}name=\"centerSymbol\"{}", centre.replacen("class=\"SimpleMarker\"", "class=\"EllipseMarker\"", 1));
+    let mut report = Report::default();
+    let s = read_style(&text, "points", &mut report).unwrap();
+    assert!(near(s.cluster.unwrap().size, 4.0 * PT_PER_MM));
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("has no simple marker")), "{t:?}");
+    assert!(!t.iter().any(|t| t.contains("four fifths")), "{t:?}");
+    // A number by another expression than the count: written as the count, noted.
+    let text = std::fs::read_to_string(dir.join("renderer-pointCluster.qml"))
+        .unwrap()
+        .replace("value=\"@cluster_size\"", "value=\"@cluster_size * 2\"");
+    let mut report = Report::default();
+    let s = read_style(&text, "points", &mut report).unwrap();
+    assert_eq!(s.cluster.unwrap().count, Some(Rgba::rgb(255, 255, 255)));
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("text by the expression `@cluster_size * 2`, written as the number of points")), "{t:?}");
+    // A number's colour that doesn't read: QGIS's black, noted.
+    let text = std::fs::read_to_string(dir.join("renderer-pointCluster-symbol-mm.qml"))
+        .unwrap()
+        .replace("value=\"255,230,0,255,rgb:1,0.9019608,0,1\"", "value=\"not a colour\"");
+    let mut report = Report::default();
+    let s = read_style(&text, "points", &mut report).unwrap();
+    assert_eq!(s.cluster.unwrap().count, Some(Rgba::rgb(0, 0, 0)));
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("cluster symbol's number colour `not a colour")), "{t:?}");
+    // A circle's size that isn't a number: QGIS's default, noted as such (not as map units).
+    let text = std::fs::read_to_string(dir.join("renderer-pointCluster-symbol-mm.qml"))
+        .unwrap()
+        .replace("<Option name=\"size\" type=\"QString\" value=\"6\"/>", "<Option name=\"size\" type=\"QString\" value=\"six\"/>");
+    let mut report = Report::default();
+    let s = read_style(&text, "points", &mut report).unwrap();
+    assert!(near(s.cluster.unwrap().size, 4.0 * PT_PER_MM));
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("cluster symbol's size that isn't a number, taken as QGIS's default 4 mm")), "{t:?}");
+    // Its settings: 5 mm apart, a 6 mm circle without an outline, the number in yellow.
+    let (s, _) = read("renderer-pointCluster-symbol-mm.qml");
+    let c = s.cluster.clone().unwrap();
+    assert!(near(c.distance, 5.0 * PT_PER_MM) && near(c.size, 6.0 * PT_PER_MM), "{c:?}");
+    assert_eq!((c.fill, c.outline.a(), c.count), (Some(Rgba::rgb(30, 100, 200)), 0, Some(Rgba::rgb(255, 230, 0))));
+    assert!(s.grouping_notes.is_empty(), "{:?}", s.grouping_notes);
+
+    // QGIS's own displacement: 3 mm apart on a ring 0.4 mm wide in grey, a red 2 mm centre.
+    let (s, _) = read("renderer-pointDisplacement.qml");
+    let d = s.displacement.clone().unwrap();
+    assert!(near(d.distance, 3.0 * PT_PER_MM) && near(d.ring_width, 0.4 * PT_PER_MM) && near(d.gap, 0.0), "{d:?}");
+    assert!(near(d.centre_size, 2.0 * PT_PER_MM), "{d:?}");
+    assert_eq!((d.placement, d.ring, d.centre), (Placement::Ring, Some(Rgba::rgb(125, 125, 125)), Some(Rgba::rgb(255, 0, 0))));
+    assert!(s.grouping_notes.is_empty() && s.cluster.is_none(), "{:?}", s.grouping_notes);
+    // Concentric rings, 10 points apart, a blue ring 0.8 mm wide with 1.5 mm more room, a green
+    // 3 mm centre; its labels by `name` beside each point aren't drawn: noted.
+    let (s, report) = read("renderer-pointDisplacement-rings-labels.qml");
+    let d = s.displacement.clone().unwrap();
+    assert!(near(d.distance, 10.0 * 96.0 / 72.0) && near(d.ring_width, 0.8 * PT_PER_MM) && near(d.gap, 1.5 * PT_PER_MM), "{d:?}");
+    assert!(near(d.centre_size, 3.0 * PT_PER_MM), "{d:?}");
+    assert_eq!((d.placement, d.ring, d.centre), (Placement::Rings, Some(Rgba::rgb(0, 0, 255)), Some(Rgba::rgb(0, 160, 0))));
+    assert!(texts(&report).iter().any(|t| t.contains("labels of `name` beside each displaced point")), "{:?}", texts(&report));
+    // A grid with no lines, 0.001 map units apart (QGIS's default 3 mm, noted), a square
+    // centre drawn as a circle (noted).
+    let (s, report) = read("renderer-pointDisplacement-grid-map-units.qml");
+    let d = s.displacement.clone().unwrap();
+    assert_eq!((d.placement, d.ring), (Placement::Grid, None));
+    assert!(near(d.distance, 3.0 * PT_PER_MM), "{d:?}");
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("point displacement distance in map units, taken as QGIS's default 3 mm")), "{t:?}");
+    assert!(t.iter().any(|t| t.contains("centre symbol's square shape, drawn as a circle")), "{t:?}");
+    // A centre outline dashed and 0.5 mm wide: drawn solid and half a point wide, noted; a clear
+    // centre symbol keeps its place, its outline noted.
+    let text = std::fs::read_to_string(dir.join("renderer-pointDisplacement.qml")).unwrap();
+    let (head, centre) = text.split_once("name=\"centerSymbol\"").unwrap();
+    let dashed = centre
+        .replacen("name=\"outline_style\" type=\"QString\" value=\"solid\"", "name=\"outline_style\" type=\"QString\" value=\"dash\"", 1)
+        .replacen("name=\"outline_width\" type=\"QString\" value=\"0\"", "name=\"outline_width\" type=\"QString\" value=\"0.5\"", 1);
+    let mut report = Report::default();
+    let st = read_style(&format!("{head}name=\"centerSymbol\"{dashed}"), "points", &mut report).unwrap();
+    assert!(st.displacement.unwrap().centre.is_some());
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("centre symbol's outline style `dash`, drawn solid")), "{t:?}");
+    assert!(t.iter().any(|t| t.contains("centre symbol's outline 1.89 points wide, drawn half a point wide")), "{t:?}");
+    // (Its opacity is set before its name, on its <symbol>.)
+    let at = head.rfind("alpha=\"1\"").unwrap();
+    let clear = format!("{}alpha=\"0\"{}", &head[..at], &head[at + "alpha=\"1\"".len()..]);
+    let mut report = Report::default();
+    let st = read_style(&format!("{clear}name=\"centerSymbol\"{centre}"), "points", &mut report).unwrap();
+    // Its place kept, its fill clear, its outline (drawn opaque) noted.
+    assert_eq!(st.displacement.unwrap().centre.map(|c| c.a()), Some(0), "{:?}", texts(&report));
+    assert!(
+        texts(&report).iter().any(|t| t.contains("centre symbol, wholly clear: its place kept and its outline drawn opaque")),
+        "{:?}",
+        texts(&report)
+    );
+    // A centre with no outline: drawn outlined dark grey, noted.
+    let text = std::fs::read_to_string(dir.join("renderer-pointDisplacement.qml")).unwrap();
+    let (head, centre) = text.split_once("name=\"centerSymbol\"").unwrap();
+    let centre = centre.replacen(
+        "name=\"outline_style\" type=\"QString\" value=\"solid\"",
+        "name=\"outline_style\" type=\"QString\" value=\"no\"",
+        1,
+    );
+    let mut report = Report::default();
+    read_style(&format!("{head}name=\"centerSymbol\"{centre}"), "points", &mut report).unwrap();
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("centre symbol, which has no outline: drawn outlined dark grey")), "{t:?}");
+
+    // On a point layer, in place of its heat map (its bins kept); on another, the renderer inside.
+    let mut l = points_in(rustgis_data::raster::Crs::LonLat);
+    l.aggregation = Some(crate::effects::Aggregation {
+        heat: Some(crate::effects::HeatMap::default()),
+        ..crate::effects::Aggregation::bins(false, 30.0)
+    });
+    assert_eq!(
+        s.replaced_effect(&l).as_deref(),
+        Some("the layer's heat map, which the style's point displacement takes the place of (its settings aren't kept)")
+    );
+    s.apply(&mut l);
+    let a = l.aggregation.clone().unwrap();
+    assert_eq!((a.heat, a.cluster, a.displacement.as_ref(), a.hexagons, a.size), (None, None, Some(&d), false, 30.0));
+    let mut polygons = crate::Layer::new(2, rustgis_data::Dataset::new("p", rustgis_data::GeometryType::Polygon, Vec::new()));
+    s.apply(&mut polygons);
+    let mut report = Report::default();
+    s.check_grouping(&polygons, "p", &mut report);
+    assert!(polygons.aggregation.is_none());
+    assert_eq!(texts(&report), ["its point displacement renderer, which groups only points: its features drawn ungrouped"]);
+}
+
+/// QGIS's unticked categories and ranges, and the rest where no category or rule draws it, are
+/// read as switched off ([`Renderer::switched_off`]) under a point cluster or displacement
+/// renderer: left out of its groups, as QGIS groups only what its renderer draws. A category
+/// switched on whose marker is clear and of no size isn't: QGIS groups it. Outside such a renderer
+/// none is kept, as it changes nothing drawn.
+#[test]
+fn unticked_classes_are_read_as_switched_off() {
+    let symbols = r#"<symbols><symbol type="marker" name="0"><layer class="SimpleMarker" enabled="1"><prop k="color" v="255,0,0,255"/></layer></symbol>
+        <symbol type="marker" name="1"><layer class="SimpleMarker" enabled="1"><prop k="color" v="0,0,0,0"/><prop k="outline_style" v="no"/><prop k="size" v="0"/></layer></symbol></symbols>"#;
+    let grouped = |inner: &str, kind: &str| {
+        format!(r#"<qgis version="3.10"><renderer-v2 type="{kind}" tolerance="3" toleranceUnit="MM">{inner}</renderer-v2></qgis>"#)
+    };
+    let categories = format!(
+        r#"<renderer-v2 type="categorizedSymbol" attr="kind"><categories><category value="a" symbol="0" render="false"/><category value="b" symbol="1"/><category value="c" symbol="0"/></categories>{symbols}</renderer-v2>"#
+    );
+    let s = read_style(&grouped(&categories, "pointCluster"), "points", &mut Report::default()).unwrap();
+    let Some(Renderer::Unique { off, other_off, .. }) = &s.renderer else { panic!("{:?}", s.renderer) };
+    assert_eq!(off.iter().map(String::as_str).collect::<Vec<_>>(), ["a"]);
+    assert!(*other_off, "no category for the rest: QGIS draws it not");
+    // A category for the rest, switched on: the rest is grouped.
+    let rest = categories.replace(r#"<category value="c" symbol="0"/>"#, r#"<category value="" symbol="0"/>"#);
+    let s = read_style(&grouped(&rest, "pointDisplacement"), "points", &mut Report::default()).unwrap();
+    assert!(matches!(&s.renderer, Some(Renderer::Unique { other_off: false, .. })), "{:?}", s.renderer);
+    // Not grouped: none kept.
+    let plain = format!(r#"<qgis version="3.10">{categories}</qgis>"#);
+    let s = read_style(&plain, "points", &mut Report::default()).unwrap();
+    assert!(s.renderer.as_ref().is_some_and(|r| !r.has_off()), "{:?}", s.renderer);
+    // Ranges: the second unticked.
+    let ranges = format!(
+        r#"<renderer-v2 type="graduatedSymbol" attr="v"><ranges><range lower="0" upper="1" symbol="0"/><range lower="1" upper="2" symbol="0" render="false"/></ranges>{symbols}</renderer-v2>"#
+    );
+    let s = read_style(&grouped(&ranges, "pointCluster"), "points", &mut Report::default()).unwrap();
+    let Some(Renderer::Graduated { off, .. }) = &s.renderer else { panic!("{:?}", s.renderer) };
+    assert_eq!(off.iter().copied().collect::<Vec<_>>(), [1]);
+    // Applied: kept on a point layer the style groups, not on another.
+    let s = read_style(&grouped(&categories, "pointCluster"), "points", &mut Report::default()).unwrap();
+    let mut points = points_in(rustgis_data::raster::Crs::LonLat);
+    s.apply(&mut points);
+    assert!(points.renderer.has_off());
+    let mut polygons = crate::Layer::new(
+        2,
+        rustgis_data::Dataset::new(
+            "p",
+            rustgis_data::GeometryType::Polygon,
+            vec![rustgis_data::Field::new("kind", rustgis_data::FieldType::Text)],
+        ),
+    );
+    s.apply(&mut polygons);
+    assert!(matches!(polygons.renderer, Renderer::Unique { .. }) && !polygons.renderer.has_off(), "{:?}", polygons.renderer);
+    // A heat map style after it, with no renderer of its own, takes the grouping's place: none kept.
+    let heat = r#"<qgis version="3.40.0"><renderer-v2 type="heatmapRenderer" radius="10" radius_unit="0"/></qgis>"#;
+    let h = read_style(heat, "points", &mut Report::default()).unwrap();
+    assert!(h.renderer.is_none() && h.heat.is_some(), "{:?}", (h.renderer.is_some(), h.heat.is_some()));
+    h.apply(&mut points);
+    assert!(!points.renderer.has_off(), "{:?}", points.renderer);
+}
+
+/// A cluster circle or displacement centre with settings set by expressions is drawn as set,
+/// noted by name (the number's characters, read as `@cluster_size`, aside); a size in metres is
+/// named so.
+#[test]
+fn grouping_symbols_set_by_expressions_are_noted() {
+    let dd = |name: &str| {
+        format!(
+            r#"<data_defined_properties><Option type="Map"><Option name="properties" type="Map"><Option name="{name}" type="Map"><Option name="active" value="true" type="bool"/><Option name="expression" value="@cluster_size * 2" type="QString"/><Option name="type" value="3" type="int"/></Option></Option></Option></data_defined_properties>"#
+        )
+    };
+    let qml = format!(
+        r#"<qgis version="3.40.0"><renderer-v2 type="pointCluster" tolerance="3" toleranceUnit="MM"><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0"><layer class="SimpleMarker" enabled="1"/></symbol></symbols></renderer-v2>
+        <symbol type="marker" name="centerSymbol"><layer class="SimpleMarker" enabled="1"><prop k="size" v="3"/><prop k="size_unit" v="RenderMetersInMapUnits"/>{}</layer></symbol></renderer-v2></qgis>"#,
+        dd("size")
+    );
+    let mut report = Report::default();
+    read_style(&qml, "points", &mut report).unwrap();
+    let t: Vec<String> = report.notes.iter().map(|n| n.text.clone()).collect();
+    assert!(
+        t.iter().any(|t| t.contains("its cluster symbol's settings set by expressions (size), drawn with their fixed values")),
+        "{t:?}"
+    );
+    assert!(t.iter().any(|t| t.contains("its cluster symbol's size in metres")), "{t:?}");
 }

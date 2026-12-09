@@ -35,6 +35,8 @@ fn classes(name: &str, values: &[&str]) -> Map {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     })
 }

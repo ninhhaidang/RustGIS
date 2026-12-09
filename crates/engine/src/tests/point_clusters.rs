@@ -196,3 +196,26 @@ fn hand_edited_clusters_out_of_range_are_said_on_open() {
         "{said:?}"
     );
 }
+
+/// Classes kept switched off (#882 piece 8c, a QGIS style's unticked classes under its cluster
+/// renderer) read back as saved and are required by name, so an older reader refuses the project
+/// rather than grouping them and saving it without them. A layer with none requires nothing more.
+#[test]
+fn classes_switched_off_read_back_and_are_required() {
+    let text = include_str!("../../../../schema/fixtures/classes_switched_off.rgis");
+    let mut fixture = Project::from_json(text).unwrap();
+    assert!(fixture.take_read_notices(&crate::project::ALL_PARTS).is_empty());
+    let layer = &fixture.maps[0].layers[0];
+    let styler = layer.styler(None);
+    assert_eq!((0..3).map(|r| styler.switched_off(r)).collect::<Vec<_>>(), [false, true, false]);
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["point-clusters", "classes-switched-off"]));
+    // A saved style keeping them requires it too: an older reader would apply it with them grouped.
+    let renderer = fixture.maps[0].layers[0].renderer.clone();
+    fixture.maps[0].layers[0].renderer.clear_off();
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["point-clusters"]));
+    let labels = fixture.maps[0].layers[0].labels.clone();
+    let style =
+        crate::project::StyleItem { name: "Off".into(), geometry: rustgis_data::GeometryType::Point, renderer, labels, transparency: 0.0 };
+    fixture.styles.push(style);
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["point-clusters", "classes-switched-off"]));
+}

@@ -1984,6 +1984,8 @@ fn frame_coverage_leaves_out_layers_that_only_outline() {
         other_fills: Vec::new(),
         expression: None,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     };
     assert!(!only_outlines(l), "No Fill's symbols leave a class's stacked fill drawn");
     l.no_fill = Some(rustgis_map::NoFill::Override);
@@ -2049,6 +2051,8 @@ fn frame_coverage_leaves_out_one_colour_fills_beside_classes() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     }
     let beside_classes = count(&mut map);
@@ -2081,6 +2085,8 @@ fn frame_coverage_leaves_out_one_colour_fills_beside_classes() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     }
     let drawn = |map: &mut Map, judged: (f64, f64)| {
@@ -2119,6 +2125,8 @@ fn a_legends_rows_go_into_columns() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     }
     let opts = || LegendOptions {
@@ -2223,6 +2231,8 @@ fn classed_point_map(classes: Vec<(String, rustgis_map::Symbol)>, small: rustgis
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     })
 }
@@ -2357,6 +2367,8 @@ fn point_rows_map(n: usize, symbol_size: Option<f64>) -> Map {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     }
     map
@@ -3133,6 +3145,8 @@ fn a_legend_shows_a_layers_label() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     }
     let labels =
@@ -3242,6 +3256,8 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     }
     // How far down the legend draws, in pixels.
@@ -3396,6 +3412,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
             class_labels: Default::default(),
             class_strokes: Default::default(),
             class_fills: Default::default(),
+            off: Default::default(),
         };
     }
     map.layers.retain(|l| l.id == pts);
@@ -9070,6 +9087,8 @@ fn a_legend_draws_a_point_as_the_map_does() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     });
     let got = point_legend(&map);
@@ -9583,6 +9602,8 @@ fn a_legend_draws_a_polygons_stacked_fills() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     });
     let pm = point_legend(&map);
@@ -9774,6 +9795,8 @@ fn a_legend_draws_a_class_with_its_own_marks() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     });
     let got = point_legend(&map);
@@ -9939,6 +9962,8 @@ fn a_class_row_takes_the_wide_column_in_a_legends_size() {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     });
     // The layer's name over the class: a row of 15 and one of 48, 6 + 48 + 6 before its label.
@@ -10328,6 +10353,7 @@ fn a_legend_labels_a_layers_classes_itself() {
         class_labels: Default::default(),
         class_strokes: Default::default(),
         class_fills: Default::default(),
+        off: Default::default(),
     };
     assert_eq!(class_row_labels(l), ["No data"]);
     // One symbol: no row of its own until a diagram brings its categories.
@@ -10570,6 +10596,7 @@ fn a_legend_counts_graduated_ranges_and_missing_values() {
         class_labels: BTreeMap::from([(0, "Low".into()), (1, "High".into())]),
         class_strokes: Default::default(),
         class_fills: Default::default(),
+        off: Default::default(),
     };
     let (entries, total) = layer.counted_legend(1e6, &Env::default(), false, true);
     let said: Vec<_> = entries.iter().map(|e| (e.label.as_str(), e.count)).collect();

@@ -59,6 +59,10 @@ fn tree_bytes<K, V>(values: &std::collections::BTreeMap<K, V>) -> usize {
     block(values.len().saturating_mul(size_of::<(K, V)>()))
 }
 
+fn set_bytes<K>(values: &std::collections::BTreeSet<K>) -> usize {
+    block(values.len().saturating_mul(size_of::<K>()))
+}
+
 fn custom_ramp_buffers(ramp: &rustgis_map::color::CustomRamp) -> usize {
     // The public views expose lengths, which are what a cloned name and stop list allocate.
     block(ramp.name().len()).saturating_add(block(std::mem::size_of_val(ramp.stops())))
@@ -105,13 +109,15 @@ fn renderer_buffers(renderer: &rustgis_map::Renderer) -> usize {
     }
 
     let mut bytes = match renderer {
-        Renderer::Unique { classes, class_labels, class_strokes, other_strokes, class_fills, other_fills, .. } => vec_bytes(classes)
+        Renderer::Unique { classes, class_labels, class_strokes, other_strokes, class_fills, other_fills, off, .. } => vec_bytes(classes)
+            .saturating_add(set_bytes(off))
             .saturating_add(tree_bytes(class_labels))
             .saturating_add(class_buffers(class_strokes))
             .saturating_add(vec_bytes(other_strokes))
             .saturating_add(class_buffers(class_fills))
             .saturating_add(vec_bytes(other_fills)),
-        Renderer::Graduated { breaks, symbols, class_labels, class_strokes, class_fills, .. } => vec_bytes(breaks)
+        Renderer::Graduated { breaks, symbols, class_labels, class_strokes, class_fills, off, .. } => vec_bytes(breaks)
+            .saturating_add(set_bytes(off))
             .saturating_add(vec_bytes(symbols))
             .saturating_add(tree_bytes(class_labels))
             .saturating_add(class_buffers(class_strokes))
@@ -132,10 +138,11 @@ fn renderer_buffers(renderer: &rustgis_map::Renderer) -> usize {
         add(custom_ramp_buffers(ramp));
     }
     match renderer {
-        Renderer::Unique { classes, class_labels, class_strokes, class_fills, other_label, expression, .. } => {
+        Renderer::Unique { classes, class_labels, class_strokes, class_fills, other_label, expression, off, .. } => {
             for text in classes
                 .iter()
                 .map(|(value, _)| value)
+                .chain(off)
                 .chain(class_labels.iter().flat_map(|(key, label)| [key, label]))
                 .chain(class_strokes.keys())
                 .chain(class_fills.keys())
@@ -1147,6 +1154,7 @@ mod tests {
                             class_labels: [(0, text())].into(),
                             class_strokes: Default::default(),
                             class_fills: Default::default(),
+                            off: Default::default(),
                         }
                     } else {
                         Renderer::Unique {
@@ -1162,6 +1170,8 @@ mod tests {
                             other_fills: Vec::new(),
                             expression: Some(text()),
                             keep_order: false,
+                            off: Default::default(),
+                            other_off: false,
                         }
                     };
                     project.styles.push(StyleItem { name: text(), geometry: GeometryType::Point, renderer, labels, transparency: 0.0 });

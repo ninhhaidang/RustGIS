@@ -520,6 +520,8 @@ pub(crate) fn style_points(s: &mut Session, id: u32) {
         other_fills: Vec::new(),
         expression: None,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     };
 }
 

@@ -4350,11 +4350,17 @@ fn drawn_groups(
     };
     let mut grouping = effects::ClusterGrouping::new(distance * res);
     let mut went: Vec<(usize, usize)> = Vec::new();
+    // A point whose class is switched off isn't grouped, as the renderer leaves it.
+    let styler = l.styler(Some(scale));
     for (row, g) in l.projected_cache().iter().enumerate() {
         if rows.get(row) != Some(&true) {
             continue;
         }
-        if let Some(k) = g.as_ref().and_then(|g| effects::cluster_point(g)).and_then(|c| grouping.add(c.x, c.y)) {
+        let Some(c) = g.as_ref().and_then(|g| effects::cluster_point(g)) else { continue };
+        if styler.switched_off(row) {
+            continue;
+        }
+        if let Some(k) = grouping.add(c.x, c.y) {
             went.push((row, k));
         }
     }
@@ -4381,7 +4387,6 @@ fn drawn_groups(
             let (_, _, gap, _) = d.drawn();
             // The globe's sizes are relative to its centre of view: any view size does.
             let sphere = globe.map(|f| (f, globe::Globe::new(camera, 1000.0, 1000.0)));
-            let styler = l.styler(Some(scale));
             // Where the query is, in page pixels: on the globe on its screen, else on the camera's
             // ground. None: anywhere (a place the globe doesn't show).
             let page = |c: Coord| match &sphere {
@@ -5621,6 +5626,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let back: Layer = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         let Renderer::Unique { class_strokes, other_strokes, .. } = &back.renderer else { panic!("unique renderer expected") };
@@ -5636,6 +5643,7 @@ mod tests {
             class_labels: Default::default(),
             class_strokes: [(0, wild)].into_iter().collect(),
             class_fills: Default::default(),
+            off: Default::default(),
         };
         let back: Layer = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         let Renderer::Graduated { class_strokes, .. } = &back.renderer else { panic!("graduated renderer expected") };
@@ -6830,6 +6838,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let labels = |l: &Layer, scale| l.shown_legend(scale).map(|v| v.into_iter().map(|e| e.label).collect::<Vec<_>>());
         assert_eq!(labels(l, 1e6), Some(vec!["1".to_string(), "2".to_string()]), "no 9, no <all other values>");

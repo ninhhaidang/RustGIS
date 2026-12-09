@@ -117,6 +117,8 @@ fn unique(classes: Vec<String>, symbol: Symbol, expression: Option<String>) -> R
         other_fills: Vec::new(),
         expression,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     }
 }
 
@@ -225,6 +227,7 @@ fn graduated(values: &[Value]) -> Map {
         class_labels: BTreeMap::from([(0, "Low".into()), (1, "High".into())]),
         class_strokes: Default::default(),
         class_fills: Default::default(),
+        off: Default::default(),
     };
     map
 }

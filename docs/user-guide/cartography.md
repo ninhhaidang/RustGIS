@@ -1171,8 +1171,8 @@ many were left out; filtering or clipping the layer to fewer groups than that gr
 click still finds such a point where the clusters would take it, as a click groups the layer in
 memory without that limit. The **Clusters** menu beside **Aggregation** sets:
 
-- **Distance**, how near on the page, in points (8.5 by default, QGIS's 3 mm; 1 to 200);
-- **Symbol size**, the circle's diameter in points (11.3 by default, QGIS's 4 mm; 4 to 100);
+- **Distance**, how near on the page, in points (11.3 by default, QGIS's 3 mm; 1 to 200);
+- **Symbol size**, the circle's diameter in points (15.1 by default, QGIS's 4 mm; 4 to 100);
 - **Show count**, the number written in white;
 - **Points' colour**: on, each circle takes its points' colour where they share one, else the
   layer's first symbol's; off, the colour you pick.
@@ -1188,7 +1188,8 @@ colour, or `false` for none. A cluster key left out keeps the layer's setting, a
 size saved out of range (a file edited by hand) draws, and is saved at its next change, held to its
 range. Bins or a heat map in the clusters' place keep none of their settings. A project, map or
 layer file with clusters lists the `point-clusters` capability, so a RustGIS from before it refuses
-the file instead of drawing bins.
+the file instead of drawing bins. A QGIS layer drawn with QGIS's point cluster renderer comes in
+as clusters ([QGIS projects and styles](workspace.md#qgis-projects-and-styles)).
 
 **Aggregation › Displacement** draws points that lie near one another on the page apart, each with
 its own symbol, around the middle of their group, as QGIS's point displacement renderer does. The
@@ -1210,16 +1211,18 @@ and in its group, and a click reaches it in its group. Past the points memory al
 grouped point is kept until all are in), a point that doesn't fit is drawn alone at its own place,
 as for clusters, while a later one may still fit; filtering or clipping the layer to fewer points
 than that groups them all. A QGIS style with a renderer of its own, or a
-heat map, imported onto the layer takes the displacement's place (said). The **Displacement** menu
+heat map, imported onto the layer takes the displacement's place (said); one drawn with QGIS's
+point displacement renderer comes in as displacement
+([QGIS projects and styles](workspace.md#qgis-projects-and-styles)). The **Displacement** menu
 beside **Aggregation** sets:
 
 - the placement (**Ring**, **Concentric rings** or **Grid**);
-- **Distance**, how near on the page, in points (8.5 by default, QGIS's 3 mm; 1 to 200);
+- **Distance**, how near on the page, in points (11.3 by default, QGIS's 3 mm; 1 to 200);
 - **Gap**, more room between the middle and the ring, or between a grid's places, in points (0 by
   default; up to 100);
-- **Ring width** (1.1 points by default, QGIS's 0.4 mm; up to 20) and **Show ring**, which on a
+- **Ring width** (1.5 points by default, QGIS's 0.4 mm; up to 20) and **Show ring**, which on a
   grid are its lines;
-- **Center size** (5.7 points by default, QGIS's 2 mm; up to 100) and **Show center**, a circle at
+- **Center size** (7.6 points by default, QGIS's 2 mm; up to 100) and **Show center**, a circle at
   the group's middle;
 - **Ring color** (grey by default) or **Center color** (red by default), picked one at a time.
 

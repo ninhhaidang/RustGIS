@@ -365,8 +365,27 @@ Each layer keeps its look:
   their symbols, RustGIS with the first's: the notes say how many such features the layer has. A
   rule whose filter can't be read on the layer is left out, noted by its label; when none can be,
   or there are more than 200 rules, or they are too long for one expression, every feature is
-  drawn with the first rule's symbol, noted. Point cluster, displacement and
-  other renderers that wrap one are drawn by the one inside. The 2.5D renderer becomes an
+  drawn with the first rule's symbol, noted. The inverted polygon and merged feature renderers
+  are drawn by the renderer inside them, noted. The point cluster renderer becomes
+  [clusters](cartography.md#layer-effects) on a point layer and the point displacement renderer
+  [displacement](cartography.md#layer-effects), each drawing its points with the renderer inside
+  it: its distance in millimetres, points, pixels or inches as points, held to 1 to 200 (one in
+  map units or metres, which RustGIS can't group by, as QGIS's default 3 mm, noted); a cluster's
+  symbol as the circle (its first simple marker's size, fill and outline colour) and the number
+  written on it (a font marker writing `@cluster_size`, in its colour, at four fifths of the
+  circle as QGIS's default symbol does); a displacement's placement (ring, concentric rings or
+  grid), its ring's colour (none where it is clear) and width, the room added to the ring, and its
+  centre symbol's fill and size, a circle outlined dark grey. Other symbol layers, settings set
+  by expressions (drawn with their fixed values), shapes other than a circle, a centre symbol's outline of
+  another colour and a displacement's labels beside each displaced point (the layer's own
+  labels stay at each point's place) are noted. Points of
+  a category or range switched off in QGIS, and the rest where no category or rule draws it, are
+  left out of the clusters and the displacement, as QGIS groups only what it draws (a project
+  keeping them requires `classes-switched-off`, which an older RustGIS refuses). A layer
+  that isn't of points, or a raster, draws neither, noted, and either style takes the place of a
+  layer's heat map, clusters or displacement of another kind, noted, as does one replacing a
+  layer's own settings of its kind with different ones. Inside another of them, only the outer
+  one is drawn, noted. The 2.5D renderer becomes an
   [extrusion](cartography.md#layer-effects): the roofs' colour as the fill, raised by its height
   (a number above 0, a field, or a field times a number above 0, in the layer's units and
   converted to metres; features whose field holds no number above 0 lie flat, counted, or for a
