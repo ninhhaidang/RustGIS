@@ -9183,7 +9183,7 @@ fn rock_on_slopes(app: &mut RustGisApp, ui: &mut Ui, layer: u32, rock: Option<Ro
         }
         let input_label = ui.label(tl!("Color"));
         let mut c = egui::Color32::from_rgb(rock.color.r(), rock.color.g(), rock.color.b());
-        let resp = crate::widgets::color_button(ui, &mut c).labelled_by(input_label.id);
+        let resp = crate::widgets::opaque_color_button(ui, &mut c).labelled_by(input_label.id);
         if resp.changed() {
             crate::widgets::one_step_per_press(app, &resp);
             send(app, json!({"color": rustgis_engine::map::Rgba::rgb(c.r(), c.g(), c.b()).hex()}));
@@ -9726,6 +9726,57 @@ pub(crate) fn layout_menu(app: &mut RustGisApp, ui: &mut Ui, n: &str) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Rock is stored as opaque RGB: its real picker must not expose an alpha control whose
+    /// premultiplied channels would turn black at zero. RGB edits still use the command/Undo path.
+    #[test]
+    fn the_rock_colour_picker_is_opaque_and_rgb_edits_are_undoable() {
+        use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_engine::map::Rgba;
+
+        let mut app = RustGisApp::with_sample();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let r = Raster::new("dem", 2, 2, vec![vec![0.0, 1.0, 2.0, 3.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let id = app.session.map_mut().add_raster("dem", rustgis_engine::map::RasterLayer::from_path(r, "dem.tif"));
+        // The pane's controls send the active layer's light (#3919).
+        app.session.active_layer = Some(id);
+        let original = Rgba::rgb(120, 130, 140);
+        app.run("raster.symbology", json!({"layer": id, "type": "shadedRelief", "rock": {"color": original.hex()}})).unwrap();
+        let rock = move |app: &RustGisApp| match app.session.map().layer(id).unwrap().raster.as_ref().unwrap().style.renderer {
+            RasterRenderer::ShadedRelief { rock: Some(rock), .. } => rock,
+            ref other => panic!("expected rock relief, got {other:?}"),
+        };
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 500.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                rock_on_slopes(app, ui, id, Some(rock(app)));
+            },
+            app,
+        );
+        h.run_steps(3);
+        assert_eq!(rock(h.state()).color, original, "showing the control keeps its RGB");
+        assert_eq!(h.query_all_by_role(Role::SpinButton).count(), 2, "the two slope fields");
+        h.get_by_role(Role::ColorWell).click();
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_role(Role::SpinButton).count(), 5, "two slopes plus RGB, with no opacity field");
+        let before = h.state().session.undo_depth();
+        let (node, tree) = h.query_all_by_role(Role::SpinButton).nth(2).unwrap().accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_tree: tree,
+            target_node: node,
+            data: Some(ActionData::NumericValue(210.0)),
+        }));
+        h.run_steps(3);
+        let edited = Rgba::rgb(210, 130, 140);
+        assert_eq!(rock(h.state()).color, edited);
+        assert_eq!(h.state().session.undo_depth(), before + 1);
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        assert_eq!(rock(h.state()).color, original);
+        h.state_mut().run("edit.redo", Value::Null).unwrap();
+        assert_eq!(rock(h.state()).color, edited);
+    }
 
     /// A light picker sends a colour only when the colour shown changes: a hue moved on a grey (the
     /// RGB unchanged) or black picked over the darkest grey it is sent as sends nothing, so leaves
