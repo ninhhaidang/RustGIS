@@ -221,43 +221,43 @@ pub(crate) fn crs_box(
         state.open = false;
     }
     state.pass = pass;
-    // A box inside a menu has no globe: the window would outlive the menu, and the system it takes
-    // would have no box to go to.
     let in_menu = egui::containers::menu::is_in_menu(ui);
-    let r = if in_menu {
-        ui.add(egui::TextEdit::singleline(text).id(id.with("edit")).hint_text(hint).desired_width(width))
-    } else {
-        // The edit and, beside it, the globe that opens the explorer of coordinate systems.
-        let globe_width = 24.0;
-        let (r, globe) = ui
-            .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                let r = ui.add(
-                    egui::TextEdit::singleline(text)
-                        .id(id.with("edit"))
-                        .hint_text(hint)
-                        .desired_width((width - globe_width - 3.0).max(60.0)),
-                );
-                let (rect, globe) = ui.allocate_exact_size(egui::vec2(globe_width, r.rect.height().max(22.0)), egui::Sense::click());
-                if globe.hovered() {
-                    ui.painter().rect_filled(rect, 4.0, t.hover);
-                }
-                crate::icons::paint(
-                    ui.painter(),
-                    egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
-                    "zoom_world",
-                    t.icon,
-                    t.accent,
-                );
-                globe.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Browse coordinate systems")));
-                (r, globe.on_hover_text(tl!("Browse coordinate systems")))
-            })
-            .inner;
-        if globe.clicked() {
-            crate::crsexplorer::open_for(ui.ctx(), salt, offer, text);
+    // A box in a menu the explorer doesn't know has no globe: its window would close at once, as nothing
+    // would draw the box once the menu closes.
+    let with_globe = !in_menu || crate::crsexplorer::box_is_in_a_menu(salt);
+    // The edit and, beside it, the globe that opens the explorer of coordinate systems.
+    let (globe_width, gap) = if with_globe { (24.0, 3.0) } else { (0.0, 0.0) };
+    let (r, globe) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let r = ui.add(
+                egui::TextEdit::singleline(text).id(id.with("edit")).hint_text(hint).desired_width((width - globe_width - gap).max(60.0)),
+            );
+            if !with_globe {
+                return (r, None);
+            }
+            let (rect, globe) = ui.allocate_exact_size(egui::vec2(globe_width, r.rect.height().max(22.0)), egui::Sense::click());
+            if globe.hovered() {
+                ui.painter().rect_filled(rect, 4.0, t.hover);
+            }
+            crate::icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
+                "zoom_world",
+                t.icon,
+                t.accent,
+            );
+            globe.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Browse coordinate systems")));
+            (r, Some(globe.on_hover_text(tl!("Browse coordinate systems"))))
+        })
+        .inner;
+    if globe.is_some_and(|g| g.clicked()) {
+        crate::crsexplorer::open_for(ui.ctx(), salt, offer, text);
+        // A box in a menu is no longer drawn once the menu closes: the window applies the choice itself.
+        if in_menu {
+            ui.close();
         }
-        r
-    };
+    }
     if r.gained_focus() || r.clicked() || r.changed() {
         state.open = true;
     }
@@ -526,22 +526,48 @@ mod tests {
         assert_eq!(h.state().dialogs.open, Some("projectProperties"));
     }
 
-    /// A box inside a menu has no globe: the window would outlive the menu.
+    /// A box inside a menu has a globe too: it closes the menu and opens the window for that box.
     #[test]
-    fn a_box_in_a_menu_has_no_globe() {
+    fn a_box_in_a_menu_has_a_globe_that_closes_the_menu() {
+        use egui_kittest::kittest::Queryable;
+        let mut text = String::new();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(600.0, 400.0)).build_ui(move |ui| {
+            let t = Tokens::get(ui.ctx());
+            egui::containers::menu::MenuButton::new("Open menu").ui(ui, |ui| {
+                crs_box(ui, "graticule", &mut text, &[], &[], Offer::Projected, 200.0, "hint", &t);
+            });
+        });
+        h.run_steps(3);
+        h.get_by_label("Open menu").click();
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label("Browse coordinate systems").count(), 1, "the box in the menu has one");
+        h.get_by_label("Browse coordinate systems").click();
+        h.run_steps(4);
+        assert!(crate::crsexplorer::is_open(&h.ctx), "the window opened for the box");
+        assert!(h.query_by_label("Browse coordinate systems").is_none(), "the menu closed");
+    }
+
+    /// A box in a menu that the explorer doesn't know has no globe: its window would close at once,
+    /// with nothing drawing the box (see `crsexplorer::box_is_in_a_menu`).
+    #[test]
+    fn a_menu_box_the_explorer_does_not_know_has_no_globe() {
         use egui_kittest::kittest::Queryable;
         let mut text = String::new();
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(600.0, 400.0)).build_ui(move |ui| {
             let t = Tokens::get(ui.ctx());
             crs_box(ui, "outside", &mut String::new(), &[], &[], Offer::All, 200.0, "hint", &t);
             egui::containers::menu::MenuButton::new("Open menu").ui(ui, |ui| {
-                crs_box(ui, "inside", &mut text, &[], &[], Offer::All, 200.0, "hint", &t);
+                crs_box(ui, "someNewMenuBox", &mut text, &[], &[], Offer::All, 200.0, "hint", &t);
             });
         });
         h.run_steps(3);
         h.get_by_label("Open menu").click();
         h.run_steps(4);
-        assert_eq!(h.query_all_by_label("Browse coordinate systems").count(), 1, "only the box outside the menu has one");
+        assert_eq!(
+            h.query_all_by_label("Browse coordinate systems").count(),
+            1,
+            "the box outside the menu keeps its globe and the menu box the explorer doesn't know has none"
+        );
     }
 
     /// A box lists the favourites it is given, with no window drawn beside it.

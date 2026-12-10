@@ -361,6 +361,8 @@ pub(crate) struct Actions {
     pub(crate) clear_recent: bool,
     /// The system to draw the map in, from the window's **Apply**.
     pub(crate) apply: Option<String>,
+    /// A system taken for a box in a menu (its salt and the code), for `show_for` to set as that menu's own button would.
+    pub(crate) menu_pick: Option<(String, String)>,
 }
 
 /// Where a box says it is drawn this pass, so the window knows when the box it serves is gone.
@@ -405,13 +407,31 @@ const SEEN_PASSES: u64 = 1;
 /// analysis environment's box is in a pane, and the grid's and the start-up system's in menus of
 /// the ribbon, which another dialog opening leaves be.
 fn box_is_in_a_dialog(salt: &str) -> bool {
-    !matches!(salt, "environment" | "graticule" | "startProjection")
+    salt != "environment" && !box_is_in_a_menu(salt)
+}
+
+/// Whether the box `salt` is in a menu, which closes when the window opens: nothing draws the box
+/// then, so the window applies the system chosen itself (see [`apply_from_menu`]).
+pub(crate) fn box_is_in_a_menu(salt: &str) -> bool {
+    menu_box_use(salt).is_some()
+}
+
+/// The menu boxes, each with what sets the system its menu's own **Use** sets.
+fn menu_box_use(salt: &str) -> Option<fn(&mut crate::RustGisApp, &str) -> bool> {
+    match salt {
+        "graticule" => Some(crate::ribbon::use_graticule_system),
+        "startProjection" => Some(crate::ribbon::use_start_projection),
+        _ => None,
+    }
 }
 
 /// Whether the box the window serves stopped being drawn (its dialog closed or changed): nothing
 /// would collect a system taken, so the window closes instead of offering a **Use** that does nothing.
 fn target_is_gone(ctx: &egui::Context, target: Option<&(String, Offer)>) -> bool {
     let Some((salt, _)) = target else { return false };
+    if box_is_in_a_menu(salt) {
+        return false;
+    }
     let seen = ctx.data(|d| d.get_temp::<u64>(seen_id(salt))).unwrap_or(0);
     box_is_gone(seen, ctx.cumulative_pass_nr())
 }
@@ -670,12 +690,18 @@ fn show(
                 });
             });
         });
+    let mut menu_pick = None;
     if let Some(code) = taken {
-        if let Some((salt, _)) = st.target.clone() {
-            st.picked = Some((salt, code));
-            st.picked_at = ctx.cumulative_pass_nr();
+        match st.target.clone() {
+            // Left open, like Apply: the app closes it once the system is set, so a refusal leaves the choice to change.
+            Some((salt, _)) if box_is_in_a_menu(&salt) => menu_pick = Some((salt, code)),
+            Some((salt, _)) => {
+                st.picked = Some((salt, code));
+                st.picked_at = ctx.cumulative_pass_nr();
+                open = false;
+            }
+            None => open = false,
         }
-        open = false;
     }
     // Apply leaves the window open: the app closes it once the map is drawn in the system, so a refusal
     // leaves the choice to change, as the dialog did.
@@ -689,7 +715,7 @@ fn show(
         st.map = None;
     }
     st.open = open;
-    let actions = Actions { toggle: st.toggled.take(), clear_recent: std::mem::take(&mut st.clear_recent), apply };
+    let actions = Actions { toggle: st.toggled.take(), clear_recent: std::mem::take(&mut st.clear_recent), apply, menu_pick };
     store(ctx, st);
     actions
 }
@@ -713,12 +739,23 @@ pub(crate) fn show_for(app: &mut crate::RustGisApp, ctx: &egui::Context, center:
             Err(e) => app.session.notify(e, true),
         }
     }
+    if let Some((salt, code)) = actions.menu_pick
+        && apply_from_menu(app, &salt, &code)
+    {
+        close(ctx);
+    }
     if let Some(code) = actions.toggle {
         app.toggle_favorite_crs(&code);
     }
     if actions.clear_recent {
         app.clear_recent_crs();
     }
+}
+
+/// Sets the system `code` for the menu box `salt`, as the menu's own **Use** does; whether it did
+/// (a refusal is told to the user and leaves the window open).
+fn apply_from_menu(app: &mut crate::RustGisApp, salt: &str, code: &str) -> bool {
+    menu_box_use(salt).is_some_and(|use_it| use_it(app, code))
 }
 
 /// Closes the window, which stops reading the map each frame.
@@ -774,12 +811,12 @@ fn left(
     if search.changed() {
         ui.ctx().request_repaint();
     }
+    // The text field is in use while it has the focus, and the pass Escape takes it away: the keys are its own,
+    // not shortcuts (the tool), as for a coordinate system box. A box in a menu is no longer drawn to say so.
+    if search.has_focus() || search.lost_focus() {
+        crate::crspicker::mark_open(ui.ctx());
+    }
     if st.map_mode {
-        // The text field is in use while it has the focus, and the pass Escape takes it away: the keys are its own,
-        // not shortcuts (the tool), as for a coordinate system box.
-        if search.has_focus() || search.lost_focus() {
-            crate::crspicker::mark_open(ui.ctx());
-        }
         match typed_check(&st.query) {
             // A code or a definition a map can't be drawn in says why, under the search box, as the dialog did.
             Some(Err(why)) => {
@@ -1857,6 +1894,7 @@ mod tests {
         h.run_steps(3);
         assert!(is_open(&h.ctx), "the box is still drawn: its search and choice are kept");
         assert!(box_is_in_a_dialog("dxf") && box_is_in_a_dialog("projectProperties") && !box_is_in_a_dialog("environment"));
+        assert!(!box_is_in_a_dialog("graticule") && !box_is_in_a_dialog("startProjection"), "a menu's box is no dialog's");
     }
 
     #[test]
@@ -1983,6 +2021,92 @@ mod tests {
         assert!(!is_open(&h.ctx), "taken and closed");
         assert_eq!(take_pick(&h.ctx, "environment").as_deref(), Some("EPSG:2056"));
         assert_eq!(take_pick(&h.ctx, "environment"), None, "once");
+    }
+
+    #[test]
+    fn a_menu_boxs_system_is_set_by_the_window_and_the_window_closes() {
+        use egui_kittest::kittest::Queryable;
+        // The menu is closed, so no box is drawn to collect the system: the window sets it.
+        let mut grid = window_on("graticule", Offer::Projected, "EPSG:2056", vec2(1400.0, 900.0));
+        grid.run_steps(6);
+        assert!(is_open(&grid.ctx), "open although no box is drawn");
+        grid.get_by_label("Use EPSG:2056").click();
+        grid.run_steps(3);
+        assert!(!is_open(&grid.ctx));
+        assert_eq!(grid.state().session.map().graticule_crs.as_deref(), Some("EPSG:2056"));
+        let mut start = window_on("startProjection", Offer::Map, "EPSG:2056", vec2(1400.0, 900.0));
+        start.run_steps(6);
+        start.get_by_label("Use EPSG:2056").click();
+        start.run_steps(3);
+        assert!(!is_open(&start.ctx));
+        assert_eq!(start.state().ui.start_projection, "EPSG:2056");
+    }
+
+    #[test]
+    fn a_menu_boxs_window_sets_nothing_on_escape() {
+        let mut h = window_on("graticule", Offer::Projected, "EPSG:2056", vec2(1400.0, 900.0));
+        h.run_steps(6);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().session.map().graticule_crs, None, "Escape sets no system for the grid");
+    }
+
+    #[test]
+    fn a_menu_boxs_window_stays_open_with_no_box_drawn() {
+        // The menu is closed: nothing draws its box, so nothing marks it seen (the other tests' harness does).
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_ui_state(
+            {
+                let mut opened = false;
+                move |ui, app: &mut crate::RustGisApp| {
+                    let ctx = ui.ctx().clone();
+                    if !opened {
+                        crate::theme::install_fonts(&ctx, &[], None);
+                        open_for(&ctx, "graticule", Offer::Projected, "");
+                        opened = true;
+                        return;
+                    }
+                    show_for(app, &ctx, None);
+                }
+            },
+            crate::RustGisApp::with_sample(),
+        );
+        h.run_steps(12);
+        assert!(is_open(&h.ctx), "a menu's box is never drawn again: the window must not take that for a closed dialog");
+    }
+
+    #[test]
+    fn escape_in_a_boxs_window_does_not_switch_the_maps_tool() {
+        use egui_kittest::kittest::Queryable;
+        for salt in ["graticule", "dxf"] {
+            let mut app = crate::RustGisApp::with_sample();
+            app.run("tool.set", serde_json::json!({"tool": "zoomIn"})).unwrap();
+            let mut opened = false;
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_ui_state(
+                move |ui, app: &mut crate::RustGisApp| {
+                    let ctx = ui.ctx().clone();
+                    if !opened {
+                        open_for(&ctx, salt, Offer::Projected, "");
+                        opened = true;
+                    }
+                    // A dialog's box is drawn each pass, as its dialog does.
+                    let pass = ctx.cumulative_pass_nr();
+                    ctx.data_mut(|d| d.insert_temp(seen_id(salt), pass));
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(4);
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search").click();
+            h.run_steps(2);
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert_eq!(
+                h.state().session.tool,
+                rustgis_engine::Tool::ZoomIn,
+                "Escape in the field is the field's, not the Explore shortcut"
+            );
+        }
     }
 
     #[test]

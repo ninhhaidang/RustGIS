@@ -2140,15 +2140,9 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
         let edit = edit.labelled_by(name.id);
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if ui.button(tl!("Use System")).clicked() || enter || taken {
-            let typed = app.ui.graticule_crs_input.trim();
-            let crs = if typed.is_empty() { String::new() } else { crate::dialogs::typed_crs(typed) };
-            match app.run("map.graticule", json!({"type": "measured", "crs": crs})) {
-                Ok(_) => {
-                    app.remember_crs_if_listed(&crs);
-                    app.ui.graticule_crs_input.clear();
-                    ui.close();
-                }
-                Err(e) => app.session.notify(e, true),
+            let typed = app.ui.graticule_crs_input.clone();
+            if use_graticule_system(app, &typed) {
+                ui.close();
             }
         }
     });
@@ -4542,6 +4536,39 @@ fn is_projection(current: &str, id: &str) -> bool {
     current == id || rustgis_engine::map::projection::parse_preset(current).ok().flatten().is_some_and(|(p, _)| p == id)
 }
 
+/// Measures the map's grid in `typed` (empty: the map's own), from the grid's menu or the explorer; whether it did.
+pub(crate) fn use_graticule_system(app: &mut RustGisApp, typed: &str) -> bool {
+    let typed = typed.trim();
+    let crs = if typed.is_empty() { String::new() } else { crate::dialogs::typed_crs(typed) };
+    match app.run("map.graticule", json!({"type": "measured", "crs": crs})) {
+        Ok(_) => {
+            app.remember_crs_if_listed(&crs);
+            app.ui.graticule_crs_input.clear();
+            true
+        }
+        Err(e) => {
+            app.session.notify(e, true);
+            false
+        }
+    }
+}
+
+/// Opens the map in the projection `typed`, from the start-up menu or the explorer; whether it did.
+pub(crate) fn use_start_projection(app: &mut RustGisApp, typed: &str) -> bool {
+    let code = crate::dialogs::typed_crs(typed);
+    match app.run("ui.startup", json!({"projection": code})) {
+        Ok(_) => {
+            app.remember_crs_if_listed(&code);
+            app.ui.start_projection_input.clear();
+            true
+        }
+        Err(e) => {
+            app.session.notify(e, true);
+            false
+        }
+    }
+}
+
 /// Settings › Start-up › Projection: the projection the map opens in.
 fn start_projection_menu(app: &mut RustGisApp, ui: &mut Ui) {
     let current = if app.ui.start_projection.is_empty() { "mercator".to_string() } else { app.ui.start_projection.clone() };
@@ -4580,14 +4607,9 @@ fn start_projection_menu(app: &mut RustGisApp, ui: &mut Ui) {
             let edit = edit.labelled_by(name.id);
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button(tl!("Use")).clicked() || enter || taken {
-                let code = crate::dialogs::typed_crs(&app.ui.start_projection_input);
-                match app.run("ui.startup", json!({"projection": code})) {
-                    Ok(_) => {
-                        app.remember_crs_if_listed(&code);
-                        app.ui.start_projection_input.clear();
-                        ui.close();
-                    }
-                    Err(e) => app.session.notify(e, true),
+                let typed = app.ui.start_projection_input.clone();
+                if use_start_projection(app, &typed) {
+                    ui.close();
                 }
             }
         });
