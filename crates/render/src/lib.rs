@@ -608,11 +608,34 @@ pub struct Rendered {
     pub(crate) label_layers: LabelLayers,
 }
 
+impl Rendered {
+    /// Each placed label with the key of its feature, class and repeat, as the placement keeps it
+    /// for a lock (#4178); graphics text, graticule labels and a tile style's labels have none and
+    /// are left out. Only a frame drawn by the CPU has them: a GPU scene (`RenderOutput::Gpu`)
+    /// carries its labels without keys. Keep `labels` and the keys in step: a caller that adds or
+    /// removes a label of a `Rendered` thins [`LabelLayers`] too, as `leave_out_labels_over` does.
+    pub fn keyed_labels(&self) -> impl Iterator<Item = (rustgis_map::LabelKey, &PlacedLabel)> {
+        debug_assert!(
+            self.label_layers.keys.is_empty() || self.label_layers.keys.len() == self.labels.len(),
+            "keys run alongside the labels"
+        );
+        let keys = if self.label_layers.keys.len() == self.labels.len() { &self.label_layers.keys[..] } else { &[] };
+        keys.iter().zip(&self.labels).filter(|(k, _)| k.0 != u32::MAX).map(|(k, l)| (*k, l))
+    }
+}
+
+/// The key of a placed label with no feature (graphics text, graticule labels).
+const NO_LABEL_KEY: rustgis_map::LabelKey = (u32::MAX, 0, 0, 0);
+
 #[derive(Default)]
 pub(crate) struct LabelLayers {
     /// `u32::MAX` marks graphics text and graticule labels, which have no label layer.
     placed: Vec<u32>,
     unplaced: Vec<u32>,
+    /// The key of each placed label (feature, class, repeat), run alongside the placed labels
+    /// whether or not the layers are kept, for what reads where a label was placed (#4178).
+    /// `u32::MAX` as the layer marks a label with no feature (graphics text, graticule).
+    keys: Vec<rustgis_map::LabelKey>,
     /// How many of the first placed labels are graphics text, which is always drawn (kept even
     /// when the layers are not).
     fixed: usize,
@@ -621,10 +644,12 @@ pub(crate) struct LabelLayers {
 impl LabelLayers {
     fn of(placement: &Placement, keep: bool) -> Self {
         let fixed = placement.labels.len().saturating_sub(placement.keys.len());
+        let keys: Vec<_> = std::iter::repeat_n(NO_LABEL_KEY, fixed).chain(placement.keys.iter().map(|(key, _)| *key)).collect();
         if !keep {
-            return Self { fixed, ..Self::default() };
+            return Self { fixed, keys, ..Self::default() };
         }
         Self {
+            keys,
             placed: std::iter::repeat_n(u32::MAX, fixed).chain(placement.keys.iter().map(|(key, _)| key.0)).collect(),
             unplaced: placement.unplaced_layers.clone(),
             fixed,
@@ -9517,6 +9542,7 @@ fn render_frame_attempt(
                 glyphs: Vec::new(),
                 background: None,
             });
+            label_layers.keys.push(NO_LABEL_KEY);
             if keep_label_layers {
                 label_layers.placed.push(u32::MAX);
             }
@@ -12342,14 +12368,21 @@ pub(crate) fn leave_out_labels_over(
     layers: &mut LabelLayers,
     over: &[[f32; 4]],
 ) {
-    leave_out_over(labels, &mut layers.placed, over, layers.fixed, true);
-    leave_out_over(unplaced, &mut layers.unplaced, over, 0, false);
+    leave_out_over(labels, &mut layers.placed, Some(&mut layers.keys), over, layers.fixed, true);
+    leave_out_over(unplaced, &mut layers.unplaced, None, over, 0, false);
 }
 
-/// [`leave_out_labels_over`] for one list of labels and its layer ids, which run alongside the
-/// labels when they are kept at all: the first `fixed` labels stay, and so do those with an icon
-/// that needs their text when `icons_drawn`.
-fn leave_out_over(labels: &mut Vec<PlacedLabel>, ids: &mut Vec<u32>, over: &[[f32; 4]], fixed: usize, icons_drawn: bool) {
+/// [`leave_out_labels_over`] for one list of labels and its layer ids (and the keys of the placed
+/// ones), which run alongside the labels when they are kept at all: the first `fixed` labels
+/// stay, and so do those with an icon that needs their text when `icons_drawn`.
+fn leave_out_over(
+    labels: &mut Vec<PlacedLabel>,
+    ids: &mut Vec<u32>,
+    keys: Option<&mut Vec<rustgis_map::LabelKey>>,
+    over: &[[f32; 4]],
+    fixed: usize,
+    icons_drawn: bool,
+) {
     if over.is_empty() {
         return;
     }
@@ -12368,6 +12401,10 @@ fn leave_out_over(labels: &mut Vec<PlacedLabel>, ids: &mut Vec<u32>, over: &[[f3
     if ids.len() == labels.len() {
         let mut at = keep.iter();
         ids.retain(|_| at.next().copied().unwrap_or(true));
+    }
+    if let Some(keys) = keys.filter(|k| k.len() == labels.len()) {
+        let mut at = keep.iter();
+        keys.retain(|_| at.next().copied().unwrap_or(true));
     }
     let mut at = keep.iter();
     labels.retain(|_| at.next().copied().unwrap_or(true));
@@ -12690,16 +12727,19 @@ mod tests {
         let over = [[0.0, 0.0, 30.0, 30.0]];
         let mut labels = vec![label("Under", 10.0, None, 0.0), label("Clear", 200.0, None, 0.0)];
         let mut unplaced = vec![label("Under", 10.0, None, 0.0), label("Clear", 200.0, None, 0.0)];
-        let mut layers = LabelLayers { placed: vec![1, 2], unplaced: vec![3, 4], ..Default::default() };
+        let mut layers =
+            LabelLayers { placed: vec![1, 2], unplaced: vec![3, 4], keys: vec![(1, 7, 0, 0), (2, 8, 0, 0)], ..Default::default() };
         leave_out_labels_over(&mut labels, &mut unplaced, &mut layers, &over);
+        assert_eq!(layers.keys, [(2, 8, 0, 0)], "the keys follow the labels left");
         assert_eq!(labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Clear"]);
         assert_eq!(unplaced.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Clear"]);
         assert_eq!((layers.placed, layers.unplaced), (vec![2], vec![4]));
         // Graphics text (the first `fixed`) stays, whatever is over it.
         let mut labels = vec![label("Under", 10.0, None, 0.0), label("Under", 12.0, None, 0.0)];
-        let mut layers = LabelLayers { placed: vec![u32::MAX, 2], fixed: 1, ..Default::default() };
+        let mut layers = LabelLayers { placed: vec![u32::MAX, 2], fixed: 1, keys: vec![NO_LABEL_KEY, (2, 8, 0, 0)], ..Default::default() };
         leave_out_labels_over(&mut labels, &mut Vec::new(), &mut layers, &over);
         assert_eq!((labels.len(), layers.placed), (1, vec![u32::MAX]));
+        assert_eq!(layers.keys, [NO_LABEL_KEY], "the fixed label keeps its key, the other's goes");
         // Layers not kept (an empty list) stay empty; no boxes leave every label.
         let mut labels = vec![label("Under", 10.0, None, 0.0), label("Clear", 200.0, None, 0.0)];
         let mut layers = LabelLayers::default();
