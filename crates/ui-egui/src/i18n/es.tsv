@@ -308,7 +308,7 @@ Add the item's bands as one image, for the part of the map in view	Añadir las b
 Add The National Map Service	Añadir servicio de The National Map
 Add this asset to the map	Añadir este recurso al mapa
 Add this GeoTIFF to the map	Añadir este GeoTIFF al mapa
-Add this MCP server to your agent:	Añade este servidor MCP a tu agente:
+Add this MCP server to your agent:	Añada este servidor MCP a su agente:
 Add Tile Layer	Añadir capa de teselas
 Add Tile Layer…	Añadir capa de teselas…
 Add To Current Selection	Añadir a la selección actual
@@ -370,7 +370,7 @@ Agent work	Agent work
 Agents have full access: they may run scripts, tasks, models and plugins. Click to stop the MCP relay	Los agentes tienen acceso total: pueden ejecutar scripts, tareas, modelos y complementos. Haga clic para detener el relé MCP
 Agents on this computer can still control RustGIS: that isn't part of the extension. Click its status in the status bar to stop it.	Los agentes de este equipo aún pueden controlar RustGIS: eso no forma parte de la extensión. Haga clic en su estado en la barra de estado para detenerlo.
 Agents on this computer that connect (Claude Code, Codex, Cursor and others) work on the map open here, with RustGIS's tools: they can open and save files and use the web. Scripts and plugin management stay off.	Los agentes de este equipo que se conecten (Claude Code, Codex, Cursor y otros) trabajan en el mapa abierto aquí con las herramientas de RustGIS: pueden abrir y guardar archivos y usar la web. Los scripts y la gestión de complementos siguen desactivados.
-Agents then run commands, change files and use the web on this computer without asking you.	Los agentes ejecutarán comandos, cambiarán archivos y usarán la web en este equipo sin preguntarte.
+Agents then run commands, change files and use the web on this computer without asking you.	Los agentes ejecutarán comandos, cambiarán archivos y usarán la web en este equipo sin preguntarle.
 Aggregate Points to A5	Agregar puntos en A5
 Aggregate Points to Grid	Agregar puntos en cuadrícula
 Aggregation	Agregación
@@ -392,7 +392,7 @@ All steps done.	Todos los pasos completados.
 All tables with geometry	Todas las tablas con geometría
 All years, on the time slider	Todos los años, en el control deslizante de tiempo
 Allow	Permitir
-Allow ChatGPT plan use when signing in. If your workspace doesn't permit it, ask its admin or choose an API key provider.	Permite el uso del plan de ChatGPT al iniciar sesión. Si tu espacio de trabajo no lo permite, pide permiso a su administrador o elige un proveedor con clave de API.
+Allow ChatGPT plan use when signing in. If your workspace doesn't permit it, ask its admin or choose an API key provider.	Permita el uso del plan de ChatGPT al iniciar sesión. Si su espacio de trabajo no lo permite, pida permiso al administrador o elija un proveedor con clave de API.
 Allow Feature Selection	Permitir la selección de entidades
 Allow only certain combinations of values across fields.	Permitir solo ciertas combinaciones de valores entre campos.
 Allow this action?	¿Permitir esta acción?
@@ -748,8 +748,8 @@ Chart every band at points on the map, and compare them.	Graficar cada banda en 
 Chart Frame	Marco de gráfico
 ChatGPT (sign in)	ChatGPT (iniciar sesión)
 ChatGPT plan use is unavailable for this account or workspace.	El uso del plan de ChatGPT no está disponible para esta cuenta o espacio de trabajo.
-ChatGPT sign-in failed. Check the connection and local settings, then try again.	No se pudo iniciar sesión en ChatGPT. Comprueba la conexión y los ajustes locales e inténtalo de nuevo.
-ChatGPT usage is temporarily unavailable. Keep your sign-in and try again later.	El uso de ChatGPT no está disponible temporalmente. Conserva tu sesión e inténtalo más tarde.
+ChatGPT sign-in failed. Check the connection and local settings, then try again.	No se pudo iniciar sesión en ChatGPT. Compruebe la conexión y los ajustes locales e inténtelo de nuevo.
+ChatGPT usage is temporarily unavailable. Keep your sign-in and try again later.	El uso de ChatGPT no está disponible temporalmente. Conserve su sesión e inténtelo más tarde.
 CHE	CHE
 Check	Comprobar
 Check Again	Volver a comprobar
@@ -762,7 +762,7 @@ Check the address and the service type.	Compruebe la dirección y el tipo de ser
 Check the address and your connection.	Compruebe la dirección y su conexión.
 Check the address.	Compruebe la dirección.
 Check the clause, and count the features it takes.	Comprobar la cláusula y contar las entidades que abarca.
-Check the integration's client, permissions, workspace policy and route configuration.	Comprueba el cliente, los permisos, la política del espacio de trabajo y la configuración de rutas de la integración.
+Check the integration's client, permissions, workspace policy and route configuration.	Compruebe el cliente, los permisos, la política del espacio de trabajo y la configuración de rutas de la integración.
 Checking for updates…	Buscando actualizaciones…
 China	China
 Choice Test	Choice Test
@@ -1548,7 +1548,7 @@ Elevation	Elevación
 Elevation model	Modelo de elevación
 Elevation profiles along lines, cross sections and more.	Perfiles de elevación a lo largo de líneas, secciones transversales y más.
 Elevation Raster	Ráster de elevación
-Eligible requests in RustGIS use your ChatGPT plan. You can manage usage in ChatGPT settings.	Las solicitudes admitidas en RustGIS usan tu plan de ChatGPT. Puedes gestionar el uso en la configuración de ChatGPT.
+Eligible requests in RustGIS use your ChatGPT plan. You can manage usage in ChatGPT settings.	Las solicitudes admitidas en RustGIS usan su plan de ChatGPT. Puede gestionar el uso en la configuración de ChatGPT.
 Ellipse	Elipse
 Embedded sessions open peer project JSON only	Las sesiones incrustadas solo abren JSON de proyectos pares
 Embedded sessions receive projects from the host page	Las sesiones incrustadas reciben los proyectos de la página anfitriona
@@ -2459,7 +2459,7 @@ Length	Longitud
 Length {length} · gain {gain} · loss {loss}	Longitud {length} · ascenso {gain} · descenso {loss}
 Less	Menos
 Let the assistant hand tasks to agents on this computer	Permitir que el asistente encargue tareas a agentes de este equipo
-Let your Agents Control RustGIS	Deja que tus agentes controlen RustGIS
+Let your Agents Control RustGIS	Deje que sus agentes controlen RustGIS
 Letter spacing	Espaciado entre letras
 Levees, terraces and shallow channels on ground flatter than 4°, lit by their height above the ground around them, from 0 (none) to 1	Diques, terrazas y canales poco profundos en terreno con pendiente inferior a 4°, iluminados según su altura sobre el terreno que los rodea, de 0 (nada) a 1
 Level	Nivel
@@ -3709,7 +3709,7 @@ Report Section	Sección del informe
 Report Template	Plantilla de informe
 Request failure	Error de la solicitud
 Request ID	ID de solicitud
-Requests go to the OpenAI API and use your ChatGPT plan.	Las solicitudes van a la API de OpenAI y usan tu plan de ChatGPT.
+Requests go to the OpenAI API and use your ChatGPT plan.	Las solicitudes van a la API de OpenAI y usan su plan de ChatGPT.
 Requests send your message and the map's layer names, fields and the rows the assistant reads to the provider.	Las solicitudes envían al proveedor su mensaje y los nombres de las capas del mapa, sus campos y las filas que lee el asistente.
 Resample	Remuestrear
 Resampling	Remuestreo
@@ -4255,7 +4255,7 @@ Side by Side	En paralelo
 Side labels	Etiquetas laterales
 Sign in	Iniciar sesión
 Sign In to ArcGIS	Iniciar sesión en ArcGIS
-Sign in to choose a model.	Inicia sesión para elegir un modelo.
+Sign in to choose a model.	Inicie sesión para elegir un modelo.
 Sign In to Copernicus Data Space	Iniciar sesión en Copernicus Data Space
 Sign in with your ChatGPT account.	Inicie sesión con su cuenta de ChatGPT.
 Sign out	Cerrar sesión
@@ -4268,7 +4268,7 @@ signed in	sesión iniciada
 Signed in as {name}.	Sesión iniciada como {name}.
 Signed in to {portal}	Sesión iniciada en {portal}
 Signed in to {portal} as {user}	Sesión iniciada en {portal} como {user}
-Signed out on this computer, but OpenAI didn't confirm it. You can disconnect RustGIS in ChatGPT's settings.	Sesión cerrada en este equipo, pero OpenAI no lo confirmó. Puedes desconectar RustGIS en la configuración de ChatGPT.
+Signed out on this computer, but OpenAI didn't confirm it. You can disconnect RustGIS in ChatGPT's settings.	Sesión cerrada en este equipo, pero OpenAI no lo confirmó. Puede desconectar RustGIS en la configuración de ChatGPT.
 Signed out on this computer, but the system keychain couldn't be read, so OpenAI wasn't asked to end the session. You can disconnect RustGIS in ChatGPT's settings.	Sesión cerrada en este equipo, pero no se pudo leer el llavero del sistema, así que no se pidió a OpenAI que terminara la sesión. Puede desconectar RustGIS en la configuración de ChatGPT.
 Significance level	Nivel de significancia
 Signing in with ChatGPT works in the desktop app.	El inicio de sesión con ChatGPT funciona en la aplicación de escritorio.
@@ -4605,7 +4605,7 @@ The API did not sort them by {sort}: they are in its own order	La API no los ord
 The ArcGIS token has expired. Log in to this connection again.	El token de ArcGIS ha caducado. Vuelva a iniciar sesión en esta conexión.
 The ArcGIS token must be at most 4096 ASCII letters, digits or - _ . ~ + / = characters.	El token de ArcGIS debe tener como máximo 4096 caracteres ASCII: letras, dígitos o - _ . ~ + / =.
 The assistant can use files, the internet, scripts and installed plugins without asking. It still asks about protected or unidentified file paths, SQL queries, plugin installs, connections, sign-ins, saved credentials, app settings and replacing the project. It lasts until RustGIS closes.	El asistente puede usar archivos, internet, scripts y complementos instalados sin preguntar. Sigue preguntando por las rutas de archivo protegidas o no identificadas, las consultas SQL, la instalación de complementos, las conexiones, los inicios de sesión, las credenciales guardadas, la configuración de la aplicación y la sustitución del proyecto. Dura hasta que RustGIS se cierre.
-The assistant follows a skill's instructions when it uses it. Whatever they say, its commands that need your approval still ask.	El asistente sigue las instrucciones de una habilidad cuando la usa. Digan lo que digan, sus comandos que necesitan tu aprobación siguen preguntando.
+The assistant follows a skill's instructions when it uses it. Whatever they say, its commands that need your approval still ask.	El asistente sigue las instrucciones de una habilidad cuando la usa. Digan lo que digan, sus comandos que necesitan su aprobación siguen preguntando.
 The assistant is busy; stop it or wait for it to finish.	El asistente está ocupado; deténgalo o espere a que termine.
 The assistant runs files, the internet, scripts and plugins without asking. Click to go back to Ask	El asistente usa archivos, internet, scripts y complementos sin preguntar. Haga clic para volver a «Preguntar»
 The assistant wants to run this, and {why}:	El asistente quiere ejecutar lo siguiente, y {why}:
@@ -4805,7 +4805,7 @@ The saved login is unavailable. Enter it for this session.	Las credenciales guar
 The saved login was forgotten; a login in this session keeps working.	Se olvidaron las credenciales guardadas; un inicio de sesión en esta sesión sigue funcionando.
 The saved password could not be used. Type a password to try again; check Remember on this computer to replace the saved password.	No se pudo usar la contraseña guardada. Escriba una contraseña para volver a intentarlo; marque Recordar en este equipo para sustituir la contraseña guardada.
 The saved S3 connection no longer matches this source.	La conexión S3 guardada ya no coincide con esta fuente.
-The saved sign-in changed. Select your account again.	La sesión guardada cambió. Selecciona tu cuenta de nuevo.
+The saved sign-in changed. Select your account again.	La sesión guardada cambió. Seleccione su cuenta de nuevo.
 The saved thread setting “{value}” isn't a number from 1 to 1024; RustGIS uses the default.	El ajuste de hilos guardado «{value}» no es un número de 1 a 1024; RustGIS usa el valor predeterminado.
 The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one	La visión del mundo guardada «{code}» no la conoce esta versión, así que se ignora hasta que elija una
 The saved worldview detail '{code}' isn't one this version knows; simplified borders are used	El detalle de visión del mundo guardado «{code}» no lo conoce esta versión; se usan fronteras simplificadas
@@ -4838,7 +4838,7 @@ The Shapefile's files download as one zip.	Los archivos del Shapefile se descarg
 The share of each cell covered by fields, for the zoomed-out view	La proporción de cada celda cubierta por campos de cultivo, para la vista alejada
 The share of the colour a slope turned fully from the sun keeps, from 0 to 1	La proporción del color que conserva una pendiente orientada totalmente en contra del sol, de 0 a 1
 The shortcut editor in the main window waits for an answer.	El editor de atajos de la ventana principal espera una respuesta.
-The sign-in expired or was revoked. Sign in again.	La sesión caducó o fue revocada. Inicia sesión de nuevo.
+The sign-in expired or was revoked. Sign in again.	La sesión caducó o fue revocada. Inicie sesión de nuevo.
 The sign-in expired. Sign in again.	El inicio de sesión caducó. Vuelva a iniciar sesión.
 The sign-in is kept in the system keychain, never in the app's settings or a project file.	El inicio de sesión se guarda en el llavero del sistema, nunca en la configuración de la aplicación ni en un archivo de proyecto.
 The sign-in is still kept in the app's settings folder, readable by your user account: the system keychain is unavailable, so it hasn't been moved there yet.	El inicio de sesión sigue guardado en la carpeta de configuración de la aplicación, legible por su cuenta de usuario: el llavero del sistema no está disponible, así que aún no se ha movido allí.
@@ -4976,7 +4976,7 @@ This read was already started	Esta lectura ya se había iniciado
 This release has no installer for this computer: get it from the release page.	Esta versión no tiene instalador para este equipo: descárguela desde la página de la versión.
 This reply made no project changes.	Esta respuesta no hizo cambios en el proyecto.
 This request has no one-time allow option.	Esta solicitud no tiene opción de permitir una sola vez.
-This request uses an unsupported capability. Check the parameter and change the request.	Esta solicitud usa una función no compatible. Comprueba el parámetro y modifica la solicitud.
+This request uses an unsupported capability. Check the parameter and change the request.	Esta solicitud usa una función no compatible. Compruebe el parámetro y modifique la solicitud.
 This request's login does not belong to this session.	El inicio de sesión de esta solicitud no pertenece a esta sesión.
 This result is kept	Este resultado se conserva
 This run has no tool form to open	Esta ejecución no tiene un formulario de herramienta que abrir
@@ -5312,7 +5312,7 @@ Wait for the request under way to finish, then add the asset	Espere a que termin
 Wait for the run to finish	Espere a que termine la ejecución
 Wait for the Script pane's run to finish	Espere a que termine la ejecución del panel Script
 Waiting for the browser…	Esperando al navegador…
-Waiting for your answer	Esperando tu respuesta
+Waiting for your answer	Esperando su respuesta
 Walk	Caminar
 Want more basemaps?	¿Quiere más mapas base?
 Warning	Advertencia
@@ -5473,12 +5473,12 @@ Year	Año
 Yes	Sí
 You can undo this with {shortcut}.	Puede deshacerlo con {shortcut}.
 You have version {version}.	Tiene la versión {version}.
-You're using your ChatGPT plan	Estás usando tu plan de ChatGPT
+You're using your ChatGPT plan	Está usando su plan de ChatGPT
 Your account's email address	La dirección de correo electrónico de su cuenta
 Your browser may reserve some shortcuts.	Su navegador puede reservar algunos atajos.
 Your changes will be lost if you don't save them.	Sus cambios se perderán si no los guarda.
 Your own server, or another address	Su propio servidor u otra dirección
-Your skills are kept in the skills folder of the app's settings folder. Shared skills (~/.agents/skills) are off until you turn them on.	Tus habilidades se guardan en la carpeta skills de la carpeta de configuración de la aplicación. Las habilidades compartidas (~/.agents/skills) están desactivadas hasta que las actives.
+Your skills are kept in the skills folder of the app's settings folder. Shared skills (~/.agents/skills) are off until you turn them on.	Sus habilidades se guardan en la carpeta skills de la carpeta de configuración de la aplicación. Las habilidades compartidas (~/.agents/skills) están desactivadas hasta que las active.
 Yours	Tuyas
 YYYY-MM-DD	AAAA-MM-DD
 YYYY-MM-DD, for time layers	AAAA-MM-DD, para capas temporales
