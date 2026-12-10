@@ -479,6 +479,7 @@ fn merge_opened(required: &mut Vec<&'static str>, opened: RefCell<Vec<&'static s
 
 type CommandCheck = fn(&str, &Value) -> bool;
 const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
+    ("ascii-grid-crs", command_uses_ascii_crs),
     ("slope-percent", command_uses_percent_slope),
     ("layer-credit", command_sets_layer_credit),
     ("tabulate-intersection-unit", command_uses_tabulate_unit),
@@ -579,6 +580,38 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-publication-crs", command_gives_publication_crs),
     ("layout-element-anchor", command_anchors_element),
 ];
+
+/// An older reader ignores an ASCII import's explicit system. An extensionless/unknown URL can
+/// serve an ASCII grid, so a saved URL import with a CRS needs support unless its format is known.
+fn command_uses_ascii_crs(id: &str, params: &Value) -> bool {
+    if id == "script.run" {
+        return params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_ascii_crs));
+    }
+    if !params.get("crs").and_then(Value::as_str).is_some_and(|c| !c.trim().is_empty()) {
+        return false;
+    }
+    let key = match id {
+        "layer.addData" => "path",
+        "layer.addDataBytes" | "layer.addDataText" => "fileName",
+        "layer.addUrl" | "layer.addDownload" => "url",
+        _ => return false,
+    };
+    // A plain download without an address is read as `layer.addDownload` reads it: named "data",
+    // whose contents are sniffed, so it may be an ASCII grid.
+    let raw = match (id, params.get(key).and_then(Value::as_str)) {
+        (_, Some(raw)) => raw,
+        ("layer.addDownload", None) => "data",
+        _ => return false,
+    };
+    // Uploaded names are trimmed to their leaf by the importer; replay must use the same name.
+    let name = if matches!(id, "layer.addDataBytes" | "layer.addDataText") { crate::cmd::raster::bytes_file_name(raw) } else { Some(raw) };
+    let Some(name) = name else { return false };
+    if matches!(id, "layer.addUrl" | "layer.addDownload") {
+        crate::cmd::layer::url_may_be_ascii(name)
+    } else {
+        rustgis_data::raster::is_ascii_name(name)
+    }
+}
 
 /// A saved `raster.symbology` that colours a Shaded Relief's light (#3772): an older reader runs it
 /// without the keys, saying nothing, so the light would be white. Read as the command reads it:
@@ -2732,6 +2765,13 @@ fn sizes_lines(layer: &Layer) -> bool {
     layer.size_by.is_some() && rustgis_map::symbol_by::SizeBy::applies_to(layer) && rustgis_map::symbol_by::SizeBy::sets_widths(layer)
 }
 
+fn ascii_grid_crs(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| {
+        r.crs.as_deref().is_some_and(|c| !c.trim().is_empty())
+            && r.file_name.as_deref().or(r.path.as_deref()).is_some_and(rustgis_data::raster::is_ascii_name)
+    })
+}
+
 /// Whether a layer is set to be drawn as a heat map (#882 piece 8b), kept even where it doesn't
 /// apply (a layer that isn't of points), since an older reader would save it as bins.
 fn heat_map(layer: &Layer) -> bool {
@@ -2810,6 +2850,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
         (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
+        (ascii_grid_crs(layer), "ascii-grid-crs"),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -2849,6 +2890,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
+    let mut ascii_crs = false;
     let mut light_color = false;
     let mut widths = false;
     let mut tone_curve = false;
@@ -2874,6 +2916,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         lidar_crs |= map.layers.iter().any(has_lidar_crs_override);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
+        ascii_crs |= map.layers.iter().any(ascii_grid_crs);
         // An older reader doesn't know the MGRS graticule (#1042 piece 8): it refuses the
         // project by name rather than failing to read the type.
         mgrs |= map.graticule_type == rustgis_map::graticule::GraticuleType::Mgrs;
@@ -2991,6 +3034,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (on_top, "graticule-on-top"),
         (grid_color, "graticule-color"),
         (shared, "raster-shared-files"),
+        (ascii_crs, "ascii-grid-crs"),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -3277,6 +3321,42 @@ mod tests {
     /// Whether a saved step `id` with `params` requires `capability`, as a saved model's step does.
     fn requires(capability: &str, id: &str, params: Value) -> bool {
         model_capabilities(&[ModelStep { tool: id.into(), params }], None).contains(&capability)
+    }
+
+    #[test]
+    fn ascii_grid_commands_guard_the_explicit_system_when_replayed() {
+        for (id, params) in [
+            ("layer.addData", json!({"path": "grid.ASC", "crs": "EPSG:32630"})),
+            ("layer.addDataBytes", json!({"fileName": "grid.asc", "crs": "EPSG:32630"})),
+            ("layer.addDataBytes", json!({"fileName": " grid.asc ", "crs": "EPSG:32630"})),
+            ("layer.addDataBytes", json!({"fileName": " C:\\uploads\\ grid.ASC ", "crs": "EPSG:32630"})),
+            ("layer.addUrl", json!({"url": "https://example.org/coverage?id=1", "crs": "EPSG:2180"})),
+            ("layer.addUrl", json!({"url": "https://example.org/grid.asc?token=example", "crs": "EPSG:2180"})),
+            ("layer.addUrl", json!({"url": "https://example.org/data.json", "crs": "EPSG:2180"})),
+            ("layer.addDataText", json!({"fileName": "grid.asc", "text": "", "crs": "EPSG:32630"})),
+            ("layer.addDataText", json!({"fileName": " C:\\uploads\\ grid.ASC ", "text": "", "crs": "EPSG:32630"})),
+            ("layer.addDownload", json!({"url": "https://example.org/grid.asc", "crs": "EPSG:32630"})),
+            ("layer.addDownload", json!({"url": "https://example.org/coverage?id=1", "crs": "EPSG:2180"})),
+            ("layer.addDownload", json!({"id": 1, "crs": "EPSG:2180"})),
+            // Cut to 120 characters as the reader cuts it, a long model name is sniffed.
+            ("layer.addUrl", json!({"url": format!("https://example.org/{}.city.json", "x".repeat(121)), "crs": "EPSG:2180"})),
+            ("script.run", json!({"script": "layer.addData {\"path\":\"grid.asc\",\"crs\":\"EPSG:32630\"}"})),
+        ] {
+            assert!(requires("ascii-grid-crs", id, params), "{id}");
+        }
+        for (id, params) in [
+            ("layer.addData", json!({"path": "grid.asc"})),
+            ("layer.addData", json!({"path": "grid.asc", "crs": "  "})),
+            ("layer.addDataBytes", json!({"fileName": "grid.asc", "crs": null})),
+            ("layer.addUrl", json!({"url": "https://example.org/data.geojson", "crs": "EPSG:2180"})),
+            ("layer.addUrl", json!({"url": "https://example.org/data.pmtiles", "crs": "EPSG:2180"})),
+            ("layer.addUrl", json!({"url": "https://example.org/survey.city.json", "crs": "EPSG:2180"})),
+            ("layer.addData", json!({"path": "grid.tif", "crs": "EPSG:32630"})),
+            ("layer.addDataText", json!({"fileName": "sites.csv", "text": "", "crs": "EPSG:2180"})),
+            ("layer.addDownload", json!({"url": "https://example.org/data.geojson", "crs": "EPSG:2180"})),
+        ] {
+            assert!(!requires("ascii-grid-crs", id, params), "{id}");
+        }
     }
 
     /// The same text opened by several steps at one depth is read once, however many steps open it:
@@ -4376,9 +4456,11 @@ mod tests {
         ] {
             let params = json!({"url": url, "crs": crs});
             for (command, needs) in ["layer.addUrl", "layer.addDownload"].into_iter().zip(needs) {
-                let expected = needs.then(|| json!([crate::project::LIDAR_CRS_OVERRIDE]));
+                // A sniffed address may be an ASCII grid too (`ascii-grid-crs`): only LiDAR's is checked here.
                 for saved in saved_requires_of_inline(command, &params) {
-                    assert_eq!(saved, expected, "{command} {params}");
+                    let lidar =
+                        saved.as_ref().and_then(Value::as_array).is_some_and(|r| r.contains(&json!(crate::project::LIDAR_CRS_OVERRIDE)));
+                    assert_eq!(lidar, needs, "{command} {params}: {saved:?}");
                 }
             }
         }
@@ -4408,6 +4490,7 @@ mod tests {
         };
         let chart = json!({"kind": "chart"});
         let samples: Vec<(&[&str], &str, Value)> = vec![
+            (&["ascii-grid-crs"], "layer.addData", json!({"path": "grid.asc", "crs": "EPSG:32630"})),
             (&["slope-percent"], "raster.function", json!({"function": "slope", "units": "percent"})),
             (&["slope-percent"], "raster.functionChain", json!({"steps": [{"function": "slope", "units": "percent"}]})),
             (&["tabulate-intersection-unit"], "tabulateIntersection", json!({"areaUnit": "ac"})),

@@ -215,6 +215,14 @@ Projects, map files and layer files with a window of a Zarr variable that follow
 reader refuses them instead of reading the whole map at each step. A saved `layer.addZarr` command
 with both needs nothing: an older RustGIS refuses it when it runs.
 
+ASCII-grid layers with a nonempty explicit `crs` require `ascii-grid-crs` (#2285). Older readers
+ignore that override and may assume degrees or fail to reopen the grid. The field already exists;
+the requirement covers both path-backed grids and embedded `.asc` bytes, including layer files.
+Saved `layer.addData`/`layer.addDataBytes` commands naming an ASCII grid and supplying a CRS need
+it too. A `layer.addUrl` with a CRS needs it when its name identifies ASCII or its contents are
+sniffed (no recognised suffix, or ambiguous `.json`), since a service can return a grid. Scripts inherit the
+requirements of their commands. A grid without an explicit CRS keeps its old requirements.
+
 Projects, map files and layer files with the rows of a box of a GRIB record (`layer.addUrl` with
 `"bytes"` and `"bbox"`, #3055) require `grib-rows-source`: the layer keeps the record's address,
 range and box beside the box's cells, and an older reader refuses it instead of saving it again

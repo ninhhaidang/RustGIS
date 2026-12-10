@@ -332,6 +332,7 @@ pub fn sniff_extension(bytes: &[u8]) -> Option<&'static str> {
         _ if start.starts_with('<') && crate::citygml::looks_like_citygml(bytes) => "gml",
         _ if start.starts_with('<') && text.contains("<kml") => "kml",
         _ if start.starts_with('<') && text.contains("<gpx") => "gpx",
+        _ if crate::raster::ascii::looks_like(start) => "asc",
         // Text whose first two lines a separator splits alike, and no control characters.
         _ if !start.starts_with('<') && split_alike && !head.iter().any(|&b| b < 9 || (b > 13 && b < 32)) => "csv",
         _ => return None,
@@ -10599,6 +10600,31 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(ds.features.len(), 1);
         assert!(report.messages.iter().any(|m| m.contains("also holds")), "{:?}", report.messages);
+    }
+
+    #[test]
+    fn ascii_grid_formats_by_contents() {
+        for grid in [
+            "ncols 2\nnrows 2\nxllcorner 500000\nyllcorner 4500000\ncellsize 10\n1 2\n3 4\n",
+            "NCOLS\t2\nNROWS 2\nXLLCENTER 5\nYLLCENTER 5\nDX 10\nDY 20\nNODATA_VALUE -9999\n1 2\n3 4\n",
+            "ncols 2\nnrows 2\nxleftcorner 0\nyllcorner 0\ncellsize 10\n1 2\n3 4\n",
+            "ncols 2\nnrows 2\nbyteorder 1\nxllcorner 0\nyllcorner 0\ncellsize 10\n1 2\n3 4\n",
+        ] {
+            assert_eq!(sniff_extension(grid.as_bytes()), Some("asc"));
+        }
+    }
+
+    #[test]
+    fn ascii_grid_sniff_does_not_take_unrelated_or_incomplete_text() {
+        for text in [
+            "ncols,nrows,cellsize\n2,2,10\n",
+            "ncols 2\nnrows 2\n",
+            "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ndx 10\n",
+            "ncols two\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 10\n",
+            "<html>ncols 2 nrows 2 xllcorner 0 yllcorner 0 cellsize 10</html>",
+        ] {
+            assert_ne!(sniff_extension(text.as_bytes()), Some("asc"), "{text}");
+        }
     }
 
     #[test]

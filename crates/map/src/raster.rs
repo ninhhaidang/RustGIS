@@ -62,7 +62,7 @@ pub struct RasterLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdataset: Option<String>,
     /// The coordinate system given for a file or store that doesn't say: for a raster GDAL reads
-    /// (applied when it's read again from its path), and for a Zarr slice (which its series and
+    /// (applied when it's read again from its path), an ASCII grid (path or embedded bytes), and for a Zarr slice (which its series and
     /// summaries read the store with; a slice kept as its GeoTIFF's bytes has it written in).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crs: Option<String>,
@@ -1052,6 +1052,7 @@ impl RasterLayer {
             let scaled = self.scaled;
             // A PDF's page, read again from the download.
             let page = self.subdataset.clone();
+            let crs = self.crs.clone();
             let slot = Arc::new(Mutex::new(None));
             let land = slot.clone();
             let still = self.read_still.clone();
@@ -1066,13 +1067,19 @@ impl RasterLayer {
                             _ => "The raster could not be downloaded.".to_string(),
                         }))
                         .and_then(|bytes| {
-                            rustgis_data::raster::read_shared_page(&name, Arc::new(bytes), page.as_deref(), placement.is_none())
-                                .and_then(|r| placed(r, placement))
-                                .map(|mut r| {
-                                    physical_units(&mut r, scaled);
-                                    Arc::new(r)
-                                })
-                                .map_err(|e| e.to_string())
+                            rustgis_data::raster::read_shared_page_with_crs(
+                                &name,
+                                Arc::new(bytes),
+                                page.as_deref(),
+                                placement.is_none(),
+                                crs.as_deref(),
+                            )
+                            .and_then(|r| placed(r, placement))
+                            .map(|mut r| {
+                                physical_units(&mut r, scaled);
+                                Arc::new(r)
+                            })
+                            .map_err(|e| e.to_string())
                         });
                     *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.map(|raster| (raster, false)));
                     crate::source::wake();
@@ -1082,11 +1089,12 @@ impl RasterLayer {
         }
         // A scan goes back where it was laid (a GeoTIFF opened `as` a scan is one again).
         let r = if let Some(bytes) = &self.embedded {
-            rustgis_data::raster::read_shared_page(
+            rustgis_data::raster::read_shared_page_with_crs(
                 self.file_name.as_deref().unwrap_or("raster.tif"),
                 bytes.clone(),
                 self.subdataset.as_deref(),
                 self.placement.is_none(),
+                self.crs.as_deref(),
             )
             .and_then(|r| placed(r, self.placement))
         } else if let Some(p) = &self.path {

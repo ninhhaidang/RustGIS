@@ -11,6 +11,10 @@ mod drop_shadow;
 mod raster_palette;
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/ascii_grid_urls.rs"]
+mod ascii_grid_urls;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/export_own_source.rs"]
 mod export_own_source;
 #[path = "tests/formats_out.rs"]
@@ -61357,7 +61361,7 @@ fn a_pdf_is_added_back_as_a_raster() {
         let (sniffed, ..) = crate::cmd::raster::download_page("https://example.org/download?id=42", &asked, &bytes).unwrap();
         assert!(rustgis_data::raster::is_pdf_name(&sniffed), "{sniffed}");
         let drawn =
-            crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(bytes.clone()), page.as_deref(), place, layers)
+            crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(bytes.clone()), page.as_deref(), place, layers, None)
                 .unwrap();
         let id = s.download_started();
         assert!(s.download_landed_page(id, bytes, drawn));
@@ -61630,9 +61634,15 @@ fn an_uploaded_or_downloaded_pdf_with_layers_is_added_as_a_group_of_them() {
     assert!(place && layers_wanted);
     let (.., one) = crate::cmd::raster::download_page(url, &json!({"url": url, "pdfLayers": false}), &bytes).unwrap();
     assert!(!one);
-    let read =
-        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(bytes.clone()), page.as_deref(), place, layers_wanted)
-            .unwrap();
+    let read = crate::cmd::raster::read_download_shared_page(
+        &name,
+        std::sync::Arc::new(bytes.clone()),
+        page.as_deref(),
+        place,
+        layers_wanted,
+        None,
+    )
+    .unwrap();
     let mut d = Session::new(Project::default());
     let id = d.download_started();
     assert!(d.download_landed_page(id, bytes.clone(), read));
