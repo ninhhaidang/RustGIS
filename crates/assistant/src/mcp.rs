@@ -179,6 +179,7 @@ impl ArchiveBatch {
                                 | "map.reloadTiles"
                                 | "map.repairTiles"
                                 | "table.statistics"
+                                | "info.chart"
                                 | "data.similar"
                                 | "topology.validate"
                                 | "edit.previewShapeConversion"

@@ -3550,7 +3550,7 @@ fn topology_validate(s: &mut Session, p: &Json) -> CmdResult {
         }
     }
     if let Some(notice) = NoticeText::unreadable_queries(seen.len(), details) {
-        s.notify_text(notice, false);
+        s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
     }
     Ok(json!({"errors": n, "first": out, "incomplete": incomplete}))
 }

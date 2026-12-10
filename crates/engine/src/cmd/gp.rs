@@ -1656,7 +1656,7 @@ fn inputs_of<'a>(
     let mut left_out_whole = std::collections::HashSet::new();
     let (work, unread) = work_inputs(&snap.map, &snap.tables, spec, params, &mut full, &mut messages, &mut losses, &mut left_out_whole)?;
     let mut rows = env_inputs(&snap.map, &full, &snap.env, params)?;
-    narrow_to_queries(&snap.map, spec, params, &full, &mut rows, &mut messages)?;
+    narrow_to_queries(&snap.map, spec, params, &full, &mut rows, &mut messages, &mut losses)?;
     check_pending_overviews(&snap.map, spec, params, tiled)?;
     #[cfg(not(target_arch = "wasm32"))]
     let mut held = Vec::new();
@@ -2180,6 +2180,7 @@ fn narrow_to_queries(
     full: &std::collections::HashMap<String, Dataset>,
     rows: &mut std::collections::HashMap<String, Vec<usize>>,
     messages: &mut Vec<String>,
+    losses: &mut Vec<LossMessage>,
 ) -> Result<(), String> {
     let whole: Vec<&str> = spec
         .iter()
@@ -2221,8 +2222,11 @@ fn narrow_to_queries(
     if !query_errors.is_empty() {
         let count = query_errors.len();
         let (layers, queries) = if count == 1 { ("layer", "that query") } else { ("layers", "those queries") };
-        messages
-            .push(format!("{count} {layers} with an unreadable definition query; reading without {queries}: {}", query_errors.join("; ")));
+        // Read without the query: a loss, coded as the commands that say the same do.
+        losses.push(LossMessage {
+            code: LossCode::AssumedNoQuery,
+            text: format!("{count} {layers} with an unreadable definition query; reading without {queries}: {}", query_errors.join("; ")),
+        });
     }
     let name = spec.map_or("", |t| t.name);
     let mut told = std::collections::HashSet::new();

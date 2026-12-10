@@ -138,7 +138,7 @@ impl Session {
         }
         let CallKind::Command { id, params } = &call.kind else {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
             );
         };
         if !matches!(
@@ -154,6 +154,7 @@ impl Session {
                 | "map.reloadTiles"
                 | "map.repairTiles"
                 | "table.statistics"
+                | "info.chart"
                 | "data.similar"
                 | "topology.validate"
                 | "edit.previewShapeConversion"
@@ -161,7 +162,7 @@ impl Session {
                 | "layer.sizeBy"
         ) {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
             );
         }
         let capture = |s: &mut Session| s.capture_read(id, params);
@@ -207,6 +208,7 @@ impl Session {
                 | "labels.convert"
                 | "source.syncState"
                 | "table.statistics"
+                | "info.chart"
                 | "data.similar"
                 | "raster.imageGrid"
                 | "raster.spectral"

@@ -582,7 +582,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
         use crate::notice_text::NoticeText;
         let detail = NoticeText::format("{layer}: {error}", [("layer", target.layer.into()), ("error", error.into())]);
         if let Some(notice) = NoticeText::unreadable_queries(1, vec![detail]) {
-            s.notify_text(notice, false);
+            s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
         }
     }
     for n in done.notices {

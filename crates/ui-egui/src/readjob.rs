@@ -80,6 +80,9 @@ impl Reads {
                 && matches!(a.then.as_ref(), Some(Completion::ImageGrid(id)) if *id == request)
         });
     }
+    pub(crate) fn cancel_info_chart(&mut self, request: u64) {
+        self.cancel_where(|a| matches!(a.then, Some(Completion::InfoChart(id)) if id == request));
+    }
     fn cancel_where(&mut self, belongs: impl Fn(&Asked) -> bool) {
         if let Some(job) = &mut self.job
             && belongs(&job.asked)
@@ -137,6 +140,7 @@ enum Completion {
     ShapeConversion(Option<u64>),
     WorkflowSimilar(u64),
     ImageGrid(u64),
+    InfoChart(u64),
 }
 impl Completion {
     fn deliver(self, app: &mut RustGisApp, result: Landed) {
@@ -147,6 +151,7 @@ impl Completion {
             }
             Self::ShapeConversion(request) => crate::shapeconvert::landed(app, request, result),
             Self::WorkflowSimilar(request) => crate::analysispane::similar_ran(app, request, result),
+            Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
             Self::ImageGrid(request) => crate::annotation::landed(app, request, result),
         }
     }
@@ -201,6 +206,10 @@ pub(crate) fn run_shape_conversion(app: &mut RustGisApp, p: Value) -> Result<Val
 /// Gives the final ranking to the pane request that asked for it, rather than its queue receipt.
 pub(crate) fn run_workflow_similar(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
     run_presented(app, "data.similar", p, Some(Completion::WorkflowSimilar(request)), None, None)
+}
+
+pub(crate) fn run_info_chart(app: &mut RustGisApp, p: Value, request: Option<u64>) -> Result<Value, String> {
+    run_presented(app, "info.chart", p, request.map(Completion::InfoChart), None, None)
 }
 
 /// Original grid lookup shares the read queue and carries its request through every outcome.
@@ -261,6 +270,7 @@ fn run_presented(
                 | "labels.convert"
                 | "source.syncState"
                 | "table.statistics"
+                | "info.chart"
                 | "data.similar"
                 | "raster.imageGrid"
                 | "raster.spectral"
@@ -376,7 +386,7 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
     };
     let params = params.clone();
     let archive = matches!(command, "map.reloadTiles" | "map.repairTiles").then(|| reads::archive_target(&app.session, &params)).flatten();
-    let layer = matches!(command, "table.statistics" | "data.similar" | "layer.sizeBy")
+    let layer = matches!(command, "table.statistics" | "info.chart" | "data.similar" | "layer.sizeBy")
         .then(|| app.session.layer_id(&params).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))
         .flatten();
     let what =
@@ -474,6 +484,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "model.run") => tl_raw!("Run Model"),
         (true, "topology.validate") => tl_raw!("Error Inspector"),
         (true, "table.statistics") => tl_raw!("Column Statistics"),
+        (true, "info.chart") => tl_raw!("Chart a Layer"),
         (true, "data.similar") => tl_raw!("Find Similar"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
         (true, "select.byRadius") => tl_raw!("Select by Radius"),

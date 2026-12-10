@@ -2557,7 +2557,7 @@ fn route(s: &mut Session, p: &Value) -> CmdResult {
     hold_as(s, &mut ds, system)?;
     let nid = super::layer::add_dataset(s, ds);
     if let Some(notice) = query_notice {
-        s.notify_text(notice, false);
+        s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
     }
     if r.skipped_segments > 0 {
         s.say(rustgis_data::loss::Note::loss(
@@ -2644,7 +2644,7 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
         }
     }
     if let Some(notice) = crate::notice_text::NoticeText::unreadable_queries(query_error_count, query_errors) {
-        s.notify_text(notice, false);
+        s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
     }
     Ok(json!({"radiusKm": radius / 1000.0, "layers": out}))
 }
@@ -2736,7 +2736,7 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
         hold_as(s, &mut ds, system)?;
     }
     if let Some(notice) = query_notice {
-        s.notify_text(notice, false);
+        s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
     }
     // One notice for the polygons left without points, whichever the reason (the two are apart:
     // an unplaced polygon has no geometry left to measure).

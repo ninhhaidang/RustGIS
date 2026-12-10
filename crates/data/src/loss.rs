@@ -431,6 +431,12 @@ loss_codes! {
         "A DXF entity was placed using a fallback extrusion direction because the supplied Z component (group 230) could not be read.",
         "Correct the extrusion direction in the source drawing and import it again."
     ),
+    AssumedNoQuery => (
+        "assumed.no-query",
+        Assumed,
+        "A layer's definition query could not be read, so RustGIS ignored it and read the layer as if it had no query.",
+        "Fix or clear the layer's definition query (Data › Definition Query)."
+    ),
 }
 
 /// The guide's page of loss codes, which has an entry for each, anchored by its identifier.

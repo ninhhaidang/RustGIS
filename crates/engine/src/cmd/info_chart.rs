@@ -1,0 +1,251 @@
+//! `info.chart`: the bars of a chart of one layer for the Infographics pane (#3678), one per value
+//! of a field, counting its features or taking a statistic of a numeric field over them.
+//!
+//! Its scope is given, never guessed: the whole layer, or only the features in view. Either way it
+//! reads the features the layer's definition query keeps, as the map draws them. The bars are a
+//! layout chart's ([`rustgis_map::layout::grouped_bars`]): the largest first, those past the limit
+//! gathered in a last Other bar, so no bar is left out.
+//!
+//! The work grows with the rows, so the desktop app does it on a thread of its own first
+//! ([`chart_ahead`]), with progress and **Cancel**, and the command takes that result as it lands;
+//! a layer changed meanwhile is told to ask again rather than counted again here, which would hold
+//! the window. A view that moved meanwhile is not: the answer is of the view it was asked in, which
+//! its `extent` gives, so the pane that asked can tell and ask again. Synchronous Session adapters
+//! (scripts, the command line, the embedded assistant) count on their caller's thread. A registered
+//! window owner refuses an unprepared inline count instead of holding the window. The browser has
+//! one thread.
+//!
+//! It holds a byte per feature while it reads (which rows it counts), when the layer has a
+//! definition query or the scope is the view, besides what a layout's grouped chart holds: a tally
+//! per value of the group field. The rows are shared with the layer, not copied, unless the layer
+//! is edited while a read ahead runs: the edit then copies them and the read keeps the rows it
+//! began with until it ends, as `table.statistics`' read does.
+
+use rustgis_data::Dataset;
+use rustgis_data::loss::{LossCode, Note};
+use rustgis_geom::Extent;
+use rustgis_map::layout::{CHART_BARS, MAX_CHART_BARS, grouped_bars};
+use rustgis_map::report::StatKind;
+use serde_json::{Value, json};
+
+use super::ps;
+use crate::{CmdResult, Session};
+
+/// What a count stopped by Cancel says.
+const CANCELLED: &str = "the chart was cancelled";
+
+/// What a request asks for, checked against the layer: which layer, fields and rows.
+struct Target {
+    id: u32,
+    layer: String,
+    group: String,
+    /// The numeric field its statistic reads; none for a count, which reads no number.
+    field: Option<String>,
+    statistic: StatKind,
+    bars: usize,
+    /// Scoped to the view: the view when asked, in the layer's own coordinates, as its features'
+    /// boxes are, and in longitude/latitude for the answer. None for the whole layer.
+    view: Option<(Extent, Extent)>,
+    /// The layer's definition query when asked.
+    query: Option<String>,
+}
+
+fn resolve(s: &Session, p: &Value) -> Result<Target, String> {
+    let id = s.layer_id(p)?;
+    let l = s.map().layer(id).ok_or("no such layer")?;
+    if l.is_raster() || l.graphics {
+        return Err(format!("{}: a chart is of the fields of a feature layer", l.name));
+    }
+    let ds = &l.dataset;
+    if ds.windowed {
+        return Err(format!("{}: load all its features first (Layers › Load All Features), so the chart covers them all", l.name));
+    }
+    let named = |key: &str| ps(p, key).filter(|f| !f.trim().is_empty());
+    // The name as given first, so that " region " beside "region" is the field it names; looked
+    // up as the chart reads it (`field_index`), so the field it says is the one it read.
+    let field_of = |name: &str| {
+        ds.field_index(name)
+            .or_else(|| ds.field_index(name.trim()))
+            .and_then(|i| ds.fields.get(i))
+            .ok_or_else(|| format!("{}: no field named '{}'", l.name, name.trim()))
+    };
+    let group = field_of(named("group").ok_or("give the field to group by (\"group\")")?)?.name.clone();
+    let statistic = match p.get("statistic").filter(|v| !v.is_null()) {
+        None => StatKind::Count,
+        Some(v) => v.as_str().and_then(StatKind::from_code).ok_or("statistic is count, sum, mean, min or max")?,
+    };
+    let field = match (statistic, named("field")) {
+        (StatKind::Count, _) => None,
+        (_, None) => return Err(format!("give the numeric field to take the {} of (\"field\")", statistic.code())),
+        (_, Some(name)) => {
+            let f = field_of(name)?;
+            if !f.ty.is_numeric() {
+                return Err(format!("{}: '{}' isn't a numeric field, so it has no {}", l.name, f.name, statistic.code()));
+            }
+            Some(f.name.clone())
+        }
+    };
+    let view = match p.get("scope").filter(|v| !v.is_null()).map(Value::as_str) {
+        None | Some(Some("layer")) => None,
+        Some(Some("view")) => {
+            let lonlat = super::workspace::view_extent(s);
+            // Refused, not an empty view (`extent_from_lonlat` gives one), when the view can't be
+            // given in the layer's coordinates: no feature would be counted, and nothing would say why.
+            let to = rustgis_data::raster::Crs::LonLat.to(ds.coord_crs()).map_err(|e| {
+                format!("{}: the view can't be given in the layer's coordinates, so it can't be charted in view: {e}", l.name)
+            })?;
+            Some((to.unnoted().extent(&lonlat), lonlat))
+        }
+        Some(_) => return Err("scope is \"layer\" (the whole layer) or \"view\" (the features in view)".into()),
+    };
+    let bars = match p.get("bars").filter(|v| !v.is_null()) {
+        None => CHART_BARS,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=MAX_CHART_BARS).contains(n))
+            .ok_or_else(|| format!("bars is a whole number from 1 to {MAX_CHART_BARS}"))?,
+    };
+    Ok(Target { id, layer: l.name.clone(), group, field, statistic, bars, view, query: l.definition_query.clone() })
+}
+
+/// An answer, and what it says to the user.
+struct Done {
+    answer: Value,
+    /// What the chart left out, each with its code: every one is a real loss.
+    notices: Vec<Note>,
+    /// Why the layer's definition query doesn't read, when it doesn't: the chart is of every
+    /// feature then, as the map draws them, and says so.
+    query_error: Option<String>,
+}
+
+/// Reads the bars `t` asks for from `ds`, looking at Cancel as it goes: every 1024 rows while it
+/// marks the rows it counts (with progress), then as a layout's chart does while it tallies them.
+/// Ordering the bars once they are read is one step, without a look.
+fn gather(ds: &Dataset, t: &Target) -> Result<Done, String> {
+    let rows = ds.features.len();
+    // A query that doesn't read keeps every feature, as the map draws them all then.
+    let (query, query_error) = match rustgis_data::rows::Query::compile(t.query.as_deref(), ds) {
+        Ok(query) => (Some(query).filter(rustgis_data::rows::Query::is_filtered), None),
+        Err(e) => (None, Some(e)),
+    };
+    let kept: Option<Vec<bool>> = if query.is_none() && t.view.is_none() {
+        None
+    } else {
+        let env = rustgis_data::query::Env::default();
+        let mut kept = Vec::with_capacity(rows);
+        rustgis_data::progress::begin(rows);
+        for row in 0..rows {
+            if row % 1024 == 0 {
+                rustgis_data::progress::step((rows - row).min(1024)).map_err(|_| CANCELLED.to_string())?;
+            }
+            kept.push(
+                query.as_ref().is_none_or(|q| q.matches(ds, row, &env))
+                    && t.view.as_ref().is_none_or(|(view, _)| ds.features.geometry(row).is_some_and(|g| g.extent().intersects(view))),
+            );
+        }
+        Some(kept)
+    };
+    let features = kept.as_ref().map_or(rows, |k| k.iter().filter(|k| **k).count());
+    // A count reads no number: its field is only looked up, so the group's own stands in.
+    let field = t.field.as_deref().unwrap_or(&t.group);
+    // The fields were checked against these rows, so no bars is a read stopped by Cancel.
+    let data = grouped_bars(ds, kept.as_deref(), &t.group, field, t.statistic, t.bars).ok_or(CANCELLED)?;
+    let bars: Vec<Value> = data.bars.iter().map(|(value, label)| json!({"label": label, "value": value})).collect();
+    let mut notices = Vec::new();
+    if data.no_number > 0 {
+        notices.push(Note::loss(
+            LossCode::DroppedValue,
+            format!("{}: {} feature(s) with no number in '{field}' left out of the chart", t.layer, data.no_number),
+        ));
+    }
+    if data.out_of_range > 0 {
+        notices.push(Note::loss(
+            LossCode::DroppedCalculationResult,
+            format!(
+                "{}: {} bar(s) left out of the chart: the {} of '{field}' is past a number's range (about 1.8e308)",
+                t.layer,
+                data.out_of_range,
+                t.statistic.code()
+            ),
+        ));
+    }
+    let answer = json!({
+        "layer": t.layer, "layerId": t.id, "group": t.group, "field": t.field, "statistic": t.statistic.code(),
+        "scope": if t.view.is_some() { "view" } else { "layer" },
+        "extent": t.view.as_ref().map(|(_, e)| [e.min_x, e.min_y, e.max_x, e.max_y]), "features": features, "bars": bars,
+        "noNumber": data.no_number, "outOfRange": data.out_of_range,
+    });
+    Ok(Done { answer, notices, query_error })
+}
+
+/// The key a chart read ahead is taken by (see [`super::reads`]).
+fn ahead_key(id: u32) -> String {
+    format!("info.chart:{id}")
+}
+
+/// A chart read ahead: the rows it read (shared with the layer, not copied), what it was asked and
+/// what it found.
+struct ChartAhead {
+    dataset: Dataset,
+    target: Target,
+    done: Result<Done, String>,
+}
+
+impl ChartAhead {
+    /// Whether it read `l` as it is, for the request as it is now: the same rows (the same
+    /// allocation: an edit copies them), fields and definition query. Scoped to the view, the view
+    /// it read is the one it was asked in, whatever the view is now: its answer says which. It is
+    /// of the layer's coordinates as they were then, so not of a layer whose coordinate system
+    /// was defined since (Define Projection changes no row); the whole layer reads no coordinate.
+    fn of(&self, l: &rustgis_map::Layer, t: &Target) -> bool {
+        let asked = &self.target;
+        (asked.id, &asked.layer, &asked.group, &asked.field) == (t.id, &t.layer, &t.group, &t.field)
+            && (asked.statistic, asked.bars, &asked.query) == (t.statistic, t.bars, &t.query)
+            && asked.view.is_some() == t.view.is_some()
+            && (asked.view.is_none() || l.dataset.coord_crs() == self.dataset.coord_crs())
+            && l.dataset.features.shares(&self.dataset.features)
+            && l.dataset.fields == self.dataset.fields
+    }
+}
+
+/// The read `info.chart` makes before it runs in the desktop app: on a thread of its own with
+/// progress and Cancel. A request that is wrong gives nothing: the command says why.
+pub(crate) fn chart_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWork> {
+    let target = resolve(s, p).ok()?;
+    let dataset = s.map().layer(target.id)?.dataset.clone();
+    Some(super::reads::ahead("Chart a Layer", ahead_key(target.id), move || {
+        let done = gather(&dataset, &target);
+        ChartAhead { dataset, target, done }
+    }))
+}
+
+/// Synchronous dispatch can't move a borrowed Session to a worker, nor answer later. The desktop
+/// app prepares the read before dispatch ([`chart_ahead`]); other synchronous adapters must run
+/// off their window thread, as `table.statistics` asks of them.
+pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
+    let target = resolve(s, p)?;
+    let ahead = super::reads::take::<ChartAhead>(s, &ahead_key(target.id));
+    #[cfg(not(target_arch = "wasm32"))]
+    if ahead.is_none() && s.statistics_window_thread == Some(std::thread::current().id()) {
+        return Err("a chart of a layer needs the desktop background read queue; use Chart this layer in the Infographics pane".into());
+    }
+    let l = s.map().layer(target.id).ok_or("no such layer")?;
+    let done = match ahead {
+        Some(a) if a.of(l, &target) => a.done?,
+        // Reading again here would hold the window: the read made on its thread is dropped.
+        Some(_) => return Err(format!("{}: the layer changed while the chart was read: ask again", l.name)),
+        None => gather(&l.dataset, &target)?,
+    };
+    for n in done.notices {
+        s.say(n);
+    }
+    if let Some(error) = done.query_error {
+        use crate::notice_text::NoticeText;
+        let detail = NoticeText::format("{layer}: {error}", [("layer", target.layer.into()), ("error", error.into())]);
+        if let Some(notice) = NoticeText::unreadable_queries(1, vec![detail]) {
+            s.notify_loss(LossCode::AssumedNoQuery, notice);
+        }
+    }
+    Ok(done.answer)
+}

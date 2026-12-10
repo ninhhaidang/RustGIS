@@ -210,6 +210,9 @@ mod layout_panel_cut;
 #[path = "tests/layout_chart_notices.rs"]
 mod layout_chart_notices;
 
+#[path = "tests/info_chart.rs"]
+mod info_chart;
+
 #[path = "tests/layer_credit.rs"]
 mod layer_credit;
 #[path = "tests/layout_credits.rs"]
@@ -1590,6 +1593,7 @@ fn simulation_respects_selected_polygons_and_the_definition_query() {
             assert_eq!(notices.len(), usize::from(query == "missing = 1"), "{notices:?}");
             if query == "missing = 1" {
                 assert!(notices[0].text.contains("Polygons {error}") && notices[0].text.contains("missing"), "{notices:?}");
+                assert_eq!(notices[0].loss(), Some(rustgis_data::loss::LossCode::AssumedNoQuery));
                 let translated = notices[0].translated(|key, args| {
                     if key == "{layer}: {error}" {
                         assert_eq!(args.iter().find(|(key, _)| *key == "layer").map(|(_, value)| *value), Some("Polygons {error}"));
@@ -1643,6 +1647,7 @@ fn route_reports_unreadable_query_and_keeps_query_only_network() {
         assert_eq!(notices.len(), usize::from(warns), "{query}: {notices:?}");
         if warns {
             assert!(notices[0].text.contains("Roads {error}") && notices[0].text.contains("missing"));
+            assert_eq!(notices[0].loss(), Some(rustgis_data::loss::LossCode::AssumedNoQuery));
             assert!(
                 notices[0]
                     .translated(|key, args| {
@@ -1743,6 +1748,7 @@ fn six_unreadable_queries_count_one_more_layer() {
     assert_eq!(notices.len(), 1);
     let text = &notices[0].text;
     assert!(text.starts_with("6 layers with unreadable definition queries"), "{text}");
+    assert_eq!(notices[0].loss(), Some(rustgis_data::loss::LossCode::AssumedNoQuery));
     assert!(text.ends_with("; 1 more layer"), "{text}");
     assert!(!text.contains("1 more layers"), "{text}");
 }
@@ -1824,6 +1830,8 @@ fn tools_read_the_features_a_definition_query_keeps() {
         assert_eq!(query_notices.len(), usize::from(!text.is_empty()), "{query_notices:?}");
         if !text.is_empty() {
             assert!(query_notices[0].text.contains("no_such_field"), "{query_notices:?}");
+            // Read without the query: a loss, so --strict, Python and MCP see it.
+            assert_eq!(query_notices[0].loss(), Some(rustgis_data::loss::LossCode::AssumedNoQuery), "{query_notices:?}");
         }
     }
 
@@ -71173,6 +71181,7 @@ fn topology_row_contracts_and_unreadable_query_notice() {
     let notices = s.notices_since(mark);
     assert_eq!(notices.len(), 1);
     assert!(notices[0].text.starts_with("1 layer with an unreadable definition query"));
+    assert_eq!(notices[0].loss(), Some(rustgis_data::loss::LossCode::AssumedNoQuery));
     let keys = std::cell::RefCell::new(Vec::new());
     let rendered = notices[0].translated(|key, args| {
         keys.borrow_mut().push(key.to_string());

@@ -95,6 +95,32 @@ fn column_statistics_pause_for_the_read_worker_and_keep_cancel_and_authority() {
     }
 }
 
+/// A chart of a layer asked over the relay is read on the read worker too (#3678), not inline, with
+/// no `layer` given the active layer pinned as asked.
+#[test]
+fn a_layer_chart_pauses_for_the_read_worker() {
+    use rustgis_engine::data::{Dataset, Field, FieldType, GeometryType, Value as Cell};
+    let mut s = Session::new(Project::default());
+    let mut ds = Dataset::new("shops", GeometryType::Point, vec![Field::new("region", FieldType::Text)]);
+    for region in ["E", "E", "N"] {
+        ds.push(None, vec![Cell::Text(region.into())]);
+    }
+    s.map_mut().add_dataset(ds);
+    let relay = Relay::start(0).unwrap();
+    let grant = relay.grant(true).unwrap();
+    let (_, rx) = queue(&relay, &grant, command(1, "info.chart", json!({"layer":"shops","group":"region"})));
+    assert_eq!(relay.poll(&mut s), 0, "must not read inline");
+    assert!(rx.try_recv().is_err(), "no reply before the worker completes");
+    let done = worker(relay.take_archive_read().unwrap());
+    finish(&relay, &mut s, done);
+    let answer = reply(&rx);
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("\"label\":\"E\"") && text.contains("\"features\":3"), "{text}");
+    relay.stop();
+    drop(grant);
+}
+
 fn finish(relay: &Relay, session: &mut Session, done: Result<reads::Read, String>) {
     relay.begin_archive_landing(session);
     let result = done.and_then(|read| reads::read_land(session, read));

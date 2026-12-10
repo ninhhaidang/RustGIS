@@ -14,6 +14,50 @@ pub(super) fn is_chart_bars(n: &usize) -> bool {
     *n == CHART_BARS
 }
 
+/// The bars of a chart of a layer shown outside a layout, in the Infographics pane (#3678): one per
+/// value of the `group` field, its `statistic` of `field` over the rows `kept` marks (all of them
+/// without it), the largest first, cut to `bars` with the rest gathered in a last [`CHART_OTHER`]
+/// bar, so none is left out. As a layout's chart reads them ([`ElementKind::chart_data_of`]),
+/// without a definition query of its own (`kept` says which rows), colours or stacks: the same
+/// tallies, the same counts of what has no number or is past a number's range, and the same looks
+/// at Cancel. `None` when `ds` has no such field, or the read was cancelled.
+pub fn grouped_bars(
+    ds: &rustgis_data::Dataset,
+    kept: Option<&[bool]>,
+    group: &str,
+    field: &str,
+    statistic: StatKind,
+    bars: usize,
+) -> Option<ChartData> {
+    ElementKind::Chart {
+        frame: 0,
+        layer: String::new(),
+        field: field.to_string(),
+        label: None,
+        color: None,
+        group: Some(group.to_string()),
+        statistic,
+        order: ChartOrder::Descending,
+        bars,
+        other: true,
+        orientation: Orientation::default(),
+        values: false,
+        decimals: None,
+        title: None,
+        bar_color: None,
+        label_align: TextAlign::Left,
+        classes: false,
+        stack: None,
+        mirror: false,
+        max: None,
+        hide_labels: false,
+        bar_outline: None,
+        form: ChartForm::Bars,
+        percent: false,
+    }
+    .chart_data_with(ds, kept, None)
+}
+
 /// How a chart orders its bars.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

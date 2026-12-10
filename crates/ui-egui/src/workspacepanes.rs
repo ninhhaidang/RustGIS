@@ -62,6 +62,8 @@ pub struct WorkspaceState {
     /// with what they were worked out for.
     pub diagnostics: Option<(f64, Value)>,
     pub infographic: Option<([f64; 4], Value)>,
+    /// The Infographics pane's charts (#3678), kept while the view moves.
+    pub charts: crate::infocharts::InfoCharts,
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -1018,6 +1020,7 @@ pub fn diagnostics(app: &mut RustGisApp, ui: &mut Ui, _t: &Tokens) {
 /// Infographics: cards summarising what's in view.
 pub fn infographics(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.label(egui::RichText::new(tl!("Live summary of the features in view.")).small().color(t.text_dim));
+    crate::infocharts::section(app, ui, t);
     // Worked out again only when the view or the data change.
     let cam = app.session.map().camera;
     // The revision changes with every edit, undo and redo (the undo depth stops at its limit).
@@ -1054,6 +1057,9 @@ pub fn infographics(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     ui.painter().rect_filled(egui::Rect::from_min_size(r.min, vec2(80.0 * (c / max) as f32, 10.0)), 2.0, t.accent);
                     ui.label(egui::RichText::new(format!("{} ({c})", x["value"].as_str().unwrap_or(""))).small());
                 });
+            }
+            if let Some(id) = card["layerId"].as_u64().and_then(|id| u32::try_from(id).ok()) {
+                crate::infocharts::offer(app, ui, id);
             }
         });
         ui.add_space(6.0);

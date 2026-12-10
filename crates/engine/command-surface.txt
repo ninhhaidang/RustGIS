@@ -185,6 +185,7 @@ imagery.mesh layer path? step?
 imagery.mosaic name ran?
 imagery.workspace kind name? images crs? cellSize? method?
 imagery.workspaceOptions name crs? cellSize? method?
+info.chart layer? group statistic? field? scope? bars?
 info.commands
 info.databaseTables database password?
 info.diagnostics

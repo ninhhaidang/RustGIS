@@ -475,6 +475,8 @@ fn without_a_query_that_hides_rows_every_row_is_counted() {
     let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
     let why = rustgis_data::rows::Query::compile(Some("nope >= 183"), &s.map().layer(id).unwrap().dataset).err().unwrap();
     assert_eq!(said, [format!("1 layer with an unreadable definition query; reading without that query: pts: {why}")]);
+    let codes: Vec<_> = s.notices_since(mark).iter().map(|n| n.loss()).collect();
+    assert_eq!(codes, [Some(rustgis_data::loss::LossCode::AssumedNoQuery)]);
 }
 
 /// A count made ahead under one query is refused when it lands under another, as one made under

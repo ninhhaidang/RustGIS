@@ -167,6 +167,32 @@ fn bars(d: &ChartData) -> Vec<(f64, &str)> {
     d.bars.iter().map(|(v, n)| (*v, n.as_str())).collect()
 }
 
+/// A chart outside a layout (#3678) reads the rows it is given, as a layout's grouped chart reads
+/// its layer's: a sum per region, the largest first, the feature with no number counted.
+#[test]
+fn grouped_bars_sum_the_rows_they_are_given_by_group() {
+    let ds = places();
+    let all = grouped_bars(&ds, None, "region", "people", StatKind::Sum, CHART_BARS).unwrap();
+    assert_eq!(bars(&all), [(12.0, "N"), (7.0, "E"), (4.0, "S"), (1.0, CHART_BLANK), (-3.0, "W")]);
+    assert_eq!((all.no_number, all.left_out), (1, 0));
+    // Only the first four rows: a, b, c and d.
+    let kept = [true, true, true, true, false, false, false];
+    let some = grouped_bars(&ds, Some(&kept), "region", "people", StatKind::Sum, CHART_BARS).unwrap();
+    assert_eq!(bars(&some), [(12.0, "N"), (7.0, "E"), (4.0, "S")]);
+    assert_eq!(some.no_number, 0);
+}
+
+/// A count reads no number, so it counts the feature a sum leaves out; past its limit the rest
+/// are gathered in an Other bar, none left out.
+#[test]
+fn grouped_bars_count_every_row_and_gather_those_past_the_limit() {
+    let ds = places();
+    let d = grouped_bars(&ds, None, "region", "region", StatKind::Count, 3).unwrap();
+    assert_eq!(bars(&d), [(2.0, "N"), (2.0, "S"), (3.0, CHART_OTHER)]);
+    assert_eq!((d.no_number, d.left_out), (0, 0));
+    assert!(grouped_bars(&ds, None, "nowhere", "people", StatKind::Sum, 3).is_none());
+}
+
 /// A layer's colours as its map frame draws them (#2487 part 3): each feature by its own
 /// geometry (a line in a point layer by its stroke), one without by the layer's, and a colour
 /// that depends on `@map_scale` at the frame's scale.

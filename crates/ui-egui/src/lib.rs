@@ -120,6 +120,7 @@ mod annotation;
 mod annotation_classes;
 mod boxedit;
 mod circleedit;
+mod infocharts;
 mod panewindow;
 #[cfg(not(target_arch = "wasm32"))]
 mod relayshot;
@@ -4413,6 +4414,10 @@ impl RustGisApp {
             // Counting a column goes over every row: the Statistics window shows the landed answer.
             if id == "table.statistics" {
                 return readjob::run_then(self, "table.statistics", params, Some(table::statistics_landed));
+            }
+            // A chart of a layer goes over every row too: the Infographics pane shows the landed answer.
+            if id == "info.chart" {
+                return readjob::run_info_chart(self, params, infocharts::asking(self));
             }
             if id == "data.similar" {
                 return readjob::run(self, "data.similar", params);
