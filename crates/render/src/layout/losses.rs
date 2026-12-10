@@ -501,13 +501,9 @@ pub fn texts_off_page_notice(losses: &[TextLoss]) -> Option<String> {
         [] => None,
         [one] => off_page_notice(one),
         many => {
-            let mut names = many.iter().take(10).map(|l| format!("\"{}\" ({})", l.name, l.id)).collect::<Vec<_>>().join(", ");
-            if many.len() > 10 {
-                names.push_str(&format!(" and {} more", many.len() - 10));
-            }
+            let (n, names) = up_to_ten(many.iter().map(|l| format!("\"{}\" ({})", l.name, l.id)).collect());
             Some(format!(
-                "{} texts run off the page, so part of each isn't drawn: {names}; move them inside the page, resize them or reduce their size",
-                many.len()
+                "{n} texts run off the page, so part of each isn't drawn: {names}; move them inside the page, resize them or reduce their size"
             ))
         }
     }

@@ -495,11 +495,13 @@ fn moving_a_frame_says_each_kind_once_with_a_count_and_one_element_as_before() {
     assert_eq!(inks.len(), 1, "{many:?}");
     assert!(inks[0].starts_with("3 texts ") && texts.iter().all(|id| inks[0].contains(&format!("({id})"))), "{many:?}");
     assert!(!many.iter().any(|t| t.starts_with('"') || t.starts_with("The text \"")), "no notice of its own: {many:?}");
-    // A move along the edge leaves them past it as they were, so they aren't said again.
+    // A move along the edge leaves the boxes past it as they were, so they aren't said again. The
+    // texts' ink is measured from the layout as it now is, so it is said again, still in one notice.
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": frame, "y": 20})).unwrap();
     let again = said(&s, mark);
     assert!(!again.iter().any(|t| t.contains("layout elements run") || t.contains(&format!("({rect}) runs "))), "{again:?}");
+    assert!(again.iter().filter(|t| t.contains("texts run off the page")).count() <= 1, "{again:?}");
     // The frame itself, more than half off, keeps its own notice beside the others' one.
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": frame, "x": edge + 10.0})).unwrap();
