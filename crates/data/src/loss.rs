@@ -365,6 +365,12 @@ loss_codes! {
         "Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.",
         "Keep the source file where exact curves matter: RustGIS draws curves as straight segments."
     ),
+    ApproximatedMultipatch => (
+        "approximated.multipatch",
+        Approximated,
+        "A multipatch was drawn flat instead of as its 3D faces: as its footprint, with its lowest and highest Z in fields, or as the outline of its points where its faces could not be merged or none of them was seen from above.",
+        "Keep the source file where the 3D faces matter: RustGIS draws a multipatch as its footprint or the outline of its points."
+    ),
     ApproximatedOverview => (
         "approximated.overview",
         Approximated,
@@ -394,6 +400,24 @@ loss_codes! {
         Approximated,
         "A page was drawn at a lower resolution than asked, because a page holds at most 12,000 pixels a side and 60 million pixels in all (25 million in the browser).",
         "Export a smaller page to keep the resolution asked. When the notice gives 36 dpi or more, you can also ask for that dpi; a lower request is raised to 36 dpi, so the notice comes back."
+    ),
+    DroppedPdfAppearance => (
+        "dropped.pdf-appearance",
+        Dropped,
+        "The PDF renderer could not draw some content, a mask or an annotation, so it was left blank or left out.",
+        "Check the affected page against the original PDF."
+    ),
+    DroppedPlacement => (
+        "dropped.placement",
+        Dropped,
+        "A PDF page's coordinates were left out, because they are in a form RustGIS does not read (OGC /LGIDict): the page opens without them, or is placed by its ISO 32000 viewports alone.",
+        "Export the map again as a PDF that stores its coordinates in an ISO 32000 viewport."
+    ),
+    ApproximatedPdfFont => (
+        "approximated.pdf-font",
+        Approximated,
+        "PDF text may be drawn with a substitute font, or not drawn, because a font the page chooses can't be read or isn't in the file.",
+        "Embed the original fonts in the PDF before importing it, and where an embedded font can't be read, regenerate the PDF with a readable copy of it."
     ),
     ApproximatedStyle => (
         "approximated.style",
@@ -534,6 +558,13 @@ impl Note {
     pub fn ends_with(&self, pattern: &str) -> bool {
         self.text.ends_with(pattern)
     }
+}
+
+/// A name read from a file (a layer's, a table's) as a notice shows it: its control characters
+/// (C0, DEL and C1), which could drive a terminal, written as `\u{..}` escapes; every other
+/// character as it is.
+pub(crate) fn shown(name: &str) -> String {
+    name.chars().map(|c| if c.is_control() { c.escape_unicode().to_string() } else { c.to_string() }).collect()
 }
 
 impl From<String> for Note {

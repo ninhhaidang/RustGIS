@@ -244,6 +244,18 @@ before any export, without a code.
 
 **What to do:** Move or resize the element so it lies inside the page, or make the page larger.
 
+### `dropped.pdf-appearance` { #dropped.pdf-appearance }
+
+The PDF renderer could not draw some content, a mask or an annotation, so it was left blank or left out.
+
+**What to do:** Check the affected page against the original PDF.
+
+### `dropped.placement` { #dropped.placement }
+
+A PDF page's coordinates were left out, because they are in a form RustGIS does not read (OGC /LGIDict): the page opens without them, or is placed by its ISO 32000 viewports alone.
+
+**What to do:** Export the map again as a PDF that stores its coordinates in an ISO 32000 viewport.
+
 ### `dropped.anchored` { #dropped.anchored }
 
 A layout element anchored to a place on a map frame was left out of the export, because the frame doesn't show that place.
@@ -471,6 +483,14 @@ Curves, circles, rotated boxes or edges that follow the Earth's curve were read,
 
 **What to do:** Keep the source file where exact curves matter: RustGIS draws curves as straight segments.
 
+### `approximated.multipatch` { #approximated.multipatch }
+
+A multipatch was drawn flat instead of as its 3D faces: as its footprint, with its lowest and highest Z in fields, or as the outline of its points where its faces could not be merged or none of them was seen from above.
+
+**Where you see it:** reading File Geodatabase data with 3D multipatch features.
+
+**What to do:** Keep the source file where the 3D faces matter: RustGIS draws a multipatch as its footprint or the outline of its points.
+
 ### `approximated.overview` { #approximated.overview }
 
 A raster's overview values were used instead of full-resolution samples.
@@ -514,6 +534,12 @@ A web style draws part of a layer's symbology differently from the map, such as 
 **Where you see it:** sharing a layer's MapLibre style (`share.webStyle`, a web layer) whose line widths by a field grow **By area**: the style's `line-width` grows in a straight line between the two values.
 
 **What to do:** Set the layer's symbology to what the style can draw (for widths by a field, Scaling In a straight line, and no Width expression over them), then share or export the style again.
+
+### `approximated.pdf-font` { #approximated.pdf-font }
+
+PDF text may be drawn with a substitute font, or not drawn, because a font the page chooses can't be read or isn't in the file.
+
+**What to do:** Embed the original fonts in the PDF before importing it, and where an embedded font can't be read, regenerate the PDF with a readable copy of it.
 
 ## Assumed
 

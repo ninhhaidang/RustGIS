@@ -5328,6 +5328,7 @@ dependencies = [
  "geo",
  "geozero",
  "hayro",
+ "hayro-font",
  "i_overlay 9.2.1",
  "image",
  "laz",
