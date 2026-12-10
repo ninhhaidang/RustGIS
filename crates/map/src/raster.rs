@@ -6,6 +6,7 @@
 //! elevation). Stretch types, dynamic range adjustment (statistics from the current view),
 //! resampling and brightness/contrast/gamma apply on top.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -15,7 +16,7 @@ use web_time::Instant;
 
 use crate::color::{Ramp, Rgba};
 use crate::curve::ToneCurve;
-use crate::symbology::{ClassMethod, class_breaks, fmt_num};
+use crate::symbology::{ClassMethod, ClassRef, class_breaks, fmt_num, normalize_label};
 
 /// A raster layer's data source and style.
 #[derive(Clone, Serialize, Deserialize)]
@@ -611,7 +612,7 @@ impl RasterLayer {
                 r.band_count()
             ));
         }
-        if matches!(self.style.renderer, RasterRenderer::Colormap) && !matches!(r.color, ColorHint::Palette(_)) {
+        if matches!(self.style.renderer, RasterRenderer::Colormap { .. }) && !matches!(r.color, ColorHint::Palette(_)) {
             return Err(format!(
                 "{path} has no color palette; the layer's Colormap style uses the file's palette: choose a raster with a color palette"
             ));
@@ -1226,7 +1227,7 @@ impl RasterLayer {
 
     /// Repair without changing the shared pixels, keeping the fallback notice until consumed.
     fn repair_style(&mut self, r: &Raster) {
-        self.palette_lost |= matches!(self.style.renderer, RasterRenderer::Colormap) && !matches!(r.color, ColorHint::Palette(_));
+        self.palette_lost |= matches!(self.style.renderer, RasterRenderer::Colormap { .. }) && !matches!(r.color, ColorHint::Palette(_));
         self.style.repair(r);
     }
 
@@ -2584,6 +2585,7 @@ impl Resampling {
 
 /// What a raster layer draws.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub enum RasterRenderer {
     /// One band through a colour ramp.
     Stretch { band: usize, ramp: Ramp, invert: bool },
@@ -2599,11 +2601,33 @@ pub enum RasterRenderer {
         /// project from before it was kept) is as many as there are breaks.
         #[serde(default)]
         classes: usize,
+        /// Hand-edited legend labels by class index (`0` = lowest) (#889).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        class_labels: BTreeMap<usize, String>,
+        /// Hand-edited colours by class index (`0` = lowest) (#889).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        class_colors: BTreeMap<usize, Rgba>,
     },
     /// A colour per whole-number value.
-    UniqueValues { band: usize, ramp: Ramp, values: Vec<(f64, Rgba)> },
-    /// The file's own colour table.
-    Colormap,
+    UniqueValues {
+        band: usize,
+        ramp: Ramp,
+        values: Vec<(f64, Rgba)>,
+        /// Hand-edited legend labels per pixel value, keyed by [`RasterRenderer::exact_value_key`]
+        /// (#889).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        class_labels: BTreeMap<String, String>,
+    },
+    /// The file's own colour table, with optional per-index overrides (#889).
+    /// When both maps are empty, serializes as `"Colormap"` for compatibility with existing files.
+    Colormap {
+        /// Hand-edited legend labels by palette index (`0..palette.len()`) (#889).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        class_labels: BTreeMap<usize, String>,
+        /// Hand-edited colours by palette index (`0..palette.len()`) (#889).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        class_colors: BTreeMap<usize, Rgba>,
+    },
     /// Hillshade, optionally tinted by elevation. `shadow` (0 to 1) is how dark the shadows the
     /// terrain casts are drawn (see [`crate::shadow`]); 0, the default, casts none. `sky` (0 to 1)
     /// is how much the share of the sky each cell sees scales its ambient light
@@ -2694,6 +2718,43 @@ pub fn light_tint(color: Option<Rgba>) -> [f64; 3] {
     if luminance > 0.0 { k.map(|v| v / luminance) } else { [1.0; 3] }
 }
 
+impl Serialize for RasterRenderer {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // An unedited Colormap stays the bare string `"Colormap"` so existing files and older
+        // readers see the exact representation they always have.
+        if matches!(
+            self,
+            RasterRenderer::Colormap { class_labels, class_colors } if class_labels.is_empty() && class_colors.is_empty()
+        ) {
+            return serializer.serialize_str("Colormap");
+        }
+        RasterRenderer::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RasterRenderer {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = RasterRenderer;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a raster renderer")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if v == "Colormap" {
+                    Ok(RasterRenderer::colormap())
+                } else {
+                    Err(E::unknown_variant(v, &["Stretch", "Rgb", "Classify", "UniqueValues", "Colormap", "ShadedRelief"]))
+                }
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                RasterRenderer::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 impl RasterRenderer {
     pub const KINDS: [(&'static str, &'static str); 6] = [
         ("stretch", "Stretch"),
@@ -2704,13 +2765,71 @@ impl RasterRenderer {
         ("shadedRelief", "Shaded Relief"),
     ];
 
+    /// A Colormap renderer with no hand-edited overrides.
+    pub fn colormap() -> Self {
+        RasterRenderer::Colormap { class_labels: BTreeMap::new(), class_colors: BTreeMap::new() }
+    }
+
+    /// Exact, lossless string key for a finite pixel value (#889): normalizes `-0.0` to `"0"`
+    /// and uses Rust's shortest round-trip float formatting so values like `12000`/`12345` or
+    /// `1.234`/`1.2349` never collide.
+    pub fn exact_value_key(v: f64) -> String {
+        let v = if v == 0.0 { 0.0 } else { v };
+        format!("{v}")
+    }
+
+    /// Whether this renderer holds any hand-edited class labels or colour overrides that older
+    /// readers would drop (#889).
+    pub fn has_class_overrides(&self) -> bool {
+        match self {
+            RasterRenderer::UniqueValues { class_labels, .. } => !class_labels.is_empty(),
+            RasterRenderer::Classify { class_labels, class_colors, .. } | RasterRenderer::Colormap { class_labels, class_colors } => {
+                !class_labels.is_empty() || !class_colors.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    /// Hand-edited legend label for Unique Values or Colormap pixel `value`, if set.
+    pub fn class_label_for_value(&self, value: f64) -> Option<&str> {
+        match self {
+            RasterRenderer::UniqueValues { class_labels, .. } => class_labels.get(&Self::exact_value_key(value)).map(String::as_str),
+            RasterRenderer::Colormap { class_labels, .. } => {
+                exact_palette_index(value).and_then(|idx| class_labels.get(&idx).map(String::as_str))
+            }
+            _ => None,
+        }
+    }
+
+    /// Hand-edited legend label for Classify class `index`, if set.
+    pub fn class_label_for_index(&self, index: usize) -> Option<&str> {
+        match self {
+            RasterRenderer::Classify { class_labels, .. } => class_labels.get(&index).map(String::as_str),
+            _ => None,
+        }
+    }
+
+    /// The colour drawn for Classify class `index`, taking any hand-edited override over the ramp.
+    pub fn classify_color(&self, index: usize) -> Option<Rgba> {
+        let RasterRenderer::Classify { ramp, breaks, class_colors, .. } = self else { return None };
+        Some(class_colors.get(&index).copied().unwrap_or_else(|| ramp.pick(index, breaks.len())))
+    }
+
+    /// The colour drawn for Colormap palette entry `index`, taking any override over `base`.
+    pub fn colormap_color(&self, index: usize, base: Rgba) -> Rgba {
+        match self {
+            RasterRenderer::Colormap { class_colors, .. } => class_colors.get(&index).copied().unwrap_or(base),
+            _ => base,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             RasterRenderer::Stretch { .. } => "stretch",
             RasterRenderer::Rgb { .. } => "rgb",
             RasterRenderer::Classify { .. } => "classify",
             RasterRenderer::UniqueValues { .. } => "unique",
-            RasterRenderer::Colormap => "colormap",
+            RasterRenderer::Colormap { .. } => "colormap",
             RasterRenderer::ShadedRelief { .. } => "shadedRelief",
         }
     }
@@ -2722,7 +2841,7 @@ impl RasterRenderer {
     /// Whether it draws classes (a colour table, unique values, class breaks), which a legend lists
     /// as the Layers pane does (#1679), rather than a ramp or bands.
     pub fn draws_classes(&self) -> bool {
-        matches!(self, RasterRenderer::Classify { .. } | RasterRenderer::UniqueValues { .. } | RasterRenderer::Colormap)
+        matches!(self, RasterRenderer::Classify { .. } | RasterRenderer::UniqueValues { .. } | RasterRenderer::Colormap { .. })
     }
 
     /// The bands it reads.
@@ -2733,7 +2852,7 @@ impl RasterRenderer {
             | RasterRenderer::UniqueValues { band, .. }
             | RasterRenderer::ShadedRelief { band, .. } => vec![*band],
             RasterRenderer::Rgb { red, green, blue } => vec![*red, *green, *blue],
-            RasterRenderer::Colormap => vec![0],
+            RasterRenderer::Colormap { .. } => vec![0],
         }
     }
 
@@ -2971,7 +3090,7 @@ impl RasterStyle {
         // its tile layer draws one whose address names bands (its colours are of one band alone).
         if Self::look_lost(r, look).is_some() {
             let mut style = RasterStyle::default_for(r);
-            if matches!(style.renderer, RasterRenderer::Colormap) {
+            if matches!(style.renderer, RasterRenderer::Colormap { .. }) {
                 style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
                 style.stretch = Stretch::default();
             }
@@ -2985,7 +3104,7 @@ impl RasterStyle {
         match look.bands[..] {
             [b] if b < n => style.renderer = RasterRenderer::Stretch { band: b, ramp: Ramp::gray(), invert: false },
             [red, green, blue] if red < n && green < n && blue < n => style.renderer = RasterRenderer::Rgb { red, green, blue },
-            [] if matches!(style.renderer, RasterRenderer::Colormap) => {
+            [] if matches!(style.renderer, RasterRenderer::Colormap { .. }) => {
                 style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
             }
             _ => {}
@@ -3050,7 +3169,7 @@ impl RasterStyle {
     pub fn default_with(r: &Raster, d: &RasterDefaults) -> RasterStyle {
         let byte_rgb = r.data_type == "UInt8";
         let (renderer, stretch) = match (&r.color, r.sample_bits) {
-            (ColorHint::Palette(_), _) => (RasterRenderer::Colormap, Stretch::None),
+            (ColorHint::Palette(_), _) => (RasterRenderer::colormap(), Stretch::None),
             (ColorHint::Rgb { .. }, _) if r.band_count() >= 3 => {
                 (RasterRenderer::Rgb { red: 0, green: 1, blue: 2 }, if byte_rgb { Stretch::None } else { Stretch::default() })
             }
@@ -3083,6 +3202,112 @@ impl RasterStyle {
         }
     }
 
+    /// Sets one raster class's colour and/or legend label (#889): by `value` for Unique Values
+    /// and Colormap, or by `index` (0 = lowest) for Classify. Returns the class's colour and
+    /// legend label as they now are.
+    pub fn set_class_style(
+        &mut self,
+        raster: Option<&Raster>,
+        masked_stats: Option<&BandStats>,
+        class: &ClassRef,
+        color: Option<Rgba>,
+        label: Option<&str>,
+    ) -> Result<(Rgba, String), String> {
+        let label = label.map(normalize_label);
+        match (&mut self.renderer, class) {
+            (RasterRenderer::UniqueValues { band, values, class_labels, .. }, ClassRef::Value(raw)) => {
+                let i = find_unique_value(values, raw).ok_or_else(|| format!("no class with the value '{raw}'"))?;
+                let (val, entry_color) = values.get_mut(i).ok_or_else(|| format!("no class with the value '{raw}'"))?;
+                let val = *val;
+                if let Some(c) = color {
+                    *entry_color = c;
+                }
+                let current_color = *entry_color;
+                let key = RasterRenderer::exact_value_key(val);
+                let default_label =
+                    raster.and_then(|r| r.bands.get(*band)).and_then(|b| b.class_name(val)).map_or_else(|| fmt_num(val), str::to_owned);
+                match label {
+                    Some(t) if t.is_empty() || t == default_label => {
+                        class_labels.remove(&key);
+                    }
+                    Some(t) => {
+                        class_labels.insert(key.clone(), t);
+                    }
+                    None => {}
+                }
+                let current_label = class_labels.get(&key).cloned().unwrap_or(default_label);
+                Ok((current_color, current_label))
+            }
+            (RasterRenderer::UniqueValues { .. }, ClassRef::Index(_)) => {
+                Err("Unique Values classes are named by their value, not by number".into())
+            }
+            (RasterRenderer::UniqueValues { .. }, ClassRef::Other) => Err("raster Unique Values has no <all other values> class".into()),
+            (RasterRenderer::Colormap { class_labels, class_colors }, ClassRef::Value(raw)) => {
+                let r = raster.ok_or("the raster's data hasn't loaded yet")?;
+                let ColorHint::Palette(p) = &r.color else {
+                    return Err("the raster has no colour table".into());
+                };
+                let (idx, val) =
+                    parse_colormap_index(raw, p.len()).ok_or_else(|| format!("no class with the value '{raw}' in the colour table"))?;
+                let base = Rgba(*p.get(idx).ok_or_else(|| format!("no class with the value '{raw}' in the colour table"))?);
+                if let Some(c) = color {
+                    if c == base {
+                        class_colors.remove(&idx);
+                    } else {
+                        class_colors.insert(idx, c);
+                    }
+                }
+                let current_color = class_colors.get(&idx).copied().unwrap_or(base);
+                let default_label = r.bands.first().and_then(|b| b.class_name(val)).map_or_else(|| fmt_num(val), str::to_owned);
+                match label {
+                    Some(t) if t.is_empty() || t == default_label => {
+                        class_labels.remove(&idx);
+                    }
+                    Some(t) => {
+                        class_labels.insert(idx, t);
+                    }
+                    None => {}
+                }
+                let current_label = class_labels.get(&idx).cloned().unwrap_or(default_label);
+                Ok((current_color, current_label))
+            }
+            (RasterRenderer::Colormap { .. }, ClassRef::Index(_)) => Err("Colormap classes are named by their value, not by number".into()),
+            (RasterRenderer::Colormap { .. }, ClassRef::Other) => Err("Colormap has no <all other values> class".into()),
+            (RasterRenderer::Classify { band, ramp, breaks, class_labels, class_colors, .. }, ClassRef::Index(i)) => {
+                let n = breaks.len();
+                let hi = *breaks.get(*i).ok_or_else(|| format!("no class {i}: this renderer has {n} (0 to {})", n.saturating_sub(1)))?;
+                let lo = if *i == 0 {
+                    masked_stats.or_else(|| raster.and_then(|r| r.bands.get(*band)).map(|b| &b.stats)).map(|s| s.min).unwrap_or(0.0)
+                } else {
+                    breaks.get(*i - 1).copied().unwrap_or(0.0)
+                };
+                let default_color = ramp.pick(*i, n);
+                if let Some(c) = color {
+                    if c == default_color {
+                        class_colors.remove(i);
+                    } else {
+                        class_colors.insert(*i, c);
+                    }
+                }
+                let current_color = class_colors.get(i).copied().unwrap_or(default_color);
+                let default_label = format!("{} – {}", fmt_num(lo), fmt_num(hi));
+                match label {
+                    Some(t) if t.is_empty() || t == default_label => {
+                        class_labels.remove(i);
+                    }
+                    Some(t) => {
+                        class_labels.insert(*i, t);
+                    }
+                    None => {}
+                }
+                let current_label = class_labels.get(i).cloned().unwrap_or(default_label);
+                Ok((current_color, current_label))
+            }
+            (RasterRenderer::Classify { .. }, _) => Err("Classify classes are numbered from 0, the lowest".into()),
+            _ => Err("only Unique Values, Colormap and Classify raster layers have classes to style".into()),
+        }
+    }
+
     /// Flips a Stretch's colour scheme end for end (#1355). Returns false for other renderers.
     pub fn invert_ramp(&mut self) -> bool {
         match &mut self.renderer {
@@ -3097,7 +3322,11 @@ impl RasterStyle {
     /// Recolours with a colour scheme.
     pub fn set_ramp(&mut self, ramp: Ramp) {
         match &mut self.renderer {
-            RasterRenderer::Stretch { ramp: r, .. } | RasterRenderer::Classify { ramp: r, .. } => *r = ramp,
+            RasterRenderer::Stretch { ramp: r, .. } => *r = ramp,
+            RasterRenderer::Classify { ramp: r, class_colors, .. } => {
+                *r = ramp;
+                class_colors.clear();
+            }
             RasterRenderer::ShadedRelief { ramp: r, .. } => *r = Some(ramp),
             RasterRenderer::UniqueValues { ramp: r, values, .. } => {
                 let n = values.len();
@@ -3106,7 +3335,7 @@ impl RasterStyle {
                 }
                 *r = ramp;
             }
-            RasterRenderer::Rgb { .. } | RasterRenderer::Colormap => {}
+            RasterRenderer::Rgb { .. } | RasterRenderer::Colormap { .. } => {}
         }
     }
 
@@ -3124,13 +3353,42 @@ impl RasterStyle {
                     *b = (*b).min(last);
                 }
             }
-            RasterRenderer::Colormap => {
+            RasterRenderer::Colormap { .. } => {
                 if !matches!(r.color, ColorHint::Palette(_)) {
                     self.renderer = RasterStyle::default_for(r).renderer;
                 }
             }
         }
     }
+}
+
+/// Converts a non-negative whole-number pixel value into a palette index.
+fn exact_palette_index(v: f64) -> Option<usize> {
+    if !v.is_finite() || v < 0.0 || v.fract() != 0.0 || v > usize::MAX as f64 {
+        return None;
+    }
+    let idx = v as usize;
+    ((idx as f64) == v).then_some(idx)
+}
+
+/// Finds a Unique Values entry matching `raw` by exact float value (never by lossy display text).
+fn find_unique_value(values: &[(f64, Rgba)], raw: &str) -> Option<usize> {
+    let trimmed = raw.trim();
+    if let Some(i) = values.iter().position(|(v, _)| RasterRenderer::exact_value_key(*v) == trimmed) {
+        return Some(i);
+    }
+    let parsed = trimmed.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let norm = if parsed == 0.0 { 0.0 } else { parsed };
+    values.iter().position(|(v, _)| *v == norm || *v == f64::from(norm as f32))
+}
+
+/// Parses a non-negative whole-number palette index within `0..palette_len`.
+fn parse_colormap_index(raw: &str, palette_len: usize) -> Option<(usize, f64)> {
+    let trimmed = raw.trim();
+    let parsed = trimmed.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0 && v.fract() == 0.0)?;
+    let norm = if parsed == 0.0 { 0.0 } else { parsed };
+    let idx = exact_palette_index(norm)?;
+    (idx < palette_len).then_some((idx, norm))
 }
 
 fn sorted_sample_masked(r: &Raster, band: usize, max: usize, mask: &RasterMask) -> Vec<f64> {
@@ -3150,7 +3408,15 @@ pub fn classify(r: &Raster, band: usize, classes: usize, method: ClassMethod, ra
 pub fn classify_masked(r: &Raster, band: usize, classes: usize, method: ClassMethod, ramp: Ramp, mask: &RasterMask) -> RasterRenderer {
     let sorted = sorted_sample_masked(r, band, 50_000, mask);
     let classes = classes.clamp(1, 32);
-    RasterRenderer::Classify { band, method, ramp, breaks: class_breaks(&sorted, classes, method), classes }
+    RasterRenderer::Classify {
+        band,
+        method,
+        ramp,
+        breaks: class_breaks(&sorted, classes, method),
+        classes,
+        class_labels: BTreeMap::new(),
+        class_colors: BTreeMap::new(),
+    }
 }
 
 /// A Unique Values renderer over a band's distinct whole numbers (at most [`MAX_UNIQUE_VALUES`]).
@@ -3158,7 +3424,7 @@ pub fn unique_values(r: &Raster, band: usize, ramp: Ramp) -> RasterRenderer {
     let cats = r.bands.get(band).and_then(|b| b.stats.categories.clone()).unwrap_or_default();
     let n = cats.len().min(MAX_UNIQUE_VALUES);
     let values = cats.into_iter().take(n).enumerate().map(|(i, v)| (v, ramp.pick(i, n))).collect();
-    RasterRenderer::UniqueValues { band, ramp, values }
+    RasterRenderer::UniqueValues { band, ramp, values, class_labels: BTreeMap::new() }
 }
 
 /// Maps a band's values to 0–1 for a stretch.
@@ -3320,13 +3586,15 @@ impl<'a> Colorizer<'a> {
                 })
                 .unwrap_or_default(),
             // Each class's colour once, not once a cell: past a qualitative ramp's stops a colour
-            // is worked out in OKLab (`Ramp::pick`).
+            // is worked out in OKLab (`Ramp::pick`), with hand-edited overrides applied (#889).
             // (No breaks draw every cell in the first colour, as before.)
-            RasterRenderer::Classify { ramp, breaks, .. } => (0..breaks.len().max(1)).map(|k| ramp.pick(k, breaks.len()).0).collect(),
+            RasterRenderer::Classify { breaks, .. } => {
+                (0..breaks.len().max(1)).filter_map(|k| style.renderer.classify_color(k).map(|c| c.0)).collect()
+            }
             _ => Vec::new(),
         };
-        let palette: &[[u8; 4]] = match &r.color {
-            ColorHint::Palette(p) => p,
+        let palette = match &r.color {
+            ColorHint::Palette(p) => p.as_slice(),
             _ => &[],
         };
         let plain = style.brightness == 0.0 && style.contrast == 0.0 && (style.gamma - 1.0).abs() < 1e-9 && style.curve.is_identity();
@@ -3442,12 +3710,14 @@ impl<'a> Colorizer<'a> {
                 let i = values.binary_search_by(|(v, _)| v.total_cmp(&(v0 as f64))).ok()?;
                 values.get(i)?.1.0
             }
-            RasterRenderer::Colormap => {
+            RasterRenderer::Colormap { class_colors, .. } => {
                 let i = v0 as i64;
                 if i < 0 {
                     return None;
                 }
-                *self.palette.get(i as usize)?
+                let idx = i as usize;
+                let base = *self.palette.get(idx)?;
+                if class_colors.is_empty() { base } else { self.style.renderer.colormap_color(idx, Rgba(base)).0 }
             }
             RasterRenderer::ShadedRelief { ramp, rock: steep, altitude, ambient: setting, balanced, aerial, .. } => {
                 let h = hillshade.unwrap_or(180) as f64 / 255.0;
@@ -3662,13 +3932,144 @@ pub enum RasterLegend {
     Channel { color: Rgba, label: String },
 }
 
+/// One editable class row of a raster layer (Unique Values, Colormap or Classify, #889).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RasterClassRow {
+    pub class: ClassRef,
+    pub color: Rgba,
+    pub label: String,
+    /// Whether the layer holds a hand-edited label for this class.
+    pub custom_label: bool,
+}
+
 impl RasterLayer {
+    /// Sets one raster class's colour and/or legend label (#889).
+    pub fn set_class_style(&mut self, class: &ClassRef, color: Option<Rgba>, label: Option<&str>) -> Result<(Rgba, String), String> {
+        let masked = self.masked_stats();
+        let masked_first = masked.as_ref().and_then(|m| m.first());
+        self.style.set_class_style(self.data.as_deref(), masked_first, class, color, label)
+    }
+
+    /// Editable class rows for the Symbology pane (Unique Values, Colormap or Classify, #889).
+    /// Empty for continuous or RGB renderers. Uses exact pixel values (never display-formatted
+    /// abbreviations) in `ClassRef::Value`, and un-enhanced base colours for the colour picker.
+    pub fn class_rows(&self) -> Vec<RasterClassRow> {
+        self.class_rows_limited(usize::MAX).0
+    }
+
+    /// Like [`Self::class_rows`], stopping row allocation after `limit` entries and returning how
+    /// many additional editable classes were omitted. For a `Colormap` raster whose statistics
+    /// cannot enumerate observed values (e.g. >256 distinct values in a 16-bit palette), falls
+    /// back to non-hidden palette entries in the band's observed range (plus any edited entries)
+    /// so the pane stays bounded and editable without allocating rows past `limit`.
+    pub fn class_rows_limited(&self, limit: usize) -> (Vec<RasterClassRow>, usize) {
+        let Some(r) = &self.data else { return (Vec::new(), 0) };
+        let value_label = |b: usize, v: f64| -> (String, bool) {
+            if let Some(custom) = self.style.renderer.class_label_for_value(v) {
+                return (custom.to_owned(), true);
+            }
+            let default = r.bands.get(b).and_then(|b| b.class_name(v)).map_or_else(|| fmt_num(v), str::to_owned);
+            (default, false)
+        };
+        let masked = self.masked_stats();
+        let stats = |band: usize| masked.as_ref().and_then(|m| m.first()).or_else(|| r.bands.get(band).map(|b| &b.stats));
+        let mask = &self.style.mask;
+        match &self.style.renderer {
+            RasterRenderer::Classify { ramp, breaks, band, class_labels, class_colors, .. } => {
+                let mut lo = stats(*band).map(|s| s.min).unwrap_or(0.0);
+                let mut rows = Vec::with_capacity(breaks.len().min(limit));
+                let mut unlisted = 0usize;
+                for (i, b) in breaks.iter().enumerate() {
+                    if rows.len() < limit {
+                        let range = format!("{} – {}", fmt_num(lo), fmt_num(*b));
+                        let (label, custom_label) = match class_labels.get(&i) {
+                            Some(custom) => (custom.clone(), true),
+                            None => (range, false),
+                        };
+                        let color = class_colors.get(&i).copied().unwrap_or_else(|| ramp.pick(i, breaks.len()));
+                        rows.push(RasterClassRow { class: ClassRef::Index(i), color, label, custom_label });
+                    } else {
+                        unlisted += 1;
+                    }
+                    lo = *b;
+                }
+                (rows, unlisted)
+            }
+            RasterRenderer::UniqueValues { band, values, .. } => {
+                let mut rows = Vec::new();
+                let mut unlisted = 0usize;
+                for (v, c) in values.iter().filter(|(v, _)| !mask.hides(*v as f32)) {
+                    if rows.len() < limit {
+                        let (label, custom_label) = value_label(*band, *v);
+                        rows.push(RasterClassRow {
+                            class: ClassRef::Value(RasterRenderer::exact_value_key(*v)),
+                            color: *c,
+                            label,
+                            custom_label,
+                        });
+                    } else {
+                        unlisted += 1;
+                    }
+                }
+                (rows, unlisted)
+            }
+            RasterRenderer::Colormap { class_labels, class_colors } => {
+                let ColorHint::Palette(p) = &r.color else { return (Vec::new(), 0) };
+                let own_cats = r.bands.first().and_then(|b| b.stats.categories.as_deref());
+                let cats = own_cats.or_else(|| masked.as_ref().and_then(|m| m.first()).and_then(|s| s.categories.as_deref()));
+                let mut rows = Vec::new();
+                let mut unlisted = 0usize;
+                let mut push_idx = |idx: usize, include_transparent: bool| {
+                    let Some(&base) = p.get(idx) else { return };
+                    if mask.hides(idx as f32)
+                        || (!include_transparent && base[3] == 0 && !class_colors.contains_key(&idx) && !class_labels.contains_key(&idx))
+                    {
+                        return;
+                    }
+                    if rows.len() < limit {
+                        let color = class_colors.get(&idx).copied().unwrap_or(Rgba(base));
+                        let (label, custom_label) = value_label(0, idx as f64);
+                        rows.push(RasterClassRow { class: ClassRef::Value(idx.to_string()), color, label, custom_label });
+                    } else {
+                        unlisted += 1;
+                    }
+                };
+                if let Some(cats) = cats {
+                    for &v in cats {
+                        if let Some(idx) = exact_palette_index(v) {
+                            push_idx(idx, true);
+                        }
+                    }
+                } else if let Some(s) = stats(0).filter(|s| s.count > 0 && s.min.is_finite() && s.max.is_finite()) {
+                    let lo = s.min.floor();
+                    let hi = s.max.ceil();
+                    for idx in 0..p.len() {
+                        let f = idx as f64;
+                        if (f >= lo && f <= hi) || class_colors.contains_key(&idx) || class_labels.contains_key(&idx) {
+                            push_idx(idx, false);
+                        }
+                    }
+                }
+                (rows, unlisted)
+            }
+            _ => (Vec::new(), 0),
+        }
+    }
+
     /// Legend rows for the Layers pane.
     pub fn legend(&self) -> Vec<RasterLegend> {
         let Some(r) = &self.data else { return Vec::new() };
         let band_name = |b: usize| r.bands.get(b).map(|b| b.name.clone()).unwrap_or_default();
-        // A class's name in the file (GDAL's category names), or else its value.
-        let class_label = |b: usize, v: f64| r.bands.get(b).and_then(|b| b.class_name(v)).map_or_else(|| fmt_num(v), str::to_owned);
+        // A hand-edited label first, then the class's name in the file (GDAL's category names),
+        // or else its value.
+        let class_label = |b: usize, v: f64| {
+            self.style
+                .renderer
+                .class_label_for_value(v)
+                .map(str::to_owned)
+                .or_else(|| r.bands.get(b).and_then(|b| b.class_name(v)).map(str::to_owned))
+                .unwrap_or_else(|| fmt_num(v))
+        };
         // The first renderer band's statistics, without the masked pixels.
         let masked = self.masked_stats();
         let stats = |band: usize| masked.as_ref().and_then(|m| m.first()).or_else(|| r.bands.get(band).map(|b| &b.stats));
@@ -3694,15 +4095,17 @@ impl RasterLayer {
                 RasterLegend::Channel { color: Rgba::rgb(0x43, 0xA0, 0x47), label: band_name(*green) },
                 RasterLegend::Channel { color: Rgba::rgb(0x1E, 0x88, 0xE5), label: band_name(*blue) },
             ],
-            RasterRenderer::Classify { ramp, breaks, band, .. } => {
+            RasterRenderer::Classify { ramp, breaks, band, class_labels, class_colors, .. } => {
                 let mut lo = stats(*band).map(|s| s.min).unwrap_or(0.0);
                 breaks
                     .iter()
                     .enumerate()
                     .map(|(i, b)| {
-                        let label = format!("{} – {}", fmt_num(lo), fmt_num(*b));
+                        let range = format!("{} – {}", fmt_num(lo), fmt_num(*b));
                         lo = *b;
-                        RasterLegend::Class { color: drawn(ramp.pick(i, breaks.len())), label }
+                        let label = class_labels.get(&i).cloned().unwrap_or(range);
+                        let color = class_colors.get(&i).copied().unwrap_or_else(|| ramp.pick(i, breaks.len()));
+                        RasterLegend::Class { color: drawn(color), label }
                     })
                     .collect()
             }
@@ -3711,17 +4114,18 @@ impl RasterLayer {
                 .filter(|(v, _)| !mask.hides(*v as f32))
                 .map(|(v, c)| RasterLegend::Class { color: drawn(*c), label: class_label(*band, *v) })
                 .collect(),
-            RasterRenderer::Colormap => {
+            RasterRenderer::Colormap { class_colors, .. } => {
                 let ColorHint::Palette(p) = &r.color else { return Vec::new() };
                 let cats = r.bands.first().and_then(|b| b.stats.categories.clone()).unwrap_or_default();
                 // A negative value has no entry in the table, and the map draws none for it, nor
                 // for an entry that is fully transparent (a background value).
                 cats.iter()
-                    .filter(|v| **v >= 0.0 && !mask.hides(**v as f32))
+                    .filter(|v| !mask.hides(**v as f32))
                     .filter_map(|v| {
-                        p.get(*v as usize)
-                            .filter(|c| c[3] > 0)
-                            .map(|c| RasterLegend::Class { color: drawn(Rgba(*c)), label: class_label(0, *v) })
+                        let idx = exact_palette_index(*v)?;
+                        let base = *p.get(idx)?;
+                        let color = class_colors.get(&idx).copied().unwrap_or(Rgba(base));
+                        (color.a() > 0).then(|| RasterLegend::Class { color: drawn(color), label: class_label(0, *v) })
                     })
                     .collect()
             }
@@ -3732,7 +4136,7 @@ impl RasterLayer {
     /// distinct values, or values that aren't whole): [`RasterLayer::legend_classes`] then has no
     /// class to give, and a colorbar none either (#1679).
     pub fn classes_unknown(&self) -> bool {
-        let Some(r) = self.data.as_ref().filter(|_| matches!(self.style.renderer, RasterRenderer::Colormap)) else { return false };
+        let Some(r) = self.data.as_ref().filter(|_| matches!(self.style.renderer, RasterRenderer::Colormap { .. })) else { return false };
         // Under a mask, the values it leaves may be few enough to list.
         let masked = self.masked_stats();
         let stats = masked.as_ref().and_then(|m| m.first()).or_else(|| r.bands.first().map(|b| &b.stats));
@@ -3777,7 +4181,7 @@ impl RasterLayer {
         let band = self.style.renderer.bands().first().copied().unwrap_or(0);
         let sampled = r.bands.get(band).is_some_and(|b| b.data.len() > MASK_STATS_SAMPLE);
         let from_sample = match &self.style.renderer {
-            RasterRenderer::Colormap => r.bands.first().is_some_and(|b| b.stats.categories.is_none()),
+            RasterRenderer::Colormap { .. } => r.bands.first().is_some_and(|b| b.stats.categories.is_none()),
             _ => !self.lists_every_class(all_classes),
         };
         sampled && from_sample
@@ -3825,17 +4229,33 @@ impl RasterLayer {
         let masked = self.masked_stats();
         let stats = |band: usize| masked.as_ref().and_then(|m| m.first()).or_else(|| r.bands.get(band).map(|b| &b.stats));
         match &self.style.renderer {
-            RasterRenderer::Colormap => {
+            RasterRenderer::Colormap { class_colors, .. } => {
                 // The pane lists the values in the band's own statistics. With too many there, a
                 // mask may leave few enough: those, coloured and named as the pane does.
                 let own = r.bands.first().is_some_and(|b| b.stats.categories.is_some());
                 match (&r.color, stats(0).and_then(|s| s.categories.as_ref())) {
                     (ColorHint::Palette(p), Some(left)) if !own => {
-                        let label = |v: f64| r.bands.first().and_then(|b| b.class_name(v)).map_or_else(|| fmt_num(v), str::to_owned);
-                        let shown = left.iter().filter(|v| **v >= 0.0 && !self.style.mask.hides(**v as f32));
+                        let label = |v: f64| {
+                            self.style
+                                .renderer
+                                .class_label_for_value(v)
+                                .map(str::to_owned)
+                                .or_else(|| r.bands.first().and_then(|b| b.class_name(v)).map(str::to_owned))
+                                .unwrap_or_else(|| fmt_num(v))
+                        };
+                        let shown = left.iter().filter(|v| !self.style.mask.hides(**v as f32));
                         let luts = self.style.drawn_luts();
-                        let colour = |c: &[u8; 4]| RasterStyle::drawn_color(&luts, Rgba(*c));
-                        Some(shown.filter_map(|v| p.get(*v as usize).filter(|c| c[3] > 0).map(|c| (colour(c), label(*v)))).collect())
+                        let colour = |c: Rgba| RasterStyle::drawn_color(&luts, c);
+                        Some(
+                            shown
+                                .filter_map(|v| {
+                                    let idx = exact_palette_index(*v)?;
+                                    let base = *p.get(idx)?;
+                                    let color = class_colors.get(&idx).copied().unwrap_or(Rgba(base));
+                                    (color.a() > 0).then(|| (colour(color), label(*v)))
+                                })
+                                .collect(),
+                        )
                     }
                     _ => Some(classes().collect()),
                 }
@@ -4244,6 +4664,8 @@ mod tests {
             method: ClassMethod::EqualInterval,
             classes: 2,
             breaks: vec![50.0, 100.0],
+            class_labels: BTreeMap::new(),
+            class_colors: BTreeMap::new(),
         });
         let c = Colorizer::new(&style, &r, None);
         assert_eq!(c.color(&[49.99], None), Some([0x3B, 0x7D, 0xD8, 255]));
@@ -4296,7 +4718,7 @@ mod tests {
                 .collect()
         };
         let mut rl = RasterLayer::from_path(r.clone(), "slope.tif");
-        rl.style.renderer = RasterRenderer::Colormap;
+        rl.style.renderer = RasterRenderer::colormap();
         assert_eq!(labels(&rl), ["0-5 %", "2", "15-30 %"]);
         rl.style.renderer = unique_values(&r, 0, Ramp::Harbour);
         assert_eq!(labels(&rl), ["0-5 %", "2", "15-30 %"]);
@@ -4330,13 +4752,13 @@ mod tests {
                 })
                 .collect()
         };
-        rl.style.renderer = RasterRenderer::Colormap;
+        rl.style.renderer = RasterRenderer::colormap();
         assert_eq!(labels(&rl, false), ["Forest", "2", "Pasture", "4", "5"]);
         assert_eq!(rl.legend_classes(true), rl.legend_classes(false), "a colour table: the values held either way");
         assert_eq!(rl.legend_classes(false).unwrap(), pane(&rl), "the pane's colours and labels");
         // Unique values for 1 to 7: the raster holds five.
         let unique = (1..=7u8).map(|v| (f64::from(v), Rgba::rgb(v * 30, 0, 0))).collect();
-        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values: unique };
+        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values: unique, class_labels: BTreeMap::new() };
         assert_eq!(labels(&rl, false), ["Forest", "2", "Pasture", "4", "5"]);
         assert_eq!(labels(&rl, true), ["Forest", "2", "Pasture", "4", "5", "6", "7"]);
         assert_eq!(rl.legend_classes(true).unwrap(), pane(&rl), "every class: the pane's rows");
@@ -4348,8 +4770,15 @@ mod tests {
         rl.style.mask = RasterMask::default();
         // Class breaks: values 1 to 5 fall in the first three of four classes.
         let breaks = vec![2.0, 4.0, 10.0, 20.0];
-        rl.style.renderer =
-            RasterRenderer::Classify { band: 0, method: ClassMethod::EqualInterval, ramp: Ramp::Harbour, breaks, classes: 4 };
+        rl.style.renderer = RasterRenderer::Classify {
+            band: 0,
+            method: ClassMethod::EqualInterval,
+            ramp: Ramp::Harbour,
+            breaks,
+            classes: 4,
+            class_labels: BTreeMap::new(),
+            class_colors: BTreeMap::new(),
+        };
         assert_eq!(labels(&rl, false), ["1 – 2", "2 – 4", "4 – 10"]);
         assert_eq!(labels(&rl, true), ["1 – 2", "2 – 4", "4 – 10", "10 – 20"]);
         assert!(!rl.classes_unknown(), "breaks, not a colour table");
@@ -4358,7 +4787,7 @@ mod tests {
         assert!(!rl.classes_from_overview(false));
         rl.in_place = true;
         assert!(rl.classes_from_overview(false) && !rl.classes_from_overview(true));
-        rl.style.renderer = RasterRenderer::Colormap;
+        rl.style.renderer = RasterRenderer::colormap();
         assert!(rl.classes_from_overview(true), "a colour table lists what the overview holds either way");
         rl.in_place = false;
         assert!(!rl.classes_unknown(), "its values are known");
@@ -4383,6 +4812,7 @@ mod tests {
             band: 0,
             ramp: Ramp::Harbour,
             values: (0..1000).map(|v| (f64::from(v), Rgba::rgb(30, 100, 200))).collect(),
+            class_labels: BTreeMap::new(),
         };
         layer.in_place = true;
         assert_eq!(layer.legend_classes(false).unwrap().len(), 1000);
@@ -4411,7 +4841,7 @@ mod tests {
         let r = Raster::new("change", 3, 1, vec![values], gt, Crs::LonLat, None, ColorHint::Palette(palette), "Int16").unwrap();
         assert_eq!(r.bands[0].stats.categories.as_deref(), Some(&[-1.0, 1.0, 2.0][..]));
         let mut rl = RasterLayer::from_path(r, "change.tif");
-        rl.style.renderer = RasterRenderer::Colormap;
+        rl.style.renderer = RasterRenderer::colormap();
         let labels: Vec<String> = rl.legend_classes(false).unwrap().into_iter().map(|(_, l)| l).collect();
         assert_eq!(labels, ["1", "2"]);
         assert_eq!(rl.legend().len(), 2, "the Layers pane alike");
@@ -4428,7 +4858,7 @@ mod tests {
         let values = vec![0.0, 1.0, 2.0];
         let r = Raster::new("clip", 3, 1, vec![values], gt, Crs::LonLat, None, ColorHint::Palette(palette), "UInt8").unwrap();
         let mut rl = RasterLayer::from_path(r, "clip.tif");
-        rl.style.renderer = RasterRenderer::Colormap;
+        rl.style.renderer = RasterRenderer::colormap();
         let labels: Vec<String> = rl.legend_classes(false).unwrap().into_iter().map(|(_, l)| l).collect();
         assert_eq!(labels, ["1", "2"], "0 is transparent: not a class the map draws");
         assert_eq!(rl.legend().len(), 2, "the Layers pane alike");
@@ -4465,7 +4895,7 @@ mod tests {
         let r = Raster::new("lc", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
         let mut rl = RasterLayer::from_path(r, "lc.tif");
         let values = vec![(1.0, Rgba::rgb(255, 255, 255)), (2.0, Rgba::rgb(0, 100, 200))];
-        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values };
+        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values, class_labels: BTreeMap::new() };
         let swatches = |rl: &RasterLayer| rl.legend_classes(true).unwrap_or_default().into_iter().map(|(c, _)| c).collect::<Vec<_>>();
         assert_eq!(swatches(&rl), [Rgba::rgb(255, 255, 255), Rgba::rgb(0, 100, 200)]);
         rl.style.curve.set(Channel::Red, vec![[0, 0], [255, 128]]);
@@ -4484,7 +4914,7 @@ mod tests {
         let r = Raster::new("lc", 3, 1, vec![vec![1.0, 2.0, 3.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
         let mut rl = RasterLayer::from_path(r, "lc.tif");
         let unique = (1..=4u8).map(|v| (f64::from(v), Rgba::rgb(v * 30, 0, 0))).collect();
-        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values: unique };
+        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values: unique, class_labels: BTreeMap::new() };
         // Every pixel hidden; the class for 4, which the raster doesn't hold, isn't.
         rl.style.mask = RasterMask { values: vec![1.0, 2.0, 3.0], ..RasterMask::default() };
         assert_eq!(rl.legend_classes(false), Some(Vec::new()), "nothing drawn, nothing listed");
@@ -4499,7 +4929,7 @@ mod tests {
         let mut r = Raster::new("many", 300, 1, vec![values], gt, Crs::LonLat, None, ColorHint::Palette(palette), "UInt16").unwrap();
         r.bands[0].classes = vec![String::new(), "Forest".into()];
         let mut rl = RasterLayer::from_path(r, "many.tif");
-        rl.style.renderer = RasterRenderer::Colormap;
+        rl.style.renderer = RasterRenderer::colormap();
         assert!(rl.classes_unknown() && rl.legend_classes(false) == Some(Vec::new()));
         rl.style.mask = RasterMask { min: Some(1.0), max: Some(5.0), ..RasterMask::default() };
         let labels: Vec<String> = rl.legend_classes(false).unwrap().into_iter().map(|(_, l)| l).collect();
@@ -4512,7 +4942,7 @@ mod tests {
         let r = Raster::new("big", side, side, vec![cells], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
         let mut rl = RasterLayer::from_path(r, "big.tif");
         let unique = (1..=4u8).map(|v| (f64::from(v), Rgba::rgb(v * 30, 0, 0))).collect();
-        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values: unique };
+        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values: unique, class_labels: BTreeMap::new() };
         assert!(!rl.classes_from_sample(false), "no mask: the band's own statistics");
         rl.style.mask = RasterMask { values: vec![4.0], ..RasterMask::default() };
         assert!(rl.classes_from_sample(false) && !rl.classes_from_sample(true));
@@ -4535,12 +4965,19 @@ mod tests {
         assert!(r.bands[0].stats.categories.is_none());
         let mut rl = RasterLayer::from_path(r, "dem.tif");
         let breaks = vec![50.0, 120.0, 150.0, 200.0, 300.0];
-        rl.style.renderer =
-            RasterRenderer::Classify { band: 0, method: ClassMethod::EqualInterval, ramp: Ramp::Harbour, breaks, classes: 5 };
+        rl.style.renderer = RasterRenderer::Classify {
+            band: 0,
+            method: ClassMethod::EqualInterval,
+            ramp: Ramp::Harbour,
+            breaks,
+            classes: 5,
+            class_labels: BTreeMap::new(),
+            class_colors: BTreeMap::new(),
+        };
         let n = |all| rl.legend_classes(all).unwrap().len();
         assert_eq!((n(false), n(true)), (3, 5), "120, 150 and 200: the classes 100 to 199.9 fall in");
         // By a colour table, over values it can't list: no class, said by `classes_unknown`.
-        rl.style.renderer = RasterRenderer::Colormap;
+        rl.style.renderer = RasterRenderer::colormap();
         assert_eq!(rl.legend_classes(false), Some(Vec::new()));
         assert!(rl.classes_unknown());
     }
@@ -4856,7 +5293,7 @@ mod tests {
         }
         // A palette file keeps its colours.
         r.color = ColorHint::Palette(vec![[200, 0, 0, 255], [0, 0, 200, 255]]);
-        assert_eq!(RasterStyle::default_for(&r).renderer, RasterRenderer::Colormap);
+        assert_eq!(RasterStyle::default_for(&r).renderer, RasterRenderer::colormap());
     }
 
     #[test]
@@ -4979,15 +5416,30 @@ mod tests {
         let breaks: Vec<f64> = (1..=12).map(f64::from).collect();
         let ramp = Ramp::from_name("Accent").unwrap();
         assert!(ramp.is_qualitative());
-        let renderer = RasterRenderer::Classify { band: 0, method: ClassMethod::Manual, ramp: ramp.clone(), breaks, classes: 12 };
+        let renderer = RasterRenderer::Classify {
+            band: 0,
+            method: ClassMethod::Manual,
+            ramp: ramp.clone(),
+            breaks,
+            classes: 12,
+            class_labels: BTreeMap::new(),
+            class_colors: BTreeMap::new(),
+        };
         let k = RasterStyle { renderer, ..s.clone() };
         let c = Colorizer::new(&k, &r, None);
         for class in 0..12 {
             assert_eq!(c.color(&[class as f32 + 0.5], None), Some(ramp.pick(class, 12).0), "class {class}");
         }
         assert_ne!(c.color(&[8.5], None), c.color(&[0.5], None));
-        let renderer =
-            RasterRenderer::Classify { band: 0, method: ClassMethod::Manual, ramp: ramp.clone(), breaks: Vec::new(), classes: 0 };
+        let renderer = RasterRenderer::Classify {
+            band: 0,
+            method: ClassMethod::Manual,
+            ramp: ramp.clone(),
+            breaks: Vec::new(),
+            classes: 0,
+            class_labels: BTreeMap::new(),
+            class_colors: BTreeMap::new(),
+        };
         let k = RasterStyle { renderer, ..s };
         assert_eq!(Colorizer::new(&k, &r, None).color(&[3.0], None), Some(ramp.pick(0, 0).0));
     }
@@ -6298,5 +6750,169 @@ mod tests {
         // A file on this computer is read as it is: its in-place readers don't see through the wrapper.
         let local = RasterLayer::unread_in_place("/data/big.tif").with_anonymous(true);
         assert_eq!(local.fetch_address().as_deref(), Some("/data/big.tif"));
+    }
+
+    #[test]
+    fn raster_class_styles_edit_colors_labels_and_exact_keys() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 0.0, pixel_width: 1.0, pixel_height: -1.0 };
+
+        // Unique Values: edit colour (including transparent) and label; clear back to file name.
+        let mut r =
+            Raster::new("hazard", 5, 1, vec![vec![0.0, 2.0, 3.0, 4.0, 5.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+        r.bands[0].classes = vec!["None".into(), String::new(), "Low".into()];
+        let mut rl = RasterLayer::from_path(r, "hazard.tif");
+        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+
+        let (c, l) = rl.set_class_style(&ClassRef::Value("0".into()), Some(Rgba::new(10, 20, 30, 0)), Some("Background")).unwrap();
+        assert_eq!((c, l), (Rgba::new(10, 20, 30, 0), "Background".to_string()));
+        let (c3, l3) = rl.set_class_style(&ClassRef::Value("3".into()), Some(Rgba::rgb(0xE3, 0x1A, 0x1C)), Some("Medium")).unwrap();
+        assert_eq!((c3, l3), (Rgba::rgb(0xE3, 0x1A, 0x1C), "Medium".to_string()));
+
+        let col = Colorizer::new(&rl.style, rl.data.as_ref().unwrap(), None);
+        assert_eq!(col.color(&[0.0], None), None, "alpha 0 draws transparent");
+        assert_eq!(col.color(&[3.0], None), Some([0xE3, 0x1A, 0x1C, 255]));
+        assert_eq!(
+            rl.legend(),
+            vec![
+                RasterLegend::Class { color: Rgba::new(10, 20, 30, 0), label: "Background".into() },
+                RasterLegend::Class { color: Ramp::Harbour.pick(1, 5), label: "Low".into() },
+                RasterLegend::Class { color: Rgba::rgb(0xE3, 0x1A, 0x1C), label: "Medium".into() },
+                RasterLegend::Class { color: Ramp::Harbour.pick(3, 5), label: "4".into() },
+                RasterLegend::Class { color: Ramp::Harbour.pick(4, 5), label: "5".into() },
+            ]
+        );
+        // Clearing a label returns to the file's class name (value 0 -> "None").
+        let (_, back) = rl.set_class_style(&ClassRef::Value("0".into()), None, Some("")).unwrap();
+        assert_eq!(back, "None");
+        assert_eq!(rl.style.renderer.class_label_for_value(0.0), None);
+        assert!(rl.set_class_style(&ClassRef::Index(0), Some(Rgba::rgb(1, 2, 3)), None).is_err());
+        assert!(rl.set_class_style(&ClassRef::Other, Some(Rgba::rgb(1, 2, 3)), None).is_err());
+
+        // Values that share a display abbreviation (12000 & 12345 -> "12K", 1.234 & 1.2349 ->
+        // "1.23") keep distinct exact keys and never collide.
+        let r_exact =
+            Raster::new("huc", 4, 1, vec![vec![1.234, 1.2349, 12000.0, 12345.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32")
+                .unwrap();
+        let mut rl_exact = RasterLayer::from_path(r_exact, "huc.tif");
+        rl_exact.style.renderer = RasterRenderer::UniqueValues {
+            band: 0,
+            ramp: Ramp::Harbour,
+            values: vec![
+                (f64::from(1.234f32), Rgba::rgb(10, 10, 10)),
+                (f64::from(1.2349f32), Rgba::rgb(20, 20, 20)),
+                (12000.0, Rgba::rgb(30, 30, 30)),
+                (12345.0, Rgba::rgb(40, 40, 40)),
+            ],
+            class_labels: BTreeMap::new(),
+        };
+        let rows = rl_exact.class_rows();
+        assert_eq!(rows[2].class, ClassRef::Value("12000".into()));
+        assert_eq!(rows[3].class, ClassRef::Value("12345".into()));
+        assert_ne!(rows[0].class, rows[1].class);
+        rl_exact.set_class_style(&rows[0].class, Some(Rgba::rgb(1, 2, 3)), Some("Small A")).unwrap();
+        rl_exact.set_class_style(&rows[1].class, Some(Rgba::rgb(4, 5, 6)), Some("Small B")).unwrap();
+        rl_exact.set_class_style(&rows[2].class, Some(Rgba::rgb(7, 8, 9)), Some("Basin 12000")).unwrap();
+        rl_exact.set_class_style(&rows[3].class, Some(Rgba::rgb(10, 11, 12)), Some("Basin 12345")).unwrap();
+        assert_eq!(rl_exact.style.renderer.class_label_for_value(f64::from(1.234f32)), Some("Small A"));
+        assert_eq!(rl_exact.style.renderer.class_label_for_value(f64::from(1.2349f32)), Some("Small B"));
+        assert_eq!(rl_exact.style.renderer.class_label_for_value(12000.0), Some("Basin 12000"));
+        assert_eq!(rl_exact.style.renderer.class_label_for_value(12345.0), Some("Basin 12345"));
+        let col_exact = Colorizer::new(&rl_exact.style, rl_exact.data.as_ref().unwrap(), None);
+        assert_eq!(col_exact.color(&[12000.0], None), Some([7, 8, 9, 255]));
+        assert_eq!(col_exact.color(&[12345.0], None), Some([10, 11, 12, 255]));
+
+        // Colormap: override colour and label including high palette indices (>= 10_000).
+        let mut pal = vec![[0, 0, 0, 0]; 12346];
+        pal[1] = [10, 100, 10, 255];
+        pal[12000] = [100, 100, 10, 255];
+        pal[12345] = [200, 50, 50, 255];
+        let r_pal =
+            Raster::new("lc", 3, 1, vec![vec![1.0, 12000.0, 12345.0]], gt, Crs::LonLat, None, ColorHint::Palette(pal), "UInt16").unwrap();
+        let mut rl_pal = RasterLayer::from_path(r_pal, "lc.tif");
+        rl_pal.style.renderer = RasterRenderer::colormap();
+        // Unedited Colormap serializes as bare "Colormap" and reads back cleanly.
+        assert_eq!(serde_json::to_string(&rl_pal.style.renderer).unwrap(), r#""Colormap""#);
+        assert_eq!(serde_json::from_str::<RasterRenderer>(r#""Colormap""#).unwrap(), RasterRenderer::colormap());
+
+        let pal_rows = rl_pal.class_rows();
+        assert_eq!(pal_rows[1].class, ClassRef::Value("12000".into()));
+        assert_eq!(pal_rows[2].class, ClassRef::Value("12345".into()));
+        let (pc, pl) = rl_pal.set_class_style(&ClassRef::Value("12000".into()), Some(Rgba::rgb(0x11, 0x22, 0x33)), Some("Soil A")).unwrap();
+        assert_eq!((pc, pl), (Rgba::rgb(0x11, 0x22, 0x33), "Soil A".to_string()));
+        rl_pal.set_class_style(&ClassRef::Value("12345".into()), Some(Rgba::rgb(0x44, 0x55, 0x66)), Some("Soil B")).unwrap();
+        let col_pal = Colorizer::new(&rl_pal.style, rl_pal.data.as_ref().unwrap(), None);
+        assert_eq!(col_pal.color(&[12000.0], None), Some([0x11, 0x22, 0x33, 255]));
+        assert_eq!(col_pal.color(&[12345.0], None), Some([0x44, 0x55, 0x66, 255]));
+        assert_eq!(rl_pal.legend()[1], RasterLegend::Class { color: Rgba::rgb(0x11, 0x22, 0x33), label: "Soil A".into() });
+        assert_eq!(rl_pal.legend()[2], RasterLegend::Class { color: Rgba::rgb(0x44, 0x55, 0x66), label: "Soil B".into() });
+        assert!(rl_pal.set_class_style(&ClassRef::Value("99999".into()), Some(Rgba::rgb(1, 2, 3)), None).is_err());
+
+        // Edited Colormap round-trips through JSON.
+        let edited_json = serde_json::to_string(&rl_pal.style).unwrap();
+        assert!(edited_json.contains("class_labels") && edited_json.contains("class_colors"), "{edited_json}");
+        let back: RasterStyle = serde_json::from_str(&edited_json).unwrap();
+        assert_eq!(back, rl_pal.style);
+
+        // Observed transparent Colormap entries remain editable in `class_rows()` while display
+        // legends still omit transparent entries until overridden with an opaque colour.
+        let trans_pal = vec![[0, 0, 0, 0], [10, 100, 10, 255]];
+        let r_trans =
+            Raster::new("trans", 2, 1, vec![vec![0.0, 1.0]], gt, Crs::LonLat, None, ColorHint::Palette(trans_pal), "UInt8").unwrap();
+        let mut rl_trans = RasterLayer::from_path(r_trans, "trans.tif");
+        rl_trans.style.renderer = RasterRenderer::colormap();
+        let trans_rows = rl_trans.class_rows();
+        assert_eq!(trans_rows.len(), 2);
+        assert_eq!(trans_rows[0].class, ClassRef::Value("0".into()));
+        assert_eq!(trans_rows[0].color, Rgba([0, 0, 0, 0]));
+        assert_eq!(rl_trans.legend().len(), 1, "display legend still omits transparent class 0");
+        rl_trans.set_class_style(&ClassRef::Value("0".into()), Some(Rgba::rgb(255, 0, 0)), Some("Background")).unwrap();
+        assert_eq!(rl_trans.legend().len(), 2, "overriding class 0 to opaque shows it in legend");
+
+        // Colormap with >256 distinct values (stats.categories == None): without a mask,
+        // `class_rows_limited(MAX_UNIQUE_VALUES)` returns a bounded editable list of palette
+        // entries plus the omitted count; once masked down to 1..=5, it returns only the 5
+        // observed classes matching `legend_classes(false)`.
+        let many_pal: Vec<[u8; 4]> = (0..300usize).map(|i| [(i % 256) as u8, 120, 200, 255]).collect();
+        let many_vals: Vec<f32> = (0..300u16).map(f32::from).collect();
+        let r_many = Raster::new("many", 300, 1, vec![many_vals], gt, Crs::LonLat, None, ColorHint::Palette(many_pal), "UInt16").unwrap();
+        assert!(r_many.bands[0].stats.categories.is_none());
+        let mut rl_many = RasterLayer::from_path(r_many, "many.tif");
+        rl_many.style.renderer = RasterRenderer::colormap();
+        let (unmasked_rows, unmasked_omitted) = rl_many.class_rows_limited(MAX_UNIQUE_VALUES);
+        assert_eq!(unmasked_rows.len(), MAX_UNIQUE_VALUES);
+        assert_eq!(unmasked_omitted, 300 - MAX_UNIQUE_VALUES);
+        assert_eq!(unmasked_rows[0].class, ClassRef::Value("0".into()));
+        assert_eq!(unmasked_rows[MAX_UNIQUE_VALUES - 1].class, ClassRef::Value((MAX_UNIQUE_VALUES - 1).to_string()));
+        rl_many.set_class_style(&ClassRef::Value("0".into()), Some(Rgba::rgb(9, 8, 7)), Some("Zero")).unwrap();
+        let (edited_rows, edited_omitted) = rl_many.class_rows_limited(MAX_UNIQUE_VALUES);
+        assert_eq!(edited_omitted, 300 - MAX_UNIQUE_VALUES);
+        assert_eq!(edited_rows[0].color, Rgba::rgb(9, 8, 7));
+        assert_eq!(edited_rows[0].label, "Zero");
+        rl_many.style.mask = RasterMask { min: Some(1.0), max: Some(5.0), inside: false, values: Vec::new() };
+        let (masked_rows, masked_omitted) = rl_many.class_rows_limited(MAX_UNIQUE_VALUES);
+        assert_eq!(masked_omitted, 0);
+        assert_eq!(
+            masked_rows.iter().map(|row| row.class.clone()).collect::<Vec<_>>(),
+            (1..=5).map(|i| ClassRef::Value(i.to_string())).collect::<Vec<_>>()
+        );
+        assert_eq!(masked_rows.len(), rl_many.legend_classes(false).unwrap().len());
+
+        // Classify: override colour and label by index; set_ramp clears colours but keeps labels.
+        let r_dem = Raster::new("dem", 4, 1, vec![vec![0.0, 10.0, 20.0, 30.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut rl_dem = RasterLayer::from_path(r_dem, "dem.tif");
+        rl_dem.style.renderer = classify(rl_dem.data.as_ref().unwrap(), 0, 3, ClassMethod::EqualInterval, Ramp::Ember);
+        let (cc, cl) = rl_dem.set_class_style(&ClassRef::Index(1), Some(Rgba::rgb(0xAA, 0xBB, 0xCC)), Some("Mid")).unwrap();
+        assert_eq!((cc, cl), (Rgba::rgb(0xAA, 0xBB, 0xCC), "Mid".to_string()));
+        let col_dem = Colorizer::new(&rl_dem.style, rl_dem.data.as_ref().unwrap(), None);
+        assert_eq!(col_dem.color(&[15.0], None), Some([0xAA, 0xBB, 0xCC, 255]));
+        assert_eq!(rl_dem.legend()[1], RasterLegend::Class { color: Rgba::rgb(0xAA, 0xBB, 0xCC), label: "Mid".into() });
+        rl_dem.style.set_ramp(Ramp::Forest);
+        assert_eq!(rl_dem.style.renderer.classify_color(1), Some(Ramp::Forest.pick(1, 3)));
+        assert_eq!(rl_dem.style.renderer.class_label_for_index(1), Some("Mid"), "a new colour scheme keeps labels");
+
+        // Clean style serializes without class_labels or class_colors.
+        let clean = RasterStyle::default_for(rl_dem.data.as_ref().unwrap());
+        let clean_json = serde_json::to_string(&clean).unwrap();
+        assert!(!clean_json.contains("class_labels") && !clean_json.contains("class_colors"), "{clean_json}");
     }
 }

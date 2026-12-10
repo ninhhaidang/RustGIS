@@ -847,17 +847,77 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
     assert_eq!((ramp.pick(0, 3), ramp.pick(2, 3)), (Rgba::rgb(255, 0, 0), Rgba::rgb(0, 0, 255)));
     assert_eq!((r.mask.min, r.mask.max), (Some(400.0), Some(600.0)));
 
-    // Exact and paletted: a colour per value, sorted.
+    // Exact and paletted: a colour per value, sorted; class labels are kept (#889).
     for renderer in [
         r##"<rasterrenderer type="singlebandpseudocolor" band="1"><rastershader><colorrampshader colorRampType="EXACT">
-            <item value="7" color="#00ff00"/><item value="3" color="#ff0000"/></colorrampshader></rastershader></rasterrenderer>"##,
-        r##"<rasterrenderer type="paletted" band="1"><colorPalette><paletteEntry value="7" color="#00ff00" alpha="255"/><paletteEntry value="3" color="#ff0000" alpha="255"/></colorPalette></rasterrenderer>"##,
+            <item value="7" color="#00ff00" label="Forest"/><item value="3" color="#ff0000" label="Water"/></colorrampshader></rastershader></rasterrenderer>"##,
+        r##"<rasterrenderer type="paletted" band="1"><colorPalette><paletteEntry value="7" color="#00ff00" alpha="255" label="Forest"/><paletteEntry value="3" color="#ff0000" alpha="255" label="Water"/></colorPalette></rasterrenderer>"##,
     ] {
-        let (s, _) = read(renderer, "");
+        let (s, report) = read(renderer, "");
         let r = s.raster.unwrap();
         let RasterRenderer::UniqueValues { band: 0, values, .. } = &r.renderer else { panic!("{:?}", r.renderer) };
         assert_eq!(values, &[(3.0, Rgba::rgb(255, 0, 0)), (7.0, Rgba::rgb(0, 255, 0))]);
+        assert_eq!(r.renderer.class_label_for_value(3.0), Some("Water"));
+        assert_eq!(r.renderer.class_label_for_value(7.0), Some("Forest"));
+        assert!(report.notes.is_empty(), "clean labels give no notice: {:?}", report.notes);
     }
+
+    // Interpolated ramps drop custom labels with a notice, while default numeric labels give none;
+    // discrete, exact and paletted labels past MAX_LABEL are cut and reported with ChangedCut.
+    let (s, report) = read(
+        r##"<rasterrenderer type="singlebandpseudocolor" band="1"><rastershader><colorrampshader colorRampType="INTERPOLATED">
+            <item value="0" color="#000000" label="Sea level"/><item value="100" color="#ffffff" label="Peak"/></colorrampshader></rastershader></rasterrenderer>"##,
+        "",
+    );
+    assert!(matches!(s.raster.unwrap().renderer, RasterRenderer::Stretch { .. }));
+    assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+    assert_eq!(report.notes[0].kind, NoteKind::Skipped);
+    assert!(report.notes[0].text.contains("2 interpolated colour ramp label"), "{:?}", report.notes);
+
+    let long = "a".repeat(crate::symbology::MAX_LABEL + 25);
+    let ok_len = "b".repeat(crate::symbology::MAX_LABEL);
+    for (name, xml) in [
+        (
+            "EXACT",
+            format!(
+                r##"<rasterrenderer type="singlebandpseudocolor" band="1"><rastershader><colorrampshader colorRampType="EXACT">
+                <item value="1" color="#ff0000" label="{long}"/><item value="2" color="#00ff00" label="{ok_len}"/></colorrampshader></rastershader></rasterrenderer>"##
+            ),
+        ),
+        (
+            "DISCRETE",
+            format!(
+                r##"<rasterrenderer type="singlebandpseudocolor" band="1"><rastershader><colorrampshader colorRampType="DISCRETE">
+                <item value="10" color="#ff0000" label="{long}"/><item value="20" color="#00ff00" label="{ok_len}"/></colorrampshader></rastershader></rasterrenderer>"##
+            ),
+        ),
+        (
+            "paletted",
+            format!(
+                r##"<rasterrenderer type="paletted" band="1"><colorPalette><paletteEntry value="1" color="#ff0000" alpha="255" label="{long}"/><paletteEntry value="2" color="#00ff00" alpha="255" label="{ok_len}"/></colorPalette></rasterrenderer>"##
+            ),
+        ),
+    ] {
+        let (s, report) = read(&xml, "");
+        let r = s.raster.unwrap();
+        let kept = match &r.renderer {
+            RasterRenderer::UniqueValues { .. } => r.renderer.class_label_for_value(1.0).unwrap(),
+            RasterRenderer::Classify { .. } => r.renderer.class_label_for_index(0).unwrap(),
+            other => panic!("{name}: unexpected {other:?}"),
+        };
+        assert_eq!(kept.chars().count(), crate::symbology::MAX_LABEL, "{name}");
+        assert_eq!(report.notes.len(), 1, "{name}: {:?}", report.notes);
+        assert_eq!(report.notes[0].loss, Some(rustgis_data::loss::LossCode::ChangedCut), "{name}: {:?}", report.notes);
+        assert!(report.notes[0].text.contains("1 raster class label(s) cut"), "{name}: {:?}", report.notes);
+    }
+    let (_, clean_discrete) = read(
+        &format!(
+            r##"<rasterrenderer type="singlebandpseudocolor" band="1"><rastershader><colorrampshader colorRampType="DISCRETE">
+            <item value="10" color="#ff0000" label="{ok_len}"/></colorrampshader></rastershader></rasterrenderer>"##
+        ),
+        "",
+    );
+    assert!(clean_discrete.notes.is_empty(), "labels within MAX_LABEL give no notice: {:?}", clean_discrete.notes);
 
     // Grey: black to white, stretched to its enhancement's bounds; a value made transparent and
     // a user no-data value hide those values.

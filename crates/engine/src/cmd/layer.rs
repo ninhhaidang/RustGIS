@@ -236,9 +236,9 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?}"#)
         .when(need_layer),
         C::new("layer.classStyle", "Class Style", "Style › Drawing", class_style).roles(&[]).effects(crate::policy::Effects::NONE).atomic()
-            .when(need_feature_layer)
+            .when(need_layer)
             .params(
-                r##"{"layer"?, "value"?: text|number (a Unique Values class), "create"?: bool (with field: append a missing value with an automatic colour, preserving existing classes; at most 64), "field"?: text (with create: a loaded field; Single Symbol becomes Unique Values, other renderers must already class this field), "index"?: number (a Graduated Colors class, 0 = the lowest), "other"?: true (Unique Values' <all other values>), "color"?: "#RRGGBB" (preserves polygon translucency, minimum alpha 150)|"#RRGGBBAA" (sets alpha exactly), "outline"?: "#RRGGBB"|"#RRGGBBAA", "label"?: text (the legend label; "" goes back to the value or range)}"##,
+                r##"{"layer"?, "value"?: text|number (a Unique Values or raster Colormap class), "create"?: bool (feature layers, with field: append a missing value with an automatic colour, preserving existing classes; at most 64), "field"?: text (feature layers, with create: a loaded field; Single Symbol becomes Unique Values, other renderers must already class this field), "index"?: number (a Graduated Colors or raster Classify class, 0 = the lowest), "other"?: true (feature Unique Values' <all other values>), "color"?: "#RRGGBB" (preserves polygon translucency, minimum alpha 150; opaque on rasters)|"#RRGGBBAA" (sets alpha exactly), "outline"?: "#RRGGBB"|"#RRGGBBAA" (feature layers), "label"?: text (the legend label; "" goes back to the source class name, value or range)}"##,
             ),
         C::new("layer.groupClasses", "Group Classes", "Style › Drawing", group_classes).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_feature_layer)
@@ -10069,9 +10069,9 @@ pub(super) fn ensure_unique_class(l: &mut rustgis_map::Layer, field: &str, value
     Ok(())
 }
 
-/// `layer.classStyle`: one class's colour, outline colour and legend label (#314).
+/// `layer.classStyle`: one class's colour, outline colour and legend label (#314, #889).
 fn class_style(s: &mut Session, p: &Value) -> CmdResult {
-    let class = class_ref(p)?.ok_or("name one class: value (Unique Values), index (Graduated Colors) or other: true")?;
+    let class = class_ref(p)?.ok_or("name one class: value (Unique Values/Colormap), index (Graduated Colors/Classify) or other: true")?;
     let label = match p.get("label") {
         None => None,
         Some(Value::String(t)) => Some(t.clone()),
@@ -10090,13 +10090,37 @@ fn class_style(s: &mut Session, p: &Value) -> CmdResult {
         Some(Value::Bool(create)) => *create,
         Some(_) => return Err("create must be true or false".into()),
     };
+    let id = s.layer_id(p)?;
+    if s.map().layer(id).is_some_and(rustgis_map::Layer::is_raster) {
+        if create || p.get("field").is_some_and(|v| !v.is_null()) {
+            return Err("create and field are for feature layers, not rasters".into());
+        }
+        if style.outline.is_some() {
+            return Err("outline is for feature layers, not rasters".into());
+        }
+        if style.color.is_none() && style.label.is_none() {
+            return Err("nothing to change: give a color or a label".into());
+        }
+        let raster_class = match (&class, p.get("value")) {
+            (ClassRef::Value(_), Some(Value::Number(n))) => ClassRef::Value(
+                n.as_i64()
+                    .map(|i| i.to_string())
+                    .or_else(|| n.as_f64().filter(|x| x.is_finite()).map(rustgis_map::RasterRenderer::exact_value_key))
+                    .unwrap_or_else(|| n.to_string()),
+            ),
+            _ => class,
+        };
+        let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+        let rl = l.raster.as_mut().ok_or("not a raster layer")?;
+        let (color, label) = rl.set_class_style(&raster_class, style.color, style.label.as_deref())?;
+        return Ok(json!({"label": label, "color": color.hex()}));
+    }
     if p.get("field").is_some_and(|v| !v.is_null()) && !create {
         return Err("field requires create: true; ordinary class styling uses the renderer's existing field".into());
     }
     if style == ClassStyle::default() && !create {
         return Err("nothing to change: give a color, an outline or a label".into());
     }
-    let id = s.layer_id(p)?;
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let g = l.geometry_type();
     if create {

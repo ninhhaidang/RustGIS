@@ -6120,7 +6120,7 @@ fn raster_renderer_icon(r: &RasterRenderer) -> &'static str {
         RasterRenderer::Rgb { .. } => "rgb",
         RasterRenderer::Classify { .. } => "classify",
         RasterRenderer::UniqueValues { .. } => "unique",
-        RasterRenderer::Colormap => "raster_layer",
+        RasterRenderer::Colormap { .. } => "raster_layer",
         RasterRenderer::ShadedRelief { .. } => "relief",
     }
 }

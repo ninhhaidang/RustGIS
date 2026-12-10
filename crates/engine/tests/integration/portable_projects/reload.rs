@@ -723,7 +723,7 @@ fn raster_reload_requires_the_palette_used_by_a_saved_colormap() {
     s.run("layer.addData", &json!({"path": path})).unwrap();
     let id = s.active_layer.unwrap();
     let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
-    assert!(matches!(raster.style.renderer, RasterRenderer::Colormap));
+    assert!(matches!(raster.style.renderer, RasterRenderer::Colormap { .. }));
     let data = Arc::clone(raster.data.as_ref().unwrap());
     std::fs::write(&path, example_with(&Example { size: 300, tile: 128, classes: true, no_table: true, ..Example::default() })).unwrap();
     reject_reload(&mut s, id, "palette");

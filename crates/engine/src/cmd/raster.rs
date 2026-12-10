@@ -1978,20 +1978,67 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                 if method == ClassMethod::Manual {
                     return Err("manual breaks are for Graduated Colors; a raster's classes are worked out".into());
                 }
-                let ramp = ramp.or(cur_ramp.filter(|r| !r.is_qualitative())).unwrap_or(Ramp::Ember);
-                classify_masked(r, bi, classes, method, ramp, &rl.style.mask)
+                // Left out, a Classify keeps its own ramp, even a qualitative one, so applying it
+                // again on the same breaks keeps the colours set by hand.
+                let keep_ramp = matches!(rl.style.renderer, RasterRenderer::Classify { .. }).then(|| cur_ramp.clone()).flatten();
+                let ramp = ramp.or(keep_ramp).or(cur_ramp.filter(|r| !r.is_qualitative())).unwrap_or(Ramp::Ember);
+                let mut next = classify_masked(r, bi, classes, method, ramp, &rl.style.mask);
+                if let (
+                    RasterRenderer::Classify {
+                        band: ob, breaks: obr, ramp: or, class_labels: old_labels, class_colors: old_colors, ..
+                    },
+                    RasterRenderer::Classify { band: nb, breaks: nbr, ramp: nr, class_labels, class_colors, .. },
+                ) = (&rl.style.renderer, &mut next)
+                    && ob == nb
+                    && obr == nbr
+                {
+                    *class_labels = old_labels.iter().filter(|&(k, _)| *k < nbr.len()).map(|(&k, v)| (k, v.clone())).collect();
+                    if or == nr {
+                        *class_colors = old_colors.iter().filter(|&(k, _)| *k < nbr.len()).map(|(&k, &v)| (k, v)).collect();
+                    }
+                }
+                next
             }
             "unique" | "uniquevalues" => {
                 if r.bands.get(bi).and_then(|b| b.stats.categories.as_ref()).is_none() {
                     return Err("Unique Values needs whole-number pixels with at most 256 distinct values".into());
                 }
-                unique_values(r, bi, ramp.unwrap_or(Ramp::Harbour))
+                let keep_ramp = matches!(rl.style.renderer, RasterRenderer::UniqueValues { .. }).then_some(cur_ramp).flatten();
+                let mut next = unique_values(r, bi, ramp.or(keep_ramp).unwrap_or(Ramp::Harbour));
+                if let (
+                    RasterRenderer::UniqueValues { band: ob, ramp: or, values: old_values, class_labels: old_labels },
+                    RasterRenderer::UniqueValues { band: nb, ramp: nr, values, class_labels },
+                ) = (&rl.style.renderer, &mut next)
+                    && ob == nb
+                {
+                    let old_colors: std::collections::HashMap<String, rustgis_map::Rgba> = if or == nr {
+                        old_values.iter().map(|(v, c)| (RasterRenderer::exact_value_key(*v), *c)).collect()
+                    } else {
+                        std::collections::HashMap::new()
+                    };
+                    for (v, c) in values.iter_mut() {
+                        let key = RasterRenderer::exact_value_key(*v);
+                        if let Some(&old_c) = old_colors.get(&key) {
+                            *c = old_c;
+                        }
+                        if let Some(label) = old_labels.get(&key) {
+                            class_labels.insert(key, label.clone());
+                        }
+                    }
+                }
+                next
             }
             "colormap" => {
-                if !matches!(r.color, raster::ColorHint::Palette(_)) {
+                let raster::ColorHint::Palette(palette) = &r.color else {
                     return Err("the raster has no colour table".into());
+                };
+                match &rl.style.renderer {
+                    RasterRenderer::Colormap { class_labels, class_colors } => RasterRenderer::Colormap {
+                        class_labels: class_labels.iter().filter(|&(k, _)| *k < palette.len()).map(|(&k, v)| (k, v.clone())).collect(),
+                        class_colors: class_colors.iter().filter(|&(k, _)| *k < palette.len()).map(|(&k, &v)| (k, v)).collect(),
+                    },
+                    _ => RasterRenderer::colormap(),
                 }
-                RasterRenderer::Colormap
             }
             "shadedrelief" | "hillshade" => {
                 // Left out, a Shaded Relief keeps its own shadows (and their softness), sky, fill
@@ -2083,7 +2130,10 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
             }
             other => return Err(format!("unknown raster symbology '{other}'")),
         };
-        if matches!(rl.style.renderer, RasterRenderer::Colormap | RasterRenderer::UniqueValues { .. } | RasterRenderer::Classify { .. }) {
+        if matches!(
+            rl.style.renderer,
+            RasterRenderer::Colormap { .. } | RasterRenderer::UniqueValues { .. } | RasterRenderer::Classify { .. }
+        ) {
             rl.style.stretch = Stretch::None;
         } else if rl.style.stretch == Stretch::None && r.data_type != "UInt8" {
             rl.style.stretch = Stretch::default();
@@ -2707,11 +2757,18 @@ fn mask(s: &mut Session, p: &Value) -> CmdResult {
         }
         // Class breaks worked out from the pixels shown are worked out again; breaks edited by
         // hand are kept.
-        if let RasterRenderer::Classify { band, method, ramp, breaks, classes } = &rl.style.renderer {
+        if let RasterRenderer::Classify { band, method, ramp, breaks, classes, class_labels, class_colors } = &rl.style.renderer {
             let n = if *classes > 0 { *classes } else { breaks.len().max(1) };
             let auto = classify_masked(r, *band, n, *method, ramp.clone(), &rl.style.mask);
             if matches!(&auto, RasterRenderer::Classify { breaks: b, .. } if b == breaks) {
-                rl.style.renderer = classify_masked(r, *band, n, *method, ramp.clone(), &m);
+                let mut next = classify_masked(r, *band, n, *method, ramp.clone(), &m);
+                if let RasterRenderer::Classify { breaks: nb, class_labels: nl, class_colors: nc, .. } = &mut next
+                    && nb == breaks
+                {
+                    *nl = class_labels.clone();
+                    *nc = class_colors.clone();
+                }
+                rl.style.renderer = next;
             }
         }
         rl.style.mask = m;

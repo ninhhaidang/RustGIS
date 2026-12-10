@@ -297,18 +297,21 @@ For raster renderers and band stretches, see [Rasters](data.md#rasters).
 
 ### Edit a class
 
-With Unique Values or Graduated Colors, each class in the Symbology pane's list has a colour button
-and a legend label. Pick a colour and opacity to give that class its own. Type a label to show in the Layers
-pane and in layout legends instead of the value or range (for example `High income` for
-`1. High income: OECD`); clear it to show the value again. `<all other values>` can be edited the
-same way. The list shows up to 1,000 classes. A style imported with more says below the list how many
-it leaves out: the list's limit doesn't change how they're drawn, and `layer.classStyle` edits them,
-a Unique Values class by its `value` (a value listed twice is drawn, and edited, as its first class)
-and a Graduated Colors class by its `index`. Applying the symbology again on the same field keeps
-the colours, outlines and labels you set by hand on the classes that are still there (the others
-take the scheme's colours again); picking another colour scheme recolours every class but keeps the
-labels. A Graduated Colors class keeps its colour and label while its range stays the same. By
-command:
+With Unique Values or Graduated Colors — and on rasters drawn with Unique Values, Colormap or
+Classify — each class in the Symbology pane's list has a colour button and a legend label. Pick a
+colour and opacity to give that class its own. Type a label to show in the Layers pane and in
+layout legends instead of the value or range (for example `High income` for
+`1. High income: OECD`, or `Low` for raster value `2`); clear it to show the value again. On
+vector layers `<all other values>` can be edited the same way. The list shows up to 1,000 classes
+(256 on rasters). A style imported with more says below the list how many it leaves out: the list's
+limit doesn't change how they're drawn, and `layer.classStyle` edits them, a Unique Values or
+raster Colormap class by its `value` (exact pixel value or palette index; a vector value listed
+twice is drawn, and edited, as its first class) and a Graduated Colors or raster Classify class by
+its `index`. Applying the symbology again on the same field or band keeps the colours, outlines and
+labels you set by hand on the classes that are still there (the others take the scheme's colours
+again); picking another colour scheme recolours every class but keeps the labels. A Graduated
+Colors or raster Classify class keeps its label while its breaks stay the same, and keeps its colour
+while its breaks and colour scheme stay the same. By command:
 
 ```text
 layer.classStyle={"layer":"Countries","value":"1. High income: OECD","color":"#2E6B4F","label":"High income"}
@@ -316,6 +319,8 @@ layer.classStyle={"layer":"Countries","index":0,"label":"Under 1 million"}
 layer.classStyle={"layer":"Countries","index":0,"color":"#2E6B4FFF"}
 layer.classStyle={"layer":"Countries","other":true,"label":"No data"}
 layer.classStyle={"layer":"Countries","field":"income_grp","value":"New category","create":true}
+layer.classStyle={"layer":"Hazard","value":"2","color":"#FFAA00","label":"Low"}
+layer.classStyle={"layer":"Elevation","index":0,"color":"#2B83BA","label":"Lowland"}
 edit.setValue={"layer":"Annotations","row":0,"field":"class","value":"truck","classStyle":true}
 ```
 

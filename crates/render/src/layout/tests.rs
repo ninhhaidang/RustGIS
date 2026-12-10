@@ -3922,7 +3922,7 @@ fn classes_map(n: u8) -> Map {
     let mut r = Raster::new("lc", u32::from(n), 1, vec![data], gt, Crs::LonLat, None, ColorHint::Palette(palette), "UInt8").unwrap();
     r.bands[0].classes = vec![String::new(), "Forest".into()];
     let mut rl = rustgis_map::raster::RasterLayer::from_path(r, "lc.tif");
-    rl.style.renderer = rustgis_map::raster::RasterRenderer::Colormap;
+    rl.style.renderer = rustgis_map::raster::RasterRenderer::colormap();
     let mut map = Map::new("m");
     map.add_raster("Land cover", rl);
     map
@@ -6219,8 +6219,15 @@ fn colorbars_draw_the_raster_colour_scale() {
 
     // Classes draw as steps, one colour each.
     let breaks = vec![24.0, 49.0, 74.0, 99.0];
-    let classify =
-        RasterRenderer::Classify { band: 0, method: rustgis_map::ClassMethod::EqualInterval, ramp: ramp.clone(), breaks, classes: 4 };
+    let classify = RasterRenderer::Classify {
+        band: 0,
+        method: rustgis_map::ClassMethod::EqualInterval,
+        ramp: ramp.clone(),
+        breaks,
+        classes: 4,
+        class_labels: Default::default(),
+        class_colors: Default::default(),
+    };
     let classes = ramp_map(classify, Stretch::MinMax);
     // Named: a colorbar with no layer leaves a raster drawn by classes to the legend (#1679).
     assert!(rustgis_map::layout::colorbar_layer(&classes, None).is_none());

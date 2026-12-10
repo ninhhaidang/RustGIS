@@ -570,7 +570,7 @@ fn a_publication_legend_does_not_wait_for_a_layer_it_leaves_out() {
     let address = format!("http://{}/depth.tif", host.local_addr().unwrap());
     let mut raster = rustgis_map::raster::RasterLayer::opening_in_place(address);
     // Drawn by classes, so the legend would list it.
-    raster.style.renderer = rustgis_map::raster::RasterRenderer::Colormap;
+    raster.style.renderer = rustgis_map::raster::RasterRenderer::colormap();
     s.map_mut().add_raster("Depth".to_string(), raster);
     let mut said = |legend: Value| {
         let p = json!({"profile": "a4-portrait", "extent": [0, 0, 10, 10], "colorbar": "none", "legend": legend});
@@ -593,7 +593,7 @@ fn a_publication_legend_is_sized_while_only_a_layer_it_leaves_out_reads() {
     let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/depth.tif", host.local_addr().unwrap());
     let mut raster = rustgis_map::raster::RasterLayer::opening_in_place(address);
-    raster.style.renderer = rustgis_map::raster::RasterRenderer::Colormap;
+    raster.style.renderer = rustgis_map::raster::RasterRenderer::colormap();
     s.map_mut().add_raster("Depth".to_string(), raster);
     let mut said = |legend: Value| {
         let p = json!({"profile": "a4-portrait", "extent": [0, 0, 10, 10], "colorbar": "none", "legend": legend});
@@ -659,7 +659,7 @@ fn a_publication_legend_has_a_fixed_size_for_a_listed_raster_that_failed() {
     s.run("layer.addData", &json!({"path": points.display().to_string()})).unwrap();
     // A classified raster whose read failed: no pixels, so none of its classes.
     let mut raster = rustgis_map::raster::RasterLayer::unread_in_place("https://example.invalid/soil.tif");
-    raster.style.renderer = rustgis_map::raster::RasterRenderer::Colormap;
+    raster.style.renderer = rustgis_map::raster::RasterRenderer::colormap();
     raster.fail("the host is gone");
     s.map_mut().add_raster("Soil".to_string(), raster);
     let mut said = |legend: Value| {
@@ -704,7 +704,7 @@ fn a_publication_without_a_legend_still_waits_for_a_layer_before_moving_the_map(
     let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/depth.tif", host.local_addr().unwrap());
     let mut raster = rustgis_map::raster::RasterLayer::opening_in_place(address);
-    raster.style.renderer = rustgis_map::raster::RasterRenderer::Colormap;
+    raster.style.renderer = rustgis_map::raster::RasterRenderer::colormap();
     s.map_mut().add_raster("Depth".to_string(), raster);
     // The land over the ramp, which keeps its colorbar from under it.
     s.run("layer.move", &json!({"layer": name, "to": 0})).unwrap();
@@ -738,7 +738,7 @@ fn a_publication_legend_says_nothing_of_a_raster_it_does_not_key() {
     let r = Raster::new("many", 20, 20, vec![z], gt, Crs::LonLat, None, ColorHint::Palette(vec![[0, 0, 0, 255]; 400]), "UInt16").unwrap();
     let bytes = geotiff::write(&r, 0).unwrap();
     let mut layer = rustgis_map::RasterLayer::from_bytes(r, "many.tif".to_string(), bytes);
-    layer.style.renderer = rustgis_map::RasterRenderer::Colormap;
+    layer.style.renderer = rustgis_map::RasterRenderer::colormap();
     crate::cmd::raster::add_raster(&mut s, "many", layer).unwrap();
     let mut said = |legend: Value| {
         let p = json!({"profile": "a4-portrait", "extent": [0, 0, 10, 10], "legend": legend});

@@ -1558,7 +1558,8 @@ pub(crate) fn output_layer(r: Raster) -> Result<(String, rustgis_map::raster::Ra
     if !named.is_empty() && named.len() <= rustgis_map::raster::MAX_UNIQUE_VALUES {
         let ramp = rustgis_map::color::Ramp::Viridis;
         let values = named.iter().enumerate().map(|(k, v)| (*v, ramp.pick(k, named.len()))).collect();
-        layer.style.renderer = rustgis_map::raster::RasterRenderer::UniqueValues { band: 0, ramp, values };
+        layer.style.renderer =
+            rustgis_map::raster::RasterRenderer::UniqueValues { band: 0, ramp, values, class_labels: Default::default() };
         layer.style.stretch = rustgis_map::raster::Stretch::None;
         layer.style.resampling = rustgis_map::raster::Resampling::Nearest;
     }

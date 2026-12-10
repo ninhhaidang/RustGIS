@@ -2584,6 +2584,12 @@ fn sets_generalize(layer: &Layer) -> bool {
         .is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { generalize, .. } if *generalize != 0.0))
 }
 
+/// Whether a raster layer holds hand-edited class labels or colour overrides (#889): an older
+/// reader would drop them on load and save the layer again without them.
+fn sets_raster_class_style(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| r.style.renderer.has_class_overrides())
+}
+
 /// Whether a layer is a window of a Zarr variable following the time slider (#1720): an older
 /// reader would drop the window and read the whole map at each step.
 fn zarr_window(layer: &Layer) -> bool {
@@ -2768,6 +2774,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_terrain_type(layer), "shaded-relief-terrain-type"),
         (sets_flats(layer), "shaded-relief-flats"),
         (sets_generalize(layer), "shaded-relief-generalize"),
+        (sets_raster_class_style(layer), "raster-class-style"),
         (colours_light(layer), "shaded-relief-light-color"),
         (sets_tone_curve(layer), "raster-tone-curve"),
         (sets_adapt(layer), "shaded-relief-adapt"),
@@ -2850,6 +2857,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut clustered = false;
     let mut displacing = false;
     let mut texture = false;
+    let mut raster_class_style = false;
     for map in maps {
         style_file |= map.tiles.iter().any(|t| t.kind == rustgis_map::tiles::TileKind::Style && t.local_file().is_some());
         offline_area_id |= map.offline_area_id.is_some();
@@ -2897,6 +2905,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         terrain_type |= map.layers.iter().any(sets_terrain_type);
         flats |= map.layers.iter().any(sets_flats);
         generalize |= map.layers.iter().any(sets_generalize);
+        raster_class_style |= map.layers.iter().any(sets_raster_class_style);
         light_color |= map.layers.iter().any(colours_light);
         tone_curve |= map.layers.iter().any(sets_tone_curve);
         adapt |= map.layers.iter().any(sets_adapt);
@@ -2941,6 +2950,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (terrain_type, "shaded-relief-terrain-type"),
         (flats, "shaded-relief-flats"),
         (generalize, "shaded-relief-generalize"),
+        (raster_class_style, "raster-class-style"),
         (light_color, "shaded-relief-light-color"),
         (tone_curve, "raster-tone-curve"),
         (adapt, "shaded-relief-adapt"),
@@ -3627,6 +3637,7 @@ mod tests {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_texture.rgis")).unwrap()
             }
             "raster-tone-curve" if wanted => Project::from_json(include_str!("../../../schema/fixtures/raster_tone_curve.rgis")).unwrap(),
+            "raster-class-style" if wanted => Project::from_json(include_str!("../../../schema/fixtures/raster_class_style.rgis")).unwrap(),
             "shaded-relief-adapt" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_adapt.rgis")).unwrap()
             }
@@ -3711,6 +3722,7 @@ mod tests {
             "shaded-relief-generalize",
             "shaded-relief-texture",
             "raster-tone-curve",
+            "raster-class-style",
             "shaded-relief-adapt",
             "layout-legend-patch-size",
             "layout-legend-patch-shape",

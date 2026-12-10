@@ -207,7 +207,7 @@ fn colormap_repair_refuses_a_raster_without_a_palette_without_losing_style_or_da
     let mut pixels = rustgis_engine::data::raster::read_path(&original).unwrap();
     pixels.color = ColorHint::Palette(vec![[0, 0, 0, 255], [30, 120, 240, 255]]);
     let mut raster = RasterLayer::from_path(pixels, original.to_str().unwrap());
-    assert!(matches!(raster.style.renderer, RasterRenderer::Colormap));
+    assert!(matches!(raster.style.renderer, RasterRenderer::Colormap { .. }));
     raster.style.mask.values = vec![0.0];
     raster.style.mask.min = Some(1.0);
     raster.style.mask.max = Some(12.0);

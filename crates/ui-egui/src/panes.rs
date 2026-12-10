@@ -5921,18 +5921,307 @@ fn raster_default_buttons(app: &mut RustGisApp, ui: &mut Ui, style: &RasterStyle
     });
 }
 
-/// Where a class colour being dragged in the Symbology pane's picker waits (#314).
-const CLASS_COLOR_DRAG: &str = "class_color_drag";
+/// Lower and upper bounds (as `f64::to_bits`) of one `Classify` raster class.
+fn classify_class_bounds(rl: &rustgis_engine::map::RasterLayer, band: usize, breaks: &[f64], index: usize) -> Option<(u64, u64)> {
+    let hi = *breaks.get(index)?;
+    let lo = if index == 0 {
+        let masked = rl.masked_stats();
+        masked
+            .as_ref()
+            .and_then(|m| m.first())
+            .or_else(|| rl.data.as_ref().and_then(|r| r.bands.get(band)).map(|b| &b.stats))
+            .map(|s| s.min)
+            .unwrap_or(0.0)
+    } else {
+        *breaks.get(index - 1)?
+    };
+    Some((lo.to_bits(), hi.to_bits()))
+}
 
-/// A class colour being dragged: it previews in the project, and when the pointer is let go
-/// `finish_class_color_drag` puts `before` back and runs `params` (a layer.classStyle) once, so a
-/// colour pick is one undo step holding the pre-drag renderer (as `live_drag` does for the
-/// ribbon's sliders).
+/// The pre-drag colour of one raster class, restored on release without touching unrelated edits
+/// (such as labels set via an external command) made while the picker was held.
+#[derive(Clone, PartialEq)]
+enum RasterClassColorBefore {
+    UniqueValue {
+        band: usize,
+        key: String,
+        color: rustgis_engine::map::Rgba,
+    },
+    Classify {
+        band: usize,
+        bounds: (u64, u64),
+        breaks_len: usize,
+        ramp: rustgis_engine::map::Ramp,
+        index: usize,
+        color: Option<rustgis_engine::map::Rgba>,
+    },
+    Colormap {
+        index: usize,
+        color: Option<rustgis_engine::map::Rgba>,
+    },
+}
+
+impl RasterClassColorBefore {
+    fn capture(rl: &rustgis_engine::map::RasterLayer, class: &ClassRef) -> Option<Self> {
+        match (&rl.style.renderer, class) {
+            (RasterRenderer::UniqueValues { band, values, .. }, ClassRef::Value(key)) => values
+                .iter()
+                .find(|(v, _)| RasterRenderer::exact_value_key(*v) == *key)
+                .map(|(_, c)| Self::UniqueValue { band: *band, key: key.clone(), color: *c }),
+            (RasterRenderer::Classify { band, breaks, ramp, class_colors, .. }, ClassRef::Index(index)) => {
+                let bounds = classify_class_bounds(rl, *band, breaks, *index)?;
+                Some(Self::Classify {
+                    band: *band,
+                    bounds,
+                    breaks_len: breaks.len(),
+                    ramp: ramp.clone(),
+                    index: *index,
+                    color: class_colors.get(index).copied(),
+                })
+            }
+            (RasterRenderer::Colormap { class_colors, .. }, ClassRef::Value(raw)) => {
+                raw.parse::<usize>().ok().map(|index| Self::Colormap { index, color: class_colors.get(&index).copied() })
+            }
+            _ => None,
+        }
+    }
+
+    fn matches_target(&self, rl: &rustgis_engine::map::RasterLayer, class: &ClassRef) -> bool {
+        match (self, &rl.style.renderer, class) {
+            (Self::UniqueValue { band, key, .. }, RasterRenderer::UniqueValues { band: cur_band, .. }, ClassRef::Value(v)) => {
+                cur_band == band && key == v
+            }
+            (
+                Self::Classify { band, bounds, breaks_len, ramp, index, .. },
+                RasterRenderer::Classify { band: cur_band, breaks, ramp: cur_ramp, .. },
+                ClassRef::Index(i),
+            ) => {
+                cur_band == band
+                    && breaks.len() == *breaks_len
+                    && cur_ramp == ramp
+                    && index == i
+                    && classify_class_bounds(rl, *cur_band, breaks, *i) == Some(*bounds)
+            }
+            (Self::Colormap { index, .. }, RasterRenderer::Colormap { .. }, ClassRef::Value(raw)) => {
+                raw.parse::<usize>().ok() == Some(*index)
+            }
+            _ => false,
+        }
+    }
+
+    fn restore(&self, renderer: &mut RasterRenderer) {
+        match (self, renderer) {
+            (Self::UniqueValue { band, key, color }, RasterRenderer::UniqueValues { band: cur_band, values, .. }) => {
+                if cur_band == band
+                    && let Some((_, c)) = values.iter_mut().find(|(v, _)| RasterRenderer::exact_value_key(*v) == *key)
+                {
+                    *c = *color;
+                }
+            }
+            (
+                Self::Classify { band, bounds, breaks_len, index, color, .. },
+                RasterRenderer::Classify { band: cur_band, breaks, class_colors, .. },
+            ) => {
+                if cur_band == band && breaks.len() == *breaks_len && breaks.get(*index).map(|b| b.to_bits()) == Some(bounds.1) {
+                    match color {
+                        Some(c) => {
+                            class_colors.insert(*index, *c);
+                        }
+                        None => {
+                            class_colors.remove(index);
+                        }
+                    }
+                }
+            }
+            (Self::Colormap { index, color }, RasterRenderer::Colormap { class_colors, .. }) => match color {
+                Some(c) => {
+                    class_colors.insert(*index, *c);
+                }
+                None => {
+                    class_colors.remove(index);
+                }
+            },
+            _ => {}
+        }
+    }
+}
+
+fn vector_class_fill(r: &Renderer, class: &ClassRef) -> Option<rustgis_engine::map::Rgba> {
+    match (r, class) {
+        (Renderer::Unique { classes, .. }, ClassRef::Value(v)) => classes.iter().find(|(k, _)| k == v).map(|(_, s)| s.fill),
+        (Renderer::Unique { other, .. }, ClassRef::Other) => Some(other.fill),
+        (Renderer::Graduated { symbols, .. }, ClassRef::Index(i)) => symbols.get(*i).map(|s| s.fill),
+        _ => None,
+    }
+}
+
+/// The pre-drag state restored before committing one `layer.classStyle` undo step.
 #[derive(Clone)]
-struct ClassColorDrag {
+enum ClassColorBefore {
+    Vector { renderer: Box<Renderer>, fill: Option<rustgis_engine::map::Rgba> },
+    Raster(RasterClassColorBefore),
+}
+
+/// A class colour being dragged: it previews in its originating map, and when the pointer is let go
+/// `finish_class_color_drag` puts `before` back and runs `params` (a layer.classStyle) once, so a
+/// colour pick is one undo step holding the pre-drag renderer or class colour (as `live_drag` does
+/// for the ribbon's sliders).
+#[derive(Clone)]
+pub(crate) struct ClassColorDrag {
+    /// Project open counter (`Session::opened`), so opening another project retires the drag.
+    opened: u64,
+    /// Originating map (`Map::instance_id`), so switching maps cleans up the preview in its own
+    /// map rather than editing another map's layer.
+    map: u64,
     layer: u32,
+    class: ClassRef,
+    preview: rustgis_engine::map::Rgba,
     params: Value,
-    before: Renderer,
+    before: ClassColorBefore,
+}
+
+impl ClassColorDrag {
+    fn same_target(&self, app: &RustGisApp, layer: u32, class: &ClassRef) -> bool {
+        self.opened == app.session.opened
+            && self.map == app.session.map().instance_id()
+            && self.layer == layer
+            && match &self.before {
+                ClassColorBefore::Vector { .. } => self.class == *class,
+                ClassColorBefore::Raster(b) => {
+                    app.session.map().layer(layer).and_then(|l| l.raster.as_ref()).is_some_and(|rl| b.matches_target(rl, class))
+                }
+            }
+    }
+}
+
+/// Reverts a pending class-colour drag preview on one layer.
+fn restore_class_color_on_layer(layer: &mut Layer, drag: &ClassColorDrag) {
+    match &drag.before {
+        ClassColorBefore::Vector { renderer, .. } => layer.renderer = (**renderer).clone(),
+        ClassColorBefore::Raster(before) => {
+            if let Some(rl) = &mut layer.raster {
+                before.restore(&mut rl.style.renderer);
+            }
+        }
+    }
+}
+
+/// Reverts a pending class-colour drag preview in its originating map (without bumping undo state).
+fn restore_class_color_preview(session: &mut Session, drag: &ClassColorDrag) {
+    if session.opened != drag.opened {
+        return;
+    }
+    let Some(map) = session.project.maps.iter_mut().find(|m| m.instance_id() == drag.map) else {
+        return;
+    };
+    let Some(layer) = map.layer_mut(drag.layer) else { return };
+    restore_class_color_on_layer(layer, drag);
+}
+
+/// Re-applies a live class-colour drag preview in its originating map.
+fn apply_class_color_preview(session: &mut Session, drag: &ClassColorDrag) {
+    if session.opened != drag.opened {
+        return;
+    }
+    let Some(map) = session.project.maps.iter_mut().find(|m| m.instance_id() == drag.map) else {
+        return;
+    };
+    let Some(layer) = map.layer_mut(drag.layer) else { return };
+    match &drag.before {
+        ClassColorBefore::Vector { .. } => {
+            let g = layer.geometry_type();
+            let _ = layer.renderer.set_class_style(&drag.class, &ClassStyle { color: Some(drag.preview), ..Default::default() }, g);
+        }
+        ClassColorBefore::Raster(_) => {
+            if let Some(rl) = &mut layer.raster {
+                let _ = rl.set_class_style(&drag.class, Some(drag.preview), None);
+            }
+        }
+    }
+}
+
+/// Checks whether `drag` can continue after an intervening command mutated the session (e.g. a
+/// label edit on the same layer) without clobbering that command's changes. Refreshes the vector
+/// baseline when valid; returns `false` if the layer/renderer/colour was superseded.
+fn refresh_class_color_drag(session: &Session, drag: &mut ClassColorDrag) -> bool {
+    let Some(layer) = session.map().layer(drag.layer) else { return false };
+    match &mut drag.before {
+        ClassColorBefore::Vector { renderer, fill } => {
+            let same_kind = std::mem::discriminant(&layer.renderer) == std::mem::discriminant(renderer.as_ref());
+            let same_classes = same_class_basis(&layer.renderer, renderer);
+            if same_kind && same_classes && fill.is_some() && vector_class_fill(&layer.renderer, &drag.class) == *fill {
+                **renderer = layer.renderer.clone();
+                true
+            } else {
+                false
+            }
+        }
+        ClassColorBefore::Raster(before) => {
+            layer.raster.as_ref().and_then(|rl| RasterClassColorBefore::capture(rl, &drag.class)).is_some_and(|now| now == *before)
+        }
+    }
+}
+
+/// Whether two vector renderers sort features into classes the same way: the same field or
+/// expression for Unique Values, the same field and breaks for Graduated. A drag on a class key
+/// stays valid only while that key still names the same features.
+fn same_class_basis(now: &Renderer, before: &Renderer) -> bool {
+    match (now, before) {
+        (Renderer::Unique { field: f1, expression: e1, .. }, Renderer::Unique { field: f2, expression: e2, .. }) => f1 == f2 && e1 == e2,
+        (Renderer::Graduated { field: f1, breaks: b1, .. }, Renderer::Graduated { field: f2, breaks: b2, .. }) => f1 == f2 && b1 == b2,
+        _ => true,
+    }
+}
+
+/// Clones `app.session.project` with any live class-colour drag preview reverted in the clone so
+/// autosave and crash-recovery copies contain only committed colours while the live preview stays
+/// visible in the app.
+pub(crate) fn committed_project_snapshot(app: &RustGisApp) -> rustgis_engine::Project {
+    let mut project = app.session.project.clone();
+    if let Some(drag) = &app.class_color_drag
+        && app.session.opened == drag.opened
+        && let Some(map) = project.maps.iter_mut().find(|m| m.instance_id() == drag.map)
+        && let Some(layer) = map.layer_mut(drag.layer)
+    {
+        restore_class_color_on_layer(layer, drag);
+    }
+    project
+}
+
+/// Runs `f` with any live class-colour drag preview temporarily reverted so that an intervening
+/// command never captures an uncommitted preview colour in its undo snapshot.
+pub(crate) fn without_class_color_preview<T>(app: &mut RustGisApp, keep_after_change: bool, f: impl FnOnce(&mut RustGisApp) -> T) -> T {
+    let Some(mut drag) = app.class_color_drag.take() else {
+        return f(app);
+    };
+    restore_class_color_preview(&mut app.session, &drag);
+    let state_before = app.session.state();
+    let undo_before = app.session.undo_depth();
+    let opened_before = app.session.opened;
+    let map_before = app.session.map().instance_id();
+    let out = f(app);
+    let rev_after = app.session.revision;
+    let unchanged =
+        app.session.state() == state_before && app.session.opened == opened_before && app.session.map().instance_id() == map_before;
+    if unchanged {
+        apply_class_color_preview(&mut app.session, &drag);
+        // Keep a revision bump `f` made (a camera move changes no undoable state but must still
+        // reach crash recovery); restoring and re-applying the same preview adds none.
+        app.session.revision = rev_after;
+        app.class_color_drag = Some(drag);
+    } else if keep_after_change
+        && app.session.opened == drag.opened
+        && app.session.map().instance_id() == drag.map
+        && app.session.undo_depth() >= undo_before
+        && refresh_class_color_drag(&app.session, &mut drag)
+    {
+        apply_class_color_preview(&mut app.session, &drag);
+        app.session.revision = app.session.revision.wrapping_add(1);
+        app.class_color_drag = Some(drag);
+    } else {
+        app.session.revision = app.session.revision.wrapping_add(1);
+    }
+    out
 }
 
 fn finish_class_color_drag(app: &mut RustGisApp, ui: &Ui) {
@@ -5941,22 +6230,25 @@ fn finish_class_color_drag(app: &mut RustGisApp, ui: &Ui) {
     if ui.input(|i| i.pointer.primary_down() && i.focused) {
         return;
     }
-    let key = egui::Id::unique(CLASS_COLOR_DRAG);
-    let Some(drag) = ui.data_mut(|d| {
-        let drag = d.get_temp::<ClassColorDrag>(key);
-        d.remove::<ClassColorDrag>(key);
-        drag
-    }) else {
+    let Some(drag) = app.class_color_drag.take() else {
         return;
     };
     apply_class_color_drag(app, drag);
 }
 
-/// Puts the pre-drag renderer back and runs the drag's layer.classStyle: one undo step.
+/// Puts the pre-drag renderer or raster class colour back in its originating map, and—if that
+/// project and map are still active—runs the drag's layer.classStyle as one undo step.
 fn apply_class_color_drag(app: &mut RustGisApp, drag: ClassColorDrag) {
+    let still_active = app.session.opened == drag.opened && app.session.map().instance_id() == drag.map;
+    restore_class_color_preview(&mut app.session, &drag);
+    if !still_active {
+        app.session.revision = app.session.revision.wrapping_add(1);
+        return;
+    }
     // A layer removed mid-drag took its preview with it: there is nothing to restore or style.
-    let Some(layer) = app.session.map_mut().layer_mut(drag.layer) else { return };
-    layer.renderer = drag.before;
+    if app.session.map().layer(drag.layer).is_none() {
+        return;
+    }
     run_class_style(app, drag.params);
 }
 
@@ -6155,25 +6447,37 @@ fn legend_list(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                     if let Some(color) = picked {
                         // Keep FF too: six-digit polygon colours deliberately preserve translucency.
                         let params = with("color", json!(color.hex8()));
-                        let key = egui::Id::unique(CLASS_COLOR_DRAG);
-                        let mut dragging = ui.data(|d| d.get_temp::<ClassColorDrag>(key));
-                        // One left pending on another layer (the pane switched layers mid-drag) is
-                        // finished first rather than dropped with its preview in place.
-                        if let Some(other) = dragging.take_if(|d| d.layer != l.id) {
-                            ui.data_mut(|d| d.remove::<ClassColorDrag>(key));
+                        let mut dragging = app.class_color_drag.take();
+                        // One left pending on another map/layer/class is finished first rather than
+                        // dropped with its preview in place.
+                        if let Some(other) = dragging.take_if(|d| !d.same_target(app, l.id, class_ref)) {
                             apply_class_color_drag(app, other);
                         }
                         if ui.input(|i| i.pointer.primary_down()) || dragging.is_some() {
                             // A drag in the picker: preview it, and let finish_class_color_drag run
                             // the command once the pointer is let go.
-                            let before = dragging.map_or_else(|| l.renderer.clone(), |d| d.before);
+                            let before = dragging.map_or_else(
+                                || ClassColorBefore::Vector {
+                                    fill: vector_class_fill(&l.renderer, class_ref),
+                                    renderer: Box::new(l.renderer.clone()),
+                                },
+                                |d| d.before,
+                            );
                             if let Some(layer) = app.session.map_mut().layer_mut(l.id) {
                                 let g = layer.geometry_type();
                                 let _ =
                                     layer.renderer.set_class_style(class_ref, &ClassStyle { color: Some(color), ..Default::default() }, g);
                             }
                             app.session.revision = app.session.revision.wrapping_add(1);
-                            ui.data_mut(|d| d.insert_temp(key, ClassColorDrag { layer: l.id, params, before }));
+                            app.class_color_drag = Some(ClassColorDrag {
+                                opened: app.session.opened,
+                                map: app.session.map().instance_id(),
+                                layer: l.id,
+                                class: class_ref.clone(),
+                                preview: color,
+                                params,
+                                before,
+                            });
                         } else {
                             run_class_style(app, params);
                         }
@@ -8250,7 +8554,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                 band_combo(app, ui, label, cur, &|i| ("raster.bands".into(), json!({ key: i + 1 })));
             }
         }
-        RasterRenderer::Classify { band, method, ramp, breaks, classes } => {
+        RasterRenderer::Classify { band, method, ramp, breaks, classes, .. } => {
             let k = if *classes > 0 { *classes } else { breaks.len() };
             let (m, r) = (*method, ramp.name().to_string());
             band_combo(app, ui, "Band", *band, &|i| {
@@ -8286,14 +8590,14 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             });
             ramp_picker(app, ui, ramp, t);
         }
-        RasterRenderer::UniqueValues { band, ramp, values } => {
+        RasterRenderer::UniqueValues { band, ramp, values, .. } => {
             band_combo(app, ui, "Band", *band, &|i| ("raster.symbology".into(), json!({"type": "unique", "band": i + 1})));
             ramp_picker(app, ui, ramp, t);
             ui.label(
                 egui::RichText::new(crate::i18n::fmt("{n} classes", &[("n", &values.len().to_string())])).size(11.5).color(t.text_dim),
             );
         }
-        RasterRenderer::Colormap => {
+        RasterRenderer::Colormap { .. } => {
             ui.label(egui::RichText::new(tl!("Colors from the raster's own color table.")).size(11.5).color(t.text_dim));
         }
         RasterRenderer::ShadedRelief {
@@ -8453,7 +8757,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             }
         }
     }
-    if !matches!(style.renderer, RasterRenderer::Colormap | RasterRenderer::UniqueValues { .. } | RasterRenderer::Classify { .. }) {
+    if !matches!(style.renderer, RasterRenderer::Colormap { .. } | RasterRenderer::UniqueValues { .. } | RasterRenderer::Classify { .. }) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let input_label = ui.label(tl!("Stretch type"));
@@ -8580,17 +8884,149 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     raster_masking(app, ui, l, &d, &style, t);
     raster_curve(app, ui, l, &d, &style, t);
     ui.add_space(6.0);
-    egui::Frame::NONE.stroke(Stroke::new(1.0, t.border)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(6)).show(
-        ui,
-        |ui| {
-            ui.set_width(ui.available_width());
-            raster_legend_rows(ui, &rl.legend(), 2.0, t);
-        },
-    );
+    if style.renderer.draws_classes() {
+        raster_class_list(app, ui, l, &rl, t);
+    } else {
+        egui::Frame::NONE.stroke(Stroke::new(1.0, t.border)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(6)).show(
+            ui,
+            |ui| {
+                ui.set_width(ui.available_width());
+                raster_legend_rows(ui, &rl.legend(), 2.0, t);
+            },
+        );
+    }
     ui.add_space(10.0);
     ui.separator();
     ui.label(egui::RichText::new(tl!("Layer")).size(11.5).color(t.text_dim));
     transparency_row(app, ui, l);
+}
+
+/// Editable class rows for a raster's Unique Values, Colormap or Classify renderer (#889): each
+/// row carries an RGBA colour picker button (with drag preview and one undo step on release) and
+/// an editable legend label field.
+fn raster_class_list(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, rl: &rustgis_engine::map::RasterLayer, t: &Tokens) {
+    let (rows, unlisted) = rl.class_rows_limited(rustgis_engine::map::raster::MAX_UNIQUE_VALUES);
+    if rows.is_empty() && unlisted == 0 {
+        return;
+    }
+    let kind_code = rl.style.renderer.code();
+    let class_scope = |class: &ClassRef| -> (usize, Option<(u64, u64)>) {
+        match (&rl.style.renderer, class) {
+            (RasterRenderer::Classify { band, breaks, .. }, ClassRef::Index(i)) => (*band, classify_class_bounds(rl, *band, breaks, *i)),
+            (RasterRenderer::UniqueValues { band, .. }, _) => (*band, None),
+            _ => (0, None),
+        }
+    };
+    egui::Frame::NONE.stroke(Stroke::new(1.0, t.border)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(6)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            for row in &rows {
+                let class_param = match &row.class {
+                    ClassRef::Value(v) => json!({"value": v}),
+                    ClassRef::Index(i) => json!({"index": i}),
+                    ClassRef::Other => json!({"other": true}),
+                };
+                let with = |key: &str, v: Value| {
+                    let mut p = class_param.clone();
+                    if let Some(o) = p.as_object_mut() {
+                        o.insert("layer".into(), json!(l.id));
+                        o.insert(key.into(), v);
+                    }
+                    p
+                };
+                ui.horizontal(|ui| {
+                    let (response, picked) = crate::widgets::rgba_button(ui, row.color);
+                    response.on_hover_text(tl!("Class color"));
+                    if let Some(color) = picked {
+                        let params = with("color", json!(color.hex8()));
+                        let mut dragging = app.class_color_drag.take();
+                        if let Some(other) = dragging.take_if(|d| !d.same_target(app, l.id, &row.class)) {
+                            apply_class_color_drag(app, other);
+                        }
+                        if ui.input(|i| i.pointer.primary_down()) || dragging.is_some() {
+                            let before = dragging
+                                .map(|d| d.before)
+                                .or_else(|| RasterClassColorBefore::capture(rl, &row.class).map(ClassColorBefore::Raster));
+                            if let Some(before) = before {
+                                if let Some(layer) = app.session.map_mut().layer_mut(l.id)
+                                    && let Some(raster) = &mut layer.raster
+                                {
+                                    let _ = raster.set_class_style(&row.class, Some(color), None);
+                                }
+                                app.session.revision = app.session.revision.wrapping_add(1);
+                                app.class_color_drag = Some(ClassColorDrag {
+                                    opened: app.session.opened,
+                                    map: app.session.map().instance_id(),
+                                    layer: l.id,
+                                    class: row.class.clone(),
+                                    preview: color,
+                                    params,
+                                    before,
+                                });
+                            } else {
+                                run_class_style(app, params);
+                            }
+                        } else {
+                            run_class_style(app, params);
+                        }
+                    }
+                    // Bind label drafts to the band, class bounds and committed baseline label,
+                    // and keep a draft only once the user has changed the text. That way an
+                    // external edit (or band/break change) invalidates any stale draft instead of
+                    // being overwritten when focus leaves the field.
+                    type LabelDraft = ((usize, Option<(u64, u64)>), String, String);
+                    let scope = class_scope(&row.class);
+                    let layer_key = crate::labelpane::layer_key(app, l);
+                    let class_key = class_param.to_string();
+                    let id = egui::Id::unique(("raster_class_label", layer_key, kind_code, scope, &class_key));
+                    let typing = egui::Id::unique(("raster_class_label_typing", layer_key, kind_code, &class_key));
+                    let saved_draft = match ui.data(|d| d.get_temp::<LabelDraft>(typing)) {
+                        Some((saved_scope, baseline, draft)) if saved_scope == scope && baseline == row.label => Some(draft),
+                        Some(_) => {
+                            ui.data_mut(|d| d.remove::<LabelDraft>(typing));
+                            None
+                        }
+                        None => None,
+                    };
+                    let has_draft = saved_draft.is_some();
+                    let mut buf = saved_draft.unwrap_or_else(|| row.label.clone());
+                    let r = ui
+                        .add(egui::TextEdit::singleline(&mut buf).id(id).char_limit(MAX_LABEL).desired_width(ui.available_width()))
+                        .on_hover_text(tl!("Legend label. Clear it to show the value again."));
+                    if r.lost_focus() {
+                        ui.data_mut(|d| d.remove::<LabelDraft>(typing));
+                        if (has_draft || r.changed()) && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            let text = normalize_label(&buf);
+                            let changed = text != normalize_label(&row.label) && (row.custom_label || !text.is_empty());
+                            if changed {
+                                run_class_style(app, with("label", json!(buf)));
+                            }
+                        }
+                    } else if r.has_focus() {
+                        if buf != row.label {
+                            ui.data_mut(|d| d.insert_temp(typing, (scope, row.label.clone(), buf)));
+                        } else {
+                            ui.data_mut(|d| d.remove::<LabelDraft>(typing));
+                        }
+                    } else {
+                        ui.data_mut(|d| d.remove::<LabelDraft>(typing));
+                    }
+                });
+            }
+            if unlisted > 0 {
+                let note = if unlisted == 1 {
+                    tl!("1 more class isn't listed: the list's limit doesn't change how it's drawn").to_string()
+                } else {
+                    crate::i18n::fmt(
+                        "{n} more classes aren't listed: the list's limit doesn't change how they're drawn",
+                        &[("n", &unlisted.to_string())],
+                    )
+                };
+                ui.label(egui::RichText::new(note).size(11.5).color(t.text_dim));
+            }
+        },
+    );
 }
 
 /// Shaded Relief presets (#3150): apply one, built in or saved, to the layer's light; save its light
@@ -12947,5 +13383,593 @@ mod install_completion_tests {
         assert!(!waits_for_geolibre_install(&app, buffer));
         app.gp.install = Some(std::sync::Arc::new(std::sync::Mutex::new(Install::default())));
         assert!(!waits_for_geolibre_install(&app, buffer), "a built-in tool runs while the install does");
+    }
+
+    /// Raster Unique Values classes in the Symbology pane expose editable colour buttons and
+    /// legend label fields backed by `layer.classStyle`, using exact value keys so values that
+    /// format alike (12000 and 12345) edit independently (#889).
+    #[test]
+    fn raster_unique_values_pane_edits_label_and_drag_commits_one_undo() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_engine::map::raster::{RasterLayer, unique_values};
+        use rustgis_engine::map::{Ramp, Rgba};
+
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 12000.0, 12345.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut rl = RasterLayer::from_path(r, "hazard.tif");
+        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        let id = app.session.map_mut().add_raster("Hazard", rl);
+
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(360.0, 900.0)).with_max_steps(8).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                let layer = app.session.map().layer(id).unwrap().clone();
+                let rl = layer.raster.as_ref().unwrap().clone();
+                raster_class_list(app, ui, &layer, &rl, &Tokens::light());
+                finish_class_color_drag(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let inputs: Vec<String> = h.query_all_by_role(Role::TextInput).map(|n| n.accesskit_node().value().unwrap_or_default()).collect();
+        assert_eq!(inputs, vec!["0", "12K", "12K"]);
+
+        // Edit the third class (12345) via the TextEdit and blur it to commit: only 12345 changes.
+        h.query_all_by_role(Role::TextInput).nth(2).unwrap().focus();
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).nth(2).unwrap().type_text(" High");
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).next().unwrap().focus();
+        h.run_steps(2);
+        let rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        assert_eq!(rl.style.renderer.class_label_for_value(12000.0), None);
+        assert_eq!(rl.style.renderer.class_label_for_value(12345.0), Some("12K High"));
+
+        // Dragging a raster class colour previews, keeps uncommitted previews out of undo history
+        // even when an external command runs mid-drag, and commits as a single undo step on release.
+        let before = rl.style.clone();
+        let RasterRenderer::UniqueValues { values: before_values, .. } = &before.renderer else { panic!("unique expected") };
+        let orig_color = before_values[2].1;
+        let preview_color = Rgba::rgb(10, 20, 30);
+        let before_color = RasterClassColorBefore::capture(rl, &ClassRef::Value("12345".into())).unwrap();
+        let opened = h.state().session.opened;
+        let map1_id = h.state().session.map().instance_id();
+        // Start drag preview and arm `class_color_drag` before running an intervening label command.
+        h.state_mut()
+            .session
+            .map_mut()
+            .layer_mut(id)
+            .unwrap()
+            .raster
+            .as_mut()
+            .unwrap()
+            .set_class_style(&ClassRef::Value("12345".into()), Some(preview_color), None)
+            .unwrap();
+        h.state_mut().class_color_drag = Some(ClassColorDrag {
+            opened,
+            map: map1_id,
+            layer: id,
+            class: ClassRef::Value("12345".into()),
+            preview: preview_color,
+            params: json!({"layer": id, "value": "12345", "color": "#FF0000FF"}),
+            before: ClassColorBefore::Raster(before_color.clone()),
+        });
+        // Run an intervening label edit mid-drag: its undo snapshot must record `orig_color`, not
+        // `preview_color`, and the drag stays alive for release.
+        h.state_mut().run("layer.classStyle", json!({"layer": id, "value": "12000", "label": "Mid-drag"})).unwrap();
+        assert!(h.state().class_color_drag.is_some());
+        let depth = h.state().session.undo_depth();
+        h.step();
+        let rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        let RasterRenderer::UniqueValues { values, .. } = &rl.style.renderer else { panic!("unique expected") };
+        assert_eq!(values[2].1, Rgba::rgb(255, 0, 0));
+        assert_eq!(rl.style.renderer.class_label_for_value(12000.0), Some("Mid-drag"), "intervening edit survives drag release");
+        assert_eq!(h.state().session.undo_depth(), depth + 1);
+        // Undo #1 reverts the committed drag colour while preserving the intervening label.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        let rl_undo1 = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        let RasterRenderer::UniqueValues { values: u1_values, .. } = &rl_undo1.style.renderer else { panic!("unique expected") };
+        assert_eq!(u1_values[2].1, orig_color, "first undo restores pre-drag class colour");
+        assert_eq!(rl_undo1.style.renderer.class_label_for_value(12000.0), Some("Mid-drag"), "first undo keeps intervening label");
+        // Undo #2 reverts the intervening label without restoring the uncommitted preview colour.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        let rl_undo2 = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        let RasterRenderer::UniqueValues { values: u2_values, .. } = &rl_undo2.style.renderer else { panic!("unique expected") };
+        assert_eq!(u2_values[2].1, orig_color, "second undo never restores uncommitted preview colour");
+        assert_eq!(rl_undo2.style.renderer.class_label_for_value(12000.0), None);
+
+        // Vector colour drag follows the exact same undo-isolation guarantee: two undos after a
+        // mid-drag label edit never expose the uncommitted preview colour.
+        let mut pts = rustgis_engine::data::Dataset::new(
+            "Sites",
+            rustgis_engine::data::GeometryType::Point,
+            vec![rustgis_engine::data::Field::new("kind", rustgis_engine::data::FieldType::Text)],
+        );
+        pts.push(
+            Some(rustgis_engine::data::Geometry::Point(rustgis_engine::geom::Coord::new(0.0, 0.0))),
+            vec![rustgis_engine::data::Value::Text("a".into())],
+        );
+        pts.push(
+            Some(rustgis_engine::data::Geometry::Point(rustgis_engine::geom::Coord::new(1.0, 0.0))),
+            vec![rustgis_engine::data::Value::Text("b".into())],
+        );
+        let vid = h.state_mut().session.map_mut().add_dataset(pts);
+        h.state_mut().run("layer.symbology", json!({"layer": vid, "type": "unique", "field": "kind"})).unwrap();
+        let v_before_renderer = h.state().session.map().layer(vid).unwrap().renderer.clone();
+        let v_orig_fill = vector_class_fill(&v_before_renderer, &ClassRef::Value("a".into())).unwrap();
+        let v_preview = Rgba::rgb(10, 20, 30);
+        {
+            let layer = h.state_mut().session.map_mut().layer_mut(vid).unwrap();
+            let g = layer.geometry_type();
+            layer
+                .renderer
+                .set_class_style(&ClassRef::Value("a".into()), &ClassStyle { color: Some(v_preview), ..Default::default() }, g)
+                .unwrap();
+        }
+        h.state_mut().class_color_drag = Some(ClassColorDrag {
+            opened: h.state().session.opened,
+            map: map1_id,
+            layer: vid,
+            class: ClassRef::Value("a".into()),
+            preview: v_preview,
+            params: json!({"layer": vid, "value": "a", "color": "#00AA00FF"}),
+            before: ClassColorBefore::Vector { renderer: Box::new(v_before_renderer), fill: Some(v_orig_fill) },
+        });
+        h.state_mut().run("layer.classStyle", json!({"layer": vid, "value": "b", "label": "Mid-drag vector"})).unwrap();
+        h.step();
+        assert_eq!(
+            vector_class_fill(&h.state().session.map().layer(vid).unwrap().renderer, &ClassRef::Value("a".into())),
+            Some(Rgba::rgb(0, 0xAA, 0))
+        );
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(
+            vector_class_fill(&h.state().session.map().layer(vid).unwrap().renderer, &ClassRef::Value("a".into())),
+            Some(v_orig_fill),
+            "vector first undo restores original fill"
+        );
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(
+            vector_class_fill(&h.state().session.map().layer(vid).unwrap().renderer, &ClassRef::Value("a".into())),
+            Some(v_orig_fill),
+            "vector second undo never restores uncommitted preview colour"
+        );
+
+        // Label drafts and colour drags are scoped per map: switching maps never carries an
+        // uncommitted draft or colour drag onto another map's raster layer with the same id.
+        let r2 =
+            Raster::new("Hazard2", 3, 1, vec![vec![0.0, 12000.0, 12345.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut rl2 = RasterLayer::from_path(r2, "hazard2.tif");
+        rl2.style.renderer = unique_values(rl2.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        let RasterRenderer::UniqueValues { values: map2_orig_values, .. } = &rl2.style.renderer else { panic!("unique expected") };
+        let map2_orig_color = map2_orig_values[2].1;
+        let mut map2 = rustgis_engine::map::Map::new("Second");
+        let id2 = map2.add_raster("Hazard2", rl2);
+        assert_eq!(id2, id, "both maps assign the same layer id");
+        h.state_mut().session.project.maps.push(map2);
+
+        // Start a drag on Map 1, switch active_map to Map 2, and release: Map 2 must remain
+        // untouched and Map 1's preview must be cleaned up back to `orig_color`.
+        h.state_mut()
+            .session
+            .map_mut()
+            .layer_mut(id)
+            .unwrap()
+            .raster
+            .as_mut()
+            .unwrap()
+            .set_class_style(&ClassRef::Value("12345".into()), Some(preview_color), None)
+            .unwrap();
+        h.state_mut().class_color_drag = Some(ClassColorDrag {
+            opened: h.state().session.opened,
+            map: map1_id,
+            layer: id,
+            class: ClassRef::Value("12345".into()),
+            preview: preview_color,
+            params: json!({"layer": id, "value": "12345", "color": "#0000FFFF"}),
+            before: ClassColorBefore::Raster(before_color),
+        });
+        h.state_mut().session.project.active_map = 1;
+        h.step();
+        let map1_rl = h.state().session.project.maps[0].layer(id).unwrap().raster.as_ref().unwrap();
+        let RasterRenderer::UniqueValues { values: map1_values, .. } = &map1_rl.style.renderer else { panic!("unique expected") };
+        assert_eq!(map1_values[2].1, orig_color, "originating map's preview is cleaned up on cross-map release");
+        let map2_rl = h.state().session.project.maps[1].layer(id2).unwrap().raster.as_ref().unwrap();
+        let RasterRenderer::UniqueValues { values: map2_values, .. } = &map2_rl.style.renderer else { panic!("unique expected") };
+        assert_eq!(map2_values[2].1, map2_orig_color, "newly active map is untouched by Map 1's drag");
+
+        h.state_mut().session.project.active_map = 0;
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).next().unwrap().focus();
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).next().unwrap().type_text(" Draft");
+        h.run_steps(2);
+        h.state_mut().session.project.active_map = 1;
+        h.run_steps(2);
+        let map2_inputs: Vec<String> =
+            h.query_all_by_role(Role::TextInput).map(|n| n.accesskit_node().value().unwrap_or_default()).collect();
+        assert_eq!(map2_inputs[0], "0", "map 2 does not inherit map 1's uncommitted draft");
+        assert_eq!(h.state().session.map().layer(id2).unwrap().raster.as_ref().unwrap().style.renderer.class_label_for_value(0.0), None);
+    }
+
+    /// Completing a delayed download (`add_landed` -> `add_download` -> `run_with_prepared`) while
+    /// a raster colour-picker drag is active excludes the preview colour from the download's undo
+    /// snapshot, so releasing the picker and undoing both operations never restores the preview.
+    #[test]
+    fn delayed_download_during_class_color_drag_keeps_preview_out_of_undo() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_engine::map::raster::{RasterLayer, unique_values};
+        use rustgis_engine::map::{Ramp, Rgba};
+
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut rl = RasterLayer::from_path(r, "hazard.tif");
+        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
+        let orig_color = orig_values[1].1;
+        let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
+
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        let id = app.session.map_mut().add_raster("Hazard", rl);
+        let dl_id = app.session.download_started();
+        let preview_color = Rgba::rgb(11, 22, 33);
+        let committed_color = Rgba::rgb(200, 50, 40);
+
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(360.0, 400.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                finish_class_color_drag(app, ui);
+            },
+            app,
+        );
+
+        let opened = h.state().session.opened;
+        let map_id = h.state().session.map().instance_id();
+        h.state_mut()
+            .session
+            .map_mut()
+            .layer_mut(id)
+            .unwrap()
+            .raster
+            .as_mut()
+            .unwrap()
+            .set_class_style(&ClassRef::Value("1".into()), Some(preview_color), None)
+            .unwrap();
+        h.state_mut().class_color_drag = Some(ClassColorDrag {
+            opened,
+            map: map_id,
+            layer: id,
+            class: ClassRef::Value("1".into()),
+            preview: preview_color,
+            params: json!({"layer": id, "value": "1", "color": committed_color.hex8()}),
+            before: ClassColorBefore::Raster(before_color),
+        });
+
+        let color_of_1 = |app: &RustGisApp| -> Rgba {
+            let rl = app.session.map().layer(id).unwrap().raster.as_ref().unwrap();
+            let RasterRenderer::UniqueValues { values, .. } = &rl.style.renderer else { panic!("unique expected") };
+            values[1].1
+        };
+
+        // Complete the download while the colour picker is still held.
+        h.state_mut().add_landed(
+            crate::serviceui::Landed {
+                id: dl_id,
+                url: "https://example.com/points.csv".into(),
+                params: json!({"name": "Downloaded"}),
+                origin: None,
+            },
+            b"name,lon,lat\nA,10,50\n".to_vec(),
+        );
+        assert!(h.state().session.map().layer_by_name("Downloaded").is_some(), "download added");
+        assert!(h.state().class_color_drag.is_some(), "unrelated download keeps the drag active");
+        assert_eq!(color_of_1(h.state()), preview_color, "live preview stays visible while dragging");
+
+        // Release the colour picker so the drag commits as its own undo step.
+        h.step();
+        assert_eq!(color_of_1(h.state()), committed_color);
+
+        // First undo reverts the colour pick; second undo reverts the download without restoring
+        // the uncommitted preview colour.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(color_of_1(h.state()), orig_color, "first undo restores pre-drag colour");
+        assert!(h.state().session.map().layer_by_name("Downloaded").is_some());
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert!(h.state().session.map().layer_by_name("Downloaded").is_none(), "second undo reverts download");
+        assert_eq!(color_of_1(h.state()), orig_color, "second undo never restores uncommitted preview colour");
+    }
+
+    /// Desktop autosave recovery copies serialize committed class colours rather than any live
+    /// drag preview, while keeping the preview visible in the live project.
+    #[test]
+    fn desktop_autosave_excludes_pending_class_color_preview() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_engine::map::raster::{RasterLayer, unique_values};
+        use rustgis_engine::map::{Ramp, Rgba};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        #[derive(Clone, Default)]
+        struct CapturingStore(Rc<RefCell<Vec<rustgis_engine::Project>>>);
+
+        impl crate::RecoveryStore for CapturingStore {
+            fn write(&self, project: rustgis_engine::Project, _about: crate::Recovery) {
+                self.0.borrow_mut().push(project);
+            }
+            fn clear(&self) {}
+            fn flush_for(&self, _wait: web_time::Duration) {}
+            fn pending(&self) -> Option<crate::Recovery> {
+                None
+            }
+            fn waiting(&self) -> usize {
+                0
+            }
+            fn read_pending(&self) -> Result<String, String> {
+                Err("none".into())
+            }
+            fn discard_pending(&self) {}
+            fn adopt_pending(&self) {}
+            fn take_error(&self) -> Option<String> {
+                None
+            }
+        }
+
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("Land", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut rl = RasterLayer::from_path(r, "land.tif");
+        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
+        let orig_color = orig_values[0].1;
+        let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
+
+        let store = CapturingStore::default();
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        app.services.recovery = Some(Box::new(store.clone()));
+        app.autosave.minutes = 1;
+        let id = app.session.map_mut().add_raster("Land", rl);
+        // Make the project dirty so autosave is eligible to write.
+        app.run("layer.classStyle", json!({"layer": id, "value": "2", "label": "Water"})).unwrap();
+        assert!(app.session.dirty());
+
+        // Arm a live preview colour without committing.
+        let preview_color = Rgba::rgb(12, 34, 56);
+        app.session
+            .map_mut()
+            .layer_mut(id)
+            .unwrap()
+            .raster
+            .as_mut()
+            .unwrap()
+            .set_class_style(&ClassRef::Value("1".into()), Some(preview_color), None)
+            .unwrap();
+        app.class_color_drag = Some(ClassColorDrag {
+            opened: app.session.opened,
+            map: app.session.map().instance_id(),
+            layer: id,
+            class: ClassRef::Value("1".into()),
+            preview: preview_color,
+            params: json!({"layer": id, "value": "1", "color": "#FF0000FF"}),
+            before: ClassColorBefore::Raster(before_color),
+        });
+
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(200.0, 200.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                crate::autosave::tick(app, ui.ctx());
+            },
+            app,
+        );
+        h.step();
+
+        let copies = store.0.borrow();
+        assert_eq!(copies.len(), 1, "autosave wrote a recovery copy");
+        let saved_rl = copies[0].maps[0].layer(id).unwrap().raster.as_ref().unwrap();
+        let RasterRenderer::UniqueValues { values: saved_values, .. } = &saved_rl.style.renderer else {
+            panic!("unique expected");
+        };
+        assert_eq!(saved_values[0].1, orig_color, "recovery copy contains committed pre-drag colour");
+
+        let live_rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        let RasterRenderer::UniqueValues { values: live_values, .. } = &live_rl.style.renderer else {
+            panic!("unique expected");
+        };
+        assert_eq!(live_values[0].1, preview_color, "live project keeps the preview visible");
+    }
+
+    /// Switching a Classify raster's band or breaks cancels an active colour drag and discards
+    /// any open label draft instead of applying them to the new band's class at the same index,
+    /// while a label-only edit on the same band keeps the colour drag alive.
+    #[test]
+    fn classify_band_change_cancels_color_drag_and_discards_label_draft() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_engine::map::Rgba;
+        use rustgis_engine::map::raster::RasterLayer;
+
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new(
+            "Multi",
+            4,
+            1,
+            vec![vec![0.0, 10.0, 20.0, 30.0], vec![100.0, 200.0, 300.0, 400.0]],
+            gt,
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        let rl = RasterLayer::from_path(r, "multi.tif");
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        let id = app.session.map_mut().add_raster("Multi", rl);
+        app.run("raster.symbology", json!({"layer": id, "type": "classify", "band": 1, "classes": 3})).unwrap();
+
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(360.0, 600.0)).with_max_steps(8).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                let layer = app.session.map().layer(id).unwrap().clone();
+                let rl = layer.raster.as_ref().unwrap().clone();
+                raster_class_list(app, ui, &layer, &rl, &Tokens::light());
+                finish_class_color_drag(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+
+        // Part 1: Colour drag on Classify index 0 (no override yet): label edit on index 1 keeps
+        // the drag active, whereas switching to band 2 (also with no override on index 0) cancels
+        // it so release never writes the old pick onto band 2.
+        let before =
+            RasterClassColorBefore::capture(h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap(), &ClassRef::Index(0))
+                .unwrap();
+        let preview = Rgba::rgb(10, 20, 30);
+        h.state_mut()
+            .session
+            .map_mut()
+            .layer_mut(id)
+            .unwrap()
+            .raster
+            .as_mut()
+            .unwrap()
+            .set_class_style(&ClassRef::Index(0), Some(preview), None)
+            .unwrap();
+        h.state_mut().class_color_drag = Some(ClassColorDrag {
+            opened: h.state().session.opened,
+            map: h.state().session.map().instance_id(),
+            layer: id,
+            class: ClassRef::Index(0),
+            preview,
+            params: json!({"layer": id, "index": 0, "color": "#FF0000FF"}),
+            before: ClassColorBefore::Raster(before),
+        });
+        h.state_mut().run("layer.classStyle", json!({"layer": id, "index": 1, "label": "Mid"})).unwrap();
+        assert!(h.state().class_color_drag.is_some(), "label-only edit on same band keeps Classify colour drag alive");
+
+        h.state_mut().run("raster.symbology", json!({"layer": id, "type": "classify", "band": 2, "classes": 3})).unwrap();
+        assert!(h.state().class_color_drag.is_none(), "switching band cancels Classify colour drag");
+        h.step();
+        let rl_after = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        let RasterRenderer::Classify { band, class_colors, .. } = &rl_after.style.renderer else {
+            panic!("classify expected");
+        };
+        assert_eq!(*band, 1);
+        assert!(class_colors.is_empty(), "band 2 class 0 did not receive band 1's dragged colour");
+
+        // Part 2: Open label draft on band 2 class 0, then externally switch back to band 1:
+        // blurring must not write band 2's draft onto band 1's class 0.
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).next().unwrap().focus();
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).next().unwrap().type_text(" Band2Draft");
+        h.run_steps(2);
+        h.state_mut().run("raster.symbology", json!({"layer": id, "type": "classify", "band": 1, "classes": 3})).unwrap();
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).nth(1).unwrap().focus();
+        h.run_steps(2);
+        let rl_band1 = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        assert_eq!(rl_band1.style.renderer.class_label_for_index(0), None, "band 2 draft was not written to band 1");
+    }
+
+    /// A Colormap raster with >256 distinct values (stats.categories == None) still displays a
+    /// bounded editable class list and omitted-class notice in the Symbology pane without masking.
+    #[test]
+    fn large_unmasked_colormap_shows_bounded_editable_list_and_omitted_notice() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_engine::map::raster::{MAX_UNIQUE_VALUES, RasterLayer};
+
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let pal: Vec<[u8; 4]> = (0..300usize).map(|i| [(i % 256) as u8, 120, 200, 255]).collect();
+        let vals: Vec<f32> = (0..300u16).map(f32::from).collect();
+        let r = Raster::new("BigPal", 300, 1, vec![vals], gt, Crs::LonLat, None, ColorHint::Palette(pal), "UInt16").unwrap();
+        assert!(r.bands[0].stats.categories.is_none());
+        let mut rl = RasterLayer::from_path(r, "bigpal.tif");
+        rl.style.renderer = RasterRenderer::colormap();
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        let id = app.session.map_mut().add_raster("BigPal", rl);
+
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(360.0, 900.0)).with_max_steps(8).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                let layer = app.session.map().layer(id).unwrap().clone();
+                let rl = layer.raster.as_ref().unwrap().clone();
+                raster_class_list(app, ui, &layer, &rl, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert_eq!(h.query_all_by_role(Role::TextInput).count(), MAX_UNIQUE_VALUES);
+        assert!(
+            h.query_by_label("44 more classes aren't listed: the list's limit doesn't change how they're drawn").is_some(),
+            "omitted-class notice is shown for entries beyond the list cap"
+        );
+        // Editing the first listed entry commits through `layer.classStyle`.
+        h.query_all_by_role(Role::TextInput).next().unwrap().focus();
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).next().unwrap().type_text(" Water");
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).nth(1).unwrap().focus();
+        h.run_steps(2);
+        let rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        assert_eq!(rl.style.renderer.class_label_for_value(0.0), Some("0 Water"));
+    }
+
+    /// Focusing a raster class label without typing (or leaving a draft open when an external
+    /// command changes that class's label) must not overwrite the newer committed label on blur,
+    /// while normal edits with an unchanged baseline still commit on blur.
+    #[test]
+    fn raster_label_blur_does_not_overwrite_external_label_edit() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_engine::map::Ramp;
+        use rustgis_engine::map::raster::{RasterLayer, unique_values};
+
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("Classes", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut rl = RasterLayer::from_path(r, "classes.tif");
+        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        let id = app.session.map_mut().add_raster("Classes", rl);
+
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(360.0, 400.0)).with_max_steps(8).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                let layer = app.session.map().layer(id).unwrap().clone();
+                let rl = layer.raster.as_ref().unwrap().clone();
+                raster_class_list(app, ui, &layer, &rl, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(2);
+
+        // Case 1: focus class 2 without typing, external command labels it "Low", then blur.
+        h.query_all_by_role(Role::TextInput).nth(1).unwrap().focus();
+        h.run_steps(2);
+        h.state_mut().run("layer.classStyle", json!({"layer": id, "value": "2", "label": "Low"})).unwrap();
+        h.query_all_by_role(Role::TextInput).next().unwrap().focus();
+        h.run_steps(2);
+        let rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        assert_eq!(rl.style.renderer.class_label_for_value(2.0), Some("Low"), "untouched focus blur keeps external label");
+
+        // Case 2: focus class 2, type a draft, external command relabels it "Medium", then blur.
+        h.query_all_by_role(Role::TextInput).nth(1).unwrap().focus();
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).nth(1).unwrap().type_text(" Draft");
+        h.run_steps(2);
+        h.state_mut().run("layer.classStyle", json!({"layer": id, "value": "2", "label": "Medium"})).unwrap();
+        h.query_all_by_role(Role::TextInput).next().unwrap().focus();
+        h.run_steps(2);
+        let rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        assert_eq!(rl.style.renderer.class_label_for_value(2.0), Some("Medium"), "newer external label invalidates stale draft");
+
+        // Case 3: normal edit when baseline has not changed still commits on blur.
+        h.query_all_by_role(Role::TextInput).nth(1).unwrap().focus();
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).nth(1).unwrap().type_text(" Plus");
+        h.run_steps(2);
+        h.query_all_by_role(Role::TextInput).next().unwrap().focus();
+        h.run_steps(2);
+        let rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+        assert_eq!(rl.style.renderer.class_label_for_value(2.0), Some("Medium Plus"));
     }
 }

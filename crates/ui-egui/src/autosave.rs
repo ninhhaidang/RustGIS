@@ -472,7 +472,7 @@ fn tick_at(app: &mut RustGisApp, ctx: Option<&egui::Context>, now: Instant) {
     // with the copy, as they are with the undo snapshot every edit already takes; only the
     // project's own settings are copied here. Serializing and writing happen on the store's thread.
     if phone {
-        store.checkpoint(app.session.project.clone(), about(app));
+        store.checkpoint(crate::panes::committed_project_snapshot(app), about(app));
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         if forced {
@@ -481,7 +481,7 @@ fn tick_at(app: &mut RustGisApp, ctx: Option<&egui::Context>, now: Instant) {
         let description = about(app);
         #[cfg(not(target_arch = "wasm32"))]
         let description = Recovery { scheduled: true, ..description };
-        store.write(app.session.project.clone(), description);
+        store.write(crate::panes::committed_project_snapshot(app), description);
     }
     app.autosave.written = Some(state);
     app.autosave.failed = false;
@@ -509,7 +509,7 @@ pub(crate) fn finish(app: &mut RustGisApp) {
 pub(crate) fn end(app: &mut RustGisApp) {
     if let Some(store) = &app.services.recovery {
         if app.autosave.minutes > 0 && crate::saveprompt::unanswered(app) {
-            store.write(app.session.project.clone(), Recovery { quit: true, ..about(app) });
+            store.write(crate::panes::committed_project_snapshot(app), Recovery { quit: true, ..about(app) });
         } else {
             store.clear();
         }
@@ -787,7 +787,7 @@ fn finish_replay(app: &mut RustGisApp) {
                 && app.autosave.minutes > 0
                 && let Some(store) = &app.services.recovery
             {
-                store.write(app.session.project.clone(), about(app));
+                store.write(crate::panes::committed_project_snapshot(app), about(app));
             }
         }
         Err(ReplayFailure::Open(error)) => app.autosave.offer_error = Some(error),

@@ -19296,7 +19296,7 @@ fn add_land_cover(s: &mut Session, name: &str, classes: &[(u8, &str)]) {
     r.bands[0].classes = names;
     let bytes = geotiff::write(&r, 0).unwrap();
     let mut rl = rustgis_map::RasterLayer::from_bytes(r, format!("{name}.tif"), bytes);
-    rl.style.renderer = rustgis_map::raster::RasterRenderer::Colormap;
+    rl.style.renderer = rustgis_map::raster::RasterRenderer::colormap();
     crate::cmd::raster::add_raster(s, name, rl).unwrap();
 }
 
@@ -19402,7 +19402,7 @@ fn a_publication_keys_the_raster_under_an_rgb_and_says_an_unlisted_colour_table(
     assert!(many.bands[0].stats.categories.is_none());
     for name in ["Classes", "Mais classes"] {
         let mut rl = rustgis_map::RasterLayer::from_path(many.clone(), "many.tif");
-        rl.style.renderer = rustgis_map::RasterRenderer::Colormap;
+        rl.style.renderer = rustgis_map::RasterRenderer::colormap();
         crate::cmd::raster::add_raster(&mut s, name, rl).unwrap();
     }
     let said = "2 raster(s) drawn by a colour table over more values than a legend can list (over 256, or not whole numbers) have no key in the legend: Mais classes, Classes";
@@ -19551,7 +19551,8 @@ fn a_masked_raster_too_large_to_read_whole_says_its_classes_are_sampled() {
     let r = Raster::new("lc", n as u32, n as u32, vec![z], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
     let mut rl = rustgis_map::RasterLayer::from_path(r, "lc.tif");
     let values = (1..=4u8).map(|v| (f64::from(v), rustgis_map::Rgba::rgb(v * 50, 120, 200))).collect();
-    rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: rustgis_map::Ramp::Harbour, values };
+    rl.style.renderer =
+        RasterRenderer::UniqueValues { band: 0, ramp: rustgis_map::Ramp::Harbour, values, class_labels: Default::default() };
     rl.style.mask = RasterMask { values: vec![1.0], ..RasterMask::default() };
     let mut s = Session::new(Project::default());
     crate::cmd::raster::add_raster(&mut s, "Classes", rl).unwrap();
@@ -39073,7 +39074,7 @@ fn cog_layers_are_rasters_with_the_same_defaults_as_local_files() {
     let (base, _) = serve_ranges(example_with(&Example { classes: true, ..e }));
     let r = s.run("layer.addUrl", &json!({"url": format!("{base}/classes.tif")})).unwrap();
     let rl = s.map().layer(r["layer"].as_u64().unwrap() as u32).and_then(|l| l.raster.clone()).unwrap();
-    assert_eq!(rl.style.renderer, RasterRenderer::Colormap);
+    assert_eq!(rl.style.renderer, RasterRenderer::colormap());
     // Saved and opened again, it is read in place again, its style kept.
     let text = serde_json::to_string(&s.project).unwrap();
     let mut t = Session::new(Project::default());
@@ -39348,7 +39349,7 @@ fn an_address_look_holds_when_the_pixels_land_later() {
     let mut own = RasterLayer::unread_in_place(format!("{classes}/classes.tif"));
     assert!(read_together(&mut [&mut stretched, &mut own], true).is_empty());
     assert!(matches!(stretched.style.renderer, RasterRenderer::Stretch { band: 0, .. }), "{:?}", stretched.style.renderer);
-    assert_eq!(own.style.renderer, RasterRenderer::Colormap);
+    assert_eq!(own.style.renderer, RasterRenderer::colormap());
     // Saved before its pixels landed (the browser, a read that failed), a layer opens in its look,
     // or its own one, still.
     let mut s = Session::new(Project::default());
@@ -39362,7 +39363,7 @@ fn an_address_look_holds_when_the_pixels_land_later() {
         |name: &str| s.map().layers.iter().find(|l| l.name == name).and_then(|l| l.raster.as_ref()).map(|r| r.style.clone()).unwrap();
     assert_eq!(style("Scene").renderer, RasterRenderer::Rgb { red: 4, green: 2, blue: 1 });
     assert_eq!(style("Scene").stretch, Stretch::custom(10.0, 200.0));
-    assert_eq!(style("Classes").renderer, RasterRenderer::Colormap);
+    assert_eq!(style("Classes").renderer, RasterRenderer::colormap());
 }
 
 /// An in-place address a project keeps is checked as a tile layer's is before anything is asked
@@ -73068,7 +73069,7 @@ fn multiband_rasters_choose_an_rgb_default_when_added() {
     });
     let palette = base64::engine::general_purpose::STANDARD.encode(palette);
     s.run("layer.addDataBytes", &json!({"fileName": "Palette.tif", "data": palette})).unwrap();
-    assert_eq!(s.map().layer_by_name("Palette").unwrap().raster.as_ref().unwrap().style.renderer, RasterRenderer::Colormap);
+    assert_eq!(s.map().layer_by_name("Palette").unwrap().raster.as_ref().unwrap().style.renderer, RasterRenderer::colormap());
     let qml = r#"<qgis version="4.2.3" layerType="Raster"><pipe><rasterrenderer type="singlebandgray" grayBand="4"/></pipe></qgis>"#;
     let result = s
         .run(
@@ -73369,6 +73370,186 @@ fn mosaics_keep_agreed_rgb_interpretations_and_report_differences() {
             }
         }
     }
+}
+
+/// `layer.classStyle` edits raster class colours and legend labels across Unique Values,
+/// Colormap and Classify renderers using exact keys, records Undo/Redo, rejects feature-only
+/// parameters, and gates saved overrides behind the `raster-class-style` capability (#889).
+#[test]
+fn layer_class_style_edits_raster_classes_and_capabilities() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    use rustgis_map::raster::{RasterLayer, RasterLegend, RasterRenderer};
+    use rustgis_map::{Ramp, Rgba};
+
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let r = Raster::new("Hazard", 4, 1, vec![vec![12000.0, 12345.0, 1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt16").unwrap();
+    let mut s = Session::new(Project::default());
+    let id = s.map_mut().add_raster("Hazard", RasterLayer::from_path(r, "hazard.tif"));
+
+    // Stretch cannot use layer.classStyle.
+    s.run("raster.symbology", &json!({"layer": id, "type": "stretch"})).unwrap();
+    let err = s.run("layer.classStyle", &json!({"layer": id, "index": 0, "color": "#FF0000"})).unwrap_err();
+    assert!(err.contains("Unique Values, Colormap and Classify"), "{err}");
+
+    // Unique Values: values that format alike in the legend (12K) edit independently.
+    s.run("raster.symbology", &json!({"layer": id, "type": "unique"})).unwrap();
+    assert!(s.project.required_capabilities().is_empty());
+
+    // Feature-only options are rejected on rasters.
+    for (k, v) in [("create", json!(true)), ("field", json!("x")), ("outline", json!("#000000"))] {
+        let mut p = json!({"layer": id, "value": "12000", "color": "#FF0000"});
+        p[k] = v;
+        assert!(s.run("layer.classStyle", &p).is_err(), "feature-only key {k} must fail");
+    }
+
+    // Colour-only Unique Values edit lives in existing `values`, so no new capability is needed;
+    // the reply preserves the non-opaque alpha channel.
+    let res = s.run("layer.classStyle", &json!({"layer": id, "value": "12345", "color": "#11223380"})).unwrap();
+    assert_eq!(res["color"], "#11223380");
+    assert!(!s.project.required_capabilities().contains(&"raster-class-style"));
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    let RasterRenderer::UniqueValues { values, .. } = &rl.style.renderer else { panic!("expected unique") };
+    assert_eq!(values.iter().find(|(v, _)| *v == 12345.0).unwrap().1, Rgba::new(0x11, 0x22, 0x33, 0x80));
+    assert_ne!(values.iter().find(|(v, _)| *v == 12000.0).unwrap().1, Rgba::new(0x11, 0x22, 0x33, 0x80));
+
+    // Exact keys keep 12000 vs 12345 distinct.
+    s.run("layer.classStyle", &json!({"layer": id, "value": "12000", "label": "Twelve thousand"})).unwrap();
+    s.run("layer.classStyle", &json!({"layer": id, "value": "2", "label": "Class two"})).unwrap();
+    assert!(s.project.required_capabilities().contains(&"raster-class-style"));
+
+    // Re-applying Unique Values on the same band & ramp keeps edited colours and labels, prunes
+    // stale label keys, and switching to a new ramp recolours while keeping labels.
+    if let RasterRenderer::UniqueValues { class_labels, .. } =
+        &mut s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().style.renderer
+    {
+        class_labels.insert("99999".into(), "Stale".into());
+    }
+    s.run("raster.symbology", &json!({"layer": id, "type": "unique"})).unwrap();
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    let RasterRenderer::UniqueValues { values, class_labels, .. } = &rl.style.renderer else { panic!("expected unique") };
+    assert_eq!(values.iter().find(|(v, _)| *v == 12345.0).unwrap().1, Rgba::new(0x11, 0x22, 0x33, 0x80), "same ramp keeps colour");
+    assert_eq!(rl.style.renderer.class_label_for_value(12000.0), Some("Twelve thousand"));
+    assert!(!class_labels.contains_key("99999"), "stale label keys are pruned on re-apply");
+    s.run("raster.symbology", &json!({"layer": id, "type": "unique", "ramp": Ramp::Viridis.name()})).unwrap();
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    let RasterRenderer::UniqueValues { values, .. } = &rl.style.renderer else { panic!("expected unique") };
+    assert_ne!(values.iter().find(|(v, _)| *v == 12345.0).unwrap().1, Rgba::new(0x11, 0x22, 0x33, 0x80), "new ramp recolours");
+    assert_eq!(rl.style.renderer.class_label_for_value(12000.0), Some("Twelve thousand"), "new ramp keeps labels");
+    // Re-applying with no ramp argument keeps the current ramp (Viridis) and newly edited colour.
+    s.run("layer.classStyle", &json!({"layer": id, "value": "12345", "color": "#445566FF"})).unwrap();
+    s.run("raster.symbology", &json!({"layer": id, "type": "unique"})).unwrap();
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    let RasterRenderer::UniqueValues { ramp, values, .. } = &rl.style.renderer else { panic!("expected unique") };
+    assert_eq!(*ramp, Ramp::Viridis);
+    assert_eq!(values.iter().find(|(v, _)| *v == 12345.0).unwrap().1, Rgba::rgb(0x44, 0x55, 0x66));
+    // Re-apply Undo/Redo check on a fresh label edit.
+    s.run("layer.classStyle", &json!({"layer": id, "value": "2", "label": "Class two edited"})).unwrap();
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().style.renderer.class_label_for_value(2.0), Some("Class two"));
+    s.run("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().style.renderer.class_label_for_value(2.0), Some("Class two edited"));
+
+    // JSON save/open round-trips per-variant overrides and `requires`.
+    let saved = serde_json::to_string(&s.project).unwrap();
+    assert!(saved.contains("\"raster-class-style\""), "{saved}");
+    let reopened = Project::from_json(&saved).unwrap();
+    let reopened_rl = reopened.maps[0].layer(id).unwrap().raster.as_ref().unwrap();
+    assert_eq!(reopened_rl.style.renderer.class_label_for_value(12000.0), Some("Twelve thousand"));
+    assert_eq!(reopened_rl.style.renderer.class_label_for_value(12345.0), None);
+    assert_eq!(reopened_rl.style.renderer.class_label_for_value(2.0), Some("Class two edited"));
+
+    // Fractional Unique Values (e.g. from QGIS QML import) also keep 1.234 vs 1.2349 and tiny
+    // numeric JSON values like 0.0000001 vs 0.0 distinct without 6-decimal display rounding.
+    let fr =
+        Raster::new("Frac", 4, 1, vec![vec![0.0, 0.0000001, 1.234, 1.2349]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    let mut frl = RasterLayer::from_path(fr, "frac.tif");
+    frl.style.renderer = RasterRenderer::UniqueValues {
+        band: 0,
+        ramp: Ramp::Harbour,
+        values: vec![
+            (0.0, Rgba::rgb(1, 2, 3)),
+            (f64::from(0.0000001f32), Rgba::rgb(4, 5, 6)),
+            (1.234, Rgba::rgb(10, 20, 30)),
+            (1.2349, Rgba::rgb(40, 50, 60)),
+        ],
+        class_labels: Default::default(),
+    };
+    let fid = s.map_mut().add_raster("Frac", frl);
+    s.run("layer.classStyle", &json!({"layer": fid, "value": "1.2349", "label": "High fractional"})).unwrap();
+    s.run("layer.classStyle", &json!({"layer": fid, "value": 0.0000001, "label": "Tiny"})).unwrap();
+    let frl = s.map().layer(fid).unwrap().raster.as_ref().unwrap();
+    assert_eq!(frl.style.renderer.class_label_for_value(1.234), None);
+    assert_eq!(frl.style.renderer.class_label_for_value(1.2349), Some("High fractional"));
+    assert_eq!(frl.style.renderer.class_label_for_value(0.0), None);
+    assert_eq!(frl.style.renderer.class_label_for_value(f64::from(0.0000001f32)), Some("Tiny"));
+    s.run("layer.remove", &json!({"layer": fid})).unwrap();
+
+    // Classify: index-based colour and label edits, ramp change clears colour overrides only.
+    s.run("raster.symbology", &json!({"layer": id, "type": "classify", "classes": 3})).unwrap();
+    assert!(s.project.required_capabilities().is_empty(), "switching renderer drops old overrides automatically");
+    s.run("layer.classStyle", &json!({"layer": id, "index": 1, "color": "#AA5500", "label": "Mid band"})).unwrap();
+    assert!(s.project.required_capabilities().contains(&"raster-class-style"));
+    let labels: Vec<String> = s
+        .map()
+        .layer(id)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .legend()
+        .into_iter()
+        .filter_map(|e| match e {
+            RasterLegend::Class { label, .. } => Some(label),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels[1], "Mid band");
+    // Masking an absent value leaves Classify breaks intact and preserves overrides; masking an
+    // extreme value changes the breaks and clears stale overrides.
+    s.run("raster.mask", &json!({"layer": id, "values": [999]})).unwrap();
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    assert_eq!(rl.style.renderer.class_label_for_index(1), Some("Mid band"));
+    assert_eq!(rl.style.renderer.classify_color(1), Some(Rgba::rgb(0xAA, 0x55, 0x00)));
+    s.run("raster.mask", &json!({"layer": id, "values": [12345]})).unwrap();
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    assert_eq!(rl.style.renderer.class_label_for_index(1), None, "changed breaks drop old overrides");
+    s.run("raster.mask", &json!({"layer": id, "clear": true})).unwrap();
+    s.run("layer.classStyle", &json!({"layer": id, "index": 1, "color": "#AA5500", "label": "Mid band"})).unwrap();
+    // Same ramp keeps colour overrides; changing to a different ramp clears colour overrides only.
+    s.run("raster.symbology", &json!({"layer": id, "type": "classify", "classes": 3, "ramp": Ramp::Viridis.name()})).unwrap();
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    assert_eq!(rl.style.renderer.classify_color(1), Some(Rgba::rgb(0xAA, 0x55, 0x00)));
+    s.run("raster.symbology", &json!({"layer": id, "type": "classify", "classes": 3, "ramp": Ramp::Ember.name()})).unwrap();
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    assert_eq!(rl.style.renderer.class_label_for_index(1), Some("Mid band"));
+    let RasterRenderer::Classify { class_colors, .. } = &rl.style.renderer else { panic!("expected classify") };
+    assert!(class_colors.is_empty(), "changing ramp clears colour overrides");
+    // Applying it again with no ramp keeps the current one, even a qualitative ramp, and so the
+    // colours set by hand.
+    s.run("raster.symbology", &json!({"layer": id, "type": "classify", "classes": 3, "ramp": Ramp::Harbour.name()})).unwrap();
+    s.run("layer.classStyle", &json!({"layer": id, "index": 1, "color": "#AA5500", "label": "Mid band"})).unwrap();
+    s.run("raster.symbology", &json!({"layer": id, "type": "classify", "classes": 3})).unwrap();
+    let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    assert_eq!(rl.style.renderer.ramp(), Some(Ramp::Harbour));
+    assert_eq!(rl.style.renderer.classify_color(1), Some(Rgba::rgb(0xAA, 0x55, 0x00)));
+
+    // Colormap with an index >= 10,000 works without fmt_num ("12K") mangling.
+    let mut palette = vec![[0, 0, 0, 255]; 12005];
+    palette[12000] = [20, 40, 60, 255];
+    let pr = Raster::new("Pal", 2, 1, vec![vec![0.0, 12000.0]], gt, Crs::LonLat, None, ColorHint::Palette(palette), "UInt16").unwrap();
+    let pid = s.map_mut().add_raster("Pal", RasterLayer::from_path(pr, "pal.tif"));
+    // Unedited Colormap serializes as bare `"Colormap"`.
+    let bare = serde_json::to_value(&s.map().layer(pid).unwrap().raster.as_ref().unwrap().style.renderer).unwrap();
+    assert_eq!(bare, json!("Colormap"));
+    s.run("layer.classStyle", &json!({"layer": pid, "value": "12000", "color": "#00FF88", "label": "High code"})).unwrap();
+    let prl = s.map().layer(pid).unwrap().raster.as_ref().unwrap();
+    assert_eq!(prl.style.renderer.class_label_for_value(12000.0), Some("High code"));
+    assert_eq!(prl.style.renderer.colormap_color(12000, Rgba::rgb(0, 0, 0)), Rgba::rgb(0, 255, 136));
+    let saved = serde_json::to_string(&s.project).unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    let rprl = reopened.maps[0].layer(pid).unwrap().raster.as_ref().unwrap();
+    assert_eq!(rprl.style.renderer.class_label_for_value(12000.0), Some("High code"));
+    assert_eq!(rprl.style.renderer.colormap_color(12000, Rgba::rgb(0, 0, 0)), Rgba::rgb(0, 255, 136));
 }
 
 /// `layer.strokeLevels` on a point layer draws its marks in levels (#882 piece 16); a polygon

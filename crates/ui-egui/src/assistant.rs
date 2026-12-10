@@ -1069,18 +1069,20 @@ pub(crate) fn follow(app: &mut RustGisApp, step: Step, ctx: &egui::Context) {
 /// Runs `f` on the agent and the session; errors of the commands it ran show in the transcript,
 /// not as notices too.
 fn with_agent<T>(app: &mut RustGisApp, f: impl FnOnce(&mut Agent, &mut rustgis_engine::Session) -> T) -> Option<T> {
-    let mut agent = app.assistant.agent.take()?;
-    let before = app.session.notices.len();
-    let position = app.session.history_position();
-    let step = f(&mut agent, &mut app.session);
-    remember_reply_edits(app, &agent, position, agent.turn_has_late_edit());
-    let mut i = 0;
-    app.session.notices.retain(|n| {
-        i += 1;
-        i <= before || !n.error
-    });
-    app.assistant.agent = Some(agent);
-    Some(step)
+    crate::panes::without_class_color_preview(app, true, |app| {
+        let mut agent = app.assistant.agent.take()?;
+        let before = app.session.notices.len();
+        let position = app.session.history_position();
+        let step = f(&mut agent, &mut app.session);
+        remember_reply_edits(app, &agent, position, agent.turn_has_late_edit());
+        let mut i = 0;
+        app.session.notices.retain(|n| {
+            i += 1;
+            i <= before || !n.error
+        });
+        app.assistant.agent = Some(agent);
+        Some(step)
+    })
 }
 
 /// A turn's project edits, attached to its latest visible reply or tool result.

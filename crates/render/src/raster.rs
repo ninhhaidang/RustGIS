@@ -416,7 +416,7 @@ pub(crate) fn draw_preview(
     let stats: Vec<_> = bands.iter().map(|&band| grid.bands.get(band).map(|b| b.stats.clone()).unwrap_or_default()).collect();
     let (read, color) = tile_draw_bands(grid, &style.renderer, bands);
     let bilinear = style.resampling == Resampling::Bilinear
-        && !matches!(style.renderer, RasterRenderer::UniqueValues { .. } | RasterRenderer::Colormap);
+        && !matches!(style.renderer, RasterRenderer::UniqueValues { .. } | RasterRenderer::Colormap { .. });
     let stride_at = |l: &rustgis_data::raster::cog::Level| {
         let x_step = want.per_px * f64::from(l.width) / f64::from(grid.width);
         let y_step = want.vertical_per_px.map_or(1.0, |step| step * f64::from(l.height) / f64::from(grid.height));
@@ -957,7 +957,7 @@ fn renumbered(renderer: &RasterRenderer) -> RasterRenderer {
         | RasterRenderer::UniqueValues { band, .. }
         | RasterRenderer::ShadedRelief { band, .. } => *band = 0,
         RasterRenderer::Rgb { red, green, blue } => (*red, *green, *blue) = (0, 1, 2),
-        RasterRenderer::Colormap => {}
+        RasterRenderer::Colormap { .. } => {}
     }
     out
 }
@@ -1221,7 +1221,7 @@ fn draw_region(
     };
     // Blending neighbours would invent values that aren't classes or palette entries.
     let resampling = match style.renderer {
-        RasterRenderer::UniqueValues { .. } | RasterRenderer::Colormap => Resampling::Nearest,
+        RasterRenderer::UniqueValues { .. } | RasterRenderer::Colormap { .. } => Resampling::Nearest,
         _ => style.resampling,
     };
     // RGBA images carry their transparency in band 4.

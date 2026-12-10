@@ -1772,6 +1772,7 @@ pub(crate) fn supervised_work(s: &Session, p: &Value) -> Result<super::workflows
                 band: 0,
                 ramp: ramp.clone(),
                 values: taken.into_iter().take(n).enumerate().map(|(i, v)| (v, ramp.pick(i, n))).collect(),
+                class_labels: Default::default(),
             };
             let made = super::workflows::also(made, Box::new(move |s: &mut Session, _: &mut Value| unread.say(s)));
             Ok(made.with_extra(json!({"classes": legend})))
