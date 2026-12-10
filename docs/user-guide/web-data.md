@@ -438,7 +438,9 @@ latest release (or one named with `"release"`). Two ways:
   Some themes' tiles hold their features only when zoomed in (places from zoom 14).
 
 `overture.add` does the same (`"theme"`, `"type"`, `"bbox"` or the view, `"tiles": true` for the
-tiles):
+tiles). Read in place, an address's `address_levels` (its region and town, as JSON text), a road
+segment's and a place's `names.primary` are fields too; `"columns"` names other nested columns to
+read instead (as [`layer.addData`](data-formats.md) takes them), `[]` none:
 
 ```sh
 rustgis-cli run --cmd 'map.zoomToExtent={"extent":[7.40,46.93,7.47,46.97]}' --cmd 'overture.add={"theme":"buildings"}' --cmd 'overture.add={"theme":"transportation"}' --cmd 'share.exportMap={"path":"bern.png"}'

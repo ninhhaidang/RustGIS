@@ -167,6 +167,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-picture-source",
     DBF_ENCODING,
     LIDAR_CRS_OVERRIDE,
+    PARQUET_COLUMNS,
     "layout-scale-bar-details",
     "label-guide",
     "label-weight",
@@ -251,6 +252,9 @@ pub(crate) const SHARED_ITEM_REMOTE: &str = "shared-item-remote";
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// A source using an explicit CRS for LAS/LAZ coordinates.
 pub(crate) const LIDAR_CRS_OVERRIDE: &str = "lidar-crs-override";
+/// A GeoParquet layer reading nested columns as fields (`SourceLayer::columns`, #3889): an older
+/// reader would open it without them and save it so.
+pub(crate) const PARQUET_COLUMNS: &str = "parquet-columns";
 /// Independent marker sizes alongside classified point colours (`Layer::size_by`).
 pub(crate) const SIZE_BY_CAPABILITY: &str = "classified-point-size";
 /// Line widths from a numeric field (`Layer::size_by` on a line layer, #3684): an older reader

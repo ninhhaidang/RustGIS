@@ -147,6 +147,10 @@ pub struct SourceLayer {
     /// A Shapefile's dBASE encoding override, reapplied when its path is reopened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dbf_encoding: Option<String>,
+    /// A GeoParquet's nested columns read as fields (`columns` of Add Data, #3889), read again
+    /// when it is reopened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
     /// The original file, kept in the project when there is no path (a browser upload).
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::raster::b64")]
     pub embedded: Option<Arc<Vec<u8>>>,
@@ -934,6 +938,15 @@ pub enum Polled {
     Failed(String),
 }
 
+/// `src` reading the nested `columns` of a GeoParquet as fields too ([`SourceLayer::columns`]);
+/// another kind of file, which has none to read, as it is.
+fn with_columns(mut src: Box<dyn FeatureSource>, columns: &[String]) -> Box<dyn FeatureSource> {
+    if !columns.is_empty() {
+        src.read_columns(columns);
+    }
+    src
+}
+
 /// Why a layer's file can't be reopened: a Parquet file that lost its geometry column since the
 /// layer was saved opens as a standalone table, whose rows have no place on the map (#3539).
 fn lost_geometry(src: &dyn FeatureSource) -> Option<&'static str> {
@@ -952,6 +965,7 @@ impl SourceLayer {
             shapefile_crs,
             lidar_crs,
             dbf_encoding: _,
+            columns: _,
             embedded: _,
             handle: _,
             conversion_info: _,
@@ -1241,6 +1255,13 @@ impl SourceLayer {
             shapefile_crs: self.shapefile_crs,
             lidar_crs: self.lidar_crs.filter(|_| rustgis_data::lidar::is_lidar_name(path)),
             dbf_encoding: self.dbf_encoding.clone().filter(|_| path.to_ascii_lowercase().ends_with(".shp")),
+            // A GeoParquet's nested columns, for a GeoParquet only.
+            columns: self
+                .columns
+                .clone()
+                .into_iter()
+                .filter(|_| [".parquet", ".geoparquet"].iter().any(|e| path.to_ascii_lowercase().ends_with(e)))
+                .collect(),
             limit: self.limit,
             byte_budget: self.byte_budget,
             ..Default::default()
@@ -1345,9 +1366,10 @@ impl SourceLayer {
             if path.to_ascii_lowercase().ends_with(".fgb") {
                 // Repair/reload prepare and probe a complete candidate on the caller's worker.
                 // A project-restored source instead uses open()'s asynchronous classification.
-                new.handle = Some(Arc::from(
+                new.handle = Some(Arc::from(with_columns(
                     rustgis_data::source::open_path(std::path::Path::new(path), new.table.as_deref()).map_err(|e| named(&e.to_string()))?,
-                ));
+                    &new.columns,
+                )));
             } else {
                 new.open_for_fields(fields).map_err(|e| named(&e))?;
             }
@@ -1856,7 +1878,7 @@ impl SourceLayer {
         } else {
             return Err("the layer has no source".into());
         };
-        let src = src.and_then(|s| match lost_geometry(s.as_ref()) {
+        let src = src.map(|s| with_columns(s, &self.columns)).and_then(|s| match lost_geometry(s.as_ref()) {
             Some(e) => Err(rustgis_data::DataError::Format(e.into())),
             None => Ok(s),
         });
@@ -1998,8 +2020,9 @@ impl SourceLayer {
                 }
             };
         }
+        let columns = self.columns.clone();
         match rustgis_data::source::open_url_now(url) {
-            Ok(s) => self.opened(Ok(Arc::from(s))),
+            Ok(s) => self.opened(Ok(Arc::from(with_columns(s, &columns)))),
             Err(e) if rustgis_data::source::remote::reads_whole(&e.to_string()) => self.open_whole(url, OpeningState::new()),
             Err(e) if rustgis_data::source::remote::own_words(&e.to_string()).contains(rustgis_data::source::remote::NEED) => {
                 let slot = OpeningState::new();
@@ -2009,7 +2032,7 @@ impl SourceLayer {
                     url,
                     Box::new(move |r| {
                         if let Ok(mut s) = land.lock() {
-                            *s = Some(r.map(Arc::from).map_err(|e| e.to_string()));
+                            *s = Some(r.map(|s| Arc::from(with_columns(s, &columns))).map_err(|e| e.to_string()));
                         }
                         wake();
                     }),
@@ -2030,6 +2053,7 @@ impl SourceLayer {
         self.opening = Some(slot);
         let name = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or("layer").to_string();
         let table = self.table.clone();
+        let columns = self.columns.clone();
         let url = url.to_string();
         let still = land.still.clone();
         rustgis_data::source::remote::with_optional_still(still, || {
@@ -2038,7 +2062,7 @@ impl SourceLayer {
                 Box::new(move |r| {
                     let r = match r {
                         Ok(bytes) => rustgis_data::source::open_shared(&name, Arc::new(bytes), table.as_deref())
-                            .map(Arc::from)
+                            .map(|s| Arc::from(with_columns(s, &columns)))
                             .map_err(|e| rustgis_data::diagnostics::message_with_address(&url, &e.to_string())),
                         Err(rustgis_data::source::remote::Failed::Other(e)) => {
                             Err(rustgis_data::diagnostics::message_with_address(&url, &e))
@@ -2763,6 +2787,7 @@ impl SourceLayer {
             shapefile_crs: _,
             lidar_crs: _,
             dbf_encoding: _,
+            columns: _,
             embedded,
             handle: _,
             window: _,

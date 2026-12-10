@@ -317,7 +317,9 @@ impl Leaf {
             };
         }
         let slots = match read_binary(rg, col, take, budget, |b| crate::memory::allocation_block(text_len(b)), Some(&mut levels))? {
-            Some(text) => Slots::Text(text),
+            // Each value is copied out of its page, so the pages aren't kept while the rows are
+            // written: what stays is what `read_binary` charged.
+            Some(text) => Slots::Text(text.into_iter().map(|v| v.map(|b| ByteArray::from(b.data().to_vec()))).collect()),
             None => {
                 let (reader, note) = column_reader_within(rg, col, budget.limit)?;
                 // The levels of its pages are held against what the budget has left.
@@ -760,7 +762,7 @@ mod tests {
             .find(|p| p.starts_with("levels."))
             .unwrap();
         // The geometry is read as the geometry already.
-        let src = src.with_columns(&["nope", "blob", &inner, "geometry", "levels", "blob", "nope"]);
+        let src = src.with_columns(&["nope", "blob", &inner, "geometry", "bbox.xmin", "levels", "blob", "nope"]);
         let names: Vec<&str> = src.info().fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["id", "levels"]);
         let notes: Vec<&str> = src.info().notes.iter().map(|n| n.text.as_str()).collect();
@@ -775,13 +777,14 @@ mod tests {
             .find(|p| p.starts_with("blob."))
             .unwrap();
         let refused = format!(
-            "2 columns asked for were left out: blob ({blob} holds binary values), {inner} (inside the list levels: ask for the list)"
+            "3 columns asked for were left out: blob ({blob} holds binary values), {inner} (inside the list levels: ask for the list), \
+             bbox.xmin (the geometry's bounding box, not an attribute)"
         );
         let left = "5 columns of types RustGIS has no field for were left out: names (struct), tags (list), nums (list), vals (list), counts (list)";
-        // Nothing for the geometry, and `blob` said once, with why.
+        // Nothing for the geometry, its box said as not an attribute, and `blob` said once, with why.
         assert_eq!(notes, [refused.as_str(), "1 column asked for isn't in the file: nope", left]);
-        // Past the first 64; a path asked for before (`c0`) or read already (`id`) isn't left out.
-        let many: Vec<String> = (0..65).map(|i| format!("c{i}")).chain(["c0".into(), "id".into()]).collect();
+        // Past the first 64; a path asked for before (`c0`) or read already (`id`, the geometry) isn't left out.
+        let many: Vec<String> = (0..65).map(|i| format!("c{i}")).chain(["c0".into(), "id".into(), "geometry".into()]).collect();
         let paths: Vec<&str> = many.iter().map(String::as_str).collect();
         let src = ParquetSource::open_bytes(file(0, "en"), "t").unwrap().with_columns(&paths);
         let notes: Vec<&str> = src.info().notes.iter().map(|n| n.text.as_str()).collect();
@@ -951,6 +954,19 @@ mod tests {
             .with_decoded_bytes(1 << 20);
         let err = src.read(&Request { extent: Some(Extent::new(0.5, -1.0, 1.5, 1.0)), limit: 100, own: None }).unwrap_err().to_string();
         assert!(err.contains("the levels of its pages take"), "{err}");
+    }
+
+    #[test]
+    fn a_lists_values_are_counted_in_the_unbounded_scan_check() {
+        // 50,000 values in one row: 6.4 MB of value slots at 128 bytes each, past a 4 MB budget
+        // that its two rows and 200 kB of pages would fit.
+        let src = ParquetSource::open_bytes(legacy_file(&[(0..50_000).collect(), vec![]]), "t")
+            .unwrap()
+            .with_columns(&["bare"])
+            .with_scan_bytes(4 << 20);
+        let md = src.reader.metadata().clone();
+        let err = src.check_scan_bytes(&md, 0, false).unwrap_err().to_string();
+        assert!(err.contains("decoded-column budget for an unbounded view"), "{err}");
     }
 
     #[test]

@@ -541,6 +541,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-picture-source", command_uses_picture_source),
     (super::DBF_ENCODING, command_uses_dbf_encoding),
     (super::LIDAR_CRS_OVERRIDE, command_uses_lidar_crs_override),
+    (super::PARQUET_COLUMNS, command_uses_parquet_columns),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
     ("label-weight", command_weighs_labels),
@@ -2804,6 +2805,10 @@ fn has_lidar_crs_override(layer: &Layer) -> bool {
     layer.source.as_ref().is_some_and(|source| source.lidar_crs.is_some())
 }
 
+fn has_parquet_columns(layer: &Layer) -> bool {
+    layer.source.as_ref().is_some_and(|source| !source.columns.is_empty())
+}
+
 /// The capabilities a layer needs, in [`map_capabilities`]'s order.
 fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
     [
@@ -2850,6 +2855,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
         (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
+        (has_parquet_columns(layer), super::PARQUET_COLUMNS),
         (ascii_grid_crs(layer), "ascii-grid-crs"),
     ]
     .into_iter()
@@ -2887,6 +2893,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut shrunk = false;
     let mut dbf_encoding = false;
     let mut lidar_crs = false;
+    let mut parquet_columns = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
@@ -2914,6 +2921,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         shrunk |= map.layers.iter().any(shrinks_labels);
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
         lidar_crs |= map.layers.iter().any(has_lidar_crs_override);
+        parquet_columns |= map.layers.iter().any(has_parquet_columns);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
         ascii_crs |= map.layers.iter().any(ascii_grid_crs);
@@ -3030,6 +3038,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (native, super::NATIVE_COORDINATES),
         (dbf_encoding, super::DBF_ENCODING),
         (lidar_crs, super::LIDAR_CRS_OVERRIDE),
+        (parquet_columns, super::PARQUET_COLUMNS),
         (mgrs, "graticule-mgrs"),
         (on_top, "graticule-on-top"),
         (grid_color, "graticule-color"),
@@ -3299,6 +3308,25 @@ fn command_uses_lidar_crs_override(id: &str, params: &Value) -> bool {
         _ => false,
     };
     lidar && text("crs").is_some_and(|crs| !crs.trim().is_empty())
+}
+
+/// A command adding a GeoParquet layer that keeps nested `columns` (#3889), Overture's types
+/// that read some by default included.
+fn command_uses_parquet_columns(id: &str, params: &Value) -> bool {
+    let asked = || params.get("columns").and_then(Value::as_array).is_some_and(|c| !c.is_empty());
+    match id {
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_parquet_columns)),
+        "layer.addData" | "layer.addDataBytes" | "layer.addUrl" | "layer.addDownload" => asked(),
+        "overture.add" if params.get("tiles").and_then(crate::cmd::bool_value) == Some(true) => false,
+        "overture.add" if params.get("columns").is_some_and(|c| !c.is_null()) => asked(),
+        "overture.add" => {
+            let text = |key| params.get(key).and_then(Value::as_str);
+            text("theme")
+                .and_then(|t| crate::render::rustgis_tiles::overture::theme_type(t, text("type")).ok())
+                .is_some_and(|(_, ty)| !crate::render::rustgis_tiles::overture::default_columns(ty).is_empty())
+        }
+        _ => false,
+    }
 }
 
 /// Only executable export options require the capability, not fields in unrelated data.
@@ -4542,6 +4570,13 @@ mod tests {
             (&["layout-picture-source"], "layout.update", json!({"element": 1, "path": "logo.png"})),
             (&[crate::project::LIDAR_CRS_OVERRIDE], "layer.addData", json!({"path": "survey.las", "crs": "EPSG:31980"})),
             (&[crate::project::DBF_ENCODING], "layer.addData", json!({"path": "places.shp", "encoding": 932})),
+            (&[crate::project::PARQUET_COLUMNS], "layer.addUrl", json!({"url": "https://x.org/a.parquet", "columns": ["names.primary"]})),
+            (&[crate::project::PARQUET_COLUMNS], "overture.add", json!({"theme": "addresses"})),
+            (&[], "overture.add", json!({"theme": "addresses", "columns": []})),
+            (&[], "overture.add", json!({"theme": "buildings"})),
+            (&[], "overture.add", json!({"theme": "addresses", "tiles": true})),
+            (&[], "overture.add", json!({"theme": "addresses", "tiles": "true"})),
+            (&[], "overture.add", json!({"theme": "addresses", "tiles": 1})),
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),
             (&["dggs-system"], "a5Aggregate", json!({"system": "S2"})),
             (&["label-weight"], "labels.placement", json!({"weight": 9})),

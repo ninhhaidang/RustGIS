@@ -7,6 +7,8 @@ use crate::{Project, Session, sample};
 mod city_model_group;
 #[path = "tests/drop_shadow.rs"]
 mod drop_shadow;
+#[path = "tests/parquet_columns.rs"]
+mod parquet_columns;
 #[path = "tests/raster_palette.rs"]
 mod raster_palette;
 
@@ -45130,9 +45132,10 @@ fn catalog_files(s: &mut Session, urls: &[String]) -> crate::CmdResult {
         s.registry.commands.push(
             crate::CommandSpec::new("test.catalogFiles", "Local catalog files", "Test", |s, p| {
                 let urls = p["urls"].as_array().unwrap().iter().map(|url| url.as_str().unwrap().to_string()).collect::<Vec<_>>();
-                crate::cmd::catalogs::add_files(s, "building", &urls)
+                let columns = crate::cmd::layer::chosen_columns(p).unwrap().unwrap_or_default();
+                crate::cmd::catalogs::add_files(s, "building", &urls, &columns)
             })
-            .params(r#"{"urls": [text]}"#)
+            .params(r#"{"urls": [text], "columns"?: [text]}"#)
             .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
             .roles(&[]),
         );

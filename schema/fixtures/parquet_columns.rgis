@@ -1,0 +1,36 @@
+{
+  "format": 2,
+  "requires": ["parquet-columns"],
+  "name": "GeoParquet read in place with nested columns",
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000, "bearing": 0, "pitch": 0},
+      "layers": [
+        {
+          "id": 1,
+          "name": "Addresses",
+          "visible": true,
+          "dataset": {
+            "name": "Addresses",
+            "geometry_type": "Point",
+            "fields": [
+              {"name": "number", "ty": "Text"},
+              {"name": "address_levels", "ty": "Text"}
+            ],
+            "features": []
+          },
+          "renderer": {"Single": {"fill": [100, 100, 100, 255], "stroke": [0, 0, 0, 255], "stroke_width": 1.0, "size": 5.0, "marker": "Circle"}},
+          "transparency": 0,
+          "labels": {"enabled": false, "field": "", "size": 10, "color": [0, 0, 0, 255], "halo": true, "bold": false, "placement": "Auto"},
+          "source": {
+            "path": "https://example.org/addresses.parquet",
+            "columns": ["address_levels"]
+          }
+        }
+      ]
+    }
+  ]
+}

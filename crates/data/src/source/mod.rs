@@ -836,6 +836,11 @@ pub trait FeatureSource: Send + Sync {
     fn keep_fields(&mut self, _names: &[String]) -> Result<bool> {
         Ok(false)
     }
+    /// Reads the nested columns `paths` names as fields too, for a source that can (a GeoParquet,
+    /// #3889), saying in its notes the ones it can't: `false` for one that has none to read.
+    fn read_columns(&mut self, _paths: &[String]) -> bool {
+        false
+    }
 }
 
 /// Opens a file through its provider. `layer` names a table in a GeoPackage (default: the first).

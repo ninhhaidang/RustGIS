@@ -19,7 +19,9 @@ and its limits are listed in `user-guide/data-formats.md`.
   `"bbox": [minX, minY, maxX, maxY]` in the file's coordinate system to read only that area into an
   ordinary vector layer: by range when the file has a spatial index or bbox covering, otherwise
   after a capped whole download. Add `"where"` to apply a definition query before the feature
-  limit.
+  limit. A GeoParquet's list, map and struct columns aren't fields: `"columns": ["names.primary",
+  "address_levels"]` reads them (a struct's field by its dotted path, a whole list or struct as
+  JSON text), with `layer.addData` too.
   One record of a large GRIB file, or a box of it: `"bytes": [first, last]`, the octets its `.inv`
   inventory gives (the record's offset to the next one's, less one, so `last` is its final octet), and
   `"bbox"`, in the GRIB row of `user-guide/data-formats.md`.

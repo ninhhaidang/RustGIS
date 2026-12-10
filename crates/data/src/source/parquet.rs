@@ -229,22 +229,33 @@ impl ParquetSource {
     /// paths are taken. A path the file hasn't, one past that count and a column that can't be read
     /// (one inside a list, or holding binary values, decimals or dates) are left out with a notice.
     pub fn with_columns(mut self, paths: &[&str]) -> Self {
+        self.add_columns(paths);
+        self
+    }
+
+    /// [`ParquetSource::with_columns`], on the source as it is.
+    pub fn add_columns(&mut self, paths: &[&str]) {
         let reader = self.reader.clone();
         let md = reader.metadata();
         let schema = md.file_metadata().schema_descr();
         let said = rounded_decimals_note(md, &self.info.fields, &self.field_cols);
         let left_said = super::columns_note(&self.left_out, LEFT_OUT);
         let (mut missing, mut refused) = (Vec::new(), Vec::new());
-        for (k, p) in paths.iter().enumerate().take(MAX_COLUMNS) {
-            // A path asked for twice is read, or said, once.
-            if paths.get(..k).is_some_and(|before| before.contains(p)) || self.info.fields.iter().any(|f| f.name == *p) {
+        // A path asked for twice is read, or said, once.
+        let mut seen = std::collections::HashSet::new();
+        for p in paths.iter().take(MAX_COLUMNS) {
+            if !seen.insert(*p) || self.info.fields.iter().any(|f| f.name == *p) {
                 continue;
             }
             if let Some(i) =
                 (0..schema.num_columns()).find(|&i| schema.column(i).path().string() == *p && schema.column(i).max_rep_level() == 0)
             {
-                // The geometry and its box are read as the geometry already.
-                if i == self.geom_col || self.covering.is_some_and(|cv| cv.contains(&i)) {
+                // The geometry is read as the geometry already; its box isn't kept as an attribute.
+                if i == self.geom_col {
+                    continue;
+                }
+                if self.covering.is_some_and(|cv| cv.contains(&i)) {
+                    refused.push((p.to_string(), "the geometry's bounding box, not an attribute".to_string()));
                     continue;
                 }
                 if let Some(ty) = field_type(&schema.column(i)) {
@@ -269,15 +280,17 @@ impl ParquetSource {
                 }
             }
         }
-        // Past the first 64, a path read already or asked for before isn't left out.
+        // Past the first 64, a path read already (the geometry too) or asked for before isn't left out.
+        let geometry = schema.column(self.geom_col).path().string();
+        let read: std::collections::HashSet<&str> = self.info.fields.iter().map(|f| f.name.as_str()).chain([geometry.as_str()]).collect();
         let past: Vec<(String, String)> = paths
             .iter()
-            .enumerate()
             .skip(MAX_COLUMNS)
-            .filter(|(k, p)| !paths.get(..*k).is_some_and(|before| before.contains(*p)) && !self.info.fields.iter().any(|f| f.name == **p))
-            .map(|(_, p)| (p.to_string(), format!("past the first {MAX_COLUMNS}")))
+            .filter(|p| seen.insert(**p) && !read.contains(**p))
+            .map(|p| (p.to_string(), format!("past the first {MAX_COLUMNS}")))
             .collect();
-        self.left_out.retain(|(name, _)| !past.iter().any(|(p, _)| p == name));
+        let past_names: std::collections::HashSet<&str> = past.iter().map(|(p, _)| p.as_str()).collect();
+        self.left_out.retain(|(name, _)| !past_names.contains(name.as_str()));
         refused.extend(past);
         if let Some(note) = super::columns_note(&refused, ["asked for was left out", "asked for were left out"]) {
             self.info.notes.push(note);
@@ -302,7 +315,6 @@ impl ParquetSource {
         if let Some(note) = rounded_decimals_note(md, &self.info.fields, &self.field_cols) {
             self.info.notes.push(note);
         }
-        self
     }
 
     /// The leaf columns the fields are read from: each field's, and the other leaves of those read
@@ -650,10 +662,11 @@ impl ParquetSource {
     }
 
     /// Bounds the group's decoded columns with six copies for decoding/UTF-8 conversion and
-    /// 128 bytes per row/column for value slots and temporary vectors. Plain binary is linear
-    /// in its encoded size. Dictionaries use their longest entry times the row count; prefix
-    /// encoding retains a conservative whole-payload bound. The initial metadata-only pass
-    /// runs before remote fetching; `dictionaries` adds expansion checks once chunks are present.
+    /// 128 bytes per row/column (per value for a list's leaf, #3889) for value slots and temporary
+    /// vectors. Plain binary is linear in its encoded size. Dictionaries use their longest entry
+    /// times the row (or value) count; prefix encoding retains a conservative whole-payload bound.
+    /// The initial metadata-only pass runs before remote fetching; `dictionaries` adds expansion
+    /// checks once chunks are present.
     fn check_scan_bytes(&self, md: &ParquetMetaData, g: usize, dictionaries: bool) -> Result<()> {
         let group = md.row_group(g);
         let rows = u64::try_from(group.num_rows()).unwrap_or(u64::MAX);
@@ -669,19 +682,24 @@ impl ParquetSource {
                 return Err(DataError::Format(format!("GeoParquet: row group {g} has a missing column")));
             };
             let encoded = u64::try_from(column.uncompressed_size()).unwrap_or(u64::MAX);
-            bytes = bytes.saturating_add(encoded.saturating_mul(6)).saturating_add(rows.saturating_mul(128));
+            // A leaf inside a list has a slot a value, not a row: as many as the chunk says.
+            let slots = match column.column_descr().max_rep_level() {
+                0 => rows,
+                _ => u64::try_from(column.num_values()).unwrap_or(u64::MAX).max(rows),
+            };
+            bytes = bytes.saturating_add(encoded.saturating_mul(6)).saturating_add(slots.saturating_mul(128));
             if bytes > self.scan_bytes {
                 return Err(over());
             }
             if column.column_descr().physical_type() == Physical::BYTE_ARRAY {
                 let expansion = if column.encodings().any(|e| e == Encoding::DELTA_BYTE_ARRAY) {
-                    encoded.saturating_mul(rows)
+                    encoded.saturating_mul(slots)
                 } else if dictionaries && column.encodings().any(|e| matches!(e, Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY)) {
                     let rg = self.reader.get_row_group(g).map_err(err)?;
                     let mut pages = rg.get_column_page_reader(c).map_err(err)?;
                     match pages.get_next_page().map_err(err)? {
                         Some(parquet::column::page::Page::DictionaryPage { buf, num_values, .. }) => {
-                            binary_dictionary_max(&buf, num_values)?.saturating_mul(rows)
+                            binary_dictionary_max(&buf, num_values)?.saturating_mul(slots)
                         }
                         _ => return Err(DataError::Format("GeoParquet: missing binary dictionary page".into())),
                     }
@@ -742,6 +760,11 @@ impl ParquetSource {
 impl FeatureSource for ParquetSource {
     fn info(&self) -> &SourceInfo {
         &self.info
+    }
+
+    fn read_columns(&mut self, paths: &[String]) -> bool {
+        self.add_columns(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+        true
     }
 
     /// From every row group's statistics of the field's column, which the footer holds: no byte of
@@ -961,7 +984,10 @@ impl ParquetSource {
             // A read without native bounds never fetches the covering columns.
             let cols: Vec<usize> = if native.is_some() { self.covering.map(|c| c.to_vec()).unwrap_or_default() } else { Vec::new() };
             if !complete_extent {
-                let all: Vec<usize> = cols.iter().copied().chain([self.geom_col]).chain(self.field_leaves()).collect();
+                // A leaf two fields read (`names` and `names.primary`) is fetched once.
+                let mut all: Vec<usize> = cols.iter().copied().chain([self.geom_col]).chain(self.field_leaves()).collect();
+                all.sort_unstable();
+                all.dedup();
                 let cost = groups.iter().step_by(thinned).map(|&g| chunks_size(md, g, &all)).fold(0, u64::saturating_add);
                 if cost > remote::READ_BUDGET {
                     if unbounded {
@@ -1029,7 +1055,9 @@ impl ParquetSource {
             .collect();
         // Read by address: the geometry and field chunks of the groups any row is taken from.
         if let Some(file) = &self.remote {
-            let cols: Vec<usize> = [self.geom_col].into_iter().chain(self.field_leaves()).collect();
+            let mut cols: Vec<usize> = [self.geom_col].into_iter().chain(self.field_leaves()).collect();
+            cols.sort_unstable();
+            cols.dedup();
             let used: Vec<usize> = groups.iter().zip(&takes).filter(|(_, t)| t.iter().any(|&t| t)).map(|(&g, _)| g).collect();
             if complete_extent && used.iter().map(|&g| chunks_size(md, g, &cols)).fold(covering_bytes, u64::saturating_add) > *remote_budget
             {
