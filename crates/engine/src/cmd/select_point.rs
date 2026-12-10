@@ -41,7 +41,7 @@ pub(super) fn prepare(s: &mut Session, p: &Value) -> Result<Plan, String> {
     let mut sources = Vec::new();
     let results = info.get("results").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&info));
     for value in results {
-        if value["pixelState"] != "pending" {
+        if value["pixelState"] != "pending" || value["overviewPending"] == true {
             continue;
         }
         let id = value["layerId"].as_u64().and_then(|i| u32::try_from(i).ok()).ok_or("no pixel layer")?;

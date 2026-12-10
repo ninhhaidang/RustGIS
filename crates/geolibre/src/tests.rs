@@ -37,9 +37,9 @@ impl Inputs for Fixture {
     }
     fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
         match layer {
-            "dem" => Some(RasterInput { raster: &self.dem, path: None, embedded: None }),
-            "scan" => Some(RasterInput { raster: &self.scan, path: None, embedded: None }),
-            "embedded" => Some(RasterInput { raster: &self.dem, path: None, embedded: Some(("dem.tif", &self.tiff)) }),
+            "dem" => Some(RasterInput { raster: &self.dem, path: None, embedded: None, header_only: false }),
+            "scan" => Some(RasterInput { raster: &self.scan, path: None, embedded: None, header_only: false }),
+            "embedded" => Some(RasterInput { raster: &self.dem, path: None, embedded: Some(("dem.tif", &self.tiff)), header_only: false }),
             _ => None,
         }
     }
@@ -436,8 +436,8 @@ impl Inputs for TwoLayers {
     }
     fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
         match layer {
-            "A" => Some(RasterInput { raster: &self.a, path: None, embedded: None }),
-            "B" => Some(RasterInput { raster: &self.b, path: None, embedded: None }),
+            "A" => Some(RasterInput { raster: &self.a, path: None, embedded: None, header_only: false }),
+            "B" => Some(RasterInput { raster: &self.b, path: None, embedded: None, header_only: false }),
             _ => None,
         }
     }
@@ -446,6 +446,47 @@ impl Inputs for TwoLayers {
 /// The value in the first cell of each staged input, in the order the runner gets them.
 fn staged_values(job: &Job) -> Vec<f32> {
     job.files.iter().map(|(name, bytes)| rustgis_data::raster::read_bytes(name, bytes).unwrap().bands[0].data[0]).collect()
+}
+
+/// A preview grid whose source file vanished before staging is refused rather than serialized as
+/// a 1×1 NaN placeholder TIFF.
+#[test]
+fn staging_refuses_a_missing_preview_source_instead_of_writing_its_placeholder() {
+    struct VanishedPreview {
+        grid: Raster,
+    }
+    impl Inputs for VanishedPreview {
+        fn dataset(&self, _: &str) -> Option<&Dataset> {
+            None
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &[]
+        }
+        fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
+            (layer == "preview").then_some(RasterInput {
+                raster: &self.grid,
+                path: Some("/no/such/vanished-preview.tif"),
+                embedded: None,
+                header_only: true,
+            })
+        }
+    }
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let grid = Raster::new("grid", 1, 1, vec![vec![f32::NAN]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    let inputs = VanishedPreview { grid };
+    let tf = Crs::LonLat.transformer().unwrap();
+    let mut job = Job {
+        tool: "slope".into(),
+        name: "Slope".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: Vec::new(),
+        crs: Crs::LonLat,
+        notes: Vec::new(),
+    };
+    let error = stage(&inputs, "preview", Data::Raster, &tf, &mut job).unwrap_err();
+    assert!(error.contains("no longer there"), "{error}");
+    assert!(job.files.is_empty(), "placeholder must not be staged as a TIFF");
 }
 
 #[test]

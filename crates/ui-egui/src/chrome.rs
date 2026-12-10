@@ -692,7 +692,10 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         crate::readjob::status(app, ui, t);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    source_open_status(app, ui, t);
+    {
+        source_open_status(app, ui, t);
+        overview_status(app, ui, t);
+    }
     // Data cubes' summaries plugin commands left to read off the frame (#3183).
     #[cfg(not(target_arch = "wasm32"))]
     summaries_status(app, ui, t);
@@ -817,7 +820,12 @@ pub(crate) fn background_busy(app: &RustGisApp) -> bool {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    if app.export_job.is_some() || crate::readjob::showing(app) || sources_opening(app) || !app.session.plugin_summaries().is_empty() {
+    if app.export_job.is_some()
+        || crate::readjob::showing(app)
+        || sources_opening(app)
+        || overviews_opening(app).next().is_some()
+        || !app.session.plugin_summaries().is_empty()
+    {
         return true;
     }
     app.ui.history_jump.is_some() || !app.ui.downloads.is_empty() || reads_under_way(app)
@@ -841,11 +849,46 @@ pub(crate) fn background_status(app: &mut RustGisApp, ui: &mut Ui) {
         crate::readjob::status(app, ui, &t);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    source_open_status(app, ui, &t);
+    {
+        source_open_status(app, ui, &t);
+        overview_status(app, ui, &t);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     summaries_status(app, ui, &t);
     if !app.ui.downloads.is_empty() || reads_under_way(app) {
         downloads_status(app, ui, &t);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn overviews_opening(app: &RustGisApp) -> impl Iterator<Item = &rustgis_engine::map::raster::RasterLayer> {
+    app.session.project.maps.iter().flat_map(|m| &m.layers).filter_map(|l| l.raster.as_ref()).filter(|r| r.overview_progress().is_some())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn overview_status(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
+    if overviews_opening(app).next().is_none() {
+        return;
+    }
+    let size = StripSize::of(app);
+    sep(ui, t);
+    ui.spinner();
+    let mut cancel = size.cancel_first(ui, true);
+    let label = ui.label(egui::RichText::new(tl!("Reading raster overviews…")).size(size.text).color(t.text_dim));
+    let (done, total) = overviews_opening(app)
+        .filter_map(|raster| raster.overview_progress())
+        .fold((0u64, 0u64), |(done, total), (d, n)| (done.saturating_add(d), total.saturating_add(n)));
+    if total > 0 {
+        label.on_hover_text(crate::i18n::fmt(
+            "{done} of {total} pieces read",
+            &[("done", &done.to_string()), ("total", &total.to_string())],
+        ));
+    }
+    cancel |= size.cancel_last(ui, true);
+    if cancel {
+        for overview in overviews_opening(app) {
+            overview.cancel_overview();
+        }
     }
 }
 

@@ -627,6 +627,9 @@ fn pending_script_edit(s: &Session, result: &Value) -> bool {
 
 fn pending_edit(s: &Session, id: &str, result: &Value) -> bool {
     result.get("pending").and_then(Value::as_bool) == Some(true)
+        // A raster added now whose overview is still being read (`overviewOf`): the edit and its
+        // Undo step are made, and its pixels landing makes none, so the reply can still be undone.
+        && !result.get("overviewOf").is_some_and(|overview| !overview.is_null())
         && s.registry.get(id).map_or_else(|| id.starts_with(rustgis_engine::plugins::PREFIX), |spec| spec.changes_project())
 }
 
@@ -1765,6 +1768,21 @@ mod tests {
         assert_eq!(result["ran"][0]["result"]["pending"], true);
         let call = ToolCall { id: "script".into(), name: "run_command".into(), args: json!({"command": "script.run", "params": params}) };
         assert!(pending_call_edit(&s, &call, &result));
+    }
+
+    /// A large GeoTIFF added while its overview is still read (`"pending": true` with the layer
+    /// and `overviewOf`) is an edit already made, with its Undo step: it doesn't block reply undo.
+    #[test]
+    fn a_raster_added_before_its_overview_does_not_block_reply_undo() {
+        let s = Session::new(rustgis_engine::Project::default());
+        let added = json!({"layer": 1, "name": "scene", "width": null, "height": null, "bands": 4, "overviewOf": [125274, 118107], "pending": true});
+        assert!(!pending_edit(&s, "layer.addData", &added));
+        let call = ToolCall {
+            id: "add".into(),
+            name: "run_command".into(),
+            args: json!({"command": "layer.addData", "params": {"path": "scene.tif"}}),
+        };
+        assert!(!pending_call_edit(&s, &call, &added));
     }
 
     #[test]

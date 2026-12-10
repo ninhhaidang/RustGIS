@@ -98,7 +98,7 @@ pub fn commands() -> Vec<C> {
         C::new("identify", "Identify", "Home › Inspect", identify).inputs(identify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view()
             .read_ahead("Read Full-resolution Pixels", true, prepare_identify)
             .params(
-            r#"{"lon", "lat", "tolerancePx"?, "defer"?: bool (default false: wait for level-zero values of all bands of in-place rasters; pixelState is value, no-data or failed, rounded counts bands rounded to f32; true returns pending candidates without numbers or file reads, for an admitted asynchronous identify read), "mode"?: "topmost"|"visible"|"selectable"|"selectedInContents"|"none" (the map's pop-up mode when omitted; the mode picks the layers, and every feature under the point in them, up to 100, is in "results"; topmost and visible take each raster's pixel there too (with "raster": true), ranked with the features by the drawing order, so a raster drawn over a polygon answers for it (a pixel found alone answers without "results"), while selectable and selectedInContents give the topmost raster's pixel only when no feature is found; topmost and visible take vector tile layers' features too, with "tileLayer" and "sourceLayer", from the tiles drawn there: one not loaded yet is asked for, and its features come on a later identify; and they list in "featureInfo" the WMS layers drawn there to ask, each {tileLayer, url} (its GetFeatureInfo request) or {tileLayer, capabilities} (its service's, when the layer doesn't know its request): identify.featureInfo reads what they answer; selectedInContents does both for the tile layer picked in the Layers pane (map.selectTiles) alone, whichever it is, a basemap or MapLibre style too)}"#,
+            r#"{"lon", "lat", "tolerancePx"?, "defer"?: bool (default false: wait for level-zero values of all bands of in-place rasters; pixelState is value, no-data or failed, and rounded counts bands rounded to f32; if the overview is still loading, pixelState is pending and overviewPending is true, with no pixel read; true returns candidates without numbers or file reads, for an admitted asynchronous identify read), "mode"?: "topmost"|"visible"|"selectable"|"selectedInContents"|"none" (the map's pop-up mode when omitted; the mode picks the layers, and every feature under the point in them, up to 100, is in "results"; topmost and visible take each raster's pixel there too (with "raster": true), ranked with the features by the drawing order, so a raster drawn over a polygon answers for it (a pixel found alone answers without "results"), while selectable and selectedInContents give the topmost raster's pixel only when no feature is found; topmost and visible take vector tile layers' features too, with "tileLayer" and "sourceLayer", from the tiles drawn there: one not loaded yet is asked for, and its features come on a later identify; and they list in "featureInfo" the WMS layers drawn there to ask, each {tileLayer, url} (its GetFeatureInfo request) or {tileLayer, capabilities} (its service's, when the layer doesn't know its request): identify.featureInfo reads what they answer; selectedInContents does both for the tile layer picked in the Layers pane (map.selectTiles) alone, whichever it is, a basemap or MapLibre style too)}"#,
         ),
         C::new("map.popupMode", "Pop-up Mode", "Home › Navigate", popup_mode).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"mode": "topmost"|"visible"|"selectable"|"selectedInContents"|"none"}"#),
@@ -509,10 +509,7 @@ fn identify_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inpu
     Ok(super::Inputs::layers(
         map.layers
             .iter()
-            .filter(|l| {
-                map.draws_at(l, s.scale())
-                    && (!l.is_raster() || l.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|r| r.pixel_at(point).is_some()))
-            })
+            .filter(|l| map.draws_at(l, s.scale()) && (!l.is_raster() || super::raster::covers_point(l, point)))
             .map(|l| (map, l)),
     ))
 }
@@ -643,6 +640,11 @@ fn identify_candidates(s: &mut Session, p: &Value) -> CmdResult {
     };
     // Said whichever layer is reported: a WMS layer whose request reaches past it is never asked.
     let refused = if web { info::refused(s, lon, lat, picked) } else { None };
+    let mut raster_notices = if matches!(mode, PopupMode::Topmost | PopupMode::Visible) {
+        super::raster::extent_unknown_notices(s, keep, |i| !first_layer || place(rustgis_map::Drawn::Layer(i)) < top.unwrap_or(usize::MAX))
+    } else {
+        Vec::new()
+    };
     let out = (|| -> CmdResult {
         let mut out = match results.first().cloned() {
             Some(first) => first,
@@ -655,12 +657,22 @@ fn identify_candidates(s: &mut Session, p: &Value) -> CmdResult {
                 return Ok(Value::Null);
             }
             // (Topmost and Visible found no pixel either: no raster has one there.)
-            None => match if matches!(mode, PopupMode::Topmost | PopupMode::Visible) { None } else { super::raster::identify(s, lon, lat) }
-            {
-                Some(pixel) => pixel,
-                None if asks.is_empty() => return Ok(Value::Null),
-                None => json!({}),
-            },
+            None => {
+                let hit = if matches!(mode, PopupMode::Topmost | PopupMode::Visible) {
+                    None
+                } else {
+                    let found = super::raster::pixels_at(s, lon, lat, |_| true, true).into_iter().next();
+                    let top_raster = found.as_ref().map_or(usize::MAX, |(i, _)| place(rustgis_map::Drawn::Layer(*i)));
+                    raster_notices =
+                        super::raster::extent_unknown_notices(s, |_| true, |i| place(rustgis_map::Drawn::Layer(i)) < top_raster);
+                    found.map(|(_, pixel)| pixel)
+                };
+                match hit {
+                    Some(pixel) => pixel,
+                    None if asks.is_empty() => return Ok(Value::Null),
+                    None => json!({}),
+                }
+            }
         };
         if let Value::Object(o) = &mut out {
             // A raster's pixel found alone answers as before, without a list.
@@ -675,6 +687,9 @@ fn identify_candidates(s: &mut Session, p: &Value) -> CmdResult {
     })();
     // A WMS layer whose request reaches past it isn't asked, and says so.
     if let Some(notice) = refused {
+        s.notify(notice, false);
+    }
+    for notice in raster_notices {
         s.notify(notice, false);
     }
     out

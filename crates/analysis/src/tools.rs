@@ -9620,7 +9620,7 @@ mod tests {
         }
         fn raster(&self, layer: &str) -> Option<crate::RasterInput<'_>> {
             let r = self.rasters.get(layer)?;
-            Some(crate::RasterInput { raster: r, path: None, embedded: None })
+            Some(crate::RasterInput { raster: r, path: None, embedded: None, header_only: false })
         }
     }
 

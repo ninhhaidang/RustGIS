@@ -2130,6 +2130,16 @@ fn fetch_all(
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     then: Gathered,
 ) {
+    let stop = stop.map(|flag| -> Stop { Arc::new(move || flag.load(Ordering::Relaxed)) });
+    fetch_all_with(Arc::new(get_tile), info, url, level, wanted, stop, then)
+}
+
+/// Whether a read was asked to stop: asked before each batch of tiles it asks for.
+pub(crate) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// [`fetch_all`], stopped when `stop` says so (a layer's overview read Cancelled): no more of
+/// its tiles are asked for, and tiles other reads share are left to them.
+pub(crate) fn fetch_all_until(info: Arc<Info>, url: String, level: usize, wanted: Vec<u32>, stop: Option<Stop>, then: Gathered) {
     fetch_all_with(Arc::new(get_tile), info, url, level, wanted, stop, then)
 }
 
@@ -2137,15 +2147,7 @@ fn fetch_all(
 type GetTile = Arc<dyn Fn(Arc<Info>, String, usize, u32, Box<dyn FnOnce(Result<Bands, String>) + Send>) + Send + Sync>;
 
 /// [`fetch_all`] through `get`.
-fn fetch_all_with(
-    get: GetTile,
-    info: Arc<Info>,
-    url: String,
-    level: usize,
-    wanted: Vec<u32>,
-    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
-    then: Gathered,
-) {
+fn fetch_all_with(get: GetTile, info: Arc<Info>, url: String, level: usize, wanted: Vec<u32>, stop: Option<Stop>, then: Gathered) {
     if wanted.is_empty() {
         then(Ok(Vec::new()));
         return;
@@ -2166,7 +2168,7 @@ fn fetch_all_with(
         /// Tiles the fetch queue dropped so far, bounded by [`drops_allowed`].
         dropped: usize,
         failed: Option<String>,
-        stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+        stop: Option<Stop>,
         then: Option<Gathered>,
     }
     let n = wanted.len();
@@ -2197,7 +2199,7 @@ fn fetch_all_with(
                     return;
                 }
                 // Stopped: nothing more is asked for, and the read ends once those asked for answer.
-                if s.failed.is_none() && !s.to_ask.is_empty() && s.stop.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                if s.failed.is_none() && !s.to_ask.is_empty() && s.stop.as_ref().is_some_and(|stopped| stopped()) {
                     s.failed = Some(message_with_address(&s.url, STOPPED));
                 }
                 if s.in_flight == 0 && (s.to_ask.is_empty() || s.failed.is_some()) {
@@ -5035,7 +5037,10 @@ mod tests {
             "test://stopped.tif".into(),
             0,
             wanted,
-            Some(stop.clone()),
+            Some({
+                let stop = stop.clone();
+                Arc::new(move || stop.load(Ordering::Relaxed))
+            }),
             Box::new(move |r| tx.send(r).unwrap_or_default()),
         );
         assert_eq!(asked.load(Ordering::Relaxed), super::AT_ONCE, "as many as are under way at once");

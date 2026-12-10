@@ -775,7 +775,8 @@ impl ToolRun {
             rustgis_data::raster::crs::on_worker(|| {
                 crate::render::rustgis_tiles::cache::with_still(still, || {
                     let inputs = match inputs_of(snap, Some(spec), &params, tiled_for(&pin)) {
-                        Ok(inputs) => inputs,
+                        // Its own thread: an overview still being read is waited for here.
+                        Ok(inputs) => MapInputs { waits: true, ..inputs },
                         // A Cancel while the inputs are read names the tool, as one while it runs does.
                         Err(_) if control.is_cancelled() => {
                             let result = Err(format!("{name} was cancelled while it read its inputs"));
@@ -1440,6 +1441,14 @@ struct MapInputs<'a> {
     /// Import warnings from local file inputs, kept in the tool result and history.
     messages: Vec<String>,
     losses: Vec<LossMessage>,
+    /// A suite tool's inputs ([`Tiled::ByPath`]): a preview's file is given by its path while its
+    /// overview is still being read (or never landed), never its empty stand-in.
+    by_path: bool,
+    /// Whether the run may wait for a raster overview still being read: on a tool's own thread
+    /// ([`tool_start`]), or where the session waits for reads (the command line, Python). Never
+    /// on the desktop's window thread, where a tool run by `gp.run` (the Assistant, MCP, a
+    /// plugin, a shortcut) is refused instead (Never hold the window).
+    waits: bool,
     /// Raster layers read in place from a file on this computer, read again from it for the run
     /// ([`tiled_inputs`]), by lowercase name.
     rasters: std::collections::HashMap<String, std::sync::Arc<rustgis_data::raster::Raster>>,
@@ -1605,7 +1614,7 @@ fn map_inputs<'a>(
     params: &Value,
     tiled: Tiled,
 ) -> Result<MapInputs<'a>, String> {
-    inputs_of(Snapshot::of(s), spec, params, tiled)
+    inputs_of(Snapshot::of(s), spec, params, tiled).map(|inputs| MapInputs { waits: s.in_place_wait, ..inputs })
 }
 
 /// A tool's inputs from what it read of the session: the streamed layers and files it names read
@@ -1648,16 +1657,16 @@ fn inputs_of<'a>(
     let (work, unread) = work_inputs(&snap.map, &snap.tables, spec, params, &mut full, &mut messages, &mut losses, &mut left_out_whole)?;
     let mut rows = env_inputs(&snap.map, &full, &snap.env, params)?;
     narrow_to_queries(&snap.map, spec, params, &full, &mut rows, &mut messages)?;
+    check_pending_overviews(&snap.map, spec, params, tiled)?;
     #[cfg(not(target_arch = "wasm32"))]
     let mut held = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     let rasters = tiled_inputs(&snap.map, spec, params, tiled, &mut messages, &mut losses, &mut held)?;
     #[cfg(target_arch = "wasm32")]
-    let (rasters, held) = {
-        let _ = tiled;
-        (std::collections::HashMap::new(), Vec::new())
-    };
+    let (rasters, held) = (std::collections::HashMap::new(), Vec::new());
     Ok(MapInputs {
+        by_path: tiled == Tiled::ByPath,
+        waits: false,
         snap,
         rows,
         loaded: full,
@@ -1672,6 +1681,61 @@ fn inputs_of<'a>(
         view: std::cell::OnceCell::new(),
         room: None,
     })
+}
+
+/// Layer names a tool parameter can identify as a raster input.
+fn raster_param_names(kind: rustgis_analysis::ParamKind, value: &Value, tiled: Tiled) -> Option<Vec<&str>> {
+    use rustgis_analysis::ParamKind;
+    Some(match kind {
+        // A name, or (as a suite tool may take it) an array of names.
+        ParamKind::RasterLayer => match value {
+            Value::Array(v) => v.iter().filter_map(Value::as_str).collect(),
+            v => v.as_str().into_iter().collect(),
+        },
+        ParamKind::RasterLayers => rustgis_analysis::layer_list(value).unwrap_or_default(),
+        // A suite tool stages any input layer or path a parameter names, not what it writes.
+        ParamKind::Layer
+        | ParamKind::PolygonLayer
+        | ParamKind::PointLayer
+        | ParamKind::VectorLayer
+        | ParamKind::VectorLayers
+        | ParamKind::Path
+            if tiled == Tiled::ByPath =>
+        {
+            match value {
+                Value::String(t) => t.split(';').map(str::trim).collect(),
+                Value::Array(v) => v.iter().filter_map(Value::as_str).collect(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Refuse pixel-dependent tools whose input is a remote COG (or other non-tiled raster) whose
+/// overview is still being read, instead of returning `None` and letting the tool report that no
+/// such raster layer exists.
+fn check_pending_overviews(
+    map: &rustgis_map::Map,
+    spec: Option<&rustgis_analysis::ToolSpec>,
+    params: &Value,
+    tiled: Tiled,
+) -> Result<(), String> {
+    let Some(spec) = spec.filter(|t| t.id != "rasterToPmtiles") else { return Ok(()) };
+    for parameter in spec.params {
+        let value = params.get(parameter.name).unwrap_or(&Value::Null);
+        let Some(names) = raster_param_names(parameter.kind, value, tiled) else { continue };
+        for name in names {
+            let Some(l) = map.layer_by_name(name) else { continue };
+            if let Some(rl) = l.raster.as_ref()
+                && !rl.tiled
+                && rl.overview_reading()
+            {
+                return Err(format!("{}: {}", l.name, super::raster::OVERVIEW_PENDING));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The raster layers `spec`'s parameters name that are read in place from a file on this
@@ -1694,7 +1758,6 @@ pub(crate) fn tiled_inputs(
     losses: &mut Vec<LossMessage>,
     held: &mut Vec<std::sync::Arc<rustgis_data::memory::Holding>>,
 ) -> Result<std::collections::HashMap<String, std::sync::Arc<rustgis_data::raster::Raster>>, String> {
-    use rustgis_analysis::ParamKind;
     let mut read = std::collections::HashMap::new();
     // Raster to PMTiles draws its input as the map does, in place at each zoom's level, and
     // reads no pixels through the run's inputs.
@@ -1711,11 +1774,11 @@ pub(crate) fn tiled_inputs(
             let value = params.get(parameter.name).unwrap_or(&Value::Null);
             match parameter.kind {
                 // A name, or (as a suite tool may take it) an array of names.
-                ParamKind::RasterLayer => match value {
+                rustgis_analysis::ParamKind::RasterLayer => match value {
                     Value::Array(v) => names.extend(v.iter().filter_map(Value::as_str)),
                     v => names.extend(v.as_str()),
                 },
-                ParamKind::RasterLayers => names.extend(rustgis_analysis::layer_list(value).unwrap_or_default()),
+                rustgis_analysis::ParamKind::RasterLayers => names.extend(rustgis_analysis::layer_list(value).unwrap_or_default()),
                 _ => {}
             }
         }
@@ -1735,25 +1798,28 @@ pub(crate) fn tiled_inputs(
             rl.open_guard.check(path).map_err(|e| format!("{}: {e}", l.name))?;
             continue;
         }
-        let Some(path) = l.raster.as_ref().filter(|rl| rl.tiled).and_then(|rl| rl.path.as_deref()) else { continue };
+        let Some(rl) = l.raster.as_ref().filter(|rl| rl.tiled) else { continue };
+        let Some(path) = rl.path.as_deref() else { continue };
         if !seen.insert(key.clone()) {
             continue;
         }
         // A suite tool stages the file by its path: one no longer there would have it stage
-        // the overview the layer holds instead, so it is refused.
+        // the overview the layer holds instead, so it is refused. It doesn't read the
+        // overview, so one still being read doesn't hold it.
         if tiled == Tiled::ByPath {
             if !std::path::Path::new(path).is_file() {
                 return Err(format!("{}: its file {path} is no longer there: Reload Data or Repair Data Source first", l.name));
             }
             // The suite opens it in a process of its own: checked here, under the open guard
             // the layer kept (#4005).
-            if let Some(rl) = &l.raster {
-                rl.open_guard.check(std::path::Path::new(path)).map_err(|e| format!("{}: {e}", l.name))?;
-            }
+            rl.open_guard.check(std::path::Path::new(path)).map_err(|e| format!("{}: {e}", l.name))?;
             continue;
         }
+        if rl.overview_reading() {
+            return Err(format!("{}: {}", l.name, super::raster::OVERVIEW_PENDING));
+        }
         if tiled == Tiled::Overview {
-            if let Some(overview) = l.raster.as_ref().and_then(|rl| rl.data.as_ref())
+            if let Some(overview) = rl.data.as_ref()
                 && let Some((fw, fh)) = overview.overview
             {
                 held_overviews.push(format!(
@@ -1763,7 +1829,6 @@ pub(crate) fn tiled_inputs(
             }
             continue;
         }
-        let rl = l.raster.as_ref().ok_or("the raster pixels are unavailable. Use Reload Data")?;
         let displayed = rl.data.as_deref().ok_or("the raster pixels are unavailable. Use Reload Data")?;
         // In the units the layer holds.
         let (r, count, lost) = read_tiled(&l.name, path, displayed, &rl.open_guard)?;
@@ -2813,6 +2878,11 @@ impl Inputs for MapInputs<'_> {
         let map = &self.snap.map;
         let layer = map.layer_by_name(layer).ok_or_else(|| format!("no raster layer named '{layer}'"))?;
         let raster = layer.raster.as_ref().ok_or_else(|| format!("no raster layer named '{}'", layer.name))?;
+        // The export waits for an overview still being read (up to two minutes): only where this
+        // run may wait.
+        if raster.overview_reading() && !self.waits {
+            return Err(format!("{}: {}", layer.name, super::raster::OVERVIEW_PENDING));
+        }
         let opacity = map.layer_opacity(layer);
         // Drawn from its file as the map draws it, under the open guard the layer kept (#4005).
         self.file_within(file_name, |limit| {
@@ -2895,10 +2965,16 @@ impl Inputs for MapInputs<'_> {
         // A layer that is part of its file (its subdataset: a PDF's layer or page, a NetCDF
         // variable) is given as its pixels: a tool given the file reads it whole (#3442).
         let whole = rl.subdataset.is_none();
+        // A suite tool stages a file read in place by its path: a preview without its overview
+        // gives its header's grid for what the tool checks of it (its coordinates), not pixels.
+        let staged = || rl.drawing_grid().map(std::sync::Arc::as_ref).filter(|_| self.by_path && rl.tiled && whole && rl.path.is_some());
+        let pixels = read.or(rl.data.as_deref());
+        let header_only = pixels.is_none();
         Some(RasterInput {
-            raster: read.or(rl.data.as_deref())?,
+            raster: pixels.or_else(staged)?,
             path: rl.path.as_deref().filter(|_| whole),
             embedded: rl.embedded.as_deref().filter(|_| whole).map(|b| (rl.file_name.as_deref().unwrap_or("raster.tif"), b.as_slice())),
+            header_only,
         })
     }
 }
@@ -8800,6 +8876,45 @@ mod raster_input_tests {
             assert_eq!(upload.embedded.is_some(), whole, "upload {id}");
             assert_eq!((file.raster.width, upload.raster.width), (2, 2));
         }
+    }
+
+    /// A tile export of a raster whose overview is still being read waits for it only where the
+    /// run may wait: run where the window's thread would wait, it is refused at once instead.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_tile_export_on_the_window_thread_does_not_wait_for_an_overview() {
+        let gt = rustgis_data::raster::GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let gray = rustgis_data::raster::ColorHint::Gray;
+        let grid = rustgis_data::raster::Raster::new("grid", 1, 1, vec![vec![f32::NAN]], gt, Crs::LonLat, None, gray, "Float32").unwrap();
+        let mut s = Session::new(crate::Project::default());
+        s.in_place_wait = false;
+        // Its overview never lands while the test runs.
+        let layer = rustgis_map::raster::RasterLayer::opening_tiled("/data/preview.tif".into(), grid, false, |_| {});
+        s.map_mut().add_raster("preview".to_string(), layer);
+        let inputs = map_inputs(&s, None, &json!({}), Tiled::File).unwrap();
+        let started = web_time::Instant::now();
+        let refused = inputs.raster_to_pmtiles("preview", 0, 1, "preview.pmtiles").unwrap_err();
+        assert!(refused.contains("preview: the raster overview is still being read"), "{refused}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "waited {:?}", started.elapsed());
+    }
+
+    /// A suite tool stages a preview's file by its path while its overview is still being read,
+    /// never its empty stand-in; a run that reads pixels is given nothing in its place.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_suite_tool_is_given_a_previews_file_by_its_path() {
+        let gt = rustgis_data::raster::GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let gray = rustgis_data::raster::ColorHint::Gray;
+        let grid = rustgis_data::raster::Raster::new("grid", 1, 1, vec![vec![f32::NAN]], gt, Crs::LonLat, None, gray, "Float32").unwrap();
+        let mut s = Session::new(crate::Project::default());
+        let layer = rustgis_map::raster::RasterLayer::opening_tiled("/data/preview.tif".into(), grid, false, |_| {});
+        s.map_mut().add_raster("preview".to_string(), layer);
+        let inputs = map_inputs(&s, None, &json!({}), Tiled::ByPath).unwrap();
+        let staged = inputs.raster("preview").unwrap();
+        assert_eq!(staged.path, Some("/data/preview.tif"));
+        assert!(staged.header_only);
+        let inputs = map_inputs(&s, None, &json!({}), Tiled::Overview).unwrap();
+        assert!(inputs.raster("preview").is_none());
     }
 }
 

@@ -6,6 +6,7 @@
 //! elevation). Stretch types, dynamic range adjustment (statistics from the current view),
 //! resampling and brightness/contrast/gamma apply on top.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use rustgis_data::raster::{BandStats, ColorHint, Raster};
@@ -93,6 +94,16 @@ pub struct RasterLayer {
     /// A remote reload shared with render snapshots, never serialized.
     #[serde(skip)]
     opening: Option<RasterRead>,
+    /// Transient drawing state of an in-place preview.
+    #[serde(skip)]
+    overview_display: Option<OverviewDisplay>,
+    /// A web address's header-only drawing grid while its overview reads, made once its header
+    /// lands and shared by the render copies of the opening.
+    #[serde(skip)]
+    header_grid: HeaderGrid,
+    /// Cancel for the local background hold, shared by all copies of its opening.
+    #[serde(skip)]
+    overview_progress: Option<Arc<OverviewProgress>>,
     /// The initiating read's runtime lifetime, retained through queued application and retry.
     #[serde(skip)]
     read_still: Option<rustgis_data::source::remote::Still>,
@@ -174,6 +185,9 @@ pub struct RowsOf {
 
 /// Called once with a cloud-optimised GeoTIFF's overview, or why it couldn't be read.
 pub type InPlaceRead = Box<dyn FnOnce(Result<Raster, String>) + Send>;
+
+/// Completes an in-place overview read, with `true` when it fell back to the whole-file reader.
+pub type OverviewRead = Box<dyn FnOnce(Result<(Raster, bool), String>) + Send>;
 
 /// Reads the overviews of `layers` read in place and not read yet, all at once: a project of
 /// several opens in the time of the slowest, not of them all. Waited for natively when `wait`
@@ -294,7 +308,47 @@ fn read_in_place_now(path: &str, scaled: bool) -> Option<Raster> {
 #[derive(Clone, Default)]
 struct MaskedStats(Arc<Mutex<Option<(RasterMask, Vec<usize>, Weak<Raster>, Arc<Vec<BandStats>>)>>>);
 
-type RasterRead = Arc<Mutex<Option<Result<Arc<Raster>, String>>>>;
+/// A completed opening and whether it fell back to a raster held by the ordinary file reader.
+type OpenedRaster = (Arc<Raster>, bool);
+type OverviewSlot = Mutex<Option<Result<OpenedRaster, String>>>;
+type RasterRead = Arc<OverviewSlot>;
+
+#[derive(Clone)]
+enum OverviewDisplay {
+    Opening(Arc<Raster>),
+    Opened,
+    /// The hold failed or was cancelled, and the grid's losses are still to be said.
+    Dropped(Arc<Raster>),
+    TilesOnly(Arc<Raster>),
+}
+
+/// A remote opening's drawing grid and the units it was made in, shared by its copies.
+#[derive(Clone, Default)]
+struct HeaderGrid(Arc<Mutex<Option<(bool, Arc<Raster>)>>>);
+
+#[derive(Default)]
+struct OverviewProgress {
+    owner: Weak<OverviewSlot>,
+    cancelled: AtomicBool,
+    done: AtomicU64,
+    total: AtomicU64,
+    parent: Option<Arc<dyn rustgis_data::progress::Probe>>,
+}
+
+impl rustgis_data::progress::Probe for OverviewProgress {
+    fn cancelled(&self) -> bool {
+        self.owner.strong_count() == 0 || self.cancelled.load(Ordering::Relaxed) || self.parent.as_ref().is_some_and(|p| p.cancelled())
+    }
+
+    fn begin(&self, total: u64) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+    }
+
+    fn advance(&self, n: u64) {
+        self.done.fetch_add(n, Ordering::Relaxed);
+    }
+}
 
 impl std::fmt::Debug for RasterLayer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -319,6 +373,107 @@ impl RasterLayer {
         self.in_place || self.tiled
     }
 
+    /// Geometry and band metadata for drawing. While a linked layer has no overview,
+    /// the screen draws its source tiles. Value readers use `data` or wait for the hold.
+    pub fn drawing_grid(&self) -> Option<&Arc<Raster>> {
+        self.data.as_ref().or(match &self.overview_display {
+            Some(OverviewDisplay::Opening(grid) | OverviewDisplay::Dropped(grid) | OverviewDisplay::TilesOnly(grid)) => Some(grid),
+            _ => None,
+        })
+    }
+
+    /// Whether the overview of a layer read in place, a local preview's or a web address's, is
+    /// still being read: value readers wait for it or say so, rather than finding no pixels.
+    pub fn overview_reading(&self) -> bool {
+        self.is_reading() && self.reads_in_place()
+    }
+
+    /// Whether a verified local grid is on the map while its complete overview loads.
+    pub fn has_pending_preview(&self) -> bool {
+        self.is_reading() && matches!(self.overview_display, Some(OverviewDisplay::Opening(_)))
+    }
+
+    /// Waits for its whole overview on a worker that needs it (for example, a raster export).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_for_overview(&mut self) -> Result<Arc<Raster>, String> {
+        self.wait_for_read(Instant::now() + rustgis_data::raster::IN_PLACE_WAIT)?;
+        self.data.clone().ok_or_else(|| self.error.clone().unwrap_or_else(|| "the raster's data couldn't be read".into()))
+    }
+
+    /// Checks a preview's background hold even while its map isn't being drawn.
+    pub fn poll_preview_hold(&mut self) {
+        if self.has_pending_preview() {
+            self.poll_reload();
+        }
+    }
+
+    /// Marks an overview that replaced a preview ready for its Add Data notices, once.
+    pub fn take_landed_preview(&mut self) -> bool {
+        matches!(self.overview_display, Some(OverviewDisplay::Opened)) && self.overview_display.take().is_some()
+    }
+
+    /// The drawing grid of a preview whose overview failed or was cancelled, once, for its Add
+    /// Data losses: the overview that would have said them won't land.
+    pub fn take_dropped_preview(&mut self) -> Option<Arc<Raster>> {
+        let Some(OverviewDisplay::Dropped(grid)) = &self.overview_display else { return None };
+        let grid = grid.clone();
+        self.overview_display = Some(OverviewDisplay::TilesOnly(grid.clone()));
+        Some(grid)
+    }
+
+    /// A web address's drawing grid while its overview reads: `make` builds it from the header
+    /// once that has landed, and later calls (by any copy of this opening) reuse it.
+    pub fn header_grid(&self, make: impl FnOnce() -> Option<Raster>) -> Option<Arc<Raster>> {
+        let cached =
+            |slot: &Option<(bool, Arc<Raster>)>| slot.as_ref().filter(|(scaled, _)| *scaled == self.scaled).map(|(_, g)| g.clone());
+        if let Some(grid) = cached(&self.header_grid.0.lock().unwrap_or_else(|e| e.into_inner())) {
+            return Some(grid);
+        }
+        let grid = Arc::new(make()?);
+        let mut slot = self.header_grid.0.lock().unwrap_or_else(|e| e.into_inner());
+        Some(cached(&slot).unwrap_or_else(|| {
+            *slot = Some((self.scaled, grid.clone()));
+            grid
+        }))
+    }
+
+    /// Whether the background overview read offers Cancel, with its count so far.
+    pub fn overview_progress(&self) -> Option<(u64, u64)> {
+        let progress = self.overview_progress.as_ref()?;
+        (self.is_reading() && !progress.cancelled.load(Ordering::Relaxed))
+            .then(|| (progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed)))
+    }
+
+    /// Stops reading the overview. The verified source grid is still available for drawing tiles.
+    pub fn cancel_overview(&self) {
+        if let Some(progress) = &self.overview_progress {
+            progress.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The current stand-in's style, using the header's band metadata until pixel statistics
+    /// arrive. Keep the pending defaults on the layer so completion and saving use the real look.
+    pub fn preview_style(&self, grid: &Raster) -> RasterStyle {
+        if !self.restyle {
+            return self.style.clone();
+        }
+        if let Some(style) = self.look.as_ref().and_then(|look| RasterStyle::for_look(grid, look)) {
+            return style;
+        }
+        let defaults = self.pending_defaults();
+        let mut style = RasterStyle::default_with(grid, &defaults);
+        default_rgb_style(&mut style, grid, defaults.stretch, defaults.resampling);
+        style
+    }
+
+    fn pending_defaults(&self) -> RasterDefaults {
+        let (ramp, invert) = match &self.style.renderer {
+            RasterRenderer::Stretch { ramp, invert, .. } => (ramp.clone(), *invert),
+            _ => (Ramp::gray(), false),
+        };
+        RasterDefaults { ramp, invert, stretch: self.style.stretch, resampling: self.style.resampling }
+    }
+
     /// Whether a read of its pixels is still under way.
     pub fn is_reading(&self) -> bool {
         self.opening.is_some()
@@ -336,6 +491,9 @@ impl RasterLayer {
         self.masked = MaskedStats::default();
         self.cast = CastLight::default();
         self.opening = None;
+        self.overview_display = None;
+        self.header_grid = HeaderGrid::default();
+        self.overview_progress = None;
         self.read_still = None;
         self.restyle = false;
         self.new_rgb = NewRgb::Inactive;
@@ -416,7 +574,10 @@ impl RasterLayer {
             error: None,
             masked: MaskedStats::default(),
             cast: CastLight::default(),
+            header_grid: HeaderGrid::default(),
             opening: None,
+            overview_display: None,
+            overview_progress: None,
             read_still: None,
             read_generation: next_read_generation(),
             restyle: false,
@@ -481,7 +642,10 @@ impl RasterLayer {
             error: None,
             masked: MaskedStats::default(),
             cast: CastLight::default(),
+            header_grid: HeaderGrid::default(),
             opening: None,
+            overview_display: None,
+            overview_progress: None,
             read_still: None,
             read_generation: next_read_generation(),
             restyle: false,
@@ -546,7 +710,10 @@ impl RasterLayer {
             error: None,
             masked: MaskedStats::default(),
             cast: CastLight::default(),
+            header_grid: HeaderGrid::default(),
             opening: None,
+            overview_display: None,
+            overview_progress: None,
             read_still: None,
             read_generation: next_read_generation(),
             restyle: false,
@@ -583,6 +750,19 @@ impl RasterLayer {
         RasterLayer { tiled: true, ..RasterLayer::from_path(raster, path) }
     }
 
+    /// A linked raster with a verified grid available for immediate tile drawing. Start its
+    /// complete overview on the source's worker, using this opening's lifetime and cancellation.
+    /// Made on the thread of the run that added it, whose open guard it keeps.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn opening_tiled(path: String, grid: Raster, scaled: bool, read: impl FnOnce(OverviewRead)) -> RasterLayer {
+        let mut layer = RasterLayer::unread_in_place(path).with_scaled(scaled);
+        layer.in_place = false;
+        layer.tiled = true;
+        layer.open_guard = rustgis_data::open_guard::Kept::now();
+        layer.start_overview(read, Some(grid));
+        layer
+    }
+
     /// A cloud-optimised GeoTIFF read in place by its address, its overview not read yet: drawn,
     /// in its own look, once [`RasterLayer::reload`] (or [`read_together`]) has read it.
     pub fn unread_in_place(address: impl Into<String>) -> RasterLayer {
@@ -605,7 +785,10 @@ impl RasterLayer {
             error: None,
             masked: MaskedStats::default(),
             cast: CastLight::default(),
+            header_grid: HeaderGrid::default(),
             opening: None,
+            overview_display: None,
+            overview_progress: None,
             read_still: None,
             read_generation: next_read_generation(),
             restyle: true,
@@ -672,6 +855,7 @@ impl RasterLayer {
     /// Marks the layer as one that couldn't be read, and why (a project opened without the
     /// connection its address needs), for [`RasterLayer::error_unsaid`] to say.
     pub fn fail(&mut self, why: impl Into<String>) {
+        self.keep_preview_tiles();
         self.error = Some(why.into());
         self.error_said = false;
         self.failed_at = None;
@@ -695,27 +879,52 @@ impl RasterLayer {
         let Some(reader) = in_place_reader().lock().unwrap_or_else(|e| e.into_inner()).clone() else {
             return Err(format!("{address}: can't be read in place here"));
         };
+        let fetch = self.fetch_address().map_or(address, std::borrow::Cow::into_owned);
+        self.start_overview(|done| reader(&fetch, Box::new(|result| done(result.map(|raster| (raster, false))))), None);
+        Ok(())
+    }
+
+    fn start_overview(&mut self, read: impl FnOnce(OverviewRead), grid: Option<Raster>) {
+        use rustgis_data::source::remote;
+        let still = remote::current_still();
         self.data = None;
         let slot = Arc::new(Mutex::new(None));
-        let land = slot.clone();
+        let land = Arc::downgrade(&slot);
         self.opening = Some(slot);
         self.read_still = still.clone();
-        let fetch = self.fetch_address().unwrap_or(std::borrow::Cow::Borrowed(&address));
+        self.overview_display = grid.map(|grid| OverviewDisplay::Opening(Arc::new(grid)));
+        self.header_grid = HeaderGrid::default();
+        // Every overview read here offers Cancel, a preview's and one Reload Data or a project
+        // opened started (a web address's, or a file's read in place without a preview).
+        #[cfg(not(target_arch = "wasm32"))]
+        let _probe = {
+            let progress =
+                Arc::new(OverviewProgress { owner: land.clone(), parent: rustgis_data::progress::current(), ..Default::default() });
+            self.overview_progress = Some(progress.clone());
+            rustgis_data::progress::install(Some(progress))
+        };
         let scaled = self.scaled;
-        reader(
-            &fetch,
-            // In physical units when the layer is ([`physical_units`]): here, where the overview
-            // landed, off the window natively; its work grows with the overview, not the file.
-            Box::new(move |result| {
-                let result = result.map(|mut r| {
-                    physical_units(&mut r, scaled);
-                    Arc::new(r)
-                });
-                *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(remote::check_still(&still).and(result));
+        let progress = self.overview_progress.clone();
+        // In physical units when the layer is ([`physical_units`]): here, where the overview
+        // landed, off the window natively; its work grows with the overview, not the file.
+        read(Box::new(move |result| {
+            let result = result.and_then(|(mut r, fallback)| {
+                remote::check_still(&still)?;
+                #[cfg(not(target_arch = "wasm32"))]
+                rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                physical_units(&mut r, scaled);
+                Ok((Arc::new(r), fallback))
+            });
+            let result = if progress.is_some_and(|p| p.cancelled.load(Ordering::Relaxed)) {
+                Err(rustgis_data::DataError::Cancelled.to_string())
+            } else {
+                remote::check_still(&still).and(result)
+            };
+            if let Some(slot) = land.upgrade() {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                 crate::source::wake();
-            }),
-        );
-        Ok(())
+            }
+        }));
     }
 
     /// Why reading its overview in place failed, when, and how many reads in a row have failed:
@@ -777,6 +986,8 @@ impl RasterLayer {
         self.read_generation = next_read_generation();
         self.read_still = still;
         self.opening = None;
+        self.overview_display = None;
+        self.overview_progress = None;
         self.error = None;
         self.failed_at = None;
         self.failures = 0;
@@ -862,7 +1073,7 @@ impl RasterLayer {
                                 })
                                 .map_err(|e| e.to_string())
                         });
-                    *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                    *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.map(|raster| (raster, false)));
                     crate::source::wake();
                 }),
             );
@@ -906,6 +1117,7 @@ impl RasterLayer {
     fn wait_for_read(&mut self, deadline: Instant) -> Result<(), String> {
         let Some(slot) = self.opening.clone() else { return Ok(()) };
         loop {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
             if let Err(e) = rustgis_data::source::remote::check_still(&self.read_still) {
                 self.opening = None;
                 self.fail(e.clone());
@@ -913,15 +1125,14 @@ impl RasterLayer {
             }
             if let Some(result) = slot.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                 self.opening = None;
-                let error = result.as_ref().err().cloned();
-                self.land(result);
-                return error.map_or(Ok(()), Err);
+                self.land_read(result);
+                return self.error.clone().map_or(Ok(()), Err);
             }
             if Instant::now() >= deadline {
                 let address = self.path.clone().unwrap_or_default();
                 let e = format!("{address}: no answer in two minutes");
                 self.opening = None;
-                self.land(Err(e.clone()));
+                self.land_read(Err(e.clone()));
                 return Err(e);
             }
             std::thread::sleep(web_time::Duration::from_millis(10));
@@ -979,17 +1190,8 @@ impl RasterLayer {
     }
 
     fn apply_default_rgb(&mut self, raster: &Raster, stretch: Stretch, resampling: Resampling) {
-        // The existing default for a small set of integer classes keeps its categories.
-        if matches!(self.style.renderer, RasterRenderer::UniqueValues { .. }) {
-            return;
-        }
-        if let Some((bands @ [red, green, blue], assumed)) = default_rgb(raster) {
-            let native_rgb = matches!(raster.color, ColorHint::Rgb { .. }) && bands == [0, 1, 2];
-            self.style.renderer = RasterRenderer::Rgb { red, green, blue };
-            self.style.stretch =
-                if native_rgb && raster.data_type == "UInt8" && stretch == Stretch::default() { Stretch::None } else { stretch };
-            self.style.resampling = resampling;
-            self.new_rgb = if assumed { NewRgb::Assumed(bands) } else { NewRgb::Inactive };
+        if let Some(rgb) = default_rgb_style(&mut self.style, raster, stretch, resampling) {
+            self.new_rgb = rgb;
         }
     }
 
@@ -1061,10 +1263,34 @@ impl RasterLayer {
         }
         let Some(result) = slot.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return true };
         self.opening = None;
-        self.land(result);
+        self.land_read(result);
         // Installed while the map draws: a frame after it says what reading them lost.
         crate::source::another_frame();
         false
+    }
+
+    fn land_read(&mut self, result: Result<OpenedRaster, String>) {
+        if self.overview_progress.take().is_some_and(|p| p.cancelled.load(Ordering::Relaxed)) {
+            let recovery = if self.in_place { "Add the remote address again" } else { "Use Reload Data" };
+            self.fail(format!("Reading the raster overview was cancelled. {recovery} to read it again."));
+            return;
+        }
+        let result = result.map(|(raster, fallback)| {
+            if fallback {
+                self.tiled = false;
+            }
+            raster
+        });
+        self.land(result);
+    }
+
+    /// Leaves the verified drawing geometry available when a hold fails. These layers
+    /// can still draw source tiles, but the opening and its progress are over.
+    fn keep_preview_tiles(&mut self) {
+        self.overview_progress = None;
+        if let Some(OverviewDisplay::Opening(grid)) = self.overview_display.as_mut() {
+            self.overview_display = Some(OverviewDisplay::Dropped(grid.clone()));
+        }
     }
 
     /// Installs pixels read (or why they couldn't be): in the file's own look for a layer added
@@ -1083,11 +1309,7 @@ impl RasterLayer {
                     match look {
                         Some(style) => self.set_explicit_style(style),
                         None => {
-                            let (ramp, invert) = match &self.style.renderer {
-                                RasterRenderer::Stretch { ramp, invert, .. } => (ramp.clone(), *invert),
-                                _ => (Ramp::gray(), false),
-                            };
-                            let defaults = RasterDefaults { ramp, invert, stretch: self.style.stretch, resampling: self.style.resampling };
+                            let defaults = self.pending_defaults();
                             self.style = RasterStyle::default_with(&raster, &defaults);
                             self.apply_default_rgb(&raster, defaults.stretch, defaults.resampling);
                         }
@@ -1097,11 +1319,16 @@ impl RasterLayer {
                 }
                 self.say_stored_values(&raster);
                 self.data = Some(raster);
+                self.header_grid = HeaderGrid::default();
+                if matches!(self.overview_display, Some(OverviewDisplay::Opening(_))) {
+                    self.overview_display = Some(OverviewDisplay::Opened);
+                }
                 self.error = None;
                 self.failed_at = None;
                 self.failures = 0;
             }
             Err(error) => {
+                self.keep_preview_tiles();
                 // A read made again that fails as before (see `read_again`) isn't said again.
                 self.error_said = self.error_said && self.error.as_deref() == Some(error.as_str());
                 self.error = Some(error);
@@ -1168,6 +1395,9 @@ impl RasterLayer {
             masked: _,
             cast: _,
             opening,
+            overview_display: _,
+            header_grid: _,
+            overview_progress: _,
             read_still,
             read_generation: _,
             restyle,
@@ -3651,6 +3881,20 @@ impl RasterLayer {
     }
 }
 
+/// Applies the default RGB band mapping to `style` when `raster` qualifies for one.
+fn default_rgb_style(style: &mut RasterStyle, raster: &Raster, stretch: Stretch, resampling: Resampling) -> Option<NewRgb> {
+    // The existing default for a small set of integer classes keeps its categories.
+    if matches!(style.renderer, RasterRenderer::UniqueValues { .. }) {
+        return None;
+    }
+    let (bands @ [red, green, blue], assumed) = default_rgb(raster)?;
+    let native_rgb = matches!(raster.color, ColorHint::Rgb { .. }) && bands == [0, 1, 2];
+    style.renderer = RasterRenderer::Rgb { red, green, blue };
+    style.stretch = if native_rgb && raster.data_type == "UInt8" && stretch == Stretch::default() { Stretch::None } else { stretch };
+    style.resampling = resampling;
+    Some(if assumed { NewRgb::Assumed(bands) } else { NewRgb::Inactive })
+}
+
 /// Maps three distinct channels, preferring explicit interpretations, literal descriptions
 /// and the TIFF RGB order before wavelengths. Each wavelength must be in its channel's visible
 /// interval, so infrared bands and additional bands of one colour cannot stand in for another.
@@ -3726,6 +3970,9 @@ impl RasterLayer {
             masked: _,
             cast: _,
             opening: _,
+            overview_display: _,
+            header_grid: _,
+            overview_progress: _,
             read_still: _,
             read_generation: _,
             in_place: _,
@@ -3785,12 +4032,37 @@ impl RasterLayer {
 
 #[cfg(test)]
 mod tests {
+    /// The tests that install their own in-place reader, which is global, one at a time.
+    static READER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// An overview read started without a preview (Reload Data, a project opened, a web address)
+    /// offers Cancel; a cancelled one isn't read again by itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_overview_read_without_a_preview_offers_cancel() {
+        let _reader = READER.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = in_place_reader().lock().unwrap().take();
+        let held: Arc<Mutex<Option<InPlaceRead>>> = Arc::default();
+        let keep = held.clone();
+        set_in_place_reader(move |_, done| *keep.lock().unwrap() = Some(done));
+        let mut layer = RasterLayer::opening_in_place("https://cancel-reload.invalid/scene.tif");
+        *in_place_reader().lock().unwrap() = previous;
+        assert!(layer.is_reading() && layer.overview_progress().is_some());
+        layer.cancel_overview();
+        let done = held.lock().unwrap().take().unwrap();
+        done(Ok(dem()));
+        assert!(!layer.poll_reload());
+        assert!(layer.data.is_none() && layer.error.as_deref().is_some_and(|e| e.contains("cancelled")), "{:?}", layer.error);
+        assert!(layer.read_failure().is_none(), "a cancelled read isn't read again by itself");
+    }
+
     /// A completed read can wait for a render copy or the blocking consumer. Revocation
     /// between callback and application must refuse both consumers of the shared slot.
     #[test]
     fn permission_policy_completed_raster_checks_lifetime_at_application() {
         use rustgis_data::source::remote;
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let _reader = READER.lock().unwrap_or_else(|e| e.into_inner());
         let previous = in_place_reader().lock().unwrap().take();
         set_in_place_reader(|_, done| done(Ok(dem())));
         let mut failures = Vec::new();

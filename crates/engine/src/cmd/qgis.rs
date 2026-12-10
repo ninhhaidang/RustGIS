@@ -3444,7 +3444,7 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         } else {
             // Pixels still on their way (a remote raster) can't be checked: the style is applied,
             // and a band it reads that the file hasn't is drawn from the file's last band.
-            if style.raster.is_some() && l.raster.as_ref().is_some_and(|r| r.data.is_none()) {
+            if style.raster.is_some() && l.raster.as_ref().is_some_and(|r| r.drawing_grid().is_none()) {
                 report.approximated(
                     name,
                     "its raster colouring, applied before the raster's bands could be checked (a band the file hasn't is drawn from its last)",

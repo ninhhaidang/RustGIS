@@ -174,7 +174,7 @@ impl Input {
         let context = input.input_context();
         let rl = context.map().layer_by_name(name).and_then(|l| Some((l, l.raster.as_ref()?)));
         let (l, rl) = rl.ok_or_else(|| format!("no raster layer '{name}'"))?;
-        let held = rl.data.clone().ok_or_else(|| format!("no raster layer '{name}'"))?;
+        let held = super::raster::pixels_of(Some(rl), &l.name, || format!("no raster layer '{name}'"))?;
         let file = rl.path.clone().filter(|_| rl.tiled);
         Ok(Input { held, layer_name: l.name.clone(), file, open_guard: rl.open_guard.clone() })
     }

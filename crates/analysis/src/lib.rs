@@ -176,6 +176,10 @@ pub struct RasterInput<'a> {
     pub path: Option<&'a str>,
     /// The file's name and bytes, when it is embedded in the project.
     pub embedded: Option<(&'a str, &'a [u8])>,
+    /// When true, `raster` holds only header metadata for coordinate checks (a preview whose
+    /// overview has not loaded): staging must pass `path` on disk and refuse if missing rather
+    /// than serializing the placeholder grid.
+    pub header_only: bool,
 }
 
 #[derive(Clone, Debug)]

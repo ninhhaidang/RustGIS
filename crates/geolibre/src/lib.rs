@@ -557,6 +557,14 @@ fn stage(inputs: &dyn Inputs, value: &str, data: Data, tf: &Transformer, job: &m
         if let Some(p) = r.path.filter(|p| on_disk(p)) {
             return Ok(FileRef::Path(p.to_string()));
         }
+        // A preview grid holds only header metadata, never real pixels: refuse a vanished source
+        // instead of writing out its 1×1 NaN placeholder as a TIFF.
+        if r.header_only {
+            return Err(match r.path {
+                Some(p) => format!("{value}: its file {p} is no longer there: Reload Data or Repair Data Source first"),
+                None => format!("{value}: its file is unavailable: Reload Data or Repair Data Source first"),
+            });
+        }
         // The parts of a large GeoTIFF the web app read are RustGIS's own: written out below instead.
         if let Some((file_name, bytes)) = r.embedded.filter(|(_, b)| !rustgis_data::raster::cog::Sparse::is_container(b)) {
             // The tools tell formats apart by extension.

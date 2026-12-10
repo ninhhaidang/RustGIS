@@ -126,7 +126,7 @@ mod tests {
             &[]
         }
         fn raster(&self, layer: &str) -> Option<crate::RasterInput<'_>> {
-            (layer == "dem").then_some(crate::RasterInput { raster: self.0, path: None, embedded: None })
+            (layer == "dem").then_some(crate::RasterInput { raster: self.0, path: None, embedded: None, header_only: false })
         }
     }
 

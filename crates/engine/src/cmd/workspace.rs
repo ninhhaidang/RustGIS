@@ -577,7 +577,7 @@ fn points(p: &Value) -> Result<Vec<Coord>, String> {
 
 fn dem(s: &Session, p: &Value) -> Result<std::sync::Arc<rustgis_data::raster::Raster>, String> {
     let l = super::given_layer(s.map(), p, "layer").ok_or("layer (an elevation raster) is required")??;
-    l.raster.as_ref().and_then(|r| r.data.clone()).ok_or_else(|| format!("no raster layer '{}'", l.name))
+    super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("no raster layer '{}'", l.name))
 }
 
 /// An elevation profile with its summary.

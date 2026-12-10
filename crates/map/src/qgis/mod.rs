@@ -951,7 +951,7 @@ impl Style {
     /// hasn't), or `None` when it fits or there is none.
     pub fn raster_misfit(&self, r: &crate::raster::RasterLayer) -> Option<String> {
         let st = self.raster.as_ref()?;
-        let count = r.data.as_ref()?.band_count();
+        let count = r.drawing_grid()?.band_count();
         let band = st.renderer.bands().into_iter().find(|b| *b >= count)?;
         Some(format!("its raster colouring, which reads band {} of a raster with {count}", band + 1))
     }

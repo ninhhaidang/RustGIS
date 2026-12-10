@@ -143,7 +143,8 @@ pub fn commands() -> Vec<C> {
 fn raster_named(input: &impl super::InputSource, n: &str) -> Result<Arc<Raster>, String> {
     let context = input.input_context();
     let s = &context;
-    s.map().layer_by_name(n).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).ok_or_else(|| format!("no raster layer '{n}'"))
+    let layer = s.map().layer_by_name(n).and_then(|l| l.raster.as_ref());
+    super::raster::pixels_of(layer, n, || format!("no raster layer '{n}'"))
 }
 
 pub(crate) fn raster(s: &Session, p: &Value) -> Result<Arc<Raster>, String> {

@@ -64,8 +64,8 @@ pub(super) fn surface_ahead(s: &mut Session, p: &Value, ctx: ReadContext) -> Res
 
 /// A prepared value accessible only while its original admitted command runs.
 pub(crate) struct Ready {
-    pub(super) key: String,
-    pub(super) value: Box<dyn Any + Send>,
+    pub(crate) key: String,
+    pub(crate) value: Box<dyn Any + Send>,
 }
 
 /// What a read gave, together with the command and authority that alone may consume it.
@@ -86,6 +86,37 @@ impl Read {
     pub fn creates_point_layer(&self) -> bool {
         matches!(self.op.op(), CommandOp::Registered {spec, ..} if spec.id == "edit.addPoint")
             && matches!(super::surface::prepared_target(self.ready.as_ref()), Ok(Some(None)))
+    }
+
+    /// Re-prepares a shape-conversion preview on the background queue when its read saw a pending
+    /// image overview that has since landed, preserving the original authorization and owner.
+    /// Returns `Err(Box::new(self))` unchanged when no retry applies.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn retry_shape_conversion(self, s: &mut Session) -> Result<ReadAhead, Box<Self>> {
+        let CommandOp::Registered { spec, params } = self.op.op() else { return Err(Box::new(self)) };
+        if spec.id != "edit.previewShapeConversion"
+            || !crate::shape_conversion::needs_overview_retry(s, self.ready.as_ref(), params)
+            || s.check_delivery(&self.owner).is_err()
+        {
+            return Err(Box::new(self));
+        }
+        let Some(work) = crate::shape_conversion::ahead(s, params) else { return Err(Box::new(self)) };
+        let name = work.name;
+        Ok(ReadAhead {
+            name,
+            op: self.op,
+            owner: self.owner,
+            source: None,
+            work: Some(work),
+            ready: None,
+            identify: None,
+            table: None,
+            preview: None,
+            capture_inputs: s.capture_project_inputs(),
+            room: None,
+            reservation: None,
+            rows: None,
+        })
     }
 }
 

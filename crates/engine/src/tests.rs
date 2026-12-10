@@ -8502,6 +8502,35 @@ fn a_missing_datum_grid_is_said_once() {
     assert!(s.notices.iter().all(|n| !n.text.starts_with("EPSG:32617:")), "{:?}", s.notices);
 }
 
+/// A preview's coordinate system counts as in use while its overview is still being read: its
+/// missing datum grid is said, and asked for, before the overview lands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_preview_in_a_system_without_its_grid_is_said_before_its_overview() {
+    let nad27 = rustgis_data::raster::Crs::from_epsg(4267).unwrap();
+    let transform = rustgis_data::raster::GeoTransform { origin_x: -90., origin_y: 40., pixel_width: 1., pixel_height: -1. };
+    let grid = rustgis_data::raster::Raster::new(
+        "nad27",
+        1,
+        1,
+        vec![vec![f32::NAN]],
+        transform,
+        nad27,
+        None,
+        rustgis_data::raster::ColorHint::Gray,
+        "Float32",
+    )
+    .unwrap();
+    let layer = rustgis_map::RasterLayer::opening_tiled("/nowhere/nad27.tif".into(), grid, false, |_| {});
+    let mut s = Session::new(Project::default());
+    s.map_mut().add_raster("nad27".to_string(), layer);
+    assert!(s.systems_in_use().iter().any(|(_, crs)| *crs == nad27));
+    let mark = s.notice_mark();
+    s.notice_landed_rasters();
+    let said = s.notices_since(mark).iter().filter(|n| n.text.starts_with("EPSG:4267:") && n.text.contains("grid")).count();
+    assert_eq!(said, 1, "{:?}", s.notices_since(mark));
+}
+
 /// A background export's target system is said as the export lands, as when it runs here; and
 /// several systems that need a missing grid are said in one notice, with their count.
 #[cfg(not(target_arch = "wasm32"))]
@@ -26283,7 +26312,7 @@ fn plugin_mosaics_of_project_layers_need_no_files() {
     let east = s.map().layer_by_name("east").unwrap().id;
     s.map_mut().layer_mut(east).unwrap().raster.as_mut().unwrap().data = None;
     let e = forward(&mut s, "eng-mosaic", "raster.mosaic", json!({"inputs": ["west", "east"]})).unwrap_err();
-    assert!(e.contains("no raster layer 'east'") && !e.contains("permission"), "{e}");
+    assert!(e.contains("east: the raster's pixels are not loaded") && !e.contains("permission"), "{e}");
     rustgis_plugins::unload("eng-mosaic");
 }
 
@@ -39632,6 +39661,223 @@ fn a_cog_added_before_its_header_is_in_says_it_is_being_read() {
     }
     let rl = layer(&s);
     assert_eq!(rl.data.as_ref().map(|d| (d.width, d.band_count())), Some((512, 1)), "{:?}", rl.error);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn identify_reports_a_cog_with_an_unfinished_overview_as_pending() {
+    use crate::render::rustgis_tiles::cog;
+
+    let (base, _) = serve_ranges(rustgis_data::raster::cog::example(512, 256));
+    let url = format!("{base}/scene.tif");
+    let [west, south, east, north] = cog::info_blocking(&url).unwrap().bounds;
+    let mut s = Session::new(Project::default());
+    s.in_place_wait = false;
+    let added = crate::cmd::layer::add_cog(&mut s, &json!({"name": "Scene"}), &url, true).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    assert!(raster.is_reading() && raster.drawing_grid().is_none());
+    let point = json!({"lon": (west + east) / 2., "lat": (south + north) / 2., "mode": "topmost"});
+    for defer in [true, false] {
+        let mut p = point.clone();
+        p["defer"] = json!(defer);
+        let pending = s.run("identify", &p).unwrap();
+        assert_eq!(pending["layerId"], id, "{pending}");
+        assert_eq!(pending["pixelState"], "pending");
+        assert!(pending.get("attributes").is_none() && pending.get("pixelError").is_none());
+    }
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().wait_for_overview().unwrap();
+    assert_eq!(s.run("identify", &point).unwrap()["pixelState"], "value");
+}
+
+/// Value readers say a web address's overview is still being read, as they say a local
+/// preview's, rather than that its pixels couldn't be read.
+#[test]
+fn value_readers_say_a_cogs_overview_is_still_being_read() {
+    use crate::render::rustgis_tiles::cog;
+    let (base, _) = serve_ranges(rustgis_data::raster::cog::example(512, 256));
+    let url = format!("{base}/scene.tif");
+    let [west, south, east, north] = cog::info_blocking(&url).unwrap().bounds;
+    let mut s = Session::new(Project::default());
+    s.in_place_wait = false;
+    let added = crate::cmd::layer::add_cog(&mut s, &json!({"name": "Scene"}), &url, true).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    assert!(raster.is_reading() && !raster.has_pending_preview());
+    let (lon, lat) = ((west + east) / 2., (south + north) / 2.);
+    let pending = crate::cmd::raster::OVERVIEW_PENDING;
+    let spectral = s.run("raster.spectral", &json!({"layer": id, "lon": lon, "lat": lat})).unwrap_err();
+    assert!(spectral.contains(pending), "{spectral}");
+    s.map_mut().editing.settings.elevation = rustgis_map::design::Elevation::Surface("Scene".into());
+    let edit = s.run("edit.addPoint", &json!({"x": lon, "y": lat, "newLayer": true})).unwrap_err();
+    assert!(edit.contains(pending), "{edit}");
+    let profile = s.run("profile.create", &json!({"layer": "Scene", "points": [[west, lat], [east, lat]]})).unwrap_err();
+    assert!(profile.contains(pending), "{profile}");
+    let mut zones = rustgis_data::Dataset::new("Zones", rustgis_data::GeometryType::Polygon, vec![]);
+    zones.push(
+        Some(rustgis_data::Geometry::Polygon(vec![vec![vec![
+            rustgis_geom::Coord::new(west, south),
+            rustgis_geom::Coord::new(east, south),
+            rustgis_geom::Coord::new(east, north),
+            rustgis_geom::Coord::new(west, north),
+            rustgis_geom::Coord::new(west, south),
+        ]]])),
+        vec![],
+    );
+    s.map_mut().add_dataset(zones);
+    let zonal = s.run("gp.run", &json!({"tool": "zonalStats", "params": {"raster": "Scene", "polygons": "Zones"}})).unwrap_err();
+    assert!(zonal.contains("Scene:") && zonal.contains(pending), "{zonal}");
+}
+
+/// Export Raster waits for a web address's overview still being read, as for a preview's, rather
+/// than refusing it.
+#[test]
+fn export_raster_waits_for_a_cogs_overview() {
+    let (base, _) = serve_ranges(rustgis_data::raster::cog::example(512, 256));
+    let url = format!("{base}/scene.tif");
+    let mut s = Session::new(Project::default());
+    s.in_place_wait = false;
+    let added = crate::cmd::layer::add_cog(&mut s, &json!({"name": "Scene"}), &url, true).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+    assert!(raster.overview_reading() && raster.drawing_grid().is_none());
+    let path = std::env::temp_dir().join(format!("rustgis-export-cog-{}.tif", std::process::id()));
+    let wrote = s.run("share.exportRaster", &json!({"layer": id, "path": path.display().to_string()}));
+    let written = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    std::fs::remove_file(&path).ok();
+    wrote.unwrap();
+    assert!(written > 0);
+}
+
+/// Identify finds a web address's header by the address the map reads it by, so run anonymously
+/// (a plugin's or a scoped caller's read) it still reports the layer as still being read rather
+/// than leaving it out.
+#[test]
+fn identify_run_anonymously_finds_a_cogs_header() {
+    use crate::render::rustgis_tiles::cog;
+    let (base, _) = serve_ranges(rustgis_data::raster::cog::example(512, 256));
+    let url = format!("{base}/scene.tif");
+    let [west, south, east, north] = cog::info_blocking(&url).unwrap().bounds;
+    let mut s = Session::new(Project::default());
+    s.in_place_wait = false;
+    let added = crate::cmd::layer::add_cog(&mut s, &json!({"name": "Scene"}), &url, true).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    let point = json!({"lon": (west + east) / 2., "lat": (south + north) / 2., "mode": "topmost"});
+    let found = crate::service_logins::anonymously(&mut s, true, |s| s.run("identify", &point)).unwrap().unwrap();
+    assert_eq!(found["layerId"], id, "{found}");
+    assert_eq!(found["pixelState"], "pending");
+}
+
+/// Cancel stops a web address's overview read asking for its tiles: the batches after it aren't
+/// asked for (before, every tile was read and the result then thrown away).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancel_stops_a_cogs_overview_asking_for_tiles() {
+    use rustgis_data::raster::cog::{Example, example_with};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // 640 pixels a side in 16-pixel tiles: its 320-pixel overview is 400 tiles, two batches of
+    // them, 409,600 bytes in four bands.
+    let gate = std::sync::Arc::new(AtomicBool::new(false));
+    let file = example_with(&Example { size: 640, tile: 16, bands: 4, ..Example::default() });
+    let (base, sent) = serve_gated(file, true, Some(gate.clone()));
+    let url = format!("{base}/scene.tif");
+    let mut s = Session::new(Project::default());
+    s.in_place_wait = false;
+    let added = crate::cmd::layer::add_cog(&mut s, &json!({"name": "Scene"}), &url, false).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    let rl = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
+    assert!(rl.overview_progress().is_some(), "a web address's overview read offers Cancel");
+    rl.cancel_overview();
+    gate.store(true, Ordering::Relaxed);
+    let error = rl.wait_for_overview().unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    // Its header only, not the overview's tiles.
+    let sent = sent.load(Ordering::Relaxed);
+    assert!(sent < 200_000, "{sent} bytes sent after Cancel");
+}
+
+/// Cancel pressed after overview tile requests have already started lets in-flight tiles finish
+/// and stops subsequent tile batches from being requested.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancel_stops_a_cogs_overview_after_tile_requests_start() {
+    use crate::render::rustgis_tiles::cog;
+    use rustgis_data::raster::cog::{Example, example_with};
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    let file = Arc::new(example_with(&Example { size: 640, tile: 16, bands: 4, ..Example::default() }));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let armed = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new((Mutex::new(true), Condvar::new()));
+    let started = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let sent = Arc::new(AtomicUsize::new(0));
+    let (f_srv, a_srv, g_srv, st_srv, s_srv) = (file.clone(), armed.clone(), gate.clone(), started.clone(), sent.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let (body, armed, gate, started, sent) = (f_srv.clone(), a_srv.clone(), g_srv.clone(), st_srv.clone(), s_srv.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let read = read_request_head(&mut s, &mut buf, |_| {});
+                if armed.load(Ordering::Acquire) {
+                    {
+                        let (lock, cv) = &*started;
+                        *lock.lock().unwrap() += 1;
+                        cv.notify_all();
+                    }
+                    let (lock, cv) = &*gate;
+                    let open = lock.lock().unwrap();
+                    let _ = cv.wait_timeout_while(open, std::time::Duration::from_secs(60), |open| !*open);
+                }
+                let req = String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase();
+                if req.starts_with("head ") {
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    return;
+                }
+                let range = req.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| {
+                    let (a, b) = r.trim().split_once('-')?;
+                    Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))
+                });
+                let (code, slice, cr) = match range {
+                    Some((a, b)) if a < body.len() => {
+                        let b = b.min(body.len() - 1);
+                        ("206 Partial Content", &body[a..=b], format!("Content-Range: bytes {a}-{b}/{}\r\n", body.len()))
+                    }
+                    _ => ("200 OK", body.as_slice(), String::new()),
+                };
+                sent.fetch_add(slice.len(), Ordering::Relaxed);
+                let _ = write!(s, "HTTP/1.1 {code}\r\n{cr}Content-Length: {}\r\nConnection: close\r\n\r\n", slice.len());
+                let _ = s.write_all(slice);
+            });
+        }
+    });
+    let url = format!("http://{addr}/scene.tif");
+    // Let the header response through and populate the info cache before arming the tile gate.
+    cog::info_blocking(&url).unwrap();
+    sent.store(0, Ordering::Relaxed);
+    *gate.0.lock().unwrap() = false;
+    armed.store(true, Ordering::Release);
+    let mut s = Session::new(Project::default());
+    s.in_place_wait = false;
+    let added = crate::cmd::layer::add_cog(&mut s, &json!({"name": "Scene"}), &url, false).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    // Wait until overview tile requests have actually arrived at the server before cancelling.
+    let (seen, _) =
+        started.1.wait_timeout_while(started.0.lock().unwrap(), std::time::Duration::from_secs(10), |count| *count == 0).unwrap();
+    assert!(*seen > 0, "expected tile requests to start before cancellation");
+    drop(seen);
+    let rl = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
+    rl.cancel_overview();
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let error = rl.wait_for_overview().unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    let tile_bytes = sent.load(Ordering::Relaxed);
+    assert!(tile_bytes > 0, "in-flight tile requests should finish");
+    // First batch is 256 tiles (262,144 bytes); the second batch (remaining 144 tiles, 409,600 total) must not be fetched.
+    assert!(tile_bytes < 350_000, "{tile_bytes} tile bytes sent after Cancel (full overview is 409,600 bytes)");
 }
 
 /// A raster layer read in place whose read can't start (a project edited by hand keeps an address

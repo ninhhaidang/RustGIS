@@ -1252,7 +1252,7 @@ pub(crate) struct FirstLayerWatch {
 /// degrees gives that.
 pub fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     match &l.raster {
-        Some(r) => r.data.as_ref().filter(|d| d.georeferenced && !d.crs_assumed).map(|d| d.crs),
+        Some(r) => r.drawing_grid().filter(|d| d.georeferenced && !d.crs_assumed).map(|d| d.crs),
         None => l.dataset.crs,
     }
 }
