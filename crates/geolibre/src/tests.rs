@@ -1151,6 +1151,89 @@ fn a_vector_output_with_no_features_is_said_and_not_added_as_a_table() {
     assert!(r.messages.iter().all(|m| !m.contains("has no features")), "{:?}", r.messages);
 }
 
+/// A Reproject Vector run asking for `epsg`, in the working system of the issue's data (#4164).
+fn reproject_job(epsg: Value) -> Job {
+    Job {
+        tool: "reproject_vector".into(),
+        name: "Reproject Vector".into(),
+        files: Vec::new(),
+        args: vec![("epsg".into(), Arg::Value(epsg))],
+        outputs: vec![("output.geojson".into(), "points_3035".into())],
+        crs: Crs::from_epsg(32630).unwrap(),
+        notes: Vec::new(),
+    }
+}
+
+/// Two points as the runner writes Reproject Vector's output: longitude/latitude, with no `crs`.
+const REPROJECTED: &[u8] = br#"{"type":"FeatureCollection","features":[
+    {"type":"Feature","properties":{"name":"a"},"geometry":{"type":"Point","coordinates":[-0.3,53.7]}},
+    {"type":"Feature","properties":{"name":"b"},"geometry":{"type":"Point","coordinates":[-0.2,53.75]}}]}"#;
+
+/// The vector layer `job` reads back from `bytes`, with its messages and losses.
+fn reprojected(job: &Job, bytes: &[u8]) -> (Dataset, Vec<String>, Vec<LossMessage>) {
+    let r = finish(job, &[("output.geojson".into(), bytes.to_vec())], &[], None);
+    let Output::Layers(mut layers) = r.output else { panic!("{:?}", r.output) };
+    let Some(OutputLayer::Vector(ds)) = layers.pop() else { panic!("{layers:?}") };
+    (ds, r.messages, r.losses)
+}
+
+/// Reproject Vector's output is held in the system it was asked for (#4164): the runner reprojects
+/// to it, but writes the GeoJSON RustGIS asks for in longitude/latitude, so it came back as a WGS 84
+/// layer that exported as EPSG:4326, without a word.
+#[test]
+fn a_reprojected_vector_output_is_held_in_the_system_asked_for() {
+    let laea = Crs::from_epsg(3035).unwrap();
+    let (ds, messages, losses) = reprojected(&reproject_job(json!(3035)), REPROJECTED);
+    assert_eq!(ds.coord_crs(), laea, "held in the system asked for");
+    assert_eq!(ds.crs, Some(laea), "which exports use by default");
+    let expected = laea.transformer().unwrap().from_lonlat(Coord::new(-0.3, 53.7)).unwrap();
+    assert_eq!(ds.features[0].geometry, Some(Geometry::Point(expected)));
+    assert!(messages.is_empty() && losses.is_empty(), "{messages:?} {losses:?}");
+    // The same when the code comes as text.
+    assert_eq!(reprojected(&reproject_job(json!("3035")), REPROJECTED).0.coord_crs(), laea);
+    // A number EPSG lacks is ESRI's, as the coordinate system boxes read it (USA Contiguous Albers).
+    let albers = Crs::parse("102003").unwrap();
+    let (ds, _, losses) = reprojected(&reproject_job(json!(102_003)), REPROJECTED);
+    assert_eq!((ds.coord_crs(), ds.crs, losses.len()), (albers, Some(albers), 0));
+
+    // Longitude/latitude asked for, and another tool's output, stay as read and say nothing.
+    let (ds, _, losses) = reprojected(&reproject_job(json!(4326)), REPROJECTED);
+    assert_eq!((ds.coord_crs(), ds.crs, losses.len()), (Crs::LonLat, None, 0));
+    let other = Job { tool: "assign_projection_vector".into(), ..reproject_job(json!(3035)) };
+    let (ds, _, losses) = reprojected(&other, REPROJECTED);
+    assert_eq!((ds.coord_crs(), ds.crs, losses.len()), (Crs::LonLat, None, 0));
+}
+
+/// Where Reproject Vector's output can't be held in the system asked for (a code RustGIS doesn't
+/// know, a place Web Mercator can't hold), it stays in longitude/latitude, and that is a loss with
+/// its code, so `--strict` stops on it (#4164).
+#[test]
+fn a_reprojected_vector_output_that_cant_be_held_as_asked_is_a_loss() {
+    // A code no catalog RustGIS reads has: kept as read, and said.
+    let (ds, _, losses) = reprojected(&reproject_job(json!(999_999)), REPROJECTED);
+    assert_eq!((ds.coord_crs(), ds.crs), (Crs::LonLat, None));
+    assert_eq!(ds.features[0].geometry, Some(Geometry::Point(Coord::new(-0.3, 53.7))));
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].code, LossCode::DroppedCrsName);
+    assert_eq!(
+        losses[0].text,
+        "points_3035: kept in WGS 84 longitude/latitude, not EPSG:999999 as asked: the runner writes its output in longitude/latitude, and RustGIS doesn't know that system; `share.exportLayer` with \"crs\" writes it in another system"
+    );
+
+    // A place the system can't hold (Web Mercator past 85.05°): kept as read, and said.
+    let polar = br#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[10,89]}}]}"#;
+    let (ds, _, losses) = reprojected(&reproject_job(json!(3857)), polar);
+    assert_eq!((ds.coord_crs(), ds.crs), (Crs::LonLat, None));
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].code, LossCode::DroppedCrsName);
+    assert!(
+        losses[0].text.starts_with("points_3035: kept in WGS 84 longitude/latitude, not EPSG:3857 as asked: the runner writes its output in longitude/latitude, and it can't be held there (feature "),
+        "{}",
+        losses[0].text
+    );
+}
+
 /// Features that lie outside the working coordinate system are passed without geometry, which is
 /// a loss with its code, and a clean input says nothing; `finish` hands the code on as a
 /// `LossMessage` and keeps the plain notes as messages (the native and browser runners both end

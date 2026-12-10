@@ -1081,6 +1081,46 @@ fn json_string(json: &[u8], start: usize, decode: bool) -> (Option<String>, usiz
     (decode.then(|| String::from_utf8_lossy(&out).into_owned()), json.len())
 }
 
+/// The EPSG code a run asked its vector output to be in: Reproject Vector's `epsg` (#4164).
+fn asked_epsg(job: &Job) -> Option<u64> {
+    if job.tool != "reproject_vector" {
+        return None;
+    }
+    job.args.iter().find_map(|(k, a)| match a {
+        Arg::Value(v) if k == "epsg" => v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())),
+        _ => None,
+    })
+}
+
+/// Holds a vector output read back in longitude/latitude in the system its run asked for
+/// ([`asked_epsg`]), so its exports and `.prj` default to that system, as a layer read from a file
+/// in it does (#4164). The runner does reproject to it, but writes the GeoJSON RustGIS asks for in
+/// longitude/latitude, as RFC 7946 has it, so the file no longer says it. Positions are converted
+/// back from longitude/latitude by RustGIS. Where RustGIS doesn't know the code, or a place can't
+/// be held in it, the layer stays in longitude/latitude, and that is a loss.
+fn hold_as_asked(ds: &mut Dataset, layer_name: &str, job: &Job, losses: &mut Vec<LossMessage>) {
+    let Some(code) = asked_epsg(job) else { return };
+    // An output that says its system is held in it as read; one with no geometry is a table.
+    if ds.coord_crs() != Crs::LonLat || ds.features.rows().all(|f| f.geometry().is_none()) {
+        return;
+    }
+    // The number read as the coordinate system boxes read one: EPSG's, else ESRI's (102003).
+    let (asked, why) = match Crs::parse(&code.to_string()) {
+        Ok(Crs::LonLat) => return,
+        Ok(crs) => match ds.hold_as(crs, Some(crs)) {
+            Ok(()) => return,
+            Err(e) => (crs.label(), format!("it can't be held there ({})", e.strip_prefix(&format!("{layer_name}: ")).unwrap_or(&e))),
+        },
+        Err(_) => (format!("EPSG:{code}"), "RustGIS doesn't know that system".to_string()),
+    };
+    losses.push(LossMessage {
+        code: LossCode::DroppedCrsName,
+        text: format!(
+            "{layer_name}: kept in WGS 84 longitude/latitude, not {asked} as asked: the runner writes its output in longitude/latitude, and {why}; `share.exportLayer` with \"crs\" writes it in another system"
+        ),
+    });
+}
+
 /// Reads one output file back as a layer, table or message. `dir` is the native working folder,
 /// for formats read with their sidecar files (shapefiles).
 fn load(
@@ -1204,6 +1244,7 @@ fn load(
                             )),
                         }
                     }
+                    hold_as_asked(&mut ds, layer_name, job, losses);
                     Some(if ds.features.rows().all(|f| f.geometry().is_none()) { OutputLayer::Table(ds) } else { OutputLayer::Vector(ds) })
                 }
                 // A JSON report rather than GeoJSON: show it. GeoJSON that can't be read says why.

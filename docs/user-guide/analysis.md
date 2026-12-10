@@ -1715,6 +1715,13 @@ list syntax, and check the tool's own help for what a weight field left blank me
 - Raster inputs are passed as their own files; vector layers (or their selection) are written
   in the first raster input's coordinate system, or, with no raster input, the UTM zone around
   the data. The latter uses metres; data spanning more than 40° of longitude stays in degrees.
+- The runner writes vector outputs as GeoJSON, usually in WGS 84 longitude/latitude.
+  **Reproject Vector**'s output is then held in the system you asked for (its EPSG code, or an ESRI
+  code EPSG lacks, as the coordinate system boxes read a number), so it exports in that system by
+  default, with a `.prj` that says it. Where RustGIS doesn't know the code, or a place can't be
+  held in it (Web Mercator past 85.05°), the layer stays in longitude/latitude, and a
+  [`dropped.crs-name`](loss-codes.md#dropped.crs-name) notice says so; export it with a `crs` to
+  write it in another system.
 - Tools that take several layers (a composite's bands, a mosaic's tiles) list them in order:
   **Add** picks a layer, and ▲ ▼ change its place (the order of the bands, for a composite). From
   the command line, name them separated by `;`: `"inputs":"red;green;blue"`. In the desktop app
