@@ -323,6 +323,11 @@ impl Continuation {
         .iter()
         .any(|held| held.contains(text))
     }
+    /// The open guard its admission fixed (#4005), for work it runs on another thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_guard(&self) -> Option<rustgis_data::open_guard::Guard> {
+        self.node.open_guard.0.clone()
+    }
     /// Distinguishes two invocations of the same command without exposing their raw nodes.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn same_run(&self, other: &Self) -> bool {

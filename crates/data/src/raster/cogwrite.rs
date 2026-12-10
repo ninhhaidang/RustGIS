@@ -1092,6 +1092,8 @@ pub fn write_with_info_within(r: &Raster, band: usize, limit: &Limit) -> Result<
 /// Writes a cloud-optimised GeoTIFF to `path` through a temporary file beside it, synced and
 /// renamed into place, so an interrupted write never truncates an existing file.
 pub fn write_file(r: &Raster, band: usize, path: &Path) -> Result<CogInfo> {
+    // A destination a run's admission let through is checked again as it is written (#4005).
+    crate::open_guard::check(path)?;
     let tmp = crate::io::temp_beside(path)?;
     let res = (|| -> Result<CogInfo> {
         let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;

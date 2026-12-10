@@ -270,6 +270,67 @@ mod tests {
         Ok(())
     }
 
+    /// A destination its admission let through, its folder swapped for a link into a protected
+    /// folder after, is refused by each writer that writes by path before it writes anything: the
+    /// atomic writes, the staged ones, a cloud-optimised GeoTIFF, and a layer's file in each
+    /// format whose writer writes beside it (a Shapefile's parts, a GeoPackage's database).
+    #[test]
+    fn a_destination_swapped_after_admission_is_refused_by_each_writer() {
+        use std::io::Write;
+        let (_dir, protected, ordinary) = folders("write").unwrap();
+        let folder = ordinary.join("out");
+        std::fs::create_dir_all(&folder).unwrap();
+        swap(&folder, &protected).unwrap();
+        let mut roads = crate::Dataset::new("roads", crate::GeometryType::Point, Vec::new());
+        roads.push_next(Some(crate::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), Vec::new());
+        let raster = crate::raster::Raster::new(
+            "dem",
+            4,
+            4,
+            vec![vec![1.0; 16]],
+            crate::raster::GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.01, pixel_height: -0.01 },
+            crate::raster::Crs::LonLat,
+            None,
+            crate::raster::ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        type Writer = fn(&Path, &crate::Dataset, &crate::raster::Raster) -> String;
+        let writers: [(&str, Writer); 8] = [
+            ("atomic.txt", |p, _, _| crate::io::write_atomic(p, b"x").unwrap_err().to_string()),
+            ("staged.txt", |p, _, _| crate::io::stage_atomic(p, b"x").err().unwrap().to_string()),
+            ("streamed.txt", |p, _, _| crate::io::stage_streamed(p, |w| w.write_all(b"x")).err().unwrap().to_string()),
+            ("new.txt", |p, _, _| crate::io::stage_streamed_new(p, None, |w| w.write_all(b"x")).err().unwrap().to_string()),
+            ("cog.tif", |p, _, r| crate::raster::cogwrite::write_file(r, 0, p).unwrap_err().to_string()),
+            ("roads.geojson", |p, ds, _| crate::io::write_path(ds, p).unwrap_err().to_string()),
+            ("roads.shp", |p, ds, _| crate::io::write_path(ds, p).unwrap_err().to_string()),
+            ("roads.gpkg", |p, ds, _| crate::io::write_path(ds, p).unwrap_err().to_string()),
+        ];
+        for (name, write) in writers {
+            let path = folder.join(name);
+            let guard = Guard::new(vec![protected.clone()], std::slice::from_ref(&path), YOURSELF);
+            let error = with_guard(Some(guard), || write(&path, &roads, &raster));
+            assert!(error.contains(&protected_text(&path)), "{name}: {error}");
+            let left: Vec<_> = std::fs::read_dir(&protected).unwrap().map(|e| e.unwrap().file_name()).collect();
+            assert!(left.is_empty(), "{name} wrote {left:?}");
+        }
+        // A layer streamed a chunk at a time, by its own writer (`export::write_source_in`): a
+        // Shapefile read in place is one.
+        let source_file = ordinary.join("source.shp");
+        crate::io::write_path(&roads, &source_file).unwrap();
+        let source = crate::source::shp::ShpSource::open_path(&source_file, "roads").unwrap();
+        assert!(crate::source::FeatureSource::streams_chunks(&source));
+        for name in ["streamed.geojson", "streamed.shp", "streamed.gpkg"] {
+            let path = folder.join(name);
+            let guard = Guard::new(vec![protected.clone()], std::slice::from_ref(&path), YOURSELF);
+            let written = with_guard(Some(guard), || crate::export::write_source_in(&source, &roads, &path, crate::raster::Crs::LonLat));
+            let error = written.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(error.contains(&protected_text(&path)), "{name}: {error}");
+            let left: Vec<_> = std::fs::read_dir(&protected).unwrap().map(|e| e.unwrap().file_name()).collect();
+            assert!(left.is_empty(), "{name} wrote {left:?}");
+        }
+    }
+
     /// A source read in place keeps the guard it was opened under for the reads that open its
     /// file again later, on threads of their own and after the run, where none is in place: its
     /// folder swapped for a link into a protected folder after the opening is refused then.

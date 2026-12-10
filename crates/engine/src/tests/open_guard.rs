@@ -315,6 +315,177 @@ fn open_guard_leaves_an_approved_protected_file() {
     assert_eq!(s.map().layers.len() - before, 1);
 }
 
+/// The refusal a run gives as it writes `path`, with the caller's way out.
+fn refusal_at(path: &Path, yourself: &str) -> String {
+    format!(
+        "{} is in, or links into, RustGIS's own settings, data or plugin folders; use a file outside them, or {yourself}",
+        path.display()
+    )
+}
+
+/// Exports the Cities layer to `out` at `scope` as the app does on a thread of its own: admitted,
+/// then its folder swapped, then written and landed. The landing's result.
+fn export_swapped(s: &mut Session, scope: Option<Scope>, swap: &Swap, out: &Path) -> CmdResult {
+    let p = json!({"layer": "Cities", "path": out});
+    let start = |s: &mut Session| crate::cmd::exports::export_start(s, "share.exportLayer", &p);
+    let run = match scope {
+        Some(scope) => s.with_scope(scope, start).unwrap(),
+        None => start(s),
+    }
+    .unwrap();
+    swap.swap();
+    let started = run.started();
+    let done = run.run(&Control::new());
+    crate::cmd::exports::export_land(s, started, done)
+}
+
+/// The export was refused in exactly these words, and wrote nothing into the plugin folder.
+fn export_refused(swap: &Swap, out: &Path, landed: CmdResult, yourself: &str) {
+    let error = landed.unwrap_err();
+    assert!(error.contains(&refusal_at(out, yourself)), "{error}");
+    assert!(!swap.protected.join(out.file_name().unwrap()).exists(), "written into the plugin folder");
+}
+
+/// [`export_swapped`] at `scope` to `out.geojson` in a fresh swap's folder, refused.
+fn export_refused_at(test: &str, scope: Scope, yourself: &str) {
+    let mut s = world();
+    let swap = Swap::fresh(test, "roads.geojson", GEOJSON.as_bytes());
+    let out = swap.folder.join("out.geojson");
+    export_refused(&swap, &out, export_swapped(&mut s, Some(scope), &swap, &out), yourself);
+}
+
+/// [`export_refused_at`] for a saved project's folder.
+fn export_refused_in_project(test: &str, scope: Scope, yourself: &str) {
+    let (mut s, swap) = in_project(test, "project/data");
+    let out = swap.folder.join("out.geojson");
+    export_refused(&swap, &out, export_swapped(&mut s, Some(scope), &swap, &out), yourself);
+}
+
+/// A standalone server at `--access full`: an export's destination swapped after admission.
+#[test]
+fn open_guard_refuses_an_export_swapped_for_a_standalone_server_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_export_swapped_for_a_standalone_server_at_full_access") {
+        return;
+    }
+    export_refused_at("export-mcp-full", standalone(AgentAccess::Level(AssistantAccess::Full)), STANDALONE);
+}
+
+/// A standalone server at `--access project-folder`, exporting into the saved project's folder.
+#[test]
+fn open_guard_refuses_an_export_swapped_for_a_standalone_server_at_project_folder_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_export_swapped_for_a_standalone_server_at_project_folder_access") {
+        return;
+    }
+    export_refused_in_project("export-mcp-folder", standalone(AgentAccess::Level(AssistantAccess::ProjectFolder)), STANDALONE);
+}
+
+/// A standalone server started with `--yes`.
+#[test]
+fn open_guard_refuses_an_export_swapped_for_a_standalone_server_with_yes() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_export_swapped_for_a_standalone_server_with_yes") {
+        return;
+    }
+    export_refused_at("export-mcp-yes", standalone(AgentAccess::CliYes), STANDALONE);
+}
+
+/// The built-in assistant at Full access.
+#[test]
+fn open_guard_refuses_an_export_swapped_for_the_assistant_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_export_swapped_for_the_assistant_at_full_access") {
+        return;
+    }
+    export_refused_at("export-assistant-full", assistant(AssistantAccess::Full), YOURSELF);
+}
+
+/// The assistant at Project folder access, exporting into the saved project's folder.
+#[test]
+fn open_guard_refuses_an_export_swapped_for_the_assistant_at_project_folder_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_export_swapped_for_the_assistant_at_project_folder_access") {
+        return;
+    }
+    export_refused_in_project("export-assistant-folder", assistant(AssistantAccess::ProjectFolder), YOURSELF);
+}
+
+/// An agent connected through the relay at Full access.
+#[test]
+fn open_guard_refuses_an_export_swapped_for_a_connected_agent_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_export_swapped_for_a_connected_agent_at_full_access") {
+        return;
+    }
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::Full), true, "relay", Some("relay".into()), Arc::new(Live));
+    export_refused_at("export-relay-full", scope, YOURSELF);
+}
+
+/// An agent connected through the relay at Project folder access, into the project's folder.
+#[test]
+fn open_guard_refuses_an_export_swapped_for_a_connected_agent_at_project_folder_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_export_swapped_for_a_connected_agent_at_project_folder_access") {
+        return;
+    }
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::ProjectFolder), true, "relay", Some("relay".into()), Arc::new(Live));
+    export_refused_in_project("export-relay-folder", scope, YOURSELF);
+}
+
+/// The assistant at Project folder access, exporting outside the folder, which the user approved:
+/// the folder swapped between the approval and the run is refused as the file is written, where
+/// the approved run writes it (`run_permitted`), under the run's guard.
+#[test]
+fn open_guard_refuses_an_export_swapped_after_the_users_approval() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_export_swapped_after_the_users_approval") {
+        return;
+    }
+    let (mut s, swap) = in_project("export-approved", "outside");
+    let out = swap.folder.join("out.geojson");
+    let call = Call::command("share.exportLayer", json!({"layer": "Cities", "path": out}));
+    let (landed, _) = approve_then_swap(&mut s, assistant(AssistantAccess::ProjectFolder), &swap, &call);
+    export_refused(&swap, &out, landed, YOURSELF);
+}
+
+/// Save As, which names its file (`file_given`), at Project folder access outside the folder: the
+/// approved save into a folder swapped after the approval is refused as it is written.
+#[test]
+fn open_guard_refuses_a_project_saved_as_into_a_folder_swapped_after_the_users_approval() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_project_saved_as_into_a_folder_swapped_after_the_users_approval") {
+        return;
+    }
+    let (mut s, swap) = in_project("saveas-approved", "outside");
+    let out = swap.folder.join("copy.rgis");
+    let call = Call::command("project.saveAs", json!({"path": out}));
+    let (landed, _) = approve_then_swap(&mut s, assistant(AssistantAccess::ProjectFolder), &swap, &call);
+    export_refused(&swap, &out, landed, YOURSELF);
+}
+
+/// A guarded export still writes a destination nothing swapped.
+#[test]
+fn open_guard_writes_an_export_left_in_place_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_writes_an_export_left_in_place_at_full_access") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("export-in-place", "roads.geojson", GEOJSON.as_bytes());
+    let out = swap.folder.join("out.geojson");
+    let p = json!({"layer": "Cities", "path": out});
+    let run =
+        s.with_scope(assistant(AssistantAccess::Full), |s| crate::cmd::exports::export_start(s, "share.exportLayer", &p)).unwrap().unwrap();
+    let started = run.started();
+    let done = run.run(&Control::new());
+    crate::cmd::exports::export_land(&mut s, started, done).unwrap();
+    assert!(out.is_file());
+}
+
+/// Unchanged: the user's own export follows the link, as it always has.
+#[test]
+fn open_guard_leaves_the_users_own_export_through_a_link() {
+    if isolate_process_test("tests::open_guard::open_guard_leaves_the_users_own_export_through_a_link") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("export-user", "roads.geojson", GEOJSON.as_bytes());
+    let out = swap.folder.join("out.geojson");
+    export_swapped(&mut s, None, &swap, &out).unwrap();
+    assert!(swap.protected.join("out.geojson").is_file());
+}
+
 /// Makes the file pass for the plugin folder's copy, as one swapped for it would be: the same size
 /// and modification time, which is all a file's version compares on Windows.
 fn alike(swap: &Swap) {

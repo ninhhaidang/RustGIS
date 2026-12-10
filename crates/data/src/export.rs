@@ -239,6 +239,9 @@ fn write_chunks_as(
     ext: &str,
     (bytes, query): (usize, Option<&Query>),
 ) -> Result<(Exported, Option<GpkgWritten>)> {
+    // A destination a run's admission let through is checked again before anything is written
+    // beside it or into it (a GeoPackage's database, a Shapefile's parts) (#4005).
+    crate::open_guard::check(path)?;
     if !streams(ext) {
         return Err(DataError::Unsupported(format!(".{ext} written a chunk at a time")));
     }

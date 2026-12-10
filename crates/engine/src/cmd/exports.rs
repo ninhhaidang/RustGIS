@@ -921,15 +921,19 @@ impl ExportRun {
         owner.check()?;
         let current = owner.clone();
         let still = std::sync::Arc::new(move || current.check().is_ok());
+        // Its file is written on this thread, under the open guard its admission fixed (#4005).
+        let guard = owner.open_guard();
         // A bug in a writer must not take the app down.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rustgis_data::raster::crs::on_worker(|| {
-                crate::render::rustgis_tiles::cache::with_still(still, || {
-                    if uses_fonts(command) {
-                        rustgis_render::fonts::with_blocking_cjk_scan(|| written_under(name, control, work))
-                    } else {
-                        written_under(name, control, work)
-                    }
+            rustgis_data::open_guard::with_guard(guard, || {
+                rustgis_data::raster::crs::on_worker(|| {
+                    crate::render::rustgis_tiles::cache::with_still(still, || {
+                        if uses_fonts(command) {
+                            rustgis_render::fonts::with_blocking_cjk_scan(|| written_under(name, control, work))
+                        } else {
+                            written_under(name, control, work)
+                        }
+                    })
                 })
             })
         }))

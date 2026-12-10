@@ -1306,6 +1306,9 @@ fn write_path_as(
     leaving_out: bool,
     compare: bool,
 ) -> Result<(PathWritten, Option<rustgis_geom::Extent>)> {
+    // Every format's writer, a Shapefile's parts and a GeoPackage's database too, writes beside
+    // or at `path`: checked once here as well as by the atomic writes (#4005).
+    crate::open_guard::check(path)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if crs != Crs::LonLat && PROJECTED_FORMATS.contains(&ext.as_str()) {
         check_projected(&ext, crs)?;
@@ -1906,6 +1909,8 @@ pub fn write_atomic_with<T, E: From<std::io::Error>>(
     path: &Path,
     write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
+    // A destination a run's admission let through is checked again as it is written (#4005).
+    crate::open_guard::check(path)?;
     let path = link_target(path)?;
     atomic_write_at(path, write)
 }
@@ -2009,6 +2014,7 @@ pub fn replace_atomic_with<T, E: From<std::io::Error>>(
 /// [`StagedWrite::commit`] installs them. Dropping the result discards the staged file.
 pub fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<StagedWrite> {
     use std::io::Write;
+    crate::open_guard::check(path)?;
     stage_at(link_target(path)?, 8 << 10, |w| w.write_all(bytes)).map(|(staged, ())| staged)
 }
 
@@ -2018,6 +2024,7 @@ pub fn stage_streamed<T, E: From<std::io::Error>>(
     path: &Path,
     write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::result::Result<T, E>,
 ) -> std::result::Result<(StagedWrite, T), E> {
+    crate::open_guard::check(path)?;
     // A streamed write (a raster's tiles) goes through a buffer of a megabyte.
     stage_at(link_target(path)?, 1 << 20, write)
 }
@@ -2032,6 +2039,7 @@ pub fn stage_streamed_new<T, E: From<std::io::Error>>(
     folder: Option<&Path>,
     write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::result::Result<T, E>,
 ) -> std::result::Result<(StagedWrite, T), E> {
+    crate::open_guard::check(path)?;
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut held = Reserved { path: Some(path.to_path_buf()), folder: folder.map(Path::to_path_buf) };
     let (mut staged, value) = stage_at(path.to_path_buf(), 1 << 20, write)?;
