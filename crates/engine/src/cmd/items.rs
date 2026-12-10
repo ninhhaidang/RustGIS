@@ -271,7 +271,7 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"path": "*.rgisgpk"}"#),
         // Layer templates.
         C::new("layer.template", "Layer Template", "Data › Layer Templates", layer_template).roles(&[]).effects(crate::policy::Effects::NONE)
-            .params(r#"{"template": "points"|"lines"|"polygons"|"places"|"routes"|"areas"|"observations", "name"?: string}"#),
+            .params(r#"{"template": "points"|"lines"|"polygons"|"places"|"routes"|"areas"|"observations"|"annotationPoints"|"annotationPolygons", "name"?: string}"#),
         // Tasks.
         C::new("task.new", "New Task", "Analyze › Tasks", |s, p| {
             let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Task");
@@ -1099,10 +1099,13 @@ fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
 pub(super) fn layer_template(s: &mut Session, p: &Value) -> CmdResult {
     let t = ps(p, "template").ok_or("template is required")?;
     let text = |n: &str| Field::new(n, FieldType::Text);
+    let annotation_fields = || vec![text("name"), text("notes"), text("class")];
     let (gt, title, fields) = match t {
         "points" => (GeometryType::Point, "Points", vec![text("name"), text("notes")]),
         "lines" => (GeometryType::Polyline, "Lines", vec![text("name"), text("notes")]),
         "polygons" => (GeometryType::Polygon, "Polygons", vec![text("name"), text("notes")]),
+        "annotationPoints" => (GeometryType::Point, "Annotations", annotation_fields()),
+        "annotationPolygons" => (GeometryType::Polygon, "Annotations", annotation_fields()),
         "places" => {
             (GeometryType::Point, "Places", vec![text("name"), text("category"), text("address"), Field::new("rating", FieldType::Double)])
         }
