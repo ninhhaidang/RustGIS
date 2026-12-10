@@ -1582,8 +1582,13 @@ impl Session {
         self.policy.nodes.push(c.node.clone());
         let owned = c.clone();
         let still = Arc::new(move || owned.check().is_ok()) as crate::render::rustgis_tiles::cache::Still;
+        // What its admission let through is checked again as it is opened or written, as when it
+        // started (`with_node`, #4005).
+        let guard = c.node.open_guard.0.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::render::rustgis_tiles::cache::with_still(still, || self.in_scope(c.scope.clone(), f))
+            rustgis_data::open_guard::with_guard(guard, || {
+                crate::render::rustgis_tiles::cache::with_still(still, || self.in_scope(c.scope.clone(), f))
+            })
         }));
         self.policy.nodes.truncate(n);
         match r {

@@ -6635,3 +6635,5 @@ fn layer_mentions_bound_the_field_list_for_wide_layers() {
     assert_eq!(fields[99], "field_99 (Text)");
     assert_eq!(layers[0]["more_fields"], "1900 more fields. Use layer.fields to list them.");
 }
+
+mod open_guard;

@@ -622,7 +622,9 @@ pub(crate) fn snapshot_result_checked(
     let saved = match rustgis_engine::policy::snapshot_save_path(a) {
         Some(path) => {
             scope.check_live(Effects::NONE.with(rustgis_engine::policy::Effect::Files))?;
-            std::fs::write(path, png).map_err(|e| format!("could not save the snapshot to '{path}': {e}"))?;
+            // Checked again as it is written, under its admission's guard (#4005).
+            rustgis_engine::data::io::write_atomic(std::path::Path::new(path), png)
+                .map_err(|e| format!("could not save the snapshot to '{path}': {e}"))?;
             Some(path)
         }
         None => None,

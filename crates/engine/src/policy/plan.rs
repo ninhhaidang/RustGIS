@@ -849,8 +849,11 @@ impl<'a> Builder<'a> {
         {
             n.effects = n.effects.with(Effect::Files);
             inputs.review_places.push(crate::sources::redact(path));
-            // The destination is known, but tile reads have no complete file binding.
-            if !render.contains(Effect::Files) {
+            // The destination is bound either way (#4005): alone when the render reads no files,
+            // and as the file the call names when its tile reads can't all be listed.
+            if render.contains(Effect::Files) {
+                inputs.file_given = Some(path.into());
+            } else {
                 inputs.file_places = Some(vec![path.into()]);
             }
         }
