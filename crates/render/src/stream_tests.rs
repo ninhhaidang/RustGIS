@@ -2877,3 +2877,79 @@ fn a_drapes_failed_mask_read_gives_no_shapes() {
     *failed.layer_mut(mask).unwrap() = streamed(base.layer(mask).unwrap(), 0);
     assert!(extruded_shapes_on_drape(&mut failed, &view, TILT_DRAPE_MARGIN, 4096).is_none());
 }
+
+/// A point layer read in place and drawn in symbol levels draws its levels a batch at a time:
+/// said, with `approximated.levels`, once it has more than one batch; one batch says nothing.
+#[test]
+fn levels_drawn_a_batch_at_a_time_are_said() {
+    let mut ds = Dataset::new("towns", GeometryType::Point, vec![]);
+    for i in 0..6 {
+        ds.push(Some(Geometry::Point(Coord::new(i as f64 * 0.001, 0.0))), vec![]);
+    }
+    let mut m = Map::new("test");
+    m.add_dataset(ds);
+    m.camera = Camera::new(Coord::new(0.0, 0.0), 30.0);
+    let mark = |size: f32| rustgis_map::LineStroke {
+        markers: Some(rustgis_map::LineMarkers { size, at: rustgis_map::Placements::FIRST, ..Default::default() }),
+        ..Default::default()
+    };
+    m.layers[0].line_strokes = vec![mark(12.0), mark(4.0)];
+    m.layers[0].stroke_levels = true;
+    let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: m.camera, sky: false };
+    let said = |size: usize| {
+        let mut actual = m.clone();
+        actual.layers[0] = streamed(&m.layers[0], size);
+        crate::approximations::take();
+        render(&mut actual, &view).unwrap();
+        crate::approximations::take()
+            .iter()
+            .any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedLevels) && n.contains("a batch of features at a time"))
+    };
+    assert!(!said(100), "one batch");
+    assert!(said(2), "three batches");
+    // Room for one waiting in each batch of two: one past it in each, three said together.
+    let mut actual = m.clone();
+    actual.layers[0] = streamed(&m.layers[0], 2);
+    crate::approximations::take();
+    crate::LEVEL_LIMIT.with(|c| c.set(Some(1)));
+    let r = render(&mut actual, &view);
+    crate::LEVEL_LIMIT.with(|c| c.set(None));
+    r.unwrap();
+    let notes = crate::approximations::take();
+    assert!(notes.iter().any(|n| n.contains("3 of its features are drawn a feature at a time")), "{notes:?}");
+}
+
+/// Points of a layer read in place, drawn apart by Displacement with symbol levels on: their
+/// marks draw a point at a time, said as for a layer in memory.
+#[test]
+fn displaced_marks_of_a_layer_read_in_place_are_said() {
+    use rustgis_map::effects::{Aggregation, Displacement};
+    let mut ds = Dataset::new("towns", GeometryType::Point, vec![]);
+    for _ in 0..2 {
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+    }
+    let mut m = Map::new("test");
+    m.add_dataset(ds);
+    m.camera = Camera::new(Coord::new(0.0, 0.0), 30.0);
+    let mark = |size: f32| rustgis_map::LineStroke {
+        markers: Some(rustgis_map::LineMarkers { size, at: rustgis_map::Placements::FIRST, ..Default::default() }),
+        ..Default::default()
+    };
+    m.layers[0].line_strokes = vec![mark(12.0), mark(4.0)];
+    m.layers[0].stroke_levels = true;
+    let d = Displacement { distance: 20.0, ..Displacement::default() };
+    m.layers[0].aggregation = Some(Aggregation { displacement: Some(d), ..Aggregation::bins(true, 24.0) });
+    let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: m.camera, sky: false };
+    let said = |levels: bool| {
+        let mut actual = m.clone();
+        actual.layers[0].stroke_levels = levels;
+        actual.layers[0] = streamed(&actual.layers[0], 1);
+        crate::approximations::take();
+        render(&mut actual, &view).unwrap();
+        crate::approximations::take()
+            .iter()
+            .any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedLevels) && n.contains("a point at a time"))
+    };
+    assert!(said(true), "levels on");
+    assert!(!said(false), "levels off");
+}

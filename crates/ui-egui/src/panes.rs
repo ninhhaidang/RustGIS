@@ -745,7 +745,7 @@ fn patch_sized(p: &egui::Painter, r: Rect, s: &Symbol, g: GeometryType, k: Optio
         GeometryType::Point if !stack.strokes.is_empty() => {
             // The marks as large as the map draws them (a size row's at its scale), smaller only to fit.
             let k = k.unwrap_or(1.0).min(half / marks_reach(stack.strokes, s));
-            marks_preview(&p.with_clip_rect(r), r.center(), stack.strokes, s, k);
+            marks_preview(&p.with_clip_rect(r), r.center(), stack.strokes, s, k, stack.levels);
         }
         GeometryType::Polyline if !stack.strokes.is_empty() => {
             // A width row's at the rows' one scale (#3684), smaller only to fit.
@@ -6914,9 +6914,14 @@ fn marks_reach(marks: &[LineStroke], base: &Symbol) -> f32 {
 }
 
 /// A point layer's `marks` round `centre`, bottom first, scaled by `k`, shifted as they are on the
-/// map (their offsets turned with their angles).
-fn marks_preview(p: &egui::Painter, centre: egui::Pos2, marks: &[LineStroke], base: &Symbol, k: f32) {
-    for st in marks {
+/// map (their offsets turned with their angles). In `levels`, a mark shows over the lower levels'
+/// (ties keep their stack order), as the map has it.
+fn marks_preview(p: &egui::Painter, centre: egui::Pos2, marks: &[LineStroke], base: &Symbol, k: f32, levels: bool) {
+    let mut order: Vec<usize> = (0..marks.len()).collect();
+    if levels {
+        order.sort_by_key(|&i| marks[i].level_at(i));
+    }
+    for st in order.into_iter().map(|i| &marks[i]) {
         let Some(m) = st.markers else { continue };
         let (c, w) = st.resolve(base);
         // A mark of no colour of its own takes the symbol's fill.
@@ -7458,10 +7463,20 @@ fn line_strokes_editor(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::ma
                     .labelled_by(input_label.id);
             });
         }
-        if l.has_strokes() && !points {
+        if l.has_strokes() {
             let mut on = l.stroke_levels;
-            let tip = tl!("Draw every feature's strokes of one level before the next, so casings join under the cores where lines meet");
-            if ui.checkbox(&mut on, tl!("Draw strokes in levels")).on_hover_text(tip).changed() {
+            let (label, tip) = if points {
+                (
+                    tl!("Draw marks in levels"),
+                    tl!("Draw every point's marks of one level before the next, so one level's marks stay over another's where points overlap"),
+                )
+            } else {
+                (
+                    tl!("Draw strokes in levels"),
+                    tl!("Draw every feature's strokes of one level before the next, so casings join under the cores where lines meet"),
+                )
+            };
+            if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
                 let _ = app.run("layer.strokeLevels", json!({"on": on}));
             }
         }
@@ -7470,7 +7485,7 @@ fn line_strokes_editor(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::ma
         ui.painter().rect_filled(r, CornerRadius::same(4), t.ribbon);
         if points {
             let marks = if strokes.is_empty() { vec![symbol_mark(&base)] } else { strokes.clone() };
-            marks_preview(ui.painter(), r.center(), &marks, &base, (18.0 / marks_reach(&marks, &base)).min(1.0));
+            marks_preview(ui.painter(), r.center(), &marks, &base, (18.0 / marks_reach(&marks, &base)).min(1.0), l.stroke_levels);
         } else {
             let line = if strokes.is_empty() { vec![LineStroke::default()] } else { strokes.clone() };
             let k = (18.0 / strokes_reach(&line, &base)).min(1.0);
@@ -9630,7 +9645,7 @@ pub(crate) mod tests {
                 ..LineStroke::default()
             }];
             let mut preview = egui::Context::default()
-                .run_ui(egui::RawInput::default(), |ui| marks_preview(ui.painter(), pos2(50.0, 20.0), &mark, &base, 1.0));
+                .run_ui(egui::RawInput::default(), |ui| marks_preview(ui.painter(), pos2(50.0, 20.0), &mark, &base, 1.0, false));
             preview.textures_delta.clear();
             let shapes: Vec<egui::Shape> = preview.shapes.into_iter().map(|c| c.shape).collect();
             assert_eq!(circles(&shapes), shape == Marker::Circle, "{shape:?}");

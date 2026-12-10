@@ -424,12 +424,16 @@ Each layer keeps its look:
   file of their own, relative to the project's folder or, in a style, to the style's; an SVG in its
   layer's fill, outline and outline width where it takes them, as `param(fill)`), on points
   (anchored where QGIS anchors them) and along lines; a marker symbol of several layers, or one
-  shifted, turned or anchored off its centre, as a point's marks; a marker angle taken from a
+  shifted, turned or anchored off its centre, as a point's marks (their rendering passes as their
+  levels in symbol levels; a lone marker at a pass above 0 kept as a mark, so it keeps its
+  level, unless an expression sets its colours and it turns as the layer's markers do: then it
+  is the plain marker, at level 0, and the import says so); a marker angle taken from a
   field (`"field"` or `- "field"`) as the layer's rotation field; a fill symbol of several layers
   as stacked fills, its brush patterns (horizontal, vertical, diagonal, cross) and line pattern
   fills as hatch lines, point pattern fills as markers on their grid, gradient and shapeburst
   fills with their colours or colour ramp, and the fills not drawn yet (dense brushes, SVG, raster
-  and random fills as a tint of their colour).
+  and random fills as a tint of their colour). A polygon layer's stacked fills in symbol levels
+  are drawn a feature at a time, noted.
 - **Layer settings**: opacity, blending, visibility range, filter (subset string), and the
   reference scale.
 - **Diagrams**: pie charts as pie [diagrams](cartography.md#diagrams), their slices in QGIS's order and

@@ -457,6 +457,14 @@ layer.lineStrokes={"layer":"Roads","value":"Motorway","strokes":[{"color":"#5A3A
 layer.strokeLevels={"layer":"Roads","on":true}
 ```
 
+A point layer with marks draws them in levels too: **Draw marks in levels** draws every point's
+marks of one level before any of the next, so a halo at level 0 stays under every point's core
+where points overlap, as QGIS's symbol levels draw them. A point with no marks of its own draws
+its marker at level 0. As for lines, a layer read in place from its file draws its levels a batch
+of features at a time, and points drawn apart by **Displacement** draw their marks a point at a
+time (both noted, as `approximated.levels`). A frame holds as many features waiting for their
+levels as the memory left allows; past that, the rest draw a feature at a time, noted the same.
+
 A stroke can draw markers or hash marks along the line instead of a line, as railways, boundaries
 and directions of flow are drawn: its **Draw** menu picks **Line**, **Markers** or **Hash marks**.
 Markers take a **Shape** (a character of a font too, as for points) and a **Size**; hash marks a

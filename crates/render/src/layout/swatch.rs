@@ -41,7 +41,7 @@ pub(super) fn swatch(
             say_past_row(l, b, ink.filter(|_| shows_ink(gt, s, strokes, fills)), (lo, y, hi - lo, h), ppp * k);
             let cell = (x - cl, y - ct, w, h);
             if gt == GeometryType::Point {
-                draw_point(c, (x + w / 2.0 - cl, y + h / 2.0 - ct), s, strokes, ppp * k);
+                draw_point(c, (x + w / 2.0 - cl, y + h / 2.0 - ct), s, &in_levels(l, strokes), ppp * k);
             } else if plain {
                 flat_swatch(c, cell, gt, s, (across, ppp * k));
             } else {
@@ -60,7 +60,7 @@ pub(super) fn swatch(
         crate::approximations::legend_shadow_left_out(&l.name, b.what());
     }
     if gt == GeometryType::Point {
-        point_swatch(pm, (x, y, w, h), (s, strokes), opacity, ppp * k);
+        point_swatch(pm, (x, y, w, h), (s, &in_levels(l, strokes)), opacity, ppp * k);
         return;
     }
     // Every line or polygon swatch is cut to its row's top and bottom, so a line wider than its row,
@@ -368,11 +368,7 @@ pub(super) fn stacked_swatch(
     let at = |(x, y): (f32, f32)| Coord::new(f64::from(x / ppp), -f64::from(y / ppp));
     if l.geometry_type() == GeometryType::Polyline {
         // Drawn level by level, as the map draws a feature's strokes with symbol levels on.
-        let mut ordered: Vec<(usize, rustgis_map::LineStroke)> = strokes.iter().copied().enumerate().collect();
-        if l.stroke_levels {
-            ordered.sort_by_key(|(i, st)| st.level_at(*i));
-        }
-        let ordered: Vec<rustgis_map::LineStroke> = ordered.into_iter().map(|(_, st)| st).collect();
+        let ordered = in_levels(l, strokes);
         let part: Vec<Coord> = swatch_line(cell, across).into_iter().map(at).collect();
         crate::stroke_paths::Paths::default().draw(&ctx, pm, &[part], s, &ordered)
     } else {
@@ -382,6 +378,20 @@ pub(super) fn stacked_swatch(
         }
         false
     }
+}
+
+/// A layer's stacked strokes (a point layer's marks) in the order the map draws them: level by level with symbol levels on
+/// (as each level's pass draws its marks over the one before), as stored otherwise.
+pub(super) fn in_levels<'a>(
+    l: &rustgis_map::Layer,
+    strokes: &'a [rustgis_map::LineStroke],
+) -> std::borrow::Cow<'a, [rustgis_map::LineStroke]> {
+    if !l.stroke_levels || strokes.windows(2).enumerate().all(|(i, w)| w[0].level_at(i) <= w[1].level_at(i + 1)) {
+        return std::borrow::Cow::Borrowed(strokes);
+    }
+    let mut ordered: Vec<(usize, rustgis_map::LineStroke)> = strokes.iter().copied().enumerate().collect();
+    ordered.sort_by_key(|(i, st)| st.level_at(*i));
+    std::borrow::Cow::Owned(ordered.into_iter().map(|(_, st)| st).collect())
 }
 
 /// A point's symbol at (`x`, `y`), unturned, by the path the map takes for it: its marker, or

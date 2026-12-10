@@ -11032,3 +11032,27 @@ fn a_treemaps_box_rounded_to_nothing_is_counted_as_thin() {
     let painted = |x: u32| (0..120).any(|y| c.pixmap().pixel(x, y).is_some_and(|p| p.alpha() > 0));
     assert!(!painted(221) && !painted(19), "nothing outside the chart");
 }
+
+/// A point layer's legend swatch stacks its marks as the map does: level by level with symbol
+/// levels on, as stored with them off. Stored first, a big black square at level 1; over it, a
+/// small red one at level 0.
+#[test]
+fn a_point_swatch_stacks_its_marks_by_level() {
+    let mut big = square_mark(Rgba::new(0, 0, 0, 255), 20.0);
+    big.level = Some(1);
+    let mut small = square_mark(Rgba::new(255, 0, 0, 255), 6.0);
+    small.level = Some(0);
+    let strokes = [big, small];
+    let mut layer = rustgis_map::Layer::new(1, rustgis_data::Dataset::new("t", GeometryType::Point, vec![]));
+    let red_at_centre = |layer: &rustgis_map::Layer| {
+        let mut pm = Pixmap::new(60, 60).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        crate::canvas::with_canvas(&mut pm, |c| {
+            draw_point(c, (30.0, 30.0), &rustgis_map::Symbol::default_for(GeometryType::Point, 0), &in_levels(layer, &strokes), 1.0)
+        });
+        pm.pixel(30, 30).unwrap().red()
+    };
+    assert_eq!(red_at_centre(&layer), 255, "off: the red square, stored last, on top");
+    layer.stroke_levels = true;
+    assert_eq!(red_at_centre(&layer), 0, "on: the black square at level 1 drawn after level 0");
+}

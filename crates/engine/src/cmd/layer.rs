@@ -416,14 +416,14 @@ pub fn commands() -> Vec<C> {
             let on = b(p, "on").ok_or("on is true or false")?;
             let id = s.layer_id(p)?;
             let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-            if l.geometry_type() != GeometryType::Polyline || l.graphics {
-                return Err("this works on line layers".into());
+            if !matches!(l.geometry_type(), GeometryType::Polyline | GeometryType::Point) || l.graphics {
+                return Err("this works on line and point layers".into());
             }
             l.stroke_levels = on;
             Ok(json!({"on": on}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
-        .when(need_lines)
-        .params(r#"{"layer"?, "on": bool (draw every feature's stacked strokes of one level before the next, so casings join under the cores)}"#),
+        .when(need_lines_or_points)
+        .params(r#"{"layer"?, "on": bool (draw every feature's stacked strokes (a point layer's marks) of one level before the next, so casings join under the cores; a point with no marks draws its marker at level 0; a layer read in place from its file draws its levels a batch of features at a time, and displaced points their marks a point at a time, both said)}"#),
         C::new("layer.marker", "Marker", "Style › Drawing", |s, p| {
             let shape = ps(p, "shape").map(|n| Marker::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(n)).ok_or("unknown marker shape")).transpose()?;
             let size = f(p, "size").map(|v| v.clamp(1.0, 80.0) as f32);
@@ -798,7 +798,7 @@ fn need_no_fill(s: &Session) -> Option<&'static str> {
     })
 }
 
-/// A line layer is active.
+/// A line or point layer is active.
 fn need_lines_or_points(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if matches!(l.geometry_type(), GeometryType::Polyline | GeometryType::Point) && !l.graphics => None,
@@ -811,14 +811,6 @@ fn need_points(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if l.geometry_type() == GeometryType::Point && !l.graphics => None,
         Some(_) => Some("this works on point layers"),
-        None => Some("select a layer in the Layers pane first"),
-    }
-}
-
-fn need_lines(s: &Session) -> Option<&'static str> {
-    match s.active_layer.and_then(|id| s.map().layer(id)) {
-        Some(l) if l.geometry_type() == GeometryType::Polyline && !l.graphics => None,
-        Some(_) => Some("this works on line layers"),
         None => Some("select a layer in the Layers pane first"),
     }
 }

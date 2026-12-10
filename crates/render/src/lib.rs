@@ -1719,7 +1719,7 @@ impl Ctx<'_> {
     /// A point's marks, or its marker turned ([`point_marks::draw`]), unless it lies off the picture.
     fn marks(&self, pm: &mut Canvas, c: Coord, s: &Symbol, strokes: &[LineStroke], turn: f32, halo: Option<Rgba>) {
         let (x, y) = self.px(c);
-        let reach = (point_marks::reach(s, strokes) + 4.0) * self.ppp;
+        let reach = (point_marks::reach_turned(s, strokes, turn) + 4.0) * self.ppp;
         if !(x.is_finite() && y.is_finite()) || off_the_map(pm, f64::from(x), f64::from(y), f64::from(reach)) {
             return;
         }
@@ -4605,7 +4605,7 @@ fn upright_obstacles(map: &Map, view: &View, markers: &[UprightMarker], held: us
         }
         let Some((x, y, k, _)) = m.place(&view.camera, view.width, view.height) else { continue };
         // (A marker standing up has no marks: `stands_up` leaves out a layer with strokes.)
-        let Some(reach) = marker_obstacle_reach(&m.symbol, &[], k as f32 * view.pixels_per_point as f32) else { continue };
+        let Some(reach) = marker_obstacle_reach(&m.symbol, &[], 0.0, k as f32 * view.pixels_per_point as f32) else { continue };
         let o = Obstacle { owner: m.owner, x: x as f32, y: y as f32, r: reach * k as f32, weight };
         if !merges.entry(m.owner.0).or_default().add(&mut out, o, limit) {
             *left_out.entry(m.owner.0).or_insert(0) += 1;
@@ -4617,6 +4617,26 @@ fn upright_obstacles(map: &Map, view: &View, markers: &[UprightMarker], held: us
         }
     }
     out
+}
+
+/// What a feature waiting to be drawn in symbol levels holds at most: its entry, and a turn for
+/// each of up to [`rustgis_map::symbology::MAX_STROKES`] levels, twice over for the lists' growth.
+const LEVEL_FEATURE_BYTES: u64 = 2 * (24 + 16 * rustgis_map::symbology::MAX_STROKES as u64);
+
+/// How many features a layer's symbol levels may hold waiting, as the memory left allows: at
+/// least as many as 112 MiB holds.
+fn levels_room() -> usize {
+    #[cfg(test)]
+    if let Some(n) = LEVEL_LIMIT.with(std::cell::Cell::get) {
+        return n;
+    }
+    rustgis_data::memory::planned((112 << 20) / LEVEL_FEATURE_BYTES as usize, usize::MAX, LEVEL_FEATURE_BYTES)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The features symbol levels may hold waiting, set for a test.
+    pub(crate) static LEVEL_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// The point markers a tilted `view` of `map` stands upright ([`stands_up`]), bottom layer
@@ -5824,7 +5844,8 @@ fn render_frame_attempt(
     let mut captured_alone: Option<(usize, frame_cache::Alone)> = None;
     // A layer drawn without its drop shadow, as the pictures it needs couldn't be had: the frame
     // isn't kept, so the next one draws the layer again, with its shadow once they can be. Nor is
-    // one with a line that left marks out (#4079): a frame drawn from it wouldn't say so.
+    // one with a line that left marks out (#4079), or a layer drawn partly out of its symbol
+    // levels: a frame drawn from it wouldn't say so.
     let mut shadow_left_out = false;
     // The label candidates each layer drawn gives the frame, kept for the next (see `frame_cache`).
     let mut layer_labels: frame_cache::LayerLabels = Vec::new();
@@ -5848,6 +5869,9 @@ fn render_frame_attempt(
     }
     // Set when tiny-skia actually rasterizes into the accumulator.
     let mut cpu_dirty = false;
+    // The features symbol levels may hold waiting: memory read once a frame, when a layer first
+    // asks, so every layer and batch of the frame sees one figure.
+    let level_room_cell = std::cell::OnceCell::new();
     // The GPU scene's mesh vertices so far, against its budget: a layer may take more than its
     // own limit only from what is left (`mesh::layer_room`).
     let scene_budget = if backend.is_gpu() { mesh::scene_vertices() } else { 0 };
@@ -6776,6 +6800,11 @@ fn render_frame_attempt(
         let dirty_before = cpu_dirty;
         // Whether the layer drew anything (`gpu_own`: a picture of its own only then).
         let mut layer_drew = false;
+        // The batches of the layer that drew in symbol levels: past one, each drew its own levels.
+        let level_batches = std::cell::Cell::new(0usize);
+        // The features of the layer, over all its batches, drawn a feature at a time past what
+        // memory lets wait for their levels: said with their count once the layer is drawn.
+        let levels_past = std::cell::Cell::new(0usize);
         let mut draw_chunk = |layer: &mut rustgis_map::Layer, row_offset: usize| -> rustgis_data::Result<()> {
             // A stopped frame draws no more of a layer or a streamed chunk (see `cancel`).
             if cancel::requested() {
@@ -6916,7 +6945,8 @@ fn render_frame_attempt(
                 let style = |r: usize| {
                     let (sym, strokes) = styler.style(r);
                     let size = shown_styler.as_ref().map_or(sym.size, |s| s.symbol(r).size);
-                    (sym, styler.marks(r, strokes).into_owned(), styler.marker_turn(r), size)
+                    let marks = styler.marks(r, strokes).into_owned();
+                    (sym, marks, styler.marker_turn(r), size)
                 };
                 displaced_rows = displaced.add(
                     &geoms,
@@ -7154,8 +7184,10 @@ fn render_frame_attempt(
                     let mut drew_any = false;
                     dest.begin_bands();
                     let mut stroke_paths = stroke_paths::Paths::default();
-                    // Symbol levels: lines with stacked strokes wait, and go down a level at a time
-                    // after the rest (each batch of a streamed layer on its own).
+                    // Symbol levels: lines with stacked strokes and points wait, and go down a level
+                    // at a time after the rest (each batch of a streamed layer on its own); a point
+                    // with no marks of its own draws its marker at level 0, as QGIS's symbol of one
+                    // layer at pass 0.
                     let has_strokes = layer.has_strokes();
                     let levels = layer.stroke_levels && has_strokes;
                     // Whether row's marks show, for those it left out to be said: not in a layer wholly
@@ -7163,8 +7195,17 @@ fn render_frame_attempt(
                     let marks_show = |row: usize| opacity > 0.0 || selection.contains(&row);
                     // Polygons with stacked fills (patterns) draw them in place of their single fill.
                     let has_fills = layer.has_fills();
-                    // Each with its row, and whether it left marks out at any of its levels.
-                    let mut stacked: Vec<(&[Vec<Coord>], Symbol, &[LineStroke], usize, bool)> = Vec::new();
+                    // Each with its marker's turn (a point's), its row, and whether it left marks out
+                    // at any of its levels: its style is looked up again as each of its levels goes
+                    // down, so a feature waiting holds 24 bytes, not its symbol and marks.
+                    let mut stacked: Vec<(&Geometry, f32, usize, bool)> = Vec::new();
+                    // A turn per waiting feature and level it has strokes at (one however many of its
+                    // strokes share it; a point with no marks has its marker at level 0), taken as it
+                    // is styled for the wait.
+                    let mut turns: Vec<(u8, usize)> = Vec::new();
+                    let mut its: Vec<u8> = Vec::with_capacity(rustgis_map::symbology::MAX_STROKES);
+                    // As many as the memory left holds wait; the rest draw a feature at a time, said.
+                    let level_room = if levels { *level_room_cell.get_or_init(levels_room) } else { 0 };
                     // Vertices drawn since the stop was last looked at (see `cancel`).
                     let mut since_look = 0usize;
                     for (row, g) in drawn.iter().enumerate() {
@@ -7200,7 +7241,7 @@ fn render_frame_attempt(
                                 _ => {
                                     let marks = styler.marks(row, strokes);
                                     match sym.marker {
-                                        _ if !marks.is_empty() => point_marks::reach(&sym, &marks),
+                                        _ if !marks.is_empty() => point_marks::reach_turned(&sym, &marks, styler.marker_turn(row)),
                                         Marker::Picture(_) => sym.size * marker_reach(sym.marker),
                                         _ => return false,
                                     }
@@ -7260,12 +7301,34 @@ fn render_frame_attempt(
                             Geometry::Point(_) | Geometry::MultiPoint(_) => styler.marks(row, strokes),
                             _ => std::borrow::Cow::Borrowed(strokes),
                         };
+                        let waits = levels
+                            && match g {
+                                Geometry::Point(_) | Geometry::MultiPoint(_) => true,
+                                Geometry::Line(_) => !strokes.is_empty(),
+                                Geometry::Polygon(_) => false,
+                            };
+                        let room = stacked.len() < level_room;
+                        if waits && !room {
+                            levels_past.set(levels_past.get() + 1);
+                        }
+                        if waits && room {
+                            its.clear();
+                            its.extend(marks.iter().enumerate().map(|(i, s)| s.level_at(i)));
+                            its.sort_unstable();
+                            its.dedup();
+                            if its.is_empty() {
+                                its.push(0);
+                            }
+                            let f = stacked.len();
+                            turns.extend(its.iter().map(|l| (*l, f)));
+                        }
                         match g {
+                            Geometry::Point(_) | Geometry::MultiPoint(_) if waits && room => stacked.push((g, turn, row, false)),
                             Geometry::Point(c) if !point_marks::plain(&marks, turn) => ctx.marks(dest, *c, &sym, &marks, turn, None),
                             Geometry::MultiPoint(v) if !point_marks::plain(&marks, turn) => {
                                 v.iter().for_each(|c| ctx.marks(dest, *c, &sym, &marks, turn, None))
                             }
-                            Geometry::Line(parts) if !strokes.is_empty() && levels => stacked.push((parts, sym, strokes, row, false)),
+                            Geometry::Line(_) if waits && room => stacked.push((g, 0.0, row, false)),
                             Geometry::Line(parts) if !strokes.is_empty() => {
                                 if stroke_paths.draw(ctx, dest, parts, &sym, strokes) && marks_show(row) {
                                     approximations::marks_capped();
@@ -7275,21 +7338,61 @@ fn render_frame_attempt(
                             _ => ctx.feature(dest, g, &sym),
                         }
                     }
-                    // A turn per feature and level it has strokes at, by level and then the features'
-                    // order: a feature is visited only for its own levels, however many the layer has.
-                    let mut turns: Vec<(u8, usize)> = stacked
-                        .iter()
-                        .enumerate()
-                        .flat_map(|(f, (_, _, st, ..))| st.iter().enumerate().map(move |(i, s)| (s.level_at(i), f)))
-                        .collect();
+                    // The turns by level and then the features' order: a feature is visited only for its
+                    // own levels, however many the layer has, styled again for each. A feature's
+                    // strokes, or a point's marks, as drawn.
+                    let marks_of = |g: &Geometry, row: usize| {
+                        let (sym, strokes) = styler.style(row);
+                        let marks = match g {
+                            Geometry::Point(_) | Geometry::MultiPoint(_) => styler.marks(row, strokes),
+                            _ => std::borrow::Cow::Borrowed(strokes),
+                        };
+                        (sym, marks)
+                    };
+                    // A frame stopped while they waited draws none of their levels. The sort
+                    // itself checks no Cancel: it sorts at most `MAX_STROKES` turns for each
+                    // feature the frame's room holds waiting (`levels_room`), with Cancel checked
+                    // just before it and every `cancel::EVERY` turns after.
+                    if cancel::requested() {
+                        turns.clear();
+                    }
                     turns.sort_unstable();
                     turns.dedup();
                     let mut one: Vec<LineStroke> = Vec::with_capacity(rustgis_map::symbology::MAX_STROKES);
-                    for (level, f) in turns {
-                        let Some((parts, sym, strokes, _, capped)) = stacked.get_mut(f) else { continue };
+                    for (n, (level, f)) in turns.into_iter().enumerate() {
+                        // A stopped frame goes no further here either (see `cancel`).
+                        if n % cancel::EVERY == 0 && n > 0 && cancel::requested() {
+                            break;
+                        }
+                        let Some((g, turn, row, capped)) = stacked.get_mut(f) else { continue };
+                        let (sym, strokes) = marks_of(g, *row);
+                        let sym = &sym;
                         one.clear();
                         one.extend(strokes.iter().enumerate().filter(|(i, s)| s.level_at(*i) == level).map(|(_, s)| *s));
-                        *capped |= stroke_paths.draw(ctx, dest, parts, sym, &one);
+                        let points: &[Coord] = match g {
+                            Geometry::Line(parts) => {
+                                *capped |= stroke_paths.draw(ctx, dest, parts, sym, &one);
+                                continue;
+                            }
+                            Geometry::Point(c) => std::slice::from_ref(c),
+                            Geometry::MultiPoint(v) => v,
+                            Geometry::Polygon(_) => continue,
+                        };
+                        if point_marks::plain(&strokes, *turn) {
+                            ctx.feature(dest, g, sym);
+                        } else {
+                            // `one` is empty only for a turned marker with no marks: the marker.
+                            points.iter().for_each(|c| ctx.marks(dest, *c, sym, &one, *turn, None));
+                        }
+                    }
+                    // A second batch of a layer read in place that draws in levels: its levels went
+                    // down after the first batch's, all of them.
+                    if !stacked.is_empty() {
+                        level_batches.set(level_batches.get() + 1);
+                        if level_batches.get() > 1 {
+                            approximations::levels_by_batch(&layer.name);
+                            shadow_left_out = true;
+                        }
                     }
                     // A feature that left marks out at any of its levels: counted once.
                     for (.., row, capped) in &stacked {
@@ -7343,6 +7446,11 @@ fn render_frame_attempt(
                     };
                     let room = (&mut obstacle_cells, &mut label_obstacles, obstacles_before, &mut obstacle_room);
                     draw_displaced(&displaced, if direct { &mut pm } else { &mut target }, ctx, layer, lid, d, place, room, mask);
+                    // With levels on, their marks draw a point at a time: said where one of them has marks.
+                    if layer.stroke_levels && displaced.moves_marks() {
+                        approximations::displaced_marks_unlevelled(&layer.name);
+                        shadow_left_out = true;
+                    }
                     // The layer's diagrams over them.
                     if let Some(sheet) = extruded_charts.take() {
                         let dest = if direct { &mut pm } else { &mut target };
@@ -7788,7 +7896,7 @@ fn render_frame_attempt(
                     }
                     let (sym, strokes) = styler.style(row);
                     let marks = styler.marks(row, strokes);
-                    let Some(reach) = marker_obstacle_reach(&sym, &marks, ctx.ppp) else { continue };
+                    let Some(reach) = marker_obstacle_reach(&sym, &marks, styler.marker_turn(row), ctx.ppp) else { continue };
                     // A plain marker is drawn only where its point is in the cull, as the drawing has
                     // it (images and marks reach in from further out, which the margin above holds).
                     let plain = globe.is_none()
@@ -9117,6 +9225,11 @@ fn render_frame_attempt(
             }
             return None;
         }
+        if levels_past.get() > 0 {
+            approximations::levels_past_memory(&layer.name, levels_past.get());
+            // Nor kept so: a frame drawn from it wouldn't say it (as #4079).
+            shadow_left_out = true;
+        }
         if let Some(c) = gave_labels {
             layer_label_bytes += Gathered::bytes(&c.candidates, &c.obstacles);
             layer_labels.push(((lid, li), c));
@@ -9153,6 +9266,11 @@ fn render_frame_attempt(
                 };
                 let room = (&mut obstacle_cells, &mut label_obstacles, obstacles_before, &mut obstacle_room);
                 draw_displaced(&displaced, if direct { &mut pm } else { &mut target }, ctx, layer, lid, d, place, room, mask);
+                // With levels on, their marks draw a point at a time: said where one of them has marks.
+                if layer.stroke_levels && displaced.moves_marks() {
+                    approximations::displaced_marks_unlevelled(&layer.name);
+                    shadow_left_out = true;
+                }
                 // The layer's diagrams over them.
                 if let Some(sheet) = extruded_charts.take() {
                     let dest = if direct { &mut pm } else { &mut target };
@@ -11331,10 +11449,10 @@ fn draw_displaced(
 /// How far a marker reaches from its point, in points at its own size, as it is drawn: to its
 /// outline for a plain marker (an image that draws has none, and one that doesn't falls back to
 /// the circle, which does), by its marks when it has some. None where it shows nothing, so is in
-/// no label's way.
-pub(crate) fn marker_obstacle_reach(sym: &Symbol, marks: &[LineStroke], px_per_point: f32) -> Option<f32> {
+/// no label's way. Turned by `turn` (degrees), as far as the corners a turn brings out.
+pub(crate) fn marker_obstacle_reach(sym: &Symbol, marks: &[LineStroke], turn: f32, px_per_point: f32) -> Option<f32> {
     if !marks.is_empty() {
-        return Some(point_marks::reach(sym, marks));
+        return Some(point_marks::reach_turned(sym, marks, turn));
     }
     if blank_marker(sym.marker) {
         return None;
@@ -11343,7 +11461,10 @@ pub(crate) fn marker_obstacle_reach(sym: &Symbol, marks: &[LineStroke], px_per_p
     let image = matches!(sym.marker, Marker::Picture(p) if picture::marker_aspect(p).is_some())
         && sym.size.max(1.0) * px_per_point < PICTURE_MARKER_MAX_PX;
     let outline = if !image && sym.stroke.a() > 0 { sym.stroke_width.max(0.0) } else { 0.0 };
-    (image || sym.fill.a() > 0 || outline > 0.0).then(|| sym.size.max(1.0) * marker_reach(sym.marker) + outline / 2.0)
+    // Turned off the square, a shape reaches its corners.
+    let extent =
+        if turn % 90.0 != 0.0 { marker_reach(sym.marker).max(point_marks::turned_reach(sym.marker)) } else { marker_reach(sym.marker) };
+    (image || sym.fill.a() > 0 || outline > 0.0).then(|| sym.size.max(1.0) * extent + outline / 2.0)
 }
 
 /// How far each mark of a stroke of markers reaches from where it is drawn, in points, as far as
@@ -20510,12 +20631,85 @@ mod tests {
         m.layer_mut(id).unwrap().stroke_levels = true;
         let r = render(&mut m, &view).unwrap();
         assert!((60..140).all(|x| colour(&r, x) == (255, 0, 0)), "the core runs through the joint");
+        // Room for one waiting, as for points: the second segment draws whole at once, said; with
+        // room for both, nothing is.
+        let clean = approximations::take();
+        assert!(!clean.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedLevels)), "{clean:?}");
+        LEVEL_LIMIT.with(|c| c.set(Some(1)));
+        let r = render(&mut m, &view);
+        LEVEL_LIMIT.with(|c| c.set(None));
+        r.unwrap();
+        let notes = approximations::take();
+        assert!(
+            notes.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedLevels)
+                && n.contains("1 of its features is drawn a feature at a time")),
+            "{notes:?}"
+        );
         // A level set by hand: the core at level 0 and the casing at 1 bury the cores.
         let l = m.layer_mut(id).unwrap();
         l.line_strokes[0].level = Some(1);
         l.line_strokes[1].level = Some(0);
         let r = render(&mut m, &view).unwrap();
         assert_eq!(colour(&r, 60), (0, 0, 0));
+    }
+
+    #[test]
+    fn mark_levels_keep_every_core_over_every_halo() {
+        // Two points 12 px apart, each a black halo 24 px across under a red core 8 px across.
+        // Drawn a point at a time, the second one's halo covers the first one's core; in levels,
+        // every halo goes down first and both cores show.
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut d = Dataset::new("towns", GeometryType::Point, vec![]);
+        // 6 px at 1500 m a pixel on the equator, in degrees.
+        let six = 6.0 * 1500.0 / 111_319.49;
+        d.push(Some(Geometry::Point(Coord::new(-six, 0.0))), vec![]);
+        d.push(Some(Geometry::Point(Coord::new(six, 0.0))), vec![]);
+        let id = m.add_dataset(d);
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1500.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera, sky: false };
+        let colour = |r: &Rendered, x: u32| {
+            let p = r.pixmap.pixel(x, 100).unwrap();
+            (p.red(), p.green(), p.blue())
+        };
+        let mark = |c: Rgba, size: f32| rustgis_map::LineStroke {
+            color: Some(c),
+            width: Some(0.0),
+            markers: Some(rustgis_map::LineMarkers {
+                mark: rustgis_map::LineMark::Marker(rustgis_map::Marker::Circle),
+                size,
+                at: rustgis_map::Placements::FIRST,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        m.layer_mut(id).unwrap().line_strokes = vec![mark(Rgba::rgb(0, 0, 0), 24.0), mark(Rgba::rgb(255, 0, 0), 8.0)];
+        let r = render(&mut m, &view).unwrap();
+        assert_eq!(colour(&r, 95), (0, 0, 0), "the second halo covers the first core");
+        assert_eq!(colour(&r, 106), (255, 0, 0));
+        m.layer_mut(id).unwrap().stroke_levels = true;
+        let r = render(&mut m, &view).unwrap();
+        assert_eq!((colour(&r, 94), colour(&r, 106)), ((255, 0, 0), (255, 0, 0)), "both cores over both halos");
+        // Room for one waiting: the second point draws whole at once, said; with room for both,
+        // nothing is.
+        let clean = approximations::take();
+        assert!(!clean.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedLevels)), "{clean:?}");
+        LEVEL_LIMIT.with(|c| c.set(Some(1)));
+        let r = render(&mut m, &view);
+        LEVEL_LIMIT.with(|c| c.set(None));
+        r.unwrap();
+        let notes = approximations::take();
+        assert!(
+            notes.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedLevels)
+                && n.contains("1 of its features is drawn a feature at a time")),
+            "{notes:?}"
+        );
+        // Levels set by hand: the core at level 0 and the halo at 1 bury both cores.
+        let l = m.layer_mut(id).unwrap();
+        l.line_strokes[0].level = Some(1);
+        l.line_strokes[1].level = Some(0);
+        let r = render(&mut m, &view).unwrap();
+        assert_eq!((colour(&r, 94), colour(&r, 106)), ((0, 0, 0), (0, 0, 0)));
     }
 
     #[test]

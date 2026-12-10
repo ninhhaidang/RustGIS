@@ -868,6 +868,38 @@ mod tests {
         assert!(crate::approximations::take().is_empty());
     }
 
+    /// A layer in symbol levels whose displaced points draw their marks a point at a time isn't
+    /// kept so: a frame drawn from the kept layer wouldn't say it. With levels off, it is kept.
+    #[test]
+    fn displaced_marks_out_of_levels_are_not_kept_so() {
+        use rustgis_map::effects::{Aggregation, Displacement};
+        use rustgis_map::{LineMarkers, LineStroke};
+        let (mut map, view, _, points) = map();
+        let set = |map: &mut Map, t: f32, levels: bool| {
+            map.layer_mut(points).map(|l| {
+                l.transparency = t;
+                let d = Displacement { distance: 2_000.0, ..Displacement::default() };
+                l.aggregation = Some(Aggregation { displacement: Some(d), ..Aggregation::bins(true, 24.0) });
+                let mark =
+                    |size: f32| LineStroke { markers: Some(LineMarkers { size, ..LineMarkers::default() }), ..LineStroke::default() };
+                l.line_strokes = vec![mark(8.0), mark(4.0)];
+                l.stroke_levels = levels;
+            })
+        };
+        for t in [20.0, 30.0, 40.0] {
+            set(&mut map, t, true);
+            draw(&mut map, &view);
+        }
+        assert!(!RECOMBINED.get(), "the layer with displaced marks out of levels was kept");
+        let said: Vec<_> = crate::approximations::take().into_iter().map(|n| n.text).collect();
+        assert!(said.iter().any(|t| t.contains("draw their marks a point at a time")), "{said:?}");
+        for t in [50.0, 60.0, 70.0] {
+            set(&mut map, t, false);
+            draw(&mut map, &view);
+        }
+        assert!(RECOMBINED.get(), "with levels off, it is kept");
+    }
+
     /// A layer at no opacity casts no drop shadow, so its picture isn't placed at another opacity:
     /// raised from none, it is drawn again with its shadow (#3734).
     #[test]

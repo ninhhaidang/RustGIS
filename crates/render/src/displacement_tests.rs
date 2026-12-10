@@ -643,3 +643,37 @@ fn a_point_whose_class_is_switched_off_is_not_grouped() {
     assert_eq!(moved, [2, 3]);
     assert_eq!(rows, [true, true, false, false]);
 }
+
+/// A displaced layer drawn in symbol levels: its displaced points draw their marks a point at a
+/// time, said; with levels off, or no marks, nothing is said.
+#[test]
+fn displaced_points_in_levels_are_said_to_draw_their_marks_a_point_at_a_time() {
+    let d = Displacement { distance: 20.0, ring: None, ..Displacement::default() };
+    let mut m = points(&[0.0, 0.0], d);
+    let v = view(10.0);
+    m.camera = v.camera;
+    let said = |m: &mut Map| {
+        approximations::take();
+        render(m, &v).unwrap();
+        approximations::take().iter().any(|n| {
+            n.loss == Some(rustgis_data::loss::LossCode::ApproximatedLevels)
+                && n.contains("displaced points draw their marks a point at a time")
+        })
+    };
+    m.layers[0].stroke_levels = true;
+    assert!(!said(&mut m), "no marks");
+    let mark = |size: f32| LineStroke {
+        markers: Some(rustgis_map::LineMarkers { size, at: rustgis_map::Placements::FIRST, ..Default::default() }),
+        ..LineStroke::default()
+    };
+    m.layers[0].line_strokes = vec![mark(8.0), mark(4.0)];
+    assert!(said(&mut m));
+    m.layers[0].stroke_levels = false;
+    assert!(!said(&mut m), "levels off");
+    // Points too far apart to group, each drawn at its own place in levels: nothing said.
+    let mut apart = points(&[-80.0, 80.0], Displacement { distance: 20.0, ring: None, ..Displacement::default() });
+    apart.camera = v.camera;
+    apart.layers[0].line_strokes = vec![mark(8.0), mark(4.0)];
+    apart.layers[0].stroke_levels = true;
+    assert!(!said(&mut apart), "no group");
+}

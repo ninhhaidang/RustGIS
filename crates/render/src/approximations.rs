@@ -722,6 +722,41 @@ pub(crate) fn grouping_left_out(name: &str, n: usize) {
     }
 }
 
+/// Layer `name`, drawn in symbol levels, drew `n` of its features (over all its batches) a feature
+/// at a time, past what the memory left lets its levels hold waiting.
+pub(crate) fn levels_past_memory(name: &str, n: usize) {
+    note_loss(
+        format!("{name}\0levels memory"),
+        LossCode::ApproximatedLevels,
+        format!(
+            "{name}: {n} of its features {} drawn a feature at a time, not in symbol levels, as a frame holds only as many waiting as memory allows; filter or clip the layer to fewer features to draw them all in levels",
+            if n == 1 { "is" } else { "are" }
+        ),
+    );
+}
+
+/// Layer `name`, read in place from its source and drawn in symbol levels, drew its levels a batch
+/// of features at a time: a later batch's lower marks or strokes may cover an earlier one's upper.
+pub(crate) fn levels_by_batch(name: &str) {
+    note_loss(
+        format!("{name}\0batched levels"),
+        LossCode::ApproximatedLevels,
+        format!(
+            "{name}: read in place from its file, it draws its symbol levels a batch of features at a time, so where batches overlap a later one's lower levels may cover an earlier one's upper ones"
+        ),
+    );
+}
+
+/// Displaced points of layer `name`, drawn in symbol levels, whose marks went down a point at a
+/// time: a displacement group's points are drawn after the layer's other features, each whole.
+pub(crate) fn displaced_marks_unlevelled(name: &str) {
+    note_loss(
+        format!("{name}\0displaced levels"),
+        LossCode::ApproximatedLevels,
+        format!("{name}: its displaced points draw their marks a point at a time, not in symbol levels as its other points do"),
+    );
+}
+
 /// What a block diagram's walls drew of walls layer `name`: `n` of the polygons along them fill
 /// with a gradient or shapeburst, which walls don't draw.
 pub(crate) fn walls_left_plain(name: &str, n: usize) {

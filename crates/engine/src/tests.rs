@@ -6859,7 +6859,7 @@ fn strokes_draw_in_levels() {
         ("layer.lineStrokes", json!({"layer": "Rivers", "strokes": [{"level": 1.5}]})),
         ("layer.lineStrokes", json!({"layer": "Rivers", "strokes": [{"level": "top"}]})),
         ("layer.strokeLevels", json!({"layer": "Rivers"})),
-        ("layer.strokeLevels", json!({"layer": "Cities", "on": true})),
+        ("layer.strokeLevels", json!({"layer": "Countries", "on": true})),
     ] {
         assert!(s.run(id, &bad).is_err(), "{id} {bad}");
     }
@@ -73348,4 +73348,16 @@ fn mosaics_keep_agreed_rgb_interpretations_and_report_differences() {
             }
         }
     }
+}
+
+/// `layer.strokeLevels` on a point layer draws its marks in levels (#882 piece 16); a polygon
+/// layer is refused, its fills not yet drawn so.
+#[test]
+fn stroke_levels_reach_point_layers() {
+    let mut s = world();
+    s.run("layer.strokeLevels", &json!({"layer": "Cities", "on": true})).unwrap();
+    assert!(s.map().layer_by_name("Cities").unwrap().stroke_levels);
+    let err = s.run("layer.strokeLevels", &json!({"layer": "Countries", "on": true})).unwrap_err();
+    assert!(err.to_string().contains("line and point layers"), "{err}");
+    assert!(!s.map().layer_by_name("Countries").unwrap().stroke_levels);
 }

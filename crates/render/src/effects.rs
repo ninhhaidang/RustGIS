@@ -347,7 +347,7 @@ pub(crate) struct DisplacedGroups {
     /// its style (in `styles`) and whether it is selected. 12 bytes a point; a style is kept once
     /// for points that share one of the latest few kept ([`DISPLACED_STYLE_LOOKBACK`]).
     points: Vec<(u32, u32, bool)>,
-    /// The points' styles: symbol, marks, turn (radians) and the size laid out by (points).
+    /// The points' styles: symbol, marks, turn (degrees clockwise) and the size laid out by (points).
     styles: Vec<(Symbol, Vec<LineStroke>, f32, f32)>,
     /// The largest size laid out by of all `styles`, and how far any one's marks reach beyond its
     /// place (points): kept as styles are added, so a frame needn't go over them all.
@@ -427,7 +427,7 @@ impl DisplacedGroups {
                 Some(i) => from + i,
                 None => {
                     self.largest = self.largest.max(f64::from(st.3).max(0.0));
-                    self.marks = self.marks.max(crate::point_marks::reach(&st.0, &st.1));
+                    self.marks = self.marks.max(crate::point_marks::reach_turned(&st.0, &st.1, st.2));
                     self.styles.push(st);
                     self.styles.len() - 1
                 }
@@ -450,6 +450,20 @@ impl DisplacedGroups {
         }
         moved.sort_unstable();
         moved
+    }
+
+    /// Whether a point drawn displaced (one of a group of more than one) has marks: drawn a point
+    /// at a time, out of the layer's symbol levels.
+    pub fn moves_marks(&self) -> bool {
+        let mut count = vec![0u32; self.grouping.as_ref().map_or(0, |g| g.groups().len())];
+        for (k, ..) in &self.points {
+            if let Some(c) = count.get_mut(*k as usize) {
+                *c += 1;
+            }
+        }
+        self.points.iter().any(|(k, at, _)| {
+            count.get(*k as usize).is_some_and(|c| *c > 1) && self.styles.get(*at as usize).is_some_and(|s| !s.1.is_empty())
+        })
     }
 
     /// Draws the groups of more than one point as `d` sets them, on the page as QGIS draws them
@@ -565,7 +579,7 @@ impl DisplacedGroups {
                 // from those that do.
                 let near = crate::LabelGrid::MARGIN * ctx.view.pixels_per_point as f32;
                 if let Some(list) = obstacles.as_deref_mut()
-                    && let Some(reach) = crate::marker_obstacle_reach(sym, marks, ppp)
+                    && let Some(reach) = crate::marker_obstacle_reach(sym, marks, *turn, ppp)
                     && px >= -near
                     && py >= -near
                     && px <= w + near

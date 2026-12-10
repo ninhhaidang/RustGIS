@@ -271,8 +271,8 @@ pub struct Layer {
     /// What No Fill hid, while it is on: Restore Fill puts back what wasn't changed since.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_hidden_fills")]
     pub hidden_fills: Option<HiddenFills>,
-    /// Draws the stacked strokes in levels (symbol levels): every feature's strokes of one
-    /// [`LineStroke::level`] before any of the next, so road casings join under the cores
+    /// Draws the layer in levels (symbol levels): every feature's strokes, or every point's marks,
+    /// of one [`LineStroke::level`] before any of the next, so road casings join under the cores
     /// instead of cutting across them where lines meet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stroke_levels: bool,

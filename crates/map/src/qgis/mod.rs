@@ -212,8 +212,9 @@ impl Report {
         self.note(layer, NoteKind::Skipped, text);
     }
 
-    /// Notes a loss of the layer's data (not of how it is drawn) with its code, which a notice
-    /// and `--strict` go by. A coded note never merges with a plain one.
+    /// Notes a loss with its code, which a notice and `--strict` go by: of the layer's data, or of
+    /// how it is drawn where a code says it (`approximated.levels`). A coded note never merges
+    /// with a plain one.
     pub fn lost(&mut self, layer: &str, kind: NoteKind, code: LossCode, text: impl Into<String>) {
         self.note_coded(layer, kind, Some(code), text.into());
     }

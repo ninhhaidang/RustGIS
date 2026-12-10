@@ -149,7 +149,7 @@ pub(super) fn draw(
             // Its point as far above the base as its ink reaches below it.
             let cy = base - ink_box.down * ppp;
             let cell = (cx - across / 2.0 - left, cy - across / 2.0 - top, across, across);
-            point_swatch(c, cell, (&symbol, &strokes), 1.0, ppp * k);
+            point_swatch(c, cell, (&symbol, &in_levels(l, &strokes)), 1.0, ppp * k);
         }
     };
     // Its markers and leaders take no halo.
