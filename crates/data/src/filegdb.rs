@@ -136,13 +136,13 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
     let t = open("a00000001.gdbtable")?.ok_or_else(|| DataError::Format(format!("{name}: not a File Geodatabase (no system catalog)")))?;
     let x = open("a00000001.gdbtablx")?.ok_or_else(|| DataError::Format(format!("{name}: the system catalog has no row index")))?;
     let listed = catalog(name, &t, &x)?;
-    // The coordinate system codes the item definitions give, by table name.
-    let wkids = listed
+    // What the item definitions say of each table, by its name.
+    let items = listed
         .iter()
         .find(|(_, n, _, _)| n == "GDB_Items")
         .and_then(|(row, _, _, _)| {
             let file = format!("a{row:08x}");
-            Some(wkids(&open(&format!("{file}.gdbtable")).ok()??, &open(&format!("{file}.gdbtablx")).ok()??))
+            Some(items(&open(&format!("{file}.gdbtable")).ok()??, &open(&format!("{file}.gdbtablx")).ok()??))
         })
         .unwrap_or_default();
     let mut out = Read::default();
@@ -181,9 +181,16 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
             }
         };
         // Items that share the table's name but disagree on the code give none: the WKT decides.
-        let mut codes = wkids.iter().filter(|(n, _)| n.eq_ignore_ascii_case(&table_name)).map(|&(_, c)| c);
+        let defined = || items.iter().filter(|i| i.name.eq_ignore_ascii_case(&table_name));
+        let mut codes = defined().filter_map(|i| i.wkid);
         let wkid = codes.next().filter(|&c| codes.all(|d| d == c));
-        match read_table_sharing(&table_name, &t, &x, wkid) {
+        // Every field its feature class definitions name (none when they name none), or `None`
+        // with no such definition: a domain or a relationship class of its name isn't one.
+        let measures: Option<Vec<String>> = defined().filter_map(|i| i.measures.clone()).reduce(|mut a, b| {
+            a.extend(b);
+            a
+        });
+        match read_table_sharing(&table_name, &t, &x, wkid, measures.as_deref()) {
             Ok(Some((ds, mut report, sharing))) => {
                 if name_unreadable > 0 {
                     report.messages.insert(0, encoding(&table_name, "its name", name_unreadable));
@@ -213,22 +220,39 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
     Ok(out)
 }
 
-/// The coordinate system code (`LatestWKID`, else `WKID`) of each item `GDB_Items` defines, by
-/// name: the WKT a table holds is Esri's, which names some projections differently.
-fn wkids(t: &[u8], x: &[u8]) -> Vec<(String, u32)> {
+/// What an item `GDB_Items` defines says of it ([`items`]).
+struct Item {
+    name: String,
+    /// Its coordinate system code (`LatestWKID`, else `WKID`): the WKT a table holds is Esri's,
+    /// which names some projections differently.
+    wkid: Option<u32>,
+    /// The fields a feature class keeps its shapes' areas and lengths in (`AreaFieldName`,
+    /// `LengthFieldName`): none for a point class, or for a definition that names neither; `None`
+    /// for an item that isn't a feature class (a domain, a relationship class, a table).
+    measures: Option<Vec<String>>,
+}
+
+/// Each item `GDB_Items` defines.
+fn items(t: &[u8], x: &[u8]) -> Vec<Item> {
     let (Ok(table), Ok(rows)) = (Table::parse(t), row_offsets(x)) else { return Vec::new() };
     let (Some(name_at), Some(def_at)) = (table.field("Name"), table.field("Definition")) else { return Vec::new() };
-    let tag = |xml: &str, tag: &str| -> Option<u32> {
+    let text = |xml: &str, tag: &str| -> Option<String> {
         let open = format!("<{tag}>");
         let start = xml.find(&open)? + open.len();
-        xml.get(start..)?.split('<').next()?.trim().parse().ok()
+        Some(xml.get(start..)?.split('<').next()?.trim().to_string())
     };
     rows.into_iter()
         .filter_map(|(_, offset)| {
             let values = table.row(t, offset)?;
             let Some(Value::Text(name)) = values.get(name_at).map(|v| v.value.clone()) else { return None };
             let Some(Value::Text(def)) = values.get(def_at).map(|v| &v.value) else { return None };
-            Some((name, tag(def, "LatestWKID").or_else(|| tag(def, "WKID"))?))
+            let code = |tag: &str| text(def, tag)?.parse::<u32>().ok();
+            // `<AreaFieldName></AreaFieldName>`, `<AreaFieldName/>` or no tag: a class with no such field.
+            // ArcGIS writes the root `<DEFeatureClassInfo …>`, GDAL `<typens:DEFeatureClassInfo …>`.
+            let measures = def
+                .contains("DEFeatureClassInfo")
+                .then(|| ["AreaFieldName", "LengthFieldName"].iter().filter_map(|tag| text(def, tag)).filter(|n| !n.is_empty()).collect());
+            Some(Item { name, wkid: code("LatestWKID").or_else(|| code("WKID")), measures })
         })
         .collect()
 }
@@ -367,18 +391,26 @@ pub(crate) fn arcgis_codes(reference: &serde_json::Value) -> impl Iterator<Item 
 }
 
 /// One table as a dataset: `None` for a table with no rows and no fields worth showing. `wkid` is
-/// its coordinate system's code, when the item definitions give one.
+/// its coordinate system's code, when the item definitions give one; `measures` the fields its
+/// definition names for its shapes' areas and lengths (none when it names none), or `None` when
+/// the table has no feature class definition.
 /// Reads a table and its row index, keeping typed attributes and reporting invalid or rounded dates.
 #[cfg(test)]
-fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Option<(Dataset, ReadReport)>> {
-    Ok(read_table_sharing(name, t, x, wkid)?.map(|(ds, report, _)| (ds, report)))
+fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>, measures: Option<&[String]>) -> Result<Option<(Dataset, ReadReport)>> {
+    Ok(read_table_sharing(name, t, x, wkid, measures)?.map(|(ds, report, _)| (ds, report)))
 }
 
 /// One table as a dataset, as [`read`] reads each (`None` for a table with no rows and no fields
 /// worth showing), and the notes of its report it may share with other tables: what reading its
 /// coordinate system says, and how multipatches are drawn. Every other note is the table's own,
 /// said by its name.
-fn read_table_sharing(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Option<(Dataset, ReadReport, Vec<crate::loss::Note>)>> {
+fn read_table_sharing(
+    name: &str,
+    t: &[u8],
+    x: &[u8],
+    wkid: Option<u32>,
+    measures: Option<&[String]>,
+) -> Result<Option<(Dataset, ReadReport, Vec<crate::loss::Note>)>> {
     // The layer keeps its name as read; the notices show it with its control characters escaped.
     let (layer_name, name) = (name, &crate::loss::shown(name));
     let table = Table::parse(t)?;
@@ -415,6 +447,14 @@ fn read_table_sharing(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Resu
     // left out, and said below.
     let geometry_at = table.fields.iter().position(|f| f.kind == Kind::Geometry);
     let mut left_out: Vec<(String, String)> = Vec::new();
+    // A polygon or line class's area and length (#4170), which the geodatabase keeps for each
+    // shape as stored and RustGIS would leave as they were once a shape changes: the fields its
+    // definition names, or, for a table with no definition, 64-bit Doubles of the default names.
+    let measured = |n: &str| match measures {
+        Some(names) => names.iter().any(|m| m.eq_ignore_ascii_case(n)),
+        None => ["Shape_Area", "Shape_Length"].iter().any(|m| m.eq_ignore_ascii_case(n)),
+    };
+    let mut shape_measures: Vec<&str> = Vec::new();
     for (i, f) in table.fields.iter().enumerate() {
         // What of the names and aliases couldn't be read is said, kept or not (not the geometry field's).
         if Some(i) != geometry_at {
@@ -442,6 +482,14 @@ fn read_table_sharing(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Resu
             Kind::DateOnly => FieldType::Date,
             Kind::Text | Kind::Xml | Kind::Guid | Kind::GlobalId | Kind::TimeOnly => FieldType::Text,
         };
+        if ty == FieldType::Double
+            && matches!(layer_type, GeometryType::Polygon | GeometryType::Polyline)
+            && measured(&f.name)
+            && (measures.is_some() || f.kind == Kind::Float64)
+        {
+            shape_measures.push(&f.name);
+            continue;
+        }
         let alias = (!f.alias.is_empty() && f.alias != f.name).then(|| f.alias.clone());
         fields.push(Field { name: f.name.clone(), ty, alias });
         columns.push(i);
@@ -455,6 +503,17 @@ fn read_table_sharing(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Resu
         ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"],
     ) {
         report.messages.push(note.map_text(|text| format!("{name}: {text}")));
+    }
+    if !shape_measures.is_empty() {
+        let (were, describe, them) =
+            if shape_measures.len() == 1 { ("was", "it describes", "it") } else { ("were", "they describe", "them") };
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedShapeMeasure,
+            format!(
+                "{name}: {} {were} left out: {describe} the source geometry, and RustGIS doesn't keep {them} in step when shapes change; Calculate Geometry adds areas and lengths for the shapes as they are",
+                shape_measures.join(" and ")
+            ),
+        ));
     }
     let patches = table.shape == Shape::Multipatch;
     // A multipatch's lowest and highest Z, and the difference (what an extrusion stands it up by),

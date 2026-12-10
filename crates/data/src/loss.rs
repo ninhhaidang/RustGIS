@@ -89,6 +89,12 @@ loss_codes! {
         "A column was left out because its type cannot be held, its name repeats an earlier column's, or only one geometry column is read.",
         "Keep the source file. Convert unsupported columns to supported types or use a reader that supports them. Give repeated columns distinct names. Export additional geometry columns as separate layers before importing them."
     ),
+    DroppedShapeMeasure => (
+        "dropped.shape-measure",
+        Dropped,
+        "A File Geodatabase's area or length field (such as Shape_Area or Shape_Length) was left out. The geodatabase keeps these fields for each shape as stored, and RustGIS doesn't keep them in step, so after a clip or an edit they would describe the old shape.",
+        "Use Calculate Geometry to add areas and lengths for the shapes as they are."
+    ),
     DroppedCopyright => (
         "dropped.copyright",
         Dropped,

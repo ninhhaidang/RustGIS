@@ -56,6 +56,14 @@ A column was left out because its type cannot be held, its name repeats an earli
 
 **What to do:** Keep the source file. Convert unsupported columns to supported types or use a reader that supports them. Give repeated columns distinct names. Export additional geometry columns as separate layers before importing them.
 
+### `dropped.shape-measure` { #dropped.shape-measure }
+
+A File Geodatabase's area or length field (such as Shape_Area or Shape_Length) was left out. The geodatabase keeps these fields for each shape as stored, and RustGIS doesn't keep them in step, so after a clip or an edit they would describe the old shape.
+
+**Where you see it:** reading a File Geodatabase polygon or line feature class.
+
+**What to do:** Use Calculate Geometry to add areas and lengths for the shapes as they are.
+
 ### `dropped.copyright` { #dropped.copyright }
 
 Copyright text could not be read or written in a raster's tag, or differs from the first input's and was not kept in the mosaic, or a credit was left out of a map's credit line.
