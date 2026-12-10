@@ -649,7 +649,7 @@ fn a_browser_download_dropped_before_it_is_offered_is_said() {
 
 /// [`session`] with an item of every kind a command saves, and a field name long enough that a
 /// template and a package have something to leave out.
-fn items(files: &Files, browser: bool) -> Session {
+pub(super) fn items(files: &Files, browser: bool) -> Session {
     let mut s = session(files, false);
     s.run("layer.addDataBytes", &json!({"fileName": "scene.tif", "data": super::two_class_b64()})).unwrap();
     let square = |class: &str, x: f64| {

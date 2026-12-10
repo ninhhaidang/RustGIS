@@ -1500,3 +1500,144 @@ fn open_guard_says_an_unresolved_destination_for_a_standalone_server_at_full_acc
     assert!(said.contains(&rustgis_data::open_guard::unresolved(&out, false, STANDALONE)), "{said}");
     assert!(!gone.exists());
 }
+
+/// The project items, models, rasters and relationships the commands below save or share (as
+/// the browser's file tests make them), with an animation of two keyframes.
+fn with_items() -> Session {
+    isolate_plugins();
+    let files = super::write_notices::Files::new();
+    let mut s = super::browser_exports::items(&files, false);
+    s.run("animation.add", &Value::Null).unwrap();
+    s.run("animation.add", &json!({"seconds": 1})).unwrap();
+    s
+}
+
+/// A command that saves or shares a file at `path` (`name` in a folder outside the project's),
+/// approved at Project folder access, then swapped: `params` are its others. `test` names it.
+fn saved_item_refused(test: &str, id: &str, name: &str, params: Value) {
+    approved_write_refused(with_items, test, id, name, |out| {
+        let mut params = params;
+        params["path"] = json!(out);
+        params
+    });
+}
+
+#[test]
+fn open_guard_refuses_a_saved_layout_swapped_after_the_users_approval() {
+    saved_item_refused("a_saved_layout", "layout.save", "l.rgislayout", json!({"layout": "Page"}));
+}
+
+#[test]
+fn open_guard_refuses_a_saved_report_swapped_after_the_users_approval() {
+    saved_item_refused("a_saved_report", "report.save", "r.rgisreport", json!({"report": "List"}));
+}
+
+#[test]
+fn open_guard_refuses_a_report_template_swapped_after_the_users_approval() {
+    saved_item_refused("a_report_template", "report.saveTemplate", "r.rgisrpttemplate", json!({"report": "List"}));
+}
+
+#[test]
+fn open_guard_refuses_a_saved_presentation_swapped_after_the_users_approval() {
+    saved_item_refused("a_saved_presentation", "presentation.save", "s.rgispres", json!({}));
+}
+
+#[test]
+fn open_guard_refuses_a_saved_notebook_swapped_after_the_users_approval() {
+    saved_item_refused("a_saved_notebook", "notebook.save", "n.rgisnb", json!({}));
+}
+
+#[test]
+fn open_guard_refuses_saved_style_items_swapped_after_the_users_approval() {
+    saved_item_refused("saved_style_items", "style.save", "s.rgisstyle", json!({}));
+}
+
+#[test]
+fn open_guard_refuses_saved_color_ramps_swapped_after_the_users_approval() {
+    saved_item_refused("saved_color_ramps", "ramp.save", "r.rgisramp", json!({}));
+}
+
+#[test]
+fn open_guard_refuses_a_saved_task_swapped_after_the_users_approval() {
+    saved_item_refused("a_saved_task", "task.save", "k.rgistask", json!({"task": "Steps"}));
+}
+
+#[test]
+fn open_guard_refuses_saved_bookmarks_swapped_after_the_users_approval() {
+    saved_item_refused("saved_bookmarks", "bookmark.save", "b.rgisbookmarks", json!({}));
+}
+
+#[test]
+fn open_guard_refuses_a_saved_curve_swapped_after_the_users_approval() {
+    saved_item_refused("a_saved_curve", "raster.saveCurve", "c.acv", json!({"layer": "scene"}));
+}
+
+#[test]
+fn open_guard_refuses_a_new_project_template_swapped_after_the_users_approval() {
+    saved_item_refused("a_new_project_template", "project.newTemplate", "n.rgistemplate", json!({"name": "Mine"}));
+}
+
+#[test]
+fn open_guard_refuses_a_deep_learning_package_swapped_after_the_users_approval() {
+    saved_item_refused("a_deep_learning_package", "dl.package", "c.rgisdlpk", json!({"model": "cover"}));
+}
+
+#[test]
+fn open_guard_refuses_hosted_imagery_swapped_after_the_users_approval() {
+    saved_item_refused("hosted_imagery", "imagery.hostedImagery", "tiles.zip", json!({"layer": "scene", "maxZoom": 8}));
+}
+
+#[test]
+fn open_guard_refuses_an_exported_mesh_swapped_after_the_users_approval() {
+    saved_item_refused("an_exported_mesh", "imagery.mesh", "dem.obj", json!({"layer": "Dem"}));
+}
+
+#[test]
+fn open_guard_refuses_an_exported_model_swapped_after_the_users_approval() {
+    saved_item_refused("an_exported_model", "model.export", "ring.model.json", json!({"name": "Ring"}));
+}
+
+#[test]
+fn open_guard_refuses_an_exported_animation_swapped_after_the_users_approval() {
+    saved_item_refused("an_exported_animation", "animation.export", "a.zip", json!({"fps": 5, "width": 64, "height": 64}));
+}
+
+#[test]
+fn open_guard_refuses_a_shared_web_map_swapped_after_the_users_approval() {
+    saved_item_refused("a_shared_web_map", "share.webMap", "map.html", json!({}));
+}
+
+#[test]
+fn open_guard_refuses_a_shared_web_layer_swapped_after_the_users_approval() {
+    saved_item_refused("a_shared_web_layer", "share.webLayer", "layer.zip", json!({"layer": "Places"}));
+}
+
+#[test]
+fn open_guard_refuses_a_shared_web_style_swapped_after_the_users_approval() {
+    saved_item_refused("a_shared_web_style", "share.webStyle", "style.json", json!({"layer": "Places"}));
+}
+
+#[test]
+fn open_guard_refuses_a_shared_locator_swapped_after_the_users_approval() {
+    saved_item_refused("a_shared_locator", "share.locator", "find.rgisloc", json!({"layer": "Places"}));
+}
+
+#[test]
+fn open_guard_refuses_a_shared_geodata_service_swapped_after_the_users_approval() {
+    saved_item_refused("a_shared_geodata_service", "share.geodataService", "data.zip", json!({}));
+}
+
+#[test]
+fn open_guard_refuses_a_shared_web_tool_swapped_after_the_users_approval() {
+    saved_item_refused("a_shared_web_tool", "share.webTool", "tool.rgistool", json!({"model": "Ring"}));
+}
+
+#[test]
+fn open_guard_refuses_a_shared_web_scene_swapped_after_the_users_approval() {
+    saved_item_refused("a_shared_web_scene", "share.webScene", "scene.gltf", json!({}));
+}
+
+#[test]
+fn open_guard_refuses_a_shared_link_chart_swapped_after_the_users_approval() {
+    saved_item_refused("a_shared_link_chart", "share.linkChart", "chart.html", json!({}));
+}
