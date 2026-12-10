@@ -2478,6 +2478,8 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
                 None => e,
             }
         };
+        // In degrees, points degrees can't hold are refused (#4136), saying what else was left out.
+        rustgis_analysis::points_held_in_degrees(crs, &pts, &layer_name).map_err(&left_out)?;
         let m = made(rasterops::idw(&pts, &e, cell, power, neighbors, &name, crs).map_err(left_out)?, None)?;
         if no_point == 0 && no_value == 0 && beyond_note.is_none() && crs_note.is_none() && cell_note.is_none() {
             return Ok(m);

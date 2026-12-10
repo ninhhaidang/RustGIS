@@ -65775,13 +65775,34 @@ fn interpolation_in_a_projected_coordinate_system() {
     for (x, y) in [(5_303_000.0, 7_394_000.0), (6_526_000.0, 8_424_000.0)] {
         metres.push(Some(Geometry::Point(Coord::new(x, y))), vec![V::Float(1.0)]);
     }
+    // One with no depth, left out, and said with the refusal.
+    metres.push(Some(Geometry::Point(Coord::new(5_400_000.0, 7_500_000.0))), vec![V::Null]);
     crate::cmd::layer::add_dataset(&mut s, metres);
     s.run("gp.env", &json!({"extent": "metres_as_degrees"})).unwrap();
     assert!(s.project.gp_env.extent.is_some_and(|e| rustgis_analysis::beyond_degrees(&e)));
     let e = s.run("analysis.interpolate", &json!({"layer": "wells", "field": "depth"})).unwrap_err();
     assert_eq!(e.to_string(), refused);
-    s.run("layer.remove", &json!({"layer": "metres_as_degrees"})).unwrap();
+    // The layer's own points past degrees are refused too, counted and naming Define Projection,
+    // with no extent (where the grid was made around them) and with one in degrees, saying what
+    // else was left out and the unused cell size as the Wizard's other failures do; no surface is
+    // added (#4136).
+    for extent in [json!(null), json!([-91.0, 34.0, -89.0, 36.0])] {
+        s.run("gp.env", &json!({ "extent": extent })).unwrap();
+        let e = s.run("analysis.interpolate", &json!({"layer": "metres_as_degrees", "field": "depth", "crs": "EPSG:4326"})).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "2 of 2 point(s) of 'metres_as_degrees' are past what degrees hold (latitude within -90..90, longitude within -360..360), and the raster is made in degrees (EPSG:4326): if the layer's coordinates are in metres or feet, give it the system they are in with Define Projection; if only some points are wrong, fix those (1 whose value isn't a number left out) (Geostatistical Wizard: the environment's cell size (250, in EPSG:32616's units) wasn't used for a surface made in EPSG:4326; the cell size was set from the extent. Give cellSize, or set the environment's cell size in degrees)",
+            "{extent}"
+        );
+        assert!(s.map().layer_by_name("metres_as_degrees_depth_idw").is_none());
+    }
+    // Given its system with Define Projection, as the error says, it makes its surface there.
     s.run("gp.env", &json!({"extent": null})).unwrap();
+    s.run("layer.defineProjection", &json!({"layer": "metres_as_degrees", "crs": "EPSG:5880"})).unwrap();
+    let (crs, _, _) = surface(&mut s, json!({"layer": "metres_as_degrees", "field": "depth", "crs": "EPSG:5880", "cellSize": 10000}));
+    assert_eq!(crs, Crs::Epsg(5880));
+    s.run("layer.remove", &json!({"layer": "metres_as_degrees"})).unwrap();
+    s.run("layer.remove", &json!({"layer": "metres_as_degrees_depth_idw"})).unwrap();
 
     // A point Web Mercator can't hold is left out and counted; the others make the surface.
     let mut polar = Dataset::new("polar", GeometryType::Point, vec![Field::new("depth", FieldType::Double)]);

@@ -5434,6 +5434,8 @@ fn idw_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let why = left_out.why();
     let (crs, crs_note) = raster_crs_in(ds, inp.work_crs(), inp.project_crs(), p, "IDW Interpolation")?;
     let (pts, beyond_note) = points_from(inp.work_crs(), crs, pts)?;
+    // Refused, it says what was left out too, as the error for too few points does.
+    points_held_in_degrees(crs, &pts, &ds.name).map_err(|e| with_note(with_note(e, beyond_note.as_deref()), why.as_deref()))?;
     // Too few points to go on: the error says what was left out of them.
     if pts.len() < 2 {
         return Err(with_note(
@@ -5513,6 +5515,37 @@ fn interpolation_extent(t: &str, crs: Crs) -> Result<Extent, String> {
         ));
     }
     Ok(e)
+}
+
+/// What a point [`beyond_degrees`] lies past: one point spans no width.
+const POINT_DEGREES_HOLD: &str = "latitude within -90..90, longitude within -360..360";
+
+/// Refuses `pts`, the points of the layer named `layer` placed in `crs`, the system an
+/// interpolation's grid is made in, when that is degrees and any of them is past what degrees
+/// hold ([`beyond_degrees`]). They are coordinates in other units, such as metres, held as
+/// longitude/latitude: with no `extent`, the grid was made around them far past the pole, and
+/// with one, they were weighed in its cells from where they aren't, without a word (#4136). The
+/// error counts them: all of them, and the layer's own system is to be fixed, with Define
+/// Projection; a few, and those points are.
+pub fn points_held_in_degrees(crs: Crs, pts: &[(Coord, f64)], layer: &str) -> Result<(), String> {
+    if !crs.is_geographic() {
+        return Ok(());
+    }
+    let mut past = 0usize;
+    for (i, (c, _)) in pts.iter().enumerate() {
+        if i % LOOK_EVERY == 0 {
+            crate::control::check()?;
+        }
+        past += usize::from(beyond_degrees(&Extent::new(c.x, c.y, c.x, c.y)));
+    }
+    if past == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "{past} of {} point(s) of '{layer}' are past what degrees hold ({POINT_DEGREES_HOLD}), and the raster is made in degrees ({}): if the layer's coordinates are in metres or feet, give it the system they are in with Define Projection; if only some points are wrong, fix those",
+        pts.len(),
+        crs.label()
+    ))
 }
 
 /// The automatic IDW cell size: 300 cells across the extent, coarsened until every cell weighing
@@ -5595,6 +5628,8 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
     let why = left_out.why();
     let (crs, crs_note) = raster_crs_in(ds, inp.work_crs(), inp.project_crs(), p, "Ordinary Kriging")?;
     let (raw_pts, beyond_note) = points_from(inp.work_crs(), crs, raw_pts)?;
+    // Refused, it says what was left out too, as the error for too few points does.
+    points_held_in_degrees(crs, &raw_pts, &ds.name).map_err(|e| with_note(with_note(e, beyond_note.as_deref()), why.as_deref()))?;
     // Points at the same place as one, so the kriging matrix isn't singular.
     let pts = merge_coincident(raw_pts)?;
     if pts.len() < 2 {
@@ -13399,6 +13434,91 @@ mod tests {
         }
     }
 
+    /// The pass over the points looks at Cancel every 4,096 of them (#4136): cancelled at the
+    /// second look, at point 4,096, it stops there.
+    #[test]
+    fn points_held_in_degrees_looks_at_cancel_as_it_goes() {
+        let cancelled = crate::control::Control::cancelled_at_look(2);
+        let _installed = crate::control::install(Some(cancelled.clone()));
+        let pts = vec![(Coord::new(0.0, 0.0), 1.0); 5_000];
+        assert!(points_held_in_degrees(Crs::LonLat, &pts, "pts").unwrap_err().contains("cancel"));
+        assert_eq!(cancelled.looked(), 2);
+    }
+
+    /// #4136: in degrees, points degrees can't hold (metres held as longitude/latitude, or in a
+    /// layer with no system) are refused, counted and naming Define Projection, with no `extent`
+    /// (rather than a grid made around them far past the pole) and with one in degrees (rather
+    /// than weighed in its cells from where they aren't). One such point among others is refused
+    /// too. Points in degrees, up to the poles and a turn from Greenwich, are made as before, with
+    /// nothing said.
+    #[test]
+    fn points_past_what_degrees_hold_are_refused_and_name_define_projection() {
+        let layer = |name: &str, crs: Option<Crs>, at: &[(f64, f64, f64)]| {
+            let mut ds = Dataset::new(name, GeometryType::Point, vec![Field::new("v", FieldType::Double)]);
+            for (x, y, v) in at {
+                ds.push(Some(Geometry::Point(Coord::new(*x, *y))), vec![Value::Float(*v)]);
+            }
+            ds.crs = crs;
+            (name.to_string(), ds)
+        };
+        // The issue's three points, in metres, read as degrees and with no system.
+        let metres = [(5_303_000.0, 7_394_000.0, 6.0), (6_526_000.0, 8_424_000.0, 9.0), (5_900_000.0, 7_900_000.0, 16.0)];
+        let m = Map(HashMap::from([
+            layer("pts", Some(Crs::LonLat), &metres),
+            layer("bare", None, &metres),
+            // One point half a degree past a pole among three in degrees; and the edges, which
+            // degrees hold.
+            layer("past", Some(Crs::LonLat), &[(-47.0, -20.0, 1.0), (-42.0, 90.5, 2.0), (-45.0, -18.0, 3.0), (-42.0, -17.0, 4.0)]),
+            layer("edges", Some(Crs::LonLat), &[(0.0, -90.0, 1.0), (360.0, 90.0, 2.0), (180.0, 0.0, 3.0)]),
+            // Past in longitude only, either way, and past the south pole.
+            // The issue's points with a feature whose value isn't a number.
+            ("mixed".to_string(), {
+                let (_, mut ds) = layer("mixed", Some(Crs::LonLat), &metres);
+                ds.push(Some(Geometry::Point(Coord::new(5_400_000.0, 7_500_000.0))), vec![Value::Null]);
+                ds
+            }),
+            layer(
+                "sides",
+                Some(Crs::LonLat),
+                &[(-47.0, -20.0, 1.0), (400.0, 10.0, 2.0), (-45.0, -18.0, 3.0), (-360.5, 0.0, 4.0), (0.0, -90.5, 5.0), (-42.0, -17.0, 6.0)],
+            ),
+        ]));
+        let refusal = |past: usize, of: usize, name: &str| {
+            format!(
+                "{past} of {of} point(s) of '{name}' are past what degrees hold (latitude within -90..90, longitude within -360..360), and the raster is made in degrees (EPSG:4326): if the layer's coordinates are in metres or feet, give it the system they are in with Define Projection; if only some points are wrong, fix those"
+            )
+        };
+        for tool in ["idwInterpolation", "kriging"] {
+            for name in ["pts", "bare"] {
+                // The issue's run (no extent, 10 km cells), with degrees asked for, and with an
+                // extent in degrees.
+                for p in [
+                    serde_json::json!({"input": name, "field": "v", "pixelSize": 10000}),
+                    serde_json::json!({"input": name, "field": "v", "pixelSize": 10000, "crs": "EPSG:4326"}),
+                    serde_json::json!({"input": name, "field": "v", "pixelSize": 0.1, "extent": "-47,-20.5,-42,-17"}),
+                ] {
+                    assert_eq!(crate::run(tool, &m, &p).err(), Some(refusal(3, 3, name)), "{tool}: {p}");
+                }
+            }
+            let p = serde_json::json!({"input": "past", "field": "v", "pixelSize": 1});
+            assert_eq!(crate::run(tool, &m, &p).err(), Some(refusal(1, 4, "past")), "{tool}: past");
+            let p = serde_json::json!({"input": "sides", "field": "v", "pixelSize": 1});
+            assert_eq!(crate::run(tool, &m, &p).err(), Some(refusal(3, 6, "sides")), "{tool}: sides");
+            // What else was left out is said with it, as for too few points.
+            let p = serde_json::json!({"input": "mixed", "field": "v", "pixelSize": 10000});
+            let want = format!("{} (1 whose value isn't a number left out)", refusal(3, 3, "mixed"));
+            assert_eq!(crate::run(tool, &m, &p).err(), Some(want), "{tool}: mixed");
+            // Points in degrees still make their grid around them, with nothing said.
+            let p = serde_json::json!({"input": "edges", "field": "v", "pixelSize": 10});
+            let r = crate::run(tool, &m, &p).unwrap_or_else(|e| panic!("{tool}: edges: {e}"));
+            assert!(r.losses.is_empty(), "{tool}: edges: {:?}", r.losses);
+            let Output::Layers(out) = r.output else { panic!("{tool}: expected layers") };
+            let Some(OutputLayer::Raster { file_name, bytes, .. }) = out.first() else { panic!("{tool}: expected a raster") };
+            let g = rustgis_data::raster::read_bytes(file_name, bytes).unwrap_or_else(|e| panic!("{tool}: {e}"));
+            assert_eq!((g.crs, g.width, g.height), (Crs::LonLat, 36, 18), "{tool}: edges");
+        }
+    }
+
     /// Kriging's merge of coincident points as it was before cells: the scan back through the
     /// points kept, the reference the cells are checked against.
     fn merge_by_scanning(mut points: Vec<(Coord, f64)>) -> Vec<(Coord, f64)> {
@@ -13503,29 +13623,31 @@ mod tests {
     }
 
     /// Kriging's preparation looks at Cancel as it reads and merges its points, not only once the
-    /// grid is worked out: 40,000 points sharing an x (the old merge's slowest case).
+    /// grid is worked out: 40,000 points sharing an x (the old merge's slowest case), within the
+    /// degrees the run is made in (#4136).
     #[test]
     fn kriging_preparation_looks_at_cancel_as_it_goes() {
         let mut pts = Dataset::new("pts", GeometryType::Point, vec![Field::new("v", FieldType::Double)]);
         for i in 0..40_000 {
-            pts.push(Some(Geometry::Point(Coord::new(0.0, f64::from(i)))), vec![Value::Float(1.0)]);
+            pts.push(Some(Geometry::Point(Coord::new(0.0, f64::from(i) * 0.002))), vec![Value::Float(1.0)]);
         }
         let m = Map(HashMap::from([("pts".to_string(), pts)]));
         let params = serde_json::json!({"input": "pts", "field": "v", "extent": "0,0,1,1", "pixelSize": 1});
         // Never cancelled: counts the looks.
         let counting = crate::control::Control::cancelled_at_look(u64::MAX);
         let _ = crate::run_with("kriging", &m, &params, &counting);
-        // Reading the rows and merging the points, each every 4,096: at least 20 looks before the grid.
-        assert!(counting.looked() >= 20, "{}", counting.looked());
-        // The reading's ten looks (rows 0, 4096, … 36864), the merge's ten, then the grid's few
-        // (and the one after its last row).
-        assert!(counting.looked() <= 26, "{}", counting.looked());
+        // Reading the rows, looking for points past degrees and merging the points, each every
+        // 4,096: at least 30 looks before the grid.
+        assert!(counting.looked() >= 30, "{}", counting.looked());
+        // The reading's ten looks (rows 0, 4096, … 36864), the degrees pass's ten, the merge's
+        // ten, then the grid's few (and the one after its last row).
+        assert!(counting.looked() <= 36, "{}", counting.looked());
         // Cancelled at the merge's fifth look, after 16,384 points merged: it stops there. (A look
-        // added to reading the rows would move this.)
-        let cancelled = crate::control::Control::cancelled_at_look(15);
+        // added before the merge would move this.)
+        let cancelled = crate::control::Control::cancelled_at_look(25);
         let e = crate::run_with("kriging", &m, &params, &cancelled).unwrap_err();
         assert!(e.contains("cancelled"), "{e}");
-        assert_eq!(cancelled.looked(), 15);
+        assert_eq!(cancelled.looked(), 25);
     }
 
     /// Kriging's preparation in a projected system looks at Cancel while it projects the points

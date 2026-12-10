@@ -861,6 +861,10 @@ Geostatistical Wizard refuses an extent past them however it was set (one saved 
 project, for example), asking to set it again. A layer whose coordinates don't match its system,
 such as metres read as degrees, can give one too, and its points land in the wrong place wherever
 they are converted: fix its system with Define Projection, then set the environment's extent again.
+In a raster made in degrees, IDW Interpolation, Ordinary Kriging and the Wizard also refuse points
+past a latitude of ±90 or a longitude of ±360, whether an extent is given or the grid is to be made
+around the points. The error counts them and names Define Projection, to give
+the layer the system its coordinates are in; when only some points are wrong, fix those.
 
 **Ordinary Kriging** (`kriging`) estimates both a value and its uncertainty. Set `input` and a
 numeric `field`, then choose a `model`: **Spherical** (default), **Exponential** or **Gaussian**.
