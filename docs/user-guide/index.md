@@ -470,8 +470,12 @@ refuses, with nothing written, when:
   bytes, text in characters the file's code page lacks.
 
 The file keeps its code page (its `.cpg` and the language driver in its `.dbf`), each column's
-width, decimals and type where the values still fit, and its `.prj`. A column that can't hold
-an edited value gets one that can, and a notice names it with its old and new form; a field
+width, decimals and type where the values still fit, and its `.prj`. A float (`F`) column holds
+numbers in exponent notation too (`1.50000000000e+03`, as ArcGIS writes them): values not
+edited keep their text where their record can be matched to the file's (its shape unchanged and
+found once), and are otherwise written as the same number in fixed-point text where it fits; a
+value fixed-point text can't hold exactly is written in exponent notation. A column that can't
+hold an edited value gets one that can, and a notice names it with its old and new form; a field
 deleted or renamed in the layer leaves its column out of the file, and a notice names it too. A layer read in another
 coordinate system than its `.prj` names, including one assigned with Define Projection, gets a
 `.prj` for that system, said too. A shape that wasn't edited is

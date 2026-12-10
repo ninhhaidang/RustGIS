@@ -8141,6 +8141,29 @@ fn dbf_number(v: &Value, ty: FieldType, d: usize, width: usize) -> Option<f64> {
     Some(if ty == FieldType::Integer { x.round() } else { x })
 }
 
+/// The exponent-notation text, as ArcGIS writes float columns (`2.50000000000e+08` in `F(19,11)`,
+/// #4163), that an `F` column `width` wide with `d` decimals holds `v` in when its fixed-point text
+/// can't hold it exactly; `v` is a value of a field of type `ty`, a decimal or a whole number.
+/// `None` when the fixed-point text holds it, when the exponent text doesn't fit or doesn't read
+/// back as `v`, or when `v` is a whole number (`Value::Int`) past 2^53, which it would hold only
+/// rounded.
+fn dbf_float_exponent(v: &Value, ty: FieldType, d: usize, width: usize) -> Option<String> {
+    if matches!(v, Value::Int(i) if i.unsigned_abs() > 1 << 53) {
+        return None;
+    }
+    let x = v.as_f64().filter(|x| matches!(ty, FieldType::Double | FieldType::Integer) && x.is_finite())?;
+    let fixed = format!("{x:.d$}");
+    if fixed.len() <= width && fixed.parse::<f64>().ok() == Some(x) {
+        return None;
+    }
+    // Rust writes `2.5e8`; a `.dbf` number's exponent has its sign and at least two digits.
+    let text = format!("{x:.d$e}");
+    let (mantissa, exponent) = text.split_once('e')?;
+    let exponent: i32 = exponent.parse().ok()?;
+    let text = format!("{mantissa}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.unsigned_abs());
+    (text.len() <= width && text.parse::<f64>().ok() == Some(x)).then_some(text)
+}
+
 /// The day a `.dbf` date field holds for `v`: a date, a date-time at midnight without a zone, or
 /// text that is one. Anything else is left empty.
 fn dbf_date(v: &Value) -> Option<crate::date::Date> {
@@ -9274,7 +9297,7 @@ fn kept_column(ds: &Dataset, k: usize, name: &str, style: &DbfStyle, new: Spec) 
             dbf_number(v, field.ty, d, usize::from(was.len)).is_some_and(|x| {
                 let text = format!("{x:.d$}");
                 text.len() <= usize::from(was.len) && text.parse::<f64>().ok() == v.as_f64()
-            })
+            }) || ty == b'F' && dbf_float_exponent(v, field.ty, d, usize::from(was.len)).is_some()
         }),
         (FieldType::Boolean, b'L') | (FieldType::Date, b'D') => true,
         (FieldType::Text | FieldType::DateTime, b'C') => values().all(|v| encoded_len(v) <= usize::from(was.len)),
@@ -9382,6 +9405,37 @@ fn shapefile_parts_within(
                 && let Some(b) = dbf.get_mut(32 + k * 32 + 11)
             {
                 *b = b'F';
+            }
+        }
+    }
+    if specs.iter().any(|spec| spec.ty == b'F') {
+        // A number a kept float column holds only in exponent notation, which `dbase` doesn't
+        // write, goes into its cell now, right-aligned as numbers are: after the header, its
+        // record's deletion flag and the columns before it. The records are the features
+        // `write_shape` kept, counted again rather than held, so nothing is kept per cell.
+        let le16 = |at: usize| dbf.get(at..at + 2).and_then(|b| <[u8; 2]>::try_from(b).ok()).map(|b| usize::from(u16::from_le_bytes(b)));
+        let (Some(header), Some(stride)) = (le16(8), le16(10)) else {
+            return Err(shapefile_error("the written table has no header"));
+        };
+        let starts: Vec<usize> = specs
+            .iter()
+            .scan(1usize, |at, spec| {
+                let start = *at;
+                *at += usize::from(spec.len);
+                Some(start)
+            })
+            .collect();
+        let kept = ds.features.rows().filter(|f| shapefile_keeps(f.geometry(), ds.geometry_type));
+        for (record, f) in kept.enumerate() {
+            crate::progress::check()?;
+            for (k, (field, spec)) in ds.fields.iter().zip(&specs).enumerate().filter(|(_, (_, spec))| spec.ty == b'F') {
+                let (d, width) = (usize::from(spec.decimals), usize::from(spec.len));
+                let Some(text) = dbf_float_exponent(f.value(k), field.ty, d, width) else { continue };
+                // `dbase` left this cell empty: one missed would publish a blank number.
+                let start = starts.get(k).copied().ok_or_else(|| shapefile_error("a number's column is missing from the written table"))?;
+                let at = header + record * stride + start;
+                let cell = dbf.get_mut(at..at + width).ok_or_else(|| shapefile_error("a number's cell is past the written table"))?;
+                cell.copy_from_slice(format!("{text:>width$}").as_bytes());
             }
         }
     }
@@ -10033,6 +10087,42 @@ mod tests {
         let (spec, changed) = kept_column(&ds, 0, "NOTE", &style, new_column(&ds, 0, 0));
         assert_eq!(spec.len, 254);
         assert_eq!(changed.as_deref(), Some("'NOTE' C(255) to C(254)"));
+    }
+
+    /// A number a kept float column holds only in exponent notation goes into its own feature's
+    /// record when features before it are left out (no geometry, or none that can be drawn), and
+    /// a number its fixed-point text holds stays in that text (#4163). A whole number does too, in
+    /// a float column without decimals (`1e+08` in `F(5,0)`, which is read as an integer field).
+    #[test]
+    fn exponent_text_goes_to_its_record_past_features_left_out() {
+        let fields =
+            vec![Field::new("NAME", FieldType::Text), Field::new("AREA", FieldType::Double), Field::new("COUNT", FieldType::Integer)];
+        let mut ds = Dataset::new("zones", GeometryType::Point, fields);
+        let point = |x: f64| Some(Geometry::Point(Coord::new(x, 1.0)));
+        let row = |name: &str, area: f64, count: i64| vec![Value::Text(name.into()), Value::Float(area), Value::Int(count)];
+        ds.push(None, row("none", 9.0e8, 900_000_000));
+        ds.push(point(f64::NAN), row("nan", 7.0e8, 700_000_000));
+        ds.push(point(0.0), row("a", 2.5e8, 100_000_000));
+        ds.push(None, row("none", 8.0e8, 800_000_000));
+        ds.push(point(1.0), row("b", 1.5, 5));
+        ds.push(point(2.0), row("c", 3.5e8, 12_345));
+        let style = DbfStyle {
+            encoding: crate::dbf::DbfEncoding::Utf8,
+            ldid: 0,
+            columns: vec![
+                crate::dbf::Column { name: b"NAME".to_vec(), ty: b'C', len: 10, decimals: 0 },
+                crate::dbf::Column { name: b"AREA".to_vec(), ty: b'F', len: 19, decimals: 11 },
+                crate::dbf::Column { name: b"COUNT".to_vec(), ty: b'F', len: 5, decimals: 0 },
+            ],
+        };
+        let (parts, left_out, widened) = shapefile_parts_styled(&ds, Crs::LonLat, Some(&style)).unwrap();
+        assert_eq!((left_out, widened.len()), (3, 0), "{widened:?}");
+        let dbf = &parts.iter().find(|(ext, _)| *ext == "dbf").unwrap().1;
+        let raw = crate::dbf::raw_table(dbf).unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+        let cells: Vec<[String; 3]> = raw.records.iter().map(|r| [text(r[0]).trim().to_string(), text(r[1]), text(r[2])]).collect();
+        let row = |name: &str, area: &str, count: &str| [name.to_string(), format!("{area:>19}"), format!("{count:>5}")];
+        assert_eq!(cells, [row("a", "2.50000000000e+08", "1e+08"), row("b", "1.50000000000", "5"), row("c", "3.50000000000e+08", "12345")]);
     }
 
     /// A Shapefile export of a polygon layer holding a point and a feature without geometry writes
