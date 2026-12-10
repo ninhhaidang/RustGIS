@@ -1099,6 +1099,17 @@ impl<'a> Builder<'a> {
                 self.capture_source(key)?;
             }
         }
+        // The file an export writes is bound even where its other files can't all be listed
+        // (#4005). A refusal keeps its reason: the file's place doesn't replace it.
+        if !self.s.downloads_files()
+            && n.file_given.is_none()
+            && !matches!(n.unlisted, crate::cmd::Unlisted::Refused(_))
+            && let Some((key, path)) = crate::cmd::exports::destination(n.id(), params, tool)
+            && !n.wires.iter().any(|w| w.key == key)
+        {
+            self.charge(&path)?;
+            n.file_given = Some(path.into());
+        }
         if n.id() == "locator.find" {
             let path = crate::cmd::sharing::locator_path(self.s, params)?;
             n.display.places.push(path.clone());

@@ -135,9 +135,13 @@ fn in_project(test: &str, folder: &str) -> (Session, Swap) {
 
 /// [`in_project`], its file `name` written as `bytes`.
 fn in_project_with(test: &str, folder: &str, name: &str, bytes: &[u8]) -> (Session, Swap) {
+    saved_with(world(), test, folder, name, bytes)
+}
+
+/// [`in_project_with`] for session `s`.
+fn saved_with(mut s: Session, test: &str, folder: &str, name: &str, bytes: &[u8]) -> (Session, Swap) {
     let root = std::env::temp_dir().join(format!("rustgis-open-guard-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let mut s = world();
     let folder = folder.split('/').fold(root.clone(), |path, part| path.join(part));
     let swap = Swap::new(&root, &folder, name, bytes);
     std::fs::create_dir_all(root.join("project")).unwrap();
@@ -1171,4 +1175,328 @@ fn open_guard_leaves_the_users_own_tiled_raster_read_by_later_commands_through_a
     let layer = s.map().layer_by_name("checks").unwrap().clone();
     let embedded = crate::cmd::items::embed_layer(layer, &mut crate::cmd::items::MAX_EMBED.clone());
     assert!(embedded.raster.unwrap().embedded.is_some(), "embedded");
+}
+
+/// The session `made` makes saved in a project folder; command `id` writing `name` in a folder outside it, approved
+/// at Project folder access (it asks there, and at Full access, as it can't list every file it
+/// reads), then the folder swapped before it runs: refused as the file is written (#4005), and
+/// nothing written into the plugin folder.
+fn approved_write_refused(made: impl FnOnce() -> Session, test: &str, id: &str, name: &str, params: impl FnOnce(&Path) -> Value) {
+    if let Some((swap, out, landed)) = approved_write(made, test, assistant(AssistantAccess::ProjectFolder), id, name, params) {
+        export_refused(&swap, &out, landed, YOURSELF);
+    }
+}
+
+/// [`approved_write_refused`]'s run for `scope`: its swap, file and landing (`None` in the
+/// process that only starts the test's own).
+fn approved_write(
+    made: impl FnOnce() -> Session,
+    test: &str,
+    scope: Scope,
+    id: &str,
+    name: &str,
+    params: impl FnOnce(&Path) -> Value,
+) -> Option<(Swap, PathBuf, CmdResult)> {
+    if isolate_process_test(&format!("tests::open_guard::open_guard_refuses_{test}_swapped_after_the_users_approval")) {
+        return None;
+    }
+    let (mut s, swap) = saved_with(made(), test, "outside", "roads.geojson", GEOJSON.as_bytes());
+    let out = swap.folder.join(name);
+    let call = Call::command(id, params(&out));
+    let (landed, _) = approve_then_swap(&mut s, scope, &swap, &call);
+    Some((swap, out, landed))
+}
+
+/// A session with the sample project and a tiny raster.
+fn with_scene() -> Session {
+    isolate_plugins();
+    super::with_raster()
+}
+
+#[test]
+fn open_guard_refuses_a_raster_export_swapped_after_the_users_approval() {
+    approved_write_refused(with_scene, "a_raster_export", "share.exportRaster", "out.tif", |out| json!({"layer": "scene", "path": out}));
+}
+
+#[test]
+fn open_guard_refuses_a_map_export_with_a_raster_swapped_after_the_users_approval() {
+    approved_write_refused(
+        with_scene,
+        "a_map_export_with_a_raster",
+        "share.exportMap",
+        "map.png",
+        |out| json!({"path": out, "width": 64, "height": 48}),
+    );
+}
+
+#[test]
+fn open_guard_refuses_a_shapefile_export_swapped_after_the_users_approval() {
+    approved_write_refused(world, "a_shapefile_export", "share.exportLayer", "cities.shp", |out| json!({"layer": "Cities", "path": out}));
+}
+
+#[test]
+fn open_guard_refuses_a_shapefile_table_export_swapped_after_the_users_approval() {
+    let made = || {
+        let mut s = world();
+        s.run("layer.addDataText", &json!({"fileName": "counts.csv", "text": "k,v\na,1\n"})).unwrap();
+        s
+    };
+    approved_write_refused(
+        made,
+        "a_shapefile_table_export",
+        "share.exportTable",
+        "counts.shp",
+        |out| json!({"table": "counts", "path": out}),
+    );
+}
+
+#[test]
+fn open_guard_refuses_a_layout_export_swapped_after_the_users_approval() {
+    let made = || {
+        let mut s = world();
+        s.run("layout.new", &json!({"page": "a5", "template": "map"})).unwrap();
+        s
+    };
+    approved_write_refused(made, "a_layout_export", "layout.export", "page.png", |out| json!({"layout": 0, "path": out, "dpi": 36}));
+}
+
+/// The layout is still made: a coverage image it can't write is a warning.
+#[test]
+fn open_guard_refuses_a_publication_coverage_swapped_after_the_users_approval() {
+    let ran = approved_write(
+        with_scene,
+        "a_publication_coverage",
+        assistant(AssistantAccess::ProjectFolder),
+        "layout.publication",
+        "coverage.png",
+        |out| json!({"coverage": out}),
+    );
+    if let Some((swap, out, landed)) = ran {
+        let warnings = landed.unwrap()["warnings"].to_string();
+        assert!(warnings.contains(&refusal_at(&out, YOURSELF).replace('\\', "\\\\")), "{warnings}");
+        assert!(!swap.protected.join("coverage.png").exists(), "written into the plugin folder");
+    }
+}
+
+#[test]
+fn open_guard_refuses_a_report_export_swapped_after_the_users_approval() {
+    let made = || {
+        let mut s = world();
+        s.run("report.new", &json!({"layer": "Countries", "name": "Relief", "fields": ["name"], "where": "name LIKE 'F%'"})).unwrap();
+        s
+    };
+    approved_write_refused(
+        made,
+        "a_report_export",
+        "report.export",
+        "report.pdf",
+        |out| json!({"report": "Relief", "path": out, "dpi": 36}),
+    );
+}
+
+#[test]
+fn open_guard_refuses_a_presentation_export_swapped_after_the_users_approval() {
+    let made = || {
+        let mut s = world();
+        s.run("presentation.new", &json!({"name": "Deck"})).unwrap();
+        s.run("presentation.mapPage", &json!({"title": "Map", "at": 0})).unwrap();
+        s
+    };
+    approved_write_refused(made, "a_presentation_export", "presentation.export", "deck.pdf", |out| json!({"path": out, "dpi": 36}));
+}
+
+#[test]
+fn open_guard_refuses_a_project_template_swapped_after_the_users_approval() {
+    approved_write_refused(world, "a_project_template", "project.saveTemplate", "atlas.rgistemplate", |out| json!({"path": out}));
+}
+
+#[test]
+fn open_guard_refuses_a_project_package_swapped_after_the_users_approval() {
+    approved_write_refused(world, "a_project_package", "project.package", "atlas.rgispkg", |out| json!({"path": out}));
+}
+
+#[test]
+fn open_guard_refuses_a_saved_map_swapped_after_the_users_approval() {
+    approved_write_refused(world, "a_saved_map", "map.save", "world.rgismap", |out| json!({"path": out}));
+}
+
+#[test]
+fn open_guard_refuses_a_map_package_swapped_after_the_users_approval() {
+    approved_write_refused(world, "a_map_package", "map.package", "world.rgismpk", |out| json!({"path": out}));
+}
+
+#[test]
+fn open_guard_refuses_a_results_package_swapped_after_the_users_approval() {
+    let made = || {
+        let mut s = world();
+        s.run("gp.run", &json!({"tool": "buffer", "params": {"input": "Cities", "distance": 100}})).unwrap();
+        s
+    };
+    approved_write_refused(made, "a_results_package", "gp.package", "results.rgisgpk", |out| json!({"path": out}));
+}
+
+#[test]
+fn open_guard_refuses_a_saved_layer_swapped_after_the_users_approval() {
+    approved_write_refused(world, "a_saved_layer", "layer.save", "cities.rgislyr", |out| json!({"layer": "Cities", "path": out}));
+}
+
+#[test]
+fn open_guard_refuses_a_field_package_swapped_after_the_users_approval() {
+    approved_write_refused(world, "a_field_package", "offline.package", "site.rgisfield", |out| json!({"path": out, "name": "Site"}));
+}
+
+#[test]
+fn open_guard_refuses_a_conversion_swapped_after_the_users_approval() {
+    approved_write_refused(
+        world,
+        "a_conversion",
+        "data.convert",
+        "cities.geojson",
+        |out| json!({"layer": "Cities", "format": "geojson", "path": out}),
+    );
+}
+
+#[test]
+fn open_guard_refuses_an_orbit_swapped_after_the_users_approval() {
+    approved_write_refused(
+        world,
+        "an_orbit",
+        "map.exportOrbit",
+        "orbit.zip",
+        |out| json!({"path": out, "frames": 2, "width": 64, "height": 64}),
+    );
+}
+
+#[test]
+fn open_guard_refuses_a_block_model_swapped_after_the_users_approval() {
+    approved_write_refused(
+        || super::block_model::blocked().0,
+        "a_block_model",
+        "map.exportBlock",
+        "block.glb",
+        |out| json!({"path": out, "texture": 256}),
+    );
+}
+
+#[test]
+fn open_guard_refuses_a_time_export_swapped_after_the_users_approval() {
+    let made = || {
+        let mut s = world();
+        let events = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"when":"2020-01-01"},"geometry":{"type":"Point","coordinates":[0,0]}},{"type":"Feature","properties":{"when":"2021-01-01"},"geometry":{"type":"Point","coordinates":[1,1]}}]}"#;
+        s.run("layer.addDataText", &json!({"fileName": "events.geojson", "text": events})).unwrap();
+        s.run("time.bind", &json!({"layer": "events", "field": "when"})).unwrap();
+        s
+    };
+    approved_write_refused(made, "a_time_export", "time.export", "steps.zip", |out| json!({"path": out, "width": 64, "height": 64}));
+}
+
+#[test]
+fn open_guard_refuses_a_3d_export_swapped_after_the_users_approval() {
+    approved_write_refused(
+        world,
+        "a_3d_export",
+        "share.export3d",
+        "countries.obj",
+        |out| json!({"layer": "Countries", "path": out, "heightField": "pop_est", "zScale": 0.00001}),
+    );
+}
+
+/// At Full access, where a tool that writes a file asks.
+#[test]
+fn open_guard_refuses_a_tool_output_file_swapped_after_the_users_approval() {
+    let ran = approved_write(
+        world,
+        "a_tool_output_file",
+        assistant(AssistantAccess::Full),
+        "gp.run",
+        "cities.pmtiles",
+        |out| json!({"tool": "vectorToPmtiles", "params": {"input": "Cities", "minZoom": 0, "maxZoom": 0, "output": out}}),
+    );
+    if let Some((swap, out, landed)) = ran {
+        export_refused(&swap, &out, landed, YOURSELF);
+    }
+}
+
+/// The other callers that ask for an export's approval: Export Raster to `out.tif` for `scope`,
+/// approved, then swapped. `test` names the test.
+fn raster_export_refused(test: &str, scope: Scope) {
+    let ran = approved_write(with_scene, test, scope, "share.exportRaster", "out.tif", |out| json!({"layer": "scene", "path": out}));
+    if let Some((swap, out, landed)) = ran {
+        export_refused(&swap, &out, landed, YOURSELF);
+    }
+}
+
+#[test]
+fn open_guard_refuses_a_raster_export_for_the_assistant_at_full_access_swapped_after_the_users_approval() {
+    raster_export_refused("a_raster_export_for_the_assistant_at_full_access", assistant(AssistantAccess::Full));
+}
+
+#[test]
+fn open_guard_refuses_a_raster_export_for_a_connected_agent_at_full_access_swapped_after_the_users_approval() {
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::Full), true, "relay", Some("relay".into()), Arc::new(Live));
+    raster_export_refused("a_raster_export_for_a_connected_agent_at_full_access", scope);
+}
+
+#[test]
+fn open_guard_refuses_a_raster_export_for_a_connected_agent_at_project_folder_access_swapped_after_the_users_approval() {
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::ProjectFolder), true, "relay", Some("relay".into()), Arc::new(Live));
+    raster_export_refused("a_raster_export_for_a_connected_agent_at_project_folder_access", scope);
+}
+
+/// Changed words: what a caller that can't ask is told of an export that can't list every file it
+/// reads, its destination `out.tif` in the plugin folder (`test` names its folders): its refusal
+/// names the destination as a protected file, where it said only that the files can't all be
+/// listed. It is refused, as before, and nothing is written. (A caller that asks is shown "this
+/// operation needs approval at Full access" either way.)
+fn said_of_a_protected_destination(test: &str, scope: Scope) {
+    let mut s = with_scene();
+    let swap = Swap::fresh(test, "roads.geojson", GEOJSON.as_bytes());
+    let out = swap.protected.join("out.tif");
+    let call = Call::command("share.exportRaster", json!({"layer": "scene", "path": out}));
+    let said = s.run_scoped(scope, &call).unwrap_err();
+    assert!(said.contains(&refusal_at(&out, STANDALONE)), "{said}");
+    assert!(!out.exists());
+}
+
+/// A standalone server at Full access.
+#[test]
+fn open_guard_names_a_protected_destination_for_a_standalone_server_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_names_a_protected_destination_for_a_standalone_server_at_full_access") {
+        return;
+    }
+    said_of_a_protected_destination("named-mcp-full", standalone(AgentAccess::Level(AssistantAccess::Full)));
+}
+
+/// A standalone server with `--yes`.
+#[test]
+fn open_guard_names_a_protected_destination_for_a_standalone_server_with_yes() {
+    if isolate_process_test("tests::open_guard::open_guard_names_a_protected_destination_for_a_standalone_server_with_yes") {
+        return;
+    }
+    said_of_a_protected_destination("named-mcp-yes", standalone(AgentAccess::CliYes));
+}
+
+/// Changed words: an export that can't list every file it reads, its destination behind a link
+/// whose folder is gone, can't be checked: a standalone server at Full access is refused, as
+/// before, saying it couldn't resolve the destination, where it said only that the files can't
+/// all be listed. Nothing is written.
+#[test]
+fn open_guard_says_an_unresolved_destination_for_a_standalone_server_at_full_access() {
+    if isolate_process_test("tests::open_guard::open_guard_says_an_unresolved_destination_for_a_standalone_server_at_full_access") {
+        return;
+    }
+    let mut s = with_scene();
+    let swap = Swap::fresh("unresolved-destination", "roads.geojson", GEOJSON.as_bytes());
+    let (gone, link) = (swap.root.join("gone"), swap.root.join("link"));
+    std::fs::create_dir_all(&gone).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&gone, &link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(&link).arg(&gone).output().unwrap().status.success());
+    std::fs::remove_dir(&gone).unwrap();
+    let out = link.join("out.tif");
+    let call = Call::command("share.exportRaster", json!({"layer": "scene", "path": out}));
+    let said = s.run_scoped(standalone(AgentAccess::Level(AssistantAccess::Full)), &call).unwrap_err();
+    assert!(said.contains(&rustgis_data::open_guard::unresolved(&out, false, STANDALONE)), "{said}");
+    assert!(!gone.exists());
 }

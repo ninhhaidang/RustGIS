@@ -16,7 +16,7 @@ fn out(name: &str) -> String {
 }
 
 /// A session with the test DEM and a block over `INSIDE`, exaggerated twice; and the DEM's name.
-fn blocked() -> (crate::Session, String) {
+pub(in crate::tests) fn blocked() -> (crate::Session, String) {
     let mut s = world();
     s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
     let dem = s.map().layers.iter().find(|l| l.is_raster()).map(|l| l.name.clone()).unwrap();
