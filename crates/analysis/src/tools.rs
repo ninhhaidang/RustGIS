@@ -1879,6 +1879,7 @@ fn buffer_with_limits(inp: &dyn Inputs, p: &Json, limit: usize, bytes: usize) ->
         return Err("Distance is too large (limit 5000 km)".into());
     }
     let mut out = copy_schema(ds, out_name(p, format!("{}_Buffer", ds.name)), GeometryType::Polygon);
+    (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     let mut all: Vec<MultiPolygon<f64>> = Vec::new();
     let picked: Vec<rustgis_data::RowRef<'_>> = rows(inp, p, "input", ds).into_iter().filter_map(|r| ds.features.row(r)).collect();
     let geoms: Vec<(rustgis_data::RowRef<'_>, &Geometry)> = picked.iter().filter_map(|f| Some((*f, f.geometry()?))).collect();
@@ -3945,6 +3946,7 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let first_added = fields.len();
     fields.extend(added);
     let mut out = Dataset::new(out_name(p, format!("{}_Dissolve", ds.name)), GeometryType::Polygon, fields);
+    (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     let mut rounded = Rounded::new(requests.len());
     // Groups written without a geometry, as their union is empty.
     let mut no_shape = 0usize;
@@ -4019,6 +4021,7 @@ fn convex_hull(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     } else {
         Dataset::new(out_name(p, format!("{}_Hull", ds.name)), GeometryType::Polygon, vec![Field::new("count", FieldType::Integer)])
     };
+    (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     // A feature's points in the analysis plane, and how many of its vertices (a closed ring's
     // repeated last point left out) are passed over: a coordinate missing or infinite, which the
     // hull can't order, or a longitude past [`HULL_LIMIT_M`] (about 9 million degrees), which no
@@ -4207,6 +4210,7 @@ fn interior_point(g: &Geometry) -> Option<Geometry> {
 fn feature_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
     let mut out = copy_schema(ds, out_name(p, format!("{}_Points", ds.name)), GeometryType::Point);
+    (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     let picked = rows(inp, p, "input", ds);
     let every_row = picked.len() == ds.features.len() && picked.iter().enumerate().all(|(i, r)| i == *r);
     let features: Vec<rustgis_data::RowRef<'_>> = picked.into_iter().filter_map(|r| ds.features.row(r)).collect();
@@ -5552,6 +5556,7 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
     let ds = input(inp, p, "input")?;
     let tol = num(p, "tolerance").ok_or("Tolerance must be a number")?.abs() * 1000.0;
     let mut out = copy_schema(ds, out_name(p, format!("{}_Simplified", ds.name)), ds.geometry_type);
+    (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     let (mut before, mut after, mut without) = (0usize, 0usize, 0usize);
     let mut notes = SimplifyNotes::default();
     let input_rows = rows(inp, p, "input", ds);

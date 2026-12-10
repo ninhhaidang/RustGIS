@@ -47,6 +47,9 @@ mod services_own;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/sources_own.rs"]
 mod sources_own;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/tool_output_systems.rs"]
+mod tool_output_systems;
 #[path = "tests/unplaced_edits.rs"]
 mod unplaced_edits;
 #[path = "tests/unplaced_gp.rs"]
