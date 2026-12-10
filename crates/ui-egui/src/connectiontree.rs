@@ -956,9 +956,17 @@ mod tests {
         app.session.run("connection.edit", &json!({"id": id, "name": "Renamed"})).unwrap();
         assert_eq!(app.session.sources.recent[0].name, "Local");
         let name = app.session.connections.find(&id).unwrap().name.clone();
+        let earlier: Vec<String> = app.session.map().tiles.iter().map(|t| t.url.clone()).collect();
         add_from(app, &layer("b"), Some(&wms(url)), Some(&name), Some(&id)).unwrap();
+        // The layer added from the connection records it; the one added before it, from the bare
+        // address, doesn't take it (a connection without a login gives it nothing).
+        let recorded = |earlier_one: bool| {
+            let tiles = &app.session.map().tiles;
+            tiles.iter().filter(|t| earlier.contains(&t.url) == earlier_one).map(|t| t.connection.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(recorded(false), std::slice::from_ref(&id));
+        assert!(recorded(true).iter().all(String::is_empty), "{:?}", recorded(true));
         // One entry per kind and address: the re-add takes the current name and layer.
-        assert_eq!(app.session.map().tiles.last().unwrap().connection, id);
         assert_eq!(app.session.sources.recent.iter().filter(|s| s.address == url).count(), 1);
         assert_eq!(app.session.sources.recent.first(), Some(&expected(url, "b", "Renamed")));
 

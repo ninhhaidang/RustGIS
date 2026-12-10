@@ -1411,6 +1411,61 @@ fn public_connections_at_one_origin_never_ask_which_to_use() {
     assert_eq!(requests(&mut s), json!([]));
 }
 
+/// The address's only saved connection, when public, is recorded only on the tile layers that
+/// name it: not on one the project already reads from its address, nor on one added later without
+/// naming it, nor carried into the add and download commands a bare address leads to. Removing
+/// it, or opening the project without it, asks only for the layer that named it. Chosen with
+/// `connection.login`, it is the user's choice for the address, and recorded as before.
+#[test]
+fn a_public_connection_is_recorded_only_on_the_layers_that_name_it() {
+    let origin = "https://public4085.example.org";
+    let template = |path: &str| format!("{origin}/{path}/{{z}}/{{x}}/{{y}}.png");
+    let mut s = session(None);
+    s.run("map.addTiles", &json!({"url":template("a"),"name":"Before"})).unwrap();
+    let id = new(&mut s, json!({"kind":"xyz","address":template("a"),"name":"k"}));
+    s.run("map.addTiles", &json!({"url":template("b"),"name":"After"})).unwrap();
+    s.run("map.addTiles", &json!({"url":template("d"),"name":"Named","connection":id})).unwrap();
+    // By name: a tile layer added goes on top of the others.
+    let recorded: std::collections::BTreeMap<&str, &str> = s.map().tiles.iter().map(|t| (t.name.as_str(), t.connection.as_str())).collect();
+    let expected = std::collections::BTreeMap::from([("Before", ""), ("After", ""), ("Named", id.as_str())]);
+    assert_eq!(recorded, expected);
+    assert_eq!(requests(&mut s), json!([]));
+    let bare = json!({"url":format!("{origin}/data.geojson")});
+    assert_eq!(web::request_params(&mut s, &bare).unwrap().get("connection"), None);
+    let (saved, _) = s.project.saved_text(None).unwrap();
+    let asked = format!(
+        "1 layer(s) read {origin} with a saved connection this computer doesn't have: add a connection for it (connection.new) and log in."
+    );
+    let mark = s.notice_mark();
+    s.run("connection.remove", &json!({"id":id})).unwrap();
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, [asked.as_str()]);
+    let mut other = session(None);
+    let mark = other.notice_mark();
+    other.run("project.openText", &json!({"text":saved})).unwrap();
+    let said: Vec<&str> = other.notices_since(mark).iter().map(|n| n.text.as_str()).filter(|t| t.contains("saved connection")).collect();
+    assert_eq!(said, [asked.as_str()]);
+    let r = requests(&mut other);
+    assert_eq!((r[0]["reason"].as_str(), r[0]["layers"].as_u64(), r.as_array().map(Vec::len)), (Some("connection"), Some(1), Some(1)));
+
+    // Chosen, it is recorded on the layers that record none, and carried as before.
+    let mut chosen = session(None);
+    chosen.run("map.addTiles", &json!({"url":template("a"),"name":"Before"})).unwrap();
+    let id = new(&mut chosen, json!({"kind":"xyz","address":template("a"),"name":"k"}));
+    assert_eq!(chosen.map().tiles[0].connection, "");
+    chosen.run("connection.login", &json!({"id":id})).unwrap();
+    assert_eq!(chosen.map().tiles[0].connection, id);
+    assert_eq!(web::request_params(&mut chosen, &bare).unwrap().get("connection"), Some(&json!(id)));
+
+    // The only connection with a login, neither named nor chosen, is still taken for it, and its
+    // login asked for.
+    let mut login = session(None);
+    login.run("map.addTiles", &json!({"url":template("a"),"name":"Before"})).unwrap();
+    let id = new(&mut login, json!({"kind":"xyz","address":template("a"),"name":"k","auth":"header","keyName":"X-Key"}));
+    assert_eq!(login.map().tiles[0].connection, id);
+    assert_eq!(requests(&mut login)[0]["reason"], "password");
+}
+
 #[test]
 fn test_refuses_changed_endpoint_and_missing_login_instead_of_testing_anonymously() {
     let mut s = session(None);
@@ -1650,7 +1705,8 @@ fn a_recorded_connection_that_is_gone_is_asked_about_not_replaced_by_the_only_ot
 
     // Nor does an unrecorded layer's use of it become the choice for a layer that recorded a gone one.
     let mut mixed = session(None);
-    let sole = new(&mut mixed, json!({"kind":"wms","address":format!("{origin}/wms")}));
+    let sole = new(&mut mixed, json!({"kind":"wms","address":format!("{origin}/wms"),"auth":"header","keyName":"X-Key"}));
+    mixed.run("connection.login", &json!({"id":sole,"apiKey":"mixed-sentinel-757"})).unwrap();
     let mut p = Project::default();
     for (name, recorded) in [("Unrecorded", ""), ("Gone", "deleted")] {
         let mut t = rustgis_map::TileLayer::new(name, rustgis_map::TileKind::Raster, format!("{origin}/{name}/{{z}}/{{x}}/{{y}}.png"));
