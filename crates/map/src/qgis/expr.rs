@@ -174,12 +174,10 @@ pub(super) fn case_differs(expr: &str, d: Dialect) -> bool {
         let before = tokens.get(..i).unwrap_or_default().iter().rev().take_while(|t| !is_join(t)).find(|t| is_op(t));
         let after = tokens.get(i + 1..).unwrap_or_default().iter().take_while(|t| !is_join(t)).find(|t| is_op(t));
         let Some(Token::Word(op)) = before.or(after) else { return false };
-        let ascii = s.chars().any(|c| c.is_ascii_alphabetic());
         match op.as_str() {
-            "=" | "<>" | "!=" | "IN" => ascii && d != Dialect::Ogr,
-            // (OGR SQL orders text ignoring ASCII case: only other letters differ.)
-            "<" | "<=" | ">" | ">=" if d == Dialect::Ogr => s.chars().any(|c| !c.is_ascii() && cased(c)),
-            "<" | "<=" | ">" | ">=" => s.chars().any(cased),
+            // (OGR SQL compares and orders text ignoring ASCII case: only other letters differ.)
+            "=" | "<>" | "!=" | "IN" | "<" | "<=" | ">" | ">=" if d == Dialect::Ogr => s.chars().any(|c| !c.is_ascii() && cased(c)),
+            "=" | "<>" | "!=" | "IN" | "<" | "<=" | ">" | ">=" => s.chars().any(cased),
             "LIKE" if d == Dialect::Sqlite => false,
             "LIKE" => s.chars().any(cased),
             _ => false,
@@ -191,14 +189,13 @@ pub(super) fn case_differs(expr: &str, d: Dialect) -> bool {
 /// them, read by hand.
 fn unreadable_differs(expr: &str, d: Dialect) -> bool {
     let chars: Vec<char> = expr.chars().collect();
-    let (mut i, mut texts, mut ascii, mut wide, mut outer) = (0, false, false, false, String::new());
+    let (mut i, mut texts, mut wide, mut outer) = (0, false, false, String::new());
     let (mut has_upper, mut has_lower) = (false, false);
     while let Some(&c) = chars.get(i) {
         match c {
             '"' | '\'' => match quoted(&chars, i, c) {
                 Some((text, next)) => {
                     texts |= c == '\'' && text.chars().any(cased);
-                    ascii |= c == '\'' && text.chars().any(|c| c.is_ascii_alphabetic());
                     wide |= c == '\'' && text.chars().any(|c| !c.is_ascii() && cased(c));
                     has_upper |= c == '\'' && text.chars().any(char::is_uppercase);
                     has_lower |= c == '\'' && text.chars().any(char::is_lowercase);
@@ -249,11 +246,11 @@ fn unreadable_differs(expr: &str, d: Dialect) -> bool {
     let cmp = outer.replace("<>", " ").replace("!=", " ");
     let order = cmp.contains(['<', '>']) || words.contains(&"between");
     let like = words.contains(&"like");
-    let eq = (outer.contains('=') || outer.contains("<>") || words.contains(&"in")) && ascii;
+    let eq = outer.contains('=') || outer.contains("<>") || words.contains(&"in");
     match d {
         Dialect::Qgis => order || like || eq,
         Dialect::Sqlite => order || eq,
-        Dialect::Ogr => (order && wide) || like,
+        Dialect::Ogr => ((order || eq) && wide) || like,
     }
 }
 
@@ -487,7 +484,8 @@ mod tests {
             ("\"k\" LIKE 'é%'", true, false, true),
             ("\"k\" ILIKE 'x%'", false, false, false),
             ("\"k\" = '12' AND \"p\" > 5", false, false, false),
-            ("\"k\" = 'é'", false, false, false),
+            ("\"k\" = 'é'", true, true, true),
+            ("\"k\" IN ('É', 'b')", true, true, true),
             ("\"p\" > 5 AND \"k\" = 'x'", true, true, false),
             ("format_date(\"d\", 'yyyy') = 'x'", true, true, false),
             ("\"a\" + 1 = 'x'", true, true, false),
@@ -497,7 +495,7 @@ mod tests {
             ("\"k\" BETWEEN 'A' AND 'M'", true, true, false),
             ("\"k\" NOT BETWEEN 'a' AND 'm'", true, true, false),
             ("\"p\" BETWEEN 1 AND 5", false, false, false),
-            ("left(\"n\", 1) = 'É'", false, false, false),
+            ("left(\"n\", 1) = 'É'", true, true, true),
             ("left(\"n\", 1) > 'É'", true, true, true),
             ("lower(\"n\") = 'x'", false, false, false),
             // A folded field is exempt only when the text is folded too: `lower("n") = 'X'` never matches in QGIS.

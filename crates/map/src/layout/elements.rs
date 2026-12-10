@@ -599,10 +599,10 @@ struct Sorted<'a> {
     descending: bool,
 }
 
-/// `text` in lowercase, character by character, as
+/// `text` in lowercase, character by character ([`fold_case`](rustgis_data::value::fold_case)), as
 /// [`cmp_values`](rustgis_data::value::cmp_values) reads it.
 fn lowered(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars().flat_map(char::to_lowercase)
+    text.chars().flat_map(rustgis_data::value::fold_case)
 }
 
 impl Sorted<'_> {

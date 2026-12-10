@@ -111,8 +111,8 @@ pub enum Op {
     Ge,
 }
 
-/// Pre-lowercased `LIKE` pattern kept on [`Expr::Like`] so row evaluation avoids re-allocating
-/// and re-lowercasing the constant pattern on every row.
+/// Pre-folded `LIKE` pattern kept on [`Expr::Like`] so row evaluation avoids re-allocating
+/// and re-folding the constant pattern on every row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LikePattern {
     kind: CompiledLike,
@@ -122,7 +122,7 @@ pub struct LikePattern {
 enum CompiledLike {
     /// Pure ASCII pattern, already lowercased to ASCII bytes.
     Ascii(Vec<u8>),
-    /// Pattern containing non-ASCII characters, already lowercased to `char`s.
+    /// Pattern containing non-ASCII characters, already folded to `char`s ([`crate::value::fold_case`]).
     Unicode(Vec<char>),
 }
 
@@ -131,7 +131,7 @@ impl LikePattern {
         let kind = if pat.is_ascii() {
             CompiledLike::Ascii(pat.bytes().map(|b| b.to_ascii_lowercase()).collect())
         } else {
-            CompiledLike::Unicode(pat.to_lowercase().chars().collect())
+            CompiledLike::Unicode(pat.chars().flat_map(crate::value::fold_case).collect())
         };
         Self { kind }
     }
@@ -1681,7 +1681,7 @@ fn parse_expression(text: &str, ds: &Dataset, validate_areas: bool) -> Result<Ex
 fn eq(a: &Value, b: &Value) -> bool {
     // Fast paths for same-type text and integer values (neither is a date/date-time).
     if let (Value::Text(x), Value::Text(y)) = (a, b) {
-        return x.eq_ignore_ascii_case(y);
+        return same_text(x, y);
     }
     // Whole numbers compare exactly: through f64, neighbours above 2^53 would be equal.
     if let (Value::Int(x), Value::Int(y)) = (a, b) {
@@ -1696,7 +1696,18 @@ fn eq(a: &Value, b: &Value) -> bool {
             a.partial_cmp(b) == Some(std::cmp::Ordering::Equal)
         }
         (Some(x), Some(y)) if !matches!(a, Value::Text(_)) || !matches!(b, Value::Text(_)) => x == y,
-        _ => a.to_string().eq_ignore_ascii_case(&b.to_string()),
+        _ => same_text(&a.to_string(), &b.to_string()),
+    }
+}
+
+/// Two texts equal ignoring the case of every letter, not only A to Z (`'MÜNCHEN' = 'München'`),
+/// as `<` and `>` order texts by their lower case. Each letter is folded on its own
+/// ([`crate::value::fold_case`]), so `ΟΔΟΣ`, `οδοσ` and `οδος` are equal, and no text is allocated.
+fn same_text(x: &str, y: &str) -> bool {
+    if x.is_ascii() && y.is_ascii() {
+        x.eq_ignore_ascii_case(y)
+    } else {
+        x.chars().flat_map(crate::value::fold_case).eq(y.chars().flat_map(crate::value::fold_case))
     }
 }
 
@@ -1762,11 +1773,11 @@ fn like_within_compiled(text: &str, pat: &LikePattern, budget: &Cell<usize>) -> 
     let m = match &pat.kind {
         CompiledLike::Ascii(p) if text.is_ascii() => like_steps_ascii::<true>(text.as_bytes(), p, &mut left),
         CompiledLike::Ascii(p) => {
-            let t: Vec<char> = text.to_lowercase().chars().collect();
+            let t: Vec<char> = text.chars().flat_map(crate::value::fold_case).collect();
             like_steps_chars(&t, p, &mut left)
         }
         CompiledLike::Unicode(p) => {
-            let t: Vec<char> = text.to_lowercase().chars().collect();
+            let t: Vec<char> = text.chars().flat_map(crate::value::fold_case).collect();
             like_steps_chars(&t, p, &mut left)
         }
     };
@@ -1779,8 +1790,8 @@ fn like_steps(text: &str, pat: &str, left: &mut usize) -> Option<bool> {
     if text.is_ascii() && pat.is_ascii() {
         return like_steps_ascii::<false>(text.as_bytes(), pat.as_bytes(), left);
     }
-    let t: Vec<char> = text.to_lowercase().chars().collect();
-    let p: Vec<char> = pat.to_lowercase().chars().collect();
+    let t: Vec<char> = text.chars().flat_map(crate::value::fold_case).collect();
+    let p: Vec<char> = pat.chars().flat_map(crate::value::fold_case).collect();
     like_steps_chars(&t, &p, left)
 }
 

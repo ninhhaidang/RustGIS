@@ -404,14 +404,49 @@ impl PartialOrd for Value {
                 (Value::Null, Value::Null) => Some(Ordering::Equal),
                 (Value::Null, _) => Some(Ordering::Less),
                 (_, Value::Null) => Some(Ordering::Greater),
-                _ => Some(self.to_string().to_lowercase().cmp(&other.to_string().to_lowercase())),
+                // Each letter folded on its own (`fold_case`), as `cmp_values` and text `=` do.
+                _ => {
+                    let (a, b) = (self.to_string(), other.to_string());
+                    Some(a.chars().flat_map(fold_case).cmp(b.chars().flat_map(fold_case)))
+                }
             },
         }
     }
 }
 
+/// A character as texts compare it ignoring letter case: lowered on its own, not with the rest of
+/// its word, then taken as the letter Unicode's simple case folding (`CaseFolding.txt`) gives
+/// where that differs from the lower case. So a final `ς` is `σ`, and `ΟΔΟΣ`, `οδοσ` and `οδος`
+/// all compare equal; `ſ` is `s`, `µ` is `μ`, and the Greek and old Cyrillic letter variants are
+/// their letter. These are all such letters as of Unicode 16.
+pub fn fold_case(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase().map(|l| match l {
+        'ς' => 'σ',
+        'ſ' => 's',
+        'ẛ' => 'ṡ',
+        'µ' => 'μ',
+        '\u{345}' | '\u{1FBE}' => 'ι',
+        'ϐ' => 'β',
+        'ϑ' => 'θ',
+        'ϕ' => 'φ',
+        'ϖ' => 'π',
+        'ϰ' => 'κ',
+        'ϱ' => 'ρ',
+        'ϵ' => 'ε',
+        'ᲀ' => 'в',
+        'ᲁ' => 'д',
+        'ᲂ' => 'о',
+        'ᲃ' => 'с',
+        'ᲄ' | 'ᲅ' => 'т',
+        'ᲆ' => 'ъ',
+        'ᲇ' => 'ѣ',
+        'ᲈ' => 'ꙋ',
+        l => l,
+    })
+}
+
 /// Orders any two values: nulls, then numbers (true and false as 1 and 0) by value, then dates and
-/// date-times by instant (and then by their text), then text by its lower case and then by
+/// date-times by instant (and then by their text), then text by its lower case ([`fold_case`]) and then by
 /// character code. Numbers equal in value are ordered by kind (1 before 1.0). This is a total
 /// order, whatever mix of kinds a field holds (text that reads as a number is still text), so an
 /// order made with it never depends on how the values came. [`PartialOrd`] isn't one: it reads
@@ -437,9 +472,7 @@ pub fn cmp_values(x: &Value, y: &Value) -> std::cmp::Ordering {
         (Value::Date(_) | Value::DateTime(_), _) => {
             x.temporal_key().cmp(&y.temporal_key()).then_with(|| if x == y { Ordering::Equal } else { x.to_string().cmp(&y.to_string()) })
         }
-        (Value::Text(a), Value::Text(b)) => {
-            a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase)).then_with(|| a.cmp(b))
-        }
+        (Value::Text(a), Value::Text(b)) => a.chars().flat_map(fold_case).cmp(b.chars().flat_map(fold_case)).then_with(|| a.cmp(b)),
         (Value::Null, Value::Null) => Ordering::Equal,
         _ => cmp_number(x, y).then_with(|| kind(x).cmp(&kind(y))),
     })
@@ -762,6 +795,54 @@ pub fn sort_class_values(values: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every letter that lowers to a variant of another letter folds to that letter, as Unicode's
+    /// case folding has it, and different letters stay different.
+    #[test]
+    fn letter_variants_fold_to_their_letter() {
+        let folded = |s: &str| s.chars().flat_map(fold_case).collect::<String>();
+        for (variant, letter) in [
+            ("ς", "Σ"),
+            ("ſ", "S"),
+            ("ẛ", "Ṡ"),
+            ("µ", "Μ"),
+            ("\u{345}", "Ι"),
+            ("\u{1FBE}", "Ι"),
+            ("ϐ", "Β"),
+            ("ϑ", "Θ"),
+            ("ϕ", "Φ"),
+            ("ϖ", "Π"),
+            ("ϰ", "Κ"),
+            ("ϱ", "Ρ"),
+            ("ϵ", "Ε"),
+            ("ᲀ", "В"),
+            ("ᲁ", "Д"),
+            ("ᲂ", "О"),
+            ("ᲃ", "С"),
+            ("ᲄ", "Т"),
+            ("ᲅ", "Т"),
+            ("ᲆ", "Ъ"),
+            ("ᲇ", "Ѣ"),
+            ("ᲈ", "Ꙋ"),
+        ] {
+            assert_eq!(folded(variant), folded(letter), "{variant} and {letter}");
+            assert_eq!(Value::Text(variant.into()).partial_cmp(&Value::Text(letter.into())), Some(std::cmp::Ordering::Equal));
+        }
+        assert_eq!(folded("Straße"), "straße");
+        assert_ne!(folded("s"), folded("ß"));
+        assert_ne!(folded("σ"), folded("ζ"));
+    }
+
+    /// Texts order ignoring letter case with a final sigma in either form: `ΟΔΟΣ` folds to the same
+    /// letters as `οδοσ` and `οδος`, and only then do character codes break the tie.
+    #[test]
+    fn texts_order_a_final_sigma_like_a_middle_one() {
+        use std::cmp::Ordering;
+        let (upper, final_sigma) = (Value::Text("ΟΔΟΣ".into()), Value::Text("οδος".into()));
+        assert_eq!(upper.partial_cmp(&final_sigma), Some(Ordering::Equal));
+        assert_eq!(upper.partial_cmp(&Value::Text("οδοσ".into())), Some(Ordering::Equal));
+        assert_eq!(cmp_values(&upper, &final_sigma), Ordering::Less);
+    }
 
     /// Whole numbers order exactly against whole numbers and against decimals, so values equal to
     /// one another stay equal to the same things: a sort by this order never sees a contradiction.

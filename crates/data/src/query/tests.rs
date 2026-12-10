@@ -1013,7 +1013,7 @@ fn text_equality_and_like_preserve_unicode_and_numeric_semantics() {
     d.push(None, vec![Value::Text("München".into()), Value::Text("é".into()), Value::Int(230)]);
     d.push(None, vec![Value::Text("New York".into()), Value::Text("2026-01-01".into()), Value::Null]);
 
-    // Text-to-text equality is case-insensitive ASCII and never parses numbers or dates.
+    // Text-to-text equality ignores letter case and never parses numbers or dates.
     assert_eq!(select("name = 'california'", &d).unwrap(), vec![0]);
     assert_eq!(select("code = '1.0'", &d).unwrap(), vec![1]);
     assert_eq!(select("code = '1'", &d).unwrap(), vec![0]);
@@ -1028,6 +1028,37 @@ fn text_equality_and_like_preserve_unicode_and_numeric_semantics() {
     assert_eq!(select("name LIKE 'MÜ%'", &d).unwrap(), vec![2]);
     assert_eq!(select("pop LIKE '21%'", &d).unwrap(), vec![0]);
     assert_eq!(select("name NOT LIKE '%york%'", &d).unwrap(), vec![0, 1, 2]);
+}
+
+/// `=`, `<>` and `IN` ignore the case of every letter, as `<`, `>`, `BETWEEN` and `LIKE` do, not
+/// only of A to Z: a name kept in capitals with accents matches as it is written elsewhere.
+#[test]
+fn text_equality_ignores_the_case_of_letters_past_ascii() {
+    let mut d = Dataset::new("places", GeometryType::None, vec![Field::new("name", FieldType::Text)]);
+    for n in ["SÃO PAULO", "München", "Île-de-France", "Paris", "ΟΔΟΣ"] {
+        d.push(None, vec![Value::Text(n.into())]);
+    }
+    assert_eq!(select("name = 'São Paulo'", &d).unwrap(), vec![0]);
+    assert_eq!(select("name = 'MÜNCHEN'", &d).unwrap(), vec![1]);
+    assert_eq!(select("name IN ('île-de-france', 'paris')", &d).unwrap(), vec![2, 3]);
+    assert_eq!(select("name <> 'são paulo'", &d).unwrap(), vec![1, 2, 3, 4]);
+    // The rows the order puts neither before nor after the text.
+    assert_eq!(select("name BETWEEN 'são paulo' AND 'são paulo'", &d).unwrap(), vec![0]);
+    assert_eq!(select("name LIKE 'são paulo'", &d).unwrap(), vec![0]);
+    // A final sigma matches in either form: σ as in the middle of a word, or the usual ς.
+    assert_eq!(select("name = 'οδοσ'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name BETWEEN 'οδοσ' AND 'οδοσ'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name = 'οδος'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name IN ('οδος')", &d).unwrap(), vec![4]);
+    assert_eq!(select("name BETWEEN 'οδος' AND 'οδος'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name LIKE 'οδοσ'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name LIKE 'οδος'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name LIKE '%Σ'", &d).unwrap(), vec![4]);
+    // So is a letter variant: ſ is s, as in `CaseFolding.txt`.
+    assert_eq!(select("name = 'ſão paulo'", &d).unwrap(), vec![0]);
+    assert_eq!(select("name LIKE 'ſão%'", &d).unwrap(), vec![0]);
+    // Different letters stay different.
+    assert_eq!(select("name = 'Sao Paulo'", &d).unwrap(), Vec::<usize>::new());
 }
 
 #[test]

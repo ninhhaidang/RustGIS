@@ -3925,7 +3925,8 @@ fn text_matched_ignoring_case_is_noted_where_qgis_tells_case_apart() {
         ("./a.shp", r#"&quot;kind&quot; &gt; 'M'"#, false),
         ("./a.shp", r#"&quot;kind&quot; &gt; 'É'"#, true),
         ("./a.gpkg", r#"&quot;kind&quot; = '12' AND &quot;pop&quot; &gt; 5"#, false),
-        ("./a.gpkg", r#"&quot;kind&quot; = 'é'"#, false),
+        ("./a.gpkg", r#"&quot;kind&quot; = 'é'"#, true),
+        ("./a.shp", r#"&quot;kind&quot; = 'é'"#, true),
     ] {
         let project = format!(
             r#"<qgis><projectlayers><maplayer type="vector"><id>a</id><datasource>{file}|layername=a|subset={subset}</datasource><layername>A</layername><provider>ogr</provider></maplayer></projectlayers></qgis>"#
