@@ -335,6 +335,12 @@ loss_codes! {
         "A map frame's graticule was drawn at a wider step than asked, because its step was too fine for the frame: it would have taken more than about 200 lines (400 across, for a step across of its own).",
         "Give the graticule a larger step, or draw it over a smaller frame, to keep the step asked.",
     ),
+    ChangedOverlayGrid => (
+        "changed.overlay-grid",
+        Changed,
+        "Polygons were written as the boolean overlay gave them: coordinates rounded to its fine grid and vertices in the middle of straight edges left out, so a border shared with a feature the tool left whole may no longer match.",
+        "Where shared borders must match, snap the output to the input layer's vertices, or check its borders with a topology tool."
+    ),
     ChangedPosition => (
         "changed.position",
         Changed,
