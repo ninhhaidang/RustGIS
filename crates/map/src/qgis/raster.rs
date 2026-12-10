@@ -3,7 +3,9 @@
 //! map (interpolated), as classes (discrete) or as unique values (exact), paletted as unique
 //! values, multiband colour as RGB, hillshade as shaded relief; each with its contrast
 //! enhancement as the stretch, its brightness, contrast and gamma, its resampling, and the values
-//! its transparency and user no-data hide as the mask.
+//! its transparency and user no-data hide as the mask. `singlebandcolordata` (web tile layers and
+//! pre-coloured RGBA rasters) leaves the layer in RustGIS's default look with no note unless its
+//! pipe carries an adjustment RustGIS doesn't draw there.
 
 use roxmltree::Node;
 
@@ -20,11 +22,19 @@ const MAX_BAND: usize = 10_000;
 const MAX_ITEMS: usize = 4096;
 
 /// A raster's style from its layer's `<pipe>` (`node`: a project's `<maplayer>` or a style's
-/// root), or `None` (noted) for a renderer RustGIS has no match for.
+/// root), or `None` (noted, except for `singlebandcolordata`) for a renderer RustGIS has no match
+/// for.
 pub(super) fn read(node: Node, layer: &str, report: &mut Report) -> Option<RasterStyle> {
     let pipe = child(node, "pipe")?;
     let r = child(pipe, "rasterrenderer")?;
     let kind = r.attribute("type").unwrap_or("unknown");
+    // `singlebandcolordata` draws the image's own RGBA colours (web tiles and colour-data
+    // rasters), which is RustGIS's default look: return `None` without noting the renderer,
+    // noting only pipe or renderer adjustments RustGIS doesn't apply there.
+    if kind == "singlebandcolordata" {
+        color_data_notes(node, pipe, r, layer, report);
+        return None;
+    }
     let notes = report.notes.len();
     let style = renderer_style(node, pipe, r, kind, layer, report);
     // A renderer dropped where nothing said why (a band that isn't a band number, a colour map
@@ -33,6 +43,38 @@ pub(super) fn read(node: Node, layer: &str, report: &mut Report) -> Option<Raste
         report.approximated(layer, format!("its raster colouring ({kind} renderer), which RustGIS couldn't read, drawn by its default"));
     }
     style
+}
+
+/// Notes pipe and renderer adjustments on a `singlebandcolordata` layer that aren't applied when
+/// it stays on RustGIS's default drawing (`None` style).
+fn color_data_notes(node: Node, pipe: Node, r: Node, layer: &str, report: &mut Report) {
+    note_alpha_band(r, layer, report);
+    let mut mask = RasterMask::default();
+    transparency(r, &mut mask, layer, report);
+    if !mask.values.is_empty() {
+        report.approximated(layer, "raster transparent pixel values, left out");
+        mask.values.clear();
+    }
+    no_data(node, &mut mask, layer, report);
+    if !mask.values.is_empty() {
+        report.approximated(layer, "raster values set as no data, left out");
+    }
+    if resampling(pipe) != Resampling::Nearest || zoomed_out_smoothing(pipe) {
+        report.approximated(layer, "raster resampling settings, left out");
+    }
+    if brightness_contrast(pipe) != (0.0, 0.0, 1.0) {
+        report.approximated(layer, "raster brightness, contrast and gamma settings, left out");
+    }
+    note_hue_saturation(pipe, layer, report);
+}
+
+/// Whether `pipe` asks for smoothing when zoomed out (the provider's or the resampler's), which
+/// RustGIS never applies: [`resampling`] reads the zoomed-in method only.
+fn zoomed_out_smoothing(pipe: Node) -> bool {
+    let smooth = |m: Option<&str>| m.is_some_and(|m| m != "nearestNeighbour" && !m.is_empty());
+    let provider = child(pipe, "provider").and_then(|p| child(p, "resampling"));
+    provider.is_some_and(|p| p.attribute("enabled") == Some("true") && smooth(p.attribute("zoomedOutResamplingMethod")))
+        || child(pipe, "rasterresampler").is_some_and(|r| smooth(r.attribute("zoomedOutResampler")))
 }
 
 /// [`read`]'s style from the renderer `r` in `pipe`, noting what it drops.
@@ -117,39 +159,56 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
             return None;
         }
     };
-    if r.attribute("alphaBand").and_then(|a| a.trim().parse::<i64>().ok()).is_some_and(|a| a > 0) {
-        report.approximated(layer, "a raster band as its transparency, left out");
-    }
+    note_alpha_band(r, layer, report);
     transparency(r, &mut mask, layer, report);
     no_data(node, &mut mask, layer, report);
+    let (brightness, contrast, gamma) = brightness_contrast(pipe);
     let mut style = RasterStyle {
         renderer,
         stretch,
         dra: false,
         resampling: resampling(pipe),
-        brightness: 0.0,
-        contrast: 0.0,
-        gamma: 1.0,
+        brightness,
+        contrast,
+        gamma,
         rotation: 0.0,
         mask,
         curve: Default::default(),
     };
-    if let Some(bc) = child(pipe, "brightnesscontrast") {
-        let num = |k: &str| bc.attribute(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
-        // QGIS's brightness runs -255 to 255, RustGIS's -100 to 100; contrast is -100 to 100 in both.
-        style.brightness = num("brightness").map_or(0.0, |b| (b / 2.55).clamp(-100.0, 100.0));
-        style.contrast = num("contrast").map_or(0.0, |c| c.clamp(-100.0, 100.0));
-        style.gamma = num("gamma").map_or(1.0, |g| g.clamp(0.1, 10.0));
+    note_hue_saturation(pipe, layer, report);
+    style.dra =
+        dynamic(r).is_some() && matches!(style.stretch, Stretch::MinMax | Stretch::PercentClip { .. } | Stretch::StandardDeviation { .. });
+    Some(style)
+}
+
+/// Notes when a raster renderer uses a separate band for transparency.
+fn note_alpha_band(r: Node, layer: &str, report: &mut Report) {
+    if r.attribute("alphaBand").and_then(|a| a.trim().parse::<i64>().ok()).is_some_and(|a| a > 0) {
+        report.approximated(layer, "a raster band as its transparency, left out");
     }
+}
+
+/// Brightness (−100..100), contrast (−100..100) and gamma (0.1..10) from `<brightnesscontrast>`,
+/// or their neutral defaults `(0.0, 0.0, 1.0)` when absent.
+fn brightness_contrast(pipe: Node) -> (f64, f64, f64) {
+    let Some(bc) = child(pipe, "brightnesscontrast") else { return (0.0, 0.0, 1.0) };
+    let num = |k: &str| bc.attribute(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    // QGIS's brightness runs -255 to 255, RustGIS's -100 to 100; contrast is -100 to 100 in both.
+    (
+        num("brightness").map_or(0.0, |b| (b / 2.55).clamp(-100.0, 100.0)),
+        num("contrast").map_or(0.0, |c| c.clamp(-100.0, 100.0)),
+        num("gamma").map_or(1.0, |g| g.clamp(0.1, 10.0)),
+    )
+}
+
+/// Notes when `<huesaturation>` changes saturation, greyscale, colourise or invert.
+fn note_hue_saturation(pipe: Node, layer: &str, report: &mut Report) {
     if let Some(hs) = child(pipe, "huesaturation") {
         let set = |k: &str, off: &str| hs.attribute(k).is_some_and(|v| v.trim() != off);
         if set("saturation", "0") || set("grayscaleMode", "0") || set("colorizeOn", "0") || set("invertColors", "0") {
             report.approximated(layer, "raster hue and saturation settings (saturation, greyscale, colourise, invert), left out");
         }
     }
-    style.dra =
-        dynamic(r).is_some() && matches!(style.stretch, Stretch::MinMax | Stretch::PercentClip { .. } | Stretch::StandardDeviation { .. });
-    Some(style)
 }
 
 /// Black to white (or white to black) as a two-stop ramp: QGIS's grey is the full range, where

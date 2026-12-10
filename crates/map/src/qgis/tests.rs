@@ -938,6 +938,147 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
     }
 }
 
+/// `singlebandcolordata` (web tiles and pre-coloured RGBA rasters) leaves the layer in RustGIS's
+/// default look with no note, while still reading opacity and noting pipe/renderer adjustments
+/// RustGIS doesn't apply there; unknown renderers stay noted as skipped.
+#[test]
+fn singlebandcolordata_is_not_a_loss_and_notes_unapplied_pipe_settings() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/qgis/generated/qgs");
+    for file in ["provider-xyz.qgs", "provider-wms.qgs", "provider-arcgismapserver.qgs"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let mut report = Report::default();
+        let p = read_project(&text, "/p/qgs", &mut report).unwrap();
+        assert_eq!(p.layers.len(), 1, "{file}");
+        assert!(p.layers[0].style.raster.is_none(), "{file}");
+        assert_eq!(p.layers[0].style.transparency, None, "{file}: opacity 1 stays default opaque");
+        assert!(
+            !report.notes.iter().any(|n| n.text.contains("singlebandcolordata") || n.text.contains("raster colouring")),
+            "{file}: {:?}",
+            report.notes
+        );
+        assert!(report.notes.is_empty(), "{file}: {:?}", report.notes);
+    }
+    // Opacity on `singlebandcolordata` still carries over with no note.
+    let xyz = std::fs::read_to_string(root.join("provider-xyz.qgs")).unwrap();
+    let mut report = Report::default();
+    let p = read_project(
+        &xyz.replace(r#"opacity="1" type="singlebandcolordata""#, r#"opacity="0.4" type="singlebandcolordata""#),
+        "/p/qgs",
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!(p.layers[0].style.transparency, Some(60.0));
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+
+    let tile_qgs = |renderer: &str, pipe: &str, extra: &str| {
+        format!(
+            r#"<qgis version="3.42.0"><projectlayers><maplayer type="raster">
+              <id>osm</id><layername>OSM</layername><provider>wms</provider>
+              <datasource>type=xyz&amp;url=https://tile.openstreetmap.org/%7Bz%7D/%7Bx%7D/%7By%7D.png&amp;zmax=19&amp;zmin=0</datasource>
+              <pipe>{renderer}{pipe}</pipe>{extra}</maplayer></projectlayers></qgis>"#
+        )
+    };
+    let read_tile = |renderer: &str, pipe: &str, extra: &str| {
+        let mut report = Report::default();
+        let p = read_project(&tile_qgs(renderer, pipe, extra), "", &mut report).unwrap();
+        (p.layers.into_iter().next().unwrap(), report)
+    };
+
+    // Clean tile layer with opacity and neutral pipe settings: no notes.
+    let (l, report) = read_tile(
+        r#"<rasterrenderer type="singlebandcolordata" opacity="0.75" alphaBand="-1" band="1"/>"#,
+        r#"<brightnesscontrast brightness="0" contrast="0" gamma="1"/>
+           <huesaturation saturation="0" grayscaleMode="0" colorizeOn="0" invertColors="0"/>
+           <provider><resampling enabled="false" zoomedInResamplingMethod="nearestNeighbour"/></provider>"#,
+        "",
+    );
+    assert!(l.style.raster.is_none());
+    assert_eq!(l.style.transparency, Some(25.0));
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+
+    // Pipe and renderer adjustments RustGIS doesn't draw on `singlebandcolordata` are still noted.
+    for (renderer, pipe, extra, expected) in [
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"/>"#,
+            r#"<brightnesscontrast brightness="51" contrast="0" gamma="1"/>"#,
+            "",
+            "brightness, contrast and gamma",
+        ),
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"/>"#,
+            r#"<brightnesscontrast brightness="0" contrast="-15" gamma="1"/>"#,
+            "",
+            "brightness, contrast and gamma",
+        ),
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"/>"#,
+            r#"<brightnesscontrast brightness="0" contrast="0" gamma="1.5"/>"#,
+            "",
+            "brightness, contrast and gamma",
+        ),
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"/>"#,
+            r#"<huesaturation saturation="-30" grayscaleMode="0" colorizeOn="0" invertColors="0"/>"#,
+            "",
+            "hue and saturation",
+        ),
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"/>"#,
+            r#"<provider><resampling enabled="true" zoomedInResamplingMethod="bilinear"/></provider>"#,
+            "",
+            "resampling",
+        ),
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"/>"#,
+            r#"<provider><resampling enabled="true" zoomedInResamplingMethod="nearestNeighbour" zoomedOutResamplingMethod="bilinear"/></provider>"#,
+            "",
+            "resampling",
+        ),
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"/>"#,
+            r#"<rasterresampler zoomedOutResampler="bilinear"/>"#,
+            "",
+            "resampling",
+        ),
+        (r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="2" band="1"/>"#, "", "", "a raster band as its transparency"),
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"><rasterTransparency><singleValuePixelList>
+              <pixelListEntry min="0" max="0" percentTransparent="100"/></singleValuePixelList></rasterTransparency></rasterrenderer>"#,
+            "",
+            "",
+            "transparent pixel values",
+        ),
+        (
+            r#"<rasterrenderer type="singlebandcolordata" opacity="1" alphaBand="-1" band="1"/>"#,
+            "",
+            r#"<noData><noDataList bandNo="1" useSrcNoData="0"><noDataRange min="0" max="0"/></noDataList></noData>"#,
+            "values set as no data",
+        ),
+    ] {
+        let (l, report) = read_tile(renderer, pipe, extra);
+        assert!(l.style.raster.is_none());
+        assert!(
+            report.notes.iter().any(|n| n.kind == NoteKind::Approximated && n.text.contains(expected)),
+            "{expected}: {:?}",
+            report.notes
+        );
+        assert!(
+            !report.notes.iter().any(|n| n.text.contains("singlebandcolordata") || n.text.contains("raster colouring")),
+            "{expected}: {:?}",
+            report.notes
+        );
+    }
+
+    // An unknown renderer name still reports as skipped (left out).
+    let (l, report) = read_tile(r#"<rasterrenderer type="madeup" opacity="1" alphaBand="-1" band="1"/>"#, "", "");
+    assert!(l.style.raster.is_none());
+    assert!(
+        report.notes.iter().any(|n| n.kind == NoteKind::Skipped && n.text == "its raster colouring (madeup renderer)"),
+        "{:?}",
+        report.notes
+    );
+}
+
 /// QGIS's annotation items come in as graphics, in z order, with their look; what RustGIS draws
 /// differently or not at all is noted.
 #[test]
