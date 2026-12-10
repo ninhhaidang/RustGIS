@@ -120,6 +120,8 @@ mod annotation;
 mod annotation_classes;
 mod boxedit;
 mod circleedit;
+mod infocharts;
+mod panewindow;
 #[cfg(not(target_arch = "wasm32"))]
 mod relayshot;
 #[cfg(not(target_arch = "wasm32"))]
@@ -144,6 +146,7 @@ mod shortcutui;
 mod showme;
 mod sourcespane;
 mod spectralui;
+mod splitwindow;
 mod sqlbox;
 mod sqlpane;
 mod stacui;
@@ -175,6 +178,9 @@ use serde_json::{Value, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use autosave::FolderStore;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub use autosave::ReplaySource;
 pub use autosave::{Recovery, RecoveryStore};
 pub use chrome::{DoubleClick, TitlebarMetrics};
 pub use coordreadout::{CoordReadout, MapSystem};
@@ -531,8 +537,7 @@ const MAX_TABLE_READS: usize = 4;
 /// What reading a Parquet table by its web address gives ([`TableRead`]).
 type TableReadResult = Result<Option<(rustgis_engine::data::Dataset, rustgis_engine::data::ReadReport)>, String>;
 
-/// A Parquet table read by range from its web address off the frame, to be added as read when
-/// it lands ([`UiState::table_reads`], #3539).
+/// A Parquet table or vector area read by range off the frame, added when it lands.
 pub struct TableRead {
     id: u64,
     url: String,
@@ -541,6 +546,7 @@ pub struct TableRead {
     /// The `layer.addDownload` parameters it is added with.
     params: Value,
     slot: Slot<TableReadResult>,
+    rows: Option<std::sync::Arc<rustgis_engine::analysis::control::Control>>,
 }
 
 /// A file downloading from its web address, to be added when it lands ([`UiState::downloads`]).
@@ -568,6 +574,7 @@ pub(crate) struct UnderWay {
     pub shown: String,
     /// How far a whole file's download has come; `None` for a window's read, which isn't counted.
     pub progress: Option<std::sync::Arc<rustgis_engine::render::rustgis_tiles::cache::Progress>>,
+    pub rows: Option<(u64, u64)>,
 }
 
 /// Where a PDF download's bytes and drawn page land ([`UiState::page_reads`]).
@@ -603,7 +610,7 @@ fn window_turn(left: &std::sync::atomic::AtomicBool) -> Option<std::sync::MutexG
     }
 }
 
-/// Reads a downloaded PDF's page or GRIB file ([`read_download_shared_page`]), or a Parquet file's
+/// Reads a downloaded PDF's page, ASCII grid or GRIB file ([`read_download_shared_page`]), or a Parquet file's
 /// rows as `layer.addDownload` with `p` reads them ([`read_download_rows`]), on the calling thread, with
 /// `left` as its Cancel: the reader's progress checks look at it there, between messages and
 /// before each band is laid out, so a GRIB file's read stops once the message or band under way
@@ -623,11 +630,13 @@ fn read_download(
 ) -> Result<rustgis_engine::cmd::raster::DownloadRead, String> {
     use rustgis_engine::cmd::raster;
     let _probe = rustgis_engine::data::progress::install(Some(std::sync::Arc::new(syncmark::Stop(left.clone()))));
+    // An ASCII grid's CRS must be text, as an import's is: a number or an object is refused, not read as none.
+    let crs = raster::ascii_crs(p, name)?;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if raster::reads_rows(name) {
             return raster::read_download_rows(name, bytes.clone(), p);
         }
-        raster::read_download_shared_page(name, bytes.clone(), page, place, layers)
+        raster::read_download_shared_page(name, bytes.clone(), page, place, layers, crs)
     }))
     .unwrap_or_else(|payload| Err(crate::bug(tl!("Reading the download"), payload.as_ref())))
 }
@@ -1224,6 +1233,8 @@ pub struct UiState {
     pub right: Option<RightPane>,
     /// The right panes open as tabs, in the order they were opened (#303).
     pub right_open: Vec<RightPane>,
+    /// The right panes that go to windows of their own, in `panewindow::PANES`'s order (#3930).
+    pub(crate) pane_windows: [detach::Detached; panewindow::COUNT],
     /// The Diagnostics pane's filter (it also picks what **Copy diagnostics** copies).
     pub diagnostic_filter: rustgis_engine::data::diagnostics::Filter,
     diagnostic_snapshot: Option<(u64, Vec<rustgis_engine::data::diagnostics::Record>)>,
@@ -1288,6 +1299,9 @@ pub struct UiState {
     /// The coordinate systems last chosen in a coordinate system box, the latest first
     /// (`crspicker::RECENT_PREF`).
     pub recent_crs: Vec<String>,
+    /// The coordinate systems starred in the coordinate systems window, in the order they were
+    /// starred (`crsexplorer::FAVORITES_PREF`).
+    pub favorite_crs: Vec<String>,
     /// Start-up preference: the extent the map opens on, `[minLon, minLat, maxLon, maxLat]`;
     /// `None` for the full extent.
     pub start_extent: Option<[f64; 4]>,
@@ -1384,12 +1398,11 @@ pub struct UiState {
     /// and the answer).
     pub cog_probes: Vec<(Value, Option<u64>, Slot<Result<bool, String>>)>,
     /// The probes (their slots in `cog_probes`) that found a Parquet table (#3539), which is read
-    /// by range ([`RustGisApp::start_table_read`]) instead of downloaded.
+    /// by range ([`RustGisApp::start_range_read`]) instead of downloaded.
     pub probed_tables: std::sync::Arc<std::sync::Mutex<Vec<std::sync::Weak<std::sync::Mutex<Option<Result<bool, String>>>>>>>,
     /// Whether the `ui.addUrl` the frame runs now reads a table found by its probe.
     pub read_table: bool,
-    /// Parquet tables by address being read by range off the frame (#3539), listed and cancelled
-    /// as downloads are.
+    /// Parquet tables and vector areas read off the frame, listed and cancelled as downloads.
     pub table_reads: Vec<TableRead>,
     /// Table reads cancelled or retired while their fetches were under way: each takes a place
     /// under [`MAX_TABLE_READS`] until its read ends (its slot is let go then).
@@ -1540,6 +1553,13 @@ pub struct UiState {
 impl UiState {
     /// Opens right pane `pane` as a tab (after the others, if it isn't one yet) and shows it.
     pub fn open_right(&mut self, pane: RightPane) {
+        // In a window of its own, the window comes forward instead.
+        if let Some(w) = panewindow::index(pane).and_then(|i| self.pane_windows.get_mut(i)).filter(|w| w.out) {
+            w.forward = true;
+            // Opened again after a close asked for in the same frame: it comes back as a tab.
+            w.closing = false;
+            return;
+        }
         if !self.right_open.contains(&pane) {
             self.right_open.push(pane);
         }
@@ -1561,6 +1581,21 @@ impl UiState {
         }
     }
 
+    /// Whether right pane `pane` is in a window of its own.
+    pub fn pane_out(&self, pane: RightPane) -> bool {
+        panewindow::index(pane).and_then(|i| self.pane_windows.get(i)).is_some_and(|w| w.out)
+    }
+
+    /// Whether right pane `pane` is open: a tab in the right pane, or in its window.
+    pub fn tab_or_window(&self, pane: RightPane) -> bool {
+        self.right_open.contains(&pane) || self.pane_out(pane)
+    }
+
+    /// Whether right pane `pane` is shown: in view in the right pane, or in its window.
+    pub fn shows(&self, pane: RightPane) -> bool {
+        self.right == Some(pane) || self.pane_out(pane)
+    }
+
     /// A ribbon toggle: closes `pane` when it is in view, and otherwise opens or shows it (a toggle
     /// never hides the other panes open).
     pub fn toggle_right(&mut self, pane: RightPane) {
@@ -1578,6 +1613,7 @@ impl Default for UiState {
             left: Some(LeftPane::Contents),
             right: None,
             right_open: Vec::new(),
+            pane_windows: Default::default(),
             diagnostic_filter: rustgis_engine::data::diagnostics::Filter::All,
             diagnostic_snapshot: None,
             web_data: "opendata",
@@ -1604,6 +1640,7 @@ impl Default for UiState {
             start_projection_input: String::new(),
             graticule_crs_input: String::new(),
             recent_crs: Vec::new(),
+            favorite_crs: Vec::new(),
             start_extent: None,
             start_view: None,
             ribbon_minimized: false,
@@ -1945,6 +1982,10 @@ pub struct RustGisApp {
     relay_arrived: relayshot::Arrived,
     /// The frame's context, retained for native relay wakes and browser surface-read completion.
     frame_ctx: Option<egui::Context>,
+    /// Live Symbology class-colour picker drag preview (#314, #889), held on the app so external
+    /// commands (MCP relay, plugins, file bridge, `run`) never capture an uncommitted preview in
+    /// undo history and map switches clean up the preview in its originating map.
+    pub(crate) class_color_drag: Option<panes::ClassColorDrag>,
     /// Set when `ui.mcpRelay` started the relay before the first frame, where there is no context
     /// to give its wake callback yet: `logic` installs the wake as soon as a context exists.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2196,6 +2237,7 @@ impl RustGisApp {
         let mut s = session;
         // A time slider move doesn't wait for a Zarr step to be read (#1291 step 3).
         s.zarr_off_frame = cfg!(not(target_arch = "wasm32"));
+        s.vector_area_off_frame = true;
         // This front end has the Download Datum Grids setting, so a note about a missing grid can
         // point to it.
         s.offers_grid_downloads = true;
@@ -2293,6 +2335,7 @@ impl RustGisApp {
             #[cfg(not(target_arch = "wasm32"))]
             connect: Default::default(),
             frame_ctx: None,
+            class_color_drag: None,
             #[cfg(not(target_arch = "wasm32"))]
             relay_wake_pending: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -2402,6 +2445,13 @@ impl RustGisApp {
             .load_pref
             .as_ref()
             .and_then(|load| load(crspicker::RECENT_PREF))
+            .map(|v| crspicker::from_pref(&v))
+            .unwrap_or_default();
+        self.ui.favorite_crs = self
+            .services
+            .load_pref
+            .as_ref()
+            .and_then(|load| load(crsexplorer::FAVORITES_PREF))
             .map(|v| crspicker::from_pref(&v))
             .unwrap_or_default();
         // The parts of the main window that were in windows of their own, and where.
@@ -3591,6 +3641,12 @@ impl RustGisApp {
         }
     }
 
+    /// Stars `code`, or takes its star off, and keeps the list.
+    pub(crate) fn toggle_favorite_crs(&mut self, code: &str) {
+        crsexplorer::toggle(&mut self.ui.favorite_crs, code);
+        self.save_pref(crsexplorer::FAVORITES_PREF, &self.ui.favorite_crs.join("\n"));
+    }
+
     /// Forgets the recently used coordinate systems.
     pub(crate) fn clear_recent_crs(&mut self) {
         self.ui.recent_crs.clear();
@@ -3924,6 +3980,12 @@ impl RustGisApp {
         }
     }
 
+    /// Starts command recovery after the desktop shell has opened its startup project.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_recovery_journal(&mut self) {
+        autosave::start_journal(self);
+    }
+
     /// As the app closes (the desktop app's `on_exit`): the data sources and other settings left
     /// to save are tried once more, all within `wait` (a second and a half on the desktop) while
     /// another copy of the app keeps the preferences busy. What still isn't saved is logged with
@@ -4095,6 +4157,12 @@ impl RustGisApp {
     /// asked for without parameters (`null` or `{}`), opens it. Scripts, the AI Assistant and attached agents run
     /// commands without asking ([`Self::run`]).
     pub fn run_by_user(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // Text still being typed in the Format pane is an unsaved change too: saved first, so the
+        // replacement asks about it rather than dropping it (#4062). A shell that doesn't ask
+        // (the browser) leaves it as before: a map text's is dropped with a notice.
+        if saveprompt::replaces(id) && saveprompt::can_ask(self) {
+            graphicformat::commit_drafts(self);
+        }
         if saveprompt::asks(self, id) {
             // The dialog already asks about another replacement: this one isn't queued behind
             // it, and says so rather than going nowhere.
@@ -4175,6 +4243,7 @@ impl RustGisApp {
     /// Clears UI state bound to the previous project after either ordinary or peer replacement.
     fn reset_replaced_project(&mut self) {
         self.ui.web_file = None;
+        self.class_color_drag = None;
         // A deletion asked for in the old project never reaches a namesake in the new one.
         self.map.deleting = None;
         self.map.cancel_sketch();
@@ -4255,12 +4324,21 @@ impl RustGisApp {
     }
 
     /// Runs a command by id: `ui.*` here, everything else in the engine.
-    pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
+    pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        panes::without_class_color_preview(self, !matches!(id, "edit.undo" | "edit.redo"), |app| app.run_inner(id, params))
+    }
+
+    fn run_inner(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         // Names and values made from interface text are data from here on.
         i18n::unmark_params(&mut params);
         // Opened again while it is in a window of its own, the table's window comes forward.
         if id == "table.open" {
             self.table.window.forward = true;
+        }
+        // So does the layout's, the same layout opened again while it is in its window (another
+        // one opened brings it forward too: `layoutview::show_window`).
+        if id == "layout.activate" {
+            self.layout.window.forward = true;
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.session.statistics_need_read_ahead(self.reads_off_frame);
@@ -4304,6 +4382,10 @@ impl RustGisApp {
             if id == "layer.addDataBytes" && rustgis_engine::cmd::raster::reads_bytes_ahead(&params) {
                 return readjob::run(self, "layer.addDataBytes", params);
             }
+            // An ASCII grid's text is read off the frame too, as its bytes are.
+            if id == "layer.addDataText" && rustgis_engine::cmd::raster::reads_text_ahead(&params) {
+                return readjob::run(self, "layer.addDataText", params);
+            }
             let archive = match id {
                 "map.reloadTiles" => Some("map.reloadTiles"),
                 "map.repairTiles" => Some("map.repairTiles"),
@@ -4339,11 +4421,19 @@ impl RustGisApp {
             if id == "table.statistics" {
                 return readjob::run_then(self, "table.statistics", params, Some(table::statistics_landed));
             }
+            // A chart of a layer goes over every row too: the Infographics pane shows the landed answer.
+            if id == "info.chart" {
+                return readjob::run_info_chart(self, params, infocharts::asking(self));
+            }
             if id == "data.similar" {
                 return readjob::run(self, "data.similar", params);
             }
             if id == "layer.sizeBy" {
                 return readjob::run(self, "layer.sizeBy", params);
+            }
+            // Selecting by radius measures every drawn feature: on a thread of its own (#3241).
+            if id == "select.byRadius" {
+                return readjob::run(self, "select.byRadius", params);
             }
             // Reading a style's file and its images' files: on a thread of its own, with Cancel.
             if id == "style.importQgis" {
@@ -4441,7 +4531,13 @@ impl RustGisApp {
     }
 
     /// Keeps direct, prepared and resolved-service dispatch within the same UI lifecycle.
-    fn run_with_prepared(&mut self, id: &str, mut params: Value, dispatch: AppDispatch) -> Result<Value, String> {
+    fn run_with_prepared(&mut self, id: &str, params: Value, dispatch: AppDispatch) -> Result<Value, String> {
+        panes::without_class_color_preview(self, !matches!(id, "edit.undo" | "edit.redo"), |app| {
+            app.run_with_prepared_inner(id, params, dispatch)
+        })
+    }
+
+    fn run_with_prepared_inner(&mut self, id: &str, mut params: Value, dispatch: AppDispatch) -> Result<Value, String> {
         if id == "edit.addPoint"
             && let AppDispatch::Read(read) = &dispatch
             && read.creates_point_layer()
@@ -4577,6 +4673,10 @@ impl RustGisApp {
         layoutview::follow_project(self);
         if r.is_ok() && matches!(id, "edit.undo" | "edit.redo") {
             crate::vertexedit::choose(self, None);
+            // What is held while history is undone (a shape, a text, a label) is no longer what was
+            // grabbed. (An undo run by a relay, a plugin or a script ends it where those run.)
+            self.map.cancel_graphic_drags();
+            self.map.cancel_label_drag();
             if let Some(before) = steps_before
                 && task_steps(self).is_none_or(|now| now != before)
             {
@@ -4591,7 +4691,13 @@ impl RustGisApp {
         if r.is_ok() && id == "tool.set" {
             self.ui.dynamic_text = None;
         }
-        if r.is_ok() {
+        // A queued area import records its step when layer.addDownload adds the result.
+        let queued_area = id == "layer.addUrl"
+            && r.as_ref().is_ok_and(|answer| answer["pending"] == true)
+            && params["url"]
+                .as_str()
+                .is_some_and(|url| rustgis_engine::cmd::layer::vector_url_extent(&params, url.trim()).is_ok_and(|area| area.is_some()));
+        if r.is_ok() && !queued_area {
             if resolved_lineage == Some(true) {
                 if self.ws.recording.is_some() {
                     self.session.notify(
@@ -4720,10 +4826,11 @@ impl RustGisApp {
         result
     }
 
-    /// Applies a workflow's admitted raster completion and records its replayable command.
+    /// Applies a workflow's admitted raster completion, checked against the parameters it was
+    /// `admitted` with, and records its replayable command with its `params` as given.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn finish_raster(&mut self, command: &str, id: u64, params: &Value) -> rustgis_engine::CmdResult {
-        let result = self.session.finish_raster(command, id, params);
+    pub(crate) fn finish_raster(&mut self, command: &str, id: u64, admitted: &Value, params: &Value) -> rustgis_engine::CmdResult {
+        let result = self.session.finish_raster(command, id, admitted);
         if result.is_ok() {
             let mut recorded = params.clone();
             recorded["ran"] = json!(id);
@@ -4795,7 +4902,9 @@ impl RustGisApp {
             }
             finished = again;
             (id, &finished)
-        } else if id == "layer.addDownload" && params.get("window").is_some_and(Value::is_object) {
+        } else if id == "layer.addDownload"
+            && (params.get("window").is_some_and(Value::is_object) || params.get("bbox").is_some_and(Value::is_array))
+        {
             // A window read on a thread: the step is the command that reads it, which a replay
             // runs again from its address.
             let mut again = params.clone();
@@ -4864,7 +4973,9 @@ impl RustGisApp {
         }
         // A task is saved with the project and shared as a file: a command holding a password,
         // key or token (a database connection, a signed address) isn't recorded.
-        if rustgis_engine::sources::holds_secret(params) {
+        // An area read's filter naming a password's field compares it with what may be one.
+        let private_filter = id == "layer.addUrl" && params.get("where").is_some_and(rustgis_engine::sources::private_filter);
+        if private_filter || rustgis_engine::sources::holds_secret(params) {
             let text = crate::i18n::fmt(
                 "{command} isn't recorded: its parameters may hold a password, key or token (one is named like it, an address carries one, or they nest too deep to check), and a task would keep it.",
                 &[("command", tl_raw!(spec.label))],
@@ -5039,6 +5150,12 @@ impl RustGisApp {
         if p.get("close").and_then(Value::as_bool) == Some(true) && panes::close_pane_of(self, id) {
             return Ok(Value::Null);
         }
+        // What is saved holds the text still being typed in the Format pane (#4062): a shortcut or
+        // the ribbon runs before the pane is drawn, and so before its field could end the edit.
+        // The project, an item made from it (a package, a template, a map file), or the layout.
+        if matches!(id, "ui.save" | "ui.saveAs" | "ui.saveItem" | "ui.saveLayout" | "ui.exportLayout" | "ui.printLayout") {
+            graphicformat::commit_drafts(self);
+        }
         let toggle_right = |ui: &mut UiState, pane: RightPane| ui.toggle_right(pane);
         match id {
             "ui.reloadData" => {
@@ -5053,7 +5170,7 @@ impl RustGisApp {
             "ui.pane.geoprocessing" => toggle_right(&mut self.ui, RightPane::Geoprocessing),
             "ui.pane.symbology" => {
                 // Showing its tab already open needs no layer.
-                if self.session.active_layer.is_none() && !self.ui.right_open.contains(&RightPane::Symbology) {
+                if self.session.active_layer.is_none() && !self.ui.tab_or_window(RightPane::Symbology) {
                     return Err("select a layer in the Layers pane first".into());
                 }
                 toggle_right(&mut self.ui, RightPane::Symbology)
@@ -5102,7 +5219,25 @@ impl RustGisApp {
             "ui.table.window" if self.chrome.is_some() => {
                 return Err(tl!("The attribute table goes to a window of its own only in the desktop interface.").to_string());
             }
+            // With nothing to show, a window asked for would only be saved, and the next table
+            // would open in it with nothing saying why; putting it back is still taken.
+            "ui.table.window"
+                if self.session.table_layer.is_none()
+                    && self.session.table_standalone.is_none()
+                    && detach::target::<table::Window>(self, p) == Ok(true) =>
+            {
+                return Err(tl!("Open an attribute table first.").to_string());
+            }
             "ui.table.window" => detach::command::<table::Window>(self, p)?,
+            // The touch interface shows a layout in its own view, with no window for it.
+            "ui.layout.window" if self.chrome.is_some() => {
+                return Err(tl!("A layout goes to a window of its own only in the desktop interface.").to_string());
+            }
+            "ui.layout.window" if self.session.active_layout.is_none() && detach::target::<layoutview::Window>(self, p) == Ok(true) => {
+                return Err(tl!("Open a layout first.").to_string());
+            }
+            "ui.layout.window" => detach::command::<layoutview::Window>(self, p)?,
+            "ui.pane.window" => panewindow::command(self, p)?,
             // The Directions pane; with "from"/"to" (and "via", "mode"), opened on that route.
             "ui.pane.directions" if p.get("from").is_some() || p.get("to").is_some() => navui::open_with(self, p),
             "ui.pane.directions" => toggle_right(&mut self.ui, RightPane::Directions),
@@ -5118,7 +5253,7 @@ impl RustGisApp {
                     None => None,
                 };
                 // Showing its tab already open needs no layer.
-                if given.is_some() || !self.ui.right_open.contains(&RightPane::Labeling) {
+                if given.is_some() || !self.ui.tab_or_window(RightPane::Labeling) {
                     match given.or(self.session.active_layer).and_then(|id| self.session.map().layer(id)) {
                         None => return Err("select a layer in the Layers pane first".into()),
                         Some(l) if l.is_raster() => return Err("labels are drawn for feature layers, not rasters".into()),
@@ -5148,7 +5283,8 @@ impl RustGisApp {
                 };
                 let layer = given.or(self.session.active_layer).and_then(|id| self.session.map().layer(id));
                 // Showing its tab already open needs no layer.
-                if (given.is_some() || tab.is_some() || !self.ui.right_open.contains(&RightPane::LayerProperties)) && layer.is_none() {
+                let open = self.ui.tab_or_window(RightPane::LayerProperties);
+                if (given.is_some() || tab.is_some() || !open) && layer.is_none() {
                     return Err("select a layer in the Layers pane first".into());
                 }
                 if tab.is_some_and(layerprops::Topic::feature_only) && layer.is_some_and(|l| l.is_raster()) {
@@ -5279,7 +5415,10 @@ impl RustGisApp {
             // Adds a file as a drop or Add Data does: one holding several layers asks which (#934).
             "ui.addFile" => {
                 let path = p.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).ok_or("path is required")?;
-                return layerchooser::add_file(self, path);
+                // The file `layer.addData` will read (#3390), so the layers listed are that file's.
+                let given = json!({"path": path});
+                let path = self.session.command_paths("layer.addData", &given)["path"].as_str().unwrap_or(path).to_string();
+                return layerchooser::add_file(self, &path);
             }
             // Whether a file holding several layers asks which to add.
             "ui.askLayers" => {
@@ -5919,6 +6058,9 @@ impl RustGisApp {
                         ][..],
                         // SRTM height tiles and DTED, read natively.
                         &rustgis_engine::data::raster::ELEVATION_EXTENSIONS[..],
+                        // GrADS descriptors, read by path with the data file they name (#3888).
+                        #[cfg(not(target_arch = "wasm32"))]
+                        &["ctl"][..],
                         // Rasters GDAL reads (every one it is asked to read).
                         #[cfg(not(target_arch = "wasm32"))]
                         rustgis_engine::data::raster::gdal::EXTENSIONS,
@@ -6329,7 +6471,7 @@ impl RustGisApp {
                         self.ws.task_edit = None;
                         self.ws.task_editing = true;
                     }
-                    self.ui.right = Some(RightPane::Tasks);
+                    self.ui.open_right(RightPane::Tasks);
                     return Ok(json!({"recording": false, "steps": n, "task": r.get("task")}));
                 }
             },
@@ -6458,13 +6600,16 @@ impl RustGisApp {
             "ui.linkCursors" => self.ws.link_cursors = p.get("on").and_then(Value::as_bool).unwrap_or(!self.ws.link_cursors),
             // A second map beside the active one (for linked views and cursors).
             "ui.splitView" => {
+                // With "window", the second map is shown, beside the active one or in its window.
+                let window = splitwindow::asked(self, p)?;
                 // On while its map is there: a name left by a deleted or renamed map counts as off.
                 let on = mapview::split_map(self).is_some();
                 let (maps, active) = (&self.session.project.maps, self.session.project.active_map);
-                self.ws.split = match (on, p.get("map").and_then(Value::as_str)) {
+                let split = match (on, p.get("map").and_then(Value::as_str)) {
                     (_, Some(n)) => {
                         Some(maps.iter().find(|m| m.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no map '{n}'"))?.name.clone())
                     }
+                    (true, None) if window.is_some() => self.ws.split.clone(),
                     (true, None) => None,
                     (false, None) => Some(
                         maps.iter()
@@ -6474,6 +6619,17 @@ impl RustGisApp {
                             .ok_or("add a second map first (Data › New Map)")?,
                     ),
                 };
+                // Asked for where it goes, the second map is to be shown: the active one isn't.
+                if window.is_some() && split.as_deref().is_some_and(|n| maps.get(active).is_some_and(|m| m.name.eq_ignore_ascii_case(n))) {
+                    return Err(tl!("The second map is the active map: name another one with \"map\".").to_string());
+                }
+                self.ws.split = split;
+                if let Some(window) = window {
+                    splitwindow::go(self, window)?;
+                }
+                // Shown again, or another map, while it is in its window: the window comes forward,
+                // unless it is going back beside the active one.
+                self.ws.split_window.forward |= window != Some(false) && self.ws.split_window.out && splitwindow::other(self).is_some();
             }
             "ui.paneSet" => {
                 if let Some(n) = p.get("save").and_then(Value::as_str) {
@@ -6483,7 +6639,8 @@ impl RustGisApp {
                 } else if let Some(n) = p.get("load").and_then(Value::as_str) {
                     let set = self.ui.pane_sets.iter().find(|x| x.0 == n).cloned().ok_or_else(|| format!("no pane set '{n}'"))?;
                     (self.ui.left, self.ui.right, self.ui.tab) = (set.1, set.2, ribbon::current_tab(&set.3).to_string());
-                    self.ui.right_open = set.4;
+                    // A pane in its window keeps it: no tab for it too.
+                    self.ui.right_open = set.4.into_iter().filter(|p| !self.ui.pane_out(*p)).collect();
                     // The pane in view is one of the tabs.
                     if let Some(pane) = set.2 {
                         self.ui.open_right(pane);
@@ -7085,6 +7242,7 @@ impl RustGisApp {
             }
             // A byte range of a GRIB file (`"bytes"`), checked as the command checks it: only that
             // range is downloaded (below), never probed, and read as the file.
+            let area = rustgis_engine::cmd::layer::vector_url_extent(p, bound_url).map_err(|e| connectionui::translated(&e))?;
             let range = rustgis_engine::cmd::layer::byte_range(p, url)?;
             // "fields" (#3539), checked as the command checks it, so one it would refuse is
             // refused before anything is probed or fetched.
@@ -7177,7 +7335,7 @@ impl RustGisApp {
             };
             // The request receipt is correlation only; its admitted claim stays outside JSON.
             let mut q = json!({"url": url});
-            for k in ["name", "layer", "crs", "connection", "from"] {
+            for k in ["name", "layer", "connection", "from"] {
                 if let Some(v) = p.get(k).filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())) {
                     q[k] = v.clone();
                 }
@@ -7189,8 +7347,11 @@ impl RustGisApp {
             }
             // How the bytes are read, as `layer.addData` takes it (a command asking by
             // address, such as a plugin's: the dialog gives none of these).
-            // "fields": a Parquet table's columns read (#3539); "scaled": a raster's values as stored.
-            for k in ["x", "y", "wkt", "encoding", "delimiter", "paperSpace", "blocks", "stream", "as", "fields", "scaled"] {
+            // "fields": a Parquet table's columns read (#3539); "columns": a GeoParquet's nested
+            // columns (#3889); "scaled": a raster's values as stored.
+            for k in
+                ["x", "y", "wkt", "crs", "encoding", "delimiter", "paperSpace", "blocks", "stream", "as", "fields", "columns", "scaled"]
+            {
                 if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
                     q[k] = v.clone();
                 }
@@ -7208,8 +7369,8 @@ impl RustGisApp {
             if let Some(number) = p.get("request").filter(|v| v.is_u64()) {
                 q["request"] = number.clone();
             }
-            for k in ["service", "coverage", "anonymous"] {
-                if p.get(k).and_then(Value::as_bool) == Some(true) {
+            for k in rustgis_engine::cmd::READ_FLAGS {
+                if rustgis_engine::cmd::read_flag(p, k) {
                     q[k] = json!(true);
                 }
             }
@@ -7233,12 +7394,12 @@ impl RustGisApp {
             if let Some(origin) = &origin {
                 q[connectiontree::ORIGIN] = json!(origin);
             }
-            if window {
+            if window && area.is_none() {
                 return self.start_window_read(p, url, q, claim, request.and_then(rustgis_engine::UrlRequest::view_asked));
             }
             // A Parquet table its probe found (#3539): read by range off the frame instead, a few
             // at a time (each may fetch one read budget).
-            if std::mem::take(&mut self.ui.read_table) {
+            if std::mem::take(&mut self.ui.read_table) || area.is_some() {
                 // A cancelled or retired read keeps its place until it ends.
                 self.ui.table_reads_ending.retain(|read| read.strong_count() > 0);
                 if self.ui.table_reads.len() + self.ui.table_reads_ending.len() >= MAX_TABLE_READS {
@@ -7246,12 +7407,24 @@ impl RustGisApp {
                         self.session.download_failed(id);
                     }
                     return Err(i18n::fmt(
-                        "{url}: {count} tables are being read already, counting cancelled ones until their fetches end: ask again once one has ended",
+                        if area.is_some() {
+                            "{url}: {count} range reads are already under way, counting cancelled ones until their fetches end: ask again once one has ended"
+                        } else {
+                            "{url}: {count} tables are being read already, counting cancelled ones until their fetches end: ask again once one has ended"
+                        },
                         &[("url", &rustgis_engine::sources::address_in_message(&url)), ("count", &MAX_TABLE_READS.to_string())],
                     ));
                 }
                 let id = claim.unwrap_or_else(|| self.session.download_started());
-                return self.start_table_read(id, url, p.clone(), q);
+                if area.is_some() {
+                    q["bbox"] = p["bbox"].clone();
+                    if let Some(filter) = p.get("where") {
+                        q["where"] = filter.clone();
+                    }
+                    let shown = rustgis_engine::sources::address_in_message(&url);
+                    self.session.notify(i18n::fmt("Reading {url}…", &[("url", &shown)]), false);
+                }
+                return self.start_range_read(id, url, p.clone(), q, area);
             }
             let shown = rustgis_engine::sources::address_in_message(&url);
             self.session.notify(i18n::fmt("Downloading {url}…", &[("url", &shown)]), false);
@@ -7428,7 +7601,7 @@ impl RustGisApp {
             match r {
                 Ok(bytes) => {
                     let landed = serviceui::Landed { id, url, params: p, origin };
-                    // A PDF's page is drawn, and a GRIB file read, on a thread first, so a large one
+                    // A PDF's page is drawn, and a GRIB or ASCII file read, on a thread first, so a large one
                     // doesn't hold the window.
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(page) = rustgis_engine::cmd::raster::download_page(&landed.url, &landed.params, &bytes) {
@@ -7440,7 +7613,7 @@ impl RustGisApp {
                 Err(e) => self.landed_failed(id, &url, &p, e),
             }
         }
-        // PDF pages drawn (and GRIB files read) on threads, added with their downloads' bytes.
+        // PDF pages drawn (and GRIB/ASCII files read) on threads, added with their downloads' bytes.
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut drawn = Vec::new();
@@ -7519,9 +7692,15 @@ impl RustGisApp {
             id,
             shown: rustgis_engine::sources::address_in_message(url),
             progress: progress.cloned(),
+            rows: None,
         };
         let downloads = self.ui.downloads.iter().map(|d| shown(d.id, &d.url, Some(&d.progress)));
-        let downloads = downloads.chain(self.ui.table_reads.iter().map(|t| shown(t.id, &t.url, None)));
+        let downloads = downloads.chain(
+            self.ui
+                .table_reads
+                .iter()
+                .map(|t| UnderWay { rows: t.rows.as_ref().and_then(|rows| rows.progress()), ..shown(t.id, &t.url, None) }),
+        );
         let downloads = downloads.chain(self.ui.window_reads.iter().map(|(id, url, _, _, _, progress)| shown(*id, url, progress.as_ref())));
         #[cfg(not(target_arch = "wasm32"))]
         let downloads = downloads
@@ -7585,11 +7764,17 @@ impl RustGisApp {
         self.session.notify(why, false);
     }
 
-    /// Reads the Parquet table at `url` by range on a thread of its own (in the browser, its first
-    /// read runs in place), with only the columns `params` asks for, to add it as
-    /// `layer.addDownload` with `params` once read (`id`, a download's). Cancel stops its fetches
-    /// at the next round ([`Self::cancel_download`]).
-    fn start_table_read(&mut self, id: u64, url: String, probe: Value, params: Value) -> Result<Value, String> {
+    /// Reads a table or vector area on a worker (or with browser callbacks), for
+    /// `layer.addDownload` with the original download id. Cancel stops its next fetch round
+    /// and the vector readers also check while decoding.
+    fn start_range_read(
+        &mut self,
+        id: u64,
+        url: String,
+        probe: Value,
+        params: Value,
+        area: Option<rustgis_engine::geom::Extent>,
+    ) -> Result<Value, String> {
         use rustgis_engine::data::source::remote;
         let fields = rustgis_engine::cmd::layer::chosen_fields(&params)?;
         // No "Reading" notice here: its probe gave one already.
@@ -7601,14 +7786,35 @@ impl RustGisApp {
         let watch = std::sync::Arc::downgrade(&slot);
         let claim = remote::current_still();
         let wanted: remote::Still = std::sync::Arc::new(move || watch.strong_count() > 1 && claim.as_ref().is_none_or(|still| still()));
-        let address = url.clone();
+        let anonymous = rustgis_engine::cmd::asks_anonymous(&params);
+        let address = rustgis_engine::service_logins::fetch_url(area.is_some() && anonymous, &url);
+        let rows = area.map(|_| rustgis_engine::analysis::control::Control::new());
+        let probe_rows = rows.clone();
+        let filter = params.get("where").and_then(Value::as_str).map(str::to_string);
         let read = move || {
             remote::with_still(wanted, || {
-                rustgis_engine::data::source::read_table_url(
-                    &address,
-                    fields,
-                    Box::new(move |r| *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.map_err(|e| e.to_string()))),
-                )
+                let _progress = rustgis_engine::data::progress::install(
+                    probe_rows.map(|p| p as std::sync::Arc<dyn rustgis_engine::data::progress::Probe>),
+                );
+                let done = move |r| {
+                    *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                };
+                if let Some(extent) = area {
+                    let fetched = address.clone();
+                    rustgis_engine::cmd::layer::read_vector_url_extent(
+                        &address,
+                        extent,
+                        filter,
+                        Box::new(move |r| {
+                            if anonymous {
+                                remote::forget_file(&fetched);
+                            }
+                            done(r.map(Some));
+                        }),
+                    );
+                } else {
+                    rustgis_engine::data::source::read_table_url(&address, fields, Box::new(move |r| done(r.map_err(|e| e.to_string()))));
+                }
             })
         };
         // Parts fetched already are decoded at once: on a thread of its own, not the frame.
@@ -7620,12 +7826,12 @@ impl RustGisApp {
         }
         #[cfg(target_arch = "wasm32")]
         read();
-        self.ui.table_reads.push(TableRead { id, url, probe, params, slot });
+        self.ui.table_reads.push(TableRead { id, url, probe, params, slot, rows });
         Ok(Value::Null)
     }
 
-    /// Adds the Parquet tables read by range that landed; one the server stopped answering by
-    /// range, or whose columns are more than one read takes, is downloaded whole instead.
+    /// Adds the tables and vector areas that landed. A Parquet table that cannot be read by range
+    /// is handed to the normal download path. The vector reader applies its own bounded fallback.
     fn poll_table_reads(&mut self) {
         use rustgis_engine::data::source::{
             parquet::OVER_BUDGET,
@@ -7646,7 +7852,12 @@ impl RustGisApp {
             rustgis_engine::data::source::remote::forget_file(&url);
             // The connection it was added from, named in Recent however it lands.
             let origin = connectiontree::take_origin_key(&mut params);
+            let area = params.get("bbox").is_some_and(Value::is_array);
             let why = match r {
+                Err(e) if area => {
+                    self.landed_failed(id, &url, &params, e);
+                    continue;
+                }
                 Ok(Some((dataset, report))) => {
                     self.add_landed_read(serviceui::Landed { id, url, params, origin }, dataset, report);
                     continue;
@@ -7927,8 +8138,8 @@ impl RustGisApp {
         self.add_download(landed, current);
     }
 
-    /// Adds a service layer's features that landed read already (its protocol buffer pages,
-    /// joined), as [`Self::add_landed`] adds a download.
+    /// Adds a decoded vector area or a service's joined feature pages, as [`Self::add_landed`]
+    /// adds a download.
     pub(crate) fn add_landed_read(
         &mut self,
         landed: serviceui::Landed,
@@ -8170,9 +8381,7 @@ impl RustGisApp {
                         if cache::ceiling_for(&get) == Reach::Public {
                             p["fromDocument"] = json!(true);
                         }
-                        if params.get("anonymous").and_then(Value::as_bool) == Some(true)
-                            || c.get("anonymous").and_then(Value::as_bool) == Some(true)
-                        {
+                        if rustgis_engine::cmd::asks_anonymous(&params) || rustgis_engine::cmd::asks_anonymous(&c) {
                             p["anonymous"] = json!(true);
                         } else if let Some(connection) = connection {
                             p["connection"] = connection;
@@ -8322,9 +8531,9 @@ impl RustGisApp {
                 relay.set_screen(relayshot::map_shown(self, ctx));
                 // Only a request that changed the project ends a label move: a read-only one leaves it.
                 let state = self.session.state();
-                relay.poll(&mut self.session);
+                panes::without_class_color_preview(self, true, |app| relay.poll(&mut app.session));
                 if self.session.state() != state {
-                    self.map.cancel_label_drag();
+                    self.map.cancel_edit_drags();
                 }
                 if let Some(ahead) = relay.take_archive_read() {
                     readjob::admitted(self, ahead, relay);
@@ -8338,8 +8547,9 @@ impl RustGisApp {
                 self.plugin_wake_set = true;
             }
             let state = self.session.state();
-            if self.session.poll_plugin_sessions() > 0 && self.session.state() != state {
-                self.map.cancel_label_drag();
+            if panes::without_class_color_preview(self, true, |app| app.session.poll_plugin_sessions()) > 0 && self.session.state() != state
+            {
+                self.map.cancel_edit_drags();
             }
             // A program that exits without a last line (something it left running holds its output
             // open) wakes nothing: while one runs, the app looks at least once a second.
@@ -8352,10 +8562,12 @@ impl RustGisApp {
                     let ctx = ctx.clone();
                     bridge.set_wake(Box::new(move || ctx.request_repaint()));
                 }
-                // A script may replace the features a label move is for: it ends the move.
-                let ran = bridge.poll(&mut self.session);
-                if ran.is_some() {
-                    self.map.cancel_label_drag();
+                // A script may replace the features a label move or a shape drag is for: one that changed
+                // the project ends them; one that only read leaves them alone.
+                let state = self.session.state();
+                let ran = panes::without_class_color_preview(self, true, |app| bridge.poll(&mut app.session));
+                if ran.is_some() && self.session.state() != state {
+                    self.map.cancel_edit_drags();
                 }
                 match ran {
                     Some(o) if o.success => self.session.notify(tl!("File bridge: the script ran").to_string(), false),
@@ -8471,7 +8683,7 @@ impl RustGisApp {
         geolibreui::poll(self, ctx);
         pluginsui::poll(self, ctx);
         extensionsui::persist(self);
-        assistant::poll(self, ctx);
+        panes::without_class_color_preview(self, true, |app| assistant::poll(app, ctx));
         // A project the MCP relay, the assistant or a plugin opened or saved this frame (they run
         // on the session directly) becomes Last Project now, not a frame later the app may not
         // reach.
@@ -8832,6 +9044,9 @@ impl RustGisApp {
         }
         i18n::set_current(self.lang());
         let t = theme::Tokens::get(&ctx);
+        // Before the shortcuts and the panes: the text being typed in the Format pane is saved
+        // while the window is behind another.
+        graphicformat::follow_focus(self, &ctx);
         // Before the shortcuts and the fields: the row picked in a text field's menu, as its keys.
         fieldmenu::play(self, &ctx);
         // Before the shortcuts: a key acts on the pane this frame's press is in.
@@ -8873,12 +9088,7 @@ impl RustGisApp {
                 mapview::show(self, ui);
             });
         }
-        if self.definition_query_count.as_ref().is_some_and(|(pass, _)| *pass != ctx.cumulative_pass_nr()) {
-            self.definition_query_count = None;
-        }
-        // Text typed into a layout element's field, or a text graphic's, the Format pane no
-        // longer shows.
-        layoutview::save_drafts(self);
+        // Text typed into a text graphic's field the Format pane no longer shows.
         graphicformat::save_draft(self);
         dialogs::show(self, &ctx);
         layerchooser::show(self, &ctx);
@@ -8887,6 +9097,17 @@ impl RustGisApp {
         }
         scriptwindow::show(self, &ctx);
         table::show_window(self, &ctx);
+        layoutview::show_window(self, &ctx);
+        panewindow::show(self, &ctx);
+        splitwindow::show(self, &ctx);
+        // After every place the Layer Properties pane is drawn, its window included: a count no
+        // pane drew this frame is dropped.
+        if self.definition_query_count.as_ref().is_some_and(|(pass, _)| *pass != ctx.cumulative_pass_nr()) {
+            self.definition_query_count = None;
+        }
+        // Text typed into a layout element's field the Format pane no longer shows: after the
+        // layout's window, which draws that pane beside the sheet while the layout is in it.
+        layoutview::save_drafts(self);
         detach::end_frame(self, &ctx);
         mapview::confirm_delete(self, &ctx);
         autosave::offer(self, &ctx);
@@ -10401,6 +10622,21 @@ mod record_tests {
         assert_eq!(kept, encodings);
     }
 
+    /// Invalid explicit overrides must reach the format reader, which refuses them instead of
+    /// silently assuming degrees for an ASCII grid whose coordinates fit longitude/latitude.
+    #[test]
+    fn ascii_grid_ui_download_preserves_crs_overrides_for_validation() {
+        let _turn = crate::fetching::turn();
+        rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, _| {});
+        let mut app = RustGisApp::with_sample();
+        let overrides = [json!(32630), json!(false), json!({}), json!([]), json!("EPSG:32630"), json!("not-a-crs")];
+        for crs in &overrides {
+            app.run("ui.addUrl", json!({"url": "https://crs.invalid/grid.asc", "crs": crs})).unwrap();
+        }
+        let kept: Vec<_> = app.ui.downloads.iter().map(|d| d.params["crs"].clone()).collect();
+        assert_eq!(kept, overrides);
+    }
+
     /// A window read off the frame is a step all the same: the command that reads it, with its box,
     /// not the download that can't be added again (#1330).
     #[test]
@@ -10429,6 +10665,59 @@ mod record_tests {
         let step = &app.ws.recording.as_ref().unwrap()[2].params;
         assert_eq!(step, &json!({"url": unnamed, "bytes": [0, 87], "format": "grib", "bbox": [10, 59, 11, 60]}));
         assert_eq!(rustgis_engine::cmd::layer::byte_range(step, unnamed), Ok(Some((0, 87))), "replayed, the range is read");
+    }
+
+    #[test]
+    fn a_landed_vector_area_adds_its_layer_and_records_the_read() {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Value};
+        let mut app = RustGisApp::with_sample();
+        app.ws.recording = Some(Vec::new());
+        let url = "https://example.com/roads.fgb";
+        let params = json!({"url": url, "bbox": [1, 2, 3, 4], "where": "kind = 2", "name": "Area"});
+        let mut rows = Dataset::new("areas", GeometryType::Point, vec![Field::new("kind", FieldType::Integer)]);
+        rows.push(Some(Geometry::Point(Coord::new(2.0, 3.0))), vec![Value::Int(2)]);
+        let id = app.session.download_started();
+        app.add_landed_read(
+            crate::serviceui::Landed { id, url: url.into(), params: params.clone(), origin: None },
+            rows,
+            ReadReport::default(),
+        );
+        let layer = app.session.map().layer_by_name("Area").unwrap();
+        assert_eq!(layer.dataset.features.value(0, 0), &Value::Int(2));
+        let steps = app.ws.recording.as_ref().unwrap();
+        assert_eq!(steps.len(), 1);
+        let step = &steps[0];
+        assert_eq!(step.command, "layer.addUrl");
+        assert_eq!(step.params, params);
+        // A filter naming a password's field isn't recorded: the step is left out whole.
+        let private = json!({"url": url, "bbox": [1, 2, 3, 4], "where": "\"Password\" = 'fixture'", "name": "Private"});
+        let mut rows = Dataset::new("areas", GeometryType::Point, vec![Field::new("Password", FieldType::Text)]);
+        rows.push(Some(Geometry::Point(Coord::new(2.0, 3.0))), vec![Value::Text("fixture".into())]);
+        let mark = app.session.notice_mark();
+        let id = app.session.download_started();
+        app.add_landed_read(crate::serviceui::Landed { id, url: url.into(), params: private, origin: None }, rows, ReadReport::default());
+        assert!(app.session.map().layer_by_name("Private").is_some());
+        assert_eq!(app.ws.recording.as_ref().unwrap().len(), 1);
+        assert!(app.session.notices_since(mark).iter().any(|n| n.text.contains("isn't recorded")));
+    }
+
+    /// An area read asked anonymously in text (`"true"`, as the engine reads it) stays anonymous
+    /// through the read off the frame.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_vector_area_keeps_anonymous_given_as_text() {
+        // Its read starts on a worker: one fetching test at a time.
+        let _turn = crate::fetching::turn();
+        let mut app = RustGisApp::with_sample();
+        let p = json!({"url": "http://127.0.0.1:1/roads.fgb", "bbox": [1, 2, 3, 4], "anonymous": "true"});
+        app.add_url(&p, None, None).unwrap();
+        assert_eq!(app.ui.table_reads.len(), 1);
+        assert_eq!(app.ui.table_reads[0].params["anonymous"], true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.ui.table_reads[0].slot.lock().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for area read worker");
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: wait for area read worker to finish before releasing fetcher lock
+        }
     }
 
     /// `ui.addUrl` with `"bbox"`: a slow server doesn't hold the
@@ -11292,7 +11581,7 @@ mod record_tests {
         let url = "https://example.com/t.parquet".to_string();
         let params = json!({"url": url});
         let id = app.session.download_started();
-        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         assert!(frame(&mut app), "a frame comes soon while the table is read");
     }
 
@@ -11305,7 +11594,7 @@ mod record_tests {
             let url = format!("https://example.com/old{n}.parquet");
             let params = json!({"url": url});
             let id = app.session.download_started();
-            app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+            app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         }
         let held = std::sync::Arc::downgrade(&app.ui.table_reads.first().expect("a read").slot);
         let ids: Vec<u64> = app.ui.table_reads.iter().map(|t| t.id).collect();
@@ -11338,7 +11627,7 @@ mod record_tests {
         let url = "https://example.invalid/old.parquet".to_string();
         let id = app.session.download_started();
         let params = json!({"url": url});
-        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         let held = std::sync::Arc::downgrade(&app.ui.table_reads[0].slot);
         let opened = app.session.opened;
 
@@ -11379,7 +11668,7 @@ mod record_tests {
         let url = "https://example.com/old.parquet".to_string();
         let params = json!({"url": url});
         let id = app.session.download_started();
-        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         app.follow_project_reads();
         assert_eq!(app.ui.table_reads.len(), 1, "kept while its project is open");
         app.session.run("project.new", &json!({})).unwrap();
@@ -11477,7 +11766,7 @@ mod record_tests {
         let url = "https://example.com/early.parquet".to_string();
         let params = json!({"url": url});
         let id = app.session.download_started();
-        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         app.follow_project_reads();
         assert_eq!(app.ui.table_reads.len(), 1, "{:?}", app.session.notices);
     }
@@ -11495,7 +11784,7 @@ mod record_tests {
         let url = "https://example.com/old.parquet".to_string();
         let params = json!({"url": url});
         let id = app.session.download_started();
-        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         app.session.run("project.new", &json!({})).unwrap();
         app.run("ui.addUrl", json!({"url": "https://example.com/new.tif"})).unwrap();
         app.follow_project_reads();
@@ -11545,7 +11834,7 @@ mod record_tests {
             let url = format!("https://example.com/t{n}.parquet");
             let params = json!({"url": url});
             let id = app.session.download_started();
-            app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+            app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         }
         let url = "https://example.com/more.parquet";
         let table: crate::Slot<Result<bool, String>> = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(true))));
@@ -11586,7 +11875,7 @@ mod record_tests {
         for n in 1..crate::MAX_TABLE_READS {
             let (url, params) = (format!("https://example.com/t{n}.parquet"), json!({"url": "https://example.com/t.parquet"}));
             let id = app.session.download_started();
-            app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+            app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         }
         let next = |app: &mut RustGisApp| {
             let table: crate::Slot<Result<bool, String>> = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(true))));
@@ -11643,6 +11932,7 @@ mod record_tests {
             probe: json!({"url": url, "whole": true, "fields": ["a"]}),
             params: json!({"url": url, "fields": ["a"], "_origin": "Open Data"}),
             slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Err(over)))),
+            rows: None,
         });
         app.poll_data_downloads();
         let said = rustgis_engine::sources::message_with_address(
@@ -11673,6 +11963,7 @@ mod record_tests {
             probe,
             params: params.clone(),
             slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Err(error.to_string())))),
+            rows: None,
         };
         app.ui.table_reads.push(read(failed, params.clone(), "t: the file is broken"));
         // Past the read's budget, its whole download is asked for with an address that is refused.
@@ -11695,7 +11986,7 @@ mod record_tests {
         let url = "https://example.com/t.parquet".to_string();
         let id = app.session.download_started();
         let params = json!({"url": url, "fields": ["a"]});
-        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default(), rows: None });
         assert!(app.background_busy());
     }
 

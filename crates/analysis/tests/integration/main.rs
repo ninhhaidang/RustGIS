@@ -3,6 +3,7 @@
 mod check_geometry;
 mod geometry_conversions;
 mod join_field;
+mod kept_systems;
 mod merge;
 mod polar;
 mod repair_geometry;

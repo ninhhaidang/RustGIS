@@ -2149,26 +2149,52 @@ pub fn probe_blocking(url: &str) -> Result<(), Failure> {
         .map(|_| ())
 }
 
-/// How a JSON document is POSTed and its answer read (the browser's `fetch`): the address, its
-/// network reach ceiling, the body and what to call once, as [`set_poster`] installs it.
-pub type Poster = Box<dyn Fn(String, crate::address::Reach, String, FetchedDone) + Send + Sync>;
+/// The content types a POST may send (#3885): what web APIs take a request body as, and what a
+/// browser sends with no more than CORS already allows for these.
+pub const POST_TYPES: [&str; 4] = ["application/json", "application/xml", "text/xml", "application/x-www-form-urlencoded"];
+
+/// What a POST sends and how much of its answer is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Post {
+    pub body: String,
+    /// One of [`POST_TYPES`].
+    pub content_type: &'static str,
+    /// The most of the answer read: a larger one is refused.
+    pub max: usize,
+}
+
+impl Post {
+    /// A JSON document, its answer read within [`MAX_BYTES`].
+    pub fn json(body: String) -> Post {
+        Post { body, content_type: POST_TYPES[0], max: MAX_BYTES }
+    }
+
+    /// The `Accept` header: JSON for a JSON request, as before, any type for the others.
+    pub fn accept(&self) -> &'static str {
+        if self.content_type == POST_TYPES[0] { POST_TYPES[0] } else { "*/*" }
+    }
+}
+
+/// How a request body is POSTed and its answer read (the browser's `fetch`): the address, its
+/// network reach ceiling, what to send and what to call once, as [`set_poster`] installs it.
+pub type Poster = Box<dyn Fn(String, crate::address::Reach, Post, FetchedDone) + Send + Sync>;
 
 fn poster() -> &'static Mutex<Option<Arc<Poster>>> {
     static P: OnceLock<Mutex<Option<Arc<Poster>>>> = OnceLock::new();
     P.get_or_init(Mutex::default)
 }
 
-/// Replaces how JSON documents are POSTed (the browser's `fetch`). `done` must be called once,
-/// with at most [`MAX_BYTES`] of the answer, and an error status as `HTTP <status>`.
-pub fn set_poster(f: impl Fn(String, crate::address::Reach, String, Done) + Send + Sync + 'static) {
-    set_poster_with_origin(move |url, ceiling, body, done| {
+/// Replaces how request bodies are POSTed (the browser's `fetch`). `done` must be called once,
+/// with at most the [`Post::max`] bytes of the answer, and an error status as `HTTP <status>`.
+pub fn set_poster(f: impl Fn(String, crate::address::Reach, Post, Done) + Send + Sync + 'static) {
+    set_poster_with_origin(move |url, ceiling, post, done| {
         let origin = crate::address::Origin::named(&url).narrow_reach(ceiling);
-        f(url, ceiling, body, Box::new(move |r| done(r.map(|bytes| Fetched { validators: Default::default(), bytes, origin }))));
+        f(url, ceiling, post, Box::new(move |r| done(r.map(|bytes| Fetched { validators: Default::default(), bytes, origin }))));
     });
 }
 
 /// Installs a POST transport that reports its effective origin and observed reach.
-pub fn set_poster_with_origin(f: impl Fn(String, crate::address::Reach, String, FetchedDone) + Send + Sync + 'static) {
+pub fn set_poster_with_origin(f: impl Fn(String, crate::address::Reach, Post, FetchedDone) + Send + Sync + 'static) {
     *poster().lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Box::new(f)));
 }
 
@@ -2186,6 +2212,11 @@ pub fn post_json_named(url: &str, body: String, done: Done) {
 
 /// POSTs with transport provenance; document-supplied addresses retain public-only reach.
 pub fn post_json_with_origin(url: &str, body: String, public: bool, done: FetchedDone) {
+    post_with_origin(url, Post::json(body), public, done);
+}
+
+/// Like [`post_json_with_origin`], sending `post`'s body as its content type.
+pub fn post_with_origin(url: &str, post: Post, public: bool, done: FetchedDone) {
     let ceiling = if public { crate::address::Reach::Public } else { ceiling_for(url) };
     if let Err(e) = crate::address::check_reach(url, ceiling) {
         done(Err(e));
@@ -2205,9 +2236,19 @@ pub fn post_json_with_origin(url: &str, body: String, public: bool, done: Fetche
     });
     let p = poster().lock().unwrap_or_else(|e| e.into_inner()).clone();
     match p {
-        Some(p) => p(url.to_string(), ceiling, body, done),
-        None => native::post_fetched(url.to_string(), body, ceiling, done),
+        Some(p) => p(url.to_string(), ceiling, post, done),
+        None => native::post_fetched(url.to_string(), post, ceiling, done),
     }
+}
+
+/// Like [`post_with_origin`], waiting for the answer at most `timeout`, to the internet only
+/// unless not `public` (an address the user named, or a test's server on this computer).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn post_blocking_within(url: &str, post: &Post, timeout: std::time::Duration, public: bool) -> Result<Vec<u8>, String> {
+    let ceiling = if public { crate::address::Reach::Public } else { ceiling_for(url) };
+    crate::address::check_reach(url, ceiling)?;
+    let agent = if ceiling == crate::address::Reach::Public { native::public_agent(timeout) } else { native::download_agent(timeout) };
+    native::post_fetched_with(&agent, url, post, ceiling).map(|f| f.bytes)
 }
 
 /// Like [`post_json`], waiting for the answer (at most [`BLOCKING_TIMEOUT`]).
@@ -2229,7 +2270,42 @@ pub fn post_json_named_blocking_with_origin(url: &str, body: &str) -> Result<Fet
     } else {
         native::download_agent(BLOCKING_TIMEOUT)
     };
-    native::post_fetched_with(&agent, url, body, ceiling)
+    native::post_fetched_with(&agent, url, &Post::json(body.to_string()), ceiling)
+}
+
+/// What [`post_named_blocking`] sends.
+#[cfg(not(target_arch = "wasm32"))]
+pub enum Body<'a> {
+    /// A JSON document.
+    Json(&'a str),
+    /// The file at `path` as the multipart form field `field`, under the file name `name`.
+    File { field: &'a str, name: &'a str, path: &'a std::path::Path },
+}
+
+/// What [`post_named_blocking`] got back: the answer (at most [`MAX_BYTES`]), and for a file the
+/// SHA-256 of the bytes sent.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct Posted {
+    pub bytes: Vec<u8>,
+    pub sha256: Option<[u8; 32]>,
+}
+
+/// POSTs `body` to `url`, an address the user named (it may be on their own network, as with
+/// [`post_json_named_blocking_with_origin`]), waiting at most `timeout`. A file goes a piece at a
+/// time with its `Content-Length` set up front, so it is never held whole: its SHA-256 is computed
+/// as it goes, each piece counts towards the run's progress, and the run's Cancel
+/// ([`rustgis_data::progress`]) stops it between pieces; a write the server takes nothing of for a
+/// minute ends it, and so does an answer whose body takes more than a minute after its head. A
+/// login bound to `url` is sent only to its connection's origin, and a redirect isn't followed. An
+/// error status keeps the start of the server's answer (`http status: 422: …`), unless the answer
+/// repeats what the request carried.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn post_named_blocking(url: &str, body: Body<'_>, timeout: std::time::Duration) -> Result<Posted, String> {
+    let ceiling = ceiling_for(url);
+    crate::address::check_reach(url, ceiling)?;
+    let agent = if ceiling == crate::address::Reach::Public { native::public_agent(timeout) } else { native::download_agent(timeout) };
+    native::post_body_with(&agent, url, body, ceiling)
 }
 
 /// What a `HEAD` request says of a file before any of it is read: the length of its TIFF header
@@ -2749,10 +2825,12 @@ mod native {
     /// Requests waiting beyond this many are dropped, oldest first: the view moved on.
     const QUEUE: usize = 512;
 
+    use rustgis_data::open_guard::{Guard, with_guard};
+
     struct Jobs {
-        /// Waiting, oldest first: the address, its server, callback, initiating owner, and the statuses
-        /// whose failures the caller expects.
-        waiting: Vec<(String, String, FetchedDone, Capture, &'static [u16], Option<super::Still>, Reach)>,
+        /// Waiting, oldest first: the address, its server, callback, initiating owner, the statuses
+        /// whose failures the caller expects, and the open guard of the run that asked (#4005).
+        waiting: Vec<(String, String, FetchedDone, Capture, &'static [u16], Option<super::Still>, Reach, Option<Guard>)>,
         /// Fetches under way, by server.
         active: HashMap<String, usize>,
     }
@@ -2821,13 +2899,13 @@ mod native {
         let dropped = {
             let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
             let host = host(&url);
-            jobs.waiting.push((url, host, done, capture, omit, super::current_still(), ceiling));
+            jobs.waiting.push((url, host, done, capture, omit, super::current_still(), ceiling, rustgis_data::open_guard::current()));
             (jobs.waiting.len() > QUEUE).then(|| jobs.waiting.remove(0))
         };
         // Every worker may be waiting for a server at its cap, and only some can take this one.
         q.ready.notify_all();
         // Answered once the queue is unlocked: `done` takes the cache's lock and wakes the app.
-        if let Some((_, _, done, _, _, _, _)) = dropped {
+        if let Some((_, _, done, _, _, _, _, _)) = dropped {
             done(Err(DROPPED.into()));
         }
     }
@@ -3358,8 +3436,8 @@ mod native {
             .map_err(|failure| if carried_login { crate::logins::scrub_error(&failure.message) } else { failure.message })
     }
 
-    /// POSTs a JSON document on a thread of its own.
-    pub(super) fn post_fetched(url: String, body: String, ceiling: Reach, done: FetchedDone) {
+    /// POSTs a request body on a thread of its own.
+    pub(super) fn post_fetched(url: String, post: super::Post, ceiling: Reach, done: FetchedDone) {
         let capture = Capture::current();
         let still = super::current_still();
         answer_on_own_thread(done, Err, move |done| {
@@ -3367,7 +3445,7 @@ mod native {
                 let _scope = capture.enter();
                 let timeout = std::time::Duration::from_secs(60);
                 let agent = if ceiling == Reach::Public { public_agent(timeout) } else { download_agent(timeout) };
-                done(super::check_current().and_then(|_| post_fetched_with(&agent, &url, &body, ceiling)));
+                done(super::check_current().and_then(|_| post_fetched_with(&agent, &url, &post, ceiling)));
             });
         });
     }
@@ -3380,10 +3458,11 @@ mod native {
     }
 
     pub(super) fn post_reached_with(agent: &ureq::Agent, url: &str, body: &str, ceiling: Reach) -> Result<Vec<u8>, String> {
-        post_fetched_with(agent, url, body, ceiling).map(|f| f.bytes)
+        post_fetched_with(agent, url, &super::Post::json(body.to_string()), ceiling).map(|f| f.bytes)
     }
 
-    pub(super) fn post_fetched_with(agent: &ureq::Agent, url: &str, body: &str, ceiling: Reach) -> Result<Fetched, String> {
+    /// POSTs `post`'s body as its content type and reads the answer (at most [`super::Post::max`]).
+    pub(super) fn post_fetched_with(agent: &ureq::Agent, url: &str, post: &super::Post, ceiling: Reach) -> Result<Fetched, String> {
         use std::io::Read;
         let mut diagnostics = super::RequestDiagnostics::new(url, "POST");
         let mut carried_login = false;
@@ -3399,13 +3478,13 @@ mod native {
             carried_login = login.is_some();
             let target = login.as_ref().map_or(prepared.url.as_str(), |a| a.url.as_str());
             crate::address::check_reach(target, ceiling)?;
-            let mut req = agent.post(target).header("Content-Type", "application/json").header("Accept", "application/json");
+            let mut req = agent.post(target).header("Content-Type", post.content_type).header("Accept", post.accept());
             if let Some((name, value)) = login.as_ref().and_then(|a| a.header.as_ref()) {
                 req = req.header(name.as_str(), value.as_str());
             }
             super::check_current()?;
             crate::logins::check(url).map_err(str::to_string)?;
-            let (mut resp, reached) = connected(|| req.send(body)).map_err(unanswered)?;
+            let (mut resp, reached) = connected(|| req.send(post.body.as_str())).map_err(unanswered)?;
             let status = resp.status().as_u16();
             diagnostics.answered(status);
             if !(200..300).contains(&status) {
@@ -3418,13 +3497,13 @@ mod native {
             let mut buf = Vec::new();
             resp.body_mut()
                 .with_config()
-                .limit(MAX_BYTES as u64 + 2)
+                .limit(post.max as u64 + 2)
                 .reader()
-                .take(MAX_BYTES as u64 + 1)
+                .take(post.max as u64 + 1)
                 .read_to_end(&mut buf)
                 .map_err(|e| e.to_string())?;
-            if buf.len() > MAX_BYTES {
-                return Err(format!("larger than {MAX_BYTES} bytes").into());
+            if buf.len() > post.max {
+                return Err(format!("larger than {} bytes", post.max).into());
             }
             crate::logins::check(url).map_err(str::to_string)?;
             let origin = Origin { url: bound, reach: reached.min(ceiling) };
@@ -3434,6 +3513,205 @@ mod native {
             .record(answer)
             .map_err(|failure| if carried_login { crate::logins::scrub_error(&failure.message) } else { failure.message })
     }
+
+    /// [`super::post_named_blocking`] with `agent`.
+    pub(super) fn post_body_with(agent: &ureq::Agent, url: &str, body: super::Body<'_>, ceiling: Reach) -> Result<super::Posted, String> {
+        use std::io::Read;
+        let mut diagnostics = super::RequestDiagnostics::new(url, "POST");
+        let mut carried_login = false;
+        let answer = (|| -> Result<super::Posted, Failure> {
+            crate::logins::check(url).map_err(str::to_string)?;
+            let prepared = crate::s3::prepare(crate::logins::inner(url))?;
+            crate::address::check_reach(&prepared.url, ceiling)?;
+            if prepared.signed {
+                return Err("S3 signed POST requests are not supported.".into());
+            }
+            let bound = crate::logins::inherit(url, &prepared.url);
+            let login = if prepared.anonymous { None } else { crate::logins::apply(&bound)? };
+            carried_login = login.is_some();
+            let mut secrets = Vec::new();
+            remember(&mut secrets, address_secrets(&prepared.url));
+            if let Some(applied) = &login {
+                remember(&mut secrets, applied_secrets(applied));
+                if let Some((_, value)) = &applied.header {
+                    remember(&mut secrets, header_secrets(value));
+                }
+            }
+            let target = login.as_ref().map_or(prepared.url.as_str(), |a| a.url.as_str());
+            crate::address::check_reach(target, ceiling)?;
+            let mut req = agent.post(target).header("Accept", "application/json");
+            if let Some((name, value)) = login.as_ref().and_then(|a| a.header.as_ref()) {
+                req = req.header(name.as_str(), value.as_str());
+            }
+            super::check_current()?;
+            crate::logins::check(url).map_err(str::to_string)?;
+            let (mut resp, sha256) = match body {
+                super::Body::Json(text) => {
+                    let (resp, _) = connected(|| req.header("Content-Type", "application/json").send(text)).map_err(unanswered)?;
+                    (resp, None)
+                }
+                super::Body::File { field, name, path } => {
+                    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let size = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
+                    let boundary = multipart_boundary()?;
+                    let (head, tail) = multipart_frame(&boundary, field, name);
+                    let length = (head.len() as u64).saturating_add(size).saturating_add(tail.len() as u64);
+                    let mut upload = Upload::new(head, file, size, tail);
+                    rustgis_data::progress::begin(usize::try_from(length).unwrap_or(usize::MAX));
+                    let req = req
+                        .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+                        .header("Content-Length", length.to_string())
+                        .config()
+                        .timeout_per_write(Some(UPLOAD_STALL))
+                        .timeout_recv_response(Some(UPLOAD_ANSWER))
+                        .timeout_recv_body(Some(UPLOAD_STALL))
+                        .build();
+                    let sent = connected(|| req.send(ureq::SendBody::from_reader(&mut upload)));
+                    // Stopped by the upload itself (Cancel, a file that changed): said as it was.
+                    if let Some(why) = upload.stopped.take() {
+                        return Err(why.into());
+                    }
+                    // A write the server stopped taking, or an answer it held, given up after Cancel:
+                    // said as Cancel.
+                    if sent.is_err()
+                        && let Err(e) = rustgis_data::progress::check()
+                    {
+                        return Err(e.to_string().into());
+                    }
+                    let (resp, _) = sent.map_err(unanswered)?;
+                    (resp, Some(upload.digest()))
+                }
+            };
+            let status = resp.status().as_u16();
+            diagnostics.answered(status);
+            if (300..400).contains(&status) {
+                return Err(Failure::without_answer(
+                    "",
+                    format!("http status: {status}: a redirect, which isn't followed"),
+                    Reason::Status(status),
+                ));
+            }
+            if !(200..300).contains(&status) {
+                return Err(refused(&mut resp, &secrets));
+            }
+            let mut buf = Vec::new();
+            let read = resp.body_mut().with_config().limit(MAX_BYTES as u64 + 2).reader().take(MAX_BYTES as u64 + 1).read_to_end(&mut buf);
+            if let Err(e) = read {
+                // An answer given up on after Cancel: said as Cancel.
+                return Err(rustgis_data::progress::check().map_or_else(|c| c.to_string(), |()| e.to_string()).into());
+            }
+            if buf.len() > MAX_BYTES {
+                return Err(format!("larger than {MAX_BYTES} bytes").into());
+            }
+            crate::logins::check(url).map_err(str::to_string)?;
+            Ok(super::Posted { bytes: buf, sha256 })
+        })();
+        diagnostics.record(answer).map_err(|failure| {
+            let text = failure.text();
+            if carried_login { crate::logins::scrub_error(&text) } else { text }
+        })
+    }
+
+    /// A multipart boundary no file is likely to hold: 32 random hexadecimal digits.
+    fn multipart_boundary() -> Result<String, String> {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|e| format!("no random numbers for the upload: {e}"))?;
+        Ok(format!("rustgis-{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    }
+
+    /// What goes before and after a file sent as the multipart form field `field` under `name`.
+    /// A quote, backslash or control character can't be in a header's quoted value: each becomes `_`.
+    pub(super) fn multipart_frame(boundary: &str, field: &str, name: &str) -> (Vec<u8>, Vec<u8>) {
+        let quoted = |s: &str| s.chars().map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c }).collect::<String>();
+        let head = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+            quoted(field),
+            quoted(name)
+        );
+        (head.into_bytes(), format!("\r\n--{boundary}--\r\n").into_bytes())
+    }
+
+    /// A file framed as a multipart form, read a piece at a time: what has been sent of it is hashed
+    /// and counted, and Cancel is looked at before each piece.
+    struct Upload {
+        head: std::io::Cursor<Vec<u8>>,
+        file: std::fs::File,
+        /// What is left of the file to send: the size `Content-Length` was given for.
+        left: u64,
+        tail: std::io::Cursor<Vec<u8>>,
+        hash: sha2::Sha256,
+        /// Why it stopped, when it stopped itself rather than the connection failing.
+        stopped: Option<String>,
+    }
+
+    impl Upload {
+        fn new(head: Vec<u8>, file: std::fs::File, size: u64, tail: Vec<u8>) -> Self {
+            use sha2::Digest;
+            Upload {
+                head: std::io::Cursor::new(head),
+                file,
+                left: size,
+                tail: std::io::Cursor::new(tail),
+                hash: sha2::Sha256::new(),
+                stopped: None,
+            }
+        }
+
+        fn digest(self) -> [u8; 32] {
+            use sha2::Digest;
+            self.hash.finalize().into()
+        }
+
+        fn stop(&mut self, why: String) -> std::io::Error {
+            let error = std::io::Error::other(why.clone());
+            self.stopped = Some(why);
+            error
+        }
+    }
+
+    impl std::io::Read for Upload {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            use sha2::Digest;
+            if (self.head.position() as usize) < self.head.get_ref().len() {
+                return self.head.read(buf);
+            }
+            if self.left > 0 {
+                if let Err(e) = rustgis_data::progress::check().map_err(|e| e.to_string()).and_then(|()| super::check_current()) {
+                    return Err(self.stop(e));
+                }
+                let most = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX)).min(UPLOAD_PIECE);
+                let Some(piece) = buf.get_mut(..most) else { return Ok(0) };
+                let n = self.file.read(piece)?;
+                if n == 0 {
+                    return Err(self.stop("the file got shorter while it was sent".into()));
+                }
+                self.hash.update(piece.get(..n).unwrap_or_default());
+                self.left -= n as u64;
+                if let Err(e) = rustgis_data::progress::step(n) {
+                    return Err(self.stop(e.to_string()));
+                }
+                return Ok(n);
+            }
+            self.tail.read(buf)
+        }
+    }
+
+    /// The most of a file read and sent at once.
+    const UPLOAD_PIECE: usize = 64 << 10;
+    /// How long one write of an upload may wait for the server to take more, and how long the body
+    /// of the server's answer, a short JSON document, may take once its head has come. Cancel is
+    /// looked at between pieces and when a wait ends, so a server that stops reading or answering
+    /// holds it this long, not the whole upload's time.
+    #[cfg(not(test))]
+    const UPLOAD_STALL: std::time::Duration = std::time::Duration::from_secs(60);
+    #[cfg(test)]
+    const UPLOAD_STALL: std::time::Duration = std::time::Duration::from_secs(3);
+    /// How long the server may take to answer once it has the whole file: it stores and checks the
+    /// file first. Cancel is looked at when the wait ends.
+    #[cfg(not(test))]
+    const UPLOAD_ANSWER: std::time::Duration = std::time::Duration::from_secs(600);
+    #[cfg(test)]
+    const UPLOAD_ANSWER: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// Downloads on a thread of its own, so a large file doesn't hold up the tiles.
     #[cfg(test)]
@@ -3511,26 +3789,30 @@ mod native {
     fn work() {
         let q = queue();
         loop {
-            let (url, done, host, capture, omit, still, ceiling) = {
+            let (url, done, host, capture, omit, still, ceiling, guard) = {
                 let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
-                    let hosts: Vec<&str> = jobs.waiting.iter().map(|(_, h, _, _, _, _, _)| h.as_str()).collect();
+                    let hosts: Vec<&str> = jobs.waiting.iter().map(|(_, h, _, _, _, _, _, _)| h.as_str()).collect();
                     if let Some(i) = pick(&hosts, &jobs.active) {
-                        let (url, host, done, capture, omit, still, ceiling) = jobs.waiting.remove(i);
+                        let (url, host, done, capture, omit, still, ceiling, guard) = jobs.waiting.remove(i);
                         *jobs.active.entry(host.clone()).or_insert(0) += 1;
-                        break (url, done, host, capture, omit, still, ceiling);
+                        break (url, done, host, capture, omit, still, ceiling, guard);
                     }
                     jobs = q.ready.wait(jobs).unwrap_or_else(|e| e.into_inner());
                 }
             };
             let _scope = capture.enter();
-            let result = super::with_optional_still(still.clone(), || {
-                super::check_current()?;
-                // A file's first read says what a refusing server answered (#3938); later reads and
-                // map tiles keep the status alone, so a server refusing many costs nothing more.
-                let detail = super::first_read(&url);
-                fetch_answer(worker_agent(&url, ceiling), &url, ceiling, detail, omit)
-                    .map_err(|f| if detail { f.text() } else { f.message })
+            // A local file is opened, and its answer read, under the guard of the run that asked:
+            // an agent's admitted read reaches the file it was admitted for only here (#4005).
+            let result = with_guard(guard.clone(), || {
+                super::with_optional_still(still.clone(), || {
+                    super::check_current()?;
+                    // A file's first read says what a refusing server answered (#3938); later reads and
+                    // map tiles keep the status alone, so a server refusing many costs nothing more.
+                    let detail = super::first_read(&url);
+                    fetch_answer(worker_agent(&url, ceiling), &url, ceiling, detail, omit)
+                        .map_err(|f| if detail { f.text() } else { f.message })
+                })
             });
             {
                 let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -3543,7 +3825,7 @@ mod native {
             }
             // A job waiting for this server may go now.
             q.ready.notify_all();
-            super::with_optional_still(still, || done(result));
+            with_guard(guard, || super::with_optional_still(still, || done(result)));
         }
     }
 
@@ -4295,7 +4577,7 @@ mod native {
         download_fetched_within(url, timeout, omit, done);
     }
 
-    pub(super) fn post_fetched(url: String, _body: String, _ceiling: crate::address::Reach, done: FetchedDone) {
+    pub(super) fn post_fetched(url: String, _post: super::Post, _ceiling: crate::address::Reach, done: FetchedDone) {
         done(Err(format!("no browser POST transport for {url}")));
     }
 
@@ -4308,6 +4590,10 @@ mod native {
         done(Err(format!("{path}: the web app reads PMTiles archives from web addresses only")));
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[expect(clippy::unwrap_used, clippy::disallowed_methods, reason = "a failure in a test's own server fails the test, as it should")]
+mod upload_tests;
 
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
@@ -8766,7 +9052,9 @@ Connection: close
         let (base, _) = serve_recorded(vec![answer]);
         let listener = base.trim_start_matches("http://").parse().unwrap();
         let agent = native::fixture_agent(listener, listener, false);
-        let fetched = native::post_fetched_with(&agent, "http://internal.example/search", "{}", crate::address::Reach::Local).unwrap();
+        let fetched =
+            native::post_fetched_with(&agent, "http://internal.example/search", &Post::json("{}".into()), crate::address::Reach::Local)
+                .unwrap();
         assert_eq!(fetched.origin.reach(), crate::address::Reach::Local);
     }
     #[test]

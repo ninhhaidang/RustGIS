@@ -67,7 +67,7 @@ pub fn layers(dir: &Path) -> Result<Vec<String>> {
     let read = |file: &str| -> Result<Vec<u8>> {
         read_file(dir, file)?.ok_or_else(|| DataError::Format(format!("{name}: not a File Geodatabase (no {file})")))
     };
-    Ok(own_tables(catalog(name, &read("a00000001.gdbtable")?, &read("a00000001.gdbtablx")?)?).map(|(_, n, _)| n).collect())
+    Ok(own_tables(catalog(name, &read("a00000001.gdbtable")?, &read("a00000001.gdbtablx")?)?).map(|(_, n, _, _)| n).collect())
 }
 
 /// One file of a geodatabase folder, `None` when it isn't there; one past [`MAX_TABLE_BYTES`] is
@@ -85,21 +85,21 @@ fn read_file(dir: &Path, file: &str) -> Result<Option<Vec<u8>>> {
 /// The tables the catalog lists that hold the geodatabase's data, not its own bookkeeping
 /// (`GDB_…`) nor nothing at all: their number, name and whether they are compressed. What
 /// [`layers`] lists and [`read`] reads (or says it can't).
-fn own_tables(listed: Vec<(u64, String, Option<f64>)>) -> impl Iterator<Item = (u64, String, bool)> {
+fn own_tables(listed: Vec<(u64, String, Option<f64>, usize)>) -> impl Iterator<Item = (u64, String, bool, usize)> {
     listed
         .into_iter()
-        .filter(|(_, n, _)| !n.starts_with("GDB_"))
-        .filter_map(|(row, n, format)| match format {
-            None | Some(0.0) => Some((row, n, false)),
-            Some(1.0) => Some((row, n, true)),
+        .filter(|(_, n, _, _)| !n.starts_with("GDB_"))
+        .filter_map(|(row, n, format, bad)| match format {
+            None | Some(0.0) => Some((row, n, false, bad)),
+            Some(1.0) => Some((row, n, true, bad)),
             _ => None,
         })
         .take(MAX_TABLES)
 }
 
-/// Each table the system catalog lists: its number, name and storage (0: a table of its own;
-/// 1: compressed; 2: none).
-fn catalog(name: &str, t: &[u8], x: &[u8]) -> Result<Vec<(u64, String, Option<f64>)>> {
+/// Each table the system catalog lists: its number, name, storage (0: a table of its own;
+/// 1: compressed; 2: none), and how many characters of its name couldn't be read.
+fn catalog(name: &str, t: &[u8], x: &[u8]) -> Result<Vec<(u64, String, Option<f64>, usize)>> {
     let table = Table::parse(t)?;
     let rows = row_offsets(x)?;
     let format_at = table.field("FileFormat");
@@ -110,10 +110,24 @@ fn catalog(name: &str, t: &[u8], x: &[u8]) -> Result<Vec<(u64, String, Option<f6
         .into_iter()
         .filter_map(|(row, offset)| {
             let values = table.row(t, offset)?;
-            let Some(Value::Text(name)) = values.get(name_at).map(|v| v.value.clone()) else { return None };
-            Some((row, name, format_at.and_then(|i| values.get(i)).and_then(|v| v.value.as_f64())))
+            let cell = values.get(name_at)?;
+            let Value::Text(name) = cell.value.clone() else { return None };
+            Some((row, name, format_at.and_then(|i| values.get(i)).and_then(|v| v.value.as_f64()), cell.bad_chars))
         })
         .collect())
+}
+
+/// That `n` characters of `what` in table `table` couldn't be read, by the table's name (as a note
+/// several tables share is said once by [`read`]).
+fn encoding(table: &str, what: &str, n: usize) -> crate::loss::Note {
+    crate::loss::Note::loss(
+        crate::loss::LossCode::ChangedEncoding,
+        format!(
+            "{}: {} of {what} couldn't be read: replaced or left out",
+            crate::loss::shown(table),
+            if n == 1 { "1 character".to_string() } else { format!("{n} characters") }
+        ),
+    )
 }
 
 /// Reads the feature classes and tables of a geodatabase whose files `open` gives by name
@@ -122,17 +136,19 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
     let t = open("a00000001.gdbtable")?.ok_or_else(|| DataError::Format(format!("{name}: not a File Geodatabase (no system catalog)")))?;
     let x = open("a00000001.gdbtablx")?.ok_or_else(|| DataError::Format(format!("{name}: the system catalog has no row index")))?;
     let listed = catalog(name, &t, &x)?;
-    // The coordinate system codes the item definitions give, by table name.
-    let wkids = listed
+    // What the item definitions say of each table, by its name.
+    let items = listed
         .iter()
-        .find(|(_, n, _)| n == "GDB_Items")
-        .and_then(|(row, _, _)| {
+        .find(|(_, n, _, _)| n == "GDB_Items")
+        .and_then(|(row, _, _, _)| {
             let file = format!("a{row:08x}");
-            Some(wkids(&open(&format!("{file}.gdbtable")).ok()??, &open(&format!("{file}.gdbtablx")).ok()??))
+            Some(items(&open(&format!("{file}.gdbtable")).ok()??, &open(&format!("{file}.gdbtablx")).ok()??))
         })
         .unwrap_or_default();
     let mut out = Read::default();
-    for (row, table_name, compressed) in own_tables(listed) {
+    // The notes each table read may share with others (of its coordinate system).
+    let mut shared: Vec<Vec<crate::loss::Note>> = Vec::new();
+    for (row, table_name, compressed, name_unreadable) in own_tables(listed) {
         if layer.is_some_and(|l| !l.eq_ignore_ascii_case(&table_name)) {
             continue;
         }
@@ -165,10 +181,23 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
             }
         };
         // Items that share the table's name but disagree on the code give none: the WKT decides.
-        let mut codes = wkids.iter().filter(|(n, _)| n.eq_ignore_ascii_case(&table_name)).map(|&(_, c)| c);
+        let defined = || items.iter().filter(|i| i.name.eq_ignore_ascii_case(&table_name));
+        let mut codes = defined().filter_map(|i| i.wkid);
         let wkid = codes.next().filter(|&c| codes.all(|d| d == c));
-        match read_table(&table_name, &t, &x, wkid) {
-            Ok(Some(read)) => out.layers.push(read),
+        // Every field its feature class definitions name (none when they name none), or `None`
+        // with no such definition: a domain or a relationship class of its name isn't one.
+        let measures: Option<Vec<String>> = defined().filter_map(|i| i.measures.clone()).reduce(|mut a, b| {
+            a.extend(b);
+            a
+        });
+        match read_table_sharing(&table_name, &t, &x, wkid, measures.as_deref()) {
+            Ok(Some((ds, mut report, sharing))) => {
+                if name_unreadable > 0 {
+                    report.messages.insert(0, encoding(&table_name, "its name", name_unreadable));
+                }
+                out.layers.push((ds, report));
+                shared.push(sharing);
+            }
             Ok(None) => {}
             Err(e) => out.unread.push((table_name, e.to_string())),
         }
@@ -180,31 +209,50 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
             (None, None) => DataError::Format(format!("{name}: no feature classes or tables")),
         });
     }
-    // A note several layers share is said once.
+    // A note several layers share ([`read_table_sharing`]) is said once. What one table lost is
+    // said for each, by the table's name: two tables can lose as much (and two names can read the
+    // same once replaced).
     let mut said: Vec<crate::loss::Note> = Vec::new();
-    for (_, report) in &mut out.layers {
-        report.messages.retain(|m| !said.contains(m));
-        said.extend(report.messages.iter().cloned());
+    for ((_, report), sharing) in out.layers.iter_mut().zip(&shared) {
+        report.messages.retain(|m| !(sharing.contains(m) && said.contains(m)));
+        said.extend(sharing.iter().cloned());
     }
     Ok(out)
 }
 
-/// The coordinate system code (`LatestWKID`, else `WKID`) of each item `GDB_Items` defines, by
-/// name: the WKT a table holds is Esri's, which names some projections differently.
-fn wkids(t: &[u8], x: &[u8]) -> Vec<(String, u32)> {
+/// What an item `GDB_Items` defines says of it ([`items`]).
+struct Item {
+    name: String,
+    /// Its coordinate system code (`LatestWKID`, else `WKID`): the WKT a table holds is Esri's,
+    /// which names some projections differently.
+    wkid: Option<u32>,
+    /// The fields a feature class keeps its shapes' areas and lengths in (`AreaFieldName`,
+    /// `LengthFieldName`): none for a point class, or for a definition that names neither; `None`
+    /// for an item that isn't a feature class (a domain, a relationship class, a table).
+    measures: Option<Vec<String>>,
+}
+
+/// Each item `GDB_Items` defines.
+fn items(t: &[u8], x: &[u8]) -> Vec<Item> {
     let (Ok(table), Ok(rows)) = (Table::parse(t), row_offsets(x)) else { return Vec::new() };
     let (Some(name_at), Some(def_at)) = (table.field("Name"), table.field("Definition")) else { return Vec::new() };
-    let tag = |xml: &str, tag: &str| -> Option<u32> {
+    let text = |xml: &str, tag: &str| -> Option<String> {
         let open = format!("<{tag}>");
         let start = xml.find(&open)? + open.len();
-        xml.get(start..)?.split('<').next()?.trim().parse().ok()
+        Some(xml.get(start..)?.split('<').next()?.trim().to_string())
     };
     rows.into_iter()
         .filter_map(|(_, offset)| {
             let values = table.row(t, offset)?;
             let Some(Value::Text(name)) = values.get(name_at).map(|v| v.value.clone()) else { return None };
             let Some(Value::Text(def)) = values.get(def_at).map(|v| &v.value) else { return None };
-            Some((name, tag(def, "LatestWKID").or_else(|| tag(def, "WKID"))?))
+            let code = |tag: &str| text(def, tag)?.parse::<u32>().ok();
+            // `<AreaFieldName></AreaFieldName>`, `<AreaFieldName/>` or no tag: a class with no such field.
+            // ArcGIS writes the root `<DEFeatureClassInfo …>`, GDAL `<typens:DEFeatureClassInfo …>`.
+            let measures = def
+                .contains("DEFeatureClassInfo")
+                .then(|| ["AreaFieldName", "LengthFieldName"].iter().filter_map(|tag| text(def, tag)).filter(|n| !n.is_empty()).collect());
+            Some(Item { name, wkid: code("LatestWKID").or_else(|| code("WKID")), measures })
         })
         .collect()
 }
@@ -222,15 +270,7 @@ pub(crate) fn esri_crs(code: Option<u32>, wkt: Option<&str>, report: &mut ReadRe
     use crate::raster::planetary;
     // By its code, unless the WKT is read in its place ([`esri_wkt_over_code`]); else from the WKT.
     let over_code = esri_wkt_over_code(code, wkt);
-    let by_code = if over_code.is_some() {
-        None
-    } else {
-        code.and_then(crs_of_code).and_then(|c| match c.transformer() {
-            Ok(t) if c != Crs::LonLat => Some((Some(c), Some(t))),
-            Ok(_) => Some((None, None)),
-            Err(_) => None,
-        })
-    };
+    let by_code = if over_code.is_some() { None } else { code_crs(code) };
     Ok(match (by_code, wkt) {
         (Some(by_code), _) => {
             // A grid the WKT gives isn't applied by the code, which is said for any code (as for a
@@ -284,6 +324,37 @@ pub(crate) fn esri_crs(code: Option<u32>, wkt: Option<&str>, report: &mut ReadRe
     })
 }
 
+/// The coordinate system `code` gives and its transformer (`None`, `None` for longitude/latitude),
+/// or `None` when it gives none that can be used.
+fn code_crs(code: Option<u32>) -> Option<(Option<Crs>, Option<Transformer>)> {
+    code.and_then(crs_of_code).and_then(|c| match c.transformer() {
+        Ok(t) if c != Crs::LonLat => Some((Some(c), Some(t))),
+        Ok(_) => Some((None, None)),
+        Err(_) => None,
+    })
+}
+
+/// What a note of characters of `wkt` that couldn't be read adds of what placed the layer: where
+/// the code places it and the WKT still parses, that the WKT is read only for what the code
+/// doesn't apply; where the code places it because the replaced characters break the WKT, that
+/// the WKT might have placed it otherwise; where the WKT places it, nothing.
+pub(crate) fn placed_beside(code: Option<u32>, wkt: Option<&str>) -> &'static str {
+    match (placed_by_code(code, wkt), wkt.is_some_and(crate::raster::wkt::parses)) {
+        // No WKT left to have placed it otherwise.
+        (true, false) if wkt.is_none() => "",
+        (true, true) => "; the layer is placed by its code, and the WKT read only for what the code doesn't apply",
+        (true, false) => {
+            "; with them the WKT can't be read, so the layer is placed by its code, and the WKT might have placed it otherwise"
+        }
+        (false, _) => "",
+    }
+}
+
+/// Whether [`esri_crs`] places data by `code` rather than by reading `wkt`.
+pub(crate) fn placed_by_code(code: Option<u32>, wkt: Option<&str>) -> bool {
+    esri_wkt_over_code(code, wkt).is_none() && code_crs(code).is_some()
+}
+
 /// Esri data's `wkt` read in place of its `code`, as a `.prj` is read in place of its own
 /// `AUTHORITY` ([`read_wkt_over_code`](crate::raster::wkt::read_wkt_over_code), which gives the
 /// three cases): when it gives another shift to WGS 84 than an EPSG code's, or is another body's
@@ -320,9 +391,28 @@ pub(crate) fn arcgis_codes(reference: &serde_json::Value) -> impl Iterator<Item 
 }
 
 /// One table as a dataset: `None` for a table with no rows and no fields worth showing. `wkid` is
-/// its coordinate system's code, when the item definitions give one.
+/// its coordinate system's code, when the item definitions give one; `measures` the fields its
+/// definition names for its shapes' areas and lengths (none when it names none), or `None` when
+/// the table has no feature class definition.
 /// Reads a table and its row index, keeping typed attributes and reporting invalid or rounded dates.
-fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Option<(Dataset, ReadReport)>> {
+#[cfg(test)]
+fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>, measures: Option<&[String]>) -> Result<Option<(Dataset, ReadReport)>> {
+    Ok(read_table_sharing(name, t, x, wkid, measures)?.map(|(ds, report, _)| (ds, report)))
+}
+
+/// One table as a dataset, as [`read`] reads each (`None` for a table with no rows and no fields
+/// worth showing), and the notes of its report it may share with other tables: what reading its
+/// coordinate system says, and how multipatches are drawn. Every other note is the table's own,
+/// said by its name.
+fn read_table_sharing(
+    name: &str,
+    t: &[u8],
+    x: &[u8],
+    wkid: Option<u32>,
+    measures: Option<&[String]>,
+) -> Result<Option<(Dataset, ReadReport, Vec<crate::loss::Note>)>> {
+    // The layer keeps its name as read; the notices show it with its control characters escaped.
+    let (layer_name, name) = (name, &crate::loss::shown(name));
     let table = Table::parse(t)?;
     let rows = row_offsets(x)?;
     let mut report = ReadReport::default();
@@ -335,15 +425,41 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
         Shape::Other(code) => return Err(DataError::Unsupported(format!("geometry type {code}"))),
     };
     let wkt = table.geometry.as_ref().map(|g| g.wkt.as_str()).filter(|w| !w.is_empty() && !w.starts_with('{'));
-    let (crs, to_lonlat) = esri_crs(wkid.filter(|_| table.geometry.is_some()), wkt, &mut report)?;
+    let code = wkid.filter(|_| table.geometry.is_some());
+    // What of the kept geometry field's WKT couldn't be read is said whenever it has WKT: where
+    // the code places the layer, the WKT is still read for the shifts and grids it gives that the
+    // code doesn't apply, which what it lost could hide.
+    let wkt_unreadable = table.geometry.as_ref().map_or(0, |g| g.wkt_unreadable);
+    // A GUID-style reference (`{...}`) is no WKT: nothing it lost could place the layer.
+    if wkt_unreadable > 0 && !table.geometry.as_ref().is_some_and(|g| g.wkt.starts_with('{')) {
+        let mut note = encoding(name, "its coordinate system (WKT)", wkt_unreadable);
+        note.text.push_str(placed_beside(code, wkt));
+        report.messages.push(note);
+    }
+    let crs_from = report.messages.len();
+    let (crs, to_lonlat) = esri_crs(code, wkt, &mut report)?;
+    let mut sharing: Vec<crate::loss::Note> = report.messages.iter().skip(crs_from).cloned().collect();
     // The attribute fields: every field but the geometry, and the object ID first.
     let mut fields: Vec<Field> = Vec::new();
     let mut columns: Vec<usize> = Vec::new();
+    let mut unreadable = 0;
     // The table's own geometry is its first geometry field; the fields with no type of ours are
     // left out, and said below.
     let geometry_at = table.fields.iter().position(|f| f.kind == Kind::Geometry);
     let mut left_out: Vec<(String, String)> = Vec::new();
+    // A polygon or line class's area and length (#4170), which the geodatabase keeps for each
+    // shape as stored and RustGIS would leave as they were once a shape changes: the fields its
+    // definition names, or, for a table with no definition, 64-bit Doubles of the default names.
+    let measured = |n: &str| match measures {
+        Some(names) => names.iter().any(|m| m.eq_ignore_ascii_case(n)),
+        None => ["Shape_Area", "Shape_Length"].iter().any(|m| m.eq_ignore_ascii_case(n)),
+    };
+    let mut shape_measures: Vec<&str> = Vec::new();
     for (i, f) in table.fields.iter().enumerate() {
+        // What of the names and aliases couldn't be read is said, kept or not (not the geometry field's).
+        if Some(i) != geometry_at {
+            unreadable += f.name_unreadable + f.alias_unreadable;
+        }
         let ty = match f.kind {
             Kind::Geometry if Some(i) == geometry_at => continue,
             // A raster field is never read here (`Table::parse` refuses the table), but a kind that
@@ -366,9 +482,20 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
             Kind::DateOnly => FieldType::Date,
             Kind::Text | Kind::Xml | Kind::Guid | Kind::GlobalId | Kind::TimeOnly => FieldType::Text,
         };
+        if ty == FieldType::Double
+            && matches!(layer_type, GeometryType::Polygon | GeometryType::Polyline)
+            && measured(&f.name)
+            && (measures.is_some() || f.kind == Kind::Float64)
+        {
+            shape_measures.push(&f.name);
+            continue;
+        }
         let alias = (!f.alias.is_empty() && f.alias != f.name).then(|| f.alias.clone());
         fields.push(Field { name: f.name.clone(), ty, alias });
         columns.push(i);
+    }
+    if unreadable > 0 {
+        report.messages.push(encoding(name, "its field names or aliases", unreadable));
     }
     // Said by the table's name, as another table with the same fields says it too.
     if let Some(note) = crate::source::columns_note(
@@ -376,6 +503,17 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
         ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"],
     ) {
         report.messages.push(note.map_text(|text| format!("{name}: {text}")));
+    }
+    if !shape_measures.is_empty() {
+        let (were, describe, them) =
+            if shape_measures.len() == 1 { ("was", "it describes", "it") } else { ("were", "they describe", "them") };
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedShapeMeasure,
+            format!(
+                "{name}: {} {were} left out: {describe} the source geometry, and RustGIS doesn't keep {them} in step when shapes change; Calculate Geometry adds areas and lengths for the shapes as they are",
+                shape_measures.join(" and ")
+            ),
+        ));
     }
     let patches = table.shape == Shape::Multipatch;
     // A multipatch's lowest and highest Z, and the difference (what an extrusion stands it up by),
@@ -396,7 +534,7 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
     if rows.is_empty() && fields.is_empty() {
         return Ok(None);
     }
-    let mut ds = Dataset::new(name, layer_type, fields);
+    let mut ds = Dataset::new(layer_name, layer_type, fields);
     // A multipatch's heights are kept as fields and noted below; its measures aren't.
     let zm = table.geometry.is_some() && (table.has_m || (table.has_z && table.shape != Shape::Multipatch));
     ds.crs = crs;
@@ -411,9 +549,13 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
     let mut no_footprint = 0usize;
     // Shapes decoded, a multipatch's too (its M values go even when it has no footprint).
     let mut decoded = 0usize;
+    // Multipatches drawn as a footprint or the outline of their points.
+    let mut drawn_flat = 0usize;
     let mut bad_geometries = 0usize;
     let mut unread_dates = Vec::new();
     let mut rounded_dates = Vec::new();
+    // Characters of the text values kept that couldn't be read.
+    let mut bad_text = 0usize;
     let mut budget = MAX_TABLE_FACES;
     for (row, offset) in rows {
         crate::progress::step(1)?;
@@ -429,6 +571,7 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
             if values.get(c).is_some_and(|v| v.rounded_date) {
                 crate::source::unread_date(&mut rounded_dates, k);
             }
+            bad_text += values.get(c).map_or(0, |v| v.bad_chars);
             attrs.push(match table.fields.get(c).map(|f| f.kind) {
                 Some(Kind::ObjectId) => Value::Int(i64::try_from(row).unwrap_or(i64::MAX)),
                 // Taken, not cloned: each column is read once, and the geometry's blob stays.
@@ -452,6 +595,7 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
                     wall_hulls += usize::from(patch.hull == Some(Hull::NoFaces));
                     unmerged += usize::from(patch.hull == Some(Hull::Unmerged));
                     no_footprint += usize::from(patch.footprint.is_none() && patch.has_points);
+                    drawn_flat += usize::from(patch.footprint.is_some());
                     geometry = patch.footprint;
                 }
                 Ok(Decoded::Empty) => {}
@@ -474,53 +618,72 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
         }
         ds.push_next(geometry, attrs);
     }
+    if bad_text > 0 {
+        report.messages.push(encoding(name, "its text values", bad_text));
+    }
     report.rounded_dates = crate::source::rounded_serials_note(&ds.fields, &rounded_dates);
-    report.messages.extend(report.rounded_dates.clone());
+    report.messages.extend(report.rounded_dates.clone().map(|n| n.prefixed(name)));
     report.unread_dates = crate::source::unread_dates_note(&ds.fields, &unread_dates);
-    report.messages.extend(report.unread_dates.clone());
+    report.messages.extend(report.unread_dates.clone().map(|n| n.prefixed(name)));
     if curves > 0 {
         report.messages.push(crate::loss::Note::loss(
             crate::loss::LossCode::ApproximatedCurve,
-            format!("{curves} curved segments are drawn as straight lines"),
+            format!("{name}: {curves} curved segments are drawn as straight lines"),
         ));
     }
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
-        report.messages.extend(crate::io::beyond_lonlat_note("features", beyond, c));
+        report.messages.extend(crate::io::beyond_lonlat_note("features", beyond, c).map(|n| format!("{name}: {n}")));
     }
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
-        report.messages.extend(crate::io::kept_unplaced_note("features", unprojected, placed == 0, c));
+        report.messages.extend(crate::io::kept_unplaced_note("features", unprojected, placed == 0, c).map(|n| format!("{name}: {n}")));
     }
     if zm {
         // The table declares them for every shape.
+        let from = report.messages.len();
         ds.drop_zm(&mut report, decoded);
+        let dropped: Vec<crate::loss::Note> = report.messages.drain(from..).map(|n| n.prefixed(name)).collect();
+        report.messages.extend(dropped);
     }
     if patches {
-        report.messages.push("3D multipatches are drawn as their footprints, with their lowest and highest Z in z_min and z_max, and the difference in height");
+        // A loss only when a multipatch was drawn flat: for a table without one it only says how.
+        let text = "3D multipatches are drawn as their footprints, with their lowest and highest Z in z_min and z_max, and the difference in height";
+        let how = if drawn_flat > 0 {
+            crate::loss::Note::loss(crate::loss::LossCode::ApproximatedMultipatch, text.to_string())
+        } else {
+            crate::loss::Note::from(text)
+        };
+        sharing.push(how.clone());
+        report.messages.push(how);
     }
     if no_footprint > 0 {
-        report.messages.push(format!(
-            "{no_footprint} multipatches have no footprint (their points don't outline an area: fewer than three, all on one line, or not finite numbers): they are kept without geometry"
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedGeometry,
+            format!("{name}: {no_footprint} multipatches have no footprint (their points don't outline an area: fewer than three, all on one line, or not finite numbers): they are kept without geometry"),
         ));
     }
     if wall_hulls > 0 {
-        report.messages.push(format!("{wall_hulls} multipatches with no faces seen from above are drawn as the outline of their points"));
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::ApproximatedMultipatch,
+            format!("{name}: {wall_hulls} multipatches with no faces seen from above are drawn as the outline of their points"),
+        ));
     }
     if unmerged > 0 {
-        report.messages.push(if cfg!(target_arch = "wasm32") {
-            format!("{unmerged} multipatches are drawn as the outline of their points (the desktop app draws their footprints)")
+        let text = if cfg!(target_arch = "wasm32") {
+            format!("{name}: {unmerged} multipatches are drawn as the outline of their points (the desktop app draws their footprints)")
         } else {
-            format!("{unmerged} multipatches whose faces couldn't be merged are drawn as the outline of their points")
-        });
+            format!("{name}: {unmerged} multipatches whose faces couldn't be merged are drawn as the outline of their points")
+        };
+        report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::ApproximatedMultipatch, text));
     }
     if bad_geometries > 0 {
         let what = if bad_geometries == 1 {
-            "1 feature had an unreadable or non-finite geometry and is kept without geometry".to_string()
+            format!("{name}: 1 feature had an unreadable or non-finite geometry and is kept without geometry")
         } else {
-            format!("{bad_geometries} features had unreadable or non-finite geometries and are kept without geometry")
+            format!("{name}: {bad_geometries} features had unreadable or non-finite geometries and are kept without geometry")
         };
         report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedGeometry, what));
     }
-    Ok(Some((ds, report)))
+    Ok(Some((ds, report, sharing)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -613,9 +776,17 @@ impl<'a> Cur<'a> {
     }
 }
 
-fn utf16(b: &[u8]) -> String {
-    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-    String::from_utf16_lossy(&units)
+/// UTF-8 text, and how many runs of bytes that aren't UTF-8 were each replaced (U+FFFD).
+pub(crate) fn utf8_text(b: &[u8]) -> (String, usize) {
+    let (mut text, mut bad) = (String::with_capacity(b.len()), 0);
+    for chunk in b.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push(char::REPLACEMENT_CHARACTER);
+            bad += 1;
+        }
+    }
+    (text, bad)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -675,12 +846,17 @@ struct FieldDef {
     kind: Kind,
     /// Its bit in each row's null flags, for a field that can be null.
     null_bit: Option<usize>,
+    /// Characters of its name and of its alias that couldn't be read.
+    name_unreadable: usize,
+    alias_unreadable: usize,
 }
 
 /// How a geometry field's coordinates are stored.
 #[derive(Clone, Debug)]
 struct GeomDef {
     wkt: String,
+    /// Characters of `wkt` that couldn't be read.
+    wkt_unreadable: usize,
     x0: f64,
     y0: f64,
     xy_scale: f64,
@@ -718,6 +894,8 @@ struct Table {
 struct Cell<'a> {
     /// A stored, non-null date was invalid; the table read counts it by field.
     invalid_date: bool,
+    /// Characters of a text value that couldn't be read (replaced).
+    bad_chars: usize,
     rounded_date: bool,
     value: Value,
     blob: Option<&'a [u8]>,
@@ -750,9 +928,9 @@ impl Table {
         for _ in 0..count {
             let field = (|| -> Option<(FieldDef, Option<GeomDef>)> {
                 let n = usize::from(c.u8()?);
-                let name = utf16(c.bytes(n * 2)?);
+                let (name, name_unreadable) = crate::io::utf16_text(c.bytes(n * 2)?, false);
                 let n = usize::from(c.u8()?);
-                let alias = utf16(c.bytes(n * 2)?);
+                let (alias, alias_unreadable) = crate::io::utf16_text(c.bytes(n * 2)?, false);
                 let code = c.u8()?;
                 let kind = Kind::of(code)?;
                 let mut geom = None;
@@ -774,7 +952,8 @@ impl Table {
                         c.skip(1)?;
                         let flag = c.u8()?;
                         let n = usize::try_from(c.i16()?).ok()?;
-                        let wkt = utf16(c.bytes(n)?);
+                        // Counted apart: said only if the WKT is what places the layer.
+                        let (wkt, wkt_unreadable) = crate::io::utf16_text(c.bytes(n)?, false);
                         let g = c.u8()?;
                         let (z, m) = (g & 2 != 0, g & 4 != 0);
                         let (x0, y0, xy_scale) = (c.f64()?, c.f64()?, c.f64()?);
@@ -798,7 +977,7 @@ impl Table {
                         if !usable(xy_scale) || !x0.is_finite() || !y0.is_finite() || (z && (!usable(z_scale) || !z0.is_finite())) {
                             return None;
                         }
-                        geom = Some(GeomDef { wkt, x0, y0, xy_scale, z0, z_scale });
+                        geom = Some(GeomDef { wkt, wkt_unreadable, x0, y0, xy_scale, z0, z_scale });
                         flag
                     }
                     Kind::Binary | Kind::Guid | Kind::GlobalId | Kind::Xml => {
@@ -818,7 +997,8 @@ impl Table {
                     }
                 };
                 let nullable = kind != Kind::ObjectId && flag & 1 != 0;
-                Some((FieldDef { name, alias, kind, null_bit: nullable.then_some(0) }, geom))
+                let def = FieldDef { name, alias, kind, null_bit: nullable.then_some(0), name_unreadable, alias_unreadable };
+                Some((def, geom))
             })();
             let Some((f, g)) = field else {
                 return Err(DataError::Unsupported("a field this reader doesn't know (a raster field?)".into()));
@@ -855,11 +1035,13 @@ impl Table {
         for f in &self.fields {
             let null = f.null_bit.is_some_and(|bit| nulls.get(bit / 8).is_some_and(|b| b >> (bit % 8) & 1 == 1));
             if null || f.kind == Kind::ObjectId {
-                out.push(Cell { value: Value::Null, blob: None, invalid_date: false, rounded_date: false });
+                out.push(Cell { value: Value::Null, blob: None, invalid_date: false, rounded_date: false, bad_chars: 0 });
                 continue;
             }
-            let text = |b: &[u8]| if self.utf8 { String::from_utf8_lossy(b).into_owned() } else { utf16(b) };
-            let cell = |value: Value| Cell { value, blob: None, invalid_date: false, rounded_date: false };
+            // Text and how many of its characters couldn't be read: UTF-16, or UTF-8 in a table
+            // that says so.
+            let text = |b: &[u8]| if self.utf8 { utf8_text(b) } else { crate::io::utf16_text(b, false) };
+            let cell = |value: Value| Cell { value, blob: None, invalid_date: false, rounded_date: false, bad_chars: 0 };
             let date_cell = |days: f64, offset: Option<i16>, only: bool| {
                 let (value, rounded) = gdb_datetime(days, offset);
                 let value = match value {
@@ -869,7 +1051,7 @@ impl Table {
                 };
                 // A date-only field rejects a supplied time, even one rounding to midnight.
                 let rounded_date = rounded && !only && !value.is_null();
-                Cell { invalid_date: value.is_null(), rounded_date, value, blob: None }
+                Cell { invalid_date: value.is_null(), rounded_date, value, blob: None, bad_chars: 0 }
             };
             out.push(match f.kind {
                 Kind::Int16 => cell(Value::Int(i64::from(c.i16()?))),
@@ -879,7 +1061,8 @@ impl Table {
                 Kind::Float64 => cell(float(c.f64()?)),
                 Kind::Text | Kind::Xml => {
                     let n = usize::try_from(c.varuint()?).ok()?;
-                    cell(Value::Text(text(c.bytes(n)?)))
+                    let (value, bad_chars) = text(c.bytes(n)?);
+                    Cell { bad_chars, ..cell(Value::Text(value)) }
                 }
                 Kind::Date => date_cell(c.f64()?, None, false),
                 Kind::DateOnly => date_cell(c.f64()?, None, true),
@@ -892,7 +1075,7 @@ impl Table {
                 Kind::Guid | Kind::GlobalId => cell(Value::Text(guid(c.bytes(16)?))),
                 Kind::Geometry => {
                     let n = usize::try_from(c.varuint()?).ok()?;
-                    Cell { value: Value::Null, blob: Some(c.bytes(n)?), invalid_date: false, rounded_date: false }
+                    Cell { value: Value::Null, blob: Some(c.bytes(n)?), invalid_date: false, rounded_date: false, bad_chars: 0 }
                 }
                 Kind::Binary => {
                     let n = usize::try_from(c.varuint()?).ok()?;

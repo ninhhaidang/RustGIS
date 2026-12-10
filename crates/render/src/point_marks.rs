@@ -181,11 +181,19 @@ pub(crate) fn turned_reach(shape: rustgis_map::Marker) -> f32 {
 /// How far from the point (points) any of the marks reaches, for culling: a mark's offset and its
 /// size (a character as far as its outline; a mark with an angle of its own as far as its corners).
 pub(crate) fn reach(sym: &Symbol, strokes: &[LineStroke]) -> f32 {
+    reach_turned(sym, strokes, 0.0)
+}
+
+/// [`reach`] of marks drawn turned by `turn` (degrees) as a whole: a mark turned off the square
+/// reaches as far as its corners.
+pub(crate) fn reach_turned(sym: &Symbol, strokes: &[LineStroke], turn: f32) -> f32 {
     marks(sym, strokes)
         .iter()
         .map(|m| {
             let extent = match m.shape {
-                LineMark::Marker(shape) if m.angle % 90.0 != 0.0 => crate::marker_reach(shape).max(turned_reach(shape)),
+                LineMark::Marker(shape) if (m.angle + if m.turns { turn } else { 0.0 }) % 90.0 != 0.0 => {
+                    crate::marker_reach(shape).max(turned_reach(shape))
+                }
                 LineMark::Marker(shape) => crate::marker_reach(shape).max(0.6),
                 LineMark::Hash => 0.5,
             };
@@ -244,6 +252,16 @@ mod tests {
         let mut pm = Pixmap::new(100, 100).unwrap();
         crate::canvas::with_canvas(&mut pm, |c| draw(c, 50.0, 50.0, &sym, &fixed, -90.0, None, 1.0));
         assert!(ink(&pm, 50, 70) && !ink(&pm, 70, 50), "its own 90° only");
+        // Culling counts the point's turn: a square turned 45° reaches its corners; one that
+        // doesn't turn, its sides.
+        let big = [mark(Marker::Square, black, 20.0, (0.0, 0.0), 0.0)];
+        assert!(reach_turned(&sym, &big, 45.0) > reach_turned(&sym, &big, 0.0));
+        assert_eq!(reach_turned(&sym, &big, 90.0), reach_turned(&sym, &big, 0.0));
+        let mut still = big;
+        if let Some(m) = &mut still[0].markers {
+            m.rotate = false;
+        }
+        assert_eq!(reach_turned(&sym, &still, 45.0), reach_turned(&sym, &still, 0.0));
         // No strokes: the symbol's marker, turned (a triangle's tip goes from up to right).
         let tri = Symbol { marker: Marker::Triangle, size: 30.0, stroke_width: 0.0, ..Symbol::default_for(GeometryType::Point, 0) };
         let mut pm = Pixmap::new(100, 100).unwrap();

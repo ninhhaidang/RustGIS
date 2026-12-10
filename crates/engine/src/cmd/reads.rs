@@ -64,8 +64,8 @@ pub(super) fn surface_ahead(s: &mut Session, p: &Value, ctx: ReadContext) -> Res
 
 /// A prepared value accessible only while its original admitted command runs.
 pub(crate) struct Ready {
-    pub(super) key: String,
-    pub(super) value: Box<dyn Any + Send>,
+    pub(crate) key: String,
+    pub(crate) value: Box<dyn Any + Send>,
 }
 
 /// What a read gave, together with the command and authority that alone may consume it.
@@ -86,6 +86,37 @@ impl Read {
     pub fn creates_point_layer(&self) -> bool {
         matches!(self.op.op(), CommandOp::Registered {spec, ..} if spec.id == "edit.addPoint")
             && matches!(super::surface::prepared_target(self.ready.as_ref()), Ok(Some(None)))
+    }
+
+    /// Re-prepares a shape-conversion preview on the background queue when its read saw a pending
+    /// image overview that has since landed, preserving the original authorization and owner.
+    /// Returns `Err(Box::new(self))` unchanged when no retry applies.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn retry_shape_conversion(self, s: &mut Session) -> Result<ReadAhead, Box<Self>> {
+        let CommandOp::Registered { spec, params } = self.op.op() else { return Err(Box::new(self)) };
+        if spec.id != "edit.previewShapeConversion"
+            || !crate::shape_conversion::needs_overview_retry(s, self.ready.as_ref(), params)
+            || s.check_delivery(&self.owner).is_err()
+        {
+            return Err(Box::new(self));
+        }
+        let Some(work) = crate::shape_conversion::ahead(s, params) else { return Err(Box::new(self)) };
+        let name = work.name;
+        Ok(ReadAhead {
+            name,
+            op: self.op,
+            owner: self.owner,
+            source: None,
+            work: Some(work),
+            ready: None,
+            identify: None,
+            table: None,
+            preview: None,
+            capture_inputs: s.capture_project_inputs(),
+            room: None,
+            reservation: None,
+            rows: None,
+        })
     }
 }
 
@@ -127,10 +158,15 @@ impl ReadWork {
     /// for the command to take with [`take_beside`]; its own read is taken as before. A Cancel
     /// reaches `beside` as it reaches the first read, through the read's progress checks (Add
     /// Data's style read checks before and after its pictures), and fails the whole read: neither
-    /// lands.
+    /// lands. `beside` opens its files under the open guard of the run that made it, as the read
+    /// does ([`ahead`]): a native raster's style is one of the files its admission checked.
     pub(crate) fn with_beside<B: Send + 'static>(self, beside: impl FnOnce() -> B + Send + 'static) -> Self {
         let ReadWork { name, key, work: Work::Blocking(work) } = self;
-        let work = Box::new(move || Box::new(Beside { inner: work(), beside: Box::new(beside()) }) as Answer);
+        let guard = rustgis_data::open_guard::current();
+        let work = Box::new(move || {
+            let inner = work();
+            Box::new(Beside { inner, beside: Box::new(rustgis_data::open_guard::with_guard(guard, beside)) }) as Answer
+        });
         ReadWork { name, key, work: Work::Blocking(work) }
     }
 }
@@ -213,7 +249,7 @@ impl ReadAhead {
     /// An edit's copy is checked against memory here, with the session's history as it is now and
     /// the copies of edits still running counted (#2431): refused when it can't fit, or with
     /// older history set aside for it, freed on the worker just before it copies. Height-only
-    /// surface reads keep no destination rows and check their current copy when they land.
+    /// surface reads and inline layer calculations check their current memory needs when they land.
     pub fn refresh_table_input(self, s: &mut Session) -> Result<Self, String> {
         self.owner.check()?;
         let mut ahead = self.refresh_input(s)?;
@@ -224,15 +260,15 @@ impl ReadAhead {
     fn make_room(&mut self, s: &mut Session) -> Result<(), String> {
         let CommandOp::Registered { spec, params } = self.op.op() else { return Ok(()) };
         s.reclaim_rooms();
-        // Heights retain no destination rows: measure the current copy only when they land.
-        if self.work.as_ref().is_some_and(|work| super::surface::is_prepared_key(&work.key)) {
+        // Heights retain no destination rows, and a layer calculation uses the selection at landing.
+        if self.work.as_ref().is_some_and(|work| super::surface::is_prepared_key(&work.key)) || is_layer_calculation(spec.id, params) {
             return Ok(());
         }
         let table = s.named_table(spec, params);
         let layer =
             if spec.id == "edit.addPoint" { super::edit::point_target(s, params)? } else { s.layer_id(params).ok().or(s.active_layer) };
         let pending = s.room_pending();
-        let Some(room) = s.room_for_edit(spec.id, spec.mutates, spec.label, layer, table)? else { return Ok(()) };
+        let Some(room) = s.room_for_edit(spec.id, spec.mutates, spec.label, layer, table, params)? else { return Ok(()) };
         if pending && room.count > 0 {
             // One edit's history out at a time, so each goes back in its place.
             s.put_back(&room, true, true);
@@ -373,20 +409,25 @@ pub fn read_ahead(s: &mut Session, command: &str, p: &Value) -> Result<ReadAhead
     s.start_read(command, p)
 }
 
+/// Layer calculations have no worker and use the selection from the live layer at landing.
+pub(crate) fn is_layer_calculation(command: &str, params: &Value) -> bool {
+    command == "edit.calculateField" && params.get("table").is_none_or(Value::is_null)
+}
+
 /// An import of a QGIS project's first part, which the desktop app makes on a thread of its own
 /// before [`read_ahead_scanned`] (`control` stops it): its file read and parsed and the web
 /// addresses its layers name found, so that the window opens their logins and starts the import
 /// without reading the file. Its failure (a file that isn't a project, too large) is the import's.
-/// With `log_inputs` (the session's processing log on: `Session::log`), the files it reads (the
-/// project's, its markers' images) are kept for the import to log as its inputs.
+/// With `capture_inputs`, the files it reads (the project's, its markers' images) go to the
+/// session log or recovery journal.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn scan_import(
     p: &Value,
     control: &std::sync::Arc<rustgis_analysis::control::Control>,
-    log_inputs: bool,
+    capture_inputs: bool,
 ) -> Result<super::qgis::ImportScan, String> {
     let mut scanned = Err(String::new());
-    let capture = log_inputs.then(rustgis_data::provenance::Capture::start);
+    let capture = capture_inputs.then(rustgis_data::provenance::Capture::start);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         rustgis_analysis::run_under("Import QGIS Project", control, || {
             scanned = super::qgis::scan(p);
@@ -472,7 +513,7 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
         identify,
         table,
         preview: None,
-        capture_inputs: s.log.on(),
+        capture_inputs: s.capture_project_inputs(),
         room: None,
         reservation: None,
         rows,
@@ -493,14 +534,18 @@ pub fn archive_target(s: &Session, p: &Value) -> Option<(usize, rustgis_map::Til
     Some((i, tile.clone()))
 }
 
-/// `work` as a read for the command to take under `key`.
+/// `work` as a read for the command to take under `key`, on its thread under the request predicate
+/// and the open guard of the run that made it ([`rustgis_data::open_guard`]).
 pub(crate) fn ahead<T: Send + 'static>(name: &'static str, key: String, work: impl FnOnce() -> T + Send + 'static) -> ReadWork {
     let still = crate::render::rustgis_tiles::cache::current_still();
+    let guard = rustgis_data::open_guard::current();
     ReadWork {
         name,
         key,
         work: Work::Blocking(Box::new(move || {
-            crate::render::rustgis_tiles::cache::with_optional_still(still, || Box::new(work()) as Answer)
+            rustgis_data::open_guard::with_guard(guard, || {
+                crate::render::rustgis_tiles::cache::with_optional_still(still, || Box::new(work()) as Answer)
+            })
         })),
     }
 }
@@ -562,4 +607,22 @@ pub(crate) fn prepared<T: 'static>(read: &Read) -> Option<&T> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn placed_for(s: &Session, key: &str) -> bool {
     s.read_ahead.as_ref().is_some_and(|r| r.key == key)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A read made beside a command's own (a native raster's style, one of the files its
+    /// admission checked) runs under the open guard of the run that made it, as the read does
+    /// (#4005).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_read_beside_runs_under_the_open_guard_of_its_run() {
+        use rustgis_data::open_guard::{Guard, current, with_guard};
+        let guard = Guard::new(Vec::new(), &[], "run it yourself in RustGIS");
+        let made = with_guard(Some(guard), || super::ahead("Add Data", "key".into(), || ()).with_beside(|| current().is_some()));
+        let super::Work::Blocking(work) = made.work;
+        let read = work().downcast::<super::Beside>().unwrap();
+        assert_eq!(read.beside.downcast_ref::<bool>(), Some(&true));
+        assert!(current().is_none());
+    }
 }

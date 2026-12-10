@@ -3,15 +3,21 @@
 //! map (interpolated), as classes (discrete) or as unique values (exact), paletted as unique
 //! values, multiband colour as RGB, hillshade as shaded relief; each with its contrast
 //! enhancement as the stretch, its brightness, contrast and gamma, its resampling, and the values
-//! its transparency and user no-data hide as the mask.
+//! its transparency and user no-data hide as the mask. `singlebandcolordata` (web tile layers and
+//! pre-coloured RGBA rasters) leaves the layer in RustGIS's default look with no note unless its
+//! pipe carries an adjustment RustGIS doesn't draw there.
+
+use std::collections::BTreeMap;
 
 use roxmltree::Node;
 
-use super::{Report, child, color};
+use rustgis_data::loss::LossCode;
+
+use super::{NoteKind, Report, child, color};
 use crate::Rgba;
 use crate::color::{CustomRamp, Ramp, RampKind};
 use crate::raster::{MAX_UNIQUE_VALUES, RasterMask, RasterRenderer, RasterStyle, Resampling, Stretch};
-use crate::symbology::ClassMethod;
+use crate::symbology::{ClassMethod, MAX_LABEL, fmt_num, normalize_label};
 
 /// The most bands a QGIS renderer is read naming (RustGIS's bands are checked against the file
 /// when the style is applied).
@@ -20,11 +26,19 @@ const MAX_BAND: usize = 10_000;
 const MAX_ITEMS: usize = 4096;
 
 /// A raster's style from its layer's `<pipe>` (`node`: a project's `<maplayer>` or a style's
-/// root), or `None` (noted) for a renderer RustGIS has no match for.
+/// root), or `None` (noted, except for `singlebandcolordata`) for a renderer RustGIS has no match
+/// for.
 pub(super) fn read(node: Node, layer: &str, report: &mut Report) -> Option<RasterStyle> {
     let pipe = child(node, "pipe")?;
     let r = child(pipe, "rasterrenderer")?;
     let kind = r.attribute("type").unwrap_or("unknown");
+    // `singlebandcolordata` draws the image's own RGBA colours (web tiles and colour-data
+    // rasters), which is RustGIS's default look: return `None` without noting the renderer,
+    // noting only pipe or renderer adjustments RustGIS doesn't apply there.
+    if kind == "singlebandcolordata" {
+        color_data_notes(node, pipe, r, layer, report);
+        return None;
+    }
     let notes = report.notes.len();
     let style = renderer_style(node, pipe, r, kind, layer, report);
     // A renderer dropped where nothing said why (a band that isn't a band number, a colour map
@@ -33,6 +47,38 @@ pub(super) fn read(node: Node, layer: &str, report: &mut Report) -> Option<Raste
         report.approximated(layer, format!("its raster colouring ({kind} renderer), which RustGIS couldn't read, drawn by its default"));
     }
     style
+}
+
+/// Notes pipe and renderer adjustments on a `singlebandcolordata` layer that aren't applied when
+/// it stays on RustGIS's default drawing (`None` style).
+fn color_data_notes(node: Node, pipe: Node, r: Node, layer: &str, report: &mut Report) {
+    note_alpha_band(r, layer, report);
+    let mut mask = RasterMask::default();
+    transparency(r, &mut mask, layer, report);
+    if !mask.values.is_empty() {
+        report.approximated(layer, "raster transparent pixel values, left out");
+        mask.values.clear();
+    }
+    no_data(node, &mut mask, layer, report);
+    if !mask.values.is_empty() {
+        report.approximated(layer, "raster values set as no data, left out");
+    }
+    if resampling(pipe) != Resampling::Nearest || zoomed_out_smoothing(pipe) {
+        report.approximated(layer, "raster resampling settings, left out");
+    }
+    if brightness_contrast(pipe) != (0.0, 0.0, 1.0) {
+        report.approximated(layer, "raster brightness, contrast and gamma settings, left out");
+    }
+    note_hue_saturation(pipe, layer, report);
+}
+
+/// Whether `pipe` asks for smoothing when zoomed out (the provider's or the resampler's), which
+/// RustGIS never applies: [`resampling`] reads the zoomed-in method only.
+fn zoomed_out_smoothing(pipe: Node) -> bool {
+    let smooth = |m: Option<&str>| m.is_some_and(|m| m != "nearestNeighbour" && !m.is_empty());
+    let provider = child(pipe, "provider").and_then(|p| child(p, "resampling"));
+    provider.is_some_and(|p| p.attribute("enabled") == Some("true") && smooth(p.attribute("zoomedOutResamplingMethod")))
+        || child(pipe, "rasterresampler").is_some_and(|r| smooth(r.attribute("zoomedOutResampler")))
 }
 
 /// [`read`]'s style from the renderer `r` in `pipe`, noting what it drops.
@@ -60,7 +106,8 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
                             let v = e.attribute("value")?.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
                             let c = color(e.attribute("color")?)?;
                             let a = e.attribute("alpha").and_then(|a| a.trim().parse::<u8>().ok()).unwrap_or(c.a());
-                            Some((v, c.with_alpha(a)))
+                            let label = e.attribute("label").and_then(read_label);
+                            Some((v, c.with_alpha(a), label))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -117,39 +164,56 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
             return None;
         }
     };
-    if r.attribute("alphaBand").and_then(|a| a.trim().parse::<i64>().ok()).is_some_and(|a| a > 0) {
-        report.approximated(layer, "a raster band as its transparency, left out");
-    }
+    note_alpha_band(r, layer, report);
     transparency(r, &mut mask, layer, report);
     no_data(node, &mut mask, layer, report);
+    let (brightness, contrast, gamma) = brightness_contrast(pipe);
     let mut style = RasterStyle {
         renderer,
         stretch,
         dra: false,
         resampling: resampling(pipe),
-        brightness: 0.0,
-        contrast: 0.0,
-        gamma: 1.0,
+        brightness,
+        contrast,
+        gamma,
         rotation: 0.0,
         mask,
         curve: Default::default(),
     };
-    if let Some(bc) = child(pipe, "brightnesscontrast") {
-        let num = |k: &str| bc.attribute(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
-        // QGIS's brightness runs -255 to 255, RustGIS's -100 to 100; contrast is -100 to 100 in both.
-        style.brightness = num("brightness").map_or(0.0, |b| (b / 2.55).clamp(-100.0, 100.0));
-        style.contrast = num("contrast").map_or(0.0, |c| c.clamp(-100.0, 100.0));
-        style.gamma = num("gamma").map_or(1.0, |g| g.clamp(0.1, 10.0));
+    note_hue_saturation(pipe, layer, report);
+    style.dra =
+        dynamic(r).is_some() && matches!(style.stretch, Stretch::MinMax | Stretch::PercentClip { .. } | Stretch::StandardDeviation { .. });
+    Some(style)
+}
+
+/// Notes when a raster renderer uses a separate band for transparency.
+fn note_alpha_band(r: Node, layer: &str, report: &mut Report) {
+    if r.attribute("alphaBand").and_then(|a| a.trim().parse::<i64>().ok()).is_some_and(|a| a > 0) {
+        report.approximated(layer, "a raster band as its transparency, left out");
     }
+}
+
+/// Brightness (−100..100), contrast (−100..100) and gamma (0.1..10) from `<brightnesscontrast>`,
+/// or their neutral defaults `(0.0, 0.0, 1.0)` when absent.
+fn brightness_contrast(pipe: Node) -> (f64, f64, f64) {
+    let Some(bc) = child(pipe, "brightnesscontrast") else { return (0.0, 0.0, 1.0) };
+    let num = |k: &str| bc.attribute(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    // QGIS's brightness runs -255 to 255, RustGIS's -100 to 100; contrast is -100 to 100 in both.
+    (
+        num("brightness").map_or(0.0, |b| (b / 2.55).clamp(-100.0, 100.0)),
+        num("contrast").map_or(0.0, |c| c.clamp(-100.0, 100.0)),
+        num("gamma").map_or(1.0, |g| g.clamp(0.1, 10.0)),
+    )
+}
+
+/// Notes when `<huesaturation>` changes saturation, greyscale, colourise or invert.
+fn note_hue_saturation(pipe: Node, layer: &str, report: &mut Report) {
     if let Some(hs) = child(pipe, "huesaturation") {
         let set = |k: &str, off: &str| hs.attribute(k).is_some_and(|v| v.trim() != off);
         if set("saturation", "0") || set("grayscaleMode", "0") || set("colorizeOn", "0") || set("invertColors", "0") {
             report.approximated(layer, "raster hue and saturation settings (saturation, greyscale, colourise, invert), left out");
         }
     }
-    style.dra =
-        dynamic(r).is_some() && matches!(style.stretch, Stretch::MinMax | Stretch::PercentClip { .. } | Stretch::StandardDeviation { .. });
-    Some(style)
 }
 
 /// Black to white (or white to black) as a two-stop ramp: QGIS's grey is the full range, where
@@ -160,11 +224,22 @@ fn grey(black_to_white: bool) -> Option<Ramp> {
     CustomRamp::new("QGIS grey", RampKind::Sequential, vec![(Some(0.0), lo), (Some(1.0), hi)]).ok().map(|c| Ramp::Custom(Box::new(c)))
 }
 
+/// Normalizes a QGIS class label to [`MAX_LABEL`] characters, returning whether text was cut.
+fn read_label(raw: &str) -> Option<(String, bool)> {
+    let clean: String = raw.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cut = trimmed.chars().count() > MAX_LABEL;
+    Some((normalize_label(trimmed), cut))
+}
+
 /// A singleband pseudocolour renderer's colour map: interpolated as a stretch along it, discrete
 /// as classes (a value takes the first entry at or above it, as in QGIS), exact as unique values.
 fn pseudocolor(r: Node, band: usize, mask: &mut RasterMask, layer: &str, report: &mut Report) -> Option<(RasterRenderer, Stretch)> {
     let shader = child(r, "rastershader").and_then(|s| child(s, "colorrampshader"))?;
-    let mut items: Vec<(f64, Rgba)> = shader
+    let mut items: Vec<(f64, Rgba, Option<(String, bool)>)> = shader
         .children()
         .filter(|n| n.has_tag_name("item"))
         .take(MAX_ITEMS)
@@ -172,7 +247,8 @@ fn pseudocolor(r: Node, band: usize, mask: &mut RasterMask, layer: &str, report:
             let v = n.attribute("value")?.trim().parse::<f64>().ok().filter(|v| !v.is_nan())?;
             let c = color(n.attribute("color")?)?;
             let a = n.attribute("alpha").and_then(|a| a.trim().parse::<u8>().ok()).unwrap_or(c.a());
-            Some((v, c.with_alpha(a)))
+            let label = n.attribute("label").and_then(read_label);
+            Some((v, c.with_alpha(a), label))
         })
         .collect();
     items.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -192,15 +268,52 @@ fn pseudocolor(r: Node, band: usize, mask: &mut RasterMask, layer: &str, report:
             // The last entry is often "inf": every value above the one before.
             let breaks: Vec<f64> = items.iter().map(|i| i.0.clamp(f64::from(f32::MIN), f64::from(f32::MAX))).collect();
             let colors = items.iter().map(|i| (None, i.1)).collect();
+            let mut class_labels = BTreeMap::new();
+            let mut cut = 0usize;
+            for (i, (_, _, label)) in items.iter().enumerate() {
+                if let Some((t, was_cut)) = label {
+                    if *was_cut {
+                        cut += 1;
+                    }
+                    class_labels.insert(i, t.clone());
+                }
+            }
+            if cut > 0 {
+                report.lost(
+                    layer,
+                    NoteKind::Approximated,
+                    LossCode::ChangedCut,
+                    format!("{cut} raster class label(s) cut to {MAX_LABEL} characters"),
+                );
+            }
             let ramp = CustomRamp::new("QGIS classes", RampKind::Qualitative, colors).ok()?;
             let classes = breaks.len();
             Some((
-                RasterRenderer::Classify { band, method: ClassMethod::Manual, ramp: Ramp::Custom(Box::new(ramp)), breaks, classes },
+                RasterRenderer::Classify {
+                    band,
+                    method: ClassMethod::Manual,
+                    ramp: Ramp::Custom(Box::new(ramp)),
+                    breaks,
+                    classes,
+                    class_labels,
+                    class_colors: BTreeMap::new(),
+                },
                 Stretch::None,
             ))
         }
         _ => {
-            let finite: Vec<(f64, Rgba)> = items.into_iter().filter(|i| i.0.is_finite()).collect();
+            // Interpolated stretches have no discrete classes to attach custom labels to.
+            // Ignore QGIS's default numeric labels that simply repeat the entry's value.
+            let dropped = items
+                .iter()
+                .filter(|(v, _, label)| {
+                    label.as_ref().is_some_and(|(t, was_cut)| *was_cut || (*t != fmt_num(*v) && t.parse::<f64>().ok() != Some(*v)))
+                })
+                .count();
+            if dropped > 0 {
+                report.skipped(layer, format!("{dropped} interpolated colour ramp label(s) (continuous stretches have no class labels)"));
+            }
+            let finite: Vec<(f64, Rgba)> = items.into_iter().filter(|i| i.0.is_finite()).map(|(v, c, _)| (v, c)).collect();
             let (lo, hi) = (finite.first()?.0, finite.last()?.0);
             let stops: Vec<(Option<f64>, Rgba)> = if hi > lo {
                 finite.iter().map(|(v, c)| (Some(((v - lo) / (hi - lo)).clamp(0.0, 1.0)), *c)).collect()
@@ -217,21 +330,43 @@ fn pseudocolor(r: Node, band: usize, mask: &mut RasterMask, layer: &str, report:
 
 /// A colour per value, at most [`MAX_UNIQUE_VALUES`] (noted past them), sorted as RustGIS looks
 /// them up; the values as the pixels hold them (in f32).
-fn unique(band: usize, mut values: Vec<(f64, Rgba)>, layer: &str, report: &mut Report) -> Option<RasterRenderer> {
-    values.retain(|v| v.0.is_finite());
-    for v in &mut values {
+fn unique(band: usize, mut entries: Vec<(f64, Rgba, Option<(String, bool)>)>, layer: &str, report: &mut Report) -> Option<RasterRenderer> {
+    entries.retain(|v| v.0.is_finite());
+    for v in &mut entries {
         v.0 = f64::from(v.0 as f32);
     }
-    values.sort_by(|a, b| a.0.total_cmp(&b.0));
-    values.dedup_by(|a, b| a.0 == b.0);
-    if values.is_empty() {
+    entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    entries.dedup_by(|a, b| a.0 == b.0);
+    if entries.is_empty() {
         return None;
     }
-    if values.len() > MAX_UNIQUE_VALUES {
+    if entries.len() > MAX_UNIQUE_VALUES {
         report.skipped(layer, format!("raster values past the first {MAX_UNIQUE_VALUES} with a colour of their own"));
-        values.truncate(MAX_UNIQUE_VALUES);
+        entries.truncate(MAX_UNIQUE_VALUES);
     }
-    Some(RasterRenderer::UniqueValues { band, ramp: Ramp::Harbour, values })
+    let mut values = Vec::with_capacity(entries.len());
+    let mut class_labels = BTreeMap::new();
+    let mut cut = 0usize;
+    for (v, c, label) in entries {
+        if let Some((t, was_cut)) = label
+            && t != fmt_num(v)
+        {
+            if was_cut {
+                cut += 1;
+            }
+            class_labels.insert(RasterRenderer::exact_value_key(v), t);
+        }
+        values.push((v, c));
+    }
+    if cut > 0 {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ChangedCut,
+            format!("{cut} raster class label(s) cut to {MAX_LABEL} characters"),
+        );
+    }
+    Some(RasterRenderer::UniqueValues { band, ramp: Ramp::Harbour, values, class_labels })
 }
 
 /// A `<contrastEnhancement>`'s minimum and maximum, when it stretches between them.

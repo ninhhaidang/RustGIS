@@ -241,7 +241,7 @@ impl Inputs for WithRaster<'_> {
         &[]
     }
     fn raster(&self, name: &str) -> Option<RasterInput<'_>> {
-        (name == "dem").then_some(RasterInput { raster: self.1, path: None, embedded: None })
+        (name == "dem").then_some(RasterInput { raster: self.1, path: None, embedded: None, header_only: false })
     }
 }
 

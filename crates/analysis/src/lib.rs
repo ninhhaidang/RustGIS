@@ -48,9 +48,9 @@ pub use density::{
 pub use parallel::scratch_budget;
 pub use parameters::StatisticList;
 pub use tools::{
-    PLAUSIBLE_ELEVATION, SimplifyNotes, TOOLS, find_field_case_insensitive, holds_coordinates, in_its_units, layer_raster_crs,
-    max_buffer_bytes, min_pad, param_applies, past_pole, points_from, points_in, projected_crs, raster_crs, raster_crs_in,
-    simplify_geometry, zonal_bands,
+    DEGREES_HOLD, PLAUSIBLE_ELEVATION, SimplifyNotes, TOOLS, beyond_degrees, find_field_case_insensitive, holds_coordinates, in_its_units,
+    layer_raster_crs, max_buffer_bytes, min_pad, param_applies, past_pole, points_from, points_held_in_degrees, points_in, projected_crs,
+    raster_crs, raster_crs_in, simplify_geometry, zonal_bands,
 };
 
 use rustgis_data::Dataset;
@@ -176,6 +176,10 @@ pub struct RasterInput<'a> {
     pub path: Option<&'a str>,
     /// The file's name and bytes, when it is embedded in the project.
     pub embedded: Option<(&'a str, &'a [u8])>,
+    /// When true, `raster` holds only header metadata for coordinate checks (a preview whose
+    /// overview has not loaded): staging must pass `path` on disk and refuse if missing rather
+    /// than serializing the placeholder grid.
+    pub header_only: bool,
 }
 
 #[derive(Clone, Debug)]

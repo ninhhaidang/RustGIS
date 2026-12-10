@@ -441,7 +441,8 @@ fn read_points<R: Read + Seek + Send + Sync>(mut r: R, name: &str, crs: Option<C
             continue;
         }
         if let Some(t) = &transform {
-            let place = t.to_lonlat(c).filter(|l| l.is_finite());
+            // Counted, not kept: not a missing grid's loss.
+            let place = t.to_lonlat_unnoted(c).filter(|l| l.is_finite());
             match place {
                 None => unplaced += 1,
                 Some(l) if Extent::new(l.x, l.y, l.x, l.y).beyond_lonlat() => beyond += 1,

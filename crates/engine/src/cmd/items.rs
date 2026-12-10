@@ -271,7 +271,7 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"path": "*.rgisgpk"}"#),
         // Layer templates.
         C::new("layer.template", "Layer Template", "Data › Layer Templates", layer_template).roles(&[]).effects(crate::policy::Effects::NONE)
-            .params(r#"{"template": "points"|"lines"|"polygons"|"places"|"routes"|"areas"|"observations", "name"?: string}"#),
+            .params(r#"{"template": "points"|"lines"|"polygons"|"places"|"routes"|"areas"|"observations"|"annotationPoints"|"annotationPolygons", "name"?: string}"#),
         // Tasks.
         C::new("task.new", "New Task", "Analyze › Tasks", |s, p| {
             let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Task");
@@ -506,12 +506,13 @@ pub fn package_text_within(bytes: &[u8], budget: usize) -> Result<String, String
 pub(crate) const MAX_EMBED: u64 = rustgis_data::zip::MAX_TOTAL as u64 / 2;
 
 /// A raster layer with its file embedded (so the copy stands alone), within what's left of
-/// `budget`. A file that doesn't fit stays linked by its path.
+/// `budget`. A file that doesn't fit stays linked by its path, as does one the open guard the
+/// layer kept refuses (#4005).
 pub(crate) fn embed_layer(mut l: Layer, budget: &mut u64) -> Layer {
     if let Some(rl) = &mut l.raster
         && rl.embedded.is_none()
         && let Some(path) = rl.path.clone()
-        && let Ok(bytes) = crate::project::read_file(Path::new(&path), *budget)
+        && let Ok(bytes) = rl.open_guard.with(|| crate::project::read_file(Path::new(&path), *budget))
     {
         *budget -= bytes.len() as u64;
         rl.file_name = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string());
@@ -607,6 +608,9 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             super::tiles::cog_tiles_to_rasters(&mut m);
             for notice in crate::project::label_losses::map_notices(&text, &m, true) {
                 s.notify(notice, false);
+            }
+            for (code, text) in crate::project::label_losses::effect_notices(m.layers.iter()) {
+                s.notify_loss(code, text);
             }
             for notice in crate::project::picture_notices(&m.layers, []) {
                 s.notify_text(notice, false);
@@ -1095,10 +1099,13 @@ fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
 pub(super) fn layer_template(s: &mut Session, p: &Value) -> CmdResult {
     let t = ps(p, "template").ok_or("template is required")?;
     let text = |n: &str| Field::new(n, FieldType::Text);
+    let annotation_fields = || vec![text("name"), text("notes"), text("class")];
     let (gt, title, fields) = match t {
         "points" => (GeometryType::Point, "Points", vec![text("name"), text("notes")]),
         "lines" => (GeometryType::Polyline, "Lines", vec![text("name"), text("notes")]),
         "polygons" => (GeometryType::Polygon, "Polygons", vec![text("name"), text("notes")]),
+        "annotationPoints" => (GeometryType::Point, "Annotations", annotation_fields()),
+        "annotationPolygons" => (GeometryType::Polygon, "Annotations", annotation_fields()),
         "places" => {
             (GeometryType::Point, "Places", vec![text("name"), text("category"), text("address"), Field::new("rating", FieldType::Double)])
         }
@@ -1227,16 +1234,8 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
 /// and tool classifier, including network, reserved and plugin actions, while retaining the
 /// conservative legacy prefix, verb and parameter checks. Undo/redo keep their existing behavior.
 pub(crate) fn touches_files(s: &Session, command: &str, params: &Value) -> bool {
-    use crate::policy::Effect;
     let e = s.registry.get(command).map(|spec| crate::policy::command_effects(spec, params)).unwrap_or(crate::policy::Effects::UNREVIEWED);
-    e.contains(Effect::Files)
-        || e.contains(Effect::Network)
-        || e.contains(Effect::Plugin)
-        || e.contains(Effect::Automation)
-        || e.contains(Effect::Reserved)
-        || e.contains(Effect::Replaces)
-        || e.contains(Effect::Unreviewed)
-        || crate::policy::imported_heuristic(command, params)
+    e.reaches_outside_project() || crate::policy::imported_heuristic(command, params)
 }
 
 /// Parameters without a built-in tool's output layer name, which stays in the session, so a task

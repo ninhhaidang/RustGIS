@@ -1,13 +1,50 @@
 //! Full access still asks before accessing app-managed files or files used to load a plugin.
 
+use super::decide::Held;
 use super::plan::Node;
-use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use crate::cmd::Unlisted;
+use rustgis_data::open_guard::{in_root, resolved};
+use std::path::{Path, PathBuf};
 
-pub(super) fn uses_protected_files(node: &Node, roots: &std::cell::OnceCell<Option<Vec<PathBuf>>>) -> bool {
-    let Some(paths) = &node.file_places else { return true };
-    let Some(roots) = roots.get_or_init(protected_roots) else { return true };
-    paths.iter().any(|path| path.as_os_str().is_empty() || touches_root(path, roots))
+/// What holds a file operation back at Full access, if anything. The path the call names is
+/// checked first, by its spelling and where it leads, whether or not a file is there; another
+/// file found with it (a sidecar) is named by that path, not its own name.
+pub(super) fn held_place<'a>(node: &'a Node, roots: &std::cell::OnceCell<Option<Vec<PathBuf>>>) -> Held<'a> {
+    let listed = node.file_places.as_deref().filter(|paths| !paths.iter().any(|path| path.as_os_str().is_empty()));
+    // Without the roots, a call that names a file isn't told anything about it.
+    let Some(roots) = roots.get_or_init(protected_roots) else {
+        return if listed.is_some() || node.file_given.is_some() { Held::UnknownRoots } else { Held::Unlisted(&node.unlisted) };
+    };
+    // Without a style, Add Data would read these: checked so the refusal doesn't suggest that.
+    let style = match &node.unlisted {
+        Unlisted::Style { files: Some(files), .. } => Some(files.as_slice()),
+        _ => None,
+    };
+    let given = node.file_given.as_deref();
+    let found = |answer: Option<bool>| {
+        given.filter(|path| in_root(path, roots) == answer).map(|path| (path, false)).or_else(|| {
+            let path = listed.or(style).unwrap_or_default().iter().find(|path| in_root(path, roots) == answer)?;
+            Some(given.map_or((path.as_path(), false), |given| (given, given != path)))
+        })
+    };
+    match (found(Some(true)), found(None)) {
+        (Some((path, with)), _) => Held::Protected { path, with },
+        (None, Some((path, with))) => Held::Unresolved { path, with },
+        (None, None) if listed.is_some() => Held::No,
+        (None, None) => Held::Unlisted(&node.unlisted),
+    }
+}
+
+/// The files [`held_place`] checks: the one the call names, those it lists, and, when Add Data
+/// may read a style beside the file, those it reads without one ([`Unlisted::Style`]: a native
+/// raster's companions, its `.qml` among them; not a vector file's style, which isn't listed).
+/// Its run checks them again as it opens them ([`rustgis_data::open_guard`]).
+pub(super) fn bound(node: &Node) -> Vec<PathBuf> {
+    let style = match &node.unlisted {
+        Unlisted::Style { files: Some(files), .. } => files.as_slice(),
+        _ => &[],
+    };
+    node.file_given.iter().chain(node.file_places.iter().flatten()).chain(style).cloned().collect()
 }
 
 fn protected_roots() -> Option<Vec<PathBuf>> {
@@ -26,41 +63,4 @@ fn protected_roots() -> Option<Vec<PathBuf>> {
             roots.push(resolved);
             Some(roots)
         })
-}
-
-/// A path can enter a protected folder and leave again through a link. Check its spelling
-/// as well as the resolved location and its existing ancestors.
-fn touches_root(path: &Path, roots: &[PathBuf]) -> bool {
-    let Ok(absolute) = std::path::absolute(path) else { return true };
-    let under_root = |place: &Path| roots.iter().any(|root| place.starts_with(root));
-    if under_root(&absolute) {
-        return true;
-    }
-    let Some(place) = resolved(&absolute) else { return true };
-    under_root(&place) || absolute.ancestors().skip(1).filter_map(|parent| parent.canonicalize().ok()).any(|parent| under_root(&parent))
-}
-
-/// Resolves existing ancestors and links. A dangling link, an unreadable path, or a missing
-/// component followed by `..` needs a review.
-fn resolved(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    let mut path = absolute.as_path();
-    let mut absent = Vec::new();
-    loop {
-        match path.canonicalize() {
-            Ok(mut known) => {
-                known.extend(absent.into_iter().rev());
-                return Some(known);
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                if std::fs::symlink_metadata(path).is_ok() {
-                    return None;
-                }
-                let Component::Normal(name) = path.components().next_back()? else { return None };
-                absent.push(name);
-                path = path.parent()?;
-            }
-            Err(_) => return None,
-        }
-    }
 }

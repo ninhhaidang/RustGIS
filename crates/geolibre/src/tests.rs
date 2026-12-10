@@ -37,9 +37,9 @@ impl Inputs for Fixture {
     }
     fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
         match layer {
-            "dem" => Some(RasterInput { raster: &self.dem, path: None, embedded: None }),
-            "scan" => Some(RasterInput { raster: &self.scan, path: None, embedded: None }),
-            "embedded" => Some(RasterInput { raster: &self.dem, path: None, embedded: Some(("dem.tif", &self.tiff)) }),
+            "dem" => Some(RasterInput { raster: &self.dem, path: None, embedded: None, header_only: false }),
+            "scan" => Some(RasterInput { raster: &self.scan, path: None, embedded: None, header_only: false }),
+            "embedded" => Some(RasterInput { raster: &self.dem, path: None, embedded: Some(("dem.tif", &self.tiff)), header_only: false }),
             _ => None,
         }
     }
@@ -294,6 +294,101 @@ fn composite_bands_legacy_manifest_selects_and_stages_rasters_in_order() {
     assert_eq!(spec_of(&explicit).unwrap().0.params[0].kind, ParamKind::VectorLayers);
 }
 
+/// The runner's guessed types for three parameters are corrected (#4063), and only while the
+/// manifest still gives the guess.
+#[test]
+fn misread_parameters_get_their_types() {
+    let f = Fixture::new();
+    // The parameters #4063 reports, as `geolibre manifests` 1.8.1 gives them.
+    let pan = json!({"id": "panchromatic_sharpening", "display_name": "Panchromatic Sharpening", "category": "Raster",
+    "defaults": {"output_mode": "packed"},
+    "params": [
+        {"name": "composite", "data_kind": "string", "required": false, "description": "Packed RGB multispectral composite.",
+         "schema": {"kind": "string"}},
+        {"name": "pan", "io_role": "input", "data_kind": "raster", "required": true, "schema": {"kind": "input"}},
+        {"name": "output_mode", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}},
+        {"name": "output", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}}
+    ]});
+    let kinds = |m: &Value| spec_of(m).unwrap().0.params.iter().map(|p| (p.name, p.kind)).collect::<Vec<_>>();
+    assert_eq!(
+        kinds(&pan),
+        [
+            ("composite", ParamKind::RasterLayer),
+            ("pan", ParamKind::RasterLayer),
+            ("output_mode", ParamKind::Choice(&["packed", "bands"])),
+            ("output", ParamKind::Text)
+        ]
+    );
+    let (spec, meta) = spec_of(&pan).unwrap();
+    assert_eq!(spec.params.iter().find(|p| p.name == "output_mode").map(|p| p.default), Some("\"packed\""));
+    // Straight to `prepare_with`, as a run of a registered GeoLibre tool goes: `resolve_params` only
+    // fills its defaults, but checks the choices and checkboxes of a tool it doesn't know.
+    let argv = |params: Value| prepare_with(&spec, &meta, &f, &params).unwrap().argv("/work");
+    // The composite is staged as a layer, and `bands` reaches the runner; one output comes back.
+    let j = prepare_with(&spec, &meta, &f, &json!({"composite": "dem", "pan": "embedded", "output_mode": "bands"})).unwrap();
+    assert_eq!(
+        j.argv("/work"),
+        ["--composite=/work/in0-dem.tif", "--pan=/work/in1-embedded.tif", "--output_mode=bands", "--output=/work/output.tif"]
+    );
+    assert_eq!(j.outputs, [("output.tif".to_string(), "Panchromatic Sharpening".to_string())]);
+    // The default is left to the runner, as for any option.
+    assert_eq!(argv(json!({"pan": "dem", "output_mode": "packed"})), ["--pan=/work/in0-dem.tif", "--output=/work/output.tif"]);
+
+    let clip = json!({"id": "clip_raster_to_polygon", "display_name": "Clip Raster To Polygon", "category": "Raster",
+    "defaults": {"maintain_dimensions": false},
+    "params": [
+        {"name": "input", "io_role": "input", "data_kind": "raster", "required": true, "schema": {"kind": "input"}},
+        {"name": "maintain_dimensions", "io_role": "input", "data_kind": "raster", "required": false,
+         "description": "Preserve original raster dimensions.", "schema": {"kind": "input", "cardinality": "single"}},
+        {"name": "output", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}}
+    ]});
+    let (spec, meta) = spec_of(&clip).unwrap();
+    let field = spec.params.iter().find(|p| p.name == "maintain_dimensions").unwrap();
+    assert_eq!((field.kind, field.default), (ParamKind::Bool, "false"));
+    let flag = |v: Value| {
+        let j = prepare_with(&spec, &meta, &f, &json!({"input": "dem", "maintain_dimensions": v})).unwrap();
+        j.argv("/work").into_iter().filter(|a| a.starts_with("--maintain_dimensions")).collect::<Vec<_>>()
+    };
+    // `true` was refused as a list of layer names; the form sends it as text.
+    assert_eq!(flag(json!(true)), ["--maintain_dimensions=true"]);
+    assert_eq!(flag(json!(" true ")), ["--maintain_dimensions=true"]);
+    // False is the default and null is none: the runner's own default, as for other checkboxes.
+    assert!(flag(json!(false)).is_empty() && flag(json!("false")).is_empty() && flag(Value::Null).is_empty());
+    // Not a boolean: RustGIS passes it as given, as it does every GeoLibre option's value (#406).
+    assert_eq!(flag(json!("yes")), ["--maintain_dimensions=yes"]);
+
+    // A runner that declares a type other than the guess is read as it says.
+    let mut declared = pan.clone();
+    declared["params"][0] = json!({"name": "composite", "io_role": "input", "data_kind": "vector", "schema": {"kind": "input"}});
+    declared["params"][2] = json!({"name": "output_mode", "data_kind": "string", "schema": {"kind": "string"}});
+    assert_eq!(
+        kinds(&declared),
+        [
+            ("composite", ParamKind::VectorLayer),
+            ("pan", ParamKind::RasterLayer),
+            ("output_mode", ParamKind::Text),
+            ("output", ParamKind::Text)
+        ]
+    );
+    let mut declared = clip.clone();
+    declared["params"][1] = json!({"name": "maintain_dimensions", "data_kind": "string", "schema": {"kind": "string"}});
+    assert_eq!(
+        kinds(&declared),
+        [("input", ParamKind::RasterLayer), ("maintain_dimensions", ParamKind::Text), ("output", ParamKind::Text)]
+    );
+    // Another tool's parameters of these names keep the runner's reading.
+    let mut other = pan;
+    other["id"] = json!("other_tool");
+    assert_eq!(kinds(&other), [("composite", ParamKind::Text), ("pan", ParamKind::RasterLayer), ("output", ParamKind::Text)]);
+    assert_eq!(spec_of(&other).unwrap().1.params.iter().filter(|p| p.role == Role::Output).count(), 2);
+    let mut other = clip;
+    other["id"] = json!("other_tool");
+    assert_eq!(
+        kinds(&other),
+        [("input", ParamKind::RasterLayer), ("maintain_dimensions", ParamKind::RasterLayer), ("output", ParamKind::Text)]
+    );
+}
+
 #[test]
 fn composite_bands_runner_preserves_selected_band_order() {
     let Some(mut f) = setup() else { return };
@@ -341,8 +436,8 @@ impl Inputs for TwoLayers {
     }
     fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
         match layer {
-            "A" => Some(RasterInput { raster: &self.a, path: None, embedded: None }),
-            "B" => Some(RasterInput { raster: &self.b, path: None, embedded: None }),
+            "A" => Some(RasterInput { raster: &self.a, path: None, embedded: None, header_only: false }),
+            "B" => Some(RasterInput { raster: &self.b, path: None, embedded: None, header_only: false }),
             _ => None,
         }
     }
@@ -351,6 +446,47 @@ impl Inputs for TwoLayers {
 /// The value in the first cell of each staged input, in the order the runner gets them.
 fn staged_values(job: &Job) -> Vec<f32> {
     job.files.iter().map(|(name, bytes)| rustgis_data::raster::read_bytes(name, bytes).unwrap().bands[0].data[0]).collect()
+}
+
+/// A preview grid whose source file vanished before staging is refused rather than serialized as
+/// a 1×1 NaN placeholder TIFF.
+#[test]
+fn staging_refuses_a_missing_preview_source_instead_of_writing_its_placeholder() {
+    struct VanishedPreview {
+        grid: Raster,
+    }
+    impl Inputs for VanishedPreview {
+        fn dataset(&self, _: &str) -> Option<&Dataset> {
+            None
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &[]
+        }
+        fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
+            (layer == "preview").then_some(RasterInput {
+                raster: &self.grid,
+                path: Some("/no/such/vanished-preview.tif"),
+                embedded: None,
+                header_only: true,
+            })
+        }
+    }
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let grid = Raster::new("grid", 1, 1, vec![vec![f32::NAN]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    let inputs = VanishedPreview { grid };
+    let tf = Crs::LonLat.transformer().unwrap();
+    let mut job = Job {
+        tool: "slope".into(),
+        name: "Slope".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: Vec::new(),
+        crs: Crs::LonLat,
+        notes: Vec::new(),
+    };
+    let error = stage(&inputs, "preview", Data::Raster, &tf, &mut job).unwrap_err();
+    assert!(error.contains("no longer there"), "{error}");
+    assert!(job.files.is_empty(), "placeholder must not be staged as a TIFF");
 }
 
 #[test]
@@ -957,6 +1093,145 @@ fn a_vector_written_into_a_tif_comes_back_as_a_vector() {
     let junk = finish(&job, &[("output.tif".into(), b"not a picture".to_vec())], &[], None);
     assert!(matches!(junk.output, Output::Layers(ref l) if l.is_empty()));
     assert!(junk.messages.iter().any(|m| m.starts_with("Flowpaths:")), "{:?}", junk.messages);
+}
+
+/// A vector output with no features is neither added as a standalone table, which the next
+/// command that wants a layer can't find (#4091: Polygonize giving `{"tables": ["PR"]}` without a
+/// word), nor as a layer whose geometry type would be a guess: it is left out, and said. An empty
+/// table output (`.csv`) is still a table, and a GeoJSON output whose features have no geometry
+/// still comes back as one.
+#[test]
+fn a_vector_output_with_no_features_is_said_and_not_added_as_a_table() {
+    let job = Job {
+        tool: "polygonize".into(),
+        name: "Polygonize".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("output.geojson".into(), "PR".into())],
+        crs: Crs::from_epsg(31983).unwrap(),
+        notes: Vec::new(),
+    };
+    let said = ["Polygonize: the output 'PR' has no features, so no layer is added"];
+    let empty = br#"{"type":"FeatureCollection","features":[]}"#;
+    let r = finish(&job, &[("output.geojson".into(), empty.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
+    assert_eq!(r.messages, said);
+    assert!(r.losses.is_empty(), "{:?}", r.losses);
+    // The same when the tool writes it into the `.tif` it was given (#2762).
+    let tif = Job { outputs: vec![("output.tif".into(), "PR".into())], ..job.clone() };
+    let r = finish(&tif, &[("output.tif".into(), empty.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
+    assert_eq!(r.messages, said);
+    // And in a `.json`, as GeoJSON.
+    let json = Job { outputs: vec![("output.json".into(), "PR".into())], ..job.clone() };
+    let r = finish(&json, &[("output.json".into(), empty.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
+    assert_eq!(r.messages, said);
+    // Features the reader left out (their geometry can't be read) are a loss, said as such, and
+    // the output then has none that could be read.
+    let unreadable =
+        br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":"x"}}]}"#;
+    let r = finish(&job, &[("output.geojson".into(), unreadable.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
+    assert_eq!(r.messages, ["Polygonize: the output 'PR' has no features that could be read, so no layer is added"]);
+    assert!(r.losses.iter().any(|l| l.text.starts_with("PR: 1 features had unreadable geometry")), "{:?}", r.losses);
+    // Features without a geometry are still a table, said by nothing new.
+    let rows = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":null}]}"#;
+    let r = finish(&job, &[("output.geojson".into(), rows.to_vec())], &[], None);
+    assert!(matches!(r.output, Output::Layers(ref l) if matches!(l.first(), Some(OutputLayer::Table(_)))), "{:?}", r.output);
+    assert!(r.messages.iter().all(|m| !m.contains("has no features")), "{:?}", r.messages);
+    // An empty table output is a table with no rows.
+    let csv = Job { outputs: vec![("output.csv".into(), "PR".into())], ..job.clone() };
+    let r = finish(&csv, &[("output.csv".into(), b"n,name\n".to_vec())], &[], None);
+    assert!(
+        matches!(r.output, Output::Layers(ref l) if matches!(l.first(), Some(OutputLayer::Table(t)) if t.features.is_empty())),
+        "{:?}",
+        r.output
+    );
+    assert!(r.messages.iter().all(|m| !m.contains("has no features")), "{:?}", r.messages);
+}
+
+/// A Reproject Vector run asking for `epsg`, in the working system of the issue's data (#4164).
+fn reproject_job(epsg: Value) -> Job {
+    Job {
+        tool: "reproject_vector".into(),
+        name: "Reproject Vector".into(),
+        files: Vec::new(),
+        args: vec![("epsg".into(), Arg::Value(epsg))],
+        outputs: vec![("output.geojson".into(), "points_3035".into())],
+        crs: Crs::from_epsg(32630).unwrap(),
+        notes: Vec::new(),
+    }
+}
+
+/// Two points as the runner writes Reproject Vector's output: longitude/latitude, with no `crs`.
+const REPROJECTED: &[u8] = br#"{"type":"FeatureCollection","features":[
+    {"type":"Feature","properties":{"name":"a"},"geometry":{"type":"Point","coordinates":[-0.3,53.7]}},
+    {"type":"Feature","properties":{"name":"b"},"geometry":{"type":"Point","coordinates":[-0.2,53.75]}}]}"#;
+
+/// The vector layer `job` reads back from `bytes`, with its messages and losses.
+fn reprojected(job: &Job, bytes: &[u8]) -> (Dataset, Vec<String>, Vec<LossMessage>) {
+    let r = finish(job, &[("output.geojson".into(), bytes.to_vec())], &[], None);
+    let Output::Layers(mut layers) = r.output else { panic!("{:?}", r.output) };
+    let Some(OutputLayer::Vector(ds)) = layers.pop() else { panic!("{layers:?}") };
+    (ds, r.messages, r.losses)
+}
+
+/// Reproject Vector's output is held in the system it was asked for (#4164): the runner reprojects
+/// to it, but writes the GeoJSON RustGIS asks for in longitude/latitude, so it came back as a WGS 84
+/// layer that exported as EPSG:4326, without a word.
+#[test]
+fn a_reprojected_vector_output_is_held_in_the_system_asked_for() {
+    let laea = Crs::from_epsg(3035).unwrap();
+    let (ds, messages, losses) = reprojected(&reproject_job(json!(3035)), REPROJECTED);
+    assert_eq!(ds.coord_crs(), laea, "held in the system asked for");
+    assert_eq!(ds.crs, Some(laea), "which exports use by default");
+    let expected = laea.transformer().unwrap().from_lonlat(Coord::new(-0.3, 53.7)).unwrap();
+    assert_eq!(ds.features[0].geometry, Some(Geometry::Point(expected)));
+    assert!(messages.is_empty() && losses.is_empty(), "{messages:?} {losses:?}");
+    // The same when the code comes as text.
+    assert_eq!(reprojected(&reproject_job(json!("3035")), REPROJECTED).0.coord_crs(), laea);
+    // A number EPSG lacks is ESRI's, as the coordinate system boxes read it (USA Contiguous Albers).
+    let albers = Crs::parse("102003").unwrap();
+    let (ds, _, losses) = reprojected(&reproject_job(json!(102_003)), REPROJECTED);
+    assert_eq!((ds.coord_crs(), ds.crs, losses.len()), (albers, Some(albers), 0));
+
+    // Longitude/latitude asked for, and another tool's output, stay as read and say nothing.
+    let (ds, _, losses) = reprojected(&reproject_job(json!(4326)), REPROJECTED);
+    assert_eq!((ds.coord_crs(), ds.crs, losses.len()), (Crs::LonLat, None, 0));
+    let other = Job { tool: "assign_projection_vector".into(), ..reproject_job(json!(3035)) };
+    let (ds, _, losses) = reprojected(&other, REPROJECTED);
+    assert_eq!((ds.coord_crs(), ds.crs, losses.len()), (Crs::LonLat, None, 0));
+}
+
+/// Where Reproject Vector's output can't be held in the system asked for (a code RustGIS doesn't
+/// know, a place Web Mercator can't hold), it stays in longitude/latitude, and that is a loss with
+/// its code, so `--strict` stops on it (#4164).
+#[test]
+fn a_reprojected_vector_output_that_cant_be_held_as_asked_is_a_loss() {
+    // A code no catalog RustGIS reads has: kept as read, and said.
+    let (ds, _, losses) = reprojected(&reproject_job(json!(999_999)), REPROJECTED);
+    assert_eq!((ds.coord_crs(), ds.crs), (Crs::LonLat, None));
+    assert_eq!(ds.features[0].geometry, Some(Geometry::Point(Coord::new(-0.3, 53.7))));
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].code, LossCode::DroppedCrsName);
+    assert_eq!(
+        losses[0].text,
+        "points_3035: kept in WGS 84 longitude/latitude, not EPSG:999999 as asked: the runner writes its output in longitude/latitude, and RustGIS doesn't know that system; `share.exportLayer` with \"crs\" writes it in another system"
+    );
+
+    // A place the system can't hold (Web Mercator past 85.05°): kept as read, and said.
+    let polar = br#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[10,89]}}]}"#;
+    let (ds, _, losses) = reprojected(&reproject_job(json!(3857)), polar);
+    assert_eq!((ds.coord_crs(), ds.crs), (Crs::LonLat, None));
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].code, LossCode::DroppedCrsName);
+    assert!(
+        losses[0].text.starts_with("points_3035: kept in WGS 84 longitude/latitude, not EPSG:3857 as asked: the runner writes its output in longitude/latitude, and it can't be held there (feature "),
+        "{}",
+        losses[0].text
+    );
 }
 
 /// Features that lie outside the working coordinate system are passed without geometry, which is

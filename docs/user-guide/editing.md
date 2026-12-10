@@ -40,9 +40,28 @@ acres (`ac`) and square miles (`mi2`). An unrecognized `edit.calculateGeometry` 
 the valid unit keys for the chosen property. A feature with a place that can't be given in
 longitude/latitude (one far past where its layer's own system reaches) is left empty, and a notice
 counts them. Every edit is one undo step. Areas, perimeters and lengths measure on the WGS 84
-ellipsoid, the same measure as the network tools and the Measure panel (Spatial Join still measures
-on the sphere). A ring with a full-turn edge, -180° to 180° along a parallel that the ring reaches
-down one meridian and leaves back up the other (a globe-wide band, or a cap closed along the pole),
+ellipsoid, the same measure as the network tools, Spatial Join and the Measure panel. With
+`"epsg"` set to a projected system's code, `edit.calculateGeometry` measures them planar in that
+system instead, as ArcGIS Pro's Area and Perimeter (not their geodesic forms) and QGIS with the
+ellipsoid set to None / Planimetric do: a square with 1000 m sides in SIRGAS 2000 / UTM zone 23S
+gives 100 ha with `"epsg": 31983` and 99.967 ha on the ellipsoid. A geographic code (such as 4326
+or 4674) is refused, as degrees are no length, and so are Web Mercator and the other world
+projections, geocentric systems and codes RustGIS doesn't know. A notice and the result's
+`measured` say when a measure is planar. A feature with a place the system can't hold, a polygon
+whose ring turns the whole parallel from -180° to 180° (a globe-wide band, or a cap closed along a
+parallel; no straight line on a plane), or a line with a step of whole turns (360° or 720°) of longitude away from the
+poles refuses the whole calculation, and nothing is written. A short step across ±180°, a
+polygon's edge along the ±180° meridian written from 180° to -180° (a polygon split there) and an
+edge along a pole are measured as projected; in a projection cut at ±180°, such a seam stretches
+across the map, and the notice below counts it.
+The measure is as true as the system is where the features lie: when a planar value is more than
+2% off the ellipsoid's, as in a UTM zone used far from its meridian, a notice counts those
+features. The dialog's EPSG code is for projected X and Y only, so its
+areas, perimeters and lengths stay on the ellipsoid; `$area`, `$perimeter` and `$length` in
+[expressions](expressions.md) are always on the ellipsoid. X and Y in degrees don't use a code,
+and a notice says so when one is given. A ring with
+a full-turn edge, -180° to 180° along a parallel that the ring reaches down one meridian and leaves
+back up the other (a globe-wide band, or a cap closed along the pole),
 counts that whole parallel, as long as the ring's turns leave it closed around the globe; an edge
 from 180° to -180° anywhere else is a seam along the antimeridian (a polygon split there), so a 1°
 cell written that way is the cell. A ring winding around a pole is measured as the region it traces,
@@ -68,7 +87,9 @@ This is a measurement of the mapped boundary, not a deed acreage or a terrain-su
 
 A State Plane area is measured on that projection's flat grid, so its scale distortion and units
 (often US survey square feet rather than international ones) make it differ slightly: on Shelby
-County, Tennessee parcels, by about 0.01% from the same boundaries in EPSG:2274.
+County, Tennessee parcels, by about 0.01% from the same boundaries in EPSG:2274. To report that
+grid area, give `edit.calculateGeometry` the system's code (`"epsg": 2274`): the area is then
+measured on that grid and given in the unit you choose, its feet turned to metres first.
 
 A stored `Shape__Area` field is the area when the file was made, in that file's units; it isn't
 updated when a boundary is edited, so check both before comparing. A deed acreage describes the
@@ -262,7 +283,12 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
 ### Annotating an image
 
 **Analyze → Annotate** opens the annotation pane. It is also available from **View → Windows**
-and Command Search. Choose an optional GeoTIFF as the **Image**, choose an editable **Target layer**, and enable editing.
+and Command Search. Choose an optional GeoTIFF as the **Image**. Under **Target layer**, choose an
+existing layer or click **Create layer…**. Give the new layer a name (default **Annotations**)
+and choose **Polygon** or **Point**. **Add class field** is checked by default. Click **Create**
+to select the new target and its text field `class`. **Active class** starts at **No class default**.
+Clear the checkbox before creating the layer to skip the field.
+Turn on **Enable editing** to draw.
 For a point layer, choose **Point** and click to place each feature. For a polygon layer, choose
 **Polygon** and click vertices, then double-click to finish or press Escape to cancel.
 Polygon layers also offer **Circle** and **Rotated Box**. Only these constrained tools use the construction grid.

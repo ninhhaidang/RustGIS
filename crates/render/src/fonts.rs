@@ -1009,7 +1009,7 @@ thread_local! {
     static BLOCKING_CJK_SCAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set when [`CjkScanState::resolve_region`] returns `Pending` on this thread, so a
     /// synchronous non-blocking export can warn if a CJK lookup was still waiting on the scan.
-    static PENDING_CJK_HIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static PENDING_CJK_HIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f` with blocking Linux CJK folder resolution on the current thread. Intended for

@@ -801,7 +801,7 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     }
     Ok(Box::new(move || {
         let note = boxes.export_notes(map, &l)?;
-        let mut wrote = write_layer(&l, &path, asked, project, gpkg, download)?;
+        let mut wrote = write_layer(&l, &path, &path, asked, project, gpkg, download)?;
         wrote.notes.extend(note);
         if let Some(note) = compatibility {
             wrote.notes.insert(0, note.prefixed("crs"));
@@ -867,10 +867,12 @@ pub fn gpkg_dates_note(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Vec
 /// Writes layer `l` to `path`, in `asked` or the system the format defaults to (the project's,
 /// `project`, for a layer with none of its own); a GeoPackage's table goes where `gpkg` says.
 /// With `download`, the file is made in memory, within that room, and given back instead
-/// ([`Wrote::download`]).
-fn write_layer(
+/// ([`Wrote::download`]). What it says once it lands calls the file `shown`: `path`, or the name
+/// of a temporary file's upload.
+pub(crate) fn write_layer(
     l: &rustgis_map::Layer,
     path: &str,
+    shown: &str,
     asked: Option<Crs>,
     project: Option<Crs>,
     gpkg: GpkgTable,
@@ -1042,11 +1044,15 @@ fn write_layer(
         ));
     }
     said.push(format!("Exported {path}"));
-    let answer = json!({"path": path, "features": written, "leftOut": left_out, "crs": crs.label()});
+    let mut answer = json!({"path": path, "features": written, "leftOut": left_out, "filtered": query_report.filtered, "crs": crs.label()});
+    // Publishing reads it: a definition query skipped sends every feature.
+    if let Some(error) = &query_report.parse_error {
+        answer["queryError"] = json!(error);
+    }
     // The table written, said and put in the answer once the export lands, where the session
     // (layers reading a replaced table) is at hand.
     let written_path = Some(path.to_string());
-    let path = path.to_string();
+    let path = shown.to_string();
     let default = ds.name.clone();
     let mut refused_notes =
         table.iter().flat_map(|t| table_write_notes(&path, &gpkg, &default, t)).map(|note| note.english()).collect::<Vec<_>>();
@@ -1084,6 +1090,8 @@ fn write_layer(
         owner: None,
         #[cfg(not(target_arch = "wasm32"))]
         crs_used: Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        crs_converted: Vec::new(),
     })
 }
 

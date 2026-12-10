@@ -119,6 +119,134 @@ impl ValueMask {
     }
 }
 
+/// How far a [`DropShadow`] may be offset either way, in points.
+pub const SHADOW_OFFSET_POINTS: f64 = 100.0;
+/// The widest blur a [`DropShadow`] or an [`OuterGlow`] takes, in points.
+pub const SHADOW_BLUR_POINTS: f64 = 50.0;
+
+/// A soft shadow under a vector layer's drawing (#3734): the layer's shapes, offset across and
+/// down, blurred and tinted, drawn just beneath it. Sizes are in points, as strokes and markers
+/// are, so the view and a layout at another resolution look alike. Labels cast none. A key left
+/// out of a saved one takes its default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DropShadow {
+    /// The offset across (right) and down, in points ([`SHADOW_OFFSET_POINTS`] either way).
+    pub dx: f64,
+    pub dy: f64,
+    /// How far the edge spreads, in points (0 to [`SHADOW_BLUR_POINTS`]; 0: a hard edge).
+    pub blur: f64,
+    /// Its colour; a translucent one is drawn with its alpha times `opacity`.
+    pub color: crate::Rgba,
+    /// 0 to 1.
+    pub opacity: f64,
+}
+
+impl Default for DropShadow {
+    fn default() -> Self {
+        DropShadow { dx: 1.0, dy: 1.5, blur: 2.0, color: crate::Rgba::rgb(0, 0, 0), opacity: 0.5 }
+    }
+}
+
+impl DropShadow {
+    /// Why the settings can't be drawn as they are: an offset, a blur or an opacity outside its
+    /// range, or not a number.
+    pub fn check(&self) -> Result<(), String> {
+        let lim = SHADOW_OFFSET_POINTS;
+        if ![self.dx, self.dy].iter().all(|v| v.is_finite() && v.abs() <= lim) {
+            return Err(format!("dx and dy are -{lim} to {lim} points"));
+        }
+        if !(self.blur.is_finite() && (0.0..=SHADOW_BLUR_POINTS).contains(&self.blur)) {
+            return Err(format!("blur is 0 to {SHADOW_BLUR_POINTS} points"));
+        }
+        if !(self.opacity.is_finite() && (0.0..=1.0).contains(&self.opacity)) {
+            return Err("opacity is 0 to 1".into());
+        }
+        Ok(())
+    }
+
+    /// Whether it shows: its opacity and its colour's alpha above 0.
+    pub fn shows(&self) -> bool {
+        self.opacity > 0.0 && self.color.0[3] > 0
+    }
+
+    /// The shadow drawn: each setting held to its range (a file edited by hand may hold any
+    /// number; one that isn't a number takes the default), as [`DropShadow::check`] would have it.
+    pub fn drawn(&self) -> DropShadow {
+        let d = DropShadow::default();
+        let held = |v: f64, lo: f64, hi: f64, or: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        let lim = SHADOW_OFFSET_POINTS;
+        DropShadow {
+            dx: held(self.dx, -lim, lim, d.dx),
+            dy: held(self.dy, -lim, lim, d.dy),
+            blur: held(self.blur, 0.0, SHADOW_BLUR_POINTS, d.blur),
+            color: self.color,
+            opacity: held(self.opacity, 0.0, 1.0, d.opacity),
+        }
+    }
+}
+
+/// The widest spread an [`OuterGlow`] takes, in points.
+pub const GLOW_SPREAD_POINTS: f64 = 50.0;
+
+/// A soft glow round a vector layer's drawing (#3734): the layer's shapes, widened by the spread,
+/// blurred and tinted, drawn just beneath it (over its drop shadow, when it has one). Sizes are in
+/// points, as [`DropShadow`]'s are. Labels cast none. A key left out of a saved one takes its
+/// default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OuterGlow {
+    /// How far the shapes are widened before the blur, in points (0 to [`GLOW_SPREAD_POINTS`]).
+    pub spread: f64,
+    /// How far the edge spreads, in points (0 to [`SHADOW_BLUR_POINTS`]; 0: a hard edge).
+    pub blur: f64,
+    /// Its colour; a translucent one is drawn with its alpha times `opacity`.
+    pub color: crate::Rgba,
+    /// 0 to 1.
+    pub opacity: f64,
+}
+
+impl Default for OuterGlow {
+    fn default() -> Self {
+        OuterGlow { spread: 1.0, blur: 3.0, color: crate::Rgba::rgb(255, 255, 255), opacity: 0.9 }
+    }
+}
+
+impl OuterGlow {
+    /// Why the settings can't be drawn as they are: a spread, a blur or an opacity outside its
+    /// range, or not a number.
+    pub fn check(&self) -> Result<(), String> {
+        if !(self.spread.is_finite() && (0.0..=GLOW_SPREAD_POINTS).contains(&self.spread)) {
+            return Err(format!("spread is 0 to {GLOW_SPREAD_POINTS} points"));
+        }
+        if !(self.blur.is_finite() && (0.0..=SHADOW_BLUR_POINTS).contains(&self.blur)) {
+            return Err(format!("blur is 0 to {SHADOW_BLUR_POINTS} points"));
+        }
+        if !(self.opacity.is_finite() && (0.0..=1.0).contains(&self.opacity)) {
+            return Err("opacity is 0 to 1".into());
+        }
+        Ok(())
+    }
+
+    /// Whether it shows: its opacity and its colour's alpha above 0.
+    pub fn shows(&self) -> bool {
+        self.opacity > 0.0 && self.color.0[3] > 0
+    }
+
+    /// The glow drawn: each setting held to its range (one that isn't a number takes the
+    /// default), as [`OuterGlow::check`] would have it.
+    pub fn drawn(&self) -> OuterGlow {
+        let d = OuterGlow::default();
+        let held = |v: f64, lo: f64, hi: f64, or: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        OuterGlow {
+            spread: held(self.spread, 0.0, GLOW_SPREAD_POINTS, d.spread),
+            blur: held(self.blur, 0.0, SHADOW_BLUR_POINTS, d.blur),
+            color: self.color,
+            opacity: held(self.opacity, 0.0, 1.0, d.opacity),
+        }
+    }
+}
+
 /// Points drawn as bins coloured by how many fall in each, or as a heat map.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Aggregation {
@@ -134,20 +262,28 @@ pub struct Aggregation {
     /// and `size` are kept as for a heat map. A project saving one requires `point-clusters`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<Cluster>,
+    /// Drawn displaced in place of bins (#882 piece 8c), when there is no heat map or clusters:
+    /// points near one another spread around their middle. `hexagons` and `size` are kept as for
+    /// a heat map. A project saving one requires `point-displacement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displacement: Option<Displacement>,
 }
 
 impl Aggregation {
     /// Hexagon or square bins `size` points across.
     pub fn bins(hexagons: bool, size: f64) -> Self {
-        Aggregation { hexagons, size, heat: None, cluster: None }
+        Aggregation { hexagons, size, heat: None, cluster: None, displacement: None }
     }
 
     /// Whether the points are drawn as bins or a heat map, none of them on its own: clusters
-    /// draw the points that have no other near them.
+    /// draw the points that have no other near them, displacement all of them.
     pub fn hides_points(&self) -> bool {
-        self.heat.is_some() || self.cluster.is_none()
+        self.heat.is_some() || (self.cluster.is_none() && self.displacement.is_none())
     }
 }
+
+/// RustGIS points (1/96 inch) per millimetre, in which QGIS's defaults are given.
+const MM: f64 = crate::layout::PT_PER_MM;
 
 /// The nearest and farthest a cluster's points lie apart, and its symbol's smallest and largest
 /// size, in points on the page.
@@ -192,7 +328,7 @@ impl Default for Cluster {
     /// QGIS 4.4.0's: 3 millimetres apart; a circle of 4 millimetres, outlined dark grey, its
     /// number in white.
     fn default() -> Self {
-        Cluster { distance: 3.0 * 72.0 / 25.4, size: 4.0 * 72.0 / 25.4, fill: None, outline: cluster_outline(), count: cluster_count() }
+        Cluster { distance: 3.0 * MM, size: 4.0 * MM, fill: None, outline: cluster_outline(), count: cluster_count() }
     }
 }
 
@@ -217,6 +353,243 @@ impl Cluster {
         let d = Cluster::default();
         let hold = |v: f64, (lo, hi): (f64, f64), or: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
         (hold(self.distance, CLUSTER_DISTANCE_POINTS, d.distance), hold(self.size, CLUSTER_SIZE_POINTS, d.size))
+    }
+}
+
+/// How wide a displaced group's ring or grid lines are at most, its gap and its centre symbol at
+/// most, in points.
+pub const DISPLACEMENT_RING_WIDTH_POINTS: f64 = 20.0;
+pub const DISPLACEMENT_GAP_POINTS: f64 = 100.0;
+pub const DISPLACEMENT_CENTRE_POINTS: f64 = 100.0;
+
+/// Points near one another on the page drawn apart, as QGIS's point displacement renderer draws
+/// them: grouped as [`Cluster`] groups them, each point of a group of more than one is drawn with
+/// its own symbol at its place around the group's middle ([`displaced_layout`]), over a ring
+/// (or, on a grid, lines joining the places) and a centre symbol at the middle. A point with no
+/// other near it is drawn where it is. Worked out again for every frame, so they follow the zoom.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Displacement {
+    /// How far apart, in points on the page ([`CLUSTER_DISTANCE_POINTS`]).
+    pub distance: f64,
+    /// How a group's points are placed around its middle.
+    #[serde(default)]
+    pub placement: Placement,
+    /// The ring's (on a grid, the lines') colour; None: none drawn.
+    #[serde(default = "ring_colour")]
+    pub ring: Option<crate::Rgba>,
+    /// The ring's width in points.
+    #[serde(default = "ring_width")]
+    pub ring_width: f64,
+    /// Points more between the middle and the ring, or between a grid's places, in points.
+    #[serde(default)]
+    pub gap: f64,
+    /// The centre symbol's fill, a circle outlined in `centre_outline`; None: no centre symbol (nor
+    /// room kept for one).
+    #[serde(default = "centre_fill")]
+    pub centre: Option<crate::Rgba>,
+    /// The centre symbol's diameter in points.
+    #[serde(default = "centre_size")]
+    pub centre_size: f64,
+    /// The centre symbol's outline colour (dark grey by default); None: no outline. A centre clear
+    /// and with no outline draws nothing but keeps its room, as QGIS's clear centre symbol does.
+    /// Written only when not the default.
+    #[serde(default = "centre_outline", skip_serializing_if = "is_centre_outline")]
+    pub centre_outline: Option<crate::Rgba>,
+}
+
+/// How a displaced group's points are placed around its middle ([`displaced_layout`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    /// On one ring, wide enough for them all.
+    #[default]
+    Ring,
+    /// On rings around the centre symbol, each holding as many as fit.
+    Rings,
+    /// On a grid around the middle, row by row.
+    Grid,
+}
+
+impl Placement {
+    /// Its name in commands and projects.
+    pub fn code(self) -> &'static str {
+        match self {
+            Placement::Ring => "ring",
+            Placement::Rings => "rings",
+            Placement::Grid => "grid",
+        }
+    }
+}
+
+fn ring_colour() -> Option<crate::Rgba> {
+    Some(crate::Rgba::rgb(125, 125, 125))
+}
+
+fn ring_width() -> f64 {
+    0.4 * MM
+}
+
+fn centre_fill() -> Option<crate::Rgba> {
+    Some(crate::Rgba::rgb(255, 0, 0))
+}
+
+fn centre_size() -> f64 {
+    2.0 * MM
+}
+
+/// QGIS's default centre symbol's outline, dark grey.
+pub const CENTRE_OUTLINE: crate::Rgba = crate::Rgba::rgb(35, 35, 35);
+
+fn centre_outline() -> Option<crate::Rgba> {
+    Some(CENTRE_OUTLINE)
+}
+
+fn is_centre_outline(o: &Option<crate::Rgba>) -> bool {
+    *o == centre_outline()
+}
+
+impl Default for Displacement {
+    /// QGIS 4.4.0's: 3 millimetres apart, on a ring 0.4 millimetres wide in grey, with no gap, and
+    /// a red centre circle of 2 millimetres.
+    fn default() -> Self {
+        Displacement {
+            distance: Cluster::default().distance,
+            placement: Placement::Ring,
+            ring: ring_colour(),
+            ring_width: ring_width(),
+            gap: 0.0,
+            centre: centre_fill(),
+            centre_size: centre_size(),
+            centre_outline: centre_outline(),
+        }
+    }
+}
+
+impl Displacement {
+    /// Why the settings can't be drawn, if they can't: a number outside its range.
+    pub fn check(&self) -> Result<(), String> {
+        let within = |v: f64, (lo, hi): (f64, f64)| v.is_finite() && (lo..=hi).contains(&v);
+        let (lo, hi) = CLUSTER_DISTANCE_POINTS;
+        if !within(self.distance, CLUSTER_DISTANCE_POINTS) {
+            return Err(format!("distance is {lo} to {hi} points"));
+        }
+        if !within(self.ring_width, (0.0, DISPLACEMENT_RING_WIDTH_POINTS)) {
+            return Err(format!("ringWidth is 0 to {DISPLACEMENT_RING_WIDTH_POINTS} points"));
+        }
+        if !within(self.gap, (0.0, DISPLACEMENT_GAP_POINTS)) {
+            return Err(format!("gap is 0 to {DISPLACEMENT_GAP_POINTS} points"));
+        }
+        if !within(self.centre_size, (0.0, DISPLACEMENT_CENTRE_POINTS)) {
+            return Err(format!("centerSize is 0 to {DISPLACEMENT_CENTRE_POINTS} points"));
+        }
+        Ok(())
+    }
+
+    /// The numbers drawn, held to their ranges (a file edited by hand may hold any; not a
+    /// number: the default): distance, ring width, gap and centre size, in points.
+    pub fn drawn(&self) -> (f64, f64, f64, f64) {
+        let d = Displacement::default();
+        let hold = |v: f64, (lo, hi): (f64, f64), or: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        (
+            hold(self.distance, CLUSTER_DISTANCE_POINTS, d.distance),
+            hold(self.ring_width, (0.0, DISPLACEMENT_RING_WIDTH_POINTS), d.ring_width),
+            hold(self.gap, (0.0, DISPLACEMENT_GAP_POINTS), d.gap),
+            hold(self.centre_size, (0.0, DISPLACEMENT_CENTRE_POINTS), d.centre_size),
+        )
+    }
+
+    /// The centre symbol's size drawn: none without a centre symbol.
+    pub fn drawn_centre(&self) -> f64 {
+        if self.centre.is_some() { self.drawn().3 } else { 0.0 }
+    }
+}
+
+/// Where a displaced group's points are drawn, as QGIS 4.4.0 places them (measured, not copied):
+/// each point's offset from the group's middle in points, across and down the page, in the
+/// group's order; and what joins them, a ring of a radius or a grid's lines between places.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplacedLayout {
+    pub offsets: Vec<(f64, f64)>,
+    /// The ring's radius in points (the outermost ring's for [`Placement::Rings`]).
+    pub ring: Option<f64>,
+    /// A grid's lines, each joining two places by their index in `offsets`.
+    pub lines: Vec<(usize, usize)>,
+}
+
+/// How far from a group's middle, in points, any of its `n` symbols (none wider than `side`) can
+/// reach in [`displaced_layout`] by `placement`: a bound close to it, cheap enough to leave a
+/// group off the picture out before laying it out.
+pub fn displaced_reach(n: usize, side: f64, centre: f64, gap: f64, placement: Placement) -> f64 {
+    let d = side * std::f64::consts::SQRT_2;
+    let n = n as f64;
+    // Rings hold more the farther out they are, so no more than √n + 2 are needed; a grid has
+    // about √n rows and columns.
+    let steps = n.sqrt().ceil() + 2.0;
+    let far = match placement {
+        Placement::Ring => (d / 2.0).max(n * d / std::f64::consts::TAU) + gap,
+        Placement::Rings => centre + d / 2.0 + steps * (d + gap),
+        Placement::Grid => steps * (side + centre / 2.0 + gap) * std::f64::consts::SQRT_2,
+    };
+    far + d / 2.0
+}
+
+/// The layout of a group of `n` points displaced by `placement`: `side` is the largest of the
+/// group's symbols across (points), `centre` the centre symbol's size (0 when none), `gap` the
+/// points more between places. With `d` a symbol's diagonal (`side` × √2):
+///
+/// - on a ring, of radius the larger of `d / 2` and `n d / 2π`, plus `gap`, the first point below
+///   the middle and the others in turn counter-clockwise on the page;
+/// - on rings, the first `d / 2` plus the centre's diagonal over two from the middle, each further
+///   one `d` out, the k-th `k` gaps more, each holding as many as fit `d` apart along it;
+/// - on a grid of cells `side` plus half the centre plus `gap` across, filled row by row from the
+///   top left, as many columns as rows (one fewer when the last row would hold fewer than one
+///   whole row) and centred on the middle by its columns.
+pub fn displaced_layout(n: usize, side: f64, centre: f64, gap: f64, placement: Placement) -> DisplacedLayout {
+    let d = side * std::f64::consts::SQRT_2;
+    let around = |r: f64, m: usize| {
+        (0..m).map(move |i| {
+            let a = std::f64::consts::TAU * i as f64 / m as f64;
+            (r * a.sin(), r * a.cos())
+        })
+    };
+    if n < 2 {
+        return DisplacedLayout { offsets: vec![(0.0, 0.0); n], ring: None, lines: Vec::new() };
+    }
+    match placement {
+        Placement::Ring => {
+            let r = (d / 2.0).max(n as f64 * d / std::f64::consts::TAU) + gap;
+            DisplacedLayout { offsets: around(r, n).collect(), ring: Some(r), lines: Vec::new() }
+        }
+        Placement::Rings => {
+            let first = centre * std::f64::consts::SQRT_2 / 2.0 + d / 2.0;
+            let (mut offsets, mut ring, mut k) = (Vec::with_capacity(n), 0.0, 1usize);
+            while offsets.len() < n {
+                let r = (first + (k - 1) as f64 * d + k as f64 * gap).max(0.0);
+                let fit = if d > 0.0 { (std::f64::consts::TAU * r / d).floor().max(1.0) as usize } else { n };
+                let m = fit.min(n - offsets.len());
+                offsets.extend(around(r, m));
+                ring = r;
+                k += 1;
+            }
+            DisplacedLayout { offsets, ring: Some(ring), lines: Vec::new() }
+        }
+        Placement::Grid => {
+            let g = (n as f64).sqrt().ceil() as usize;
+            let cols = if n - (g - 1) * (g - 1) < g { g - 1 } else { g }.max(1);
+            let cell = side + centre / 2.0 + gap;
+            let origin = -((cols - 1) as f64) / 2.0 * cell;
+            let offsets: Vec<(f64, f64)> = (0..n).map(|i| (origin + (i % cols) as f64 * cell, origin + (i / cols) as f64 * cell)).collect();
+            let mut lines = Vec::new();
+            for i in 0..n {
+                if i % cols + 1 < cols && i + 1 < n {
+                    lines.push((i, i + 1));
+                }
+                if i + cols < n {
+                    lines.push((i, i + cols));
+                }
+            }
+            DisplacedLayout { offsets, ring: None, lines }
+        }
     }
 }
 
@@ -306,6 +679,12 @@ impl ClusterGrouping {
 
     /// Adds a point: the cluster it went to, or None for one with no place.
     pub fn add(&mut self, x: f64, y: f64) -> Option<usize> {
+        self.join(x, y, true)
+    }
+
+    /// Adds a point as [`add`](Self::add) does, but when `may_start` is false only to a cluster
+    /// there is: None for one that would start its own, which is left out of the grouping.
+    pub fn join(&mut self, x: f64, y: f64, may_start: bool) -> Option<usize> {
         if !(x.is_finite() && y.is_finite()) {
             return None;
         }
@@ -330,6 +709,9 @@ impl ClusterGrouping {
                     }
                 }
             }
+        }
+        if best.is_none() && !may_start {
+            return None;
         }
         Some(match best {
             Some((_, k)) => {
@@ -615,5 +997,68 @@ mod extrusion_tests {
             serde_json::from_str(r#"{"field":"h","height":5.0,"factor":2.0,"face_culling":true,"lighting":false}"#).unwrap();
         assert_eq!((old.base_field, old.base), (None, 0.0));
         assert_eq!((old.field.as_deref(), old.height, old.factor, old.lighting), (Some("h"), 5.0, 2.0, false));
+    }
+}
+
+/// The displaced layouts against QGIS 4.4.0's, measured on its renders at 96 dpi of points with
+/// 4 mm symbols and a 2 mm centre symbol (`QgsPointDisplacementRenderer`; offsets as pixels
+/// across and down, each the centre of its symbol's pixels).
+#[cfg(test)]
+mod displaced_layout_tests {
+    use super::*;
+
+    /// Pixels at 96 dpi to points (1/96 inch).
+    const PX: f64 = 1.0;
+
+    fn check(placement: Placement, gap_mm: f64, measured: &[(f64, f64)]) {
+        let l = displaced_layout(measured.len(), 4.0 * MM, 2.0 * MM, gap_mm * MM, placement);
+        for (i, ((x, y), (mx, my))) in l.offsets.iter().zip(measured).enumerate() {
+            // A blob's centre sits half a pixel up and left of the place, and pixels are whole.
+            let (mx, my) = ((mx + 0.5) * PX, (my + 0.5) * PX);
+            assert!((x - mx).abs() < 0.9 && (y - my).abs() < 0.9, "{placement:?} {i}: ({x:.2}, {y:.2}) against QGIS's ({mx:.2}, {my:.2})");
+        }
+    }
+
+    #[test]
+    fn a_ring_places_as_qgis() {
+        check(Placement::Ring, 0.0, &[(-0.5, 10.5), (8.5, -5.5), (-9.5, -5.5)]);
+        check(Placement::Ring, 0.0, &[(-0.5, 16.5), (15.5, 4.5), (9.5, -14.5), (-10.5, -14.5), (-16.5, 4.5)]);
+        check(Placement::Ring, 2.0, &[(-0.5, 24.5), (22.5, 7.5), (14.5, -20.5), (-14.6, -20.4), (-23.5, 7.5)]);
+        let l = displaced_layout(5, 4.0 * MM, 2.0 * MM, 0.0, Placement::Ring);
+        assert!((l.ring.unwrap() - 17.0 * PX).abs() < 0.5, "{l:?}");
+    }
+
+    #[test]
+    fn rings_place_as_qgis() {
+        let eight = [(-0.5, 15.5), (15.5, -0.5), (-0.5, -16.5), (-16.5, -0.5), (-0.5, 36.5), (37.5, -0.5), (-0.5, -37.5), (-37.5, -0.5)];
+        check(Placement::Rings, 0.0, &eight);
+        let gapped = [(-0.5, 23.5), (20.5, 11.5), (20.5, -12.5), (-0.5, -24.5), (-20.5, -12.5), (-20.5, 11.5), (-0.5, 52.5), (-0.5, -53.5)];
+        check(Placement::Rings, 2.0, &gapped);
+    }
+
+    #[test]
+    fn no_place_reaches_past_the_bound() {
+        for placement in [Placement::Ring, Placement::Rings, Placement::Grid] {
+            for n in [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 17, 25, 26, 40, 101, 500, 5000] {
+                for (side, centre, gap) in [(11.3, 5.7, 0.0), (4.0, 0.0, 20.0), (40.0, 100.0, 3.0), (0.0, 0.0, 0.0)] {
+                    let l = displaced_layout(n, side, centre, gap, placement);
+                    let far = l.offsets.iter().map(|(x, y)| x.hypot(*y)).fold(l.ring.unwrap_or(0.0), f64::max) + side / 2.0;
+                    assert!(far <= displaced_reach(n, side, centre, gap, placement), "{placement:?} {n} {side} {centre} {gap}: {far}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_grid_places_as_qgis() {
+        check(Placement::Grid, 0.0, &[(-0.5, -0.5), (-0.5, 18.5)]);
+        check(Placement::Grid, 0.0, &[(-9.5, -9.5), (8.5, -9.5), (-9.5, 8.5)]);
+        check(Placement::Grid, 0.0, &[(-9.5, -9.5), (8.5, -9.5), (-9.5, 8.5), (8.5, 8.5), (-9.5, 27.5)]);
+        let seven = [(-19.5, -19.5), (-0.5, -19.5), (18.5, -19.5), (-19.5, -0.5), (-0.5, -0.5), (18.5, -0.5), (-19.5, 18.5)];
+        check(Placement::Grid, 0.0, &seven);
+        check(Placement::Grid, 2.0, &[(-13.5, -13.5), (12.5, -13.5), (-13.5, 12.5), (12.5, 12.5), (-13.5, 38.5)]);
+        // Its lines join neighbours across and down, as QGIS draws them.
+        let l = displaced_layout(7, 4.0 * MM, 2.0 * MM, 0.0, Placement::Grid);
+        assert_eq!(l.lines, vec![(0, 1), (0, 3), (1, 2), (1, 4), (2, 5), (3, 4), (3, 6), (4, 5)]);
     }
 }

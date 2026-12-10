@@ -41,6 +41,7 @@ pub mod mapinfo;
 pub mod mbtiles;
 pub mod memory;
 pub mod ogc;
+pub mod open_guard;
 pub mod osm;
 pub mod overlay;
 pub mod photo;
@@ -133,9 +134,14 @@ impl DataError {
 }
 
 /// An I/O error in words: what the computer ran into and what to do, for a failure of the computer
-/// rather than the data, then the system's own words; `i/o: …` for any other.
+/// rather than the data, then the system's own words; a file a run's guard refused, as it says it;
+/// `i/o: …` for any other.
 pub fn io_text(e: &std::io::Error) -> String {
     use std::io::ErrorKind as K;
+    // A file a run's guard refused says why in its own words ([`open_guard::check`]).
+    if let Some(refused) = e.get_ref().and_then(|inner| inner.downcast_ref::<open_guard::Refused>()) {
+        return refused.to_string();
+    }
     let plain = match e.kind() {
         K::StorageFull => "the disk is full: free some space, or save somewhere else",
         K::QuotaExceeded => "the storage quota on this disk is used up: free some space, or save somewhere else",
@@ -782,7 +788,8 @@ impl Dataset {
     /// looking at Cancel every 256 features; nothing while its coordinates are longitude/latitude
     /// or its system can't be converted (the map says that).
     pub fn kept_unplaced_notes(&self) -> std::result::Result<Vec<String>, String> {
-        let Ok(to) = self.lonlat_conversion() else { return Ok(Vec::new()) };
+        // A count, none kept: not a missing grid's loss ([`raster::Reprojection::unnoted`]).
+        let Ok(to) = self.lonlat_conversion().map(raster::Reprojection::unnoted) else { return Ok(Vec::new()) };
         if to.is_identity() {
             return Ok(Vec::new());
         }
@@ -1394,8 +1401,9 @@ impl Dataset {
     /// not the converted box of their box (which a projection's grid, turned and curved against
     /// longitude/latitude, makes larger). Their box itself while they are longitude/latitude;
     /// a place that can't be converted is left out; empty when its system can't be converted.
+    /// A measure, not data placed: not a missing grid's loss ([`raster::Reprojection::unnoted`]).
     pub fn lonlat_extent_of<'a>(&self, geometries: impl Iterator<Item = &'a Geometry>) -> Extent {
-        let Ok(to) = self.lonlat_conversion() else { return Extent::EMPTY };
+        let Ok(to) = self.lonlat_conversion().map(raster::Reprojection::unnoted) else { return Extent::EMPTY };
         if to.is_identity() {
             return geometries.fold(Extent::EMPTY, |e, g| e.union(&g.extent()));
         }
@@ -1440,24 +1448,9 @@ impl Dataset {
     /// ring through both poles is one; it also counts those that can't be given there, whose area
     /// can't be measured either.
     pub fn ambiguous_area_message<'a>(&self, geometries: impl Iterator<Item = &'a Geometry>) -> Option<String> {
-        let unplaced = std::cell::Cell::new(0usize);
-        let to = self.lonlat_conversion();
-        let ambiguous = ambiguous_area_message(geometries.filter_map(|g| {
-            match to.as_ref().map_err(String::clone).and_then(|to| Self::geometry_to_lonlat_by(to, g)) {
-                Ok(g) => Some(g),
-                Err(_) => {
-                    unplaced.set(unplaced.get() + 1);
-                    None
-                }
-            }
-        }));
-        let unplaced = (unplaced.get() > 0).then(|| {
-            format!("area can't be measured for {} feature(s) with a place that can't be given in longitude/latitude", unplaced.get())
-        });
-        match (ambiguous, unplaced) {
-            (Some(a), Some(u)) => Some(format!("{a}; {u}")),
-            (a, u) => a.or(u),
-        }
+        let mut tally = AreaAmbiguity::for_dataset(self);
+        geometries.for_each(|g| tally.add(g));
+        tally.message()
     }
 
     /// The dataset in longitude/latitude, the space most analysis tools work in: borrowed while its
@@ -1546,7 +1539,8 @@ impl Dataset {
     /// `extent_from_lonlat`, it isn't refused. Empty when its system can't be converted, which
     /// longitude/latitude never fails to be (see [`Dataset::extent_to_lonlat`]).
     pub fn extent_from_lonlat(&self, e: &Extent) -> Extent {
-        match raster::Crs::LonLat.to(self.coord_crs()) {
+        // A box to ask with, not data placed: not a missing grid's loss.
+        match raster::Crs::LonLat.to(self.coord_crs()).map(raster::Reprojection::unnoted) {
             Ok(to) => to.extent(e),
             Err(_) => Extent::EMPTY,
         }
@@ -1887,6 +1881,49 @@ fn convert_keeping_missing(to: &raster::Reprojection, g: &Geometry, held: &HeldP
         })
     });
     (!lost.get()).then_some(out)
+}
+
+/// The counts behind [`Dataset::ambiguous_area_message`], kept a geometry at a time without
+/// keeping the geometries: rings whose area is ambiguous, the features holding them, and the
+/// features whose place can't be given in longitude/latitude.
+pub(crate) struct AreaAmbiguity {
+    to: std::result::Result<raster::Reprojection, String>,
+    rings: usize,
+    features: usize,
+    unplaced: usize,
+}
+
+impl AreaAmbiguity {
+    /// Counts for geometries of `ds`, read in longitude/latitude.
+    pub(crate) fn for_dataset(ds: &Dataset) -> Self {
+        Self { to: ds.lonlat_conversion(), rings: 0, features: 0, unplaced: 0 }
+    }
+
+    /// Counts one geometry.
+    pub(crate) fn add(&mut self, g: &Geometry) {
+        match self.to.as_ref().map_err(String::clone).and_then(|to| Dataset::geometry_to_lonlat_by(to, g)) {
+            Ok(g) => {
+                let rings = g.ambiguous_area_rings();
+                if rings > 0 {
+                    self.features += 1;
+                    self.rings += rings;
+                }
+            }
+            Err(_) => self.unplaced += 1,
+        }
+    }
+
+    /// The message [`Dataset::ambiguous_area_message`] gives for what was counted, if any.
+    pub(crate) fn message(&self) -> Option<String> {
+        let ambiguous = geometry::ambiguous_area_counted(self.rings, self.features);
+        let unplaced = (self.unplaced > 0).then(|| {
+            format!("area can't be measured for {} feature(s) with a place that can't be given in longitude/latitude", self.unplaced)
+        });
+        match (ambiguous, unplaced) {
+            (Some(a), Some(u)) => Some(format!("{a}; {u}")),
+            (a, u) => a.or(u),
+        }
+    }
 }
 
 #[cfg(test)]

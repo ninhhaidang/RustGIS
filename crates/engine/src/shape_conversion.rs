@@ -230,6 +230,7 @@ fn frame(raster: Option<&rustgis_map::raster::RasterLayer>, p: &Value, crs: rust
 struct Prepared {
     dataset: Dataset,
     target: Proposal,
+    image: Option<crate::image_grid::Source>,
     result: Result<Proposal, String>,
 }
 fn gather(dataset: &Dataset, mut t: Proposal, raster: Option<&rustgis_map::raster::RasterLayer>, p: &Value) -> Result<Proposal, String> {
@@ -253,12 +254,31 @@ fn source(s: &Session, p: &Value) -> Result<Option<rustgis_map::raster::RasterLa
 pub(crate) fn ahead(s: &Session, p: &Value) -> Option<crate::cmd::reads::ReadWork> {
     let t = target(s, p).ok()?;
     let dataset = s.map().layer(t.layer)?.dataset.clone();
+    let image = p
+        .get("image")
+        .and_then(|image| s.layer_id(&json!({"layer": image})).ok())
+        .and_then(|id| crate::image_grid::Source::capture(s, id).ok());
     let raster = source(s, p);
     let p = p.clone();
     Some(crate::cmd::reads::ahead("Preview Shape Conversion", "shapeConversion".into(), move || {
         let result = raster.and_then(|r| gather(&dataset, t.clone(), r.as_ref(), &p));
-        Prepared { dataset, target: t, result }
+        Prepared { dataset, target: t, image, result }
     }))
+}
+/// Whether a prepared preview saw a pending image overview that has since landed, so the desktop
+/// read queue should re-run the fit on its worker thread instead of fitting during delivery.
+/// Also checks that `p["layer"]` and `p["image"]` still resolve to the captured layers so a
+/// rename/swap cannot redirect the retry to a different target or image.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn needs_overview_retry(s: &Session, ready: Option<&crate::cmd::reads::Ready>, p: &Value) -> bool {
+    ready.filter(|r| r.key == "shapeConversion").and_then(|r| r.value.downcast_ref::<Prepared>()).is_some_and(|a| {
+        a.target.current(s)
+            && s.layer_id(p).ok() == Some(a.target.layer)
+            && a.result.as_ref().is_err_and(|e| e.ends_with(crate::cmd::raster::OVERVIEW_PENDING))
+            && a.image.as_ref().is_some_and(|img| {
+                img.overview_landed(s) && p.get("image").and_then(|image| s.layer_id(&json!({"layer": image})).ok()) == Some(img.layer_id())
+            })
+    })
 }
 pub(crate) fn preview(s: &mut Session, p: &Value) -> CmdResult {
     let t = target(s, p)?;
@@ -269,7 +289,11 @@ pub(crate) fn preview(s: &mut Session, p: &Value) -> CmdResult {
     }
     let done = if let Some(a) = ready {
         let l = s.map().layer(t.layer).ok_or("no layer")?;
-        if !a.target.current(s) || !a.dataset.features.shares(&l.dataset.features) || a.target.row != t.row {
+        if !a.target.current(s)
+            || !a.dataset.features.shares(&l.dataset.features)
+            || a.target.row != t.row
+            || !a.image.as_ref().is_none_or(|img| img.current(s))
+        {
             return Err("source changed during fitting; preview again".into());
         }
         a.result?
@@ -548,6 +572,161 @@ mod tests {
                 assert!(s.circle_spec(id, 0).is_none());
             }
         }
+    }
+
+    /// A preview fitted ahead while its image's overview was still being read never fits on the
+    /// window thread during delivery once that overview lands: direct delivery reports the source
+    /// changed rather than running `gather` inline, while `retry_shape_conversion` re-prepares a
+    /// background read that produces the fitted shape.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_shape_read_ahead_before_its_images_overview_landed_is_fitted_again() {
+        use crate::cmd::reads;
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        let original = Raster::new(
+            "original",
+            8,
+            6,
+            vec![vec![1.; 48]],
+            GeoTransform { origin_x: 500000., origin_y: 5700000., pixel_width: 2., pixel_height: -3. },
+            Crs::from_epsg(32630).unwrap(),
+            None,
+            ColorHint::Gray,
+            "UInt8",
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("rustgis-shape-preview-{}.tif", std::process::id()));
+        std::fs::write(&path, geotiff::write(&original, 0).unwrap()).unwrap();
+        let frame = Frame::from_grid(&geotiff::read_image_grid(std::io::Cursor::new(std::fs::read(&path).unwrap())).unwrap()).unwrap();
+        let c = CircleSpec { frame, center: [4., 3.], radius: 1., tolerance: 0.01 };
+        let (mut s, id) = ordinary(c.geometry().unwrap());
+        s.statistics_need_read_ahead(true);
+        let mut finish = None;
+        let layer =
+            rustgis_map::RasterLayer::opening_tiled(path.display().to_string(), original.clone(), false, |done| finish = Some(done));
+        let image = s.map_mut().add_raster("Image".to_string(), layer);
+        let p = json!({"layer": id, "row": 0, "kind": "circle", "image": image});
+        let stale_work = reads::read_ahead(&mut s, "edit.previewShapeConversion", &p).unwrap();
+        let stale_read = stale_work.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+        let retry_work = reads::read_ahead(&mut s, "edit.previewShapeConversion", &p).unwrap();
+        let retry_read = retry_work.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+        // Landed as a read of the file does, with the file revision the original grid checks.
+        let mut landed = original;
+        landed.set_embedded_source_revision(rustgis_data::raster::FileRevision::of(&path).unwrap());
+        finish.take().unwrap()(Ok((landed, false)));
+        s.notice_landed_rasters();
+        assert!(s.map().layer(image).unwrap().raster.as_ref().unwrap().data.is_some());
+        // Direct delivery refuses the stale read without calling `gather` on the window thread.
+        let stale = reads::read_land(&mut s, stale_read).unwrap_err();
+        assert!(stale.contains("source changed"), "{stale}");
+        // The background retry path re-prepares the fit on a worker and delivers the fitted shape.
+        let retried = retry_read.retry_shape_conversion(&mut s).unwrap_or_else(|_| panic!("expected background retry"));
+        let done = retried.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+        let proposal = reads::read_land(&mut s, done);
+        std::fs::remove_file(&path).unwrap();
+        assert!(proposal.as_ref().is_ok_and(|p| p.get("shape").is_some()), "{proposal:?}");
+    }
+
+    /// Renaming the captured image layer and introducing a different layer under its old name must
+    /// prevent `retry_shape_conversion` from rebuilding the fit against the substitute image.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_renamed_image_selector_does_not_retry_against_a_replacement_layer() {
+        use crate::cmd::reads;
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        let original = Raster::new(
+            "original",
+            8,
+            6,
+            vec![vec![1.; 48]],
+            GeoTransform { origin_x: 500000., origin_y: 5700000., pixel_width: 2., pixel_height: -3. },
+            Crs::from_epsg(32630).unwrap(),
+            None,
+            ColorHint::Gray,
+            "UInt8",
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("rustgis-shape-rename-{}.tif", std::process::id()));
+        std::fs::write(&path, geotiff::write(&original, 0).unwrap()).unwrap();
+        let frame = Frame::from_grid(&geotiff::read_image_grid(std::io::Cursor::new(std::fs::read(&path).unwrap())).unwrap()).unwrap();
+        let c = CircleSpec { frame, center: [4., 3.], radius: 1., tolerance: 0.01 };
+        let (mut s, id) = ordinary(c.geometry().unwrap());
+        let mut finish = None;
+        let layer =
+            rustgis_map::RasterLayer::opening_tiled(path.display().to_string(), original.clone(), false, |done| finish = Some(done));
+        let image_a = s.map_mut().add_raster("Image".to_string(), layer);
+        let p = json!({"layer": id, "row": 0, "kind": "circle", "image": "Image"});
+        let work = reads::read_ahead(&mut s, "edit.previewShapeConversion", &p).unwrap();
+        let read = work.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+        // Land A's overview, then rename A and add B under the old name "Image".
+        let mut landed = original.clone();
+        landed.set_embedded_source_revision(rustgis_data::raster::FileRevision::of(&path).unwrap());
+        finish.take().unwrap()(Ok((landed, false)));
+        s.notice_landed_rasters();
+        s.map_mut().layer_mut(image_a).unwrap().name = "Image Old".to_string();
+        let _image_b =
+            s.map_mut().add_raster("Image".to_string(), rustgis_map::RasterLayer::from_path(original, path.display().to_string()));
+        let kept = read.retry_shape_conversion(&mut s).err().expect("must not retry against substitute layer");
+        let err = reads::read_land(&mut s, *kept).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert!(err.contains("source changed"), "{err}");
+    }
+
+    /// Renaming the captured target layer and giving its old name to a substitute layer must
+    /// prevent `retry_shape_conversion` from rebuilding a scoped fit against the substitute target.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_renamed_target_selector_does_not_retry_against_a_replacement_layer() {
+        use crate::cmd::reads;
+        use crate::policy::{Call, Effects, Outcome, Revocation, Scope};
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        use std::sync::Arc;
+        struct Live;
+        impl Revocation for Live {
+            fn allows(&self, _: Effects) -> bool {
+                true
+            }
+        }
+        let original = Raster::new(
+            "original",
+            8,
+            6,
+            vec![vec![1.; 48]],
+            GeoTransform { origin_x: 500000., origin_y: 5700000., pixel_width: 2., pixel_height: -3. },
+            Crs::from_epsg(32630).unwrap(),
+            None,
+            ColorHint::Gray,
+            "UInt8",
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("rustgis-shape-target-rename-{}.tif", std::process::id()));
+        std::fs::write(&path, geotiff::write(&original, 0).unwrap()).unwrap();
+        let frame = Frame::from_grid(&geotiff::read_image_grid(std::io::Cursor::new(std::fs::read(&path).unwrap())).unwrap()).unwrap();
+        let c = CircleSpec { frame, center: [4., 3.], radius: 1., tolerance: 0.01 };
+        let (mut s, target_a) = ordinary(c.geometry().unwrap());
+        let old_name = s.map().layer(target_a).unwrap().name.clone();
+        let mut finish = None;
+        let layer =
+            rustgis_map::RasterLayer::opening_tiled(path.display().to_string(), original.clone(), false, |done| finish = Some(done));
+        let image_id = s.map_mut().add_raster("Image".to_string(), layer);
+        let p = json!({"layer": old_name, "row": 0, "kind": "circle", "image": image_id});
+        let call = Call::command("edit.previewShapeConversion", p);
+        let scope = Scope::assistant(2275, Arc::new(Live));
+        let Outcome::NeedsApproval(pending) = s.review(&scope, &call) else { panic!("preview needs Files approval") };
+        let work = s.start_scoped_archive_read(scope, &call, Some(pending.allow())).unwrap();
+        let read = work.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+        let mut landed = original;
+        landed.set_embedded_source_revision(rustgis_data::raster::FileRevision::of(&path).unwrap());
+        finish.take().unwrap()(Ok((landed, false)));
+        s.notice_landed_rasters();
+        s.map_mut().layer_mut(target_a).unwrap().name = format!("{old_name} Old");
+        let mut sub = Dataset::new(&old_name, GeometryType::Polygon, vec![]);
+        sub.push(Some(c.geometry().unwrap()), vec![]);
+        s.map_mut().add_dataset(sub);
+        let kept = read.retry_shape_conversion(&mut s).err().expect("must not retry against substitute target");
+        let err = reads::read_land(&mut s, *kept).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert!(err.contains("changed") || err.contains("approved"), "{err}");
     }
 
     #[test]

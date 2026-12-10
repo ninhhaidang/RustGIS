@@ -11,7 +11,8 @@ use rustgis_map::layout::LegendPatchShape;
 /// right, in pixels) its row leaves empty: left, its indent and what lies left of its column, none
 /// at the legend's edge; right, the gap before its text. Stacked, see-through (`opacity`), grown
 /// with the layer's reference scale at 1:`scale` or reaching past that, it is composited as one and
-/// cut there.
+/// cut there. A layer's drop shadow and outer glow ([`beneath`]) are cast under any swatch, a
+/// point's too, and it is then cut to its row and that room alike.
 pub(super) fn swatch(
     pm: &mut Canvas,
     (x, y, w, h): (f32, f32, f32, f32),
@@ -23,15 +24,49 @@ pub(super) fn swatch(
 ) {
     let gt = l.geometry_type();
     let k = l.size_factor(scale);
+    let plain = if gt == GeometryType::Polyline { strokes.is_empty() } else { fills.is_empty() };
+    if let Some(b) = beneath(l, opacity) {
+        // Cast as the map casts them, at the swatch's own scale, and cut with it.
+        let (lo, hi) = (x - lead, x + w + gap);
+        let ink = if gt == GeometryType::Point {
+            let (r, (cx, cy)) = (point_marks::reach(s, strokes) * ppp * k, (x + w / 2.0, y + h / 2.0));
+            Rect::from_ltrb(cx - r, cy - r, cx + r, cy + r)
+        } else {
+            swatch_ink((x, y, w, h), gt, (s, strokes, fills), (across, ppp * k))
+        };
+        let mut capped = false;
+        let cast = composited(pm, (lo, y, hi - lo, h), opacity, |c, (cl, ct)| {
+            // Said only of a row that shows, as its marks are. A swatch that shows no ink casts no
+            // shadow: none of it is cut off.
+            say_past_row(l, b, ink.filter(|_| shows_ink(gt, s, strokes, fills)), (lo, y, hi - lo, h), ppp * k);
+            let cell = (x - cl, y - ct, w, h);
+            if gt == GeometryType::Point {
+                draw_point(c, (x + w / 2.0 - cl, y + h / 2.0 - ct), s, &in_levels(l, strokes), ppp * k);
+            } else if plain {
+                flat_swatch(c, cell, gt, s, (across, ppp * k));
+            } else {
+                capped = stacked_swatch(c, cell, l, (s, strokes, fills), (ppp, across), k);
+            }
+            cast_beneath(c, l, b, ppp * k);
+        });
+        if cast {
+            // A line's marks left out, said as below (its opacity is above 0 here).
+            if capped {
+                crate::approximations::marks_capped();
+            }
+            return;
+        }
+        // No picture to cast them in: the swatch alone, as without them, and said.
+        crate::approximations::legend_shadow_left_out(&l.name, b.what());
+    }
     if gt == GeometryType::Point {
-        point_swatch(pm, (x, y, w, h), (s, strokes), opacity, ppp * k);
+        point_swatch(pm, (x, y, w, h), (s, &in_levels(l, strokes)), opacity, ppp * k);
         return;
     }
     // Every line or polygon swatch is cut to its row's top and bottom, so a line wider than its row,
     // or shifted off it, doesn't paint over the rows beside it (#2518), and at its sides to the room
     // its row leaves empty, so it doesn't paint over its label, the column before or past the
     // legend's edge; within those it keeps its ink, as wide as the map draws it (#2581).
-    let plain = if gt == GeometryType::Polyline { strokes.is_empty() } else { fills.is_empty() };
     let ink = swatch_ink((x, y, w, h), gt, (s, strokes, fills), (across, ppp * k));
     let (lo, hi) = (x - lead, x + w + gap);
     let within = ink.is_none_or(|b| b.top() >= y - 0.01 && b.bottom() <= y + h + 0.01 && b.left() >= lo - 0.01 && b.right() <= hi + 0.01);
@@ -41,14 +76,84 @@ pub(super) fn swatch(
         return;
     }
     let (left, right) = ink.map_or((x, x + w), |b| (x.min(b.left()).max(lo), (x + w).max(b.right()).min(hi)));
+    let mut capped = false;
     composited(pm, (left, y, right - left, h), opacity, |c, (cl, ct)| {
         let cell = (x - cl, y - ct, w, h);
         if plain {
             flat_swatch(c, cell, gt, s, (across, ppp * k));
         } else {
-            stacked_swatch(c, cell, l, (s, strokes, fills), (ppp, across), k);
+            capped = stacked_swatch(c, cell, l, (s, strokes, fills), (ppp, across), k);
         }
     });
+    // A line's marks left out, said as a line outside any layer; none from a swatch see-through
+    // to nothing.
+    if capped && opacity > 0.0 {
+        crate::approximations::marks_capped();
+    }
+}
+
+/// The drop shadow and outer glow (#3734) layer `l`'s legend swatches cast at the layer's
+/// `opacity`, as the map casts them under the layer: those that show, none for a raster or a layer
+/// of no opacity (which the map draws without them).
+pub(super) fn beneath(l: &rustgis_map::Layer, opacity: f32) -> Option<crate::shadow::Beneath> {
+    if l.raster.is_some() || opacity <= 0.0 {
+        return None;
+    }
+    crate::shadow::Beneath::of(l.shadow, l.glow)
+}
+
+/// Casts `b` under what a swatch's picture `c` holds, `ppp` pixels a point (the swatch's own, its
+/// layer's reference scale included), from its own drawing as the map casts it
+/// ([`crate::shadow::under`]); said when the pictures it needs can't be allocated.
+pub(super) fn cast_beneath(c: &mut Canvas, l: &rustgis_map::Layer, b: crate::shadow::Beneath, ppp: f32) {
+    if !crate::shadow::under(c, b, ppp) {
+        crate::approximations::legend_shadow_left_out(&l.name, b.what());
+    }
+}
+
+/// Says when `b`'s drop shadow falls mostly outside the box (`x`, `y`, `w`, `h`) its swatch is cut
+/// to: its offset, `ppp` pixels a point, moves less than half of the swatch's `ink` within it. What
+/// falls within is still drawn. A glow, cast round the ink, isn't moved off it, though its row may
+/// cut it.
+pub(super) fn say_past_row(
+    l: &rustgis_map::Layer,
+    b: crate::shadow::Beneath,
+    ink: Option<Rect>,
+    (x, y, w, h): (f32, f32, f32, f32),
+    ppp: f32,
+) {
+    let (Some(s), Some(ink)) = (b.shadow, ink) else { return };
+    let s = s.drawn();
+    let (dx, dy) = (s.dx as f32 * ppp, s.dy as f32 * ppp);
+    // Half a pixel round it, so that a line's ink, as thin as a pixel, still has an area.
+    let (l0, t0, r0, b0) = (ink.left() + dx - 0.5, ink.top() + dy - 0.5, ink.right() + dx + 0.5, ink.bottom() + dy + 0.5);
+    let within = (r0.min(x + w) - l0.max(x)).max(0.0) * (b0.min(y + h) - t0.max(y)).max(0.0);
+    if within < (r0 - l0) * (b0 - t0) / 2.0 {
+        crate::approximations::legend_shadow_past_row(&l.name);
+    }
+}
+
+/// Whether a swatch of `s`, with its stacked `strokes` and `fills`, shows any ink, as it is drawn:
+/// a point's marks that have ink ([`point_marks::ink_reach`]); a line's or a plain area's outline
+/// with some alpha, whatever its width (a line is stroked at least a hairline, an area's outline
+/// at least half a point); a plain area's fill; a stacked area's fills that draw
+/// ([`rustgis_map::fills::FillLayer::draws`]), or its outline with some alpha and some width. A
+/// line's stack of strokes counts as showing; an area's isn't drawn, so it doesn't count. One that
+/// shows none casts no shadow, so [`say_past_row`] has nothing to say of it.
+pub(super) fn shows_ink(
+    gt: GeometryType,
+    s: &rustgis_map::Symbol,
+    strokes: &[rustgis_map::LineStroke],
+    fills: &[rustgis_map::fills::FillLayer],
+) -> bool {
+    let outline = s.stroke.a() > 0;
+    match gt {
+        GeometryType::Point => point_marks::ink_reach(s, strokes).is_some(),
+        GeometryType::Polyline => !strokes.is_empty() || outline,
+        // An area's stacked strokes aren't drawn ([`flat_swatch`], [`stacked_swatch`], as on the map).
+        _ if fills.is_empty() => outline || s.fill.a() > 0,
+        _ => (outline && s.stroke_width > 0.0) || fills.iter().any(|f| f.draws(s.fill)),
+    }
 }
 
 /// Where a line or polygon swatch drawn in `cell`, `across` pixels, its widths at `wppp`,
@@ -81,7 +186,11 @@ pub(super) fn swatch_ink(
         .filter_map(|st| {
             let (c, w) = st.resolve(s);
             let w = if w.is_finite() { w.max(0.0) } else { 0.0 };
-            if st.markers.is_some() {
+            if let Some(m) = &st.markers {
+                // Marks the map skips (no colour, no outline) put no ink.
+                if !crate::line_markers::shows(m, c, w) {
+                    return None;
+                }
                 let r = crate::line_markers::reach(std::slice::from_ref(st), w) * wppp;
                 return Rect::from_ltrb(b.left() - r, b.top() - r, b.right() + r, b.bottom() + r);
             }
@@ -231,7 +340,8 @@ pub(super) fn flat_swatch(pm: &mut Canvas, cell: (f32, f32, f32, f32), gt: Geome
 /// A line or polygon swatch with its stacked `strokes` or `fills`, drawn by the map's own paths
 /// for a feature of that shape: [`crate::stroke_paths::Paths`] and [`crate::Ctx::filled`], `across`
 /// pixels wide, at `ppp` and the layer's reference scale `k`. The canvas stands for a view whose
-/// map units are its points, y up, so the shape's pixels are its coordinates.
+/// map units are its points, y up, so the shape's pixels are its coordinates. Gives whether a
+/// line's stroke left marks out, past what it draws (#4079), for [`swatch`] to say.
 pub(super) fn stacked_swatch(
     pm: &mut Canvas,
     cell: (f32, f32, f32, f32),
@@ -239,7 +349,7 @@ pub(super) fn stacked_swatch(
     (s, strokes, fills): (&rustgis_map::Symbol, &[rustgis_map::LineStroke], &[rustgis_map::fills::FillLayer]),
     (ppp, across): (f32, PatchSize),
     k: f32,
-) {
+) -> bool {
     let (w, h) = (f64::from(pm.width()) / f64::from(ppp), f64::from(pm.height()) / f64::from(ppp));
     let camera = rustgis_map::Camera::new(Coord::new(w / 2.0, -h / 2.0), 1.0);
     let view = View { width: w, height: h, pixels_per_point: f64::from(ppp), camera, sky: false };
@@ -250,6 +360,7 @@ pub(super) fn stacked_swatch(
         // (The swatch's own view: the stroke and fill paths don't cull today, and one that does
         // still keeps the swatch, where an empty extent would drop it.)
         cull: crate::cull_extent(&view, crate::CULL_MARGIN),
+        past: 0.0,
         globe: None,
         sprites: Default::default(),
         bursts: Default::default(),
@@ -257,17 +368,30 @@ pub(super) fn stacked_swatch(
     let at = |(x, y): (f32, f32)| Coord::new(f64::from(x / ppp), -f64::from(y / ppp));
     if l.geometry_type() == GeometryType::Polyline {
         // Drawn level by level, as the map draws a feature's strokes with symbol levels on.
-        let mut ordered: Vec<(usize, rustgis_map::LineStroke)> = strokes.iter().copied().enumerate().collect();
-        if l.stroke_levels {
-            ordered.sort_by_key(|(i, st)| st.level_at(*i));
-        }
-        let ordered: Vec<rustgis_map::LineStroke> = ordered.into_iter().map(|(_, st)| st).collect();
+        let ordered = in_levels(l, strokes);
         let part: Vec<Coord> = swatch_line(cell, across).into_iter().map(at).collect();
-        crate::stroke_paths::Paths::default().draw(&ctx, pm, &[part], s, &ordered);
-    } else if let Some(points) = swatch_corners(cell, across) {
-        let ring: Vec<Coord> = points.iter().chain(points.first()).copied().map(at).collect();
-        ctx.filled(pm, &[vec![ring]], s, fills);
+        crate::stroke_paths::Paths::default().draw(&ctx, pm, &[part], s, &ordered)
+    } else {
+        if let Some(points) = swatch_corners(cell, across) {
+            let ring: Vec<Coord> = points.iter().chain(points.first()).copied().map(at).collect();
+            ctx.filled(pm, &[vec![ring]], s, fills);
+        }
+        false
     }
+}
+
+/// A layer's stacked strokes (a point layer's marks) in the order the map draws them: level by level with symbol levels on
+/// (as each level's pass draws its marks over the one before), as stored otherwise.
+pub(super) fn in_levels<'a>(
+    l: &rustgis_map::Layer,
+    strokes: &'a [rustgis_map::LineStroke],
+) -> std::borrow::Cow<'a, [rustgis_map::LineStroke]> {
+    if !l.stroke_levels || strokes.windows(2).enumerate().all(|(i, w)| w[0].level_at(i) <= w[1].level_at(i + 1)) {
+        return std::borrow::Cow::Borrowed(strokes);
+    }
+    let mut ordered: Vec<(usize, rustgis_map::LineStroke)> = strokes.iter().copied().enumerate().collect();
+    ordered.sort_by_key(|(i, st)| st.level_at(*i));
+    std::borrow::Cow::Owned(ordered.into_iter().map(|(_, st)| st).collect())
 }
 
 /// A point's symbol at (`x`, `y`), unturned, by the path the map takes for it: its marker, or
@@ -302,28 +426,87 @@ pub(super) fn point_swatch(
     composited(pm, (x, y, w, h), opacity, |c, (left, top)| draw_point(c, (cx - left, cy - top), s, strokes, ppp));
 }
 
-/// Draws by `draw` into a picture of the box (`x`, `y`, `w`, `h`), no larger than the page, and
-/// composites it as one at `opacity`, cut to the box. `draw` gets the picture and where its corner
-/// sits on the canvas, in pixels.
-pub(super) fn composited(pm: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), opacity: f32, draw: impl FnOnce(&mut Canvas, (f32, f32))) {
-    // Kept on the canvas: a picture as large as the canvas then covers all of it that shows.
+/// Draws by `draw` into a picture of the box (`x`, `y`, `w`, `h`), no larger than the room the
+/// canvas leaves past its corner, and composites it as one at `opacity`, cut to the box. `draw`
+/// gets the picture and where its corner sits on the canvas, in pixels. A box wholly off the canvas,
+/// covering no pixel or not finite isn't drawn, and needs no picture: true, as when it is drawn. False when
+/// the picture couldn't be allocated, and nothing is drawn.
+pub(super) fn composited(
+    pm: &mut Canvas,
+    (x, y, w, h): (f32, f32, f32, f32),
+    opacity: f32,
+    draw: impl FnOnce(&mut Canvas, (f32, f32)),
+) -> bool {
+    // A box wholly off the canvas shows nothing: not drawn, so its marks left out aren't said as if
+    // they showed (#4079).
+    if x >= pm.width() as f32 || y >= pm.height() as f32 || x + w <= 0.0 || y + h <= 0.0 {
+        return true;
+    }
+    // Kept on the canvas: a picture no larger than the room the canvas leaves past its corner then
+    // covers all of it that shows, and no more, for marks past the canvas's edge not to count as
+    // shown (#4079).
     let (left, top) = (x.floor().max(0.0), y.floor().max(0.0));
     let (cw, ch) = (((x + w).ceil() - left) as u32, ((y + h).ceil() - top) as u32);
-    let (cw, ch) = (cw.min(pm.width()), ch.min(pm.height()));
-    if let Some(mut picture) = pm.sub(cw, ch) {
-        draw(&mut picture, (left, top));
-        let Some(r) = Rect::from_xywh(x, y, w, h) else { return };
-        let clip = if picture.is_recording() {
-            // A recording keeps what lies past its picture's edge, so it is cut here, at the box.
-            Some(crate::vector::Clip { path: PathBuilder::from_rect(r), rule: FillRule::Winding, transform: Transform::identity() })
-        } else {
-            // Pixels are cut in the picture, by a mask its size rather than the page's.
-            if let Some(mut m) = Mask::new(cw, ch) {
-                m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, true, Transform::from_translate(-left, -top));
-                picture.pixels().apply_mask(&m);
-            }
-            None
+    let (cw, ch) = (cw.min(pm.width() - left as u32), ch.min(pm.height() - top as u32));
+    // A box of no size shows nothing: none is needed.
+    if cw == 0 || ch == 0 {
+        return true;
+    }
+    let Some(r) = Rect::from_xywh(x, y, w, h) else { return true };
+    let Some(mut picture) = pm.sub(cw, ch) else { return false };
+    draw(&mut picture, (left, top));
+    let clip = if picture.is_recording() {
+        // A recording keeps what lies past its picture's edge, so it is cut here, at the box.
+        Some(crate::vector::Clip { path: PathBuilder::from_rect(r), rule: FillRule::Winding, transform: Transform::identity() })
+    } else {
+        // Pixels are cut in the picture, by a mask its size rather than the page's.
+        if let Some(mut m) = Mask::new(cw, ch) {
+            m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, true, Transform::from_translate(-left, -top));
+            picture.pixels().apply_mask(&m);
+        }
+        None
+    };
+    pm.place(picture, Transform::from_translate(left, top), opacity, rustgis_map::effects::Blend::Normal, clip);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A legend's line swatch with more marks than a stroke draws, at a small reference-scale
+    /// factor, is said as a line outside any layer, partly on the canvas too; at the factor 1,
+    /// see-through to nothing or wholly off the canvas, it says nothing (#4079).
+    #[test]
+    fn a_swatch_with_marks_left_out_is_said() {
+        use rustgis_data::Dataset;
+        use rustgis_map::{LineMarkers, LineStroke, Map, Rgba};
+        let mut map = Map::new("Map");
+        let id = map.add_dataset(Dataset::new("line", GeometryType::Polyline, Vec::new()));
+        let mut l = map.layer(id).unwrap().clone();
+        l.reference_scale = Some(1_000.0);
+        let marks = LineMarkers { size: 1.0, interval: 0.5, ..LineMarkers::default() };
+        let strokes = [LineStroke { color: Some(Rgba::rgb(200, 0, 0)), width: Some(0.0), markers: Some(marks), ..LineStroke::default() }];
+        let s = l.symbol(0);
+        // A patch 150 points across: about 300 marks at the factor 1, 30,000 at 0.01 (1:100,000).
+        // `at`: the cell's top left corner on a canvas 200 by 40.
+        let said = |scale: f64, opacity: f32, at: (f32, f32)| {
+            let mut pm = Canvas::new(200, 40).unwrap();
+            let across = PatchSize { width: 150.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+            crate::approximations::take();
+            swatch(&mut pm, (at.0, at.1, 160.0, 20.0), &l, (&s, &strokes, &[]), opacity, scale, (1.0, across, (0.0, 0.0)));
+            crate::approximations::take().into_iter().map(|n| n.text).collect::<Vec<_>>()
         };
-        pm.place(picture, Transform::from_translate(left, top), opacity, rustgis_map::effects::Blend::Normal, clip);
+        let none = Vec::<String>::new();
+        assert_eq!(said(1_000.0, 1.0, (10.0, 10.0)), none);
+        let capped = "Lines outside any layer: 1 line(s) have more marks than are drawn, as a stroke draws at most 20,000 marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
+        assert_eq!(said(100_000.0, 1.0, (10.0, 10.0)), vec![capped.to_string()]);
+        assert_eq!(said(100_000.0, 0.0, (10.0, 10.0)), none);
+        // Past the left edge, about 27,000 of its marks still on the canvas: said. Past the right
+        // one, the 9,000 or so on the canvas all drawn, and those left out off it: none.
+        assert_eq!(said(100_000.0, 1.0, (-20.0, 10.0)), vec![capped.to_string()]);
+        for at in [(150.0, 10.0), (210.0, 10.0), (10.0, 50.0), (-200.0, 10.0), (10.0, -40.0)] {
+            assert_eq!(said(100_000.0, 1.0, at), none, "{at:?}");
+        }
     }
 }

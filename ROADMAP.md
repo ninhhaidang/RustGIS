@@ -211,8 +211,7 @@ And alongside it:
 - A legend and colour bar on the map (layouts have both).
 - Extend QGIS QML style import beyond the supported renderers
   ([#882](https://github.com/opengeos/RustGIS/issues/882)); add SLD styles.
-- A histogram for raster stretches; editable raster class labels (labels from a colour table or
-  `.aux.xml` attribute table are read; [#889](https://github.com/opengeos/RustGIS/issues/889)).
+- A histogram for raster stretches.
 - What [#1042](https://github.com/opengeos/RustGIS/issues/1042) leaves open of UTM and MGRS
   grids: MGRS square labels in layout frames north of 84° N or south of 80° S, where MGRS uses UPS
   (measured and UTM zone graticules, MGRS labels elsewhere and UPS readouts are done) _(open)_;

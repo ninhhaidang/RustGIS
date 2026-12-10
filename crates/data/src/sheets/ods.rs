@@ -75,8 +75,10 @@ impl Cell {
                     cell.occupied = true; // Even String("") differs from calamine's Empty.
                     cell.string = true;
                 }
-                // Calamine also reads element text for error cells with an empty string value.
-                "calcext:value-type" if a.value.as_ref() == "error" => cell.string = true,
+                // Calamine also reads element text for error cells with an empty string value,
+                // marked by LibreOffice's extension type or by Excel's value type. Without a
+                // value attribute an error cell reads as empty, so the type alone doesn't occupy.
+                "calcext:value-type" | "office:value-type" if a.value.as_ref() == "error" => cell.string = true,
                 "table:formula" => {
                     cell.occupied |= !a.value.is_empty();
                     cell.bytes = add(cell.bytes, a.value.len(), crate::zip::MAX_TOTAL)?;
@@ -107,7 +109,7 @@ impl Sheet {
 
 /// Run before `open_workbook_auto_from_rs`: `Ods::new`, not `worksheet_range`, expands all
 /// sheets. Both dense extents and cloned text share their existing workbook budgets. The
-/// dimension caps and empty-cell handling follow calamine 0.38 (MIT), `ods::read_row/get_range`.
+/// dimension caps and empty-cell handling follow calamine 0.40 (MIT), `ods::read_row/get_range`.
 /// Cancel is checked between XML events; a single event is bounded by the ZIP byte budget.
 pub(super) fn check(bytes: &[u8], cell_limit: usize, byte_limit: usize) -> Result<()> {
     let mut reader = Reader::from_reader(bytes);

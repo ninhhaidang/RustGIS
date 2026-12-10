@@ -30,7 +30,7 @@
 //! Installed plugins are loaded first (`--no-plugins` skips them); `--plugin <file|folder>`
 //! loads one more for this run only, so its commands (`plugin:<id>/<command>`) and tools can
 //! be run with `--cmd`.
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
@@ -44,6 +44,7 @@ macro_rules! out {
 }
 
 use rustgis_assistant::{Config, provider};
+use rustgis_engine::cmd::given_paths::{from_working_folder, in_shell};
 use rustgis_engine::data::loss::{LossCode, LossKind};
 use rustgis_engine::data::secrets::SecretStore;
 use rustgis_engine::{Project, Session};
@@ -344,8 +345,16 @@ fn num(args: &[String], name: &str) -> Option<f64> {
     opt(args, name).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite())
 }
 
+/// A path typed in the shell, for a command: a relative one is read from the shell's working
+/// folder, not from the folder of a project opened before it (#3390). As typed while no project
+/// is open, since the command then reads it from that same folder, so messages name it as written.
+fn typed(s: &Session, path: &str) -> String {
+    if s.path.is_some() { from_working_folder(path) } else { path.to_string() }
+}
+
 /// Opens a project, or adds any other file as a layer; `strict` only from `run`.
 fn load(s: &mut Session, strict: Option<&Strict>, path: &str) -> Result<(), String> {
+    let path = &typed(s, path);
     if is_project(path) {
         run_strict(s, strict, "project.open", json!({"path": path}))?;
     } else {
@@ -1003,7 +1012,8 @@ fn mcp(s: &mut Session, args: &[String]) -> Result<(), String> {
     use rustgis_assistant::AssistantAccess;
     let allow_access = args.iter().any(|a| a == "--yes");
     let level = opt(args, "--access");
-    let save = opt(args, "--save");
+    // Trimmed once, so the file checked is the file saved.
+    let save = opt(args, "--save").map(str::trim);
     if allow_access && level.is_some() {
         return Err("mcp: choose either --yes or --access".into());
     }
@@ -1083,7 +1093,9 @@ fn mcp(s: &mut Session, args: &[String]) -> Result<(), String> {
         },
     );
     let saved = match save {
-        Some(path) if has_inputs || s.history_position() != initial_history => run(s, "project.saveAs", json!({"path": path})).map(|_| ()),
+        Some(path) if has_inputs || s.history_position() != initial_history => {
+            run(s, "project.saveAs", json!({"path": typed(s, path)})).map(|_| ())
+        }
         Some(_) => {
             eprintln!("rustgis-cli: nothing to save");
             Ok(())
@@ -1099,17 +1111,36 @@ fn mcp(s: &mut Session, args: &[String]) -> Result<(), String> {
 }
 
 /// Refuses a `--save` path before the session starts, rather than after the agent's work: one
-/// that isn't a project file, and an existing file other than the project the session opened
-/// (`--project`), which the save would overwrite.
+/// that names a folder rather than a file (#4045), one that isn't a project file, and an existing
+/// file other than the project the session opened (`--project`), which the save would overwrite.
 fn save_target(path: &str, opened: Option<&str>) -> Result<(), String> {
-    let target = std::path::Path::new(path);
+    // A folder (`.`, `..`, `out/`, `out/.`, `~`) names no file. Its last part is read as typed,
+    // since `Path` drops a trailing `.`; `out/~` is a file named `~`.
+    let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    let last = path.rsplit(separators).next().unwrap_or(path);
+    if matches!(last, "" | "." | "..") || path == "~" {
+        let folder = path.trim_end_matches(separators);
+        let folder = if folder.is_empty() && !path.is_empty() {
+            ""
+        } else if folder.is_empty() {
+            "."
+        } else {
+            folder
+        };
+        return Err(format!("mcp --save {path}: name the project file to save to, such as {folder}/session.rgis"));
+    }
+    // The file the save will write: `~` is the home folder (#3390).
+    let (path_given, opened) = (path, opened.map(in_shell));
+    let full = in_shell(path_given);
+    let target = std::path::Path::new(&full);
     let target =
         if target.extension().is_none() { target.with_extension(rustgis_engine::project::EXTENSION) } else { target.to_path_buf() };
     if !rustgis_engine::project::is_project_file(&target.to_string_lossy()) {
         return Err(format!("mcp --save {path}: a project saves to a .rgis file"));
     }
     let same = |a: &std::path::Path, b: &std::path::Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
-    if target.exists() && !opened.is_some_and(|o| same(std::path::Path::new(o), &target)) {
+    let path = path_given;
+    if target.exists() && !opened.is_some_and(|o| same(std::path::Path::new(&o), &target)) {
         return Err(format!(
             "mcp --save {path}: that file exists and the session didn't open it; name a new file, or open it with --project to save over it"
         ));
@@ -1406,6 +1437,7 @@ fn cli() -> ExitCode {
                 run(&mut s, "map.zoomFull", Value::Null)?;
             }
             let dpi = num(&args, "--dpi").unwrap_or(96.0);
+            let out = typed(&s, out);
             print(&run(&mut s, "share.exportMap", json!({"path": out, "dpi": dpi}))?);
             Ok(())
         }
@@ -1416,7 +1448,8 @@ fn cli() -> ExitCode {
             if let Some(p) = opt(&args, "--save")
                 && !args.iter().any(|a| a == "--models")
             {
-                run(&mut s, "project.saveAs", json!({"path": p}))?;
+                let path = typed(&s, p);
+                run(&mut s, "project.saveAs", json!({"path": path}))?;
             }
             asked
         }
@@ -1456,7 +1489,8 @@ fn cli() -> ExitCode {
                 }
             }
             if let Some(p) = opt(&args, "--save") {
-                run_strict(&mut s, strict, "project.saveAs", json!({"path": p}))?;
+                let path = typed(&s, p);
+                run_strict(&mut s, strict, "project.saveAs", json!({"path": path}))?;
             }
             Ok(())
         }

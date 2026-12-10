@@ -200,5 +200,11 @@ fn class_labels_lost_to_a_shared_name_are_said() {
     s.run("layer.rename", &json!({"layer": "Countries", "name": "Rivers"})).unwrap();
     assert_eq!(labels(&s, legend), Value::Null);
     let said = "'Countries', renamed 'Rivers', lost its class labels in 1 legend(s)";
-    assert!(s.notices.iter().any(|n| n.text.contains(said)), "{:?}", s.notices);
+    assert!(
+        s.notices.iter().any(|n| n.text.contains(said) && n.loss == Some(rustgis_data::loss::LossCode::DroppedLegendSetting)
+            // A template the interface translates, the names kept as they are.
+            && matches!(&n.localized, Some(crate::notice_text::NoticeText::Format { key, .. }) if key.contains("renamed '{new}'"))),
+        "{:?}",
+        s.notices
+    );
 }

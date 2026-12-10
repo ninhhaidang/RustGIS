@@ -864,8 +864,8 @@ impl Crs {
     /// system and shared ([`Transformer`] is cheap to clone).
     pub fn transformer(self) -> Result<Transformer, String> {
         match self {
-            Crs::LonLat => Ok(Transformer { kind: Kind::LonLat }),
-            Crs::WebMercator => Ok(Transformer { kind: Kind::Merc }),
+            Crs::LonLat => Ok(Transformer { kind: Kind::LonLat, mark: None }),
+            Crs::WebMercator => Ok(Transformer { kind: Kind::Merc, mark: None }),
             // From terrio-crs's EPSG catalog, as a WKT naming the same system is read: both put a
             // place at the same point, where PROJ 9.8.1 does. A code it can't build goes by its
             // bundled PROJ definition.
@@ -878,15 +878,16 @@ impl Crs {
                         None => transformer_of(def).map_err(|e| format!("EPSG:{c}: {e}"))?,
                     };
                     probe_grid(def, || area_centre(c));
-                    Ok(t)
+                    Ok(t.marked(def, || format!("EPSG:{c}")))
                 }
                 None => Err(format!("unknown coordinate system EPSG:{c}")),
             },
             _ => {
                 let def = self.custom_def().ok_or("an unknown custom coordinate system")?;
                 wait_for_grids(GridsOf::System(self));
-                note_used(&def.grid_key(), || def.label.clone());
-                def.transformer().map_err(|e| format!("{}: {e}", def.label))
+                let key = def.grid_key();
+                note_used(&key, || def.label.clone());
+                def.transformer().map(|t| t.marked(&key, || def.label.clone())).map_err(|e| format!("{}: {e}", def.label))
             }
         }
     }
@@ -1183,6 +1184,16 @@ impl DirectPair {
         Some(DirectPair { source, target, from: from.clone(), to: to.clone(), first, built_for, again })
     }
 
+    /// What its notes are kept under ([`pair_key`]), and its conversions noted ([`take_converted`]).
+    pub(crate) fn key(&self) -> &str {
+        &self.first.key
+    }
+
+    /// What a notice calls it, as [`note_used`] does.
+    pub(crate) fn label(&self) -> String {
+        format!("{} to {}", self.source.label(), self.target.label())
+    }
+
     /// [`DirectOperation::point`], by the operation built for the grids there are now: as first
     /// built until grids arrive (one atomic load), then as built again (a read lock).
     pub(crate) fn point(&self, c: Coord, via: Coord) -> Option<Coord> {
@@ -1277,6 +1288,8 @@ fn build_direct(
         None if to.geographic => 0.05 / to.unit,
         None => 5_000.0,
     };
+    // Where to look, not a conversion of the caller's ([`take_converted`]).
+    let from = from.clone().unnoted();
     let at = [source, target].into_iter().find_map(|crs| area_of_use(crs).and_then(|c| from.from_lonlat(c)));
     let grids = at.and_then(|c| op.best_operation_grids_at(c.x, c.y, 0.0).ok()).unwrap_or_default();
     if grids.iter().any(|g| !g.available && !g.optional) {
@@ -2317,6 +2330,206 @@ pub fn take_used() -> Vec<(String, String)> {
     USED.try_with(|u| u.borrow_mut().drain().collect()).unwrap_or_default()
 }
 
+/// The systems (and direct operations between two) coordinates went through since a thread last
+/// looked ([`take_converted`]), by the key [`note_used`] notes them under, with what a notice
+/// calls them and whether they needed a missing grid when first noted: what the thread
+/// converted, and what threads it started converted by the transformers it asked for.
+#[derive(Default, Debug)]
+struct Converted {
+    /// How many times the thread has looked: a mark notes its system again after each.
+    looked: std::sync::atomic::AtomicU64,
+    keys: std::sync::Mutex<std::collections::HashMap<String, (String, bool)>>,
+}
+
+impl Converted {
+    fn note(&self, key: &str, label: &str) {
+        if self.keys.lock().unwrap_or_else(|e| e.into_inner()).contains_key(key) {
+            return;
+        }
+        // Decided as it converts, once a look: a grid arriving before the thread looks doesn't
+        // take back what the conversion went through.
+        let approximated = needs_a_missing_grid(key);
+        // Without a limit: one key per system converted through between two looks.
+        self.keys.lock().unwrap_or_else(|e| e.into_inner()).entry(key.to_string()).or_insert_with(|| (label.to_string(), approximated));
+    }
+}
+
+/// How many marks made on another thread a thread remembers having noted since it last looked
+/// ([`ConvertMark::hit`]): a conversion goes through a few at once (its two systems and their
+/// direct operation); past them, a key is noted again, which costs a lock, not a wrong answer.
+const NOTED_HERE: usize = 8;
+
+thread_local! {
+    static CONVERTED: std::sync::Arc<Converted> = std::sync::Arc::default();
+    /// The marks made on another thread that this one has noted into its own [`CONVERTED`], by
+    /// their number and the look they were noted for.
+    static HERE: std::cell::RefCell<[(u64, u64); NOTED_HERE]> = const { std::cell::RefCell::new([(0, u64::MAX); NOTED_HERE]) };
+    /// This thread's marks, by key ([`ConvertMark::of`]): each system's made once, not each time a
+    /// transformer is asked for. Kept up to [`MAX_BUILT`], as the transformers are.
+    static MARKS: std::cell::RefCell<std::collections::HashMap<String, std::sync::Arc<ConvertMark>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The number of the next mark made ([`ConvertMark::id`]).
+static NEXT_MARK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A transformer's note of the conversions made through it ([`take_converted`]): for the thread
+/// that asked for it, which covers the threads it starts to convert, and for the thread
+/// converting when that is another (a background tool or export converting with a layer's or a
+/// raster's transformer made where it was read). Once between two looks of each, so a place
+/// converted on the thread that asked costs two atomic loads, and on another a short scan.
+#[derive(Debug)]
+pub(crate) struct ConvertMark {
+    key: String,
+    /// What a notice calls its system.
+    label: String,
+    into: std::sync::Arc<Converted>,
+    /// The look of `into` it last noted for.
+    noted: std::sync::atomic::AtomicU64,
+    /// What tells it from other marks on a thread that converts with it ([`HERE`]).
+    id: u64,
+}
+
+impl ConvertMark {
+    /// This thread's mark for `key`, called `label`: made the first time it is asked for.
+    pub(crate) fn of(key: &str, label: impl FnOnce() -> String) -> Option<std::sync::Arc<ConvertMark>> {
+        if let Ok(Some(mark)) = MARKS.try_with(|m| m.borrow().get(key).cloned()) {
+            return Some(mark);
+        }
+        let mark = CONVERTED
+            .try_with(|into| {
+                std::sync::Arc::new(ConvertMark {
+                    key: key.to_string(),
+                    label: label(),
+                    into: into.clone(),
+                    noted: std::sync::atomic::AtomicU64::new(u64::MAX),
+                    id: NEXT_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                })
+            })
+            .ok()?;
+        let _ = MARKS.try_with(|m| {
+            let mut m = m.borrow_mut();
+            if m.len() < MAX_BUILT {
+                m.insert(key.to_string(), mark.clone());
+            }
+        });
+        Some(mark)
+    }
+
+    pub(crate) fn hit(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let worker = WORKER_SET.try_with(|w| w.borrow().clone()).ok().flatten();
+        if let Some(target) = worker {
+            let looked = target.looked.load(Relaxed);
+            let noted = HERE.try_with(|seen| {
+                let Ok(mut marks) = seen.try_borrow_mut() else { return true };
+                if marks.contains(&(self.id, looked)) {
+                    return true;
+                }
+                marks.rotate_right(1);
+                if let Some(first) = marks.first_mut() {
+                    *first = (self.id, looked);
+                }
+                false
+            });
+            if noted == Ok(false) {
+                target.note(&self.key, &self.label);
+            }
+            return;
+        }
+        let looked = self.into.looked.load(Relaxed);
+        if self.noted.load(Relaxed) != looked && self.noted.swap(looked, Relaxed) != looked {
+            self.into.note(&self.key, &self.label);
+        }
+        let _ = CONVERTED.try_with(|here| {
+            if std::sync::Arc::ptr_eq(here, &self.into) {
+                return;
+            }
+            let looked = here.looked.load(Relaxed);
+            let noted = HERE.try_with(|seen| {
+                let Ok(mut marks) = seen.try_borrow_mut() else { return true };
+                if marks.contains(&(self.id, looked)) {
+                    return true;
+                }
+                marks.rotate_right(1);
+                if let Some(first) = marks.first_mut() {
+                    *first = (self.id, looked);
+                }
+                false
+            });
+            if noted == Ok(false) {
+                here.note(&self.key, &self.label);
+            }
+        });
+    }
+}
+
+thread_local! {
+    /// When set, this thread (or a helper thread it spawned) belongs to a background worker whose
+    /// conversions record into this `Converted` set rather than a UI-thread creator's `self.into`.
+    static WORKER_SET: std::cell::RefCell<Option<std::sync::Arc<Converted>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Captured background-worker conversion target for helper threads spawned from [`on_worker`].
+#[derive(Clone)]
+pub struct WorkerScope(Option<std::sync::Arc<Converted>>);
+
+/// Captures the current thread's [`WorkerScope`] so scoped helper threads can inherit it.
+pub fn worker_scope() -> WorkerScope {
+    WorkerScope(WORKER_SET.try_with(|w| w.borrow().clone()).ok().flatten())
+}
+
+/// Runs `f` with `scope` installed as the worker conversion target.
+pub fn with_worker_scope<R>(scope: &WorkerScope, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<std::sync::Arc<Converted>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let _ = WORKER_SET.try_with(|w| *w.borrow_mut() = self.0.take());
+        }
+    }
+    let prev = WORKER_SET.try_with(|w| std::mem::replace(&mut *w.borrow_mut(), scope.0.clone())).ok().flatten();
+    let _reset = Reset(prev);
+    f()
+}
+
+/// Runs `f` on a background worker thread whose conversions (and those of helper threads that
+/// inherit [`worker_scope`]) belong to this thread's own [`take_approximated`] rather than the
+/// creating thread's set.
+pub fn on_worker<R>(f: impl FnOnce() -> R) -> R {
+    let here = CONVERTED.try_with(std::sync::Arc::clone).ok();
+    with_worker_scope(&WorkerScope(here), f)
+}
+
+/// The systems, by [`note_used`]'s key, that coordinates went through since this thread last
+/// looked: those this thread converted through, and those threads it started converted through
+/// by the transformers it asked for ([`Crs::transformer`], [`Crs::to`]). What a command or a
+/// background run converted, where [`take_used`] gives what it asked for (an export in its
+/// layer's own system asks for the system and converts nothing).
+pub fn take_converted() -> Vec<String> {
+    drain_converted().into_iter().map(|(key, _, _)| key).collect()
+}
+
+/// [`take_converted`]'s systems, with what a notice calls them, whose most accurate
+/// transformation needed a grid RustGIS doesn't have ([`needs_a_missing_grid`]) when they were
+/// converted, or does now (a system first converted then, whose need is noted as it converts):
+/// a grid arriving before a background run's result lands doesn't take back what it went
+/// through.
+pub fn take_approximated() -> Vec<(String, String)> {
+    drain_converted().into_iter().filter(|(key, _, then)| *then || needs_a_missing_grid(key)).map(|(key, label, _)| (key, label)).collect()
+}
+
+fn drain_converted() -> Vec<(String, String, bool)> {
+    CONVERTED
+        .try_with(|c| {
+            let keys: Vec<(String, String, bool)> =
+                c.keys.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(key, (label, then))| (key, label, then)).collect();
+            // After taking them: a conversion between the two is noted again after this look.
+            c.looked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            keys
+        })
+        .unwrap_or_default()
+}
+
 /// [`grid_note`] for a PROJ definition (a map's projection), called `label`.
 pub fn grid_note_of(def: &str, label: &str) -> Option<String> {
     needs_a_missing_grid(def).then(|| grid_notes_text(1, label))
@@ -2330,7 +2543,7 @@ pub fn needs_a_missing_grid(def: &str) -> bool {
     let codes: Vec<String> = epsg_codes_of(def).into_iter().map(|c| format!("EPSG {c}")).collect();
     let map = built().lock().unwrap_or_else(|e| e.into_inner());
     for key in std::iter::once(def).chain(codes.iter().map(String::as_str)) {
-        if let Some(Ok(Transformer { kind: Kind::Terrio(live) })) = map.get(key) {
+        if let Some(Ok(Transformer { kind: Kind::Terrio(live), .. })) = map.get(key) {
             let t = live.peek();
             let _ = FLUSHING.try_with(|l| *l.borrow_mut() = Some(key.to_string()));
             t.to_lonlat.flush_warnings();
@@ -2362,6 +2575,9 @@ const EDGE_NUDGES: [f64; 4] = [1e-9, 1e-8, 1e-7, 1e-6];
 #[derive(Clone)]
 pub struct Transformer {
     kind: Kind,
+    /// What notes a conversion through it for the thread that asked for it ([`take_converted`]):
+    /// set on those [`Crs::transformer`] gives, not on those kept for the run.
+    mark: Option<std::sync::Arc<ConvertMark>>,
 }
 
 impl std::fmt::Debug for Transformer {
@@ -2432,17 +2648,44 @@ impl Transformer {
             wraps,
             eck4,
         };
-        Ok(Transformer { kind: Kind::Terrio(std::sync::Arc::new(Live::new(None, grid_generation(), std::sync::Arc::new(t)))) })
+        Ok(Transformer { kind: Kind::Terrio(std::sync::Arc::new(Live::new(None, grid_generation(), std::sync::Arc::new(t)))), mark: None })
     }
 
     /// This transformer, built again under `key` ([`built`]'s) when datum grids arrive after
     /// `generation`, the one it was built for.
     fn keyed(self, key: &str, generation: u64) -> Transformer {
         match self.kind {
-            Kind::Terrio(live) if live.key.is_none() => {
-                Transformer { kind: Kind::Terrio(std::sync::Arc::new(Live::new(Some(key.to_string()), generation, live.peek()))) }
-            }
-            kind => Transformer { kind },
+            Kind::Terrio(live) if live.key.is_none() => Transformer {
+                kind: Kind::Terrio(std::sync::Arc::new(Live::new(Some(key.to_string()), generation, live.peek()))),
+                mark: self.mark,
+            },
+            kind => Transformer { kind, mark: self.mark },
+        }
+    }
+
+    /// This transformer, noting each conversion through it under `key` (its system's, as
+    /// [`note_used`] notes it, called `label`) for the thread asking for it now
+    /// ([`take_converted`]).
+    /// Marks this transformer so conversions through it are noted under `key` ([`take_converted`]).
+    pub fn marked(mut self, key: &str, label: impl FnOnce() -> String) -> Transformer {
+        if matches!(self.kind, Kind::Terrio(_)) {
+            self.mark = ConvertMark::of(key, label);
+        }
+        self
+    }
+
+    /// This transformer, its conversions not noted ([`take_converted`]): for one that measures
+    /// (an extent, a count) or shows (a map's projection, which places the camera) rather than
+    /// placing the data a command makes or writes.
+    pub fn unnoted(mut self) -> Transformer {
+        self.mark = None;
+        self
+    }
+
+    /// Notes a conversion through it ([`take_converted`]).
+    fn converted(&self) {
+        if let Some(mark) = &self.mark {
+            mark.hit();
         }
     }
 
@@ -2456,6 +2699,16 @@ impl Transformer {
 
     /// Native coordinates to longitude/latitude.
     pub fn to_lonlat(&self, c: Coord) -> Option<Coord> {
+        let out = self.to_lonlat_unnoted(c);
+        if out.is_some() {
+            self.converted();
+        }
+        out
+    }
+
+    /// [`Transformer::to_lonlat`], not noted ([`take_converted`]): for a check that keeps none of
+    /// the places (a reader's count of those it can't give in longitude/latitude).
+    pub(crate) fn to_lonlat_unnoted(&self, c: Coord) -> Option<Coord> {
         let out = match &self.kind {
             Kind::LonLat => c,
             Kind::Merc => merc_to_lonlat(c),
@@ -2544,7 +2797,11 @@ impl Transformer {
                     return None;
                 }
                 let (x, y) = live.now().from_lonlat.transform(c.x, c.y).ok()?;
-                Coord::new(x, y)
+                let out = Coord::new(x, y);
+                if out.is_finite() {
+                    self.converted();
+                }
+                out
             }
         };
         out.is_finite().then_some(out)

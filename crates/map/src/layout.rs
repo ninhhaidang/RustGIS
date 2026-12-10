@@ -60,7 +60,7 @@ pub const MIN_ELEMENT_MM: f64 = 0.05;
 /// The largest element id a layout keeps (imported ones above it are renumbered).
 const MAX_ID: u32 = 1_000_000;
 
-/// Page sizes: (id, label, width mm, height mm), portrait.
+/// Page sizes: (id, label, width mm, height mm). Paper is portrait; slides are landscape.
 pub const PAGES: &[(&str, &str, f64, f64)] = &[
     ("letter", "Letter", 215.9, 279.4),
     ("legal", "Legal", 215.9, 355.6),
@@ -71,7 +71,15 @@ pub const PAGES: &[(&str, &str, f64, f64)] = &[
     ("a2", "A2", 420.0, 594.0),
     ("a1", "A1", 594.0, 841.0),
     ("a0", "A0", 841.0, 1189.0),
+    ("slide-16x9", "Slide 16:9", 190.5 * 16.0 / 9.0, 190.5),
+    ("slide-4x3", "Slide 4:3", 254.0, 190.5),
 ];
+
+/// Slide presets keep their landscape aspect; other page presets can turn either way.
+/// Layouts still save only their dimensions, not a preset identity.
+pub fn is_slide_page(id: &str) -> bool {
+    matches!(id, "slide-16x9" | "slide-4x3")
+}
 
 fn is_false(v: &bool) -> bool {
     !*v
@@ -845,6 +853,11 @@ impl Layout {
                             GridKind::Measured if step <= 0.0 => 0.0,
                             GridKind::Measured => step.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
                         };
+                        // The step across too; one that isn't a positive number is the first's again.
+                        g.step_y = g.step_y.filter(|y| y.is_finite() && *y > 0.0).map(|y| match g.kind {
+                            GridKind::Graticule => y.clamp(0.0, MAX_GRATICULE_STEP),
+                            GridKind::Measured => y.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
+                        });
                         g.tick_length = finite_or(g.tick_length, tick_length()).clamp(0.0, MAX_TICK_MM);
                         if g.label_position == LabelPosition::Unread {
                             g.label_position = LabelPosition::Inside;
@@ -883,6 +896,7 @@ impl Layout {
                     fit,
                     show_layer_names,
                     class_labels,
+                    hidden_classes,
                     show_counts,
                     subtitle,
                     sizes,
@@ -909,6 +923,7 @@ impl Layout {
                         .filter(|w| w.is_finite() && *w > 0.0)
                         .map(|w| w.clamp(*LEGEND_WRAP_RANGE.start(), *LEGEND_WRAP_RANGE.end()));
                     cut |= class_labels.clamp();
+                    cut |= hidden_classes.clamp();
                     *text_size = layout_text_in_range(*text_size, LEGEND_TEXT_PT);
                     // A file's unknown name or wrong kind of value is read as a marker: back to the
                     // default.

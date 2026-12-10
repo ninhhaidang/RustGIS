@@ -1027,12 +1027,12 @@ async fn fetch_reached(
     diagnostics.record(answer.map_err(|e| Failure::new(url, e))).map_err(|failure| failure.message)
 }
 
-/// POSTs a JSON document and reads the answer (at most the tile cache's `MAX_BYTES`), without
-/// following redirects; an error status is `HTTP <status>`.
-async fn post_json(
+/// POSTs a request body as its content type and reads the answer (at most the request's
+/// `Post::max`), without following redirects; an error status is `HTTP <status>`.
+async fn post_body(
     url: &str,
     ceiling: rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::address::Reach,
-    body: &str,
+    post: &rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::Post,
     capture: Capture,
     still: Option<rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::Still>,
 ) -> Result<rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::Fetched, String> {
@@ -1067,16 +1067,16 @@ async fn post_json(
                 init.set_redirect(web_sys::RequestRedirect::Error);
                 let headers = web_sys::Headers::new().map_err(err)?;
                 let login_header = login.as_ref().and_then(|applied| applied.header.as_ref());
-                for name in ["Content-Type", "Accept"] {
+                for (name, value) in [("Content-Type", post.content_type), ("Accept", post.accept())] {
                     if !login_header.is_some_and(|(login_name, _)| login_name.eq_ignore_ascii_case(name)) {
-                        headers.set(name, "application/json").map_err(err)?;
+                        headers.set(name, value).map_err(err)?;
                     }
                 }
                 if let Some((name, value)) = login_header {
                     headers.set(name, value).map_err(err)?;
                 }
                 init.set_headers(&headers);
-                init.set_body(&wasm_bindgen::JsValue::from_str(body));
+                init.set_body(&wasm_bindgen::JsValue::from_str(&post.body));
                 // No referrer from a credential-bearing address; an anonymous request sends no cookies.
                 if login.is_some() || prepared.anonymous {
                     init.set_referrer_policy(web_sys::ReferrerPolicy::NoReferrer);
@@ -1100,15 +1100,34 @@ async fn post_json(
             if !resp.ok() {
                 return Err(refused(&resp));
             }
-            let buf = wasm_bindgen_futures::JsFuture::from(resp.array_buffer().map_err(err)?).await.map_err(err)?;
-            let bytes = js_sys::Uint8Array::new(&buf);
-            if bytes.length() as usize > cache::MAX_BYTES {
-                return Err(format!("{} bytes is too large", bytes.length()));
+            // Too large by its header: refused before it is read. Else read a chunk at a time, so
+            // an answer larger than allowed is cut off as soon as it is, never held whole.
+            if let Ok(Some(len)) = resp.headers().get("content-length").map(|v| v.and_then(|s| s.parse::<u64>().ok()))
+                && len > post.max as u64
+            {
+                return Err(format!("{len} bytes is too large"));
+            }
+            let mut bytes: Vec<u8> = Vec::new();
+            if let Some(body) = resp.body() {
+                let reader: web_sys::ReadableStreamDefaultReader =
+                    body.get_reader().dyn_into().map_err(|_| "the response has no readable body".to_string())?;
+                loop {
+                    let chunk = wasm_bindgen_futures::JsFuture::from(reader.read()).await.map_err(err)?;
+                    if js_sys::Reflect::get(&chunk, &"done".into()).ok().and_then(|d| d.as_bool()).unwrap_or(true) {
+                        break;
+                    }
+                    let value = js_sys::Uint8Array::new(&js_sys::Reflect::get(&chunk, &"value".into()).map_err(err)?);
+                    if bytes.len().saturating_add(value.length() as usize) > post.max {
+                        let _ = reader.cancel();
+                        return Err(format!("{LARGER_THAN} {} bytes", post.max));
+                    }
+                    bytes.extend_from_slice(&value.to_vec());
+                }
             }
             let destination = check_destination(&resp.url(), ceiling)?;
             let origin = cache::Fetched {
                 validators: Default::default(),
-                bytes: bytes.to_vec(),
+                bytes,
                 origin: rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::address::Origin::named(&destination)
                     .retain_binding(url)?
                     .narrow_reach(ceiling),
@@ -1399,9 +1418,9 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
         ));
     });
     // So are JSON documents POSTed (the NLDI's flowtrace).
-    rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::set_poster_with_origin(|url, ceiling, body, done| {
+    rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::set_poster_with_origin(|url, ceiling, post, done| {
         wasm_bindgen_futures::spawn_local(crate::request::handoff(
-            move |capture, still| async move { post_json(&url, ceiling, &body, capture, still).await },
+            move |capture, still| async move { post_body(&url, ceiling, &post, capture, still).await },
             done,
         ));
     });

@@ -49,7 +49,7 @@ pub use camera::Camera;
 pub use color::{Ramp, RampGroup, Rgba};
 pub use diagram::{DiagramCategory, DiagramKind, DiagramLabel, DiagramSettings, DiagramSize};
 pub use globe::{Globe, Projection};
-pub use raster::{RasterDefaults, RasterLayer, RasterRenderer, RasterStyle, Resampling, RowsOf, Stretch};
+pub use raster::{RasterClassRow, RasterDefaults, RasterLayer, RasterRenderer, RasterStyle, Resampling, RowsOf, Stretch};
 pub use shapes::Shapes;
 pub use symbology::{
     ClassMethod, Classer, FontName, Glyph, LabelBackground, LabelClass, LabelGuide, LabelKey, LabelMatcher, LabelPlacement, Labeling,
@@ -238,6 +238,12 @@ pub struct Layer {
     /// `mask`, never both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raster_mask: Option<effects::ValueMask>,
+    /// A soft shadow drawn under the layer (#3734); vector layers only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<effects::DropShadow>,
+    /// A soft glow drawn round the layer (#3734); vector layers only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<effects::OuterGlow>,
     /// Scale-dependent feature filters.
     #[serde(default)]
     pub display_filters: Vec<effects::DisplayFilter>,
@@ -265,8 +271,8 @@ pub struct Layer {
     /// What No Fill hid, while it is on: Restore Fill puts back what wasn't changed since.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_hidden_fills")]
     pub hidden_fills: Option<HiddenFills>,
-    /// Draws the stacked strokes in levels (symbol levels): every feature's strokes of one
-    /// [`LineStroke::level`] before any of the next, so road casings join under the cores
+    /// Draws the layer in levels (symbol levels): every feature's strokes, or every point's marks,
+    /// of one [`LineStroke::level`] before any of the next, so road casings join under the cores
     /// instead of cutting across them where lines meet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stroke_levels: bool,
@@ -353,6 +359,8 @@ pub struct Layer {
     /// with why each made no level.
     #[serde(skip)]
     display_rejected: Vec<(lod::Rejected, lod::Refused)>,
+    #[serde(skip)]
+    display_shapes: Option<(std::sync::Weak<()>, Crs, lod::Rows)>,
     /// Recent display levels, shared by snapshots and bounded together with `thinned`.
     #[serde(skip)]
     display_levels: Vec<std::sync::Arc<lod::Display>>,
@@ -368,6 +376,9 @@ pub struct Layer {
     thinned: std::sync::Arc<Vec<(i32, Option<std::sync::Arc<Vec<Option<Geometry>>>>)>>,
     #[serde(skip)]
     projected_rev: u64,
+    /// Which rows the projected geometry came from, independent of their attribute values.
+    #[serde(skip)]
+    projected_shapes: std::sync::Weak<()>,
     /// The projection the cache is in.
     #[serde(skip)]
     projected_for: String,
@@ -446,6 +457,8 @@ impl Layer {
             blend: _,
             mask: _,
             raster_mask: _,
+            shadow: _,
+            glow: _,
             display_filters: _,
             aggregation: _,
             extrusion: _,
@@ -475,11 +488,13 @@ impl Layer {
             projected_own: _,
             display: _,
             display_rejected: _,
+            display_shapes: _,
             display_levels: _,
             projected_extents: _,
             projected_vertices: _,
             thinned: _,
             projected_rev: _,
+            projected_shapes: _,
             projected_for: _,
             projected_crs: _,
             lonlat: _,
@@ -733,6 +748,8 @@ impl Layer {
             blend: effects::Blend::Normal,
             mask: None,
             raster_mask: None,
+            shadow: None,
+            glow: None,
             display_filters: Vec::new(),
             aggregation: None,
             extrusion: None,
@@ -760,11 +777,13 @@ impl Layer {
             projected_own: false,
             display: None,
             display_rejected: Vec::new(),
+            display_shapes: None,
             display_levels: Vec::new(),
             projected_extents: Default::default(),
             projected_vertices: 0,
             thinned: Default::default(),
             projected_rev: u64::MAX,
+            projected_shapes: Default::default(),
             projected_for: String::new(),
             projected_crs: None,
             lonlat: LonLatCopy::default(),
@@ -1027,6 +1046,7 @@ impl Layer {
             // Projected from the system the source gives its window in.
             self.projected_crs = Some(cache.crs);
             self.projected_rev = self.geometry_rev;
+            self.projected_shapes = self.dataset.features.geometry_key();
             // Measured as held: the columns the rows became, not the rows the source gave.
             let feature_bytes = self.dataset.features.held_bytes();
             self.view_memory.seed(&self.dataset.features, &self.projected, feature_bytes, cache.projected_bytes);
@@ -1475,6 +1495,13 @@ impl Layer {
         a.cluster.as_ref().filter(|_| self.geometry_type() == GeometryType::Point)
     }
 
+    /// The layer's displacement, if its points near one another are drawn apart around their
+    /// middle (#882 piece 8c): only a point layer's, and not under a heat map or clusters.
+    pub fn displacement(&self) -> Option<&effects::Displacement> {
+        let a = self.aggregation.as_ref().filter(|a| a.heat.is_none() && a.cluster.is_none())?;
+        a.displacement.as_ref().filter(|_| self.geometry_type() == GeometryType::Point)
+    }
+
     /// Whether the layer's points, lines or polygons can be obstacles for labels (#3526, #3613,
     /// #3675): it has some and draws them (not a graphics layer, nor a point layer drawn as
     /// bins or a heat map, [`Self::bins_points`]), so an obstacle weight above 0 means something.
@@ -1517,7 +1544,13 @@ impl Layer {
         if !self.lonlat.fits(self) {
             let geoms = self.convert_counting_unplaced(|g| g);
             let bytes = lod::cache_bytes(&geoms);
-            self.lonlat = LonLatCopy { geoms: std::sync::Arc::new(geoms), bytes, rev: self.geometry_rev, crs: Some(crs) };
+            self.lonlat = LonLatCopy {
+                geoms: std::sync::Arc::new(geoms),
+                bytes,
+                rev: self.geometry_rev,
+                crs: Some(crs),
+                shapes: self.dataset.features.geometry_key(),
+            };
         }
         self.drawn.lonlat = true;
         &self.lonlat.geoms
@@ -1562,7 +1595,7 @@ impl Layer {
             }
             Err(e) => ((0..self.dataset.features.len()).map(|_| None).collect(), Err(e)),
         };
-        self.unplaced = Unplaced { rev: self.geometry_rev, crs: Some(crs), count };
+        self.unplaced = Unplaced::new(self, count);
         geoms
     }
 
@@ -1630,7 +1663,7 @@ impl Layer {
                 // conversion leaves none out (a place a reader kept missing is said by the reader).
                 // Its own rows, read in place: no copy (#2032 C2f).
                 Ok(held) if held.is_identity() => {
-                    self.flat_unplaced = Unplaced { rev: self.geometry_rev, crs: Some(crs), count: Ok(0) };
+                    self.flat_unplaced = Unplaced::new(self, Ok(0));
                     self.projected_own = true;
                     Vec::new()
                 }
@@ -1646,11 +1679,11 @@ impl Layer {
                             Some(g)
                         })
                         .collect();
-                    self.flat_unplaced = Unplaced { rev: self.geometry_rev, crs: Some(crs), count: Ok(lost) };
+                    self.flat_unplaced = Unplaced::new(self, Ok(lost));
                     geoms
                 }
                 Err(e) => {
-                    self.flat_unplaced = Unplaced { rev: self.geometry_rev, crs: Some(crs), count: Err(e) };
+                    self.flat_unplaced = Unplaced::new(self, Err(e));
                     (0..self.dataset.features.len()).map(|_| None).collect()
                 }
             }
@@ -1662,6 +1695,7 @@ impl Layer {
         (self.projected_extents, self.projected_vertices) = (extents, vertices);
         self.thinned = Default::default();
         self.projected_rev = self.geometry_rev;
+        self.projected_shapes = self.dataset.features.geometry_key();
         self.projected_for = key.to_string();
         self.projected_crs = Some(crs);
         self.trim_display_levels(self.lod_budget());
@@ -1683,6 +1717,12 @@ impl Layer {
         // held in the map's own system on that map, as they are ([`lod::display`]): no other is
         // made, as converting a whole layer each level would cost what the copy saves.
         let Some(rows) = self.display_rows(flat) else { return false };
+        let crs = self.dataset.coord_crs();
+        if !self.display_geometry_fits() || self.display_shapes.as_ref().is_some_and(|(_, _, old)| *old != rows) {
+            self.display_levels.clear();
+            self.display_rejected.clear();
+            self.display_shapes = Some((self.dataset.features.geometry_key(), crs, rows));
+        }
         let Some(level) = lod::level(tol) else { return false };
         self.trim_thinned_levels(self.lod_budget());
         let used: usize = self.thinned.iter().filter_map(|(_, c)| c.as_ref()).map(|c| lod::cache_bytes(c)).sum();
@@ -1770,11 +1810,19 @@ impl Layer {
         });
     }
 
+    fn display_geometry_fits(&self) -> bool {
+        self.display_shapes
+            .as_ref()
+            .is_some_and(|(shapes, crs, _)| shapes.ptr_eq(&self.dataset.features.geometry_key()) && *crs == self.dataset.coord_crs())
+    }
+
     /// The copy and original extents from a successful `prepare_display`, row for row.
     pub fn display_cache(&self) -> Option<(&[Option<Geometry>], &[Extent])> {
         self.display
             .as_ref()
-            .filter(|d| d.revision == self.geometry_rev && d.geometries.len() == self.dataset.features.len())
+            .filter(|d| {
+                self.display_geometry_fits() && d.revision == self.geometry_rev && d.geometries.len() == self.dataset.features.len()
+            })
             .map(|d| (d.geometries.as_slice(), d.extents.as_slice()))
     }
 
@@ -1790,6 +1838,7 @@ impl Layer {
         self.trim_thinned_levels(budget);
         let Some(level) = lod::level(tol).filter(|_| self.projected_vertices > lod::THIN_ABOVE) else { return self.projected_cache() };
         let shapes = shapes_of(self.projected_own, &self.dataset.features, &self.projected);
+        let display_geometry_fits = self.display_geometry_fits();
         let levels = std::sync::Arc::make_mut(&mut self.thinned);
         match levels.iter().position(|(l, _)| *l == level) {
             Some(i) => {
@@ -1804,6 +1853,7 @@ impl Layer {
                 // way, its saving counted against the same vertices (Web Mercator moves none), so
                 // it would be dropped too.
                 let saves_too_little = lonlat_rows
+                    && display_geometry_fits
                     && self.display_rejected.iter().any(|(a, why)| {
                         *why == lod::Refused::SavesTooLittle(lod::Rows::LonLat)
                             && a.revision == self.geometry_rev
@@ -1863,12 +1913,14 @@ impl Layer {
         self.display = None;
         self.display_levels.clear();
         self.display_rejected.clear();
+        self.display_shapes = None;
         self.projected = Default::default();
         self.projected_own = false;
         self.projected_extents = Default::default();
         self.projected_vertices = 0;
         self.thinned = Default::default();
         self.projected_rev = u64::MAX;
+        self.projected_shapes = Default::default();
         self.projected_for.clear();
         self.projected_crs = None;
         self.lonlat = LonLatCopy::default();
@@ -1881,7 +1933,10 @@ impl Layer {
     pub fn adopt_cache(&mut self, other: &Layer) -> bool {
         // The globe's copy goes with the rows and geometry alone: a frame drawn only on the globe
         // has no flat projection to share.
-        if other.dataset.features.shares(&self.dataset.features) && other.geometry_rev == self.geometry_rev {
+        let same_geometry = other.dataset.features.shares_geometry(&self.dataset.features)
+            && other.geometry_rev == self.geometry_rev
+            && other.dataset.coord_crs() == self.dataset.coord_crs();
+        if same_geometry {
             if other.lonlat.fits(other) {
                 self.lonlat = other.lonlat.clone();
             }
@@ -1895,8 +1950,7 @@ impl Layer {
             self.drawn.flat |= other.drawn.flat;
             self.drawn.lonlat |= other.drawn.lonlat;
         }
-        let fits = other.dataset.features.shares(&self.dataset.features)
-            && other.geometry_rev == self.geometry_rev
+        let fits = same_geometry
             && (other.is_cached(&other.projected_for) || other.display_cache().is_some())
             && self.source.as_ref().is_none_or(|source| {
                 !source.is_pending()
@@ -1907,6 +1961,7 @@ impl Layer {
         if fits {
             self.display = other.display.clone();
             self.display_rejected = other.display_rejected.clone();
+            self.display_shapes = other.display_shapes.clone();
             self.display_levels = other.display_levels.clone();
             if other.is_cached(&other.projected_for) {
                 self.projected = other.projected.clone();
@@ -1915,6 +1970,7 @@ impl Layer {
                 self.projected_vertices = other.projected_vertices;
                 self.thinned = other.thinned.clone();
                 self.projected_rev = other.projected_rev;
+                self.projected_shapes = other.projected_shapes.clone();
                 self.projected_for.clone_from(&other.projected_for);
                 self.projected_crs = other.projected_crs;
             }
@@ -1938,6 +1994,7 @@ impl Layer {
             self.projected_vertices = 0;
             self.thinned = Default::default();
             self.projected_rev = u64::MAX;
+            self.projected_shapes = Default::default();
             self.projected_for.clear();
             self.projected_crs = None;
         }
@@ -1960,6 +2017,7 @@ impl Layer {
     pub fn is_cached(&self, key: &str) -> bool {
         self.projected_for == key
             && self.projected_rev == self.geometry_rev
+            && self.projected_shapes.ptr_eq(&self.dataset.features.geometry_key())
             // Its own rows read in place: their extents still made for as many rows.
             && (if self.projected_own { self.projected_extents.len() } else { self.projected.len() }) == self.dataset.features.len()
             && self.projected_crs == Some(self.dataset.coord_crs())
@@ -2189,7 +2247,7 @@ impl Layer {
     /// Extent in longitude/latitude.
     pub fn extent(&self) -> Extent {
         match (&self.raster, &self.source) {
-            (Some(r), _) => r.data.as_ref().map(|d| d.extent()).unwrap_or(Extent::EMPTY),
+            (Some(r), _) => r.drawing_grid().map(|d| d.extent()).unwrap_or(Extent::EMPTY),
             // A streamed layer's whole extent, not just the part read.
             (None, Some(s)) => s.info().map(|i| i.extent).filter(|e| !e.is_empty()).unwrap_or_else(|| self.dataset.lonlat_extent()),
             (None, None) => self.extent_cache.get(&self.dataset, self.geometry_rev),
@@ -3961,7 +4019,7 @@ impl Map {
             return true;
         }
         let min_pad = if e.width() > 0.0 || e.height() > 0.0 { 1e-6 } else { 0.02 };
-        let m = flat.extent(&e.padded(0.06, min_pad));
+        let m = flat.unnoted().extent(&e.padded(0.06, min_pad));
         if m.is_empty() {
             return false;
         }
@@ -3983,12 +4041,12 @@ impl Map {
     /// Switches projection, keeping the centre and the ground scale.
     /// Bookmarks move with it, so they still show the same place.
     pub fn set_projection(&mut self, p: Projection) {
-        let old = self.flat();
+        let old = self.flat().unnoted();
         let ground_of = |c: &Camera| (old.inverse(c.center).unwrap_or(Coord::new(0.0, 0.0)), c.res * old.ground_per_unit(c.center));
         let camera = ground_of(&self.camera);
         let marks: Vec<_> = self.bookmarks.iter().map(|b| ground_of(&b.camera)).collect();
         self.projection = p;
-        let flat = self.flat();
+        let flat = self.flat().unnoted();
         let place = |cam: &mut Camera, (center, ground): (Coord, f64)| {
             // A centre the new projection can't show moves to its origin.
             cam.center = flat.forward_checked(center).or_else(|| flat.forward(Coord::new(0.0, 0.0))).unwrap_or(Coord::new(0.0, 0.0));
@@ -4076,7 +4134,8 @@ impl Map {
         limit: usize,
         first_cluster: &mut Option<Vec<usize>>,
     ) -> Vec<(u32, usize)> {
-        let (flat, key, res, clip) = (self.flat(), self.projection.code(), self.camera.res, self.view_clip());
+        let (flat, key, camera, clip) = (self.flat(), self.projection.code(), self.camera, self.view_clip());
+        let on_globe = self.projection.is_globe();
         let mut out = Vec::new();
         // Top first, as drawn: a higher depth priority is above whatever the order.
         let mut order: Vec<usize> = (0..self.layers.len()).collect();
@@ -4095,9 +4154,18 @@ impl Map {
             let id = l.id;
             l.projected_in(&flat, &key);
             // Clusters are drawn over the layer's points alone: a click on one reaches all its
-            // points, which aren't drawn themselves.
-            let (clustered, in_clusters) = drawn_clusters(l, &rows, res, scale, clip);
-            for (middle, radius, members) in clustered.iter().rev() {
+            // points, which aren't drawn themselves. A displaced point is reached where its
+            // symbol is drawn, not at its own place.
+            let groups = drawn_groups(l, &rows, &camera, scale, clip, on_globe.then_some(&flat), Near::Point(p, tol));
+            for (row, place, radius) in groups.displaced.iter().rev() {
+                if out.len() >= limit {
+                    break;
+                }
+                if seam_dx(place.x - p.x, on_globe).hypot(place.y - p.y) <= radius + tol {
+                    out.push((id, *row));
+                }
+            }
+            for (middle, radius, members) in groups.clusters.iter().rev() {
                 if out.len() >= limit {
                     break;
                 }
@@ -4117,7 +4185,9 @@ impl Map {
                 .filter(|(row, g)| {
                     // A point is measured sooner than its box.
                     let near = |g: &Geometry| matches!(g, Geometry::Point(_)) || boxes.get(*row).is_none_or(|e| box_may_hit(e, p, tol));
-                    rows.get(*row) == Some(&true) && !in_clusters.contains(row) && g.as_ref().is_some_and(|g| near(g) && g.hit(p, tol))
+                    rows.get(*row) == Some(&true)
+                        && groups.moved.binary_search(row).is_err()
+                        && g.as_ref().is_some_and(|g| near(g) && g.hit(p, tol))
                 })
                 .map(|(row, _)| (id, row));
             out.extend(hits.take(limit.saturating_sub(out.len())));
@@ -4125,15 +4195,19 @@ impl Map {
         out
     }
 
-    /// The rows of layer `id` drawn in its clusters of more than one point at this view and
-    /// `scale` (#882 piece 8c), which [`Map::hits_at`] and [`Map::hits_in`] reach by their
-    /// clusters' circles; none for a layer not drawn as clusters.
-    pub fn clustered_rows(&mut self, id: u32, scale: f64) -> std::collections::HashSet<usize> {
-        let (flat, key, res, clip) = (self.flat(), self.projection.code(), self.camera.res, self.view_clip());
-        let Some(l) = self.layer_mut(id).filter(|l| l.clusters().is_some()) else { return Default::default() };
+    /// The rows of layer `id` not drawn at their own place at this view and `scale` (#882 piece
+    /// 8c): those in its clusters of more than one point, or displaced around their group's
+    /// middle, which [`Map::hits_at`] and [`Map::hits_in`] reach where they are drawn; none for a
+    /// layer drawn with neither.
+    pub fn clustered_rows(&mut self, id: u32, scale: f64) -> Vec<usize> {
+        let (flat, key, camera, clip) = (self.flat(), self.projection.code(), self.camera, self.view_clip());
+        let on_globe = self.projection.is_globe();
+        let Some(l) = self.layer_mut(id).filter(|l| l.clusters().is_some() || l.displacement().is_some()) else {
+            return Default::default();
+        };
         let rows = l.drawn_rows(scale);
         l.projected_in(&flat, &key);
-        drawn_clusters(l, &rows, res, scale, clip).1
+        drawn_groups(l, &rows, &camera, scale, clip, on_globe.then_some(&flat), Near::None).moved
     }
 
     /// View Clipping's centre (longitude/latitude) and distance in metres, when it is on: the
@@ -4151,23 +4225,27 @@ impl Map {
     /// Rows of each selectable, visible layer inside a rectangle in the camera's coordinates. A
     /// shape whose kept box ([`Layer::projected_extents`]) misses it isn't read.
     pub fn hits_in(&mut self, e: &Extent, scale: f64) -> Vec<(u32, Vec<usize>)> {
-        let (flat, key, res, clip) = (self.flat(), self.projection.code(), self.camera.res, self.view_clip());
+        let (flat, key, camera, clip) = (self.flat(), self.projection.code(), self.camera, self.view_clip());
+        let on_globe = self.projection.is_globe();
         let mut out = Vec::new();
         for l in self.selectable_layers(scale) {
             // Only features drawn: the definition query and the display filters let them through.
             let rows = l.drawn_rows(scale);
             let id = l.id;
             l.projected_in(&flat, &key);
-            // A cluster the rectangle reaches brings all its points (#882 piece 8c).
-            let (clustered, in_clusters) = drawn_clusters(l, &rows, res, scale, clip);
-            let mut hits: Vec<usize> = clustered
-                .iter()
-                // (An empty rectangle, one the projection can't show, reaches none.)
-                .filter(|_| !e.is_empty())
-                // The rectangle's place nearest the circle's middle lies within its radius.
-                .filter(|(m, r, _)| (m.0.clamp(e.min_x, e.max_x) - m.0).hypot(m.1.clamp(e.min_y, e.max_y) - m.1) <= *r)
-                .flat_map(|(_, _, members)| members.iter().copied())
-                .collect();
+            // A cluster the rectangle reaches brings all its points, a displaced point's symbol
+            // its point (#882 piece 8c).
+            let groups = drawn_groups(l, &rows, &camera, scale, clip, on_globe.then_some(&flat), Near::Rect(*e));
+            // The rectangle's place nearest a circle's middle lies within its radius. (An empty
+            // rectangle, one the projection can't show, reaches none.)
+            let reaches =
+                |m: (f64, f64), r: f64| !e.is_empty() && (m.0.clamp(e.min_x, e.max_x) - m.0).hypot(m.1.clamp(e.min_y, e.max_y) - m.1) <= r;
+            let mut hits: Vec<usize> =
+                groups.clusters.iter().filter(|(m, r, _)| reaches(*m, *r)).flat_map(|(_, _, members)| members.iter().copied()).collect();
+            // On the globe a symbol by the antimeridian is measured from the rectangle's side of it.
+            let middle = (e.min_x + e.max_x) / 2.0;
+            let near = |x: f64| middle + seam_dx(x - middle, on_globe);
+            hits.extend(groups.displaced.iter().filter(|(_, at, r)| reaches((near(at.x), at.y), *r)).map(|(row, ..)| *row));
             let boxes = l.projected_extents();
             hits.extend(
                 l.projected_cache()
@@ -4175,7 +4253,7 @@ impl Map {
                     .enumerate()
                     .filter(|(r, g)| {
                         rows.get(*r) == Some(&true)
-                            && !in_clusters.contains(r)
+                            && groups.moved.binary_search(r).is_err()
                             && g.as_ref().is_some_and(|g| boxes.get(*r).is_none_or(|b| b.intersects(e)) && g.intersects_extent(e))
                     })
                     .map(|(r, _)| r),
@@ -4211,21 +4289,54 @@ pub fn within_view_distance(rows: &mut [bool], dataset: &rustgis_data::Dataset, 
     }
 }
 
-/// A layer's clusters of more than one point as the map draws them at `res` map units a pixel
-/// (#882 piece 8c), grouped from its `rows` drawn in its projected copy (made first): each with its
-/// middle, its circle's radius (grown or shrunk with the map at `scale` under a reference scale,
-/// as its symbols are drawn) and its rows, in the order they were started; and all those rows.
-/// None for a layer not drawn as clusters.
-#[expect(clippy::type_complexity, reason = "each cluster's middle, radius and rows, and all their rows")]
-fn drawn_clusters(
+/// What a layer's clusters or displacement draw at a view (#882 piece 8c), grouped as the
+/// renderer groups them: in the map's coordinates at `camera`'s map units a pixel, after View
+/// Clipping.
+#[derive(Default)]
+struct DrawnGroups {
+    /// Clusters of more than one point: the circle's middle, its radius and its points.
+    clusters: Vec<((f64, f64), f64, Vec<usize>)>,
+    /// The points of displaced groups of more than one: each row, where its symbol is drawn and
+    /// the symbol's radius.
+    displaced: Vec<(usize, Coord, f64)>,
+    /// The rows not drawn at their own place: those of either, ascending.
+    moved: Vec<usize>,
+}
+
+/// What a hit test asks [`drawn_groups`] about, in the map's coordinates: only the displaced
+/// groups whose symbols may reach it are laid out, so a click on a layer of many groups lays out
+/// one or two.
+#[derive(Clone, Copy)]
+enum Near {
+    /// A click, and how far from it a symbol is still hit.
+    Point(Coord, f64),
+    /// A selection rectangle.
+    Rect(Extent),
+    /// No displaced group: only which rows are moved.
+    None,
+}
+
+/// `globe`: the flat projection of a map shown on the globe, whose renderer places a displaced
+/// point's symbol on the screen around where the globe shows its group's middle. `near`: where the
+/// displaced points' symbols are looked for.
+fn drawn_groups(
     l: &Layer,
     rows: &[bool],
-    res: f64,
+    camera: &camera::Camera,
     scale: f64,
     clip: Option<(Coord, f64)>,
-) -> (Vec<((f64, f64), f64, Vec<usize>)>, std::collections::HashSet<usize>) {
-    let Some(c) = l.clusters() else { return Default::default() };
-    let (distance, size) = c.drawn();
+    globe: Option<&projection::Flat>,
+    near: Near,
+) -> DrawnGroups {
+    let (distance, cluster_size) = match (l.clusters(), l.displacement()) {
+        (Some(c), _) => {
+            let (distance, size) = c.drawn();
+            (distance, Some(size))
+        }
+        (None, Some(d)) => (d.drawn().0, None),
+        (None, None) => return DrawnGroups::default(),
+    };
+    let res = camera.res;
     // View Clipping leaves out what the renderer leaves out before grouping.
     let clipped;
     let rows = match clip {
@@ -4239,28 +4350,149 @@ fn drawn_clusters(
     };
     let mut grouping = effects::ClusterGrouping::new(distance * res);
     let mut went: Vec<(usize, usize)> = Vec::new();
+    // A point whose class is switched off isn't grouped, as the renderer leaves it.
+    let styler = l.styler(Some(scale));
     for (row, g) in l.projected_cache().iter().enumerate() {
         if rows.get(row) != Some(&true) {
             continue;
         }
-        if let Some(k) = g.as_ref().and_then(|g| effects::cluster_point(g)).and_then(|c| grouping.add(c.x, c.y)) {
+        let Some(c) = g.as_ref().and_then(|g| effects::cluster_point(g)) else { continue };
+        if styler.switched_off(row) {
+            continue;
+        }
+        if let Some(k) = grouping.add(c.x, c.y) {
             went.push((row, k));
         }
     }
     let groups = grouping.groups();
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
-    let mut all = std::collections::HashSet::new();
-    for (row, k) in went {
-        if let (Some(g), Some(m)) = (groups.get(k), members.get_mut(k))
-            && g.count > 1
-        {
-            m.push(row);
-            all.insert(row);
+    let mut out = DrawnGroups::default();
+    // The rows of groups of more than one, by group and in row order (a stable sort): none kept
+    // for a point alone.
+    went.retain(|(_, k)| groups.get(*k).is_some_and(|g| g.count > 1));
+    // (In row order: ascending.)
+    out.moved = went.iter().map(|(row, _)| *row).collect();
+    went.sort_by_key(|(_, k)| *k);
+    let grouped = went.chunk_by(|a, b| a.1 == b.1).filter_map(|run| {
+        let g = groups.get(run.first()?.1)?;
+        Some((g, run.iter().map(|(row, _)| *row).collect::<Vec<usize>>()))
+    });
+    let factor = f64::from(l.size_factor(scale));
+    match (cluster_size, l.displacement()) {
+        (Some(size), _) => {
+            let radius = size / 2.0 * res * factor;
+            out.clusters = grouped.map(|(g, m)| (g.middle(), radius, m)).collect();
+        }
+        (None, Some(d)) => {
+            // Each point's symbol placed around the middle on the page, as the renderer places it.
+            let (_, _, gap, _) = d.drawn();
+            // The globe's sizes are relative to its centre of view: any view size does.
+            let sphere = globe.map(|f| (f, globe::Globe::new(camera, 1000.0, 1000.0)));
+            // Where the query is, in page pixels: on the globe on its screen, else on the camera's
+            // ground. None: anywhere (a place the globe doesn't show).
+            let page = |c: Coord| match &sphere {
+                Some((f, gl)) => f.inverse(c).and_then(|c| gl.forward(c)),
+                None => Some(camera.ground_px(c)),
+            };
+            let asked: Option<Option<Extent>> = match near {
+                Near::None => None,
+                Near::Point(p, tol) => Some(page(p).map(|(u, v)| Extent::new(u, v, u, v).padded(0.0, tol / res))),
+                Near::Rect(e) if e.is_empty() => None,
+                // On the globe a rectangle's sides curve past the box of its corners: bounded by
+                // places along them, with room for the curve between two; every group where the
+                // globe doesn't show one of them.
+                Near::Rect(e) if sphere.is_some() => Some(globe_rect_bound(&e, page)),
+                Near::Rect(e) => Some(
+                    [(e.min_x, e.min_y), (e.max_x, e.min_y), (e.min_x, e.max_y), (e.max_x, e.max_y)]
+                        .into_iter()
+                        .map(|(x, y)| page(Coord::new(x, y)))
+                        .collect::<Option<Vec<_>>>()
+                        .map(|c| c.into_iter().fold(Extent::EMPTY, |b, (u, v)| b.union(&Extent::new(u, v, u, v)))),
+                ),
+            };
+            let Some(asked) = asked else { return out };
+            for (g, m) in grouped {
+                let sizes: Vec<f64> = m.iter().map(|&r| f64::from(styler.symbol(r).size).max(0.0)).collect();
+                let side = sizes.iter().copied().fold(0.0, f64::max);
+                let (mx, my) = g.middle();
+                let middle = Coord::new(mx, my);
+                // A group whose symbols can't reach the query isn't laid out.
+                let reach = effects::displaced_reach(m.len(), side, d.drawn_centre(), gap, d.placement) * factor;
+                if let (Some(q), Some((u, v))) = (asked, page(middle))
+                    && (u.clamp(q.min_x, q.max_x) - u).hypot(v.clamp(q.min_y, q.max_y) - v) > reach + 1.0
+                {
+                    continue;
+                }
+                let layout = effects::displaced_layout(m.len(), side, d.drawn_centre(), gap, d.placement);
+                // Where a place `(dx, dy)` page pixels from the middle is on the map: on the globe
+                // through its screen, as drawn there, else through the camera's ground.
+                let shown = sphere.as_ref().and_then(|(f, gl)| Some((*f, gl, gl.forward(f.inverse(middle)?)?)));
+                let (u, v) = camera.ground_px(middle);
+                let place = |dx: f64, dy: f64| match &shown {
+                    Some((f, gl, (sx, sy))) => gl.inverse(sx + dx * factor, sy + dy * factor).and_then(|c| f.forward_checked(c)),
+                    None if sphere.is_some() => None,
+                    None => Some(camera.ground_to_map(u + dx * factor, v + dy * factor)),
+                };
+                for ((row, size), (dx, dy)) in m.iter().zip(sizes).zip(layout.offsets) {
+                    let Some(at) = place(dx, dy) else { continue };
+                    let flat_radius = size / 2.0 * res * factor;
+                    let radius = match &shown {
+                        Some(_) => {
+                            let h = size / 2.0;
+                            let sides = [(h, 0.0), (-h, 0.0), (0.0, h), (0.0, -h)].map(|(sx, sy)| place(dx + sx, dy + sy));
+                            globe_symbol_radius(at, sides, flat_radius)
+                        }
+                        None => flat_radius,
+                    };
+                    out.displaced.push((*row, at, radius));
+                }
+            }
+        }
+        (None, None) => {}
+    }
+    out
+}
+
+/// The box on the page of a rectangle `e` of the map shown on the globe, `page` placing a map
+/// coordinate on the globe's screen: of [`GLOBE_RECT_SAMPLES`] places along each side, grown by a
+/// 50th of its size for the curve between two (far more than a side 1/64 of a turn bows away from
+/// its chord). None where the globe doesn't show one of them: the part of the rectangle shown
+/// then ends at the globe's edge, which no place along its sides bounds, so every group is laid
+/// out, on purpose (a place a grouped point, about 32 bytes, beside the grouping's 108 the hit
+/// test holds anyway, as the PR's memory section says).
+fn globe_rect_bound(e: &Extent, page: impl Fn(Coord) -> Option<(f64, f64)>) -> Option<Extent> {
+    let n = GLOBE_RECT_SAMPLES;
+    let along = |t: f64| {
+        let (x, y) = (e.min_x + e.width() * t, e.min_y + e.height() * t);
+        [Coord::new(x, e.min_y), Coord::new(x, e.max_y), Coord::new(e.min_x, y), Coord::new(e.max_x, y)]
+    };
+    let mut b = Extent::EMPTY;
+    for i in 0..=n {
+        for c in along(i as f64 / n as f64) {
+            let (u, v) = page(c)?;
+            b = b.union(&Extent::new(u, v, u, v));
         }
     }
-    let radius = size / 2.0 * res * f64::from(l.size_factor(scale));
-    let clusters = groups.iter().zip(members).filter(|(g, _)| g.count > 1).map(|(g, m)| (g.middle(), radius, m)).collect();
-    (clusters, all)
+    Some(b.padded(0.02, 1.0))
+}
+
+/// How many places along each side of a rectangle bound it on the globe ([`globe_rect_bound`]).
+const GLOBE_RECT_SAMPLES: usize = 64;
+
+/// How far a displaced point's symbol drawn on the globe reaches on the map from `at`, its place:
+/// as far as the farthest of its four `sides` the globe shows (across the antimeridian the short
+/// way round); `flat`, as on a flat map, where it shows none of them.
+fn globe_symbol_radius(at: Coord, sides: [Option<Coord>; 4], flat: f64) -> f64 {
+    sides.into_iter().flatten().map(|r| seam_dx(r.x - at.x, true).hypot(r.y - at.y)).reduce(f64::max).unwrap_or(flat)
+}
+
+/// An east-west distance on the map, on the globe the short way round the antimeridian (where its
+/// Web Mercator world wraps), else as it is.
+fn seam_dx(dx: f64, on_globe: bool) -> f64 {
+    if !on_globe {
+        return dx;
+    }
+    let world = 2.0 * std::f64::consts::PI * rustgis_geom::MERCATOR_R;
+    (dx + world / 2.0).rem_euclid(world) - world / 2.0
 }
 
 /// Whether a shape with the box `e` can be within `tol` of `p` ([`Geometry::hit`]): false only
@@ -4439,6 +4671,8 @@ impl Layer {
             blend: _,
             mask: _,
             raster_mask: _,
+            shadow: _,
+            glow: _,
             display_filters: _,
             aggregation: _,
             extrusion: _,
@@ -4466,11 +4700,13 @@ impl Layer {
             projected_own: _,
             display: _,
             display_rejected: _,
+            display_shapes: _,
             display_levels: _,
             projected_extents: _,
             projected_vertices: _,
             thinned: _,
             projected_rev: _,
+            projected_shapes: _,
             projected_for: _,
             projected_crs: _,
             lonlat: _,
@@ -4544,10 +4780,8 @@ struct ExtentCache(std::sync::Mutex<Option<ExtentKept>>);
 #[derive(Clone, Debug)]
 struct ExtentKept {
     rev: u64,
-    /// The rows it was worked out from, without keeping them: a change through a copy, or in
-    /// place (which moves the rows out from under a weak reference), makes them other rows, and
-    /// an allocation freed and reused is never taken for them.
-    rows: std::sync::Weak<rustgis_data::Table>,
+    /// Which geometry the extent describes, without keeping the rows alive.
+    shapes: std::sync::Weak<()>,
     len: usize,
     crs: Crs,
     extent: Extent,
@@ -4567,16 +4801,16 @@ impl ExtentCache {
         if crs == Crs::LonLat {
             return ds.extent();
         }
-        let (rows, len) = (ds.features.allocation_key(), ds.features.len());
+        let (shapes, len) = (ds.features.geometry_key(), ds.features.len());
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(k) = kept.as_ref()
-            && k.rows.ptr_eq(&rows)
+            && k.shapes.ptr_eq(&shapes)
             && (k.rev, k.len, k.crs) == (rev, len, crs)
         {
             return k.extent;
         }
         let extent = ds.lonlat_extent();
-        *kept = Some(ExtentKept { rev, rows, len, crs, extent });
+        *kept = Some(ExtentKept { rev, shapes, len, crs, extent });
         extent
     }
 }
@@ -4588,18 +4822,25 @@ struct Unplaced {
     rev: u64,
     crs: Option<Crs>,
     count: Result<usize, String>,
+    shapes: std::sync::Weak<()>,
 }
 
 impl Default for Unplaced {
     fn default() -> Self {
-        Unplaced { rev: u64::MAX, crs: None, count: Ok(0) }
+        Unplaced { rev: u64::MAX, crs: None, count: Ok(0), shapes: Default::default() }
     }
 }
 
 impl Unplaced {
+    fn new(layer: &Layer, count: Result<usize, String>) -> Self {
+        Self { rev: layer.geometry_rev, crs: Some(layer.dataset.coord_crs()), count, shapes: layer.dataset.features.geometry_key() }
+    }
+
     /// Whether it is of `layer`'s geometry as it is now.
     fn fits(&self, layer: &Layer) -> bool {
-        self.crs == Some(layer.dataset.coord_crs()) && self.rev == layer.geometry_rev
+        self.crs == Some(layer.dataset.coord_crs())
+            && self.rev == layer.geometry_rev
+            && self.shapes.ptr_eq(&layer.dataset.features.geometry_key())
     }
 }
 
@@ -4620,12 +4861,16 @@ struct LonLatCopy {
     bytes: usize,
     rev: u64,
     crs: Option<Crs>,
+    shapes: std::sync::Weak<()>,
 }
 
 impl LonLatCopy {
     /// Whether it is of `layer`'s rows as they are now.
     fn fits(&self, layer: &Layer) -> bool {
-        self.crs == Some(layer.dataset.coord_crs()) && self.rev == layer.geometry_rev && self.geoms.len() == layer.dataset.features.len()
+        self.crs == Some(layer.dataset.coord_crs())
+            && self.rev == layer.geometry_rev
+            && self.shapes.ptr_eq(&layer.dataset.features.geometry_key())
+            && self.geoms.len() == layer.dataset.features.len()
     }
 }
 
@@ -4645,9 +4890,77 @@ fn shapes_of<'a>(own: bool, rows: &'a rustgis_data::Features, copies: &'a [Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_globe_symbols_radius_is_its_farthest_side_shown() {
+        let at = Coord::new(1000.0, 0.0);
+        let world = 2.0 * std::f64::consts::PI * rustgis_geom::MERCATOR_R;
+        // Two sides past the limb: the farthest of the others.
+        let sides = [Some(Coord::new(1030.0, 0.0)), None, Some(Coord::new(1000.0, 40.0)), None];
+        assert_eq!(super::globe_symbol_radius(at, sides, 5.0), 40.0);
+        // None shown: as on a flat map, not nothing.
+        assert_eq!(super::globe_symbol_radius(at, [None; 4], 5.0), 5.0);
+        // One across the antimeridian: the short way round.
+        let edge = Coord::new(world / 2.0 - 10.0, 0.0);
+        let r = super::globe_symbol_radius(edge, [Some(Coord::new(-world / 2.0 + 20.0, 0.0)), None, None, None], 5.0);
+        assert!((r - 30.0).abs() < 1e-6, "{r}");
+    }
+
     use super::*;
     use rustgis_data::{Field, FieldType, Value};
     use rustgis_geom::lonlat_to_merc;
+
+    #[test]
+    fn a_click_lays_out_only_the_displaced_groups_near_it() {
+        // 100 pairs a degree apart: a click lays out the pair it is on, and none of the others,
+        // though all their points are moved.
+        let mut m = Map::new("Map");
+        let mut ds = rustgis_data::Dataset::new("towns", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        for i in 0..200 {
+            ds.push(Some(Geometry::Point(Coord::new(f64::from(i / 2) - 50.0, 0.0))), vec![Value::Int(i64::from(i))]);
+        }
+        let id = m.add_dataset(ds);
+        if let Some(l) = m.layer_mut(id) {
+            let d = effects::Displacement { distance: 20.0, ..effects::Displacement::default() };
+            l.aggregation = Some(effects::Aggregation { displacement: Some(d), ..effects::Aggregation::bins(true, 24.0) });
+        }
+        m.camera = camera::Camera::new(Coord::new(0.0, 0.0), 1000.0);
+        let (flat, key, camera) = (m.flat(), m.projection.code(), m.camera);
+        let l = m.layer_mut(id).unwrap();
+        l.projected_in(&flat, &key);
+        let rows = l.drawn_rows(1e6);
+        let groups = drawn_groups(l, &rows, &camera, 1e6, None, None, Near::Point(lonlat_to_merc(Coord::new(0.0, 0.0)), 1.0));
+        assert_eq!(groups.moved.len(), 200);
+        assert_eq!(groups.displaced.iter().map(|(row, ..)| *row).collect::<Vec<_>>(), vec![100, 101]);
+        let all = Extent::new(-6e6, -1e6, 6e6, 1e6);
+        assert_eq!(drawn_groups(l, &rows, &camera, 1e6, None, None, Near::Rect(all)).displaced.len(), 200);
+        assert!(drawn_groups(l, &rows, &camera, 1e6, None, None, Near::None).displaced.is_empty());
+    }
+
+    #[test]
+    fn a_globe_rectangle_lays_out_only_the_groups_its_curved_sides_reach() {
+        // A pair at 39°N inside a rectangle from 60°W to 60°E and 20°N to 40°N, its north side
+        // bowing past the box of its corners on the globe, and a pair at 30°S outside it.
+        let mut m = Map::new("Map");
+        m.projection = Projection::Globe;
+        let mut ds = rustgis_data::Dataset::new("towns", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        for (i, lat) in [39.0, 39.0, -30.0, -30.0].into_iter().enumerate() {
+            ds.push(Some(Geometry::Point(Coord::new(0.0, lat))), vec![Value::Int(i as i64)]);
+        }
+        let id = m.add_dataset(ds);
+        if let Some(l) = m.layer_mut(id) {
+            let d = effects::Displacement { distance: 20.0, gap: 0.0, ..effects::Displacement::default() };
+            l.aggregation = Some(effects::Aggregation { displacement: Some(d), ..effects::Aggregation::bins(true, 24.0) });
+        }
+        m.camera = camera::Camera::new(Coord::new(0.0, 0.0), rustgis_geom::MERCATOR_R / 400.0);
+        let (flat, key, camera) = (m.flat(), m.projection.code(), m.camera);
+        let l = m.layer_mut(id).unwrap();
+        l.projected_in(&flat, &key);
+        let rows = l.drawn_rows(1e5);
+        let e = Extent::from_points(lonlat_to_merc(Coord::new(-60.0, 20.0)), lonlat_to_merc(Coord::new(60.0, 40.0)));
+        let groups = drawn_groups(l, &rows, &camera, 1e5, None, Some(&flat), Near::Rect(e));
+        assert_eq!(groups.moved, vec![0, 1, 2, 3]);
+        assert_eq!(groups.displaced.iter().map(|(row, ..)| *row).collect::<Vec<_>>(), vec![0, 1]);
+    }
 
     /// An actual in-memory file reader with a saved schema that differs from its fresh header.
     fn linked_schema_layer(saved: &[&str], fresh: &[&str]) -> Layer {
@@ -5313,6 +5626,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let back: Layer = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         let Renderer::Unique { class_strokes, other_strokes, .. } = &back.renderer else { panic!("unique renderer expected") };
@@ -5328,6 +5643,7 @@ mod tests {
             class_labels: Default::default(),
             class_strokes: [(0, wild)].into_iter().collect(),
             class_fills: Default::default(),
+            off: Default::default(),
         };
         let back: Layer = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         let Renderer::Graduated { class_strokes, .. } = &back.renderer else { panic!("graduated renderer expected") };
@@ -5492,6 +5808,10 @@ mod tests {
         assert_eq!(copy.projected().len(), 1);
         assert!(copy.display_cache().is_none());
         assert_eq!(lod::vertices(copy.projected_cache().get(0).unwrap()), lod::THIN_ABOVE + 1000);
+        l.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(11.5, 48.7))));
+        assert!(l.display_cache().is_none());
+        assert!(!l.prepare_display(&flat, 24_000.0, false));
+        l.dataset.features = original.clone();
         l.touch_geometry();
         assert!(l.display_cache().is_none());
         assert!(l.prepare_display(&flat, 24_000.0, false));
@@ -5501,6 +5821,25 @@ mod tests {
         assert!(lod::display(&original, lod::Rows::LonLat, 0, 12, 1, false).is_err());
         assert!(!long_line(100).prepare_display(&flat, 12_000.0, false));
         assert_eq!(l.dataset.features, original);
+    }
+
+    #[test]
+    fn a_worker_projection_survives_an_attribute_edit() {
+        let mut dataset =
+            Dataset::new("points", GeometryType::Point, vec![rustgis_data::Field::new("n", rustgis_data::FieldType::Integer)]);
+        dataset.push(Some(Geometry::Point(Coord::new(11.5, 48.7))), vec![rustgis_data::Value::Int(1)]);
+        let mut live = Layer::new(1, dataset);
+        let mut worker = live.clone();
+        worker.projected();
+        live.dataset.features.set_value(0, 0, rustgis_data::Value::Int(2));
+
+        assert!(live.adopt_cache(&worker));
+        assert!(std::sync::Arc::ptr_eq(&live.projected, &worker.projected));
+        assert_eq!(live.dataset.features.value(0, 0), &rustgis_data::Value::Int(2));
+
+        live.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(12.0, 48.7))));
+        assert!(!live.is_cached("mercator"));
+        assert!(!live.adopt_cache(&worker));
     }
 
     /// A worker's display-only snapshot must preserve exact positions filled later by the UI.
@@ -6499,6 +6838,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let labels = |l: &Layer, scale| l.shown_legend(scale).map(|v| v.into_iter().map(|e| e.label).collect::<Vec<_>>());
         assert_eq!(labels(l, 1e6), Some(vec!["1".to_string(), "2".to_string()]), "no 9, no <all other values>");

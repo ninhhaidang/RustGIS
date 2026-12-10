@@ -1,7 +1,7 @@
 //! Symbols, renderers (single symbol, unique values, graduated colours, graduated symbols) and
 //! labeling. A renderer maps each feature to a [`Symbol`] and describes its legend.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustgis_data::value::PastClasses;
 use rustgis_data::{Dataset, FieldType, GeometryType};
@@ -948,6 +948,16 @@ pub enum Renderer {
         /// are ordinal words (High, Medium, Low).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_order: bool,
+        /// The class values switched off (QGIS's unticked categories, read from a style): drawn
+        /// with their own symbol (one that draws nothing, as read), and left out of a point
+        /// layer's clusters and displacement, as QGIS groups only what its renderer draws. An older
+        /// RustGIS reads it as unset, grouping them.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        off: BTreeSet<String>,
+        /// Whether `other` is switched off (a style with no class for the rest, whose features
+        /// QGIS doesn't draw), as `off`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        other_off: bool,
     },
     /// Upper bounds of each class (ascending) and one symbol per class.
     Graduated {
@@ -974,6 +984,9 @@ pub enum Renderer {
         /// A polygon layer's stacked fills for one class, by class index, as Unique Values'.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "crate::fills::de_class_fills")]
         class_fills: BTreeMap<usize, Vec<FillLayer>>,
+        /// The classes switched off, by index, as Unique Values' `off` (QGIS's unticked ranges).
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        off: BTreeSet<usize>,
     },
     /// Marker size grows with the value.
     Proportional {
@@ -1291,6 +1304,8 @@ impl Renderer {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         Ok((renderer, rest))
     }
@@ -1390,6 +1405,8 @@ impl Renderer {
                 other_fills: Vec::new(),
                 expression: Some(text.to_string()),
                 keep_order: false,
+                off: Default::default(),
+                other_off: false,
             },
             rest,
         ))
@@ -1547,6 +1564,9 @@ impl Renderer {
         vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let breaks = breaks(&vals)?;
         let min = vals.first().copied().unwrap_or(0.0);
+        // A first bound below the smallest value leaves the first class empty: it stays open
+        // ("up to"), so its range never reads backwards (as `graduated_manual_within`).
+        let min = if breaks.first().is_some_and(|b| *b < min) { OPEN_BELOW } else { min };
         Ok(Self::graduated_on(ds, fi, method, ramp, base, breaks, min))
     }
 
@@ -1565,6 +1585,7 @@ impl Renderer {
             class_labels: BTreeMap::new(),
             class_strokes: BTreeMap::new(),
             class_fills: Default::default(),
+            off: Default::default(),
         }
     }
 
@@ -1696,6 +1717,48 @@ impl Renderer {
     pub fn style_fills_for(&self, ds: &Dataset, row: usize) -> (Symbol, Option<&[LineStroke]>, Option<&[FillLayer]>) {
         let slot = self.class_of(ds, row);
         (self.symbol_in(ds, row, slot), self.strokes_in(slot), self.fills_in(slot))
+    }
+
+    /// Whether a feature row's class is switched off (`off`, `other_off`): left out of a point
+    /// layer's clusters and displacement.
+    pub fn switched_off(&self, ds: &Dataset, row: usize) -> bool {
+        self.has_off() && self.off_in(self.class_of(ds, row))
+    }
+
+    /// [`Renderer::switched_off`] with its class expression compiled (`c`, from
+    /// [`Renderer::classer`]).
+    pub fn switched_off_with(&self, ds: &Dataset, row: usize, c: &Classer) -> bool {
+        self.has_off() && self.off_in(self.class_in(ds, row, c))
+    }
+
+    /// Whether any class is switched off (none to look up otherwise).
+    pub fn has_off(&self) -> bool {
+        match self {
+            Renderer::Unique { off, other_off, .. } => !off.is_empty() || *other_off,
+            Renderer::Graduated { off, .. } => !off.is_empty(),
+            Renderer::Single(_) | Renderer::Proportional { .. } => false,
+        }
+    }
+
+    /// Switches every class on again.
+    pub fn clear_off(&mut self) {
+        match self {
+            Renderer::Unique { off, other_off, .. } => {
+                off.clear();
+                *other_off = false;
+            }
+            Renderer::Graduated { off, .. } => off.clear(),
+            Renderer::Single(_) | Renderer::Proportional { .. } => {}
+        }
+    }
+
+    fn off_in(&self, slot: Option<Slot>) -> bool {
+        match (self, slot) {
+            (Renderer::Unique { classes, off, .. }, Some(Slot::Class(i))) => classes.get(i).is_some_and(|(v, _)| off.contains(v)),
+            (Renderer::Unique { other_off, .. }, Some(Slot::Other)) => *other_off,
+            (Renderer::Graduated { off, .. }, Some(Slot::Class(i))) => off.contains(&i),
+            _ => false,
+        }
     }
 
     /// The place in `classes` of the Unique Values class a feature row falls in (`c` from
@@ -2407,7 +2470,7 @@ impl Renderer {
     /// are named and each is a class.
     pub fn group_classes(&mut self, values: &[String], label: Option<&str>) -> Result<ClassGroup, String> {
         let order = self.class_order();
-        let Renderer::Unique { classes, class_labels, class_strokes, class_fills, .. } = self else {
+        let Renderer::Unique { classes, class_labels, class_strokes, class_fills, off, .. } = self else {
             return Err("only Unique Values classes can be grouped".into());
         };
         let keys: std::collections::HashSet<&str> = classes.iter().map(|(k, _)| k.as_str()).collect();
@@ -2441,6 +2504,15 @@ impl Renderer {
         }
         let strokes = class_strokes.get(&first).cloned();
         let fills = class_fills.get(&first).cloned();
+        // Switched off as the first is, as they take its look.
+        let first_off = off.contains(&first);
+        for v in &list {
+            if first_off {
+                off.insert(v.clone());
+            } else {
+                off.remove(v);
+            }
+        }
         let mut replaced = std::collections::HashSet::new();
         let mut relabelled = 0;
         for v in &list {
@@ -2501,6 +2573,8 @@ impl Renderer {
                     other_fills,
                     expression,
                     keep_order,
+                    off,
+                    other_off,
                 },
                 Renderer::Unique {
                     field: of,
@@ -2515,8 +2589,13 @@ impl Renderer {
                     other_fills: oof,
                     expression: oe,
                     keep_order: okeep,
+                    off: ooff,
+                    other_off: oother_off,
                 },
             ) if field == of && expression == oe => {
+                // Classes switched off stay so, those still here.
+                *off = ooff.iter().filter(|v| classes.iter().any(|(k, _)| k == *v)).cloned().collect();
+                *other_off = *oother_off;
                 let same_scheme = ramp == or;
                 let n = oc.len();
                 // Strokes and fills are drawn by hand, as labels are: a class keeps them whatever
@@ -2557,7 +2636,7 @@ impl Renderer {
                 }
             }
             (
-                Renderer::Graduated { field, breaks, symbols, ramp, min, class_labels, class_strokes, class_fills, .. },
+                Renderer::Graduated { field, breaks, symbols, ramp, min, class_labels, class_strokes, class_fills, off, .. },
                 Renderer::Graduated {
                     field: of,
                     breaks: ob,
@@ -2567,16 +2646,21 @@ impl Renderer {
                     class_labels: ol,
                     class_strokes: ost,
                     class_fills: ocf,
+                    off: ooff,
                     ..
                 },
             ) if field == of => {
                 // A Graduated Colors edit belongs to a range: it stays only while the ranges do.
-                if breaks != ob || min != om {
+                // A project saved before a first bound below the smallest value kept that class open
+                // stored the smallest value: the same class as the open one.
+                let om = if ob.first().is_some_and(|b| b < om) { OPEN_BELOW } else { *om };
+                if breaks != ob || *min != om {
                     return;
                 }
                 class_labels.clone_from(ol);
                 class_strokes.clone_from(ost);
                 class_fills.clone_from(ocf);
+                off.clone_from(ooff);
                 if ramp == or && symbols.len() == os.len() {
                     let n = os.len();
                     for (i, (s, o)) in symbols.iter_mut().zip(os).enumerate() {
@@ -4206,6 +4290,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         assert_eq!(unique(0.5).widest_stroke(GeometryType::Polyline), 3.0);
         assert_eq!(unique(6.0).widest_stroke(GeometryType::Polyline), 6.0, "the stroke of no class");
@@ -4220,6 +4306,7 @@ mod tests {
             class_labels: BTreeMap::new(),
             class_strokes: BTreeMap::new(),
             class_fills: BTreeMap::new(),
+            off: Default::default(),
         };
         assert_eq!(graduated(vec![line(4.0), line(2.0)]).widest_stroke(GeometryType::Polyline), 4.0);
         let default = Symbol::default_for(GeometryType::Polyline, 0).stroke_width;
@@ -4796,6 +4883,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let labels = |rows: &[bool]| r.legend_for(&d, rows).into_iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels(&[]), ["a", "b", "<all other values>"]);
@@ -4819,6 +4908,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let shown = twice.legend_for(&d, &[]);
         assert_eq!(shown.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["a", "b", "<all other values>"]);
@@ -4837,6 +4928,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         assert_eq!(gone.legend_for(&d, &[]).len(), 1);
         // The fallback row is marked as such, whatever a class is called.
@@ -4853,6 +4946,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let mut d2 = d.clone();
         d2.push(None, vec![Value::Text(OTHER_VALUES.into())]);
@@ -4888,6 +4983,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let labels = |r: &Renderer, rows: &[bool]| r.legend_for(&d, rows).into_iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels(&r, &[]), ["a"], "z falls in the invisible fallback");
@@ -4908,6 +5005,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         assert_eq!(labels(&r2, &[]), ["a", OTHER_VALUES]);
         // A line's fill draws nothing: a fallback with only a fill is invisible on lines.
@@ -4928,6 +5027,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         assert!(r3.legend_for(&lines, &[]).is_empty());
         assert_eq!(labels(&r3, &[]), ["a", OTHER_VALUES], "a polygon fill still shows");
@@ -4947,6 +5048,8 @@ mod tests {
                     other_fills: Vec::new(),
                     expression,
                     keep_order: false,
+                    off: Default::default(),
+                    other_off: false,
                 }
             }
             r => r,
@@ -4992,6 +5095,8 @@ mod tests {
                 other_fills: Vec::new(),
                 expression: None,
                 keep_order: false,
+                off: Default::default(),
+                other_off: false,
             };
             // The whole list and the classes of the features kept.
             for rows in [r.legend(), r.legend_for(&d, &[])] {
@@ -5010,6 +5115,7 @@ mod tests {
             class_labels: Default::default(),
             class_strokes: [(1, vec![stroke(1.0)])].into_iter().collect(),
             class_fills: Default::default(),
+            off: Default::default(),
         };
         let strokes: Vec<_> = g.legend().into_iter().map(|e| e.strokes).collect();
         assert_eq!(strokes, [vec![], vec![stroke(1.0)]]);
@@ -5040,6 +5146,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let legend = renderer.legend();
         assert_eq!(
@@ -5306,6 +5414,46 @@ mod tests {
         // The field must be there and numeric.
         assert!(Renderer::graduated_manual_open(&d, "nope", &[1.0], Ramp::Ember, base).is_err());
         assert!(Renderer::graduated_manual_open(&d, "name", &[1.0], Ramp::Ember, base).is_err());
+    }
+
+    #[test]
+    fn manual_classes_with_a_first_bound_below_the_smallest_value_stay_open_there() {
+        let base = Symbol::default_for(GeometryType::Polygon, 0);
+        let d = heights(&[Some(6.0), Some(9.0), Some(16.0), Some(33.0)]);
+        let manual = |b: &[f64]| Renderer::graduated_manual(&d, &[], "height", b, Ramp::Ember, base).unwrap();
+        // The first class is empty: it reads "up to 5", not "6 – 5".
+        let r = manual(&[5.0, 10.0, 20.0]);
+        assert_eq!(labels_of(&r), ["up to 5", "5 – 10", "10 – 20", "20 – 33"]);
+        assert!(matches!(&r, Renderer::Graduated { min, .. } if *min == OPEN_BELOW));
+        // A first bound at or above the smallest value closes the class there.
+        // A bound equal to the smallest value reads "6 – 6": the existing behaviour.
+        assert_eq!(labels_of(&manual(&[6.0, 10.0])), ["6 – 6", "6 – 10", "10 – 33"]);
+        assert_eq!(labels_of(&manual(&[8.0])), ["6 – 8", "8 – 33"]);
+        // A last bound past the largest value never reads backwards.
+        assert_eq!(labels_of(&manual(&[10.0, 40.0])), ["6 – 10", "10 – 40"]);
+    }
+
+    #[test]
+    fn hand_edits_survive_applying_the_same_breaks_to_a_project_saved_with_a_closed_first_bound() {
+        let g = GeometryType::Polygon;
+        let base = Symbol::default_for(g, 0);
+        let d = heights(&[Some(6.0), Some(9.0), Some(16.0), Some(33.0)]);
+        let apply = || Renderer::graduated_manual(&d, &[], "height", &[5.0, 10.0, 20.0], Ramp::Ember, base).unwrap();
+        // What an earlier RustGIS saved: the first class closed at the data's smallest value.
+        let mut old = apply();
+        let red = Rgba::rgb(0xC0, 0x30, 0x20);
+        old.set_class_style(&ClassRef::Index(1), &ClassStyle { color: Some(red), label: Some("Low".into()), ..Default::default() }, g)
+            .unwrap();
+        if let Renderer::Graduated { min, .. } = &mut old {
+            *min = 6.0;
+        }
+        let mut again = apply();
+        again.carry_edits_from(&old, g);
+        assert_eq!(labels_of(&again), ["up to 5", "Low", "10 – 20", "20 – 33"]);
+        // Other breaks are another range: the edits go.
+        let mut other = Renderer::graduated_manual(&d, &[], "height", &[5.0, 12.0], Ramp::Ember, base).unwrap();
+        other.carry_edits_from(&old, g);
+        assert_eq!(labels_of(&other), ["up to 5", "5 – 12", "12 – 33"]);
     }
 
     #[test]
@@ -6008,6 +6156,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         }
     }
 
@@ -6023,6 +6173,7 @@ mod tests {
             class_labels: Default::default(),
             class_strokes: Default::default(),
             class_fills: Default::default(),
+            off: Default::default(),
         }
     }
 
@@ -6320,6 +6471,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         }
     }
 

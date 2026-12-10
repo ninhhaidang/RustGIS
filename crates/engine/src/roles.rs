@@ -493,7 +493,7 @@ fn task_document(text: &str, depth: usize) -> Result<(String, Report), String> {
 /// Whether `v` or anything in it holds a credential: a secret-named key, an address or a PEM key
 /// ([`crate::sources::holds_secret`]), or a credential's name (`token=…`) anywhere in any of its
 /// strings, however long (unlike [`suspicious`], which reads a string's first 65,536 words).
-fn holds_credential(v: &Value) -> bool {
+pub(crate) fn holds_credential(v: &Value) -> bool {
     crate::sources::holds_secret(v)
         || match v {
             Value::String(s) => s

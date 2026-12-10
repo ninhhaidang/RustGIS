@@ -61,3 +61,6 @@ pub(crate) fn input_source(layer: &rustgis_map::Layer) -> serde_json::Value {
 pub fn snapshot_save_path(params: &serde_json::Value) -> Option<&str> {
     params.get("save_path").and_then(serde_json::Value::as_str).map(str::trim).filter(|path| !path.is_empty())
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use dispatch::JOURNAL_EXTERNAL;

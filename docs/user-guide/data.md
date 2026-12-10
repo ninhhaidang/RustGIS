@@ -28,6 +28,7 @@ Formats](data-formats.md).
 | ASCII grid (`.asc`, with an optional `.prj`) | Yes | No |
 | GRIB editions 1 and 2, simple packing and GRIB2's complex packing on latitude/longitude grids (`.grb`, `.grib`, `.grb2`, `.grib2`) | Yes | No |
 | SRTM height tiles (`.hgt`) and DTED (`.dt0`–`.dt2`) | Yes | No |
+| GrADS gridded binary (a `.ctl` descriptor and the data file it names) | Yes (desktop, command line and Python, by path) | No |
 | Unreferenced TIFF and PNG scans; JPEG with `"as": "scan"` | Yes | GeoTIFF after georeferencing |
 | PDF pages: GeoPDFs placed by their coordinates, other pages as scans; a page with PDF layers as a group of them | Yes (desktop, command line and Python) | GeoTIFF after georeferencing |
 | Through GDAL: JPEG 2000, ERDAS Imagine, NetCDF, HDF, ENVI, SAGA… | Yes (desktop, when GDAL is installed) | No |
@@ -360,7 +361,7 @@ fields, calculates field [expressions](expressions.md) and opens **Calculate Geo
 The geometry calculator fills a new double field or an existing numeric field with area,
 perimeter, length or point X/Y, for all or selected features. Point coordinates can be WGS 84
 degrees or a supported projected EPSG system's units. Areas, perimeters and lengths measure on
-the WGS 84 ellipsoid; how full-turn rings (globe-wide bands) and rings split at the antimeridian
+the WGS 84 ellipsoid, or planar in a projected system given as `epsg` (see [Editing](editing.md)); how full-turn rings (globe-wide bands) and rings split at the antimeridian
 are measured, and the exception for polar rings, are under
 [Geoprocessing](analysis.md#geoprocessing-tools).
 See [Editing](editing.md) for field
@@ -971,6 +972,22 @@ rustgis-cli run --cmd 'layer.addData={"path":"stores.csv"}' --cmd 'layer.geocode
 
 The addresses are sent to the geocoder's server, so the [AI Assistant](assistant.md) asks before
 it geocodes, and plugins need the network permission.
+
+## Read an area from a web file
+
+In **Home › Add › Add Data › From URL…**, enter the address of an indexed FlatGeobuf or a
+GeoParquet with a bbox covering. To load an ordinary vector layer for analysis or editing,
+fill in **Area** with four comma-separated coordinates in the file's coordinate system.
+RustGIS fetches byte ranges from the server and keeps whole features whose bounds touch the box.
+Use a smaller box if the read exceeds its feature or memory limit. If the server cannot serve
+byte ranges or the file lacks a spatial index or covering, RustGIS tries a bounded whole
+download and then reads the box. The notice tells you when it downloaded the whole file.
+
+The CLI, Python and command tools take the same coordinates in `layer.addUrl` as
+`"bbox": [minX, minY, maxX, maxY]`. With a vector box, `"where": "kind = 2"` uses the
+same expression language as Definition Query and filters rows before the feature limit.
+Leave out the box to open the file for drawing by view. In the desktop app, a task, notebook or script
+step can't wait for an area read: add the area on its own first, then run the steps.
 
 ## S3 buckets
 
@@ -1695,8 +1712,18 @@ Add a GeoTIFF or an ASCII grid with **Add Data**, by dropping it on the window, 
 by picking it. Local ASCII grids can be up to 1 GiB; ASCII-grid uploads are limited to 256 MiB in the web app.
 A TIFF or PNG without coordinates opens as a scan to place with **Georeference**; see
 [Supported Data Formats](data-formats.md). An ASCII grid takes its coordinate system from a `.prj`
-file next to it (as a Shapefile does); otherwise, and always for uploads, it must be in
-longitude/latitude degrees, and is read as WGS 84 with a notice. On the desktop, a GDAL `.aux.xml` file next to a raster (`dem.tif.aux.xml`
+file next to it (as a Shapefile does), or from the `crs` parameter of `layer.addData`,
+`layer.addDataBytes` or `layer.addUrl`. An explicit `crs` takes precedence over a `.prj` and is
+kept when the project reopens. Without either, coordinates must fit longitude/latitude degrees
+and are read as WGS 84 with a notice; coordinates outside those degrees are refused. ASCII-grid URLs can
+omit a file extension: the header identifies the format. For example:
+
+```bash
+rustgis-cli run --cmd 'layer.addUrl={"url":"https://example.org/coverage","crs":"EPSG:2180"}'
+```
+
+Desktop file, upload and download reads use the background read queue and can be cancelled.
+On the desktop, a GDAL `.aux.xml` file next to a raster (`dem.tif.aux.xml`
 or `dem.aux.xml`) names its bands from their descriptions, gives the no-data value when the file
 has none, and supplies the band statistics when only an overview of the raster is read. Its
 category names (GDAL's `SetCategoryNames`, one per value) label the classes in the legend of a
@@ -1720,8 +1747,16 @@ spectral profiles and the tools that read its file all give the values in physic
 window of one (`"bbox"`) is scaled as well. A raster from a web service (Add Service Layer: a
 GeoTIFF answer or a WCS coverage) and a raster a geoprocessing tool, a GeoLibre tool or a plugin
 makes are scaled in the same way; `"scaled": false` on `service.add` keeps a service's stored values.
-A dated series, a data cube's file and embeddings, drawn as tile layers, keep their stored values,
-and say so. A raster in a project saved before RustGIS
+A dated series and a data cube's file, drawn as tile layers, keep their stored values and say so,
+unless `"scaled": true` on Add Data or `layer.addUrl` asks for physical units: the map then draws
+their values scaled, and their stretch and a `range` given with it are in those units. Tile layers
+have no identify. The `map.setTiles` command switches one with `"scaled"`, putting its
+fixed range in the new units. Without a `range` given, that is refused, saying why, when its bands
+shown are scaled differently, its scale is negative, its dates are files of their own (each may
+have its own scale) or its file's header isn't read yet; a `range` given with `"scaled"` is taken
+as is. A layer on the stretch read from its file switches always. A project saved with one drawn
+in physical units requires `raster-scaled`. Embeddings keep their stored values, since they are
+dequantised from them. A raster in a project saved before RustGIS
 applied scales (to a raster read in place, before it applied them to those) opens as it was, with
 its stored values. A Zarr store's CF
 `scale_factor` and `add_offset` are applied as it is read, as before, whatever `"scaled"` says.
@@ -1788,10 +1823,25 @@ In the browser, ETag is visible only if the server exposes it with
 `Access-Control-Expose-Headers`; a hidden header is treated as absent. Use a versioned or
 immutable object address when the server cannot expose a validator.
 
-On the desktop, a tiled GeoTIFF on this computer too large to hold, with overviews, is read in
-place too: the map draws the part in view at the level it needs. Commands that make a raster from
-it read the file again as they run. **Clip** by an extent reads only the part under the extent,
-at the file's full resolution when that part fits. **Indices**, **Raster Functions** (band math,
+On the desktop, a large tiled GeoTIFF with usable overviews opens in place. The map draws tiles
+from the part in view while the overview loads in the background. Cancel in the status bar stops
+the overview read. The map can still draw source tiles within its cache budget.
+
+In the desktop and phone apps, `layer.addData` can return before the overview is ready, with
+`"pending": true` and null `width` and `height`. This applies to every caller in those apps: the
+Add Data dialog, the Assistant, MCP clients attached to the app and plugins. The command line,
+Python and standalone MCP wait and return the completed size. Identify reports a pending
+overview when it can locate the point in the raster. Run Identify again once the overview is
+ready to get the full-resolution values. After Cancel or an overview read failure, use
+**Reload Data** on a linked local raster—or add the remote address again for a remote COG—before
+running Identify or a spectral query on that layer. Reloading a linked local raster waits for its
+overview to finish before drawing the layer again.
+
+Commands that make a raster from a GeoTIFF read in place require the layer's overview to be ready
+before they reread the file as they run: wait for a pending overview to finish, or after Cancel or
+an overview read failure reload a linked local raster (or add a remote COG address again) first.
+**Clip** by an extent reads only the part under the extent, at the file's full resolution
+when that part fits. **Indices**, **Raster Functions** (band math,
 NDVI, remap, threshold, slope, aspect and hillshade, those over a cell's neighbours reading each
 block with the cells around it), the **Function Editor** with those steps, and **Classification
 Tools** (each class's mean summed from the rows of the file under the training polygons, as
@@ -2180,8 +2230,10 @@ your own way, style one with the Stretch symbology, then click **Save as Default
 alike, take its color scheme, inversion, stretch type and
 resampling (a Custom Min/Max stretch is in one raster's own units, so it can't be saved). **Reset
 Default** goes back to the grey stretch. The app keeps the setting with its preferences, for every
-project; colour images, rasters with their own color table and rasters of a few categories keep
-their own look. Scripts use `raster.setDefaultStyle`, e.g.
+project. New file layers that use default RGB take the stretch and resampling settings. With the
+built-in stretch preference, an RGB-photometric UInt8 raster using bands 1, 2 and 3 displays its
+stored values without percent clipping.
+Palette and classified layers keep their default styles. Scripts use `raster.setDefaultStyle`, e.g.
 `{"ramp": "Viridis", "invert": false, "stretch": "standardDeviation", "n": 2, "resampling": "bilinear"}`,
 `{"fromLayer": true}` or `{"reset": true}`; with no parameters it returns the current setting.
 

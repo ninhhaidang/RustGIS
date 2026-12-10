@@ -38,7 +38,7 @@ const INSTRUCTIONS: &str = "RustGIS is a desktop GIS. This server holds one Rust
 - search_docs and read_doc look things up in the RustGIS documentation.\n\
 - Before you use a command for the first time, read its params in search_commands, and pass only the keys it lists.\n\
 - Read every result's notices. A \"<command> ignores …\" notice names the skipped keys and says which keys the command reads, if any. A successful call ran without those keys. Check the result against the requested change and apply only the remaining work using accepted keys. After a failed call, check the project state before retrying a change.\n\
-- File paths: give them in full. ~ is not expanded, and a relative path is read from the working folder.\n\
+- File paths: a command's path may start with ~ (the home folder) or be relative to the saved project's folder; with the project not saved yet, in other file parameters and in plugin commands, give a full path.\n\
 - Skills are step-by-step guides. Discover enabled guides with resources/list and read their rustgis://skills/<name> resources. Clients that offer MCP prompts can also find them with prompts/list and read them with prompts/get.\n\
 Open data with the layer.addData command ({\"path\": …}) and save with project.saveAs ({\"path\": \"*.rgis\"}); \
 the server checks access before running operations.";
@@ -123,7 +123,7 @@ impl ArchiveBatch {
     }
     /// The command's reply reports changes made from the moment it actually runs, not from its
     /// admission: the queue may run user work or other reads first.
-    pub(crate) fn begin_landing(&mut self, s: &Session) {
+    pub(crate) fn begin_landing(&mut self, s: &mut Session) {
         if let Some((_, completion)) = &mut self.pending {
             completion.resume(s);
         }
@@ -179,6 +179,7 @@ impl ArchiveBatch {
                                 | "map.reloadTiles"
                                 | "map.repairTiles"
                                 | "table.statistics"
+                                | "info.chart"
                                 | "data.similar"
                                 | "topology.validate"
                                 | "edit.previewShapeConversion"
@@ -621,7 +622,9 @@ pub(crate) fn snapshot_result_checked(
     let saved = match rustgis_engine::policy::snapshot_save_path(a) {
         Some(path) => {
             scope.check_live(Effects::NONE.with(rustgis_engine::policy::Effect::Files))?;
-            std::fs::write(path, png).map_err(|e| format!("could not save the snapshot to '{path}': {e}"))?;
+            // Checked again as it is written, under its admission's guard (#4005).
+            rustgis_engine::data::io::write_atomic(std::path::Path::new(path), png)
+                .map_err(|e| format!("could not save the snapshot to '{path}': {e}"))?;
             Some(path)
         }
         None => None,
@@ -757,7 +760,7 @@ mod identify_tests {
                 panic!("spectral source read must wait")
             };
             let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
-            batch.begin_landing(&s);
+            batch.begin_landing(&mut s);
             let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
             let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing spectral reply") };
             let reply: Value = serde_json::from_str(&reply).unwrap();
@@ -801,7 +804,7 @@ mod identify_tests {
         assert!(refusal.contains("refused WMS"), "{refusal}");
         s.notify("unrelated while reading", false);
         let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
-        batch.begin_landing(&s);
+        batch.begin_landing(&mut s);
         let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
         let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing reply") };
         let reply: Value = serde_json::from_str(&reply).unwrap();

@@ -91,6 +91,8 @@ pub struct Dialogs {
     pub a: String,
     pub b: String,
     pub c: String,
+    /// Add Data From URL: the area of a vector file to read, as typed (empty for the whole file).
+    pub area: String,
     /// Go To XY: the system its X and Y are in: empty for degrees, `map` for the map's own, or a
     /// layer's name for the system it was read in.
     pub xy_system: String,
@@ -225,6 +227,8 @@ impl Dialogs {
             "renameLayout" => "renameLayout",
             "renameServiceGroup" => "renameServiceGroup",
             "renameGroup" => "renameGroup",
+            // The coordinate systems window takes it over in `crsexplorer::show_for`, which runs before
+            // `show` matches on the name, so it is never drawn here.
             "coordinateSystem" => "coordinateSystem",
             "projectProperties" => "projectProperties",
             "defineProjection" => "defineProjection",
@@ -285,12 +289,6 @@ impl Dialogs {
                 self.projection_layer = active.map(|l| l.id);
                 self.projection_map = Some(MapOwner::of(s));
                 self.text = active.and_then(|l| l.dataset.crs).map(|c| c.definition_text()).unwrap_or_else(|| "EPSG:4326".into());
-            }
-            "coordinateSystem" => {
-                self.text = s.map().projection.code();
-                // An EPSG code goes in the code box; presets are picked from the list.
-                let is_code = self.text.to_ascii_lowercase().starts_with("epsg");
-                self.a = if is_code { self.text.trim_start_matches(|c: char| !c.is_ascii_digit()).to_string() } else { String::new() };
             }
             "projectProperties" => {
                 self.text = s.project.coordinate_system.map(rustgis_engine::cmd::project::crs_text).unwrap_or_default();
@@ -417,7 +415,7 @@ fn explorer_center(map: &rustgis_engine::map::Map) -> Option<(f64, f64)> {
 pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     // From the app's first frame, so a dialog's first frame has the focus it began with.
     record_focus_at_pass_start(ctx);
-    crate::crsexplorer::show(ctx, app.dialogs.opened, explorer_center(app.session.map()));
+    crate::crsexplorer::show_for(app, ctx, explorer_center(app.session.map()));
     let Some(which) = app.dialogs.open else { return };
     if which == "calculateGeometry" {
         crate::geometrycalc::show(app, ctx);
@@ -447,7 +445,6 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         "bookmark" => "New Bookmark",
         "addField" => "Add Field",
         "calculateField" => "Calculate Field",
-        "coordinateSystem" => "Coordinate System",
         "projectProperties" => "Project Properties",
         "defineProjection" => "Define Projection",
         "addShapefile" => "Import Shapefile with Projection",
@@ -510,7 +507,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     }
 
     let preferred_width = match which {
-        "coordinateSystem" | "zarr" => 660.0,
+        "zarr" => 660.0,
         "addTiles" | "addUrl" | "addService" | "s3" => 560.0,
         "newConnection" | "editConnection" | "chooseConnection" | "s3Connections" => 520.0,
         _ => 440.0,
@@ -659,17 +656,18 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     app.run("map.goToXY", p).map(|_| ())
                 });
             }
-            "coordinateSystem" => close = coordinate_system(app, ui, &t),
             "addShapefile" => {
                 ui.label(tl!("Choose the source coordinate system before importing. It replaces a missing or incorrect .prj without changing the original file."));
                 let input_label = ui.label(tl!("Source coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (response, _) = crate::crspicker::crs_box(
                     ui,
                     "addShapefile",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     "EPSG:2263",
@@ -690,12 +688,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.label(tl!("Interpret the layer's native coordinates in this coordinate system. This changes where it draws; the source file is unchanged."));
                 let input_label = ui.label(tl!("Source coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (label, _) = crate::crspicker::crs_box(
                     ui,
                     "defineProjection",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     "EPSG:2263",
@@ -726,12 +726,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.label(tl!("New maps are drawn in the project's coordinate system, and new empty layers hold their coordinates in it. Maps and layers already in the project keep theirs."));
                 let input_label = ui.label(tl!("Coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (r, taken) = crate::crspicker::crs_box(
                     ui,
                     "projectProperties",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     tl!("None: new maps in Web Mercator"),
@@ -1071,15 +1073,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         }
     };
     window.show(ctx, |ui| {
-        if which == "coordinateSystem" {
-            // The fixed-height panes can overflow even at full width. Reserve the title bar
-            // and frame, then let the body shrink to the form when it fits.
-            let heading = egui::TextStyle::Heading.resolve(ui.style());
-            let title_height = ui.fonts_mut(|fonts| fonts.row_height(&heading)) + frame.inner_margin.sum().y + frame.stroke.width;
-            let body_height = (ctx.content_rect().height() - frame.total_margin().sum().y - title_height).max(0.0);
-            ui.set_max_height(body_height);
-            egui::ScrollArea::new([compact, true]).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, contents);
-        } else if compact {
+        if compact {
             // Keep tall forms and rows with minimum widths reachable in compact dialogs.
             egui::ScrollArea::both().auto_shrink([false, true]).show(ui, contents);
         } else {
@@ -1579,11 +1573,13 @@ fn add_dxf(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     egui::Grid::new("dxf").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Coordinate system"));
         let recent = app.ui.recent_crs.clone();
+        let favorites = app.ui.favorite_crs.clone();
         let (response, _) = crate::crspicker::crs_box(
             ui,
             "dxf",
             &mut app.dialogs.text,
             &recent,
+            &favorites,
             crate::crspicker::Offer::All,
             260.0,
             "EPSG:3857",
@@ -1743,11 +1739,13 @@ fn add_csv(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         }
         let input_label = ui.label(tl!("Coordinate system"));
         let recent = app.ui.recent_crs.clone();
+        let favorites = app.ui.favorite_crs.clone();
         let (response, taken) = crate::crspicker::crs_box(
             ui,
             "csv",
             &mut app.dialogs.text,
             &recent,
+            &favorites,
             crate::crspicker::Offer::All,
             240.0,
             "EPSG:4326",
@@ -2426,6 +2424,7 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         tl!("GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.")
     };
     ui.label(egui::RichText::new(hint).weak());
+    let vector = rustgis_engine::data::source::is_remote_name(app.dialogs.text.trim());
     egui::Grid::new("url").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Address"));
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.text).hint_text("https://…/data.geojson").desired_width(400.0))
@@ -2435,6 +2434,13 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.a).hint_text(tl!("from the address")).desired_width(400.0))
             .labelled_by(input_label.id);
         ui.end_row();
+        if vector {
+            let input_label = ui.label(tl!("Area (optional)"));
+            ui.add(egui::TextEdit::singleline(&mut app.dialogs.area).hint_text(tl!("min x, min y, max x, max y")).desired_width(400.0))
+                .labelled_by(input_label.id)
+                .on_hover_text(tl!("Use the file's coordinate system. The layer will contain only features whose bounds meet this box."));
+            ui.end_row();
+        }
     });
     // What the address can be asked besides itself, as the engine lists it; the ticked ones are
     // kept by key, so an option the address no longer has isn't sent.
@@ -2459,6 +2465,16 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             return Err(tl!("Give the file's web address").to_string());
         }
         let mut p = json!({"url": url, "name": app.dialogs.a.trim()});
+        if vector && !app.dialogs.area.trim().is_empty() {
+            let bbox = app
+                .dialogs
+                .area
+                .split(',')
+                .map(|v| v.trim().parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| tl!("Enter four comma-separated coordinates for the area.").to_string())?;
+            p["bbox"] = json!(bbox);
+        }
         for option in &options {
             if app.dialogs.list.iter().any(|k| k == option.key) {
                 p[option.key] = option.value.clone();
@@ -3325,162 +3341,6 @@ pub fn pick_save(_: &str, _: &[&str], _: &str) -> Option<String> {
     None
 }
 
-/// The map's coordinate system: Web Mercator, the globe, a preset, or any projected EPSG code. The
-/// list is on the left; the right shows what the selection is, where it can be used, its PROJ
-/// definition, and a link to its page on epsg.io.
-fn coordinate_system(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    let current = app.session.map().projection.code();
-    ui.label(egui::RichText::new(tl!("The map is drawn in this coordinate system; layers are projected on the fly.")).weak());
-    let mut choices: Vec<(String, String)> = vec![("mercator".into(), "Web Mercator".into()), ("globe".into(), "Globe".into())];
-    choices.extend(rustgis_engine::map::projection::PRESETS.iter().map(|(id, label, _)| (id.to_string(), label.to_string())));
-    // Two panes of a fixed height, so the dialog doesn't stretch to the window.
-    let pane_h = 340.0;
-    // Enter on a code typed in full: the picker leaves it to the dialog, which applies it.
-    let mut enter_applies = false;
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), pane_h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-        ui.set_height(pane_h);
-        ui.vertical(|ui| {
-            ui.set_width(270.0);
-            let input_label = ui.label(tl!("Search by name or code"));
-            let recent = app.ui.recent_crs.clone();
-            let (r, taken) = crate::crspicker::crs_box(
-                ui,
-                "map",
-                &mut app.dialogs.a,
-                &recent,
-                crate::crspicker::Offer::Map,
-                262.0,
-                tl!("e.g. 3035, lv95, vn2000tm3"),
-                t,
-            );
-            let r = r.labelled_by(input_label.id);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tl!("Search by name or code")));
-            enter_applies = taken && ui.input(|i| i.key_pressed(egui::Key::Enter)) && enter_is_the_dialogs(ui);
-            // Words being typed to search are no system yet: the selection stays until they are one.
-            // A code or a definition (`3035`, `EPSG:3035`, `albers +lat_1=…`) is what was asked for,
-            // its error shown and Apply off when it can't be drawn.
-            // Emptied: the map's own system again, not a code typed before and left.
-            if r.changed() && app.dialogs.a.trim().is_empty() && app.dialogs.text != current {
-                let invalid = rustgis_engine::map::Projection::from_code(&app.dialogs.text).is_err();
-                if invalid {
-                    app.dialogs.text = current.clone();
-                }
-            }
-            if (r.changed() || taken) && !app.dialogs.a.trim().is_empty() {
-                let typed = typed_crs(&app.dialogs.a);
-                let a = app.dialogs.a.trim();
-                let explicit = a.contains(['+', ':', '=']) || a.bytes().all(|b| b.is_ascii_digit());
-                if taken || explicit || rustgis_engine::map::Projection::from_code(&typed).is_ok() {
-                    app.dialogs.text = typed;
-                }
-            }
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical().id_salt("crs_list").max_height(pane_h - 52.0).auto_shrink([false, false]).show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    let picked = rustgis_engine::map::projection::parse_preset(&app.dialogs.text).ok().flatten().map(|(id, _)| id);
-                    // The systems last applied, then the presets.
-                    let recent: Vec<(String, String)> = recent
-                        .iter()
-                        .filter_map(|code| rustgis_engine::data::raster::crs_search::name_of(code).map(|n| (code.clone(), n.to_string())))
-                        .filter(|(code, _)| crate::crspicker::map_usable(code))
-                        .take(crate::crspicker::RECENT_MAX)
-                        .collect();
-                    // Shown while anything is remembered, also systems only the other boxes list (one
-                    // in degrees), so they can be forgotten here too.
-                    if !app.ui.recent_crs.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(tl!("Recently used")).size(11.0).color(t.text_dim));
-                            // The way back: the list is the user's own, kept between sessions.
-                            if ui
-                                .small_button(tl!("Clear"))
-                                .on_hover_text(tl!("Forget the recently used coordinate systems, in every coordinate system box"))
-                                .clicked()
-                            {
-                                app.clear_recent_crs();
-                            }
-                        });
-                        for (code, name) in &recent {
-                            let selected = app.dialogs.text.eq_ignore_ascii_case(code);
-                            if ui.selectable_label(selected, format!("{name} ({code})")).clicked() {
-                                app.dialogs.text = code.clone();
-                                app.dialogs.a.clear();
-                            }
-                        }
-                        ui.separator();
-                        ui.label(egui::RichText::new(tl!("Presets")).size(11.0).color(t.text_dim));
-                    }
-                    for (id, label) in &choices {
-                        let selected = app.dialogs.text.eq_ignore_ascii_case(id) || picked == Some(id.as_str());
-                        if ui.selectable_label(selected, tl!(label.as_str())).clicked() {
-                            app.dialogs.text = id.clone();
-                            app.dialogs.a.clear();
-                        }
-                    }
-                });
-            });
-        });
-        ui.separator();
-        ui.vertical(|ui| {
-            ui.set_width(340.0);
-            egui::ScrollArea::vertical().id_salt("crs_details").max_height(pane_h).show(ui, |ui| {
-                preset_fields(app, ui);
-                crs_details(ui, &app.dialogs.text, &current, t);
-            });
-        });
-    });
-    // The project's system and the first layer's with one of its own, each picked as a row of the
-    // list is (Apply draws the map in it), and off with why when a map can't be drawn in it.
-    ui.horizontal_wrapped(|ui| {
-        use rustgis_engine::cmd::navigate::map_projection_for;
-        let project = app.session.project.coordinate_system;
-        let first =
-            app.session.map().layers.iter().find_map(|l| rustgis_engine::cmd::project::layer_system(l).map(|c| (c, l.name.clone())));
-        let offers = [
-            (tl!("Use the project's"), project.ok_or_else(|| tl!("The project has no coordinate system (Project Properties)").to_string())),
-            (
-                tl!("Use the first layer's"),
-                first.map(|(c, _)| c).ok_or_else(|| tl!("No layer of the map has a coordinate system of its own").to_string()),
-            ),
-        ];
-        for (label, crs) in offers {
-            let projection = crs.and_then(|c| map_projection_for(c).map(|p| (c, p)));
-            let r = ui.add_enabled(projection.is_ok(), egui::Button::new(label));
-            let r = match &projection {
-                Ok((c, _)) => r.on_hover_text(c.label()),
-                Err(why) => r.on_disabled_hover_text(why.as_str()),
-            };
-            if r.clicked()
-                && let Ok((_, p)) = projection
-            {
-                app.dialogs.text = p.code();
-                app.dialogs.a.clear();
-            }
-        }
-    });
-    ui.separator();
-    let chosen = app.dialogs.text.clone();
-    let check = rustgis_engine::map::Projection::from_code(&chosen);
-    let same = check.as_ref().is_ok_and(|p| p.code() == current);
-    let mut close = false;
-    ui.horizontal(|ui| {
-        let apply = ui.add_enabled(check.is_ok() && !same, egui::Button::new(tl!("Apply"))).clicked();
-        if apply || (enter_applies && check.is_ok() && !same) {
-            match app.run("map.projection", json!({"type": chosen})) {
-                Ok(_) => {
-                    app.remember_crs_if_listed(&chosen);
-                    let _ = app.run("map.zoomFull", Value::Null);
-                    close = true;
-                }
-                Err(e) => app.session.notify(e, true),
-            }
-        }
-        if ui.button(tl!("Cancel")).clicked() {
-            close = true;
-        }
-    });
-    close
-}
-
 /// Formats degrees as an integer if whole (e.g. 105°), or with decimal places if fractional (e.g. 105.75°).
 pub(crate) fn format_degrees(deg: f64) -> String {
     if (deg - deg.round()).abs() < 1e-6 { format!("{:.0}°", deg) } else { format!("{deg}°") }
@@ -3488,10 +3348,10 @@ pub(crate) fn format_degrees(deg: f64) -> String {
 
 /// The chosen preset's parameters (opengeos/RustGIS#517): the central meridian, and a conic's
 /// standard parallels, each written back into the chosen code. Nothing for a preset without any.
-fn preset_fields(app: &mut RustGisApp, ui: &mut egui::Ui) {
+pub(crate) fn preset_fields(ui: &mut egui::Ui, text: &mut String) {
     use rustgis_engine::map::projection::{VN2000_UI_PROVINCES, parse_preset, preset_code, preset_params, preset_value};
     // A province typed by name is already the preset (`typed_crs`), and `vn2000:hanoi` is one too.
-    let Ok(Some((id, params))) = parse_preset(&app.dialogs.text) else { return };
+    let Ok(Some((id, params))) = parse_preset(text) else { return };
     let takes = preset_params(id);
     if takes.is_empty() {
         return;
@@ -3542,7 +3402,7 @@ fn preset_fields(app: &mut RustGisApp, ui: &mut egui::Ui) {
             .filter(|(k, v)| preset_value(id, k) != Some(*v))
             .copied()
             .collect();
-        app.dialogs.text = preset_code(id, &next);
+        *text = preset_code(id, &next);
     }
     ui.add_space(4.0);
 }
@@ -3567,7 +3427,7 @@ pub(crate) fn typed_crs(text: &str) -> String {
 }
 
 /// What a coordinate system is: its kind, area of use, definition and epsg.io page.
-fn crs_details(ui: &mut egui::Ui, chosen: &str, current: &str, t: &Tokens) {
+pub(crate) fn crs_details(ui: &mut egui::Ui, chosen: &str, current: &str, t: &Tokens) {
     use rustgis_engine::map::projection::{Domain, Projector, lookup};
     let projection = match rustgis_engine::map::Projection::from_code(chosen) {
         Ok(p) => p,
@@ -3852,39 +3712,6 @@ mod tests {
         app.dialogs.open("addUrl", &app.session).unwrap();
         h.run();
         assert_eq!(title(&h), moved);
-    }
-
-    #[test]
-    fn coordinate_system_actions_are_reachable_in_a_short_desktop_window() {
-        use egui::accesskit::Role;
-        use egui_kittest::kittest::Queryable;
-
-        let mut app = RustGisApp::with_sample();
-        app.dialogs.open("coordinateSystem", &app.session).unwrap();
-        app.dialogs.text = "robinson".into();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(vec2(1000.0, 360.0))
-            .allow_missing_glyphs()
-            .with_context_setup(|ctx| crate::theme::install_fonts(ctx, &[], None))
-            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
-        h.run();
-        h.hover_at(egui::pos2(790.0, 240.0));
-        h.run();
-        h.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, -1000.0),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-        });
-        h.run();
-
-        let apply = h.get_by_role_and_label(Role::Button, "Apply");
-        assert!(h.ctx.content_rect().contains_rect(apply.rect()), "Apply is outside the viewport");
-        apply.click();
-        h.run();
-        assert_eq!(h.state().session.map().projection.code(), "robinson");
-        assert_eq!(h.state().dialogs.open, None);
     }
 
     /// A clause's buttons add a field as the expression names it (`"Pop Est"` in quotes, a plain
@@ -4479,7 +4306,7 @@ mod tests {
 
     /// Project Properties sets the project's coordinate system and its first-layer option through
     /// `project.coordinateSystem`, and opens on what the project has; the map's Coordinate System
-    /// dialog then offers the project's system, and the first layer's once one has a system.
+    /// window then offers the project's system.
     #[test]
     fn project_properties_set_the_system_the_map_dialog_offers() {
         use egui::accesskit::Role;
@@ -4510,7 +4337,6 @@ mod tests {
         h.run_steps(4);
         h.get_by_role_and_label(Role::Button, "Use the project's").click();
         h.run_steps(2);
-        assert_eq!(h.state().dialogs.text, "EPSG:2056");
         h.get_by_role_and_label(Role::Button, "Apply").click();
         h.run_steps(4);
         assert_eq!(h.state().session.map().projection.code(), "EPSG:2056");
@@ -4557,9 +4383,35 @@ mod tests {
         assert_eq!(app.dialogs.a, "830000");
     }
 
-    /// In the app, Escape in a coordinate system box closes its list, not the dialog, and the
-    /// Escape shortcut (the Explore tool) doesn't take it; Enter in the blank box takes no recent
-    /// system, while ↓ then Enter does.
+    /// A system starred in the coordinate systems window is listed under Favourites by every
+    /// coordinate system box, drawn by the app as it is.
+    #[test]
+    fn a_coordinate_system_box_lists_the_favorites_before_the_recent() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.ui.favorite_crs = vec!["EPSG:3857".into()];
+        app.ui.recent_crs = vec!["EPSG:2056".into()];
+        app.run("ui.dialog", json!({"name": "projectProperties"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Favourites").is_some(), "the favorites' heading");
+        assert!(h.query_all_by_label_contains("Pseudo-Mercator").count() >= 1, "the favorite is listed");
+        assert!(h.query_all_by_label_contains("CH1903+ / LV95").count() >= 1, "and the recent one");
+    }
+
+    /// In the app, Escape in a coordinate system box closes its list, not the dialog (Project
+    /// Properties here), and the Escape shortcut (the Explore tool) doesn't take it; Enter in the
+    /// blank box takes no recent system, while ↓ then Enter does.
     #[test]
     fn a_coordinate_system_box_keeps_its_keys_in_the_app() {
         use egui::accesskit::Role;
@@ -4567,7 +4419,7 @@ mod tests {
         let mut app = RustGisApp::with_sample();
         app.ui.recent_crs = vec!["EPSG:2056".into()];
         app.run("tool.set", json!({"tool": "zoomIn"})).unwrap();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
+        app.run("ui.dialog", json!({"name": "projectProperties"})).unwrap();
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
             |ui, app: &mut RustGisApp| {
                 let ctx = ui.ctx().clone();
@@ -4577,73 +4429,32 @@ mod tests {
             app,
         );
         h.run_steps(4);
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").click();
         h.run_steps(2);
-        // Under the box, and in the dialog's own list.
+        // Under the box.
         let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label_contains("CH1903+ / LV95").count();
-        assert_eq!(shown(&h), 2, "the recent list opened");
+        assert_eq!(shown(&h), 1, "the recent list opened");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
-        assert_eq!(shown(&h), 1, "Escape closed it");
-        assert_eq!(h.state().dialogs.open, Some("coordinateSystem"), "not the dialog");
+        assert_eq!(shown(&h), 0, "Escape closed it");
+        assert_eq!(h.state().dialogs.open, Some("projectProperties"), "not the dialog");
         assert_eq!(h.state().session.tool, rustgis_engine::Tool::ZoomIn, "nor switched the tool");
-        // Blank and Enter: no system taken.
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
-        h.run_steps(2);
-        h.key_press(egui::Key::Enter);
-        h.run_steps(2);
-        assert_eq!(h.state().dialogs.a, "", "a blank box stays blank");
         // ↓ chooses the recent one, Enter takes it.
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").click();
         h.run_steps(2);
         h.key_press(egui::Key::ArrowDown);
         h.run_steps(1);
         h.key_press(egui::Key::Enter);
         h.run_steps(2);
-        assert_eq!(h.state().dialogs.a, "EPSG:2056");
         assert_eq!(h.state().dialogs.text, "EPSG:2056");
-        // Emptied again: that ↓ chose nothing for the next time.
-        h.state_mut().dialogs.a.clear();
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
+        // Emptied again, Enter in the blank box takes no recent system: that ↓ chose nothing for the
+        // next time.
+        h.state_mut().dialogs.text.clear();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").click();
         h.run_steps(2);
         h.key_press(egui::Key::Enter);
         h.run_steps(2);
-        assert_eq!(h.state().dialogs.a, "", "no stale choice");
-    }
-
-    /// In the Coordinate System dialog, Enter on a code typed in full applies it; a definition that
-    /// can't be drawn is shown as such, not replaced by the system chosen before.
-    #[test]
-    fn the_map_dialog_applies_a_full_code_on_enter() {
-        use egui::accesskit::Role;
-        use egui_kittest::kittest::Queryable;
-        let mut app = RustGisApp::with_sample();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
-            |ui, app: &mut RustGisApp| {
-                let ctx = ui.ctx().clone();
-                app.logic(&ctx);
-                app.ui(ui);
-            },
-            app,
-        );
-        h.run_steps(4);
-        // A definition the map can't be drawn in: shown, not the system chosen before.
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
-        h.run_steps(2);
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").type_text("albers +lat_1=-30 +lat_2=30");
-        h.run_steps(2);
-        assert!(h.state().dialogs.text.starts_with("albers +lat_1=-30"), "{}", h.state().dialogs.text);
-        // A code in full, then Enter: applied, the dialog closed.
-        h.state_mut().dialogs.a.clear();
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
-        h.run_steps(2);
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").type_text("3035");
-        h.run_steps(2);
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(h.state().session.map().projection.code(), "EPSG:3035");
-        assert_eq!(h.state().dialogs.open, None);
+        assert_eq!(h.state().dialogs.text, "", "no stale choice");
     }
 
     /// Every opening of a dialog has its own number, the same dialog again included: the coordinate
@@ -4664,14 +4475,14 @@ mod tests {
         assert_eq!(dialogs.opened, second + 1, "nor one on a table that is not there");
     }
 
-    /// **Use** in the coordinate systems window only fills the map dialog's box: Enter on the
-    /// focused button is its click, not the dialog's Apply.
+    /// **Use** in the coordinate systems window only fills the box of the dialog that asked (Project
+    /// Properties): Enter on the focused button is its click, not the dialog's Apply.
     #[test]
-    fn use_by_the_keyboard_in_the_window_does_not_apply_the_map_dialog() {
+    fn use_by_the_keyboard_in_the_window_does_not_apply_the_dialog() {
         use egui_kittest::kittest::Queryable;
         let mut app = RustGisApp::with_sample();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
-        let before = app.session.map().projection.code().to_string();
+        app.run("ui.dialog", json!({"name": "projectProperties"})).unwrap();
+        let before = app.session.project.coordinate_system;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
             |ui, app: &mut RustGisApp| {
                 let ctx = ui.ctx().clone();
@@ -4691,8 +4502,8 @@ mod tests {
         h.run_steps(2);
         h.key_press(egui::Key::Enter);
         h.run_steps(4);
-        assert_eq!(h.state().session.map().projection.code(), before, "the map is not reprojected by Use");
-        assert_eq!(h.state().dialogs.open, Some("coordinateSystem"), "the dialog stays open");
+        assert_eq!(h.state().session.project.coordinate_system, before, "the project is not changed by Use");
+        assert_eq!(h.state().dialogs.open, Some("projectProperties"), "the dialog stays open");
         assert!(h.state().dialogs.text.contains("3035"), "the box holds what was used: {}", h.state().dialogs.text);
     }
 
@@ -5576,69 +5387,9 @@ mod tests {
         assert_eq!(h.state().dialogs.open, None);
     }
 
-    /// The Coordinate System dialog re-centres a preset (opengeos/RustGIS#517): the central
-    /// meridian, set as assistive technology does, goes into the code that Apply uses.
     #[test]
-    fn the_coordinate_system_dialog_sets_a_central_meridian() {
-        use egui::accesskit::{Action, ActionData, ActionRequest, Role};
-        use egui_kittest::kittest::{NodeT, Queryable};
+    fn typed_crs_reads_vn2000_provinces_and_the_map_takes_them() {
         let mut app = RustGisApp::with_sample();
-        app.run("map.projection", json!({"type": "robinson"})).unwrap();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
-        let mut fonts = false;
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
-            move |ui, app: &mut RustGisApp| {
-                if !fonts {
-                    crate::theme::install_fonts(ui.ctx(), &[], None);
-                    fonts = true;
-                    return;
-                }
-                let ctx = ui.ctx().clone();
-                super::show(app, &ctx);
-            },
-            app,
-        );
-        h.run_steps(3);
-        // A world preset takes only its meridian.
-        assert!(h.query_by_role_and_label(Role::SpinButton, "First standard parallel").is_none());
-        let (node, tree) = h.get_by_role_and_label(Role::SpinButton, "Central meridian").accesskit_node().locate();
-        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
-            action: Action::SetValue,
-            target_tree: tree,
-            target_node: node,
-            data: Some(ActionData::NumericValue(150.000_000_000_03)),
-        }));
-        h.run_steps(3);
-        assert_eq!(h.state().dialogs.text, "robinson +lon_0=150");
-        h.get_by_label("Apply").click();
-        h.run_steps(3);
-        assert_eq!(h.state().session.map().projection.code(), "robinson +lon_0=150");
-        // Set back to the preset's own value, the code is the preset alone.
-        h.state_mut().dialogs.open = Some("coordinateSystem");
-        h.run_steps(3);
-        let (node, tree) = h.get_by_role_and_label(Role::SpinButton, "Central meridian").accesskit_node().locate();
-        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
-            action: Action::SetValue,
-            target_tree: tree,
-            target_node: node,
-            data: Some(ActionData::NumericValue(0.0)),
-        }));
-        h.run_steps(3);
-        assert_eq!(h.state().dialogs.text, "robinson");
-        // Parallels that make no cone: the fields stay, the reason shows below them, and Apply is off.
-        h.state_mut().dialogs.text = "albers +lat_1=-30 +lat_2=30".into();
-        h.run_steps(3);
-        assert!(h.query_by_role_and_label(Role::SpinButton, "First standard parallel").is_some());
-        assert!(h.query_by_label_contains("makes no cone").is_some());
-        h.get_by_label("Apply").click();
-        h.run_steps(3);
-        assert_eq!(h.state().session.map().projection.code(), "robinson +lon_0=150");
-    }
-
-    #[test]
-    fn vn2000_in_coordinate_system_dialog() {
-        let mut app = RustGisApp::with_sample();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
         // A bare "vn2000" names no projection: it is passed on, and refused as ambiguous.
         app.dialogs.a = "vn2000".into();
         app.dialogs.text = typed_crs(&app.dialogs.a);

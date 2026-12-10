@@ -45,7 +45,7 @@ fn credentials(p: &Value) -> Result<(Option<Credentials>, Option<String>, Option
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Some(name) = text("profile") {
-            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from);
+            let home = super::given_paths::home_folder();
             let file = |var: &str, default: &str| {
                 std::env::var_os(var).map(std::path::PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".aws").join(default)))
             };

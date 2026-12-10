@@ -461,6 +461,7 @@ fn locked_multipart_lines_do_not_follow_a_distant_parts_extension() {
         ppp: 1.0,
         wireframe: false,
         cull: Extent::EMPTY,
+        past: 0.0,
         globe: None,
         sprites: Default::default(),
         bursts: Default::default(),

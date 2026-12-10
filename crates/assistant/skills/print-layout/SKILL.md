@@ -1,12 +1,13 @@
 ---
 name: print-layout
-description: Make a printable page layout (map frame, title, legend, north arrow, scale bar) and export it to PDF or PNG. Use when asked for a "layout", "print", "PDF", "poster" or a map "with a legend".
+description: Make a printable page layout (map frame, title, legend, north arrow, scale bar) and export it to PDF or PNG. Use when asked for a "layout", "print", "PDF" or a map "with a legend".
 ---
 
 # Print layout
 
 1. Get the map right first: symbology, labels and extent. A layout's map frame shows the map's current view.
-2. For a finished sheet or a figure for a paper in one step, use `layout.publication`
+2. For a striking or stylised poster, follow `poster-map` when it is listed; otherwise go on
+   here. For a finished sheet or a figure for a paper in one step, use `layout.publication`
    (`search_commands` "publication" for every option). The choices it needs from you:
    - `"profile"`: a page size (`"a4"`, `"letter"`, … `"a0"`, turned to the area's shape), with an
      orientation to choose it (`"a4-portrait"`), or a figure size (`"figure-1col"`, `"thesis-full"`).
@@ -35,6 +36,6 @@ description: Make a printable page layout (map frame, title, legend, north arrow
    data, text that overlaps or is cut off, or a frame that leaves the area small, then look again. When the look
    is refused (a frame on web tiles needs the network), tell the user the page went unchecked and go on.
 7. `layout.export` `{"path": "<folder>/map.pdf"}`, or `.png` with a `dpi` (300 for print). Exporting writes a file, so the
-   user is asked first. Give the path in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`); a relative path is read from the working folder. `layout.close` goes back to the map.
+   user is asked first. Give the path in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`); `~` is the home folder, and a relative path is read from the saved project's folder. `layout.close` goes back to the map.
 
 Tell the user the page size and what's on it, and where the file is.

@@ -231,3 +231,247 @@ fn invalid_unit_lists_the_property_units() {
         assert_eq!(s.map().layer(id).unwrap().dataset.value(0, 0), &Value::Float(99.0));
     }
 }
+
+/// The square of #4050: 1000 m sides in SIRGAS 2000 / UTM zone 23S (EPSG:31983), held in
+/// longitude/latitude.
+fn utm_square() -> Geometry {
+    let ring = [
+        (-42.95, -20.78),
+        (-42.94039825087839, -20.779885056421822),
+        (-42.940275712220355, -20.788915065023822),
+        (-42.949878031632636, -20.789030063058185),
+        (-42.95, -20.78),
+    ];
+    Geometry::Polygon(vec![vec![ring.iter().map(|&(x, y)| Coord::new(x, y)).collect()]])
+}
+
+fn calculate(s: &mut Session, id: u32, property: &str, unit: &str, epsg: serde_json::Value) -> Result<f64, String> {
+    let p = json!({"layer": id, "field": "result", "overwrite": true, "property": property, "unit": unit, "epsg": epsg, "scope": "all"});
+    s.run("edit.calculateGeometry", &p)?;
+    Ok(s.map().layer(id).unwrap().dataset.value(0, 0).as_f64().unwrap())
+}
+
+/// With a projected `epsg`, area and perimeter are planar in it, as QGIS's "None / Planimetric"
+/// gives them; without it, or with `null`, they stay on the ellipsoid (#4050).
+#[test]
+fn area_and_perimeter_are_planar_in_a_given_projected_system() {
+    let (mut s, id) = session(GeometryType::Polygon, vec![Some(utm_square())]);
+    let area = calculate(&mut s, id, "area", "m2", json!(31983)).unwrap();
+    assert!((area - 1_000_000.0).abs() < 0.01, "{area}");
+    assert!((calculate(&mut s, id, "area", "ha", json!(31983)).unwrap() - 100.0).abs() < 1e-6);
+    let perimeter = calculate(&mut s, id, "perimeter", "m", json!(31983)).unwrap();
+    assert!((perimeter - 4000.0).abs() < 1e-5, "{perimeter}");
+    let area = calculate(&mut s, id, "area", "m2", json!(null)).unwrap();
+    assert!((area - 999_669.169).abs() < 0.001, "{area}");
+    let perimeter = calculate(&mut s, id, "perimeter", "m", json!(null)).unwrap();
+    assert!((perimeter - 3_999.338).abs() < 0.001, "{perimeter}");
+    // Left out, as before #4050: the ellipsoid, to the last digit of a code given as null.
+    let p = json!({"layer": id, "field": "result", "overwrite": true, "property": "area", "unit": "m2", "scope": "all"});
+    assert_eq!(s.run("edit.calculateGeometry", &p).unwrap()["measured"], "WGS 84 ellipsoid");
+    assert_eq!(s.map().layer(id).unwrap().dataset.value(0, 0).as_f64(), Some(area));
+    let p = json!({"layer": id, "field": "result", "overwrite": true, "property": "area", "unit": "m2", "epsg": 31983, "scope": "all"});
+    assert_eq!(s.run("edit.calculateGeometry", &p).unwrap()["measured"], "planar in EPSG:31983");
+}
+
+/// A line's length is planar in a projected `epsg` too, in that system's units turned to metres.
+#[test]
+fn length_is_planar_in_a_given_projected_system() {
+    let side = Geometry::Line(vec![vec![Coord::new(-42.95, -20.78), Coord::new(-42.94039825087839, -20.779885056421822)]]);
+    let (mut s, id) = session(GeometryType::Polyline, vec![Some(side)]);
+    let length = calculate(&mut s, id, "length", "m", json!(31983)).unwrap();
+    assert!((length - 1000.0).abs() < 1e-5, "{length}");
+    let geodesic = calculate(&mut s, id, "length", "m", json!(null)).unwrap();
+    assert!((geodesic - 999.834).abs() < 0.001, "{geodesic}");
+}
+
+/// Rings given in EPSG:31983 metres around (750000, 7700000), in longitude/latitude.
+fn utm_rings(rings: &[&[(f64, f64)]]) -> Geometry {
+    let t = rustgis_engine::data::raster::Crs::from_epsg(31983).unwrap().transformer().unwrap();
+    let ring = |r: &&[(f64, f64)]| r.iter().map(|&(x, y)| t.to_lonlat(Coord::new(750_000.0 + x, 7_700_000.0 + y)).unwrap()).collect();
+    Geometry::Polygon(vec![rings.iter().map(ring).collect()])
+}
+
+/// Holes subtract and a ring left open is closed, for the planar area and perimeter as on the
+/// ellipsoid; each measure is said, with the system.
+#[test]
+fn planar_holes_and_open_rings_are_measured_and_said() {
+    let outer: &[(f64, f64)] = &[(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)];
+    let hole: &[(f64, f64)] = &[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0), (100.0, 200.0), (100.0, 100.0)];
+    let (mut s, id) = session(GeometryType::Polygon, vec![Some(utm_rings(&[outer, hole]))]);
+    let mark = s.notice_mark();
+    let area = calculate(&mut s, id, "area", "m2", json!(31983)).unwrap();
+    assert!((area - 990_000.0).abs() < 1e-4, "{area}");
+    let perimeter = calculate(&mut s, id, "perimeter", "m", json!(31983)).unwrap();
+    assert!((perimeter - 4400.0).abs() < 1e-6, "{perimeter}");
+    let texts: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert_eq!(
+        texts,
+        [
+            "test: area in result measured planar in EPSG:31983, not on the WGS 84 ellipsoid",
+            "test: perimeter in result measured planar in EPSG:31983, not on the WGS 84 ellipsoid"
+        ]
+    );
+    let mark = s.notice_mark();
+    calculate(&mut s, id, "area", "m2", json!(null)).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+}
+
+/// A system in feet gives its area in square metres: the same parcel in Tennessee State Plane
+/// (EPSG:2274, US survey feet) and UTM zone 16N (metres) differ only by their scale factors.
+#[test]
+fn a_system_in_feet_gives_square_metres() {
+    let ring = vec![Coord::new(-90.0, 35.1), Coord::new(-89.99, 35.1), Coord::new(-89.99, 35.11), Coord::new(-90.0, 35.11)];
+    let (mut s, id) = session(GeometryType::Polygon, vec![Some(Geometry::Polygon(vec![vec![ring]]))]);
+    let feet = calculate(&mut s, id, "area", "m2", json!(2274)).unwrap();
+    let metres = calculate(&mut s, id, "area", "m2", json!(32616)).unwrap();
+    assert!((feet / metres - 1.0).abs() < 0.005, "{feet} {metres}");
+    let p = json!({"layer": id, "field": "result", "overwrite": true, "property": "area", "unit": "m2", "epsg": 2274, "scope": "all"});
+    assert_eq!(s.run("edit.calculateGeometry", &p).unwrap()["measured"], "planar in EPSG:2274");
+}
+
+/// A place the system can't hold (90° from UTM zone 23S's meridian, on the equator), a full-turn edge along a parallel, and a world or
+/// geocentric system are refused, and nothing is written.
+#[test]
+fn what_a_plane_cannot_measure_is_refused() {
+    let far = Geometry::Polygon(vec![vec![vec![Coord::new(45.0, 0.0), Coord::new(45.01, 0.0), Coord::new(45.01, 0.01)]]]);
+    let (mut s, id) = session(GeometryType::Polygon, vec![Some(far)]);
+    assert_eq!(calculate(&mut s, id, "area", "m2", json!(31983)).unwrap_err(), "feature 1 cannot be projected into EPSG:31983");
+    for code in [3857, 4978] {
+        assert_eq!(
+            calculate(&mut s, id, "perimeter", "m", json!(code)).unwrap_err(),
+            format!(
+                "EPSG:{code} is a world projection, a geocentric system or one without known units, so it has no plane to measure a perimeter in; leave epsg out for the perimeter on the WGS 84 ellipsoid"
+            )
+        );
+    }
+    assert_eq!(s.map().layer(id).unwrap().dataset.value(0, 0), &Value::Float(99.0));
+    let cap = Geometry::Polygon(vec![vec![vec![
+        Coord::new(-180.0, -60.0),
+        Coord::new(180.0, -60.0),
+        Coord::new(180.0, -90.0),
+        Coord::new(-180.0, -90.0),
+    ]]]);
+    let (mut s, id) = session(GeometryType::Polygon, vec![Some(cap)]);
+    assert_eq!(
+        calculate(&mut s, id, "area", "m2", json!(3031)).unwrap_err(),
+        "feature 1 has an edge from -180° to 180°, which is no straight line in EPSG:3031: leave epsg out to measure it on the WGS 84 ellipsoid"
+    );
+    assert_eq!(s.map().layer(id).unwrap().dataset.value(0, 0), &Value::Float(99.0));
+}
+
+/// A geographic `epsg` has no planar area, perimeter or length, and an unknown or malformed one is
+/// no system: each is refused, and the field is left as it was.
+#[test]
+fn a_geographic_or_unknown_epsg_is_refused_for_a_planar_measure() {
+    for (kind, property, unit) in
+        [(GeometryType::Polygon, "area", "ha"), (GeometryType::Polygon, "perimeter", "m"), (GeometryType::Polyline, "length", "m")]
+    {
+        let g = match kind {
+            GeometryType::Polygon => utm_square(),
+            _ => Geometry::Line(vec![vec![Coord::new(-42.95, -20.78), Coord::new(-42.94, -20.78)]]),
+        };
+        let (mut s, id) = session(kind, vec![Some(g)]);
+        for code in [4326, 4674] {
+            let error = calculate(&mut s, id, property, unit, json!(code)).unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "EPSG:{code} is geographic, in degrees: a planar {property} needs a projected EPSG code, such as a UTM zone; leave epsg out for the {property} on the WGS 84 ellipsoid"
+                )
+            );
+        }
+        assert_eq!(calculate(&mut s, id, property, unit, json!(1)).unwrap_err(), "EPSG:1 is not a supported coordinate system");
+        for bad in [json!("31983"), json!(-1), json!(31983.5)] {
+            assert_eq!(calculate(&mut s, id, property, unit, bad).unwrap_err(), "epsg must be an EPSG code, such as 31983");
+        }
+        assert_eq!(s.map().layer(id).unwrap().dataset.value(0, 0), &Value::Float(99.0));
+    }
+}
+
+/// X and Y in degrees don't use `epsg`, and say so.
+#[test]
+fn an_epsg_with_coordinates_in_degrees_is_said_to_be_ignored() {
+    let (mut s, id) = session(GeometryType::Point, vec![Some(Geometry::Point(Coord::new(117.0, 3.0)))]);
+    let mark = s.notice_mark();
+    assert_eq!(calculate(&mut s, id, "x", "deg", json!(null)).unwrap(), 117.0);
+    assert!(s.notices_since(mark).is_empty());
+    assert_eq!(calculate(&mut s, id, "x", "deg", json!(32650)).unwrap(), 117.0);
+    let texts: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert_eq!(texts, ["Calculate Geometry ignores 'epsg' (32650) for x in degrees: use the unit projected to give x in it"]);
+}
+
+/// A short step across ±180° is measured as it is projected, as is a cap closed along the pole;
+/// a system far from where the features lie is said, against the ellipsoid.
+#[test]
+fn antimeridian_steps_and_pole_edges_are_measured_and_distortion_is_said() {
+    // A 0.1° × 0.1° box across 180° in Fiji, in the Fiji Map Grid (EPSG:3460).
+    let ring = vec![Coord::new(179.95, -16.6), Coord::new(-179.95, -16.6), Coord::new(-179.95, -16.5), Coord::new(179.95, -16.5)];
+    let (mut s, id) = session(GeometryType::Polygon, vec![Some(Geometry::Polygon(vec![vec![ring]]))]);
+    let ellipsoid = calculate(&mut s, id, "area", "m2", json!(null)).unwrap();
+    let mark = s.notice_mark();
+    let planar = calculate(&mut s, id, "area", "m2", json!(3460)).unwrap();
+    assert!((planar / ellipsoid - 1.0).abs() < 0.005, "{planar} {ellipsoid}");
+    assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("% off")));
+    // The same box in UTM zone 50N, far from its meridian, is stretched, and said.
+    let mark = s.notice_mark();
+    let far = calculate(&mut s, id, "area", "m2", json!(32650)).unwrap();
+    assert!((far / ellipsoid - 1.0).abs() > 0.02, "{far} {ellipsoid}");
+    let off: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("% off")).map(|n| (n.text.clone(), n.error)).collect();
+    assert_eq!(
+        off,
+        [(
+            "test: 1 feature(s) measure more than 2% off the WGS 84 ellipsoid in EPSG:32650, which may be far from where they lie"
+                .to_string(),
+            false
+        )]
+    );
+    // A cap south of 80° S written as Natural Earth does, closed along the pole, in Antarctic Polar
+    // Stereographic (EPSG:3031): its pole edge is a point there.
+    let mut cap: Vec<_> = (0..=360).map(|i| Coord::new(f64::from(i) - 180.0, -80.0)).collect();
+    cap.extend([Coord::new(180.0, -90.0), Coord::new(-180.0, -90.0)]);
+    let (mut s, id) = session(GeometryType::Polygon, vec![Some(Geometry::Polygon(vec![vec![cap]]))]);
+    let ellipsoid = calculate(&mut s, id, "area", "m2", json!(null)).unwrap();
+    let planar = calculate(&mut s, id, "area", "m2", json!(3031)).unwrap();
+    assert!((planar / ellipsoid - 1.0).abs() < 0.05, "{planar} {ellipsoid}");
+}
+
+/// A cell whose edge along the antimeridian is written from 180° to -180° is a seam, as the
+/// ellipsoid reads it, so it is measured planar too.
+#[test]
+fn an_antimeridian_seam_is_measured_planar() {
+    let cell = vec![Coord::new(179.0, 0.0), Coord::new(180.0, 0.0), Coord::new(-180.0, 1.0), Coord::new(179.0, 1.0)];
+    let (mut s, id) = session(GeometryType::Polygon, vec![Some(Geometry::Polygon(vec![vec![cell]]))]);
+    let ellipsoid = calculate(&mut s, id, "area", "m2", json!(null)).unwrap();
+    let planar = calculate(&mut s, id, "area", "m2", json!(3460)).unwrap();
+    assert!((planar / ellipsoid - 1.0).abs() < 0.005, "{planar} {ellipsoid}");
+    let perimeter = calculate(&mut s, id, "perimeter", "m", json!(3460)).unwrap();
+    let ellipsoid = calculate(&mut s, id, "perimeter", "m", json!(null)).unwrap();
+    assert!((perimeter / ellipsoid - 1.0).abs() < 0.005, "{perimeter} {ellipsoid}");
+}
+
+/// A line's step from -180° to 180° joins one place to itself on the ellipsoid, but a projection
+/// cut there (Lambert conic, EPSG:3267) puts its ends apart: refused, as no straight line, with
+/// nothing written. Two places metres apart across ±180° are a short step, and along a pole the
+/// step is a point on the plane too: both are measured.
+#[test]
+fn a_line_step_around_the_globe_is_refused_for_a_planar_length() {
+    let line = Geometry::Line(vec![vec![Coord::new(-180.0, -78.0), Coord::new(180.0, -78.0)]]);
+    let (mut s, id) = session(GeometryType::Polyline, vec![Some(line)]);
+    assert_eq!(
+        calculate(&mut s, id, "length", "m", json!(3267)).unwrap_err(),
+        "feature 1 has an edge from -180° to 180°, which is no straight line in EPSG:3267: leave epsg out to measure it on the WGS 84 ellipsoid"
+    );
+    assert_eq!(s.map().layer(id).unwrap().dataset.value(0, 0), &Value::Float(99.0));
+    assert_eq!(calculate(&mut s, id, "length", "m", json!(null)).unwrap(), 0.0);
+    // Two places 4 m apart across ±180°: a short step, measured as projected.
+    let near = Geometry::Line(vec![vec![Coord::new(-179.99998, -16.6), Coord::new(179.99998, -16.6)]]);
+    let (mut s, id) = session(GeometryType::Polyline, vec![Some(near)]);
+    let ellipsoid = calculate(&mut s, id, "length", "m", json!(null)).unwrap();
+    let planar = calculate(&mut s, id, "length", "m", json!(3460)).unwrap();
+    assert!((3.5..5.0).contains(&ellipsoid) && (planar - ellipsoid).abs() < 0.01, "{planar} {ellipsoid}");
+    let pole = Geometry::Line(vec![vec![Coord::new(170.0, -89.0), Coord::new(180.0, -90.0), Coord::new(-180.0, -90.0)]]);
+    let (mut s, id) = session(GeometryType::Polyline, vec![Some(pole)]);
+    let ellipsoid = calculate(&mut s, id, "length", "m", json!(null)).unwrap();
+    let planar = calculate(&mut s, id, "length", "m", json!(3031)).unwrap();
+    assert!((planar / ellipsoid - 1.0).abs() < 0.05, "{planar} {ellipsoid}");
+}

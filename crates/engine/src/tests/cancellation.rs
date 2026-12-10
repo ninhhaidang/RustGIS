@@ -148,6 +148,8 @@ pub(super) fn long_commands(boundaries: bool) {
     let exports = [
         ("data.convert", json!({"layer": "Cities", "format": "geojson", "path": out("converted.geojson")})),
         ("share.exportLayer", json!({"layer": "Cities", "path": out("cities.geojson")})),
+        // CSV is written to its staged file as it goes, as are KML and GPX.
+        ("share.exportLayer", json!({"layer": "Cities", "path": out("cities.csv")})),
         (
             "share.exportTable",
             json!({"table": "ranks", "path": out("ranks.csv"), "sort": [{"field": "score", "descending": true}], "limit": 1}),
@@ -161,6 +163,17 @@ pub(super) fn long_commands(boundaries: bool) {
         ("source.publish", json!({"layer": "towns"})),
         ("offline.package", json!({"path": out("crew.rgisfield")})),
     ];
+    // Background exports that aren't run here, and why.
+    let exempt = [
+        ("share.analyzeGeoLens", "swept at every check against a GeoLens stand-in in geolens_publish: it needs a logged-in connection"),
+        (
+            "share.publishGeoLens",
+            "swept at every check against a GeoLens stand-in in geolens_publish: it needs a logged-in connection and a saved project",
+        ),
+    ];
+    for (command, why) in exempt {
+        assert!(!listed(&exports).contains(command), "{command} is run here: take it out of the exemptions ({why})");
+    }
     s.run("report.new", &json!({"layer": "Cities"})).unwrap();
     // A standalone table to export ranked and limited.
     s.run("layer.addDataText", &json!({"fileName": "ranks.csv", "text": "name,score\na,1\nb,3\n"})).unwrap();
@@ -168,7 +181,8 @@ pub(super) fn long_commands(boundaries: bool) {
         .into_iter()
         .filter_map(|spec| matches!(spec.off_the_window, crate::OffTheWindow::Export { .. }).then_some(spec.id))
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(listed(&exports), registered, "add a new background export here");
+    let known = listed(&exports).into_iter().chain(exempt.iter().map(|(c, _)| *c)).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(known, registered, "add a new background export here, or exempt it with the reason it isn't run");
     // Reuse the same origin and generation on every retry (each package's own identity is new, and
     // `comparable` blanks it). The open area includes a real streamed layer to exercise
     // cancellation during its source traversal as well as the write.
@@ -237,6 +251,26 @@ pub(super) fn long_commands(boundaries: bool) {
         assert!(control.looked() > 0, "edit.previewShapeConversion never looks at Cancel");
         assert!(contents(&shapes.project) == before, "edit.previewShapeConversion changed the project after Cancel");
     }
+    // A vector area read by address (`layer.addUrl` with a box) grows with the features in the
+    // box. It is no read-ahead: the desktop reads it as a download, whose Cancel stops it, and
+    // the command line waits for it here under the caller's progress. Network-bound, so it keeps
+    // first-check coverage only.
+    if !boundaries {
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+        let mut rows = Dataset::new("points", GeometryType::Point, Vec::new());
+        rows.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), Vec::new());
+        let (base, _) = serve_ranges(rustgis_data::source::fgb::write(&rows).unwrap());
+        let mut area = Session::new(Project::default());
+        let before = contents(&area.project);
+        let control = Control::cancelled_at_look(1);
+        let result = {
+            let _progress = rustgis_data::progress::install(Some(control.clone()));
+            area.run("layer.addUrl", &json!({"url": format!("{base}/points.fgb"), "bbox": [0, 0, 2, 2], "name": "Area"}))
+        };
+        assert!(result.as_ref().is_err_and(|e| e.contains("cancelled")), "a vector area read ran on after Cancel: {result:?}");
+        assert!(control.looked() > 0, "a vector area read never looks at Cancel");
+        assert!(contents(&area.project) == before, "a vector area read changed the project after Cancel");
+    }
     // A Shapefile and a GeoJSON file read in place are opened on the same queue: the Shapefile's
     // records indexed, the GeoJSON file's features found, Cancel looked at as they go (#2446).
     for file in ["in-place.shp", "in-place.geojson"] {
@@ -262,6 +296,12 @@ pub(super) fn long_commands(boundaries: bool) {
         let data = base64::engine::general_purpose::STANDARD.encode(cloud);
         read(&s, "layer.addDataBytes", &json!({"fileName": "survey.las", "data": data, "crs": "EPSG:3857"}));
     }
+    // An ASCII grid's text, read ahead as its bytes are.
+    read(
+        &s,
+        "layer.addDataText",
+        &json!({"fileName": "grid.asc", "text": "ncols 2\nnrows 1\nxllcorner 500000\nyllcorner 4500000\ncellsize 10\n1 2\n", "crs": "EPSG:32630"}),
+    );
     // Past the first few thousand features, the GeoJSON scan looks at Cancel again.
     let many: Vec<Value> = (0..4097)
         .map(|i| json!({"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [10.0 + f64::from(i) * 1e-4, 45.0]}}))
@@ -337,6 +377,10 @@ pub(super) fn long_commands(boundaries: bool) {
         read(&s, "layer.addDataBytes", &json!({"fileName": "t.parquet", "data": data}));
     }
     read(&s, "table.statistics", &json!({"layer": "Cities", "field": "pop_max"}));
+    // Scoped to the view, so it marks its rows (with progress) before it tallies them.
+    read(&s, "info.chart", &json!({"layer": "Cities", "group": "adm0name", "statistic": "sum", "field": "pop_max", "scope": "view"}));
+    // The whole layer, with no rows to mark: it looks at Cancel as it tallies them.
+    read(&s, "info.chart", &json!({"layer": "Cities", "group": "adm0name"}));
     read(&s, "data.similar", &json!({"layer": "Cities", "row": 0, "fields": ["pop_max"], "count": 2}));
     // The topology worker evaluates the primary query before its geometric check.
     {
@@ -384,6 +428,8 @@ pub(super) fn long_commands(boundaries: bool) {
     // Automatic size bounds scan the numeric field on that queue too.
     s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "field": "name"})).unwrap();
     read(&s, "layer.sizeBy", &json!({"layer": "Cities", "field": "pop_max"}));
+    // Selecting by radius measures the drawn features of every selectable layer on that queue too.
+    read(&s, "select.byRadius", &json!({"lon": 10.0, "lat": 45.0, "radius": 100_000}));
     // A QGIS style's raster image marker: the image is read on that queue, Cancel looked at before it
     // (the style file's one read and its XML's one parse don't look; #2620).
     image::RgbImage::from_pixel(4, 4, image::Rgb([200, 30, 30])).save(out("pin.png")).unwrap();

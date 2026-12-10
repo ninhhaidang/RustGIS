@@ -18,6 +18,11 @@ pub fn ambiguous_area_message<G: std::borrow::Borrow<Geometry>>(geometries: impl
             rings += count;
         }
     }
+    ambiguous_area_counted(rings, features)
+}
+
+/// [`ambiguous_area_message`] for rings and features already counted.
+pub(crate) fn ambiguous_area_counted(rings: usize, features: usize) -> Option<String> {
     (rings > 0).then(|| {
         format!("area is ambiguous for {rings} ring(s) in {features} feature(s): a ring through both poles winds beyond one whole surface")
     })
@@ -235,6 +240,55 @@ impl Geometry {
             (Geometry::Line(parts), Measure::Length) => Some(parts.iter().map(|r| wgs84_length_m(r)).sum()),
             _ => None,
         }
+    }
+
+    /// Upper bound for measuring this shape, including the transformed copy when needed.
+    /// Rings are processed in sequence, so only the largest ring's scratch is needed.
+    /// Uses the stored ring lengths and allows for full turns without scanning coordinates.
+    pub fn wgs84_measure_scratch_bytes(&self, reproject: bool) -> crate::Result<usize> {
+        use crate::{memory::allocation_block, progress};
+        fn buffer<T>(items: &[T]) -> usize {
+            allocation_block(std::mem::size_of_val(items))
+        }
+
+        let mut projection = 0usize;
+        let mut largest_ring = 0;
+        let mut rings_seen = 0usize;
+        let mut parts = |parts: &[Vec<Coord>], polygon: bool| -> crate::Result<()> {
+            if reproject {
+                projection = projection.saturating_add(buffer(parts));
+            }
+            for ring in parts {
+                rings_seen = rings_seen.saturating_add(1);
+                if rings_seen.is_multiple_of(1024) {
+                    progress::check()?;
+                }
+                if polygon {
+                    largest_ring = largest_ring.max(ring.len());
+                }
+                if reproject {
+                    projection = projection.saturating_add(buffer(ring));
+                }
+            }
+            Ok(())
+        };
+        match self {
+            Geometry::Polygon(polys) => {
+                for (i, rings) in polys.iter().enumerate() {
+                    if i > 0 && i.is_multiple_of(1024) {
+                        progress::check()?;
+                    }
+                    parts(rings, true)?;
+                }
+                if reproject {
+                    projection = projection.saturating_add(buffer(polys));
+                }
+            }
+            Geometry::Line(lines) if reproject => parts(lines, false)?,
+            Geometry::MultiPoint(points) if reproject => projection = buffer(points),
+            _ => {}
+        }
+        Ok(projection.saturating_add(rustgis_geom::wgs84_ring_scratch_bytes(largest_ring, allocation_block)))
     }
 
     pub fn coord_count(&self) -> usize {

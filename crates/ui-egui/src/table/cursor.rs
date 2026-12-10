@@ -3,7 +3,7 @@
 
 use std::sync::Weak;
 
-use egui::{Context, Event, Key, Rangef, Stroke, StrokeKind, Ui};
+use egui::{Context, Key, Rangef, Stroke, StrokeKind, Ui};
 use rustgis_engine::data::{Dataset, Value};
 
 use super::{CellEdit, ViewKey, tag};
@@ -11,18 +11,22 @@ use crate::RustGisApp;
 use crate::inuse::Pane;
 use crate::theme::Tokens;
 
-/// Takes the table's keys while it is the pane in use: the arrows with no modifier, and Enter
-/// while there is a current cell. [`crate::chrome::shortcuts`] calls it once the shortcuts have
-/// taken theirs, and not while text is being typed, so nothing drawn later in the frame takes
-/// these too. [`super::show`] acts on them.
+/// Takes the table's keys pressed where it is in use (or, held, pressed there): the arrows with
+/// no modifier, and Enter while there is a current cell. [`crate::chrome::shortcuts`] calls it
+/// once the shortcuts have taken theirs, and not while text is being typed, so nothing drawn later
+/// in the frame takes these too. [`super::show`] acts on them.
 pub(crate) fn take_keys(app: &mut RustGisApp, ctx: &Context) {
-    if crate::inuse::pane(app) == Pane::Table {
-        take_keys_here(app, ctx);
-    }
+    take_keys_in(app, ctx, None);
 }
 
 /// [`take_keys`] where the table is always the pane in use: its own window.
 pub(crate) fn take_keys_here(app: &mut RustGisApp, ctx: &Context) {
+    take_keys_in(app, ctx, Some(Pane::Table));
+}
+
+/// [`take_keys`], each key by the pane it belongs to, or `window`'s in a window of its own
+/// ([`crate::inuse::take_keys`]).
+fn take_keys_in(app: &mut RustGisApp, ctx: &Context, window: Option<Pane>) {
     // An open menu is over the table: no cell moves or opens under it. And a widget that has the
     // keyboard (a toolbar button reached with Tab) keeps the keys: Enter presses it, and the
     // arrows move the focus on.
@@ -31,27 +35,15 @@ pub(crate) fn take_keys_here(app: &mut RustGisApp, ctx: &Context) {
     }
     // A dialog that is up has Enter for itself.
     let enter = app.table.current.is_some() && app.table.dates.is_none() && app.dialogs.open.is_none() && app.ui.choosing.is_empty();
-    let keys = &mut app.table.keys;
-    ctx.input_mut(|input| {
-        input.events.retain(|event| {
-            let Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { return true };
-            match key {
-                _ if !modifiers.is_none() => true,
-                Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
-                    keys.push(*key);
-                    false
-                }
-                Key::Enter if enter => {
-                    // Held after it kept a value, its repeats would open the cell again.
-                    if !*repeat {
-                        keys.push(*key);
-                    }
-                    false
-                }
-                _ => true,
-            }
-        });
+    let taken = ctx.input_mut(|input| {
+        crate::inuse::take_keys(app, window, &mut input.events, |k| {
+            k.pane == Pane::Table
+                && k.modifiers.is_none()
+                && (matches!(k.key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) || (k.key == Key::Enter && enter))
+        })
     });
+    // Held after it kept a value, Enter's repeats would open the cell again.
+    app.table.keys.extend(taken.into_iter().filter(|k| !(k.key == Key::Enter && k.repeat)).map(|k| k.key));
 }
 
 /// The table as the frame draws it.

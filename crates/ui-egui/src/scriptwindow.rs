@@ -65,18 +65,7 @@ impl Part for Script {
     }
 
     fn moved(app: &mut RustGisApp, out: bool) {
-        if out {
-            app.workflow.script_window.tab = app.ui.right_open.iter().position(|p| *p == RightPane::Script);
-            app.ui.close_right(RightPane::Script);
-        } else {
-            app.ui.open_right(RightPane::Script);
-            if let (Some(was), Some(now)) =
-                (app.workflow.script_window.tab.take(), app.ui.right_open.iter().position(|p| *p == RightPane::Script))
-            {
-                let tab = app.ui.right_open.remove(now);
-                app.ui.right_open.insert(was.min(app.ui.right_open.len()), tab);
-            }
-        }
+        detach::move_tab(app, RightPane::Script, out, |app| &mut app.workflow.script_window);
     }
 }
 

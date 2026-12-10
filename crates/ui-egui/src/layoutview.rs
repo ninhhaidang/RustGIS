@@ -29,6 +29,9 @@ mod snap;
 mod table_tests;
 #[cfg(test)]
 mod tests;
+mod window;
+#[cfg(test)]
+mod window_tests;
 
 pub(crate) use actions::locked_delete;
 use actions::*;
@@ -41,6 +44,7 @@ use handles::*;
 use interact::*;
 use section::*;
 use snap::*;
+pub(crate) use window::{Window, detached, on_layout, show_window};
 
 /// Width of the rulers along the view's top and left edges (points).
 const RULER: f32 = 18.0;
@@ -164,6 +168,10 @@ fn redraw_due(w: PageWait, landed: (u64, u64), now: f64, legends_pending: impl F
 
 #[derive(Default)]
 pub struct LayoutView {
+    /// Whether the open layout is in a window of its own, and where that window is.
+    pub(crate) window: crate::detach::Detached,
+    /// The layout its window showed last frame: another one opened brings the window forward.
+    window_showing: Option<usize>,
     texture: Option<egui::TextureHandle>,
     /// The layout ([`Layout::instance_id`]) `texture` and `key` are of.
     pictured: u64,
@@ -538,12 +546,15 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         app.layout.selected = None;
     }
     // Selecting an element shows its properties in the Format pane (#516). The pane is drawn
-    // before the page, so it shows them from the next frame.
+    // before the page, so it shows them from the next frame. In the layout's window the pane is
+    // always there, beside the sheet: the main window's right pane stays as it is.
     let selected = app.layout.selected.map(|id| (layout.instance_id(), id));
     if selected != app.layout.formatted {
         app.layout.formatted = selected;
         if selected.is_some() {
-            app.ui.open_right(crate::RightPane::Format);
+            if !window::detached(app) {
+                app.ui.open_right(crate::RightPane::Format);
+            }
             ui.ctx().request_repaint();
         }
     }
@@ -857,7 +868,7 @@ pub fn page_info(app: &mut RustGisApp, li: usize) -> rustgis_engine::render::lay
 /// A text kept after a refusal is dropped with its field. A legend's label box goes only with its
 /// legend, as its row can be closed or filtered out while the legend stays shown, and its text is
 /// kept while the legend's is still the one it was typed over, so an accepted one isn't (#3436).
-/// Runs once a frame, after the panes and the view.
+/// Runs once a frame, after the panes, the view and the layout's window.
 pub(crate) fn save_drafts(app: &mut RustGisApp) {
     follow_project(app);
     let shown = app.layout.drawn.take();
@@ -934,8 +945,9 @@ fn save_fields(app: &mut RustGisApp, keys: Vec<format::DraftKey>) {
     }
 }
 
-/// Saves the text being typed, the field the Format pane shows included, for a command that
-/// draws the page before the pane runs this frame (the ribbon is drawn first). A chart's
+/// Saves the text being typed, the field the Format pane shows included: for a command that
+/// draws the page before the pane runs this frame (the ribbon is drawn first), and as the layout's
+/// window moves or its system window loses the keys (`window::Window`). A chart's
 /// automatic title has no value in [`save_typed`] and stays being typed.
 pub(crate) fn commit_drafts(app: &mut RustGisApp) {
     follow_project(app);

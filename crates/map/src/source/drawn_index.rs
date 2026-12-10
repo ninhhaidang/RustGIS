@@ -261,7 +261,7 @@ impl DrawnIndex {
             return None;
         }
         self.building = None;
-        let room = self.room.map_or(share, |r| r.min(share));
+        let room = self.room(share);
         match boxes {
             Some(b) if b.bytes() <= room => {
                 let left = room - b.bytes();
@@ -286,6 +286,11 @@ impl DrawnIndex {
     /// The memory the kept index holds.
     pub(super) fn bytes(&self) -> usize {
         self.boxes.as_ref().map_or(0, |b| b.bytes())
+    }
+
+    /// Bounds a frame's share by the latest room the map gave this source.
+    pub(super) fn room(&self, share: usize) -> usize {
+        self.room.map_or(share, |room| room.min(share))
     }
 
     /// Lets the index go when it holds more than `room` bytes.

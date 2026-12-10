@@ -93,15 +93,20 @@ pub(crate) fn edit(app: &mut RustGisApp, layer: u32, row: usize) -> Result<(), S
     Ok(())
 }
 
-/// The Format pane: a layout's element while a layout is on screen, else the text selected on
-/// the map.
+/// The Format pane: a layout's element while a layout is in the view (Model Designer isn't), else
+/// the text selected on the map. A layout in its own window has its Format pane there, beside the sheet.
 pub fn show(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
-    if app.session.active_layout.is_some() && !app.mb.shown() {
+    if app.session.active_layout.is_some() && !app.mb.shown() && !crate::layoutview::detached(app) {
         crate::layoutview::format(app, ui, t);
         return;
     }
     let Some((layer, row)) = selected(app) else {
-        ui.label(egui::RichText::new(tl!("Select one text on the map, or a layout element, to format it.")).color(t.text_dim));
+        let hint = if app.session.active_layout.is_some() && crate::layoutview::detached(app) {
+            tl!("Select one text on the map to format it. The layout's elements are formatted in its window.")
+        } else {
+            tl!("Select one text on the map, or a layout element, to format it.")
+        };
+        ui.label(egui::RichText::new(hint).color(t.text_dim));
         return;
     };
     let Some(l) = app.session.map().layer(layer) else { return };
@@ -198,11 +203,18 @@ pub(crate) fn save_draft(app: &mut RustGisApp) {
         // already-reported failure. Valid text still being typed follows the save path below.
         app.graphic_format.refused = None;
     }
-    let Some((k, opened, text)) = app.graphic_format.draft.take() else { return };
-    if Some(k) == drawn && opened == app.session.opened {
-        app.graphic_format.draft = Some((k, opened, text));
+    let opened = app.session.opened;
+    if app.graphic_format.draft.as_ref().is_some_and(|(k, p, _)| Some(*k) == drawn && *p == opened) {
         return;
     }
+    commit_draft(app);
+}
+
+/// Saves the text being typed for a map text, the one the pane shows included, as Enter would:
+/// a refused text stays in the box the pane shows it in. One for another project or map, or for
+/// a graphic that is gone, is dropped, and that is said.
+fn commit_draft(app: &mut RustGisApp) {
+    let Some((k, opened, text)) = app.graphic_format.draft.take() else { return };
     let (map, layer, row) = k;
     let here = opened == app.session.opened && map == app.session.map().instance_id();
     // Typing for a map no longer in view can't be saved there: it is dropped, and said.
@@ -222,8 +234,32 @@ pub(crate) fn save_draft(app: &mut RustGisApp) {
         return;
     };
     // A blank text goes to `graphics.edit` too, which refuses it and says so, as when Enter ends it.
-    if current != text {
-        let _ = app.run("graphics.edit", json!({"layer": layer, "row": row, "text": text}));
+    if current != text && app.run("graphics.edit", json!({"layer": layer, "row": row, "text": text})).is_err() {
+        app.graphic_format.refused = Some(RefusedText { graphic: k, opened, original: current, text });
+    }
+}
+
+/// Saves the text being typed in the Format pane, a map text's and a layout element's, as Enter
+/// would (#4062): before a command that saves the project, an item made from it or the layout, so
+/// what is saved holds it, and before one that replaces the project where the shell asks first,
+/// so it asks about it as about any unsaved change.
+pub(crate) fn commit_drafts(app: &mut RustGisApp) {
+    commit_draft(app);
+    crate::layoutview::commit_drafts(app);
+}
+
+/// Each frame, before anything draws: while the main window isn't the one in front (another app
+/// or the layout's window was clicked), the text being typed in its Format pane is saved, as Enter
+/// would (#4061). Its field no longer has the keys (egui says so while the window is behind), and
+/// would drop the text. A layout in its own system window saves its pane's text itself
+/// (`layoutview::window`); in the browser that window is inside the page, so the page's does.
+pub(crate) fn follow_focus(app: &mut RustGisApp, ctx: &egui::Context) {
+    if ctx.input(|i| i.focused) {
+        return;
+    }
+    commit_draft(app);
+    if !crate::layoutview::detached(app) || ctx.embed_viewports() {
+        crate::layoutview::commit_drafts(app);
     }
 }
 
@@ -568,6 +604,202 @@ mod tests {
             let ds = &h.state().session.map().layer(layer).unwrap().dataset;
             assert_eq!(graphics::label(ds, row), Some("Old"), "closed: {close}");
             assert!(h.state().session.notices.iter().any(|n| n.error && n.text.contains("text is required")), "closed: {close}");
+        }
+    }
+
+    type App = egui_kittest::Harness<'static, RustGisApp>;
+
+    /// The text a test types into: a text on the map, or a layout's text element in the view.
+    #[derive(Clone, Copy, Debug)]
+    enum Typed {
+        Map,
+        Layout,
+    }
+
+    /// The whole app drawing its frames, the sample's map drawn empty (it isn't what is tested
+    /// here), with `added` typed after "Title" in the Format pane's field for `typed`, the field
+    /// still having the keys and the project otherwise saved. What that text holds now.
+    fn typing_after(typed: Typed, added: &str) -> (App, impl Fn(&RustGisApp) -> String) {
+        let mut app = RustGisApp::with_sample();
+        for layer in &mut app.session.map_mut().layers {
+            layer.visible = false;
+        }
+        app.session.map_mut().basemap = Default::default();
+        let (map, layout) = match typed {
+            Typed::Map => {
+                let placed = app.run("graphics.add", json!({"shape": "text", "points": [[10, 50]], "text": "Title"})).unwrap();
+                let (layer, row) = (placed["layer"].as_u64().unwrap() as u32, placed["row"].as_u64().unwrap() as usize);
+                app.run("select.rows", json!({"layer": layer, "rows": [row]})).unwrap();
+                (Some((layer, row)), None)
+            }
+            Typed::Layout => {
+                app.run("layout.new", json!({"name": "Sheet"})).unwrap();
+                let li = app.session.active_layout.unwrap();
+                let p = json!({"layout": li, "kind": "text", "text": "Title", "x": 20, "y": 20, "w": 40, "h": 8});
+                let id = app.run("layout.addElement", p).unwrap()["element"].as_u64().unwrap() as u32;
+                app.layout.selected = Some(id);
+                app.ui.open_right(Format);
+                (None, Some((li, id)))
+            }
+        };
+        app.session.mark_saved();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.query_all_by_role(Role::MultilineTextInput).find(|n| n.value().as_deref() == Some("Title")).expect("the text's field").focus();
+        h.run_steps(2);
+        h.query_all_by_role(Role::MultilineTextInput).find(|n| n.is_focused()).expect("the field has the keys").type_text(added);
+        h.run_steps(2);
+        let text = move |app: &RustGisApp| match (map, layout) {
+            (Some((layer, row)), _) => {
+                app.session.map().layer(layer).and_then(|l| graphics::label(&l.dataset, row)).unwrap_or_default().to_string()
+            }
+            (_, Some((li, id))) => match app.session.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind) {
+                Some(rustgis_engine::map::layout::ElementKind::Text { text, .. }) => text.clone(),
+                other => format!("{other:?}"),
+            },
+            _ => String::new(),
+        };
+        assert_eq!(text(h.state()), "Title", "{typed:?}: still being typed");
+        assert!(!h.state().session.dirty(), "{typed:?}");
+        (h, text)
+    }
+
+    /// [`typing_after`] with " page" typed.
+    fn typing(typed: Typed) -> (App, impl Fn(&RustGisApp) -> String) {
+        typing_after(typed, " page")
+    }
+
+    /// What is saved holds the text still being typed in the Format pane (#4062): the project by
+    /// Save and Save As (Ctrl+S, Ctrl+Shift+S), which leave it clean; an item made from it (the map
+    /// file, a project template); and, for a layout's text, the layout (Save Layout).
+    #[test]
+    fn saving_saves_the_text_being_typed() {
+        for typed in [Typed::Map, Typed::Layout] {
+            for route in ["save", "save as", "item", "layout"] {
+                if route == "layout" && matches!(typed, Typed::Map) {
+                    continue;
+                }
+                let (mut h, text) = typing(typed);
+                // The item: the map file for a map text, a template (which keeps no features) for a
+                // layout's.
+                let (item, ext) = match (route, typed) {
+                    ("item", Typed::Map) => ("map", "rgismap"),
+                    ("item", Typed::Layout) => ("template", "rgistemplate"),
+                    ("layout", _) => ("", "rgislayout"),
+                    _ => ("", "rgis"),
+                };
+                let file = std::env::temp_dir().join(format!("rustgis-typed-{typed:?}-{route}-{}.{ext}", std::process::id()));
+                let _ = std::fs::remove_file(&file);
+                if route == "save" {
+                    h.state_mut().session.path = Some(file.clone());
+                } else {
+                    crate::dialogs::PICKED.with(|p| *p.borrow_mut() = Some(file.display().to_string()));
+                }
+                match route {
+                    "save" => h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S),
+                    "save as" => h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S),
+                    "item" => drop(h.state_mut().run("ui.saveItem", json!({"kind": item})).unwrap()),
+                    _ => drop(h.state_mut().run("ui.saveLayout", serde_json::Value::Null).unwrap()),
+                }
+                h.run_steps(3);
+                let saved = std::fs::read_to_string(&file).unwrap_or_default();
+                let _ = std::fs::remove_file(&file);
+                assert!(saved.contains("Title page"), "{typed:?}, {route}: the file holds the typed text");
+                assert_eq!(text(h.state()), "Title page", "{typed:?}, {route}");
+                if route.starts_with("save") {
+                    assert!(!h.state().session.dirty(), "{typed:?}, {route}: clean after the save");
+                }
+            }
+        }
+    }
+
+    /// A map text too long for `graphics.edit`, being typed as Ctrl+S is pressed, is refused and
+    /// said once, and stays in its box to be corrected, as when Enter ends it; the project is saved
+    /// without it (#4062).
+    #[test]
+    fn saving_keeps_a_refused_text_in_its_box() {
+        let long = "x".repeat(2001);
+        let (mut h, text) = typing_after(Typed::Map, &long);
+        let file = std::env::temp_dir().join(format!("rustgis-typed-refused-{}.rgis", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        h.state_mut().session.path = Some(file.clone());
+        let mark = h.state().session.notice_mark();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        h.run_steps(3);
+        let saved = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_file(&file);
+        assert!(saved.contains("Title") && !saved.contains("xxxx"), "saved, without the refused text");
+        assert!(!h.state().session.dirty());
+        assert_eq!(text(h.state()), "Title");
+        let errors: Vec<_> = h.state().session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.clone()).collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors.iter().all(|e| e.contains("a graphic's text takes at most 2000")), "{errors:?}");
+        let typed = format!("Title{long}");
+        assert!(h.query_all_by_role(Role::MultilineTextInput).any(|n| n.value().as_deref() == Some(typed.as_str())), "kept in the box");
+    }
+
+    /// New Project, the World Atlas sample, and closing the window, with only text being typed in
+    /// the Format pane ask to save it, as an unsaved change (#4062): the text is the element's, not
+    /// dropped.
+    #[test]
+    fn replacing_or_closing_asks_about_the_text_being_typed() {
+        for typed in [Typed::Map, Typed::Layout] {
+            for how in ["project.new", "project.sample", "close"] {
+                let (mut h, text) = typing(typed);
+                if how == "close" {
+                    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+                } else {
+                    h.state_mut().run_by_user(how, serde_json::Value::Null).unwrap();
+                }
+                h.run_steps(3);
+                assert!(h.query_by_label_contains("Save changes to").is_some(), "{typed:?}, {how}: asks");
+                assert_eq!(text(h.state()), "Title page", "{typed:?}, {how}");
+                assert!(h.state().session.dirty(), "{typed:?}, {how}");
+            }
+        }
+    }
+
+    /// A shell that doesn't ask before the project is replaced (the browser) leaves the text being
+    /// typed as before: a map text's goes with the project replaced, and that is said, once.
+    #[test]
+    fn where_nothing_asks_a_replacement_says_the_map_text_was_not_saved() {
+        let (mut h, _) = typing(Typed::Map);
+        h.state_mut().services.open_async = Some(Box::new(|_| {}));
+        let mark = h.state().session.notice_mark();
+        h.state_mut().run_by_user("project.new", serde_json::Value::Null).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Save changes to").is_none());
+        let said: Vec<_> = h.state().session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said.iter().filter(|t| t.contains("was not saved")).count(), 1, "{said:?}");
+    }
+
+    /// The main window behind another (another app, or the layout's window): the text being typed
+    /// in its Format pane is saved, once, as one undo step; in front, nothing is sent until the
+    /// edit ends (#4061).
+    #[test]
+    fn text_being_typed_is_saved_as_the_window_goes_behind() {
+        for typed in [Typed::Map, Typed::Layout] {
+            let (mut h, text) = typing(typed);
+            let depth = h.state().session.undo_depth();
+            h.run_steps(4);
+            assert_eq!(text(h.state()), "Title", "{typed:?}: nothing sent in front");
+            assert_eq!(h.state().session.undo_depth(), depth, "{typed:?}");
+            h.input_mut().focused = false;
+            h.run_steps(4);
+            assert_eq!(text(h.state()), "Title page", "{typed:?}");
+            assert_eq!(h.state().session.undo_depth(), depth + 1, "{typed:?}: one step, over the frames it stays behind");
+            // Back in front, the field goes on with the saved text.
+            h.input_mut().focused = true;
+            h.run_steps(4);
+            assert_eq!(text(h.state()), "Title page", "{typed:?}");
+            assert_eq!(h.state().session.undo_depth(), depth + 1, "{typed:?}");
         }
     }
 

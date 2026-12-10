@@ -164,6 +164,8 @@ pub(crate) struct Input {
     layer_name: String,
     /// The local file, for a raster read in place.
     file: Option<String>,
+    /// The open guard the layer kept, which its file is read under (#4005).
+    open_guard: rustgis_data::open_guard::Kept,
 }
 
 impl Input {
@@ -172,9 +174,9 @@ impl Input {
         let context = input.input_context();
         let rl = context.map().layer_by_name(name).and_then(|l| Some((l, l.raster.as_ref()?)));
         let (l, rl) = rl.ok_or_else(|| format!("no raster layer '{name}'"))?;
-        let held = rl.data.clone().ok_or_else(|| format!("no raster layer '{name}'"))?;
+        let held = super::raster::pixels_of(Some(rl), &l.name, || format!("no raster layer '{name}'"))?;
         let file = rl.path.clone().filter(|_| rl.tiled);
-        Ok(Input { held, layer_name: l.name.clone(), file })
+        Ok(Input { held, layer_name: l.name.clone(), file, open_guard: rl.open_guard.clone() })
     }
 
     /// The raster the layer holds: for one read in place from a file, its overview, with the
@@ -187,6 +189,12 @@ impl Input {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn file(&self) -> Option<(&str, &str)> {
         self.file.as_deref().map(|path| (self.layer_name.as_str(), path))
+    }
+
+    /// The open guard the layer kept, which its file is read under (#4005).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_guard(&self) -> &rustgis_data::open_guard::Kept {
+        &self.open_guard
     }
 
     /// The raster the work reads: within a run ([`reading_files`]), a layer read in place from a
@@ -215,7 +223,7 @@ impl Input {
                     k
                 }
                 None => {
-                    let (raster, count, lost) = super::gp::read_tiled(name, path, &self.held)?;
+                    let (raster, count, lost) = super::gp::read_tiled(name, path, &self.held, &self.open_guard)?;
                     let note = super::gp::ReadNote::of(name, &raster).losses(lost);
                     RUN_READS.with(|r| {
                         if let Some(read) = r.borrow_mut().as_mut() {
@@ -229,7 +237,7 @@ impl Input {
         }
         // The browser has no files to read by path: none is read in place from one there.
         #[cfg(target_arch = "wasm32")]
-        let _ = &self.file;
+        let _ = (&self.file, &self.open_guard);
         Ok(Read {
             raster: self.held.clone(),
             _count: None,
@@ -250,7 +258,7 @@ impl Input {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((name, path)) = self.file()
             && RUN_READS.with(|r| r.borrow().is_some())
-            && let Some((read, count, lost)) = super::gp::read_tiled_part(name, path, part, share, &self.held)?
+            && let Some((read, count, lost)) = super::gp::read_tiled_part(name, path, part, share, &self.held, &self.open_guard)?
         {
             let rustgis_data::raster::PartRead { raster, at, grid, bounds, full } = read;
             let note = super::gp::ReadNote::of_part(name, &raster, (grid.1, grid.2), full).losses(lost);
@@ -445,6 +453,9 @@ pub struct Made {
     /// The file the work wrote, put in its place as the raster is added: a run cancelled or
     /// abandoned before then leaves the file there as it was.
     staged: Option<(rustgis_data::io::StagedWrite, Vec<String>)>,
+    /// Coordinate systems used and approximated on the worker thread, carried back to the landing command.
+    crs_used: Vec<(String, String)>,
+    crs_converted: Vec<(String, String)>,
 }
 
 impl Made {
@@ -526,7 +537,18 @@ pub(crate) fn made_noted(
 
 /// A layer made (styled, say), to be added as `name`.
 pub(crate) fn made_layer(name: String, layer: rustgis_map::RasterLayer, extra: Option<Value>, then: Option<Then>) -> Made {
-    Made { name, layer, extra, then, ran: None, continuation: None, inputs: Vec::new(), staged: None }
+    Made {
+        name,
+        layer,
+        extra,
+        then,
+        ran: None,
+        continuation: None,
+        inputs: Vec::new(),
+        staged: None,
+        crs_used: Vec::new(),
+        crs_converted: Vec::new(),
+    }
 }
 
 /// Adds a made raster as a layer: the command's answer is the layer's (its id, size and bands) and
@@ -664,6 +686,8 @@ pub(crate) fn made_or_ran(s: &mut Session, p: &Value, command: &str) -> CmdResul
         let c = s.raster_results[at].1.continuation.clone().ok_or("the raster has no initiating authority")?;
         s.continuation_owner(&c)?;
         let (_, m) = s.raster_results.remove(at);
+        s.crs_used_elsewhere.extend(m.crs_used.iter().cloned());
+        s.crs_converted_elsewhere.extend(m.crs_converted.iter().cloned());
         return s.resume(&c, |s| add_made(s, m))?;
     }
     let owner = s.continuation()?;
@@ -704,19 +728,27 @@ impl RasterRun {
         let current = continuation.clone();
         let still = std::sync::Arc::new(move || current.check().is_ok()) as crate::render::rustgis_tiles::cache::Still;
         // A bug in the work, as one in a tool, must not take the app down.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::render::rustgis_tiles::cache::with_still(still, || {
-                rustgis_analysis::run_under(name, control, || reading_files(name, work))
+        let _ = rustgis_data::raster::crs::take_used();
+        let _ = rustgis_data::raster::crs::take_approximated();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rustgis_data::raster::crs::on_worker(|| {
+                crate::render::rustgis_tiles::cache::with_still(still, || {
+                    rustgis_analysis::run_under(name, control, || reading_files(name, work))
+                })
             })
         }))
         .unwrap_or_else(|payload| {
             let incident = rustgis_data::incident::caught(payload.as_ref());
             Err(rustgis_data::incident::message(name, false, &incident.id))
-        })
-        .map(|m| Made {
+        });
+        let crs_used = rustgis_data::raster::crs::take_used();
+        let crs_converted = rustgis_data::raster::crs::take_approximated();
+        result.map(|m| Made {
             ran: Some((name, map)),
             continuation: Some(continuation),
             inputs: inputs.as_ref().map_or_else(Vec::new, rustgis_data::provenance::Capture::inputs),
+            crs_used,
+            crs_converted,
             ..m
         })
     }
@@ -755,7 +787,7 @@ pub(crate) fn raster_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
     s.next_pending = s.next_pending.wrapping_add(1);
     let id = s.next_pending;
     s.raster_runs.push((id, continuation.clone()));
-    Ok(RasterRun { id, name, work, map: s.map().instance_id(), continuation, capture_inputs: s.log.on() })
+    Ok(RasterRun { id, name, work, map: s.map().instance_id(), continuation, capture_inputs: s.capture_project_inputs() })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -810,7 +842,9 @@ fn out_name(p: &Value, default: String) -> Result<String, String> {
 /// `gp.env`: sets what it's given of the geoprocessing environment (the extent, the projected
 /// system rasters are made in, the cell size in that system's units or in degrees), and answers
 /// the whole environment with this computer's memory limits. A system and cell size given together
-/// are both checked before either is set.
+/// are both checked before either is set. The extent is in longitude/latitude: four numbers that
+/// degrees can't hold are refused ([`rustgis_analysis::beyond_degrees`]); a view wider than a
+/// turn of longitude is the whole world's, and one panned past ±360 is cut there.
 fn environments(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(v) = p.get("extent") {
         let e = match v {
@@ -828,16 +862,30 @@ fn environments(s: &mut Session, p: &Value) -> CmdResult {
                         ll.expand(x);
                     }
                 }
+                // The view can show the world repeated (#4071). Wider than a turn of longitude it
+                // is the whole world's longitudes. Otherwise it stays where it is, as the tools
+                // compare longitudes without wrapping at ±180, cut only past ±360, where degrees
+                // end. Latitude stays within ±90, which an inverse may pass by its rounding
+                // tolerance.
+                if !ll.is_empty() {
+                    let (min_x, max_x) = if ll.width() > 360.0 { (-180.0, 180.0) } else { (ll.min_x.max(-360.0), ll.max_x.min(360.0)) };
+                    ll = Extent::new(min_x, ll.min_y.max(-90.0), max_x, ll.max_y.min(90.0));
+                }
                 Some(ll)
             }
             Value::String(t) if t == "full" => Some(s.map().full_extent()),
             Value::String(t) => Some(s.map().layer_by_name(t).map(|l| l.extent()).ok_or_else(|| format!("no layer '{t}'"))?),
             Value::Array(a) if a.len() == 4 => {
                 let n: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
-                match n.as_slice() {
-                    [a, b, c, d] if a < c && b < d => Some(Extent::new(*a, *b, *c, *d)),
+                let e = match n.as_slice() {
+                    [a, b, c, d] if a < c && b < d => Extent::new(*a, *b, *c, *d),
                     _ => return Err("extent is [minLon, minLat, maxLon, maxLat]".into()),
+                };
+                // Numbers in metres made the Geostatistical Wizard's grid far past the pole (#4071).
+                if rustgis_analysis::beyond_degrees(&e) {
+                    return Err(format!("extent is [minLon, minLat, maxLon, maxLat] in degrees ({})", rustgis_analysis::DEGREES_HOLD));
                 }
+                Some(e)
             }
             _ => return Err("extent is \"view\", \"full\", a layer name, four numbers or null".into()),
         };
@@ -2362,6 +2410,13 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
     };
     let crs_note = rustgis_analysis::in_its_units(p, crs, crs_note, &Extent::EMPTY, &[], &["cellSize"]);
     let env_extent = env.extent;
+    // One saved before `gp.env` refused it would make the grid far past the pole (#4071).
+    if env_extent.is_some_and(|e| rustgis_analysis::beyond_degrees(&e)) {
+        return Err(format!(
+            "the environment's extent is not in degrees ({}); if it was taken from a layer whose coordinates don't match its system (metres read as degrees), fix that layer with Define Projection first; then set it again with gp.env",
+            rustgis_analysis::DEGREES_HOLD
+        ));
+    }
     let given_cell = f(p, "cellSize").or(env.cell_in(crs));
     // The environment's cell sizes this run doesn't use are said: the projected one when the run is
     // in another system, the degree one when it isn't in degrees. Run in the environment's own
@@ -2423,6 +2478,8 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
                 None => e,
             }
         };
+        // In degrees, points degrees can't hold are refused (#4136), saying what else was left out.
+        rustgis_analysis::points_held_in_degrees(crs, &pts, &layer_name).map_err(&left_out)?;
         let m = made(rasterops::idw(&pts, &e, cell, power, neighbors, &name, crs).map_err(left_out)?, None)?;
         if no_point == 0 && no_value == 0 && beyond_note.is_none() && crs_note.is_none() && cell_note.is_none() {
             return Ok(m);
@@ -2500,7 +2557,7 @@ fn route(s: &mut Session, p: &Value) -> CmdResult {
     hold_as(s, &mut ds, system)?;
     let nid = super::layer::add_dataset(s, ds);
     if let Some(notice) = query_notice {
-        s.notify_text(notice, false);
+        s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
     }
     if r.skipped_segments > 0 {
         s.say(rustgis_data::loss::Note::loss(
@@ -2556,6 +2613,8 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
             rustgis_map::rows::Rows::Subset(rows) => rows,
         };
         let report = network::within_report(&l.dataset, &rows, at, radius);
+        // A search cancelled inside the layer gave an empty report: never answer or select from it.
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let (near, n) = (report.rows, report.bounded);
         invalid.push((l.name.clone(), report.invalid_latitudes, report.missing_coordinates));
         if n > 0 {
@@ -2585,7 +2644,7 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
         }
     }
     if let Some(notice) = crate::notice_text::NoticeText::unreadable_queries(query_error_count, query_errors) {
-        s.notify_text(notice, false);
+        s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
     }
     Ok(json!({"radiusKm": radius / 1000.0, "layers": out}))
 }
@@ -2677,7 +2736,7 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
         hold_as(s, &mut ds, system)?;
     }
     if let Some(notice) = query_notice {
-        s.notify_text(notice, false);
+        s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
     }
     // One notice for the polygons left without points, whichever the reason (the two are apart:
     // an unplaced polygon has no geometry left to measure).
@@ -2943,6 +3002,8 @@ pub(crate) fn convert_work(s: &Session, p: &Value) -> Result<super::exports::Wor
             owner: None,
             #[cfg(not(target_arch = "wasm32"))]
             crs_used: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            crs_converted: Vec::new(),
         })
     }))
 }

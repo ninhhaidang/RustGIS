@@ -559,7 +559,7 @@ fn permission_policy_metadata_presence_and_unreviewed_default() {
     s.run("test.unreviewed", &Value::Null).unwrap();
     let (scope, _) = assistant(13);
     let before = s.map().name.clone();
-    let huge = Call::script(&"layer.addData {\"path\":\"never read.gpkg\"}\n".repeat(10_000));
+    let huge = Call::script(&format!("layer.addData {}\n", json!({"path": temp_path("never read.gpkg")})).repeat(10_000));
     assert!(matches!(s.review(&scope, &huge), Outcome::Refused(e) if e.contains("too large")));
     assert_eq!(s.map().name, before);
 }
@@ -948,7 +948,7 @@ fn permission_policy_external_selectors_and_dataset_precedence() {
     let (scope, _) = assistant(103);
     for (id, origin) in [("layer.addData", "path"), ("layer.addDatabase", "database"), ("info.fileColumns", "path")] {
         for name in ["absent dataset", ""] {
-            let call = Call::command(id, json!({origin:"never-opened.gpkg","layer":name}));
+            let call = Call::command(id, json!({origin: temp_path("never-opened.gpkg"),"layer":name}));
             assert!(pending(&s, &scope, &call).review().why.contains("files"));
         }
     }
@@ -1466,14 +1466,14 @@ fn permission_policy_notebook_self_edit_model_outputs_and_intersections() {
     ));
     s.run(
         "task.new",
-        &json!({"name":"Imported external","imported":true,"steps":[{"title":"Step","command":"layer.addData","params":{"path":"never-read.gpkg"}}]}),
+        &json!({"name":"Imported external","imported":true,"steps":[{"title":"Step","command":"layer.addData","params":{"path": temp_path("never-read.gpkg")}}]}),
     )
     .unwrap();
     let full = Scope::agent(crate::policy::AgentAccess::Full, false, "full", None, Arc::new(Live(AtomicBool::new(true))));
     assert!(s.run_scoped(full, &Call::command("task.run", json!({"task":"Imported external"}))).is_err());
     let nested = s.with_scope(scope.clone(), |s| s.run_scoped(Scope::peer(), &Call::command("map.zoomIn", Value::Null))).unwrap();
     assert!(nested.is_err(), "nested entry cannot widen or switch owner");
-    let external = Call::command("layer.addData", json!({"path":"never-read.gpkg"})).with_request("first");
+    let external = Call::command("layer.addData", json!({"path": temp_path("never-read.gpkg")})).with_request("first");
     let p = pending(&s, &scope, &external);
     assert!(s.run_permitted(scope, p.allow(), &external.with_request("second")).is_err());
 }
@@ -1881,7 +1881,7 @@ fn permission_policy_render_exports_bind_raw_tile_sources() {
             "https://tiles-r16.invalid/{z}/{x}/{y}.png?token=RGSYNTH_render_one",
         ));
         // The unsupported suffix stops the old handler before rendering or writing a file.
-        let call = Call::command(command, json!({"path":"policy-render.unsupported"}));
+        let call = Call::command(command, json!({"path": temp_path("policy-render.unsupported")}));
         let (scope, _) = assistant(1600 + i as u64);
         let approved = pending(&s, &scope, &call);
         assert!(!format!("{:?}", approved.review()).contains("RGSYNTH_render_"));
@@ -1905,7 +1905,8 @@ fn permission_policy_render_exports_require_referenced_tile_reach() {
     let scope = Scope::agent(AgentAccess::Allow, false, "render-local-r16", None, Arc::new(LocalOnly));
     let mut s = map_export_session();
     s.run("map.duplicate", &json!({"name":"Unused map"})).unwrap();
-    let calls = ["layout.export", "presentation.export"].map(|command| Call::command(command, json!({"path":"policy-render.pdf"})));
+    let calls =
+        ["layout.export", "presentation.export"].map(|command| Call::command(command, json!({"path": temp_path("policy-render.pdf")})));
     for call in &calls {
         assert!(matches!(s.review(&scope, call), Outcome::Allowed), "in-memory maps need no network access");
     }
@@ -2484,8 +2485,11 @@ fn permission_policy_full_access_binds_relative_publication_coverage() {
     }
     let root = std::env::temp_dir().join(format!("rustgis-policy-coverage-{}", std::process::id()));
     std::fs::create_dir_all(root.join("plugins")).unwrap();
-    let s = world();
+    let mut s = world();
     rustgis_plugins::store::set_dir(Some(root.join("plugins")));
+    // A command's relative path is read from the saved project's folder (#3390); the snapshot
+    // adapter's from the working folder.
+    s.path = Some(root.join("atlas.rgis"));
     let cwd = std::env::current_dir().unwrap();
     std::env::set_current_dir(&root).unwrap();
     let (full, _) = full_and_ask(36281);
@@ -2501,12 +2505,13 @@ fn permission_policy_full_access_binds_relative_publication_coverage() {
     assert!(matches!(s.review(&outside, &snapshot("snapshot.png")), Outcome::Allowed));
     let protected = s.review(&full, &publication("plugins/coverage.png"));
     let ordinary = s.review(&full, &publication("coverage.png"));
+    let beside = root.join("plugins").join("coverage.png").display().to_string();
     std::env::set_current_dir(cwd).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     match protected {
         Outcome::NeedsApproval(approval) => {
             assert!(!approval.review().remember);
-            assert!(approval.review().details.iter().any(|step| step.places.iter().any(|path| path == "plugins/coverage.png")));
+            assert!(approval.review().details.iter().any(|step| step.places.contains(&beside)), "{:?}", approval.review().details);
         }
         Outcome::Allowed => panic!("the relative coverage destination needs approval"),
         Outcome::Refused(error) => panic!("refused instead of approving the relative coverage destination: {error}"),
@@ -2646,7 +2651,7 @@ fn permission_policy_assistant_full_access_still_asks() {
     let mut s = world();
     let (full, _) = full_and_ask(35682);
     let calls = [
-        ("plugin.install", json!({"path":"plugin.zip"})),
+        ("plugin.install", json!({"path": temp_path("plugin.zip")})),
         ("plugin.installFromRegistry", json!({"id":"somebody/plugin"})),
         ("plugin.enable", json!({"id":"somebody/plugin"})),
         ("plugin.uninstall", json!({"id":"somebody/plugin"})),
@@ -2654,7 +2659,7 @@ fn permission_policy_assistant_full_access_still_asks() {
         ("gp.installGeolibre", Value::Null),
         ("gp.setGeolibre", json!({"path":"geolibre"})),
         ("connection.list", Value::Null),
-        ("connection.readSde", json!({"path":"office.sde"})),
+        ("connection.readSde", json!({"path": temp_path("office.sde")})),
         ("connection.new", json!({"kind":"wms","address":"https://example.com/wms"})),
         ("connection.login", json!({"id":"office","password":"hunter2"})),
         ("connection.forgetPassword", json!({"id":"office"})),
@@ -2668,12 +2673,12 @@ fn permission_policy_assistant_full_access_still_asks() {
         ("sql.query", json!({"sql":"SELECT 1"})),
         ("layer.addSql", json!({"sql":"SELECT 1", "database":"ordinary.duckdb"})),
         ("project.log", Value::Null),
-        ("project.exportLog", json!({"path":"session.csv"})),
+        ("project.exportLog", json!({"path": temp_path("session.csv")})),
         ("project.logCommands", json!({"on":false})),
         ("raster.setDefaultStyle", json!({"reset":true})),
         ("sources.save", json!({"kind":"file","address":"cities.csv"})),
         ("project.new", Value::Null),
-        ("project.open", json!({"path":"other.rgis"})),
+        ("project.open", json!({"path": temp_path("other.rgis")})),
     ];
     let steps = s.undo_depth();
     let outside = outside_agent(AssistantAccess::Full);
@@ -2761,6 +2766,334 @@ fn permission_policy_assistant_full_access_asks_about_unbound_file_operations() 
         assert!(!pending(&s, &full, &call).review().remember);
         assert!(s.run_scoped(full.clone(), &call).is_err());
     }
+}
+
+/// Full access runs ordinary layout edits. Protected picture paths are refused and legends that
+/// can read streamed sources still ask.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_full_access_adds_and_changes_layout_elements() {
+    if isolate_process_test("tests::permission_policy::permission_policy_full_access_adds_and_changes_layout_elements") {
+        return;
+    }
+    let mut s = world();
+    s.run("layout.new", &json!({"name":"Poster","template":"blank"})).unwrap();
+    s.run("layout.addFrame", &json!({})).unwrap();
+    let full = outside_agent(AssistantAccess::Full);
+    let text =
+        s.run_scoped(full.clone(), &Call::command("layout.addElement", json!({"kind":"text","text":"Title","x":10,"y":10}))).unwrap();
+    let id = text["element"].as_u64().unwrap();
+    s.run_scoped(full.clone(), &Call::command("layout.update", json!({"element":id,"x":20}))).unwrap();
+    let legend = s.run_scoped(full.clone(), &Call::command("layout.addElement", json!({"kind":"legend"}))).unwrap();
+    s.run_scoped(full.clone(), &Call::command("layout.update", json!({"element":legend["element"],"columns":2}))).unwrap();
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data");
+    let picture = json!({"kind":"picture","path":data.join("picture.png"),"x":10,"y":40,"w":20,"h":20});
+    pending(&s, &outside_agent(AssistantAccess::Ask), &Call::command("layout.addElement", picture.clone()));
+    let picture = s.run_scoped(full.clone(), &Call::command("layout.addElement", picture)).unwrap();
+    let swap = json!({"element":picture["element"],"path":data.join("picture.png")});
+    s.run_scoped(full.clone(), &Call::command("layout.update", swap)).unwrap();
+    let protected = std::env::temp_dir().join(format!("rustgis-layout-protected-{}", std::process::id()));
+    std::fs::create_dir(&protected).unwrap();
+    rustgis_plugins::store::set_dir(Some(protected.clone()));
+    std::fs::copy(data.join("picture.png"), protected.join("picture.png")).unwrap();
+    let swap = json!({"element":picture["element"],"path":protected.join("picture.png")});
+    let error = s.run_scoped(full.clone(), &Call::command("layout.update", swap)).unwrap_err();
+    assert!(error.contains("picture.png is in, or links into, RustGIS's own settings"), "{error}");
+    let error = s
+        .run_scoped(full.clone(), &Call::command("layout.addElement", json!({"kind":"picture","path":protected.join("picture.png")})))
+        .unwrap_err();
+    assert!(error.contains("picture.png is in, or links into, RustGIS's own settings"), "{error}");
+    std::fs::remove_dir_all(protected).unwrap();
+
+    let path = grid_fgb("layout-policy", 4);
+    s.run("layer.addData", &json!({"path":path,"stream":true})).unwrap();
+    pending(&s, &full, &Call::command("layout.addElement", json!({"kind":"legend","columns":2})));
+    pending(&s, &full, &Call::command("layout.update", json!({"element":legend["element"],"columns":3})));
+    drop(s);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A local GeoTIFF and a new project file run at Full access, in the review the assistant's and the
+/// relay's cards come from as in the run; what still asks is refused with its step, the file that
+/// held it back and the way out (#3985).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_full_access_reviews_and_runs_local_rasters_and_saves_alike() {
+    let mut s = world();
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data");
+    let dir = std::env::temp_dir().join(format!("rustgis-policy-3985-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (dem, gpkg) = (dir.join("dem.tif"), dir.join("sample.gpkg"));
+    std::fs::copy(data.join("dem.tif"), &dem).unwrap();
+    std::fs::copy(data.join("sample.gpkg"), &gpkg).unwrap();
+    std::fs::write(
+        dir.join("dem.tfw"),
+        "1
+0
+0
+-1
+0
+0
+",
+    )
+    .unwrap();
+    let (full, _) = full_and_ask(39851);
+    for scope in [full, outside_agent(AssistantAccess::Full)] {
+        let calls = [
+            ("layer.addData", json!({"path": dem, "qgisStyle": false})),
+            ("project.saveAs", json!({"path": dir.join("new.rgis")})),
+            ("project.save", Value::Null),
+        ];
+        for (id, params) in calls {
+            let call = Call::command(id, params);
+            // Reviewed with nothing pushed, as the assistant and the relay review a call.
+            assert!(matches!(s.review(&scope, &call), Outcome::Allowed), "{id}");
+            s.run_scoped(scope.clone(), &call).unwrap();
+        }
+        let style = Call::command("layer.addData", json!({"path": gpkg}));
+        let error = s.run_scoped(scope.clone(), &style).unwrap_err();
+        assert!(
+            error.starts_with("'layer.addData' was not run: a QGIS style (.qml) beside ")
+                && error.contains("sample.gpkg")
+                && error.contains("add it with \"qgisStyle\": false"),
+            "{error}"
+        );
+        // A script's line that asks is named, with its reason.
+        let script = Call::script(&format!("layer.addData {}", json!({"path": gpkg})));
+        let error = s.run_scoped(scope.clone(), &script).unwrap_err();
+        assert!(error.starts_with("line 1: 'layer.addData' was not run: a QGIS style"), "{error}");
+        // A format whose files RustGIS can't list asks with or without a style: the refusal
+        // doesn't suggest "qgisStyle": false, which wouldn't let it run.
+        let shp = dir.join("roads.shp");
+        std::fs::write(&shp, b"").unwrap();
+        for params in [json!({"path": shp}), json!({"path": shp, "qgisStyle": false})] {
+            let error = s.run_scoped(scope.clone(), &Call::command("layer.addData", params)).unwrap_err();
+            assert!(
+                error.contains("RustGIS can't list every file it would read or write before it runs") && !error.contains("qgisStyle"),
+                "{error}"
+            );
+        }
+        // A save whose file can't be told absent (a path under a file: not a folder, not "not
+        // found") counts as one there, and asks. Windows reports such a path as not found.
+        #[cfg(unix)]
+        {
+            let unclear = dir.join("new.rgis").join("inner.rgis");
+            let error = std::fs::symlink_metadata(&unclear).unwrap_err();
+            assert_ne!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+            let call = Call::command("project.saveAs", json!({"path": unclear}));
+            assert!(matches!(s.review(&scope, &call), Outcome::NeedsApproval(_)));
+        }
+        // A save whose file can't be resolved isn't said to be in RustGIS's own folders.
+        #[cfg(unix)]
+        let unresolved = dir.join("new.rgis").join("inner.rgis");
+        #[cfg(windows)]
+        let unresolved = dir.join("bad<name.rgis");
+        #[cfg(any(unix, windows))]
+        {
+            let error = s.run_scoped(scope.clone(), &Call::command("project.saveAs", json!({"path": unresolved}))).unwrap_err();
+            assert!(error.contains("RustGIS couldn't resolve ") && !error.contains("is in, or links into"), "{error}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// At Full access a save writes a new file or the open project's own, as `rustgis-cli run --save`
+/// does; one over another existing file asks, and each caller's refusal names its own way out.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_full_access_save_over_another_file_asks() {
+    let mut s = world();
+    let dir = std::env::temp_dir().join(format!("rustgis-policy-3985-over-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let other = dir.join("someone-else.rgis");
+    std::fs::write(&other, "{}").unwrap();
+    let (assistant, ask) = full_and_ask(39852);
+    let standalone = Scope::agent(AgentAccess::Level(AssistantAccess::Full), false, "stdio", None, Arc::new(Live(AtomicBool::new(true))));
+    let over = Call::command("project.saveAs", json!({"path": other}));
+    for (scope, way_out) in [
+        (&standalone, "save to a new file, or run it in the RustGIS app or with rustgis-cli run. This call can't ask for your approval"),
+        (&assistant, "save to a new file, or run it yourself in RustGIS. This call can't ask for your approval"),
+    ] {
+        assert!(matches!(s.review(scope, &over), Outcome::NeedsApproval(_)));
+        let error = s.run_scoped(scope.clone(), &over).unwrap_err();
+        assert!(
+            error.starts_with("'project.saveAs' was not run: ")
+                && error.contains("someone-else.rgis already exists and isn't the open project's file; ")
+                && error.ends_with(way_out),
+            "{error}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
+    // The file named is the one the save would replace, `.rgis` added; below Full access a new
+    // file asks too, so the refusal says what runs it.
+    let standalone_ask =
+        Scope::agent(AgentAccess::Level(AssistantAccess::Ask), false, "stdio", None, Arc::new(Live(AtomicBool::new(true))));
+    let bare = Call::command("project.saveAs", json!({"path": dir.join("someone-else")}));
+    let error = s.run_scoped(standalone.clone(), &bare).unwrap_err();
+    assert!(error.contains("someone-else.rgis already exists and isn't the open project's file; save to a new file"), "{error}");
+    assert!(!error.contains("--access full"), "{error}");
+    // A name a project can't be saved under is refused as such, at every level, whether or not a
+    // file is there: no higher level runs it (#4044).
+    let below_full = "it reads or writes files on this computer, and this caller's access level asks you first; run it in the RustGIS app or with rustgis-cli run, or see whether --access full runs it";
+    let shp = dir.join("atlas.shp");
+    std::fs::write(&shp, "").unwrap();
+    let (save_shp, missing_shp) =
+        (Call::command("project.saveAs", json!({"path": shp})), Call::command("project.saveAs", json!({"path": dir.join("missing.shp")})));
+    assert!(matches!(s.review(&standalone, &missing_shp), Outcome::NeedsApproval(_)));
+    for scope in [&standalone, &standalone_ask] {
+        let there = s.run_scoped(scope.clone(), &save_shp).unwrap_err();
+        assert_eq!(there, s.run_scoped(scope.clone(), &missing_shp).unwrap_err());
+        assert!(there.contains("was not run: a project saves to a .rgis file, not a .shp one.") && !there.contains("exists"), "{there}");
+        assert!(!there.contains("asks you first"), "{there}");
+    }
+    assert_eq!(std::fs::read_to_string(&shp).unwrap(), "");
+    assert!(!dir.join("missing.shp").exists());
+    // Below Full access every save asks, and the refusal doesn't say whether the file exists: a
+    // caller that can't read files learns nothing about them from it.
+    let absent = Call::command("project.saveAs", json!({"path": dir.join("nobody")}));
+    let below = |s: &mut Session, call: &Call| s.run_scoped(standalone_ask.clone(), call).unwrap_err();
+    let (there, not_there) = (below(&mut s, &bare), below(&mut s, &absent));
+    assert_eq!(there.replace("someone-else", "nobody"), not_there);
+    assert!(there.contains(below_full) && !there.contains("exists"), "{there}");
+    // A caller that may not save at all is refused as such, with no setting that runs it, and
+    // learns nothing about the file either.
+    let refuse = Scope::agent(AgentAccess::Refuse, false, "stdio-refuse", None, Arc::new(Live(AtomicBool::new(true))));
+    for scope in [Scope::peer(), refuse] {
+        let (there, not_there) = (s.run_scoped(scope.clone(), &bare).unwrap_err(), s.run_scoped(scope, &absent).unwrap_err());
+        assert_eq!(there.replace("someone-else", "nobody"), not_there);
+        assert!(!there.contains("exists") && !there.contains("asks you first") && !there.contains("Full access runs it"), "{there}");
+    }
+    // A save with nowhere to go gives the save's own reason, naming the command that has one, and
+    // claims no file exists; below Full access too, since no level runs it (#4044).
+    let unsaved = Call::command("project.save", json!({}));
+    for scope in [&standalone, &standalone_ask] {
+        let error = s.run_scoped(scope.clone(), &unsaved).unwrap_err();
+        assert!(
+            error.contains("was not run: this project hasn't been saved yet; use Save As (project.saveAs with a path).")
+                && !error.contains("already exists")
+                && !error.contains("--access full"),
+            "{error}"
+        );
+    }
+    // Below Full access a step Full access may still ask for isn't promised to run there.
+    let shp = dir.join("roads.shp");
+    std::fs::write(&shp, "").unwrap();
+    let error =
+        s.run_scoped(standalone_ask.clone(), &Call::command("layer.addData", json!({"path": shp, "qgisStyle": false}))).unwrap_err();
+    assert!(
+        error.contains("asks you first; run it in the RustGIS app or with rustgis-cli run, or see whether --access full runs it")
+            && !error.contains("runs it at --access full"),
+        "{error}"
+    );
+    // A connection step that is also reserved says what it is: a saved connection.
+    let error = s
+        .run_scoped(assistant.clone(), &Call::command("connection.new", json!({"kind": "csw", "address": "https://example.invalid/csw"})))
+        .unwrap_err();
+    assert!(error.contains("saved connections, sign-ins or keys") && !error.contains("reserved"), "{error}");
+    // A command whose reserved part Full access runs is held by its files, and says so.
+    let error = s.run_scoped(assistant.clone(), &Call::command("plugin.registry", json!({}))).unwrap_err();
+    assert!(error.contains("RustGIS can't list every file it would read or write") && !error.contains("reserved"), "{error}");
+    // A stored project file that can't be checked against the open project's isn't called unsaved.
+    #[cfg(unix)]
+    {
+        let link = dir.join("gone.rgis");
+        std::os::unix::fs::symlink(dir.join("nowhere.rgis"), &link).unwrap();
+        // A name a project can't take is refused as such, a broken link there or not (#4044).
+        let shp_link = dir.join("broken.shp");
+        std::os::unix::fs::symlink(dir.join("nowhere.shp"), &shp_link).unwrap();
+        let error = s.run_scoped(standalone.clone(), &Call::command("project.saveAs", json!({"path": shp_link}))).unwrap_err();
+        assert!(error.contains("a project saves to a .rgis file, not a .shp one.") && !error.contains("couldn't resolve"), "{error}");
+        let mut stored = world();
+        stored.path = Some(link);
+        let error = stored.run_scoped(standalone.clone(), &Call::command("project.save", json!({}))).unwrap_err();
+        assert!(
+            error.contains("couldn't resolve ") && error.contains("gone.rgis to check it") && !error.contains("hasn't been saved"),
+            "{error}"
+        );
+    }
+    // A refusal for something other than files names the way out too.
+    let error = s.run_scoped(assistant.clone(), &Call::command("plugin.install", json!({"path": dir.join("plugin.zip")}))).unwrap_err();
+    assert!(
+        error.contains("it is reserved to you") && error.ends_with("run it yourself in RustGIS. This call can't ask for your approval"),
+        "{error}"
+    );
+    // Below Full access, the way out is the caller's own setting.
+    let mine = dir.join("mine.rgis");
+    let new = Call::command("project.saveAs", json!({"path": mine}));
+    let error = s.run_scoped(ask, &new).unwrap_err();
+    assert!(
+        error.contains("asks you first; run it yourself in RustGIS, or see whether the assistant's Full access runs it")
+            && !error.contains("rustgis-cli"),
+        "{error}"
+    );
+    let error = s.run_scoped(standalone_ask, &new).unwrap_err();
+    assert!(error.contains(below_full), "{error}");
+    // The open project's own file is saved again.
+    s.run_scoped(standalone.clone(), &new).unwrap();
+    s.run_scoped(standalone, &new).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A project whose stored file name isn't UTF-8 is saved again without a panic.
+#[cfg(any(unix, windows))]
+#[test]
+fn permission_policy_save_to_a_non_utf8_project_path_does_not_panic() {
+    #[cfg(unix)]
+    let name = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"map-\xff.rgis".to_vec());
+    #[cfg(windows)]
+    let name = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x6d, 0xD800, 0x2e, 0x72, 0x67, 0x69, 0x73]);
+    let mut s = world();
+    s.path = Some(std::env::temp_dir().join(format!("rustgis-policy-3985-utf8-{}", std::process::id())).join(name));
+    let standalone = Scope::agent(AgentAccess::Level(AssistantAccess::Full), false, "stdio", None, Arc::new(Live(AtomicBool::new(true))));
+    assert!(matches!(s.review(&standalone, &Call::command("project.save", json!({}))), Outcome::Allowed));
+}
+
+/// A save into RustGIS's own plugin folder still asks at Full access, and the refusal names it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_full_access_refusal_names_a_protected_file() {
+    if isolate_process_test("tests::permission_policy::permission_policy_full_access_refusal_names_a_protected_file") {
+        return;
+    }
+    let mut s = world();
+    let protected = rustgis_plugins::store::dir().unwrap();
+    std::fs::create_dir_all(&protected).unwrap();
+    let path = protected.join("project.rgis");
+    let error = s.run_scoped(outside_agent(AssistantAccess::Full), &Call::command("project.saveAs", json!({"path": path}))).unwrap_err();
+    assert!(!path.exists());
+    assert!(
+        error.starts_with("'project.saveAs' was not run: ")
+            && error.contains("project.rgis is in, or links into, RustGIS's own settings, data or plugin folders"),
+        "{error}"
+    );
+    // A file already there gets the same refusal: Full access learns nothing of what is in them.
+    let there = protected.join("there.rgis");
+    std::fs::write(&there, "{}").unwrap();
+    let error = s.run_scoped(outside_agent(AssistantAccess::Full), &Call::command("project.saveAs", json!({"path": there}))).unwrap_err();
+    assert!(error.contains("there.rgis is in, or links into, RustGIS's own settings") && !error.contains("exists"), "{error}");
+    // A name a project can't take is refused as such there too, as anywhere else (#4044).
+    let error = s
+        .run_scoped(outside_agent(AssistantAccess::Full), &Call::command("project.saveAs", json!({"path": protected.join("atlas.shp")})))
+        .unwrap_err();
+    assert!(error.contains("was not run: a project saves to a .rgis file, not a .shp one.") && !error.contains("links into"), "{error}");
+    // A raster there isn't offered "qgisStyle": false, which would still be refused.
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data");
+    let dem = protected.join("dem.tif");
+    std::fs::copy(data.join("dem.tif"), &dem).unwrap();
+    let error = s.run_scoped(outside_agent(AssistantAccess::Full), &Call::command("layer.addData", json!({"path": dem}))).unwrap_err();
+    assert!(error.contains("dem.tif is in, or links into, RustGIS's own settings") && !error.contains("qgisStyle"), "{error}");
+    // Adding a file there is refused alike whether or not it is there.
+    std::fs::write(protected.join("there.geojson"), r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    let add = |s: &mut Session, name: &str| {
+        let call = Call::command("layer.addData", json!({"path": protected.join(name), "qgisStyle": false}));
+        s.run_scoped(outside_agent(AssistantAccess::Full), &call).unwrap_err()
+    };
+    let (found, missing) = (add(&mut s, "there.geojson"), add(&mut s, "absent.geojson"));
+    assert_eq!(found.replace("there", "absent"), missing);
+    assert!(found.contains("there.geojson is in, or links into, RustGIS's own settings"), "{found}");
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "{}");
 }
 
 #[cfg(unix)]
@@ -2971,6 +3304,9 @@ fn permission_policy_assistant_project_folder_reads_and_creates_inside() {
         Call::command("share.exportMap", json!({"path": at("map.png")})),
         Call::command("share.exportTable", json!({"table": table, "path": at("observations.csv")})),
         Call::script(&format!("share.exportLayer {}", json!({"layer": "Cities", "path": at("second.geojson")}))),
+        // A relative path is read from the project's folder, and checked there (#3390).
+        Call::command("layer.addData", json!({"path": "sub/inner.csv", "qgisStyle": false})),
+        Call::command("share.exportLayer", json!({"layer": "Cities", "path": "relative.geojson"})),
     ];
     let agent = outside_agent(AssistantAccess::ProjectFolder);
     for call in &calls {
@@ -2979,7 +3315,7 @@ fn permission_policy_assistant_project_folder_reads_and_creates_inside() {
         assert!(matches!(s.review(&folder, call), Outcome::Allowed));
         s.run_scoped(folder.clone(), call).unwrap();
     }
-    for made in ["sub/new.geojson", "map.png", "observations.csv", "second.geojson"] {
+    for made in ["sub/new.geojson", "map.png", "observations.csv", "second.geojson", "relative.geojson"] {
         assert!(at(made).is_file(), "{made}");
     }
     // What was just made is there now: writing it again is overwriting.
@@ -3007,7 +3343,9 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
     let write = |path: String| Call::command("share.exportLayer", json!({"layer": "Cities", "path": path}));
     #[cfg_attr(not(any(unix, windows)), expect(unused_mut, reason = "platform-specific hidden files and links"))]
     let mut calls = vec![
-        read("data.csv".into()),
+        // Relative paths are read from the project's folder (#3390): one leading out of it asks.
+        Call::command("layer.addData", json!({"path": "../outside/out.csv", "qgisStyle": false})),
+        write("../outside/new.geojson".into()),
         read(at("sub/../data.csv")),
         read(at("../outside/out.csv")),
         read(root.join("outside/out.csv").display().to_string()),
@@ -3121,4 +3459,127 @@ fn permission_policy_assistant_project_folder_checks_bound_sources_and_protected
     assert!(!project.join("partial.geojson").exists());
     std::fs::remove_file(fixture).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A relative path is read from the saved project's folder and `~` is the home folder (#3390): the
+/// access check sees the file the command will use, for every caller and level. At Ask the card
+/// names the full path. With the project unsaved, an agent's relative path is refused at every level;
+/// the user's is used as given, as before.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_relative_paths_are_checked_beside_the_project() {
+    let (mut s, root) = saved_in_a_folder("given");
+    let project = root.join("project");
+    let (full, ask) = full_and_ask(33901);
+    let standalone = |level| Scope::agent(AgentAccess::Level(level), false, "stdio", None, Arc::new(Live(AtomicBool::new(true))));
+    let export = |name: &str| Call::command("share.exportLayer", json!({"layer": "Cities", "path": name}));
+    // Ask: the card names the file beside the project, not the name as given.
+    let card = pending(&s, &ask, &export("asked.geojson"));
+    let beside = project.join("asked.geojson").display().to_string();
+    assert!(card.review().details.iter().any(|d| d.places.contains(&beside)), "{:?}", card.review().details);
+    // Full, for the assistant, the relay and the standalone server: written beside the project,
+    // and the answer gives its full path.
+    for (n, scope) in [full.clone(), outside_agent(AssistantAccess::Full), standalone(AssistantAccess::Full)].into_iter().enumerate() {
+        let name = format!("full-{n}.geojson");
+        assert!(matches!(s.review(&scope, &export(&name)), Outcome::Allowed));
+        let answer = s.run_scoped(scope, &export(&name)).unwrap();
+        assert!(project.join(&name).is_file(), "{answer}");
+        assert!(!std::path::Path::new(&name).exists());
+        assert!(answer.to_string().contains(&json!(project.join(&name).display().to_string()).to_string()), "{answer}");
+    }
+    // The user too (the issue's own case): beside the project, not in the working folder.
+    let answer = s.run("share.exportLayer", &json!({"layer": "Cities", "path": "user.geojson"})).unwrap();
+    assert!(project.join("user.geojson").is_file() && !std::path::Path::new("user.geojson").exists(), "{answer}");
+    // A task from a file keeps to project edits, whoever runs it: its relative export is refused,
+    // and nothing is written beside the project or in the working folder.
+    let step = json!({"title": "Step", "command": "share.exportLayer", "params": {"layer": "Cities", "path": "imported.geojson"}});
+    s.run("task.new", &json!({"name": "From a file", "imported": true, "steps": [step]})).unwrap();
+    let run_it = Call::command("task.run", json!({"task": "From a file"}));
+    assert!(s.run("task.run", &json!({"task": "From a file"})).is_err());
+    for scope in [full.clone(), standalone(AssistantAccess::Full)] {
+        assert!(s.run_scoped(scope, &run_it).is_err());
+    }
+    assert!(!project.join("imported.geojson").exists() && !std::path::Path::new("imported.geojson").exists());
+    // An unsaved project has no folder: an agent's relative path is refused at every level, before
+    // any file is looked at.
+    let mut unsaved = world();
+    let refusal = "rel-3390.geojson is relative and the project isn't saved yet: give a full path, or save the project first (relative paths are read from its folder).";
+    let call = export("rel-3390.geojson");
+    for scope in [
+        full,
+        ask,
+        outside_agent(AssistantAccess::Full),
+        outside_agent(AssistantAccess::ProjectFolder),
+        standalone(AssistantAccess::Full),
+        standalone(AssistantAccess::Ask),
+    ] {
+        assert!(matches!(unsaved.review(&scope, &call), Outcome::Refused(ref e) if e == refusal));
+        assert_eq!(unsaved.run_scoped(scope, &call).unwrap_err(), refusal);
+    }
+    // An import's `dir`, the folder its data is read from, is held to the same rule.
+    let import = Call::command("project.importQgis", json!({"path": temp_path("never-read-3390.qgs"), "dir": "data"}));
+    let error = unsaved.run_scoped(standalone(AssistantAccess::Full), &import).unwrap_err();
+    assert!(error.starts_with("data is relative and the project isn't saved yet"), "{error}");
+    // Saving is how it gets a folder, so a relative save is told to give the full path.
+    let save = Call::command("project.saveAs", json!({"path": "rel-3390.rgis"}));
+    let error = unsaved.run_scoped(standalone(AssistantAccess::Full), &save).unwrap_err();
+    assert_eq!(error, "rel-3390.rgis is relative and the project isn't saved yet: give the full path to save it to.");
+    assert!(unsaved.path.is_none() && !std::path::Path::new("rel-3390.rgis").exists());
+    // A task an agent runs is held to the agent, so its step's relative path is refused too.
+    let step = json!({"title": "Step", "command": "share.exportLayer", "params": {"layer": "Cities", "path": "rel-3390.geojson"}});
+    unsaved.run("task.new", &json!({"name": "Relative", "steps": [step]})).unwrap();
+    let error = unsaved.run_scoped(standalone(AssistantAccess::Full), &Call::command("task.run", json!({"task": "Relative"}))).unwrap_err();
+    assert!(error.contains(refusal), "{error}");
+    // Someone else's project text reads no files either way: refused as before, not for the path.
+    let error = unsaved.run_scoped(Scope::peer(), &call).unwrap_err();
+    assert!(!error.contains("isn't saved yet"), "{error}");
+    assert!(!std::path::Path::new("rel-3390.geojson").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A relative path from a project saved in RustGIS's own plugin folder, or a `~` path leading
+/// there, is checked as the file it names: Full access still asks, and nothing is written (#3390).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_full_access_relative_and_home_paths_into_protected_folders_ask() {
+    // `~` is the home folder: the isolated process's is the temporary folder, which holds the
+    // tests' plugin folder.
+    let temp = std::env::temp_dir();
+    if isolate_process_test_with(
+        "tests::permission_policy::permission_policy_full_access_relative_and_home_paths_into_protected_folders_ask",
+        &[("HOME", &temp), ("USERPROFILE", &temp)],
+    ) {
+        return;
+    }
+    let mut s = world();
+    let protected = rustgis_plugins::store::dir().unwrap();
+    let made = !protected.exists();
+    std::fs::create_dir_all(&protected).unwrap();
+    let (full, _) = full_and_ask(33902);
+    let standalone = Scope::agent(AgentAccess::Level(AssistantAccess::Full), false, "stdio", None, Arc::new(Live(AtomicBool::new(true))));
+    // The project's file is never written: only its folder is read for the relative path.
+    s.path = Some(protected.join("inside.rgis"));
+    let relative = Call::command("share.exportLayer", json!({"layer": "Cities", "path": "out.geojson"}));
+    let home = protected.parent().unwrap();
+    assert_eq!(crate::cmd::given_paths::home_folder().as_deref(), Some(home));
+    let name = protected.file_name().unwrap().to_string_lossy().into_owned();
+    let tilde = Call::command("share.exportLayer", json!({"layer": "Cities", "path": format!("~/{name}/home.geojson")}));
+    for scope in [full, outside_agent(AssistantAccess::Full), standalone] {
+        for call in [&relative, &tilde] {
+            assert!(!matches!(s.review(&scope, call), Outcome::Allowed));
+            assert!(s.run_scoped(scope.clone(), call).is_err());
+        }
+    }
+    assert!(!protected.join("out.geojson").exists() && !protected.join("home.geojson").exists());
+    assert!(!std::path::Path::new("out.geojson").exists() && !std::path::Path::new("~").exists());
+    // Outside it, `~` runs at Full access, into the home folder.
+    s.path = None;
+    let name = format!("home-3390-{}.geojson", std::process::id());
+    let call = Call::command("share.exportLayer", json!({"layer": "Cities", "path": format!("~/{name}")}));
+    let answer = s.run_scoped(outside_agent(AssistantAccess::Full), &call).unwrap();
+    assert!(home.join(&name).is_file(), "{answer}");
+    std::fs::remove_file(home.join(&name)).unwrap();
+    if made {
+        std::fs::remove_dir(&protected).unwrap();
+    }
 }

@@ -148,6 +148,7 @@ mod tests {
             ppp: 1.0,
             wireframe: false,
             cull: rustgis_geom::Extent::EMPTY,
+            past: 0.0,
             globe: None,
             sprites: Default::default(),
             bursts: Default::default(),

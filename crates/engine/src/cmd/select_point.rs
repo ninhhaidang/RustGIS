@@ -25,6 +25,9 @@ struct Pick {
     units: crate::cmd::raster::InUnits,
     #[cfg(not(target_arch = "wasm32"))]
     raster: Option<Arc<rustgis_data::raster::Raster>>,
+    /// The open guard its layer kept, which its file is read under (#4005).
+    #[cfg(not(target_arch = "wasm32"))]
+    open_guard: rustgis_data::open_guard::Kept,
 }
 pub(super) struct Plan {
     pub(super) prepared: Prepared,
@@ -38,7 +41,7 @@ pub(super) fn prepare(s: &mut Session, p: &Value) -> Result<Plan, String> {
     let mut sources = Vec::new();
     let results = info.get("results").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&info));
     for value in results {
-        if value["pixelState"] != "pending" {
+        if value["pixelState"] != "pending" || value["overviewPending"] == true {
             continue;
         }
         let id = value["layerId"].as_u64().and_then(|i| u32::try_from(i).ok()).ok_or("no pixel layer")?;
@@ -55,6 +58,8 @@ pub(super) fn prepare(s: &mut Session, p: &Value) -> Result<Plan, String> {
             raster: raster.data.clone(),
             names: raster.data.as_ref().map(|r| r.bands.iter().map(|b| b.name.clone()).collect()).unwrap_or_default(),
             units: crate::cmd::raster::InUnits::of(raster.data.as_deref()),
+            #[cfg(not(target_arch = "wasm32"))]
+            open_guard: raster.open_guard.clone(),
         });
         sources.push(Source::capture(s, id)?);
     }
@@ -140,11 +145,11 @@ impl Plan {
         for pick in &mut self.picks {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let path = pick.path.clone();
-            let answer = match &pick.raster {
+            let answer = pick.open_guard.with(|| match &pick.raster {
                 Some(raster) => cog::point_from_displayed_blocking(path, self.at, raster),
                 None if cog::is_local_file(&path) => Err("The raster pixels are unavailable. Use Reload Data, then identify again.".into()),
                 None => cog::point_from_file_blocking(path, self.at),
-            };
+            });
             rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
             self.prepared.answer(pick, answer);
         }

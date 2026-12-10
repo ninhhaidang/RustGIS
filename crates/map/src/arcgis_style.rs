@@ -230,6 +230,8 @@ fn unique(layer: &mut Layer, r: &Value, g: GeometryType, pictures: &mut Pictures
         other_fills: Vec::new(),
         expression: None,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     };
     layer.line_strokes = Vec::new();
 }
@@ -329,6 +331,7 @@ fn class_breaks(layer: &mut Layer, r: &Value, g: GeometryType, pictures: &mut Pi
         class_labels,
         class_strokes,
         class_fills: BTreeMap::new(),
+        off: Default::default(),
     };
     layer.line_strokes = Vec::new();
 }

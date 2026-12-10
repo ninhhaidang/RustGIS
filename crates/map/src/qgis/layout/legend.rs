@@ -356,6 +356,7 @@ pub(super) fn legend_item(
         fit: LegendFit::Manual,
         show_layer_names: LayerNames::Shown,
         class_labels: Default::default(),
+        hidden_classes: Default::default(),
         show_counts: Default::default(),
         subtitle: String::new(),
         sizes: Default::default(),

@@ -4,7 +4,7 @@
 use egui::{Align2, CornerRadius, Key, KeyboardShortcut, Modifiers, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
-use crate::inuse::{Late, Pane};
+use crate::inuse::{KeyPress, Late, Pane};
 use crate::mapview::Toast;
 use crate::theme::{Tokens, regular, semibold};
 use crate::widgets::{row_button, selectable_menu_row, small, text_w, why_disabled};
@@ -409,6 +409,11 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                 let room = ui.available_width() - ui.data(|d| d.get_temp::<f32>(right)).unwrap_or(0.0) - 10.0;
                 let size = vec2(room.max(0.0), ui.available_height());
                 ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // Download controls stay in reach while the map readouts scroll past them.
+                    if !app.ui.downloads.is_empty() || reads_under_way(app) {
+                        downloads_status(app, ui, &t);
+                        sep(ui, &t);
+                    }
                     crate::widgets::floating_scrolling_row(ui, "status_readouts", |ui| readouts(app, ui, &t));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -687,16 +692,14 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         crate::readjob::status(app, ui, t);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    source_open_status(app, ui, t);
+    {
+        source_open_status(app, ui, t);
+        overview_status(app, ui, t);
+    }
     // Data cubes' summaries plugin commands left to read off the frame (#3183).
     #[cfg(not(target_arch = "wasm32"))]
     summaries_status(app, ui, t);
     crate::geocodeui::status(app, ui);
-    // Downloads and windows being read off the frame, each with its Cancel.
-    if !app.ui.downloads.is_empty() || reads_under_way(app) {
-        sep(ui, t);
-        downloads_status(app, ui, t);
-    }
 }
 
 /// How the strip of work running off the frame is drawn: in the desktop's status bar, or at a
@@ -817,7 +820,12 @@ pub(crate) fn background_busy(app: &RustGisApp) -> bool {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    if app.export_job.is_some() || crate::readjob::showing(app) || sources_opening(app) || !app.session.plugin_summaries().is_empty() {
+    if app.export_job.is_some()
+        || crate::readjob::showing(app)
+        || sources_opening(app)
+        || overviews_opening(app).next().is_some()
+        || !app.session.plugin_summaries().is_empty()
+    {
         return true;
     }
     app.ui.history_jump.is_some() || !app.ui.downloads.is_empty() || reads_under_way(app)
@@ -841,11 +849,46 @@ pub(crate) fn background_status(app: &mut RustGisApp, ui: &mut Ui) {
         crate::readjob::status(app, ui, &t);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    source_open_status(app, ui, &t);
+    {
+        source_open_status(app, ui, &t);
+        overview_status(app, ui, &t);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     summaries_status(app, ui, &t);
     if !app.ui.downloads.is_empty() || reads_under_way(app) {
         downloads_status(app, ui, &t);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn overviews_opening(app: &RustGisApp) -> impl Iterator<Item = &rustgis_engine::map::raster::RasterLayer> {
+    app.session.project.maps.iter().flat_map(|m| &m.layers).filter_map(|l| l.raster.as_ref()).filter(|r| r.overview_progress().is_some())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn overview_status(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
+    if overviews_opening(app).next().is_none() {
+        return;
+    }
+    let size = StripSize::of(app);
+    sep(ui, t);
+    ui.spinner();
+    let mut cancel = size.cancel_first(ui, true);
+    let label = ui.label(egui::RichText::new(tl!("Reading raster overviews…")).size(size.text).color(t.text_dim));
+    let (done, total) = overviews_opening(app)
+        .filter_map(|raster| raster.overview_progress())
+        .fold((0u64, 0u64), |(done, total), (d, n)| (done.saturating_add(d), total.saturating_add(n)));
+    if total > 0 {
+        label.on_hover_text(crate::i18n::fmt(
+            "{done} of {total} pieces read",
+            &[("done", &done.to_string()), ("total", &total.to_string())],
+        ));
+    }
+    cancel |= size.cancel_last(ui, true);
+    if cancel {
+        for overview in overviews_opening(app) {
+            overview.cancel_overview();
+        }
     }
 }
 
@@ -899,33 +942,34 @@ fn downloads_status(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 }
 
 /// One download in the status bar: what it is doing, its address (cut short, whole on hover), its
-/// progress and its Cancel. A file's whole download shows a bar once the server said its size and
-/// the megabytes read before; a window's read ("Reading…", as its start notice says) isn't
-/// counted, nor is a download in the browser.
+/// progress and its Cancel. A whole download counts bytes and a vector area read counts candidate
+/// rows. The spinner shows work while its total is unknown.
 fn download_row(ui: &mut Ui, t: &Tokens, size: StripSize, d: &crate::UnderWay, cancel: &mut Option<u64>) {
     let hint = tl!("Stop this download; nothing is added");
-    if size.cancel_first(ui, true) {
+    if size.cancel_first(ui, true) || (!size.finger && ui.small_button(tl!("Cancel")).on_hover_text(hint).clicked()) {
         *cancel = Some(d.id);
     }
     let received = d.progress.as_ref().map_or(0, |p| p.received());
     let fraction = d.progress.as_ref().and_then(|p| p.fraction());
     let doing = match (&d.progress, fraction) {
-        (None, _) => tl!("Reading…").to_string(),
+        (None, _) => match d.rows {
+            Some((done, total)) => {
+                crate::i18n::fmt("Reading… {done} / {total} rows", &[("done", &done.to_string()), ("total", &total.to_string())])
+            }
+            None => tl!("Reading…").to_string(),
+        },
         (Some(_), None) if received > 0 => {
             crate::i18n::fmt("Downloading… {mb} MB", &[("mb", &format!("{:.1}", received as f64 / 1_048_576.0))])
         }
         (Some(_), _) => tl!("Downloading…").to_string(),
     };
-    ui.label(egui::RichText::new(doing).size(size.text).color(t.text_dim));
-    let short: String =
-        if d.shown.chars().count() > 48 { format!("{}…", d.shown.chars().take(47).collect::<String>()) } else { d.shown.clone() };
-    ui.label(egui::RichText::new(short).size(size.text)).on_hover_text(&d.shown);
-    if let Some(f) = fraction {
+    ui.add(egui::Label::new(egui::RichText::new(doing).size(size.text).color(t.text_dim)).truncate());
+    if let Some(f) = fraction.or_else(|| d.rows.map(|(done, total)| done as f32 / total as f32)) {
         size.progress(ui, f);
     }
-    if !size.finger && ui.small_button(tl!("Cancel")).on_hover_text(hint).clicked() {
-        *cancel = Some(d.id);
-    }
+    let short: String =
+        if d.shown.chars().count() > 48 { format!("{}…", d.shown.chars().take(47).collect::<String>()) } else { d.shown.clone() };
+    ui.add(egui::Label::new(egui::RichText::new(short).size(size.text)).truncate()).on_hover_text(&d.shown);
 }
 
 fn sep(ui: &mut Ui, t: &Tokens) {
@@ -1013,46 +1057,37 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
     let typing = typing(app, ctx);
     // A text field focused, not any widget (a button reached with Tab): it has an undo of its own.
     let text_field = ctx.text_edit_focused();
-    // An element selected in the open layout, for the layout's own keys.
-    let element = app.session.active_layout.is_some() && app.layout.selected.is_some();
-    // The pane the user last pressed or scrolled in: Delete and Rename act on it.
+    // The pane the user last pressed or scrolled in: a held key's repeats stop when it isn't the
+    // pane they are held from ([`repeat_stops`]), and the clipboard keys fall back to it.
     let pane = crate::inuse::pane(app);
-    // The arrows nudge that element, unless the attribute table is in use: they are its cells'.
-    let nudges = element && pane != Pane::Table;
     // What to run now, each with the pane that was in use as its key went down, and what to run
     // once the panes are drawn ([`late_keys`]).
     let mut run: Vec<(String, Value, Pane)> = Vec::new();
     let mut late: Vec<Late> = Vec::new();
     // A sketch on the map in view, not a layout, Model Designer or first-person movement, with no
-    // text taking the keys.
-    let sketching = sketch_takes_keys(app, typing || text_field);
-    // Backspace, held or pressed, belongs to the pane it went down in: in the layer list it
-    // removes the layers picked there (below).
-    let backspace_pane = crate::inuse::press(app, Key::Backspace, None)
-        .map(|press| press.pane)
-        .or_else(|| crate::inuse::held_in(app, Key::Backspace))
-        .unwrap_or(pane);
+    // text taking the keys: each key's, by the pane it went down in.
+    let in_text = typing || text_field;
     let keymap = &app.ui.keymap;
     ctx.input_mut(|i| {
+        // Each key goes by the pane it belongs to ([`crate::inuse::take_keys`]): the pane it went
+        // down in, or, held, is held from.
+        let take = |events: &mut Vec<egui::Event>, wants: &dyn Fn(&KeyPress) -> bool| crate::inuse::take_keys(app, None, events, wants);
         // While a line or polygon is being drawn, Backspace and Undo take its last vertex off, in
-        // the order they came: Undo undoes the project once no vertex is left ([`run_keys`]).
-        if sketching {
+        // the order they came: Undo undoes the project once no vertex is left ([`run_keys`]). A
+        // key that went down in a layout's window is the layout's, and Backspace in the layer list
+        // removes the layers picked there (below).
+        if app.map.sketching() {
             let order = keymap.match_order();
-            let undo = |modifiers: Modifiers, key: Key| {
-                order.iter().find(|b| b.chord.key == key && modifiers.matches_logically(b.chord.modifiers())).is_some_and(|b| plain_undo(b))
+            let undo = |k: &KeyPress| {
+                order
+                    .iter()
+                    .find(|b| b.chord.key == k.key && k.modifiers.matches_logically(b.chord.modifiers()))
+                    .is_some_and(|b| plain_undo(b))
             };
-            let back = backspace_pane != Pane::Layers;
-            i.events.retain(|e| {
-                let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
-                if back && *key == Key::Backspace && modifiers.is_none() {
-                    run.push((SKETCH_BACK.into(), Value::Null, pane));
-                } else if undo(*modifiers, *key) {
-                    run.push((SKETCH_UNDO.into(), Value::Null, pane));
-                } else {
-                    return true;
-                }
-                false
-            });
+            let back = |k: &KeyPress| k.pane != Pane::Layers && k.key == Key::Backspace && k.modifiers.is_none();
+            for k in take(&mut i.events, &|k| sketch_takes_keys(app, k.pane, in_text) && (back(k) || undo(k))) {
+                run.push((if back(&k) { SKETCH_BACK } else { SKETCH_UNDO }.into(), Value::Null, k.pane));
+            }
         }
         for b in keymap.match_order() {
             // While a text field has focus, it keeps the keys it acts on: those without Ctrl (⌘),
@@ -1068,69 +1103,66 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
             {
                 continue;
             }
-            // The press that the shortcut takes, if it isn't only a held key's repeats, and the
-            // pane that was in use as it came.
-            let press = crate::inuse::press(app, b.chord.key, Some(b.chord.modifiers()));
-            let key_pane = press.map_or(pane, |press| press.pane);
-            // Select All is the text's while a text field has the focus, and is left alone where
-            // there are no features to select: in a layout, in Model Designer and in a standalone
-            // table's view.
-            if b.command == "select.all" && select_all_left_alone(app, key_pane, typing || text_field) {
-                continue;
-            }
-            // Duplicating needs a selected layout element, and not a text field being typed in;
-            // otherwise the key is left alone.
-            if b.command == "layout.duplicateElement" && (!element || typing) {
-                continue;
-            }
-            // With a layout element selected, the arrows nudge it (below), whatever else they run;
-            // the nudge never takes Ctrl (⌘), so a shortcut with it still runs.
-            if nudges && !b.chord.command && matches!(b.chord.key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown) {
-                continue;
-            }
-            if i.consume_shortcut(&KeyboardShortcut::new(b.chord.modifiers(), b.chord.key)) {
+            let wants = |k: &KeyPress| {
+                k.key == b.chord.key
+                    && k.modifiers.matches_logically(b.chord.modifiers())
+                    // Select All is the text's while a text field has the focus, and is left alone
+                    // where there are no features to select: in a layout, in Model Designer and in
+                    // a standalone table's view.
+                    && !(b.command == "select.all" && select_all_left_alone(app, k.pane, in_text))
+                    // Duplicating needs a selected layout element where the key went down, and
+                    // not a text field being typed in; otherwise the key is left alone.
+                    && !(b.command == "layout.duplicateElement" && (!element_in(app, k.pane) || typing))
+                    // With a layout element selected there, the arrows nudge it (below), whatever
+                    // else they run; the nudge never takes Ctrl (⌘), so a shortcut with it still
+                    // runs.
+                    && !(!b.chord.command && ARROWS.contains(&k.key) && nudges_in(app, k.pane))
+            };
+            let pressed = take(&mut i.events, &wants);
+            // A held key's repeats run once a frame, and not at all on a frame it was pressed.
+            let mut repeated = pressed.iter().any(|k| !k.repeat);
+            for k in pressed {
                 let (id, params) = (b.command.clone(), b.params.clone());
-                match press {
-                    None if follows_click(&id) && repeat_stops(app, b.chord.key, pane) => {}
-                    None => run.push((id, params, pane)),
-                    // A key that acts on what a click picks waits for the click to be taken.
-                    Some(press) if press.after_click && follows_click(&id) => {
-                        late.push(Late { id, params, pane: press.pane, chord: Some(b.chord) });
+                if k.repeat {
+                    if std::mem::replace(&mut repeated, true) || (follows_click(&id) && repeat_stops(app, k.pane, pane)) {
+                        continue;
                     }
-                    Some(press) => run.push((id, params, press.pane)),
+                    run.push((id, params, k.pane));
+                } else if k.after_click && follows_click(&id) {
+                    // A key that acts on what a click picks waits for the click to be taken.
+                    late.push(Late { id, params, pane: k.pane, chord: Some(b.chord) });
+                } else {
+                    run.push((id, params, k.pane));
                 }
             }
         }
         if !typing {
             // A Mac keyboard's delete key is Backspace: it deletes a layout element too, and
-            // removes the layers picked in the layer list. There it is the key alone, pressed
-            // once: `consume_key` takes Shift and Alt with it, and a held key's repeats.
-            let press = crate::inuse::press(app, Key::Backspace, None);
-            let key_pane = press.map_or(pane, |press| press.pane);
-            // In the layer list only that press counts; for a layout's element, a repeat does too.
-            let takes = if key_pane == Pane::Layers { press.is_some() } else { element };
-            if takes && i.consume_key(Modifiers::NONE, Key::Backspace) {
+            // removes the layers picked in the layer list. In the layer list only the key alone,
+            // pressed, counts; for a layout's element, Shift or Alt may be held besides, and a
+            // repeat counts too.
+            let wants = |k: &KeyPress| {
+                k.key == Key::Backspace
+                    && k.modifiers.matches_logically(Modifiers::NONE)
+                    && if k.pane == Pane::Layers { !k.repeat && k.modifiers.is_none() } else { element_in(app, k.pane) }
+            };
+            let pressed = take(&mut i.events, &wants);
+            let mut repeated = pressed.iter().any(|k| !k.repeat);
+            for k in pressed {
                 let (id, params) = ("edit.delete".to_string(), Value::Null);
-                if press.is_some_and(|press| press.after_click) {
-                    late.push(Late { id, params, pane: key_pane, chord: None });
-                } else if press.is_some() || !repeat_stops(app, Key::Backspace, key_pane) {
-                    run.push((id, params, key_pane));
-                }
-            }
-            // Arrow keys nudge the selected layout element, further with Shift; held, it keeps
-            // going. Shift first: a plain arrow's pattern takes Shift-arrows too.
-            if nudges {
-                use crate::layoutview::{NUDGE_FAST_MM, NUDGE_MM};
-                for (key, dx, dy) in
-                    [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)]
-                {
-                    for (m, step) in [(Modifiers::SHIFT, NUDGE_FAST_MM), (Modifiers::NONE, NUDGE_MM)] {
-                        for _ in 0..i.count_and_consume_key(m, key) {
-                            run.push(("ui.layoutNudge".into(), json!({"dx": dx * step, "dy": dy * step}), pane));
-                        }
+                if k.repeat {
+                    if !std::mem::replace(&mut repeated, true) && !repeat_stops(app, k.pane, pane) {
+                        run.push((id, params, k.pane));
                     }
+                } else if k.after_click {
+                    late.push(Late { id, params, pane: k.pane, chord: None });
+                } else {
+                    run.push((id, params, k.pane));
                 }
             }
+            // Arrow keys nudge the selected layout element where they went down, further with
+            // Shift; held, it keeps going.
+            nudge_keys(i, |events, wants| take(events, wants), |pane| nudges_in(app, pane), &mut run);
             // Clipboard keys arrive as events, not key presses. In the layer list they act on the
             // layers a click picks, so one that came while a click was under way waits for the
             // click to be taken, as Delete does.
@@ -1163,10 +1195,65 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
     run_keys(app, ctx, &run);
 }
 
+/// The arrow keys.
+const ARROWS: [Key; 4] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown];
+
+/// The arrow keys that nudge the selected layout element, each where `take` says it belongs if
+/// `nudges` says the element is there, further with Shift; held, it keeps going.
+fn nudge_keys(
+    i: &mut egui::InputState,
+    take: impl FnOnce(&mut Vec<egui::Event>, &dyn Fn(&KeyPress) -> bool) -> Vec<KeyPress>,
+    nudges: impl Fn(Pane) -> bool,
+    run: &mut Vec<(String, Value, Pane)>,
+) {
+    use crate::layoutview::{NUDGE_FAST_MM, NUDGE_MM};
+    // Shift first: a plain arrow's pattern takes Shift-arrows too.
+    let step = |k: &KeyPress| {
+        if k.modifiers.matches_logically(Modifiers::SHIFT) {
+            Some(NUDGE_FAST_MM)
+        } else {
+            k.modifiers.matches_logically(Modifiers::NONE).then_some(NUDGE_MM)
+        }
+    };
+    let pressed = take(&mut i.events, &|k| ARROWS.contains(&k.key) && step(k).is_some() && nudges(k.pane));
+    // A held arrow's repeats nudge once a frame, and not at all on a frame it was pressed, as a
+    // shortcut's repeats run.
+    let mut repeated: Vec<Key> = pressed.iter().filter(|k| !k.repeat).map(|k| k.key).collect();
+    for k in pressed {
+        if k.repeat {
+            if repeated.contains(&k.key) {
+                continue;
+            }
+            repeated.push(k.key);
+        }
+        let Some(step) = step(&k) else { continue };
+        let (dx, dy) = match k.key {
+            Key::ArrowLeft => (-1.0, 0.0),
+            Key::ArrowRight => (1.0, 0.0),
+            Key::ArrowUp => (0.0, -1.0),
+            _ => (0.0, 1.0),
+        };
+        run.push(("ui.layoutNudge".into(), json!({"dx": dx * step, "dy": dy * step}), k.pane));
+    }
+}
+
+/// Whether the arrows pressed in `pane` nudge the layout's selected element: it is there, and the
+/// attribute table wasn't in use there (they are its cells').
+fn nudges_in(app: &RustGisApp, pane: Pane) -> bool {
+    element_in(app, pane) && pane != Pane::Table
+}
+
+/// An element selected in the open layout, with `pane`'s keys acting on it: the layout is in the
+/// view, or `pane` is its window's.
+fn element_in(app: &RustGisApp, pane: Pane) -> bool {
+    crate::layoutview::on_layout(app, pane) && app.layout.selected.is_some()
+}
+
 /// Whether Undo takes off the last vertex of what is being drawn: a sketch on the map in view,
-/// not a layout, Model Designer or first-person movement, with no text taking the keys.
-fn sketch_takes_keys(app: &RustGisApp, in_text: bool) -> bool {
-    app.map.sketching() && app.session.active_layout.is_none() && !app.mb.shown() && !app.session.map().view.first_person && !in_text
+/// not a layout (the keys of `pane` acting on it), Model Designer or first-person movement, with
+/// no text taking the keys.
+fn sketch_takes_keys(app: &RustGisApp, pane: Pane, in_text: bool) -> bool {
+    app.map.sketching() && !crate::layoutview::on_layout(app, pane) && !app.mb.shown() && !app.session.map().view.first_person && !in_text
 }
 
 /// Whether `b` is Undo's one step.
@@ -1178,21 +1265,26 @@ fn plain_undo(b: &crate::keymap::Binding) -> bool {
 /// table's): those with Ctrl (⌘), as [`shortcuts`] takes them, acting as in `pane`, the part's,
 /// not the one last used in the main window. A key without it, and the clipboard's, are the
 /// window's own, never the map's or the layers': in the table's, Delete deletes its selected rows,
-/// as it does in the table under the map, unless a cell, a box or a menu has the key.
+/// as it does in the table under the map, and in the layout's, Delete and Backspace delete the
+/// element selected, the arrows nudge it and Rename (F2) renames the layout, unless a cell, a box
+/// or a menu has the key.
 pub(crate) fn window_shortcuts(app: &mut RustGisApp, ctx: &egui::Context, pane: Pane) {
     if behind_a_dialog(app, ctx) {
         return;
     }
     let (typing, text_field) = (typing(app, ctx), ctx.text_edit_focused());
-    let delete_rows =
-        pane == Pane::Table && !typing && !text_field && !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.focused()).is_none();
-    let element = app.session.active_layout.is_some() && app.layout.selected.is_some();
-    let sketching = sketch_takes_keys(app, typing || text_field);
+    // No cell, box or menu has the keys: the window's own keys act on what it shows.
+    let bare = !typing && !text_field && !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.focused()).is_none();
+    let delete_here = matches!(pane, Pane::Table | Pane::Layout) && bare;
+    // In the layout's, Rename (F2) renames the layout.
+    let rename_here = pane == Pane::Layout && bare;
+    let element = element_in(app, pane);
+    let sketching = sketch_takes_keys(app, pane, typing || text_field);
     let mut run: Vec<(String, Value, Pane)> = Vec::new();
     let keymap = &app.ui.keymap;
     ctx.input_mut(|i| {
         for b in keymap.match_order() {
-            if (!b.chord.command && !(delete_rows && b.command == "edit.delete"))
+            if (!b.chord.command && !(delete_here && b.command == "edit.delete") && !(rename_here && b.command == "layer.rename"))
                 || crate::keymap::is_clipboard(b.chord)
                 || text_takes(Some(b.chord), typing, text_field)
                 || (b.command == "select.all" && select_all_left_alone(app, pane, typing || text_field))
@@ -1200,16 +1292,28 @@ pub(crate) fn window_shortcuts(app: &mut RustGisApp, ctx: &egui::Context, pane: 
             {
                 continue;
             }
-            if i.consume_shortcut(&KeyboardShortcut::new(b.chord.modifiers(), b.chord.key)) {
-                let id = if sketching && plain_undo(b) { SKETCH_UNDO } else { b.command.as_str() };
+            // One command for each press, as in the main window; a held key's repeats run once a
+            // frame, and not at all on a frame it was pressed.
+            let wants = |k: &KeyPress| k.key == b.chord.key && k.modifiers.matches_logically(b.chord.modifiers());
+            let pressed = crate::inuse::take_keys(app, Some(pane), &mut i.events, wants);
+            let id = if sketching && plain_undo(b) { SKETCH_UNDO } else { b.command.as_str() };
+            for _ in 0..once_a_frame(&pressed) {
                 run.push((id.to_string(), b.params.clone(), pane));
             }
+        }
+        // In the layout's window, the element selected is deleted with Backspace too (a Mac's
+        // delete key) and nudged with the arrows, as in the main window.
+        if pane == Pane::Layout && element && bare {
+            if i.consume_key(Modifiers::NONE, Key::Backspace) {
+                run.push(("edit.delete".into(), Value::Null, pane));
+            }
+            nudge_keys(i, |events, wants| crate::inuse::take_keys(app, Some(pane), events, wants), |_| true, &mut run);
         }
     });
     run_keys(app, ctx, &run);
 }
 
-/// Whether the keys are a dialog's (Save changes?, Recover unsaved work?, Command Search…):
+/// Whether the keys are a dialog's (Save changes?, Restore unsaved changes?, Command Search…):
 /// Escape answers it rather than switching tools, and Ctrl+N can't start what it asks about.
 pub(crate) fn behind_a_dialog(app: &RustGisApp, ctx: &egui::Context) -> bool {
     app.ui.command_search.is_some()
@@ -1230,14 +1334,24 @@ fn dialogs_up(app: &RustGisApp) -> u64 {
     hasher.finish()
 }
 
+/// How many times a binding runs for the presses of its key taken in a frame of a window that
+/// holds only a part of the app: once for each press, or once for its repeats if it wasn't
+/// pressed on the frame, as [`shortcuts`] runs them.
+fn once_a_frame(pressed: &[KeyPress]) -> usize {
+    match pressed.iter().filter(|k| !k.repeat).count() {
+        0 => usize::from(!pressed.is_empty()),
+        presses => presses,
+    }
+}
+
 /// Whether a held key's repeat of a command that acts on what a click picks ([`follows_click`])
-/// does nothing, with `pane` in use. In the layer list, each removal makes the next layer the
-/// active one, so a held Delete would take the list from there down. A key held since another
-/// pane was in use stays that pane's (Delete held in the layer list, then the wheel turned over
-/// the map, must not reach the map's features). And while a click is under way, the key's first
-/// press didn't act either.
-fn repeat_stops(app: &RustGisApp, key: Key, pane: Pane) -> bool {
-    pane == Pane::Layers || crate::inuse::clicking(app) || crate::inuse::held_in(app, key).is_some_and(|pressed_in| pressed_in != pane)
+/// does nothing, held from `held` with `pane` in use. In the layer list, each removal makes the
+/// next layer the active one, so a held Delete would take the list from there down. A key held
+/// since another pane was in use stays that pane's (Delete held in the layer list, then the wheel
+/// turned over the map, must not reach the map's features). And while a click is under way, the
+/// key's first press didn't act either.
+fn repeat_stops(app: &RustGisApp, held: Pane, pane: Pane) -> bool {
+    pane == Pane::Layers || crate::inuse::clicking(app) || held != pane
 }
 
 /// Whether text is being typed. The search box (or a table cell, or the Script pane's find bar)
@@ -1276,7 +1390,7 @@ fn text_takes(chord: Option<crate::keymap::Chord>, typing: bool, text_field: boo
 fn select_all_left_alone(app: &RustGisApp, pane: Pane, in_text: bool) -> bool {
     let standalone_in_use = pane == Pane::Table && app.session.table_layer.is_none() && app.session.table_standalone.is_some();
     in_text
-        || (app.session.active_layout.is_some() && !standalone_in_use)
+        || (crate::layoutview::on_layout(app, pane) && !standalone_in_use)
         || app.mb.shown()
         || (pane == Pane::Table && app.session.table_layer.is_none() && app.session.table_standalone.is_none())
 }
@@ -1333,8 +1447,20 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
             id => id,
         };
         if id == "tool.set" {
+            let explore = p.get("tool").and_then(Value::as_str) == Some("explore");
+            // In the layout's window, Esc (the explore tool) stops the layout's tool alone, as the
+            // system window's own Esc does: the map's tool and sketch stay. Another tool set there
+            // is set as anywhere else.
+            if pane == Pane::Layout && explore {
+                app.layout.cancel_tool();
+                continue;
+            }
             app.map.cancel_sketch();
-            app.layout.cancel_tool();
+            // A layout in a window of its own keeps its drawing tool when the key is the main
+            // window's.
+            if !crate::layoutview::detached(app) {
+                app.layout.cancel_tool();
+            }
         }
         // An arrow key nudged the selected layout element (unless it's locked): a held key, or
         // taps close together, are one step to undo.
@@ -1463,7 +1589,7 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
         // With Edit Vertices, Delete removes the chosen vertex rather than the feature.
         if id == "edit.delete"
             && !targeted_delete
-            && app.session.active_layout.is_none()
+            && !crate::layoutview::on_layout(app, pane)
             && app.session.tool == rustgis_engine::Tool::EditVertices
             && crate::vertexedit::delete_chosen(app)
         {
@@ -1472,6 +1598,7 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
         // In a layout, Delete removes the selected element (and never the map's hidden features).
         if id == "edit.delete"
             && !targeted_delete
+            && crate::layoutview::on_layout(app, pane)
             && let Some(li) = app.session.active_layout
         {
             // A locked element (or a frame with a locked surround) stays, and says why (#536).
@@ -1586,13 +1713,13 @@ fn pastes_features(p: &Value) -> bool {
 
 /// The dialog Rename (F2) opens for the map or layout in view, when `pane` is one where the key
 /// is about it rather than the active layer: the tabs, or a layout. `None` elsewhere, and with
-/// Model Designer in view (a model is named in its own toolbar).
+/// Model Designer in view (a model is named in its own toolbar), except in the layout's window.
 fn renames_view(app: &RustGisApp, pane: Pane) -> Option<&'static str> {
-    if app.mb.shown() {
+    if app.mb.shown() && pane != Pane::Layout {
         return None;
     }
-    match (pane, app.session.active_layout.is_some()) {
-        (Pane::Tabs | Pane::View, true) => Some("renameLayout"),
+    match (pane, crate::layoutview::on_layout(app, pane)) {
+        (Pane::Tabs | Pane::View | Pane::Layout, true) => Some("renameLayout"),
         (Pane::Tabs, false) => Some("renameMap"),
         _ => None,
     }
@@ -2660,6 +2787,80 @@ mod tests {
         h.step();
         h.run();
         assert_eq!(h.state().ui.right, Some(RightPane::Labeling), "the first row runs");
+    }
+
+    /// An arrow held in the attribute table, then the table closed: the key's repeats are no
+    /// pane's, so Command Search, opened while it is still held, keeps its row (#4048).
+    #[test]
+    fn an_arrow_held_in_a_closed_table_leaves_command_searchs_row() {
+        let mut app = RustGisApp::with_sample();
+        app.ui.right_open.clear();
+        app.ui.right = None;
+        app.session.table_layer = app.session.map().layer_by_name("Cities").map(|l| l.id);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).with_max_steps(64).with_step_dt(0.25).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+        crate::inuse::use_for_tests(h.state_mut(), crate::inuse::Pane::Table);
+        h.key_down(Key::ArrowDown);
+        h.run_steps(2);
+        h.state_mut().session.table_layer = None;
+        h.run_steps(2);
+        h.state_mut().ui.command_search = Some(String::new());
+        h.run_steps(3);
+        let row = |h: &egui_kittest::Harness<'static, RustGisApp>| {
+            h.ctx.data(|d| d.get_temp::<SearchCursor>(egui::Id::unique("command_search_cursor"))).map(|c| c.row)
+        };
+        let before = row(&h);
+        // Still held: a repeat.
+        h.key_down(Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(row(&h), before, "the repeat of a key held in the closed table");
+        h.key_up(Key::ArrowDown);
+        h.run_steps(2);
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+        assert_ne!(row(&h), before, "pressed again, it moves");
+    }
+
+    /// Backspace held in the attribute table, then the table closed: Command Search's text field,
+    /// focused since, isn't given its repeats; pressed again, the key is the field's.
+    #[test]
+    fn backspace_held_in_a_closed_table_leaves_command_searchs_text() {
+        let mut app = RustGisApp::with_sample();
+        app.ui.right_open.clear();
+        app.ui.right = None;
+        app.session.table_layer = app.session.map().layer_by_name("Cities").map(|l| l.id);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).with_max_steps(64).with_step_dt(0.25).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+        crate::inuse::use_for_tests(h.state_mut(), crate::inuse::Pane::Table);
+        h.key_down(Key::Backspace);
+        h.run_steps(2);
+        h.state_mut().session.table_layer = None;
+        h.run_steps(2);
+        h.state_mut().ui.command_search = Some("buffer".into());
+        h.run_steps(3);
+        // Still held: a repeat.
+        h.key_down(Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(h.state().ui.command_search.as_deref(), Some("buffer"), "the repeat of a key held in the closed table");
+        h.key_up(Key::Backspace);
+        h.run_steps(2);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(h.state().ui.command_search.as_deref(), Some("buffe"), "pressed again, it is the field's");
     }
 
     /// Ctrl (⌘) with a digit runs that row of Command Search; one past the list does nothing.

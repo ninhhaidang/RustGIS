@@ -70,7 +70,8 @@ const MAX_LOOK_BANDS: usize = 3;
 const MAX_BAND: usize = 65_535;
 
 /// How a COG layer shows its bands, from the end of its address (`#bands=2,17,10&range=-0.3,0.3`,
-/// bands counted from 1, `&dequantize=aef` for AlphaEarth's quantised embeddings).
+/// bands counted from 1, `&dequantize=aef` for AlphaEarth's quantised embeddings, `&scaled=1` for
+/// values in physical units).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look {
     /// The bands shown (0-based): three as red, green and blue, or one, grey; empty for the file's
@@ -84,6 +85,11 @@ pub struct Look {
     /// A data cube's file (`stac.addCube`): a tile layer that follows the time slider, kept one
     /// when its project opens again.
     pub cube: bool,
+    /// Its values are drawn in physical units, each band's scale and offset applied (#3955); a
+    /// look without it draws them as stored, as every tile layer did before, so its stretch and
+    /// `range` are in the units its values are drawn in. Embeddings (`aef`) are dequantised from
+    /// their stored values, and stay stored.
+    pub scaled: bool,
 }
 
 impl Look {
@@ -101,6 +107,9 @@ impl Look {
         }
         if self.cube {
             parts.push("cube=1".into());
+        }
+        if self.scaled {
+            parts.push("scaled=1".into());
         }
         if parts.is_empty() { String::new() } else { format!("#{}", parts.join("&")) }
     }
@@ -128,6 +137,7 @@ impl Look {
                 }
                 "dequantize" => look.aef = v == "aef",
                 "cube" => look.cube = v == "1",
+                "scaled" => look.scaled = v == "1",
                 _ => return None,
             }
         }
@@ -483,6 +493,41 @@ impl Info {
     /// The colours of a palette image's values, when its own look shows them.
     fn palette(&self, look: &Look) -> Option<&[[u8; 4]]> {
         self.layout.palette.as_deref().filter(|_| look.bands.is_empty() && look.range.is_none() && !look.aef)
+    }
+
+    /// The scale and offset each of `bands` (as [`Info::shown`] lists them) is drawn with in a
+    /// look: a scaled look's ([`Look::scaled`]) from the header, as [`cog::layout_scalings`] gives
+    /// them (none for a band without one, or whose values are indexes or beside an alpha band);
+    /// none at all for a look drawn as stored, or of embeddings, which are dequantised from their
+    /// stored values.
+    pub fn scalings(&self, look: &Look, bands: &[usize]) -> Vec<Option<rustgis_data::raster::pam::Scaling>> {
+        if !look.scaled || look.aef {
+            return Vec::new();
+        }
+        let all = cog::layout_scalings(&self.layout);
+        bands.iter().map(|b| all.get(*b).copied().flatten()).collect()
+    }
+
+    /// A stretch read from the stored values (`stored`, a pair a colour band), in the units a
+    /// look draws them in: each pair put through its band's scale and offset, low below high (a
+    /// negative scale turns them round). A `range` the look gives is in those units already.
+    fn stretch_in_units(&self, look: &Look, stored: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+        if look.range.is_some() {
+            return stored;
+        }
+        let scalings = self.scalings(look, &self.colour(look));
+        stored
+            .into_iter()
+            .enumerate()
+            .map(|(j, (lo, hi))| match scalings.get(j).copied().flatten() {
+                Some(s) => {
+                    let (a, b) = (s.apply(lo, false).0, s.apply(hi, false).0);
+                    // An end past `f32`'s range is held at it: the values within are still drawn.
+                    (a.min(b).max(f32::MIN), a.max(b).min(f32::MAX))
+                }
+                None => (lo, hi),
+            })
+            .collect()
     }
 
     /// The bands' (low, high) values for a look, when known.
@@ -2085,6 +2130,16 @@ fn fetch_all(
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     then: Gathered,
 ) {
+    let stop = stop.map(|flag| -> Stop { Arc::new(move || flag.load(Ordering::Relaxed)) });
+    fetch_all_with(Arc::new(get_tile), info, url, level, wanted, stop, then)
+}
+
+/// Whether a read was asked to stop: asked before each batch of tiles it asks for.
+pub(crate) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// [`fetch_all`], stopped when `stop` says so (a layer's overview read Cancelled): no more of
+/// its tiles are asked for, and tiles other reads share are left to them.
+pub(crate) fn fetch_all_until(info: Arc<Info>, url: String, level: usize, wanted: Vec<u32>, stop: Option<Stop>, then: Gathered) {
     fetch_all_with(Arc::new(get_tile), info, url, level, wanted, stop, then)
 }
 
@@ -2092,15 +2147,7 @@ fn fetch_all(
 type GetTile = Arc<dyn Fn(Arc<Info>, String, usize, u32, Box<dyn FnOnce(Result<Bands, String>) + Send>) + Send + Sync>;
 
 /// [`fetch_all`] through `get`.
-fn fetch_all_with(
-    get: GetTile,
-    info: Arc<Info>,
-    url: String,
-    level: usize,
-    wanted: Vec<u32>,
-    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
-    then: Gathered,
-) {
+fn fetch_all_with(get: GetTile, info: Arc<Info>, url: String, level: usize, wanted: Vec<u32>, stop: Option<Stop>, then: Gathered) {
     if wanted.is_empty() {
         then(Ok(Vec::new()));
         return;
@@ -2121,7 +2168,7 @@ fn fetch_all_with(
         /// Tiles the fetch queue dropped so far, bounded by [`drops_allowed`].
         dropped: usize,
         failed: Option<String>,
-        stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+        stop: Option<Stop>,
         then: Option<Gathered>,
     }
     let n = wanted.len();
@@ -2152,7 +2199,7 @@ fn fetch_all_with(
                     return;
                 }
                 // Stopped: nothing more is asked for, and the read ends once those asked for answer.
-                if s.failed.is_none() && !s.to_ask.is_empty() && s.stop.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                if s.failed.is_none() && !s.to_ask.is_empty() && s.stop.as_ref().is_some_and(|stopped| stopped()) {
                     s.failed = Some(message_with_address(&s.url, STOPPED));
                 }
                 if s.in_flight == 0 && (s.to_ask.is_empty() || s.failed.is_some()) {
@@ -2410,7 +2457,11 @@ pub(crate) fn fetch(url: &str, done: Done) {
                     f,
                     look.clone(),
                     Box::new(move |s| match s {
-                        Ok(s) => draw(i, f2, &look, &s, z, x, y, done),
+                        // Read from the stored values; drawn in the look's units.
+                        Ok(s) => {
+                            let s = i.stretch_in_units(&look, s);
+                            draw(i, f2, &look, &s, z, x, y, done)
+                        }
                         Err(e) => done(Err(e)),
                     }),
                 );
@@ -2548,6 +2599,8 @@ fn draw(info: Arc<Info>, url: String, look: &Look, stretch: &[(f32, f32)], z: u8
         invert: info.layout.white_is_zero,
         aef: look.aef,
         stretch: stretch.to_vec(),
+        scalings: info.scalings(look, &shown),
+        nodata: info.layout.nodata.map(|v| v as f32),
     };
     let w2 = wanted.clone();
     fetch_bands(
@@ -2577,6 +2630,12 @@ struct Pen {
     invert: bool,
     aef: bool,
     stretch: Vec<(f32, f32)>,
+    /// Each band shown's scale and offset, in the order shown ([`Info::scalings`]): its stored
+    /// value is put in physical units as it is read from the tile, before the stretch (the tiles
+    /// kept stay stored). Empty for values drawn as stored.
+    scalings: Vec<Option<rustgis_data::raster::pam::Scaling>>,
+    /// The file's no-data value, which a value scaled onto is.
+    nodata: Option<f32>,
 }
 
 /// The map tile's pixels, from the tiles read, as a raw picture (none when nothing is there).
@@ -2591,7 +2650,16 @@ fn paint(pen: &Pen, spots: &[Option<(u32, usize)>], wanted: &[u32], tiles: &[Pic
     for (k, spot) in spots.iter().enumerate() {
         let Some((t, at)) = spot else { continue };
         let Some(bands) = wanted.binary_search(t).ok().and_then(|i| tiles.get(i)) else { continue };
-        let v = |b: usize| bands.get(b).and_then(|(chunk, i)| chunk.value(*i, *at)).unwrap_or(f32::NAN);
+        let v = |b: usize| {
+            let v = bands.get(b).and_then(|(chunk, i)| chunk.value(*i, *at)).unwrap_or(f32::NAN);
+            // As a raster read whole is scaled: a value scaled onto the no-data value is no-data
+            // (a tile's own no-data is masked before), one past `f32`'s range has none; neither is
+            // painted, nor counted, as drawing isn't a data path.
+            match pen.scalings.get(b).copied().flatten() {
+                Some(s) => Some(s.apply(v, false).0).filter(|x| x.is_finite() && pen.nodata != Some(*x)).unwrap_or(f32::NAN),
+                None => v,
+            }
+        };
         // The alpha band's value, 0 to 255 (opaque without one); none where it hides the pixel.
         let a = match pen.alpha {
             Some(i) => {
@@ -4969,7 +5037,10 @@ mod tests {
             "test://stopped.tif".into(),
             0,
             wanted,
-            Some(stop.clone()),
+            Some({
+                let stop = stop.clone();
+                Arc::new(move || stop.load(Ordering::Relaxed))
+            }),
             Box::new(move |r| tx.send(r).unwrap_or_default()),
         );
         assert_eq!(asked.load(Ordering::Relaxed), super::AT_ONCE, "as many as are under way at once");
@@ -5246,7 +5317,7 @@ mod tests {
     #[test]
     fn looks_in_addresses() {
         let u = "https://x.org/a.tiff";
-        let look = Look { bands: vec![1, 16, 9], range: Some((-0.3, 0.3)), aef: true, cube: false };
+        let look = Look { bands: vec![1, 16, 9], range: Some((-0.3, 0.3)), aef: true, cube: false, scaled: false };
         let shown = with_look(u, &look);
         assert_eq!(shown, "https://x.org/a.tiff#bands=2,17,10&range=-0.3,0.3&dequantize=aef");
         assert_eq!(split(&shown), (u, look));
@@ -5262,6 +5333,69 @@ mod tests {
         }
         assert!((shown_value(127.5, true) - 1.0).abs() < 1e-6 && (shown_value(-63.75, true) + 0.25).abs() < 1e-6);
         assert_eq!(shown_value(-5.0, false), -5.0);
+        // Values in physical units (#3955): kept with the rest of the look.
+        let scaled = Look { range: Some((0.0, 10.0)), cube: true, scaled: true, ..Look::default() };
+        let shown = with_look(u, &scaled);
+        assert_eq!(shown, "https://x.org/a.tiff#range=0,10&cube=1&scaled=1");
+        assert_eq!(split(&shown), (u, scaled));
+        assert!(!split(&format!("{u}#scaled=0")).1.scaled);
+    }
+
+    /// A look in physical units (#3955) draws a file whose band 1 is scaled by `scale`: its values
+    /// put through the scale as they are read from the stored tiles, before the stretch. A range
+    /// in physical units draws as the same range in stored units does, a stretch read from the
+    /// file draws alike in either, and a stored range taken as physical doesn't. A negative scale
+    /// draws the values the other way round. Embeddings are dequantised from their stored values.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_scaled_look_draws_values_in_physical_units() {
+        let _turn = crate::cache::turn();
+        let draw = |scale: f64, looks: &[&str]| -> Vec<Vec<u8>> {
+            let path = std::env::temp_dir().join(format!("rustgis-scaled-look-{}-{scale}.tif", std::process::id()));
+            let e = cog::Example { size: 64, tile: 32, scaled: true, scale: Some(scale), ..cog::Example::default() };
+            std::fs::write(&path, cog::example_with(&e)).unwrap();
+            let url = path.display().to_string();
+            let info = info_blocking(&url).unwrap();
+            let [w, s, e, n] = info.bounds;
+            let (z, lat) = (info.max_zoom, ((s + n) / 2.0).to_radians());
+            let k = f64::from(1u32 << z);
+            let x = ((w + e) / 2.0 + 180.0) / 360.0 * k;
+            let y = (1.0 - (lat.tan() + 1.0 / lat.cos()).ln() / std::f64::consts::PI) / 2.0 * k;
+            let tiles = looks
+                .iter()
+                .map(|look| {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    fetch(&format!("cog:{z}/{}/{}@{url}{look}", x as u32, y as u32), Box::new(move |r| tx.send(r).unwrap_or_default()));
+                    let tile = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+                    assert!(!tile.is_empty(), "{look}");
+                    tile
+                })
+                .collect();
+            forget_file(&url);
+            std::fs::remove_file(path).unwrap();
+            tiles
+        };
+        // Alike but for rounding: the values and their stretch go through the scale apart.
+        let alike = |a: &[u8], b: &[u8]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 1);
+        let t = draw(0.1, &["#range=0,100", "#range=0,10&scaled=1", "#range=0,100&scaled=1", "", "#scaled=1"]);
+        assert!(alike(&t[0], &t[1]), "a range in physical units draws as the same range stored");
+        assert!(!alike(&t[0], &t[2]), "a stored range read as physical draws otherwise");
+        assert!(alike(&t[3], &t[4]), "a stretch read from the file draws alike in either unit");
+        // Scaled by −1: the stretch read turns round, and so do the greys.
+        let t = draw(-1.0, &["", "#scaled=1", "#dequantize=aef", "#dequantize=aef&scaled=1"]);
+        let px =
+            |tile: &[u8]| tile.get(crate::cache::RAW.len() + 8..).unwrap_or_default().chunks(4).map(<[u8]>::to_vec).collect::<Vec<_>>();
+        let (stored, physical) = (px(&t[0]), px(&t[1]));
+        let painted: Vec<_> = stored.iter().zip(&physical).filter(|(a, _)| a[3] > 0).collect();
+        assert!(painted.len() > 100 && painted.iter().any(|(a, _)| a[0] > 64 && a[0] < 192), "{}", painted.len());
+        for (a, b) in painted {
+            assert!(b[3] > 0 && (i32::from(a[0]) + i32::from(b[0]) - 255).abs() <= 1, "{a:?} and {b:?}");
+        }
+        assert!(t[2] == t[3], "embeddings stay stored");
+        // A scale so large the stretch read passes `f32`'s range: the values that don't are still
+        // drawn, not all black.
+        let t = draw(1e37, &["#scaled=1"]);
+        assert!(px(&t[0]).iter().any(|p| p[3] > 0 && p[0] > 0), "drawn past the stretch's overflow");
     }
 
     #[test]
@@ -5272,7 +5406,17 @@ mod tests {
         red[1] = f32::NAN;
         let tile: Picked = vec![(Arc::new(vec![red].into()), 0), (chunk(20.0), 0), (chunk(30.0), 0)];
         let spots: Vec<Option<(u32, usize)>> = (0..(SIZE * SIZE) as usize).map(|k| if k < 2 { Some((7, k)) } else { None }).collect();
-        let pen = Pen { rgb: true, alpha: None, alpha_max: 255.0, palette: None, invert: false, aef: false, stretch: vec![(0.0, 40.0); 3] };
+        let pen = Pen {
+            rgb: true,
+            alpha: None,
+            alpha_max: 255.0,
+            palette: None,
+            invert: false,
+            aef: false,
+            stretch: vec![(0.0, 40.0); 3],
+            scalings: Vec::new(),
+            nodata: None,
+        };
         let out = paint(&pen, &spots, &[7], &[tile]).unwrap();
         let px = &out[crate::cache::RAW.len() + 8..];
         assert_eq!(&px[..4], &[64, 128, 191, 255]);
@@ -5307,8 +5451,17 @@ mod tests {
         let px = |out: Vec<u8>| out[crate::cache::RAW.len() + 8..crate::cache::RAW.len() + 8 + 12].to_vec();
         // A 16-bit pan band and its 16-bit alpha band: opaque, half, hidden.
         let tile: Picked = vec![(chunk(vec![500.0, 1000.0, 1000.0, 0.0]), 0), (chunk(vec![65535.0, 32768.0, 0.0, 0.0]), 0)];
-        let pen =
-            Pen { rgb: false, alpha: Some(1), alpha_max: 65535.0, palette: None, invert: false, aef: false, stretch: vec![(0.0, 1000.0)] };
+        let pen = Pen {
+            rgb: false,
+            alpha: Some(1),
+            alpha_max: 65535.0,
+            palette: None,
+            invert: false,
+            aef: false,
+            stretch: vec![(0.0, 1000.0)],
+            scalings: Vec::new(),
+            nodata: None,
+        };
         let drawn = |pen: &Pen| px(paint(pen, &spots, &[7], std::slice::from_ref(&tile)).unwrap());
         assert_eq!(drawn(&pen), [128, 128, 128, 255, 255, 255, 255, 128, 0, 0, 0, 0]);
         // 0 as white: the grey the other way round, not its alpha (#2761).
@@ -5317,8 +5470,17 @@ mod tests {
         // A palette image: each value its colour, a transparent one or one past the table nothing.
         let tile: Picked = vec![(chunk(vec![1.0, 2.0, 9.0, 0.0]), 0)];
         let table = vec![[0, 0, 0, 255], [200, 10, 20, 255], [0, 0, 0, 0]];
-        let pen =
-            Pen { rgb: false, alpha: None, alpha_max: 255.0, palette: Some(table), invert: false, aef: false, stretch: vec![(0.0, 255.0)] };
+        let pen = Pen {
+            rgb: false,
+            alpha: None,
+            alpha_max: 255.0,
+            palette: Some(table),
+            invert: false,
+            aef: false,
+            stretch: vec![(0.0, 255.0)],
+            scalings: Vec::new(),
+            nodata: None,
+        };
         let out = px(paint(&pen, &spots, &[7], &[tile]).unwrap());
         assert_eq!(&out[..4], &[200, 10, 20, 255]);
         assert_eq!(&out[4..8], &[0, 0, 0, 0], "a transparent colour");

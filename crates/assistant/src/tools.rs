@@ -560,7 +560,7 @@ pub(crate) struct CommandCompletion {
     said: Said,
 }
 impl CommandCompletion {
-    pub(crate) fn capture(s: &Session) -> Self {
+    pub(crate) fn capture(s: &mut Session) -> Self {
         Self { before: layer_snap(s), said: Said::now(s) }
     }
     /// Retains preparation notices before a wait; unrelated notices during the wait are excluded.
@@ -568,8 +568,9 @@ impl CommandCompletion {
         self.said.earlier_notices = self.said.notices(s);
         self.said.earlier_losses = losses_since(s, &self.said);
     }
-    pub(crate) fn resume(&mut self, s: &Session) {
+    pub(crate) fn resume(&mut self, s: &mut Session) {
         self.before = layer_snap(s);
+        s.settle_notices();
         self.said.mark = s.notice_mark();
         self.said.given = s.losses_given().to_vec();
     }
@@ -626,6 +627,9 @@ fn pending_script_edit(s: &Session, result: &Value) -> bool {
 
 fn pending_edit(s: &Session, id: &str, result: &Value) -> bool {
     result.get("pending").and_then(Value::as_bool) == Some(true)
+        // A raster added now whose overview is still being read (`overviewOf`): the edit and its
+        // Undo step are made, and its pixels landing makes none, so the reply can still be undone.
+        && !result.get("overviewOf").is_some_and(|overview| !overview.is_null())
         && s.registry.get(id).map_or_else(|| id.starts_with(rustgis_engine::plugins::PREFIX), |spec| spec.changes_project())
 }
 
@@ -997,7 +1001,9 @@ struct Said {
 }
 
 impl Said {
-    fn now(s: &Session) -> Self {
+    /// What a frame found before the run is said first, as it isn't the run's.
+    fn now(s: &mut Session) -> Self {
+        s.settle_notices();
         Self { mark: s.notice_mark(), given: s.losses_given().to_vec(), earlier_notices: Vec::new(), earlier_losses: Vec::new() }
     }
     fn notices(&self, s: &Session) -> Vec<String> {
@@ -1280,7 +1286,7 @@ fn search_commands(s: &Session, a: &Value) -> Result<Value, String> {
                 (c.id.to_lowercase(), c.label.to_lowercase(), c.location.to_lowercase(), c.params.to_lowercase());
             let sc = score(&words, &[&id, &label, &loc, &params]);
             (sc > 0).then(|| {
-                (sc, json!({"id": c.id, "label": c.label, "location": c.location, "params": c.params, "changesProject": c.changes_project()}))
+                (sc, json!({"id": c.id, "label": c.label, "location": c.location, "params": s.command_help(c), "changesProject": c.changes_project()}))
             })
         })
         .collect();
@@ -1716,6 +1722,44 @@ pub fn context(s: &Session) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A command's help says how its `path` is read (#4045), in `search_commands` as in
+    /// `info.commands`, and only where `path` names a file here. The search scores the
+    /// description alone: a query of the sentence's words ranks the commands as their own
+    /// descriptions do.
+    #[test]
+    fn a_commands_path_help_is_listed_but_not_searched() {
+        use rustgis_engine::cmd::given_paths::PATH_HELP;
+        let mut s = Session::new(rustgis_engine::Project::default());
+        let found = search_commands(&s, &json!({"query": "layer.addData"})).unwrap();
+        let hit = found["commands"].as_array().unwrap().iter().find(|c| c["id"] == "layer.addData").unwrap();
+        assert!(hit["params"].as_str().unwrap().ends_with(PATH_HELP), "{hit}");
+        let all = s.run("info.commands", &Value::Null).unwrap();
+        let listed = |id: &str| all.as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["params"].as_str().unwrap().to_string();
+        assert!(listed("project.saveAs").ends_with(PATH_HELP));
+        // A bucket prefix, a program, and a command with no path.
+        for id in ["sourcecoop.list", "gp.setGeolibre", "map.zoomFull"] {
+            assert!(!listed(id).contains(PATH_HELP), "{id}");
+        }
+        let query = json!({"query": "home folder saved relative path", "limit": 40});
+        let words = words(&query).unwrap();
+        let mut expected: Vec<(usize, &str)> = s
+            .registry
+            .commands
+            .iter()
+            .filter(|c| !matches!(c.id, "gp.finish" | "info.commands") && s.extensions().blocks(c.id).is_none())
+            .map(|c| {
+                let fields = [c.id, c.label, c.location, c.params].map(str::to_lowercase);
+                (score(&words, &fields.each_ref().map(String::as_str)), c.id)
+            })
+            .filter(|(sc, _)| *sc > 0)
+            .collect();
+        expected.sort_by_key(|h| std::cmp::Reverse(h.0));
+        let found = search_commands(&s, &query).unwrap();
+        let ids: Vec<&str> = found["commands"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        assert_eq!(found["matches"], expected.len());
+        assert_eq!(ids, expected.iter().take(40).map(|h| h.1).collect::<Vec<_>>());
+    }
+
     #[test]
     fn pending_add_url_in_script_run_command_blocks_reply_undo() {
         let mut s = Session::new(rustgis_engine::Project::default());
@@ -1724,6 +1768,21 @@ mod tests {
         assert_eq!(result["ran"][0]["result"]["pending"], true);
         let call = ToolCall { id: "script".into(), name: "run_command".into(), args: json!({"command": "script.run", "params": params}) };
         assert!(pending_call_edit(&s, &call, &result));
+    }
+
+    /// A large GeoTIFF added while its overview is still read (`"pending": true` with the layer
+    /// and `overviewOf`) is an edit already made, with its Undo step: it doesn't block reply undo.
+    #[test]
+    fn a_raster_added_before_its_overview_does_not_block_reply_undo() {
+        let s = Session::new(rustgis_engine::Project::default());
+        let added = json!({"layer": 1, "name": "scene", "width": null, "height": null, "bands": 4, "overviewOf": [125274, 118107], "pending": true});
+        assert!(!pending_edit(&s, "layer.addData", &added));
+        let call = ToolCall {
+            id: "add".into(),
+            name: "run_command".into(),
+            args: json!({"command": "layer.addData", "params": {"path": "scene.tif"}}),
+        };
+        assert!(!pending_call_edit(&s, &call, &added));
     }
 
     #[test]

@@ -449,22 +449,7 @@ pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -
             Weighing::Unchecked(..) => unchecked.push(&l.name),
         }
     }
-    // Clusters edited by hand out of range are drawn with their distance and size held to their
-    // ranges, said, and kept as saved until they are next changed (#882 piece 8c).
-    let clusters_held: Vec<&String> = all
-        .iter()
-        .filter(|l| l.geometry_type() == rustgis_data::GeometryType::Point)
-        .filter(|l| l.aggregation.as_ref().and_then(|a| a.cluster.as_ref()).is_some_and(|c| c.check().is_err()))
-        .map(|l| &l.name)
-        .collect();
     let mut heat_notes = Vec::new();
-    if !clusters_held.is_empty() {
-        heat_notes.push(format!(
-            "{} layer(s) ({}): the clusters' distance or symbol size is out of range, so they are drawn with it held to its range (the next change to the clusters keeps that)",
-            clusters_held.len(),
-            names(&clusters_held)
-        ));
-    }
     if !radius_held.is_empty() {
         heat_notes.push(format!(
             "{} layer(s) ({}): the heat map's radius is out of range, so it is drawn with the radius held to its range (the next change to the heat map keeps that radius)",
@@ -507,6 +492,80 @@ pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -
         .collect()
 }
 
+/// One notice a kind, each a `changed.repaired` loss, for the drawing effects of `layers` not
+/// drawn as saved: a drop shadow or outer glow (#3734), point clusters or displaced points (#882
+/// piece 8c) edited by hand out of range, drawn held to it and kept as saved until next changed,
+/// and a drop shadow or outer glow saved with a raster layer, which casts none.
+pub(crate) fn effect_notices<'a>(
+    layers: impl Iterator<Item = &'a rustgis_map::Layer>,
+) -> Vec<(rustgis_data::loss::LossCode, crate::notice_text::NoticeText)> {
+    let (mut held, mut raster, mut clusters, mut displaced) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut glow_held, mut glow_raster) = (Vec::new(), Vec::new());
+    for l in layers {
+        match l.shadow {
+            Some(_) if l.is_raster() => raster.push(&l.name),
+            Some(sh) if sh.check().is_err() => held.push(&l.name),
+            _ => {}
+        }
+        match l.glow {
+            Some(_) if l.is_raster() => glow_raster.push(&l.name),
+            Some(g) if g.check().is_err() => glow_held.push(&l.name),
+            _ => {}
+        }
+        // Only what is drawn: not under a heat map, nor a displacement under clusters.
+        if l.clusters().is_some_and(|c| c.check().is_err()) {
+            clusters.push(&l.name);
+        }
+        if l.displacement().is_some_and(|d| d.check().is_err()) {
+            displaced.push(&l.name);
+        }
+    }
+    use crate::notice_text::NoticeText;
+    // The count and the names as arguments, so the sentence is translated.
+    let say = |key: &'static str, list: &[&String]| {
+        let text = NoticeText::format(key, [("n", list.len().to_string().into()), ("names", names_text(list))]);
+        (rustgis_data::loss::LossCode::ChangedRepaired, text)
+    };
+    let mut notices = Vec::new();
+    if !held.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): the drop shadow's offset, blur or opacity is out of range, so it is drawn held to its range (the next change to the shadow keeps that)",
+            &held,
+        ));
+    }
+    if !raster.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): a raster layer casts no drop shadow, so the one saved with it isn't drawn (layer.shadow with \"off\": true clears it)",
+            &raster,
+        ));
+    }
+    if !glow_held.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): the outer glow's spread, blur or opacity is out of range, so it is drawn held to its range (the next change to the glow keeps that)",
+            &glow_held,
+        ));
+    }
+    if !glow_raster.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): a raster layer casts no outer glow, so the one saved with it isn't drawn (layer.glow with \"off\": true clears it)",
+            &glow_raster,
+        ));
+    }
+    if !clusters.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): the clusters' distance or symbol size is out of range, so they are drawn with it held to its range (the next change to the clusters keeps that)",
+            &clusters,
+        ));
+    }
+    if !displaced.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): the displacement's distance, ring width, gap or center size is out of range, so it is drawn with them held to their ranges (the next change to the displacement keeps that)",
+            &displaced,
+        ));
+    }
+    notices
+}
+
 /// The layers a notice names; the rest are counted.
 const MAX_NAMED: usize = 3;
 
@@ -516,6 +575,15 @@ fn names(names: &[&String]) -> String {
     match names.len().saturating_sub(MAX_NAMED) {
         0 => shown.join(", "),
         more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// [`names`] as notice text: the names stay literal, and "and N more" is translated.
+fn names_text(list: &[&String]) -> crate::notice_text::NoticeText {
+    let shown = names(list.get(..MAX_NAMED).unwrap_or(list));
+    match list.len().saturating_sub(MAX_NAMED) {
+        0 => shown.into(),
+        more => crate::notice_text::NoticeText::format("{names} and {n} more", [("names", shown.into()), ("n", more.to_string().into())]),
     }
 }
 

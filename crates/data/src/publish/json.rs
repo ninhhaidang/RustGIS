@@ -271,7 +271,8 @@ fn grow(acc: &mut Option<[f64; 4]>, [w, s, e, n]: [f64; 4]) {
 
 /// Keeps the original JSON number type where it says exactly the same decimal value. Geometry
 /// coordinates are held as f64, but an untouched source `1` need not become `1.0`. Decimal text
-/// is compared without rounding through f64; exponent forms match only as identical Numbers.
+/// is compared as the decimal it says, without rounding through f64, in fixed-point or exponent
+/// form alike (`1e16` and `10000000000000000` match).
 fn keep_numbers(out: &mut Json, original: &Json) -> std::result::Result<(), String> {
     crate::progress::check().map_err(|e| e.to_string())?;
     match (out, original) {

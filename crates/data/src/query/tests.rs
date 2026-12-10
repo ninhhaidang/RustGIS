@@ -192,6 +192,22 @@ fn functions() {
 }
 
 #[test]
+fn rounding_to_negative_places_gives_the_whole_number() {
+    // 10^-5 isn't held exactly as a float (1.0000000000000002e-5): dividing by it gave
+    // 99999.99999999999 for round(100000, -5), cut to 99999.
+    assert_eq!(v("round(100000, -5)"), Value::Int(100_000));
+    assert_eq!(v("round(pop, -5)"), Value::Int(2_100_000));
+    assert_eq!(v("round(-150000, -5)"), Value::Int(-200_000));
+    assert_eq!(v("round(1234.5, -1)"), Value::Int(1230));
+    for places in 1..=15u32 {
+        // Below 9e15, past which a whole result is kept as a float.
+        for n in (1..=40i64).map(|k| k * 10i64.pow(places)).take_while(|n| *n < 9_000_000_000_000_000) {
+            assert_eq!(v(&format!("round({n}, -{places})")), Value::Int(n), "round({n}, -{places})");
+        }
+    }
+}
+
+#[test]
 fn errors_name_what_is_wrong() {
     let d = ds();
     let err = |s: &str| parse(s, &d).err().unwrap_or_default();
@@ -997,7 +1013,7 @@ fn text_equality_and_like_preserve_unicode_and_numeric_semantics() {
     d.push(None, vec![Value::Text("München".into()), Value::Text("é".into()), Value::Int(230)]);
     d.push(None, vec![Value::Text("New York".into()), Value::Text("2026-01-01".into()), Value::Null]);
 
-    // Text-to-text equality is case-insensitive ASCII and never parses numbers or dates.
+    // Text-to-text equality ignores letter case and never parses numbers or dates.
     assert_eq!(select("name = 'california'", &d).unwrap(), vec![0]);
     assert_eq!(select("code = '1.0'", &d).unwrap(), vec![1]);
     assert_eq!(select("code = '1'", &d).unwrap(), vec![0]);
@@ -1012,4 +1028,45 @@ fn text_equality_and_like_preserve_unicode_and_numeric_semantics() {
     assert_eq!(select("name LIKE 'MÜ%'", &d).unwrap(), vec![2]);
     assert_eq!(select("pop LIKE '21%'", &d).unwrap(), vec![0]);
     assert_eq!(select("name NOT LIKE '%york%'", &d).unwrap(), vec![0, 1, 2]);
+}
+
+/// `=`, `<>` and `IN` ignore the case of every letter, as `<`, `>`, `BETWEEN` and `LIKE` do, not
+/// only of A to Z: a name kept in capitals with accents matches as it is written elsewhere.
+#[test]
+fn text_equality_ignores_the_case_of_letters_past_ascii() {
+    let mut d = Dataset::new("places", GeometryType::None, vec![Field::new("name", FieldType::Text)]);
+    for n in ["SÃO PAULO", "München", "Île-de-France", "Paris", "ΟΔΟΣ"] {
+        d.push(None, vec![Value::Text(n.into())]);
+    }
+    assert_eq!(select("name = 'São Paulo'", &d).unwrap(), vec![0]);
+    assert_eq!(select("name = 'MÜNCHEN'", &d).unwrap(), vec![1]);
+    assert_eq!(select("name IN ('île-de-france', 'paris')", &d).unwrap(), vec![2, 3]);
+    assert_eq!(select("name <> 'são paulo'", &d).unwrap(), vec![1, 2, 3, 4]);
+    // The rows the order puts neither before nor after the text.
+    assert_eq!(select("name BETWEEN 'são paulo' AND 'são paulo'", &d).unwrap(), vec![0]);
+    assert_eq!(select("name LIKE 'são paulo'", &d).unwrap(), vec![0]);
+    // A final sigma matches in either form: σ as in the middle of a word, or the usual ς.
+    assert_eq!(select("name = 'οδοσ'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name BETWEEN 'οδοσ' AND 'οδοσ'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name = 'οδος'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name IN ('οδος')", &d).unwrap(), vec![4]);
+    assert_eq!(select("name BETWEEN 'οδος' AND 'οδος'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name LIKE 'οδοσ'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name LIKE 'οδος'", &d).unwrap(), vec![4]);
+    assert_eq!(select("name LIKE '%Σ'", &d).unwrap(), vec![4]);
+    // So is a letter variant: ſ is s, as in `CaseFolding.txt`.
+    assert_eq!(select("name = 'ſão paulo'", &d).unwrap(), vec![0]);
+    assert_eq!(select("name LIKE 'ſão%'", &d).unwrap(), vec![0]);
+    // Different letters stay different.
+    assert_eq!(select("name = 'Sao Paulo'", &d).unwrap(), Vec::<usize>::new());
+}
+
+#[test]
+fn whole_digit_rounding_with_long_literals() {
+    let padding = "0".repeat(32_768);
+    assert!(!whole_digits_round(&format!("{padding}9007199254740992.0")));
+    assert!(whole_digits_round(&format!("{padding}9007199254740993.0")));
+    assert!(whole_digits_round("1000000000000000.99"));
+    assert!(!whole_digits_round("1e307"));
+    assert!(whole_digits_round("1.2345678901234567891e19"));
 }

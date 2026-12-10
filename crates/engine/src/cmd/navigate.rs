@@ -1149,7 +1149,7 @@ pub(crate) fn go_to_view(
     pitch: Option<f64>,
 ) -> Result<(), String> {
     let m = s.map();
-    let flat = m.flat();
+    let flat = m.flat().unnoted();
     let lonlat = match center {
         Some(c) => c,
         None => flat.inverse(m.camera.center).ok_or("the view shows no part of the Earth")?,
@@ -1415,7 +1415,7 @@ fn place_at(map: &Map, lonlat: Coord, ground: f64) -> Option<rustgis_map::Camera
     if !(ground.is_finite() && ground > 0.0) {
         return None;
     }
-    let flat = map.flat();
+    let flat = map.flat().unnoted();
     let center = flat.forward_checked(lonlat)?;
     let mut camera = map.camera;
     camera.center = center;

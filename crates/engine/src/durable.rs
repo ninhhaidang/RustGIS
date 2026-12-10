@@ -796,14 +796,14 @@ fn public_address_at(address: &str, depth: usize) -> Kept {
 }
 
 /// A COG address without its look (`…#bands=…`), and the look as written. A reader takes any word
-/// for `dequantize` and `cube`, but a saved look holds only numbers and these keys' own words: any
+/// for `dequantize`, `cube` and `scaled`, but a saved look holds only numbers and these keys' own words: any
 /// other, or a key not named here, stays in the address and goes as any other fragment does.
 pub(crate) fn split_look(address: &str) -> (&str, &str) {
     let file = crate::render::rustgis_tiles::cog::split(address).0;
     let look = address.get(file.len()..).unwrap_or("");
     let plain = look.split(['#', '&']).filter(|kv| !kv.is_empty()).all(|kv| {
         // `Look::parse` has checked that `bands` and `range` are numbers.
-        matches!(kv.split_once('='), Some(("bands" | "range", _) | ("dequantize", "aef" | "none") | ("cube", "0" | "1")))
+        matches!(kv.split_once('='), Some(("bands" | "range", _) | ("dequantize", "aef" | "none") | ("cube" | "scaled", "0" | "1")))
     });
     if plain { (file, look) } else { (address, "") }
 }

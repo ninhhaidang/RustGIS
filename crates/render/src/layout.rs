@@ -1045,6 +1045,7 @@ fn draw_page(
                 fit,
                 show_layer_names,
                 class_labels,
+                hidden_classes,
                 show_counts,
                 subtitle,
                 sizes,
@@ -1090,6 +1091,7 @@ fn draw_page(
                         one_row: *one_row,
                         labels,
                         class_labels,
+                        hidden_classes,
                         counts: show_counts.shown().then(|| Counts {
                             env,
                             streamed: counted.iter().find(|(id, _)| *id == e.id).map_or(&[][..], |(_, c)| c.as_slice()),
@@ -1497,6 +1499,8 @@ fn legend_pin_map() -> Map {
         other_fills: Vec::new(),
         expression: None,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     };
     let kind = || vec![Field::new("kind", FieldType::Text)];
     let mut map = Map::new("Pins");
@@ -1592,6 +1596,7 @@ pub(crate) fn legend_pin_pages() -> Vec<(Layout, Vec<Map>)> {
             fit: rustgis_map::layout::LegendFit::Manual,
             show_layer_names: rustgis_map::layout::LayerNames::Shown,
             class_labels: Default::default(),
+            hidden_classes: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
             sizes: Default::default(),

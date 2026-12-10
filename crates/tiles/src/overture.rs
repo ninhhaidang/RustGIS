@@ -198,6 +198,16 @@ pub fn is_data_file(url: &str) -> bool {
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// The nested columns a type's files are read with by default (#3889): an address's
+/// `address_levels` (where it is), a road segment's and a place's `names.primary` (its name).
+pub fn default_columns(ty: &str) -> &'static [&'static str] {
+    match ty {
+        "address" => &["address_levels"],
+        "segment" | "place" => &["names.primary"],
+        _ => &[],
+    }
+}
+
 /// A layer's name: `Overture building`, numbered when the view takes several files.
 pub fn layer_name(ty: &str, i: usize, n: usize) -> String {
     if n > 1 { format!("Overture {ty} ({}/{n})", i + 1) } else { format!("Overture {ty}") }

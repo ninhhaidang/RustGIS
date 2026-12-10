@@ -3337,6 +3337,37 @@ fn a_legends_layers_expand_to_their_labels() {
     assert!(h.query_by_label("Label of Countries").is_none());
 }
 
+/// Each class of a legend's layer has a box beside its label, ticked while the legend lists the
+/// class: unticking leaves it out and ticking lists it again, one undo step each (#3735).
+#[test]
+fn a_legends_class_box_leaves_the_class_out() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (mut h, li, legend) = countries_open(0, json!({}));
+    let countries = h.state().session.map().layers.iter().find(|l| l.name == "Countries").unwrap();
+    let classes = rustgis_engine::render::layout::class_row_labels(countries);
+    let hidden = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let kind = serde_json::to_value(&h.state().session.project.layouts[li].element(legend).unwrap().kind).unwrap();
+        kind["Legend"]["hidden_classes"]["Countries"].clone()
+    };
+    let tick = |c: &str| format!("List {c} of Countries");
+    let ticked = |h: &egui_kittest::Harness<'_, RustGisApp>, c: &str| {
+        h.get_by_role_and_label(Role::CheckBox, &tick(c)).accesskit_node().toggled() == Some(Toggled::True)
+    };
+    assert!(classes.iter().all(|c| ticked(&h, c)), "every class listed at first");
+    let depth = h.state().session.undo_depth();
+    // Saved in order, whichever goes first.
+    let mut both = vec![classes[0].clone(), classes[1].clone()];
+    both.sort();
+    for (c, left_out) in [(&classes[1], json!([classes[1]])), (&classes[0], json!(both)), (&classes[1], json!([classes[0]]))] {
+        h.get_by_role_and_label(Role::CheckBox, &tick(c)).click();
+        h.run_steps(3);
+        assert_eq!(hidden(&h), left_out, "{c}");
+    }
+    assert_eq!(h.state().session.undo_depth(), depth + 3);
+    assert!(!ticked(&h, &classes[0]) && ticked(&h, &classes[1]));
+}
+
 /// What the box labelled `label` holds.
 fn box_text(h: &egui_kittest::Harness<'_, RustGisApp>, label: &str) -> String {
     use egui_kittest::kittest::Queryable;

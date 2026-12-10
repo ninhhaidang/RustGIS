@@ -11,6 +11,11 @@ pub struct Grid {
     /// measured grid; 0 picks a step from the frame's extent.
     #[serde(default)]
     pub step: f64,
+    /// Between the lines that run across (latitudes, northings), when not the same as `step`,
+    /// which then is the one between the lines that run up (longitudes, eastings): in the same
+    /// units, within the same limits. Left out unless set, so layouts saved before keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_y: Option<f64>,
     pub color: Rgba,
     #[serde(default = "yes")]
     pub labels: bool,
@@ -197,6 +202,7 @@ impl Default for Grid {
     fn default() -> Grid {
         Grid {
             step: 0.0,
+            step_y: None,
             color: Rgba::new(0x40, 0x48, 0x55, 150),
             labels: true,
             style: GridStyle::default(),

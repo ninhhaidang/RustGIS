@@ -20,6 +20,7 @@ pub use file_revision::FileRevision;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gdal;
 pub mod geotiff;
+pub mod grads;
 pub mod grib;
 pub mod hgt;
 mod image_grid;
@@ -159,9 +160,10 @@ fn void_note(voids: u64, total: u64, value: i16) -> Option<String> {
 pub const MAX_ASCII_BYTES: u64 = 1 << 30;
 /// File extensions read as rasters. SRTM height tiles (`.hgt`) and DTED (`.dt0`–`.dt2`) are
 /// read natively ([`hgt`], [`dted`]), on the desktop and in the browser: the last four are
-/// [`ELEVATION_EXTENSIONS`] (a test holds them to it).
+/// [`ELEVATION_EXTENSIONS`] (a test holds them to it). A GrADS descriptor (`.ctl`, [`grads`]) is
+/// read by its path only, as it names a data file beside it.
 pub const READ_EXTENSIONS: &[&str] =
-    &["tif", "tiff", "asc", "png", "jpg", "jpeg", "grb", "grib", "grb2", "grib2", "hgt", "dt0", "dt1", "dt2"];
+    &["tif", "tiff", "asc", "png", "jpg", "jpeg", "grb", "grib", "grb2", "grib2", "ctl", "hgt", "dt0", "dt1", "dt2"];
 /// The extensions of the elevation files read natively: SRTM height tiles and DTED levels 0–2.
 pub const ELEVATION_EXTENSIONS: [&str; 4] = ["hgt", "dt0", "dt1", "dt2"];
 
@@ -690,6 +692,34 @@ pub fn scale_part(data: &mut [f32], s: pam::Scaling, whole: bool, nd: Option<f32
     scale_values(data, s, whole, nd)
 }
 
+/// Why a band's scale and offset aren't applied, if they aren't: its values are indexes (of a
+/// colour table, or classes that are named), the raster has an alpha band (whose range follows the
+/// stored type), or the scale can't be ([`pam::Scaling::refused`]).
+pub(crate) fn unscaled_because(palette: bool, classes: bool, alpha: bool, s: &pam::Scaling) -> Option<&'static str> {
+    if palette {
+        Some("its values are indexes of a colour table")
+    } else if classes {
+        Some("its values are classes, which are named")
+    } else if alpha {
+        Some("the raster has an alpha band, whose range follows the stored type")
+    } else {
+        s.refused()
+    }
+}
+
+/// What says band `i` (from 0) is left as stored, `from` giving it scale `s`, and why.
+pub(crate) fn scale_refused(from: &str, i: usize, s: pam::Scaling, why: &str) -> crate::loss::Note {
+    crate::loss::Note::loss(
+        crate::loss::LossCode::DroppedScale,
+        format!("{from}: band {} isn't scaled ({}), as {why}: its values are as stored", i + 1, s.describe()),
+    )
+}
+
+/// The part of the applied note that says band `i` (from 0) is scaled by `s`, as `from` gives it.
+pub(crate) fn scale_applied(from: &str, i: usize, s: pam::Scaling) -> String {
+    format!("band {} {} ({})", i + 1, s.describe(), from.trim_start_matches("its "))
+}
+
 /// `stats` of a band scaled by `s`, as whole-band statistics for [`BandStats::of_band`] (a
 /// reduced overview's stand-ins): `None` when it counted no value, or when scaling can take a
 /// value in its range off the band (past `f32`'s range, or onto the no-data value `nd`), as the
@@ -942,6 +972,8 @@ pub(crate) const NODATA_WHOLE_CASES: &[(&str, [i64; 4], u64, u64)] = &[
 #[derive(Clone)]
 pub struct Band {
     pub name: String,
+    /// An explicit RGB channel from GDAL band metadata, separate from its description.
+    pub rgb_channel: Option<RgbChannel>,
     pub data: Vec<f32>,
     pub stats: BandStats,
     /// The names of the band's classes, by value, from GDAL's `.aux.xml` sidecar (see
@@ -952,7 +984,41 @@ pub struct Band {
     pub wavelength: Option<f64>,
 }
 
+/// A colour interpretation or literal band name identifying one visible channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RgbChannel {
+    Red,
+    Green,
+    Blue,
+}
+
+impl RgbChannel {
+    /// Recognizes whole colour names, independent of case.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("red") {
+            Some(Self::Red)
+        } else if name.eq_ignore_ascii_case("green") {
+            Some(Self::Green)
+        } else if name.eq_ignore_ascii_case("blue") {
+            Some(Self::Blue)
+        } else {
+            None
+        }
+    }
+}
+
 impl Band {
+    /// Copies the band's description, colour interpretation and wavelength to its counterpart.
+    /// The result has its own pixels and statistics. Callers keep class names separately
+    /// when their operation preserves the classes.
+    pub fn copy_identity_from(&mut self, source: &Self) {
+        let Self { name, rgb_channel, wavelength, data: _, stats: _, classes: _ } = source;
+        self.name.clone_from(name);
+        self.rgb_channel = *rgb_channel;
+        self.wavelength = *wavelength;
+    }
+
     /// The name of the class of value `v`: `None` when `v` isn't a whole number or has no name.
     pub fn class_name(&self, v: f64) -> Option<&str> {
         if v < 0.0 || v.fract() != 0.0 {
@@ -1118,13 +1184,14 @@ pub(crate) fn band_name_of(r: &Raster, band: usize) -> Option<&str> {
 }
 
 /// GDAL's metadata tag (42112) for the bands `bands` of `r`, written as samples in that order:
-/// their names and wavelengths, and the first one's class names. Both GeoTIFF writers take it
-/// from here.
+/// their names, RGB interpretations and wavelengths, and the first band's class names.
+/// Both GeoTIFF writers take it from here.
 pub(crate) fn gdal_metadata_of(r: &Raster, bands: &[usize]) -> Option<String> {
     let names: Vec<Option<&str>> = bands.iter().map(|b| band_name_of(r, *b)).collect();
     let wavelengths: Vec<Option<f64>> = bands.iter().map(|b| r.bands.get(*b).and_then(|b| b.wavelength)).collect();
     let first = bands.first().and_then(|b| r.bands.get(*b)).map_or(&[][..], |b| &b.classes[..]);
-    pam::gdal_metadata(&names, first, &wavelengths)
+    let colours: Vec<_> = bands.iter().map(|b| r.bands.get(*b).and_then(|b| b.rgb_channel)).collect();
+    pam::gdal_metadata(&names, first, &wavelengths, &colours)
 }
 
 /// Text for a TIFF ASCII tag, which holds 7-bit ASCII only: control characters (a NUL would end
@@ -1262,7 +1329,14 @@ impl Raster {
             .into_iter()
             .zip(stats)
             .enumerate()
-            .map(|(i, (data, stats))| Band { name: format!("Band {}", i + 1), stats, data, classes: Vec::new(), wavelength: None })
+            .map(|(i, (data, stats))| Band {
+                name: format!("Band {}", i + 1),
+                stats,
+                data,
+                classes: Vec::new(),
+                wavelength: None,
+                rgb_channel: None,
+            })
             .collect();
         let mut r = Raster {
             name: name.into(),
@@ -1321,13 +1395,19 @@ impl Raster {
         use crate::loss::{LossCode, Note};
         // Each with its code, named by where it came from.
         self.lost.extend(pam.lost.iter().map(|l| l.clone().prefixed(from)));
-        // Names and wavelengths for bands the raster doesn't have have nowhere to go, nor do scales.
+        self.lost.extend(pam.unapplied_colours(&self.color, matches!(self.color, ColorHint::Palette(_)), self.bands.len(), from));
+        // Band metadata for bands the raster doesn't have has nowhere to go.
         let outside_bands = || pam.bands.iter().filter(|b| b.band == 0 || b.band > self.bands.len());
-        let beyond = outside_bands().filter(|b| b.description.is_some() || !b.categories.is_empty() || b.wavelength.is_some()).count();
+        let beyond = outside_bands()
+            .filter(|b| b.description.is_some() || b.rgb_channel().is_some() || !b.categories.is_empty() || b.wavelength.is_some())
+            .count();
         if beyond > 0 {
             self.lost.push(Note::loss(
                 LossCode::DroppedValue,
-                format!("{from}: names or wavelengths for {beyond} band(s) it doesn't have (it has {}) left out", self.bands.len()),
+                format!(
+                    "{from}: names, RGB channels or wavelengths for {beyond} band(s) it doesn't have (it has {}) left out",
+                    self.bands.len()
+                ),
             ));
         }
         let scales_beyond = outside_bands().filter(|b| b.scaling().is_some()).count();
@@ -1405,6 +1485,8 @@ impl Raster {
         let mut unused_tables = 0usize;
         // Worked out before the bands change, as a colour band's take its alpha band's values.
         let (alpha, opaque) = (self.color.alpha(self.bands.len()), alpha_max(&self.data_type));
+        let alpha_band = alpha.as_ref().map(|(index, _)| index + 1);
+        let palette = matches!(self.color, ColorHint::Palette(_));
         let mut measured: Vec<Option<BandStats>> = (0..self.bands.len())
             .map(|i| {
                 let stored = pam.band(i + 1).and_then(|p| p.stats).filter(|_| overview);
@@ -1417,6 +1499,9 @@ impl Raster {
             let p = pam.band(i + 1);
             if let Some(d) = p.and_then(|p| p.description.as_ref()) {
                 band.name = d.clone();
+            }
+            if let Some(p) = p.filter(|p| p.accepts_colour(&self.color, palette, alpha_band)) {
+                band.rgb_channel = p.rgb_channel();
             }
             // A table's names don't replace those the file's own metadata gave.
             if let Some(p) = p.filter(|p| !p.categories.is_empty()) {
@@ -1534,20 +1619,8 @@ impl Raster {
         for (i, given) in pending.into_iter().enumerate().take(n) {
             let Some((scaling, from)) = given else { continue };
             let Some(band) = self.bands.get_mut(i) else { continue };
-            let why = if palette {
-                Some("its values are indexes of a colour table")
-            } else if !band.classes.is_empty() {
-                Some("its values are classes, which are named")
-            } else if alpha.is_some() {
-                Some("the raster has an alpha band, whose range follows the stored type")
-            } else {
-                scaling.refused()
-            };
-            if let Some(why) = why {
-                refused.push(crate::loss::Note::loss(
-                    crate::loss::LossCode::DroppedScale,
-                    format!("{from}: band {} isn't scaled ({}), as {why}: its values are as stored", i + 1, scaling.describe()),
-                ));
+            if let Some(why) = unscaled_because(palette, !band.classes.is_empty(), alpha.is_some(), &scaling) {
+                refused.push(scale_refused(&from, i, scaling, why));
                 continue;
             }
             let counts = scale_values(&mut band.data, scaling, whole, nd);
@@ -1575,7 +1648,7 @@ impl Raster {
             landed += counts.landed;
             overflowed += counts.overflowed;
             underflowed += counts.underflowed;
-            applied.push(format!("band {} {} ({})", i + 1, scaling.describe(), from.trim_start_matches("its ")));
+            applied.push(scale_applied(&from, i, scaling));
             // Its statistics, again: an overview's range, mean and spread from its whole band's,
             // unless scaling took some of its values away.
             let stored = (self.overview.is_some() && counts.removed() == 0).then(|| scaled_stats(&band.stats, scaling, nd)).flatten();
@@ -1935,7 +2008,7 @@ impl Raster {
 
 /// Reads a raster file by path: a picture with a world file beside it placed by it (#2075).
 pub fn read_path(path: &Path) -> Result<Raster> {
-    read_path_placing(path, true)
+    read_path_placing(path, true, None)
 }
 
 /// [`read_path_with`] without the world file beside a picture, or a PDF page's own coordinates:
@@ -1947,8 +2020,20 @@ pub fn read_path_unplaced(path: &Path, subdataset: Option<&str>, crs: Option<&st
     read_path_with_placing(path, subdataset, crs, false)
 }
 
+/// A GeoTIFF's `bytes` (named `file_name`) read as [`read_path`] reads a file with its `.aux.xml`
+/// sidecar `pam` beside it: the sidecar's no-data keeps those pixels out of the rounded count, and
+/// its band names and statistics are applied. For a GeoTIFF taken out of an archive.
+pub fn read_tiff_with_sidecar(file_name: &str, bytes: &[u8], pam: Option<&pam::Pam>) -> Result<Raster> {
+    let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
+    let mut r = geotiff::read_with_pam(std::io::Cursor::new(bytes), name, pam)?;
+    if let Some(p) = pam {
+        r.apply_tiff_pam(p);
+    }
+    Ok(r)
+}
+
 /// [`read_path`], applying a picture's world file when `world` is true.
-fn read_path_placing(path: &Path, world: bool) -> Result<Raster> {
+fn read_path_placing(path: &Path, world: bool, crs: Option<&str>) -> Result<Raster> {
     // A Zarr store is a folder: its first variable.
     #[cfg(not(target_arch = "wasm32"))]
     if zarr::is_store(path) {
@@ -1994,7 +2079,7 @@ fn read_path_placing(path: &Path, world: bool) -> Result<Raster> {
                 return Err(DataError::Format("the ASCII grid is too large to open".into()));
             }
             let text = crate::provenance::read_to_string(path)?;
-            read_ascii(path, &text, &name, sidecar_nodata)?
+            read_ascii(path, &text, &name, sidecar_nodata, crs)?
         }
         // Read message by message, never whole.
         "grb" | "grib" | "grb2" | "grib2" => {
@@ -2013,6 +2098,8 @@ fn read_path_placing(path: &Path, world: bool) -> Result<Raster> {
                 dted::read_file(file_name, meta.len(), source)?
             }
         }
+        // A GrADS descriptor and the data file it names beside it, read a row at a time.
+        "ctl" => grads::read_file(path)?,
         #[cfg(not(target_arch = "wasm32"))]
         _ if gdal::is_gdal_raster_name(&path.to_string_lossy()) => {
             // Converted once to a GeoTIFF in the cache; the layer still names this file.
@@ -2035,7 +2122,7 @@ fn read_path_placing(path: &Path, world: bool) -> Result<Raster> {
         // The second read gives all the first did: the first goes before it, so two aren't held.
         drop(r);
         r = if ext == "asc" {
-            read_ascii(path, &crate::provenance::read_to_string(path)?, &name, nd)?
+            read_ascii(path, &crate::provenance::read_to_string(path)?, &name, nd, crs)?
         } else {
             grib::read_with_nodata(std::io::BufReader::new(crate::provenance::open(path)?), &name, nd)?
         };
@@ -2293,8 +2380,8 @@ fn world_file_agrees(r: &Raster, wf: &world::WorldFile) -> bool {
 }
 
 /// Reads a raster file, with the GDAL choices a raster GDAL reads may have been added with: its
-/// subdataset (a NetCDF variable) and the coordinate system it doesn't say. Other files ignore
-/// them.
+/// subdataset (a NetCDF variable) and the coordinate system it doesn't say. For an ASCII grid,
+/// `crs` takes precedence over its `.prj`. Other files ignore these choices.
 pub fn read_path_with(path: &Path, subdataset: Option<&str>, crs: Option<&str>) -> Result<Raster> {
     read_path_with_placing(path, subdataset, crs, true)
 }
@@ -2317,7 +2404,7 @@ fn read_path_with_placing(path: &Path, subdataset: Option<&str>, crs: Option<&st
         return read_converted(path, &gdal::convert(path, subdataset, crs)?);
     }
     let ignored = elevation_ignores(&path.to_string_lossy(), subdataset, crs);
-    let mut r = read_path_placing(path, world)?;
+    let mut r = read_path_placing(path, world, crs)?;
     r.lost.extend(ignored);
     Ok(r)
 }
@@ -2338,14 +2425,26 @@ fn unused_gps(exif: &[u8]) -> Option<crate::loss::Note> {
 /// system (`"crs"`) says: they hold one band and give their own coordinates, so neither applies,
 /// and the file is read without them. A command may give them, and so may a project saved when
 /// these files went through GDAL. `None` for other files, or when neither is given.
+///
+/// A GrADS descriptor says the same of them: its first variable is read, as WGS 84.
 pub fn elevation_ignores(name: &str, subdataset: Option<&str>, crs: Option<&str>) -> Option<String> {
+    let given = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
+    if grads::is_descriptor_name(name) {
+        const FIRST: &str = "a GrADS descriptor is read at its first variable, level and time";
+        const PLACE: &str = "a GrADS grid is read as WGS 84 longitude/latitude";
+        return match (given(subdataset), given(crs)) {
+            (true, true) => Some(format!("the \"layer\" and \"crs\" given are ignored: {FIRST}, and {PLACE}")),
+            (true, false) => Some(format!("the \"layer\" given is ignored: {FIRST}")),
+            (false, true) => Some(format!("the \"crs\" given is ignored: {PLACE}")),
+            (false, false) => None,
+        };
+    }
     if !is_elevation_name(name) {
         return None;
     }
     // A DTED file naming a datum other than WGS 84 says so as it is read (`dted::read`).
     const PLACE: &str = "give their own coordinates, read as WGS 84 longitude/latitude (a DTED file naming another datum says so)";
     const BAND: &str = "hold one band of heights, with no layers to choose from";
-    let given = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
     Some(match (given(subdataset), given(crs)) {
         (true, true) => format!("the \"layer\" and \"crs\" given are ignored: SRTM and DTED files {BAND}, and {PLACE}"),
         (true, false) => format!("the \"layer\" given is ignored: SRTM and DTED files {BAND}"),
@@ -2687,6 +2786,59 @@ pub fn read_shared_page(file_name: &str, bytes: std::sync::Arc<Vec<u8>>, page: O
     read_bytes_page(file_name, &bytes, page, place)
 }
 
+/// An ASCII grid's file name, without opening it; accepted by both file and byte readers.
+pub fn is_ascii_name(name: &str) -> bool {
+    Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("asc"))
+}
+
+/// [`read_shared_page`], using the caller's coordinate system for an ASCII grid. The original
+/// bytes stay shared, including when an embedded grid is reopened with its saved CRS.
+pub fn read_shared_page_with_crs(
+    file_name: &str,
+    bytes: std::sync::Arc<Vec<u8>>,
+    page: Option<&str>,
+    place: bool,
+    crs: Option<&str>,
+) -> Result<Raster> {
+    if is_ascii_name(file_name) {
+        return read_ascii_bytes(file_name, &bytes, crs);
+    }
+    read_shared_page(file_name, bytes, page, place)
+}
+
+/// Reads ASCII-grid bytes without a sidecar, using the caller's CRS when supplied.
+pub fn read_ascii_bytes(file_name: &str, bytes: &[u8], crs: Option<&str>) -> Result<Raster> {
+    if bytes.len() as u64 > MAX_ASCII_BYTES {
+        return Err(DataError::Format("the ASCII grid is too large to open".into()));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| DataError::Format("not a text file".into()))?;
+    let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
+    let given = crs.map(str::trim).filter(|c| !c.is_empty()).map(ascii_crs).transpose()?;
+    let mut r = ascii::read(text, name, given.as_ref().map(|(crs, _)| *crs))?;
+    if let Some((_, note)) = given {
+        r.lost.extend(note);
+    }
+    Ok(r)
+}
+
+/// An ASCII grid's explicit coordinate system (EPSG code, PROJ text or WKT) and what reading it
+/// approximated, said as the `crs` parameter's.
+fn ascii_crs(text: &str) -> Result<(Crs, Option<crate::loss::Note>)> {
+    let (crs, note) = if text.contains('[') {
+        let (crs, note) = wkt::read_wkt(text).map_err(DataError::Format)?;
+        let note = if crs.is_planetary() { wkt::file_crs_note(text, crs) } else { note };
+        (crs, note)
+    } else {
+        let crs = Crs::parse(text).map_err(DataError::Format)?;
+        // A PROJ definition naming an ellipsoid and no shift to WGS 84 is said, as a WKT's datum is.
+        let note = wkt::typed_crs_note(text, crs).or_else(|| {
+            crs.lacks_datum_shift().then(|| crate::loss::Note::loss(crate::loss::LossCode::ApproximatedDatum, zarr::NO_DATUM_SHIFT))
+        });
+        (crs, note)
+    };
+    Ok((crs, note.map(|n| n.prefixed("crs"))))
+}
+
 /// Reads a raster from a file's name and bytes (a browser upload); a PDF's first page.
 pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<Raster> {
     if is_pdf_name(file_name) {
@@ -2706,28 +2858,48 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<Raster> {
         }
         "tif" | "tiff" => geotiff::read(std::io::Cursor::new(bytes), &name),
         "png" | "jpg" | "jpeg" => read_scan(&name, std::io::Cursor::new(bytes)),
-        "asc" => {
-            let text = std::str::from_utf8(bytes).map_err(|_| DataError::Format("not a text file".into()))?;
-            ascii::read(text, &name, None)
-        }
+        "asc" => read_ascii_bytes(file_name, bytes, None),
         "grb" | "grib" | "grb2" | "grib2" => grib::read_bytes(bytes, &name),
         // An upload keeps its file name, which places an SRTM tile.
         "hgt" => hgt::read(file_name, bytes),
         e if ELEVATION_EXTENSIONS.contains(&e) => dted::read(file_name, bytes),
+        "ctl" => Err(DataError::Format(grads::NEEDS_ITS_DATA.into())),
         other => Err(DataError::Unsupported(format!(".{other}"))),
     }
 }
 
-/// An ASCII grid at `path` (its `text`), in the coordinate system of the `.prj` next to it.
-fn read_ascii(path: &Path, text: &str, name: &str, nodata: Option<f64>) -> Result<Raster> {
-    let (crs, note) = sidecar_crs(path)?;
-    let note = note.map(|n| n.prefixed("the .prj file"));
+/// An ASCII grid at `path`, with an explicit CRS in preference to the `.prj` next to it.
+fn read_ascii(path: &Path, text: &str, name: &str, nodata: Option<f64>, given: Option<&str>) -> Result<Raster> {
+    let mut set_aside = None;
+    let (crs, note) = match given.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(system) => {
+            let (crs, note) = ascii_crs(system)?;
+            // A readable `.prj` naming another system is set aside for the one given: said.
+            set_aside = match sidecar_crs(path) {
+                Ok((Some(prj), _)) if prj != crs => {
+                    Some(format!("the .prj file's coordinate system ({}) is set aside for the one given ({})", prj.label(), crs.label()))
+                }
+                // A `.prj` there that can't be read, or names a system RustGIS doesn't know.
+                Ok((None, Some(_))) | Err(_) => {
+                    Some(format!("the .prj file isn't read: the coordinate system given ({}) is used", crs.label()))
+                }
+                _ => None,
+            }
+            .map(crate::loss::Note::plain);
+            (Some(crs), note)
+        }
+        None => {
+            let (crs, note) = sidecar_crs(path)?;
+            (crs, note.map(|n| n.prefixed("the .prj file")))
+        }
+    };
     // An unreadable definition explains the assumption itself; a missing definition says it is
     // missing. A readable system keeps its other notes, without repeating the planetary body.
     let mut r = ascii::read_with_nodata(text, name, crs, nodata, note.as_ref().map(crate::loss::Note::as_str).filter(|_| crs.is_none()))?;
     if crs.is_some() {
         r.lost.extend(note);
     }
+    r.lost.extend(set_aside);
     Ok(r)
 }
 
@@ -3423,7 +3595,8 @@ pub(crate) mod tests {
         assert!(
             one.lost.iter().any(|note| {
                 note.loss == Some(crate::loss::LossCode::DroppedValue)
-                    && note.text == "its .aux.xml sidecar: names or wavelengths for 1 band(s) it doesn't have (it has 1) left out"
+                    && note.text
+                        == "its .aux.xml sidecar: names, RGB channels or wavelengths for 1 band(s) it doesn't have (it has 1) left out"
             }),
             "{:?}",
             one.lost
@@ -3807,6 +3980,27 @@ pub(crate) mod tests {
         let error = pixels.check_original_file(&cache).unwrap_err();
         assert!(error.contains("no verified original file revision"), "{error}");
         assert!(!error.contains("file changed"), "{error}");
+    }
+
+    #[test]
+    fn sidecar_colour_overrides_an_embedded_rgb_role() {
+        let transform = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let embedded =
+            pam::parse_gdal_metadata(r#"<GDALMetadata><Item name="COLORINTERP" sample="0" role="colorinterp">Red</Item></GDALMetadata>"#)
+                .unwrap();
+        for (record, expected, loss) in [
+            ("<ColorInterp>Gray</ColorInterp>", None, false),
+            ("<Description>NIR</Description>", Some(RgbChannel::Red), false),
+            ("<ColorInterp>Alpha</ColorInterp>", Some(RgbChannel::Red), true),
+        ] {
+            let mut raster =
+                Raster::new("sidecar", 2, 2, vec![vec![40.0; 4]; 3], transform, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+            raster.apply_pam(&embedded, pam::GDAL_METADATA);
+            let sidecar = pam::parse(&format!(r#"<PAMDataset><PAMRasterBand band="1">{record}</PAMRasterBand></PAMDataset>"#)).unwrap();
+            raster.apply_tiff_pam(&sidecar);
+            assert_eq!(raster.bands[0].rgb_channel, expected, "the accepted sidecar Gray clears an embedded RGB interpretation");
+            assert_eq!(raster.lost.iter().any(|n| n.loss == Some(crate::loss::LossCode::DroppedValue)), loss);
+        }
     }
 }
 

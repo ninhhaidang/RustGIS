@@ -85,26 +85,44 @@ need them again when reopened. User notes, feature data and opaque content are p
 Review addresses and preserved content before sharing a file; see
 [Sharing projects and generated items](https://github.com/opengeos/RustGIS/blob/main/SECURITY.md#sharing-projects-and-generated-items)
 for the supported scope.
-A cloud-optimised GeoTIFF's look in its address (`#bands=…`, `#range=…`, `#dequantize=aef`, a data
-cube's fixed range too) is saved; any other `#` part isn't.
+A cloud-optimised GeoTIFF's look in its address (`#bands=…`, `#range=…`, `#dequantize=aef`,
+`#scaled=1`, a data cube's fixed range too) is saved; any other `#` part isn't.
 
 ### Autosave and recovery
 
-The desktop app keeps a recovery copy of unsaved work. While the project has changes that aren't
-saved, it writes a copy every few minutes (5 by default), and only when something changed since
-the last one. Choose how often, or turn it off, in **Settings › Autosave**
+Desktop autosave keeps unsaved work. When it needs a full recovery copy, it writes one in the
+background and updates it every few minutes while edits continue (5 by default). Choose how
+often, or turn it off, in **Settings › Autosave**
 (`ui.autosave={"minutes": 10}`; `0` is off). The copy is written in the background, so a large
 project doesn't hold up the app. It removes recognized layer credentials, as a saved project
 does. It is kept in the `recovery` folder of the app's
 [data folder](../installation.md#settings-data-and-cache-folders), not beside your project.
 Saving, opening or starting another project, and choosing **Don't Save** when you quit remove it.
 
-If RustGIS crashes, is closed by the system or loses power, the next launch asks **Recover unsaved
-work?** and says how old the copy is.
+The first edit after opening or saving a project starts recovery right away. For a saved
+desktop project, RustGIS can use the project file itself and keep just the changes. This lets
+it restore edits even when it cannot make a full recovery copy. If the file has changed or
+can't be opened, **Restore** uses the last autosave if one is available. Changes made after
+that autosave are missing, and RustGIS says so. The project opens with **(recovered)** in its
+name. **Save** asks where to write it. If no autosave is available,
+the dialog offers **Discard** and **Later**. While you're still editing, RustGIS can switch
+to a full recovery copy if it sees that the original file is no longer available.
 
-- **Recover** opens the work unsaved, under its file's name, so **Save** writes it back to that
-  file. RustGIS warns you if the file was changed after the copy was made. A project that was never
-  saved stays untitled, and **Save** asks where to write it.
+When RustGIS needs a recovery copy, it keeps a record of the changes since that copy. After a
+crash it can restore changes up to the last one written to disk. The record holds no passwords.
+Saving clears it.
+
+If RustGIS crashes, is closed by the system or loses power, the next launch asks **Restore unsaved
+changes?**
+
+- **Restore** opens the work unsaved. **Save** writes it back to its project file when Restore
+  keeps that file. A separate recovered copy or a project that was never saved has no file,
+  so **Save** asks where to write it. **Cancel** while it restores keeps what is back so far,
+  and **Undo** steps back through the restored changes. If some changes can't be restored,
+  do the step RustGIS names, and any after it, again. If it names no step, do your last
+  changes again. **Messages** says why, such as a step that used a password or other private
+  detail, or read or wrote outside the project.
+  Copies skipped because they are damaged or need a newer version stay on disk.
 - **Discard** deletes the copy.
 - **Later** keeps the copy for the next launch.
 
@@ -347,8 +365,28 @@ Each layer keeps its look:
   their symbols, RustGIS with the first's: the notes say how many such features the layer has. A
   rule whose filter can't be read on the layer is left out, noted by its label; when none can be,
   or there are more than 200 rules, or they are too long for one expression, every feature is
-  drawn with the first rule's symbol, noted. Point cluster, displacement and
-  other renderers that wrap one are drawn by the one inside. The 2.5D renderer becomes an
+  drawn with the first rule's symbol, noted. The inverted polygon and merged feature renderers
+  are drawn by the renderer inside them, noted. The point cluster renderer becomes
+  [clusters](cartography.md#layer-effects) on a point layer and the point displacement renderer
+  [displacement](cartography.md#layer-effects), each drawing its points with the renderer inside
+  it: its distance in millimetres, points, pixels or inches as points, held to 1 to 200 (one in
+  map units or metres, which RustGIS can't group by, as QGIS's default 3 mm, noted); a cluster's
+  symbol as the circle (its first simple marker's size, fill and outline colour) and the number
+  written on it (a font marker writing `@cluster_size`, in its colour, at four fifths of the
+  circle as QGIS's default symbol does); a displacement's placement (ring, concentric rings or
+  grid), its ring's colour (none where it is clear) and width, the room added to the ring, and its
+  centre symbol's fill, outline and size, a circle (a clear one draws nothing and keeps its
+  room, as in QGIS; one with no simple marker is drawn empty, its room kept). Other symbol
+  layers, settings set by expressions (drawn with their fixed values), shapes other than a
+  circle and a displacement's labels beside each displaced point (the layer's own labels stay
+  at each point's place) are noted. Points of
+  a category or range switched off in QGIS, and the rest where no category or rule draws it, are
+  left out of the clusters and the displacement, as QGIS groups only what it draws (a project
+  keeping them requires `classes-switched-off`, which an older RustGIS refuses). A layer
+  that isn't of points, or a raster, draws neither, noted, and either style takes the place of a
+  layer's heat map, clusters or displacement of another kind, noted, as does one replacing a
+  layer's own settings of its kind with different ones. Inside another of them, only the outer
+  one is drawn, noted. The 2.5D renderer becomes an
   [extrusion](cartography.md#layer-effects): the roofs' colour as the fill, raised by its height
   (a number above 0, a field, or a field times a number above 0, in the layer's units and
   converted to metres; features whose field holds no number above 0 lie flat, counted, or for a
@@ -386,12 +424,16 @@ Each layer keeps its look:
   file of their own, relative to the project's folder or, in a style, to the style's; an SVG in its
   layer's fill, outline and outline width where it takes them, as `param(fill)`), on points
   (anchored where QGIS anchors them) and along lines; a marker symbol of several layers, or one
-  shifted, turned or anchored off its centre, as a point's marks; a marker angle taken from a
+  shifted, turned or anchored off its centre, as a point's marks (their rendering passes as their
+  levels in symbol levels; a lone marker at a pass above 0 kept as a mark, so it keeps its
+  level, unless an expression sets its colours and it turns as the layer's markers do: then it
+  is the plain marker, at level 0, and the import says so); a marker angle taken from a
   field (`"field"` or `- "field"`) as the layer's rotation field; a fill symbol of several layers
   as stacked fills, its brush patterns (horizontal, vertical, diagonal, cross) and line pattern
   fills as hatch lines, point pattern fills as markers on their grid, gradient and shapeburst
   fills with their colours or colour ramp, and the fills not drawn yet (dense brushes, SVG, raster
-  and random fills as a tint of their colour).
+  and random fills as a tint of their colour). A polygon layer's stacked fills in symbol levels
+  are drawn a feature at a time, noted.
 - **Layer settings**: opacity, blending, visibility range, filter (subset string), and the
   reference scale.
 - **Diagrams**: pie charts as pie [diagrams](cartography.md#diagrams), their slices in QGIS's order and
@@ -622,6 +664,40 @@ such as **Tools**, **Symbology**, **Labeling**, **Format** and **AI Assistant** 
 tabs: select a tab to bring it forward, or its × to close it. Right-click a tab to close it,
 the other panes or all panes; an overflow menu lists tabs that do not fit.
 
+### A pane in a window of its own
+
+**Detach**, in a tab's right-click menu, moves that pane to a window of its own, for a second
+monitor: a system window on the desktop, a window inside the app in the browser. Its tab closes in
+the right pane, and with no other tab open the map takes the room. Several panes can be out at
+once, each in its own window. It is the same pane, not a copy: a symbology change made in its
+window shows on the map at once. **Attach**, at the top of the window, or closing the window, puts
+the pane back as a tab, at the place its tab had when it left (last, after a restart). With
+several panes out, the place is counted among the tabs open when each left, so panes put back
+one by one can come back in another order. Closing the pane (its command, or `ui.pane.window`,
+with `{"close": true}`) closes its window, with no tab. The tab strip's **Close**, **Close
+Others**, **Close All** and the × at its end close tabs: a pane in its window stays out, and
+closes with its window. `ui.pane.window` does either:
+`{"pane": "Symbology", "detached": true}` or `false`, and without `"detached"` the other of the
+two. The panes that go to a window are **AI Assistant** (`Assistant`), **Symbology**,
+**Labeling**, **Tools** (`Geoprocessing`), **Layer Properties** (`LayerProperties`),
+**History**, **Bookmarks**, **SQL** (`Sql`), **Notebook**, **Report**, **Presentation**,
+**Infographics**, **Shared Items** (`Shares`), **Tasks**, **Workflow Manager** (`Jobs`),
+**Profile**, **Diagnostic Monitor** (`Diagnostics`) and **Messages** (`DiagnosticLog`). The ones
+that follow the map's tools or a choice made in the main window (Annotate, Editing, Data Design,
+Directions, Workflows, Web Data, Format, Time Series, Script, which has its own window, and a
+plugin's panel) stay in the right pane.
+
+Opening a pane that is in its window, from the ribbon or Command Search, brings its window forward
+instead of opening a tab, even with no layer selected for Symbology, Labeling or Layer Properties.
+A saved pane set gives no tab to a pane that is in its window. Turning the AI Assistant extension
+off closes its window. While the File menu is open, the pane windows are hidden, as the right
+pane is. In the desktop window the shortcuts with Ctrl (⌘) work as in the app and
+other keys stay in the window. A modal dialog, a question or the command search comes up in the
+main window, which comes forward; the pane's window waits, greyed, and says why. Which panes are
+out, and where each desktop window was and how large, are kept in your settings, not in the
+project, and come back the next time RustGIS starts; a window whose place is off every monitor
+opens over the main window. The touch interface has no pane windows.
+
 Right-click a map or layout tab (or its entry in Browser) to **Rename**, **Duplicate**,
 **Move Up**, **Move Down** or **Delete** it. The map's entry at the top of the Layers pane has
 the same menu. A map's menu also pastes copied layers onto it and, for the map in view, has
@@ -713,9 +789,29 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
 
 ## Views and tools
 
-- **Side by Side** shows a second project map beside the active one (add another map first);
+- **Side by Side** shows a second project map beside the active one (add another map first), or
+  in its window if you left it there (see **Detach** below);
   **Link Views** keeps maps at the same place and scale, and **Link Cursors** marks the
   pointer's place on the other map.
+- **Detach**, at the top right of the second map, moves it to a window of its own, for a second
+  monitor: a system window on the desktop, a window inside the app in the browser. The active map
+  then has the whole view. It is the same second map, drawn as beside the active one: read-only,
+  following **Link Views**, with the **Link Cursors** mark. You can't pan, zoom or turn it in its
+  window; a 3D view is not offered there. **Attach**, at the top right of the window, or closing
+  the window, puts it back beside the active one. `ui.splitView {"window": true}` (with `"map"`
+  to pick the map) shows the second map in its window, and `{"window": false}` beside the active
+  one. With neither `"window"` nor `"map"`, `ui.splitView` turns the side-by-side view on or off;
+  `{"map": …}` alone shows that map and leaves the view on. Neither moves the second map: it stays
+  beside the active one or in its window, as it was. That place is kept, but not which map: turned
+  on again with neither, the view shows the first map in the project's list other than the active
+  one, not necessarily the one shown before.
+  With `"window"`, the active map is refused as the second one. Turned off while in its window,
+  the second map goes back to its window the next time it is shown, also after a restart.
+  While the File menu is open, the window is hidden. Whether the second map is in its window, and
+  where that desktop window was and how large, are kept in your settings, not in the project; a
+  window whose place is off every monitor opens over the main window. Showing the second map again,
+  or another one, while it is in its window brings the window forward. The touch interface has no
+  such window, nor its Detach.
 - **Browser View** shows the project's maps, layouts, tables, styles, tasks, models, folders and
   offline areas as cards (double-click to open); **Item Pop-ups** add hover details.
 - **Pane Sets** (View › Workspace) save the left pane, open right-hand pane tabs, active pane
@@ -804,6 +900,14 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
 - **Profile**: elevation profiles along clicked points or selected lines, auto-completed to the
   raster's edge, or across a line (a cross section), with gain, loss and a chart.
 - **Infographics** (Home tab) summarise what's in view: counts, totals and top categories.
+  **Chart this layer…** on a layer's card makes a bar chart of that layer: a bar per value of a
+  field, counting its features or taking the sum, mean, minimum or maximum of a numeric field,
+  over the **Whole layer** or only the features **In view**. A chart shows up to ten bars, the
+  largest first; with more values than that, the tenth is one **Other** bar for the rest. A chart
+  belongs to its map: it stays in the pane's Charts section while that map moves, hides while
+  another map is shown, and goes when its own close button removes it or another project opens;
+  **Edit chart** changes one. They aren't saved with the project (`info.chart` reads one
+  chart's bars).
 - **Offline**: Download Map takes the data in view into an offline area; open it to edit, then
   Sync sends changed, new and deleted features back and refreshes it. A feature changed in the
   map since the last sync and also edited or deleted offline takes the offline version, with a

@@ -76,6 +76,8 @@ pub struct ShpSource {
     /// The `.shp`'s and the `.dbf`'s versions as opened
     /// ([`FeatureSource::same_as_opened`]).
     stamps: [Option<Stamp>; 2],
+    /// The guard it was opened under, checked again at each read ([`crate::open_guard::Kept`]).
+    guard: crate::open_guard::Kept,
 }
 
 /// What a file's metadata says of its version ([`FeatureSource::same_as_opened`]): its size and
@@ -293,7 +295,8 @@ impl ShpSource {
         }
         // Points too: each record's own type is read, whatever the header says.
         let boxes = AtomicU8::new(BOXES_UNKNOWN);
-        Ok(ShpSource { info, shp: path.to_path_buf(), dbf, index, table, encoding, reproject, boxes, stamps })
+        let guard = crate::open_guard::Kept::now();
+        Ok(ShpSource { info, shp: path.to_path_buf(), dbf, index, table, encoding, reproject, boxes, stamps, guard })
     }
 }
 
@@ -370,6 +373,7 @@ impl ShpSource {
         if let Some(check) = check_workspace {
             check(fixed(BUFFER, BUFFER))?;
         }
+        self.guard.check(&self.shp)?;
         let mut shp = Cursor::open(&self.shp)?;
         let mut dbf = Cursor::open(&self.dbf)?;
         let buffered = fixed(shp.f.capacity(), dbf.f.capacity());
@@ -561,6 +565,7 @@ impl FeatureSource for ShpSource {
             return Ok(Batch { complete: super::stride(0, limit) == 1, ..Batch::default() });
         }
         let bounds = extent.map(|e| [e.min_x as f32, e.min_y as f32, e.max_x as f32, e.max_y as f32]);
+        self.guard.check(&self.shp)?;
         let mut shp = Cursor::open(&self.shp)?;
         let mut dbf = Cursor::open(&self.dbf)?;
         let mut buf = Vec::new();
@@ -700,6 +705,7 @@ impl FeatureSource for ShpSource {
     /// Both files opened as a read opens them, so one gone gives a read's error, then their
     /// versions ([`Stamp`]) compared with those at opening.
     fn same_as_opened(&self) -> Result<bool> {
+        self.guard.check(&self.shp)?;
         drop(crate::provenance::open(&self.shp)?);
         drop(crate::provenance::open(&self.dbf)?);
         let now = [Stamp::of(&self.shp), Stamp::of(&self.dbf)];

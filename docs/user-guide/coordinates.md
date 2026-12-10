@@ -1,0 +1,171 @@
+# Coordinate Systems and Accuracy
+
+This page describes how RustGIS keeps coordinates, converts them between coordinate systems,
+reads the edges between vertices and measures. Each section links to the pages with the full
+detail. Where RustGIS assumes a coordinate system, drops something, or approximates a datum or a
+transformation, it says so with a [loss code](loss-codes.md); what it can't detect is listed under
+[What isn't kept yet](#what-isnt-kept-yet).
+
+## What it's suited for today
+
+RustGIS is a young project and hasn't reached 1.0, so some of what this page describes will still
+change. Its coordinates are kept as the file gives them, transformations follow PROJ, and
+measurements on the ellipsoid agree with GeographicLib to well under a millimetre. That makes it a
+sound tool for mapping and cartography, for analysis at the scale of a city, region or country,
+and for moving data between formats, where an error of a metre or less is invisible.
+
+It isn't yet a tool for survey-grade work. Positions that must hold to the centimetre need checking
+against a reference before you rely on them. That includes cadastral boundaries, engineering
+layouts, GNSS observations in a frame that moves with the ground, and anything that depends on
+heights. The limits below are the reason, and RustGIS says when it meets one: the app shows a
+notice for each, and on the command line `rustgis-cli run --strict` stops after the first command
+that reports a loss you haven't allowed ([Command line](../cli.md#strict-runs)). Keeping your source files as
+the record, rather than a RustGIS export, also keeps those uses open.
+
+## Where coordinates are kept
+
+A feature layer keeps the coordinates its file gives, in the file's own coordinate system: a
+Shapefile's `.prj`, or the system a GeoPackage, GeoParquet or FlatGeobuf file declares. They
+aren't converted when the file is read, except for a system RustGIS can't read through GDAL,
+which is converted to WGS 84 with a notice. A saved project stores the same coordinates with their
+system beside them. Rasters keep their own system too.
+
+A layer is held in WGS 84 longitude/latitude when:
+
+- its file gives no coordinate system, and the format's rule is to assume longitude/latitude (a
+  notice with [`assumed.crs`](loss-codes.md#assumed.crs) says so);
+- it is a new layer drawn by hand, made by a plugin, or made by a tool that works in
+  longitude/latitude (most tools do; see [Analysis](analysis.md));
+- it comes from a project saved by a release before layers kept their own systems.
+
+A project can have a coordinate system of its own. New empty layers from **Layer Templates**, and
+the results of tools that work in longitude/latitude, are then held in it instead, and exports of a
+layer with no system of its own write in it ([Maps](maps.md#the-projects-coordinate-system)).
+
+[Define Projection](data-formats.md#define-projection) keeps a layer's coordinate numbers and
+changes the system they are read in, so the layer moves to where those numbers belong.
+
+## Coordinate system definitions
+
+A system named by an EPSG or Esri code takes its definition from the catalog bundled with
+[terrio-crs](https://github.com/opengeos/terrio): the EPSG dataset v13.102, through PROJ 9.9.0's
+database. A file's WKT that RustGIS identifies with an EPSG code (by its `AUTHORITY`, or the code a
+GeoPackage, FlatGeobuf or File Geodatabase gives beside it, when the two agree) is read and saved
+as that code. A system a file defines only in WKT keeps that WKT, and a project saves it with the
+layer. A few codes PROJ 9.9.0 dropped or can't compute keep the definitions earlier releases read
+them by; [Data](data.md) lists them.
+
+## Transformations between systems
+
+Transformations are computed by terrio-crs as PROJ 9.9.0 computes them:
+
+- **Drawing.** On a map in a coordinate system made for one area (a UTM zone, a national grid),
+  a layer in that system is drawn as it is, and one in another system by the transformation for
+  that pair of systems, or through WGS 84 where the pair has none. On Web Mercator, the globe and
+  the world projections, layers are drawn through WGS 84 longitude/latitude.
+- **Analysis.** A tool that works in its first input's system (see below) converts its other
+  inputs into that system by the transformation for the pair. A tool that works in
+  longitude/latitude converts each input through its system's transformation to WGS 84.
+- **Rasters.** Project Raster shifts datums through each system's transformation to WGS 84.
+- **Exports** to GeoPackage, Shapefile, FlatGeobuf and GeoParquet write a layer in its own system
+  unless you choose another ([Sharing](sharing.md)).
+
+Between two datums other than WGS 84, going through WGS 84 can differ from the transformation for
+the pair by decimetres or more, because each step uses the best transformation it has on its own.
+
+## Datum grids
+
+The most accurate transformation between two datums often needs a grid file (NTv2, NADCON or
+PROJ's GeoTIFF grids). RustGIS uses a grid when it is installed. **Settings › Datum Grids**
+downloads the grids PROJ publishes; it is off by default. Without the grid, RustGIS uses the next
+transformation PROJ lists and says so once, with
+[`approximated.transformation`](loss-codes.md#approximated.transformation): for NAD27 without its
+grid, positions can be off by up to about 10 m. See [Maps](maps.md) for where grids are read from,
+and when a layer opened before its grid arrived follows it.
+
+A grid named in a file's own definition (a WKT `BOUNDCRS`, or GDAL's `PROJ4_GRIDS` or
+`+nadgrids`) isn't applied today. When the system has an EPSG or Esri code with its own shift to
+WGS 84, that shift is used instead; otherwise the system is read without one. Either way a notice
+names the grid, with `approximated.transformation`.
+
+## Which system a tool works in
+
+Most tools work in longitude/latitude. The tools [Analysis](analysis.md) lists (the overlays,
+selection and joins by location, Buffer, Simplify, Near, Points Along Lines, interpolation and a
+few others) work in their first input's system instead when it is a projected system made for one
+area, such as a UTM zone or a national grid. Web Mercator and the world projections are worked on
+in longitude/latitude.
+
+## How an edge between two vertices is read
+
+An edge is the line between two vertices. Where it runs depends on the operation:
+
+| Operation | The edge runs |
+| --- | --- |
+| Drawing on a flat map | Straight in the map's projection |
+| A tool working in a projected system: overlays, joins, Buffer, topology checks | Straight in that system |
+| A tool working in longitude/latitude: overlays, joins, topology checks | Straight on the Web Mercator map (a rhumb line); beyond 85.05°, straight in longitude and latitude |
+| Buffer in longitude/latitude | Straight in an azimuthal equidistant projection centred on the feature, close to the shortest path on the ellipsoid (a long feature is buffered in stretches along it) |
+| Areas, lengths and perimeters: Measure, `$area` and `$length`, Calculate Geometry Attributes, Mensuration; Points Along Lines in longitude/latitude | Along the shortest path on the WGS 84 ellipsoid |
+| The 3D globe | Along the great circle between its ends |
+| Tabulate Intersection's percentages and shares | Straight on the Web Mercator map, as the overlay cuts |
+
+So for a layer worked on in longitude/latitude, the shape an overlay cuts can differ from the
+shape that is measured. The gap grows with the square of an edge's length: at 48° latitude, the
+middle of an east–west edge straight on Web Mercator lies about 20 cm from the shortest path for a
+3 km edge, 2 m for a 10 km one and 220 m for a 100 km one. For long edges, keep the data in a
+projected system for the area, or add vertices first.
+
+## Measurements
+
+Areas, lengths, perimeters and distances on the Earth are measured on the WGS 84 ellipsoid, by
+Karney's geodesic algorithms, through geographiclib-rs, a port of GeographicLib's. Measure, `$area`
+and `$length`, the attribute table's Calculate Geometry, Mensuration, Spatial Join's largest
+overlap and the network tools agree for the same feature. The Calculate Geometry Attributes tool
+does too, except for a ring that winds around a pole, which it measures as the smaller polar cap
+where the others measure the region the ring traces. A ring through both poles bounds no single
+region, so Calculate Geometry, Calculate Geometry Attributes and Spatial Join's largest overlap
+refuse it ([Analysis](analysis.md#geoprocessing-tools)).
+
+The exceptions:
+
+- another body, such as the Moon or Mars, is measured on its sphere;
+- radius selections and the Neighborhood Explorer use a local Mercator distance;
+- the drawing tools' boxes, circles and traverses are in Web Mercator grid metres
+  ([Editing](editing.md));
+- Tabulate Intersection's percentages and shares compare areas as the map draws them.
+
+## Distances and tolerances
+
+When a tool works in a projected system, a distance it takes in metres (Buffer, Simplify's
+tolerance, Points Along Lines' spacing, Near, and the search distances of selections and joins) is
+measured flat in that system's unit. A flat metre isn't quite a metre on the ground: in a UTM zone
+it runs from 1.0004 m on the central meridian to about 0.999 m at the zone's edges at the equator.
+In longitude/latitude, the same tools measure on the ellipsoid. [Analysis](analysis.md) gives each
+tool's rule.
+
+## What isn't kept yet
+
+These are known limits. Where RustGIS can tell one applies, it says so:
+
+- **Heights and measures.** Z and M values of vector coordinates are dropped on import
+  ([`dropped.zm`](loss-codes.md#dropped.zm)); city models keep heights as fields. There are no
+  vertical or compound coordinate systems yet (a compound system is read by its horizontal part),
+  so heights that are kept carry no vertical datum.
+- **Coordinate epochs.** In a system that moves with the ground (ITRF, a WGS 84 realisation), the
+  date the coordinates are valid at isn't kept, so positions are read as if the system didn't
+  change over time. GeoParquet and GeoPackage files that give an epoch say so
+  ([`dropped.epoch`](loss-codes.md#dropped.epoch)); an epoch in other formats isn't detected.
+- **Datums with no known transformation** to WGS 84 are read as WGS 84, possibly a few hundred
+  metres off ([`approximated.datum`](loss-codes.md#approximated.datum)).
+- **Which transformation was used** isn't recorded with a layer, and a project doesn't record the
+  catalog version its systems were defined by. Nothing says so.
+
+## Saved projects
+
+A project saves each layer's coordinates in the system it holds them in, with that system's
+definition beside them. A project with a layer held in a system other than longitude/latitude
+needs a release that reads them: an older one refuses it, naming `native-coordinates`, rather than
+read its coordinates as degrees ([Workspace](workspace.md#projects)). A project saved by an earlier
+release keeps the definition it saved for a layer in an Esri code, so that layer is placed as it
+was then.

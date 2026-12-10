@@ -40,6 +40,8 @@ fn add_roads(map: &mut Map) {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
     }
 }
@@ -139,6 +141,7 @@ fn the_size_a_legend_is_asked_for_follows_its_names() {
             one_row: false,
             labels: &NO_LABELS,
             class_labels: &NO_CLASS_LABELS,
+            hidden_classes: &rustgis_map::layout::HiddenClasses::NONE,
             show_counts: false,
             sizes: Default::default(),
             patch: (16.0, 9.0),

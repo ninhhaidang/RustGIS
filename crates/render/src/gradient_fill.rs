@@ -108,7 +108,19 @@ pub(crate) fn draw(
             let ramp = fills::ramp(color, color2, stops, discrete);
             let burst =
                 Burst { ramp: &ramp, distance: distance.map(|d| d * ppp), blur: f32::from(blur) * ppp, outer_only: edges.is_some() };
-            shapeburst(pm.pixels(), part, edges.as_ref().unwrap_or(path), &burst);
+            let edges = edges.as_ref().unwrap_or(path);
+            let pad = pm.pad();
+            if pad.is_none() {
+                shapeburst(pm.pixels(), part, edges, &burst);
+                return true;
+            }
+            // On a padded canvas (a layer casting a drop shadow), moved onto its map.
+            let (dx, dy) = (pad.left as f32, pad.top as f32);
+            let onto = Transform::from_translate(dx, dy);
+            if let (Some(path), Some(edges)) = (path.clone().transform(onto), edges.clone().transform(onto)) {
+                let clip = part.clip.and_then(|c| Rect::from_ltrb(c.left() + dx, c.top() + dy, c.right() + dx, c.bottom() + dy));
+                shapeburst(pm.pixels(), &Part { path: &path, clip, ..*part }, &edges, &burst);
+            }
             true
         }
         _ => false,
@@ -513,8 +525,8 @@ fn edt_1d(f: &[f32], out: &mut [f32], v: &mut [usize], z: &mut [f32]) {
 }
 
 /// Blurs `s` (a `w` × `h` grid) about `radius` cells wide: three box blurs each way, close to a
-/// Gaussian.
-fn blur(s: &mut [f32], w: usize, h: usize, radius: usize) {
+/// Gaussian. Also a layer's drop shadow's ([`crate::shadow`]).
+pub(crate) fn blur(s: &mut [f32], w: usize, h: usize, radius: usize) {
     if s.len() != w * h {
         return;
     }

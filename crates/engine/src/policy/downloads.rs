@@ -494,7 +494,7 @@ impl Session {
                 || (key == "url" && ranged_claim(&claim.params).is_some_and(|u| value.as_str() == Some(u.as_str())))
                 // How an ArcGIS service draws the layer, read by the app from its description
                 // while reading its features (#2080).
-                || (key == "drawingInfo" && value.is_object() && claim.params.get("service").and_then(Value::as_bool) == Some(true));
+                || (key == "drawingInfo" && value.is_object() && crate::cmd::read_flag(&claim.params, "service"));
             if !refinement && claim.params.get(key) != Some(value) {
                 return Err("the download's address or parameters changed since it was requested".into());
             }

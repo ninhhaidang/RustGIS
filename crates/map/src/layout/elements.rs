@@ -202,6 +202,10 @@ pub enum ElementKind {
         /// layer gives it. Left out when empty, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "ClassLabels::is_empty")]
         class_labels: ClassLabels,
+        /// The classes it leaves out though the map draws them (#3735), by the label their layer
+        /// gives them. Left out when empty, so layouts saved before keep their bytes.
+        #[serde(default, skip_serializing_if = "HiddenClasses::is_empty")]
+        hidden_classes: HiddenClasses,
         /// Whether its rows end in the number of features each stands for (#3237). Left out when
         /// not, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "FeatureCounts::is_hidden")]
@@ -595,10 +599,10 @@ struct Sorted<'a> {
     descending: bool,
 }
 
-/// `text` in lowercase, character by character, as
+/// `text` in lowercase, character by character ([`fold_case`](rustgis_data::value::fold_case)), as
 /// [`cmp_values`](rustgis_data::value::cmp_values) reads it.
 fn lowered(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars().flat_map(char::to_lowercase)
+    text.chars().flat_map(rustgis_data::value::fold_case)
 }
 
 impl Sorted<'_> {
@@ -799,6 +803,13 @@ impl ElementKind {
     pub fn legend_labels_classes(&self) -> bool {
         let ElementKind::Legend { class_labels, .. } = self else { return false };
         class_labels.by_layer.values().flat_map(|classes| classes.values()).any(|text| !text.trim().is_empty())
+    }
+
+    /// Whether this is a legend that leaves out a class: a layer listed with none, which a load
+    /// drops, isn't one.
+    pub fn legend_hides_classes(&self) -> bool {
+        let ElementKind::Legend { hidden_classes, .. } = self else { return false };
+        hidden_classes.by_layer.values().any(|classes| !classes.is_empty())
     }
 
     /// Whether this is a legend that shows feature counts: what a layout file needs a newer reader
@@ -1096,6 +1107,12 @@ impl ElementKind {
     /// draw its usual white border and save it again without.
     pub fn grid_uses_halo(&self) -> bool {
         matches!(self, ElementKind::MapFrame { grid: Some(g), .. } if g.has_own_halo())
+    }
+
+    /// Whether this is a frame whose grid has a step across of its own (#4019): an older reader
+    /// would draw one step both ways and save the grid again without it.
+    pub fn grid_has_step_y(&self) -> bool {
+        matches!(self, ElementKind::MapFrame { grid: Some(g), .. } if g.step_y.is_some())
     }
 
     /// Whether this is a frame whose grid's labels are set outside it, drawn or off (#3847): an

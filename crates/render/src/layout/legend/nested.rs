@@ -118,13 +118,14 @@ pub(super) fn places(sides: &[f32], line: f32) -> (f32, Vec<f32>, f32) {
 
 /// Draws a block ([`block`]) of the layer `l` from `y` down: its markers in the column of swatches
 /// `column` pixels wide from `x`, over one another from the largest, composited as one when the
-/// layer is see-through (`opacity`); then each one's leader, from its top to its label at
-/// `text_x`, in `label_ink` and `face`. A marker with no edge of its own gets one in the legend's
+/// layer is see-through (`opacity`) or casts a drop shadow or outer glow ([`beneath`]), which are
+/// cut to the block's rows, from `lead` pixels left of its column; then each one's leader, from its
+/// top to its label at `text_x`, in `label_ink` and `face`. A marker with no edge of its own gets one in the legend's
 /// `ink`, so that nested markers of one fill can be told apart. `size` times the default, `ppp`
 /// pixels a point; in the legend's halo pass, its labels' halos alone.
 pub(super) fn draw(
     pm: &mut Canvas,
-    (x, y, column): (f32, f32, f32),
+    (x, y, column, lead): (f32, f32, f32, f32),
     (l, block): (&rustgis_map::Layer, &[(LegendEntry, Ink)]),
     (opacity, scale): (f32, f64),
     (size, text): (f32, (super::Pass, rustgis_map::layout::TextHalo, f32)),
@@ -148,14 +149,34 @@ pub(super) fn draw(
             // Its point as far above the base as its ink reaches below it.
             let cy = base - ink_box.down * ppp;
             let cell = (cx - across / 2.0 - left, cy - across / 2.0 - top, across, across);
-            point_swatch(c, cell, (&symbol, &strokes), 1.0, ppp * k);
+            point_swatch(c, cell, (&symbol, &in_levels(l, &strokes)), 1.0, ppp * k);
         }
     };
     // Its markers and leaders take no halo.
     if pass == super::Pass::Ink {
-        if opacity >= 0.999 {
+        // The block casts its drop shadow and outer glow (#3734) as one, as the map's layer does,
+        // cut to its rows from the room left of its column to its labels.
+        let cast = beneath(l, opacity).is_some_and(|b| {
+            let cut = (x - lead, y, text_x - x + lead, height * ppp);
+            // Its markers' ink, which stands on the base.
+            let tallest = block.iter().map(|(_, ink)| ink.height()).fold(0.0, f32::max) * ppp;
+            // A block whose markers show no ink ([`ink_of`]) casts no shadow: none of it is cut off.
+            let ink = Rect::from_ltrb(cx - widest / 2.0 + room, base - tallest, cx + widest / 2.0 - room, base).filter(|_| tallest > 0.0);
+            let drawn = composited(pm, cut, opacity, |c, at| {
+                // Said only of a block that shows.
+                say_past_row(l, b, ink, cut, ppp * k);
+                markers(c, at);
+                cast_beneath(c, l, b, ppp * k);
+            });
+            if !drawn {
+                // No picture to cast them in: the markers alone, as without them, and said.
+                crate::approximations::legend_shadow_left_out(&l.name, b.what());
+            }
+            drawn
+        });
+        if !cast && opacity >= 0.999 {
             markers(pm, (0.0, 0.0));
-        } else {
+        } else if !cast {
             composited(pm, (cx - widest / 2.0, y, widest, height * ppp), opacity, markers);
         }
     }

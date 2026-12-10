@@ -141,6 +141,10 @@ fn hold(
     progress::check()?;
     // Walker work is bounded by the number of retained and skipped IFDs in the layout scan.
     let metadata_ranges = crate::raster::geotiff::metadata_ranges(header.reader(), MAX_LEVELS + MAX_SKIPPED)?;
+    // Its workers open the file by path: checked here, on the thread whose run admitted it, and
+    // again by each worker under the same guard just before it opens the file (#4005).
+    crate::open_guard::check(path)?;
+    let guard = crate::open_guard::Kept::now();
     crate::provenance::path(path);
     let data = (0..bands)
         .map(|_| {
@@ -162,6 +166,7 @@ fn hold(
     let read = || -> Result<()> {
         let _progress = progress::install(probe.clone());
         check()?;
+        guard.check(path)?;
         let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         if &FileRevision::capture(&metadata)? != revision {
@@ -491,6 +496,94 @@ mod tests {
         assert_eq!(crate::memory::held(), existing.bytes() + 1280);
         drop((first, second));
         assert_eq!(crate::memory::held(), existing.bytes());
+    }
+
+    /// A worker opens the file by path after the calling thread checked it: a folder swapped for a
+    /// link into a protected folder in between is refused by the worker, under the calling
+    /// thread's guard (#4005). The probe holds the spawned worker at its first check until the
+    /// calling thread has read every chunk and let the file go, then swaps the folder for a copy
+    /// made to pass for the file (on Windows a junction, its size and times alike; on Unix a
+    /// symbolic link, whose new inode the revision check also refuses).
+    #[test]
+    fn a_worker_checks_the_guard_again_before_it_opens_the_file() {
+        use crate::open_guard::{Guard, with_guard};
+        use std::sync::atomic::AtomicU64;
+        struct Swapping {
+            caller: std::thread::ThreadId,
+            chunks: AtomicU64,
+            done: AtomicU64,
+            swap: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        }
+        impl crate::progress::Probe for Swapping {
+            fn cancelled(&self) -> bool {
+                if std::thread::current().id() != self.caller
+                    && let Some(swap) = self.swap.lock().unwrap().take()
+                {
+                    let waited = std::time::Instant::now();
+                    while self.done.load(Ordering::SeqCst) < self.chunks.load(Ordering::SeqCst) && waited.elapsed().as_secs() < 10 {
+                        std::thread::yield_now();
+                    }
+                    swap();
+                }
+                false
+            }
+            fn begin(&self, n: u64) {
+                self.chunks.store(n, Ordering::SeqCst);
+            }
+            fn advance(&self, n: u64) {
+                self.done.fetch_add(n, Ordering::SeqCst);
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (data, protected) = (root.path().join("data"), root.path().join("app"));
+        let (folder, kept) = (data.join("survey"), protected.join("survey"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        // Past the samples read on one thread, so a worker is spawned.
+        let bytes = super::super::example_with(&super::super::Example {
+            size: 513,
+            tile: 32,
+            bands: 4,
+            no_overviews: true,
+            planar: true,
+            wide: true,
+            sparse: true,
+            ..Default::default()
+        });
+        let (path, revision, header, layout) = fixture(&folder, bytes.clone());
+        let copy = kept.join("hold.tif");
+        std::fs::write(&copy, &bytes).unwrap();
+        let made = std::fs::metadata(&path).unwrap();
+        let times = std::fs::FileTimes::new().set_modified(made.modified().unwrap());
+        #[cfg(windows)]
+        let times = {
+            use std::os::windows::fs::FileTimesExt;
+            times.set_created(made.created().unwrap())
+        };
+        std::fs::File::options().write(true).open(&copy).unwrap().set_times(times).unwrap();
+        let (from, to) = (folder.clone(), kept.clone());
+        let swap = move || {
+            let waited = std::time::Instant::now();
+            // The calling thread may still be letting go of the file.
+            while std::fs::rename(&from, from.with_extension("was")).is_err() && waited.elapsed().as_secs() < 10 {
+                std::thread::yield_now();
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&to, &from).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&from).arg(&to).output().unwrap().status.success());
+        };
+        let probe = Arc::new(Swapping {
+            caller: std::thread::current().id(),
+            chunks: AtomicU64::new(u64::MAX),
+            done: AtomicU64::new(0),
+            swap: Mutex::new(Some(Box::new(swap))),
+        });
+        let _installed = crate::progress::install(Some(probe));
+        let guard = Guard::new(vec![protected.canonicalize().unwrap()], std::slice::from_ref(&path), "run it yourself in RustGIS");
+        let held = with_guard(Some(guard), || hold_with_budget(&path, &revision, &header, &layout, 0, 513 * 513 * 4, 2));
+        let error = held.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains("RustGIS's own settings, data or plugin folders"), "{error}");
     }
 
     #[test]

@@ -75,6 +75,18 @@ pub(crate) enum PixelOp {
 }
 
 impl PixelOp {
+    /// It moved right `dx` and down `dy` whole pixels.
+    pub(crate) fn moved(self, dx: u32, dy: u32) -> PixelOp {
+        let (fx, fy) = (dx as f32, dy as f32);
+        match self {
+            PixelOp::Splat { cx, cy, color, coverage } => PixelOp::Splat { cx: cx + fx, cy: cy + fy, color, coverage },
+            PixelOp::SmallPolygon { b, width, fill, stroke, share } => {
+                PixelOp::SmallPolygon { b: [b[0] + fx, b[1] + fy, b[2] + fx, b[3] + fy], width, fill, stroke, share }
+            }
+            PixelOp::Sprite { pixmap, x, y } => PixelOp::Sprite { pixmap, x: x + i64::from(dx), y: y + i64::from(dy) },
+        }
+    }
+
     /// Draws it on `pm`, whose first row is the frame's row `top`. The positions are moved up by
     /// whole rows, exactly, so a band's pixels are those of the whole frame.
     pub(crate) fn apply(&self, pm: &mut PixmapMut, top: u32) {

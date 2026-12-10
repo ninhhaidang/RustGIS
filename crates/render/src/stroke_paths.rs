@@ -10,8 +10,10 @@ pub(super) struct Paths {
     cached: Option<tiny_skia::Path>,
 }
 impl Paths {
-    /// Draws a line's parts as its stacked `strokes`, reusing the last path's storage.
-    pub fn draw(&mut self, ctx: &Ctx<'_>, pm: &mut Canvas, parts: &[Vec<Coord>], symbol: &Symbol, strokes: &[LineStroke]) {
+    /// Draws a line's parts as its stacked `strokes`, reusing the last path's storage. Gives
+    /// whether a stroke's marks were left out, past what it draws, for the caller to say once a
+    /// line (`approximations::marks_capped`).
+    pub fn draw(&mut self, ctx: &Ctx<'_>, pm: &mut Canvas, parts: &[Vec<Coord>], symbol: &Symbol, strokes: &[LineStroke]) -> bool {
         let mut builder = PathBuilder::new();
         if let Some(path) = self.cached.take() {
             builder = path.clear();
@@ -20,9 +22,10 @@ impl Paths {
         for part in parts {
             ctx.ring_path_at(&mut builder, part, false, &mut starts);
         }
-        let Some(path) = builder.finish() else { return };
-        ctx.stacked_path(pm, &path, symbol, strokes, &starts, parts, Pass::Ink);
+        let Some(path) = builder.finish() else { return false };
+        let capped = ctx.stacked_path(pm, &path, symbol, strokes, &starts, parts, Pass::Ink);
         self.remember(path);
+        capped
     }
     fn remember(&mut self, path: tiny_skia::Path) {
         self.cached = if path.points().len() <= CACHE_POINTS { Some(path) } else { None };

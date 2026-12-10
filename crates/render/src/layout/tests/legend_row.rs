@@ -28,6 +28,8 @@ fn layers(b_name: &str, classes: usize) -> Map {
                     other_fills: Vec::new(),
                     expression: None,
                     keep_order: false,
+                    off: Default::default(),
+                    other_off: false,
                 };
             }
         }

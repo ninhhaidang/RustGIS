@@ -125,7 +125,7 @@ impl Camera {
     }
 
     /// The Mercator point at ground offsets from the centre.
-    fn ground_to_map(&self, u: f64, v: f64) -> Coord {
+    pub fn ground_to_map(&self, u: f64, v: f64) -> Coord {
         let (ux, uy) = self.unrotate(u, v);
         Coord::new(self.center.x + ux * self.res, self.center.y - uy * self.res)
     }

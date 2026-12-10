@@ -25,20 +25,26 @@ pub(in crate::cmd::layout) const FIGURES: &[PublicationProfile] = &[
     PublicationProfile { id: "thesis-half", label: "Thesis figure, half page (160 × 110 mm)", sheet: false, width: 160.0, height: 110.0 },
 ];
 
-/// `layout.publication`'s profiles: a sheet for printing on every page size `layout.new` offers
-/// ([`PAGES`], in its order), portrait then landscape (`a4-portrait`, "A4 portrait sheet"), then
-/// the journal and thesis figures. Built once from the two lists, so a page size added to `PAGES`
-/// is a sheet too; its names live for the program, as a constant's would.
+/// `layout.publication`'s profiles, in [`PAGES`] order: paper in portrait then landscape
+/// (`a4-portrait`, "A4 portrait sheet"), slides once under their landscape page ids, then figures.
+/// Built once from the page and figure lists, so a new page size is a sheet too; generated names
+/// live for the program, as a constant's would.
 pub static PUBLICATION_PROFILES: LazyLock<Vec<PublicationProfile>> = LazyLock::new(|| {
     let name = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
     let sheets = PAGES.iter().flat_map(|&(size, label, w, h)| {
-        [("portrait", w, h), ("landscape", h, w)].map(|(orientation, width, height)| PublicationProfile {
-            id: name(format!("{size}-{orientation}")),
-            label: name(format!("{label} {orientation} sheet")),
-            sheet: true,
-            width,
-            height,
-        })
+        if rustgis_map::layout::is_slide_page(size) {
+            vec![PublicationProfile { id: size, label, sheet: true, width: w, height: h }]
+        } else {
+            [("portrait", w, h), ("landscape", h, w)]
+                .map(|(orientation, width, height)| PublicationProfile {
+                    id: name(format!("{size}-{orientation}")),
+                    label: name(format!("{label} {orientation} sheet")),
+                    sheet: true,
+                    width,
+                    height,
+                })
+                .to_vec()
+        }
     });
     sheets.chain(FIGURES.iter().copied()).collect()
 });

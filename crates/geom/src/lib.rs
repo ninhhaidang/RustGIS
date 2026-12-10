@@ -631,6 +631,18 @@ fn wgs84_parallel_m(lat_deg: f64, dlon_deg: f64) -> f64 {
 /// decimals or more keeps its full turns.
 const NEAR_DEG: f64 = 1e-4;
 
+/// Whether a lon/lat ring has a full turn ([`ring_lon_steps`]) away from the poles: an edge its
+/// area and perimeter count as a whole parallel, which a plane can't draw as a straight line. A
+/// seam along the ±180° meridian, and a turn along a pole (a point on most planes), are not.
+#[must_use]
+pub fn ring_turns_off_pole(ring: &[Coord]) -> bool {
+    let n = ring.len();
+    ring_lon_steps(ring)
+        .iter()
+        .enumerate()
+        .any(|(i, &(_, full))| full && ring.get(i).zip(ring.get((i + 1) % n)).is_some_and(|(a, b)| !(at_pole(a.y) && at_pole(b.y))))
+}
+
 /// Whether a step of longitude (degrees) is a full turn, within [`NEAR_DEG`]: an edge along a
 /// parallel or the pole written from -180° to 180°, which the area and winding measures here keep
 /// as written. Code that unwraps longitudes must agree with them, so it asks this.
@@ -658,6 +670,23 @@ fn pole_sine(lat1: f64, lat2: f64) -> Option<f64> {
         (false, true) => Some(lat2.signum()),
         (false, false) => None,
     }
+}
+
+/// Heap scratch for measuring one ring, counting each buffer with the caller's allocator
+/// estimate. With full turns, the outer step list and the ambiguity check's list can both
+/// remain live while the authalic calculation builds another list and its candidates.
+pub fn wgs84_ring_scratch_bytes(vertices: usize, block: impl Fn(usize) -> usize) -> usize {
+    const LIVE_STEP_LISTS: usize = 3;
+    if vertices < 3 {
+        return 0;
+    }
+    let steps = block(vertices.saturating_mul(size_of::<(f64, bool)>()));
+    let candidates = block(vertices.saturating_mul(size_of::<(f64, Option<f64>)>()));
+    steps.saturating_mul(LIVE_STEP_LISTS).saturating_add(candidates)
+}
+
+fn ring_has_short_lon_steps(ring: &[Coord]) -> bool {
+    ring.iter().zip(ring.iter().cycle().skip(1)).all(|(a, b)| (b.x - a.x).abs() < 360.0 - NEAR_DEG)
 }
 
 /// Each edge of a lon/lat ring, closed back to its first vertex, as its step in longitude
@@ -696,7 +725,7 @@ fn ring_lon_steps(ring: &[Coord]) -> Vec<(f64, bool)> {
     let edge = |i: usize| ring.get(i).zip(ring.get((i + 1) % n));
     // Most rings have no 360° edge: their steps are the short way round, with nothing to decide.
     let short = |d: f64| if d.abs() > 180.0 { wrap_lon(d) } else { d };
-    if ring.iter().zip(ring.iter().cycle().skip(1)).all(|(a, b)| (b.x - a.x).abs() < 360.0 - NEAR_DEG) {
+    if ring_has_short_lon_steps(ring) {
         return ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| (short(b.x - a.x), false)).collect();
     }
     // An edge's step north (+) or south (-), and whether it moves in longitude, other than by whole
@@ -1059,6 +1088,17 @@ pub fn format_dms(c: Coord) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A band's turns along its parallels are off the poles; a seam along ±180° and a cap's turn
+    /// along the pole are not.
+    #[test]
+    fn turns_off_the_poles_are_told_from_seams_and_pole_edges() {
+        let c = Coord::new;
+        assert!(ring_turns_off_pole(&[c(-180.0, -10.0), c(180.0, -10.0), c(180.0, 10.0), c(-180.0, 10.0)]));
+        assert!(!ring_turns_off_pole(&[c(179.0, 0.0), c(180.0, 0.0), c(-180.0, 1.0), c(179.0, 1.0)]));
+        assert!(!ring_turns_off_pole(&[c(-180.0, -80.0), c(0.0, -80.0), c(180.0, -80.0), c(180.0, -90.0), c(-180.0, -90.0)]));
+        assert!(!ring_turns_off_pole(&[c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0)]));
+    }
 
     /// A box past ±180.5° or ±90.5° isn't longitude/latitude; one within, or an empty one, is.
     #[test]

@@ -46,7 +46,7 @@ from qgis.core import (
     QgsLinearlyInterpolatedDiagramRenderer, QgsPieDiagram, QgsHistogramDiagram,
     QgsStackedBarDiagram, QgsTextDiagram, QgsGroupLayer, QgsPolymorphicRelation,
 )
-from qgis.PyQt.QtCore import QVariant, QMetaType, QDateTime, QDate, QTime, QSizeF
+from qgis.PyQt.QtCore import Qt, QVariant, QMetaType, QDateTime, QDate, QTime, QSizeF
 from qgis.PyQt.QtGui import QColor, QPainter
 
 OUT = os.path.abspath(sys.argv[1])
@@ -343,6 +343,61 @@ def write_heatmaps():
 
 
 attempt("heat map renderers", write_heatmaps)
+
+
+def write_point_groupings():
+    """Point cluster and displacement renderers with their distance, symbols, placement and ring
+    set, as QGIS's renderer widgets set them."""
+    def cluster(r):
+        # 5 mm apart; a blue 6 mm circle without an outline, the number in yellow at 4.8 mm.
+        r.setTolerance(5)
+        r.setToleranceUnit(Qgis.RenderUnit.Millimeters)
+        sym = r.clusterSymbol()
+        circle = sym.symbolLayer(0)
+        circle.setColor(QColor(30, 100, 200))
+        circle.setStrokeStyle(Qt.PenStyle.NoPen)
+        circle.setSize(6)
+        count = sym.symbolLayer(1)
+        count.setColor(QColor(255, 230, 0))
+        count.setSize(4.8)
+
+    def rings(r):
+        # 10 points apart on concentric rings 0.8 mm wide in blue, 1.5 mm more room, a green
+        # 3 mm centre, each point labelled by its `name`.
+        r.setTolerance(10)
+        r.setToleranceUnit(Qgis.RenderUnit.Points)
+        r.setPlacement(QgsPointDisplacementRenderer.Placement.ConcentricRings)
+        r.setCircleWidth(0.8)
+        r.setCircleColor(QColor(0, 0, 255))
+        r.setCircleRadiusAddition(1.5)
+        r.setLabelAttributeName("name")
+        centre = r.centerSymbol().symbolLayer(0)
+        centre.setColor(QColor(0, 160, 0))
+        centre.setSize(3)
+
+    def grid(r):
+        # 0.001 map units apart on a grid with no lines, a square centre.
+        r.setTolerance(0.001)
+        r.setToleranceUnit(Qgis.RenderUnit.MapUnits)
+        r.setPlacement(QgsPointDisplacementRenderer.Placement.Grid)
+        r.setCircleColor(QColor(0, 0, 0, 0))
+        r.centerSymbol().symbolLayer(0).setShape(Qgis.MarkerShape.Square)
+
+    for name, make, setup in [
+        ("pointCluster-symbol-mm", QgsPointClusterRenderer, cluster),
+        ("pointDisplacement-rings-labels", QgsPointDisplacementRenderer, rings),
+        ("pointDisplacement-grid-map-units", QgsPointDisplacementRenderer, grid),
+    ]:
+        def one(name=name, make=make, setup=setup):
+            vl = layer("points")
+            r = make()
+            setup(r)
+            vl.setRenderer(r)
+            save_qml(vl, f"renderer-{name}")
+        attempt(f"renderer {name}", one)
+
+
+attempt("point cluster and displacement renderers", write_point_groupings)
 
 
 # ---------------------------------------------------------------------------------------------

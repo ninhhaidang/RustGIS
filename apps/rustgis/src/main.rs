@@ -1,7 +1,7 @@
 //! RustGIS desktop app.
 //!
 //! `rustgis [project.rgis | data.geojson|csv|shp …] [--sample] [--backend dx12|vulkan|gl|metal]`
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -805,7 +805,7 @@ impl App {
 /// `docs/installation.md`), or why there is none: the app then starts without autosave and says so.
 fn recovery_store(data: Option<std::path::PathBuf>) -> Result<Box<dyn rustgis_ui_egui::RecoveryStore>, String> {
     let dir = data.ok_or("this computer has no folder for RustGIS's app data")?.join("recovery");
-    let store = rustgis_ui_egui::FolderStore::open(&dir)?;
+    let store = rustgis_ui_egui::FolderStore::open_desktop(&dir)?;
     Ok(Box::new(store))
 }
 
@@ -814,7 +814,10 @@ fn recovery_store(data: Option<std::path::PathBuf>) -> Result<Box<dyn rustgis_ui
 fn open_files(app: &mut RustGisApp, files: &[&String]) -> Vec<String> {
     let mut errors = Vec::new();
     for f in files {
-        if let Err(e) = app.run(rustgis_engine::project::open_command(f), json!({"path": f})) {
+        // Typed in a shell (or given by the system as a full path): read from its working folder,
+        // not from the folder of a project named before it (#3390).
+        let path = rustgis_engine::cmd::given_paths::from_working_folder(f);
+        if let Err(e) = app.run(rustgis_engine::project::open_command(f), json!({"path": path})) {
             errors.push(format!("{f}: {e}"));
         }
     }
@@ -987,6 +990,7 @@ fn main() -> eframe::Result {
         eprintln!("rustgis: {e}");
     }
     app.session.mark_saved();
+    app.start_recovery_journal();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RustGIS")
         .with_app_id("org.rustgis.RustGIS")

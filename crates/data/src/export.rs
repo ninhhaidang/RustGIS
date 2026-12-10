@@ -239,6 +239,9 @@ fn write_chunks_as(
     ext: &str,
     (bytes, query): (usize, Option<&Query>),
 ) -> Result<(Exported, Option<GpkgWritten>)> {
+    // A destination a run's admission let through is checked again before anything is written
+    // beside it or into it (a GeoPackage's database, a Shapefile's parts) (#4005).
+    crate::open_guard::check(path)?;
     if !streams(ext) {
         return Err(DataError::Unsupported(format!(".{ext} written a chunk at a time")));
     }
@@ -272,7 +275,8 @@ fn write_chunks_as(
     let held = src.coord_crs();
     let t = if crs == held { None } else { Some(held.to(crs).map_err(DataError::Format)?) };
     // The longitude/latitude of a place, for the count of those Web Mercator can't hold.
-    let to_lonlat = if held == Crs::LonLat { None } else { Some(held.to(Crs::LonLat).map_err(DataError::Format)?) };
+    // Counts and an extent only, not the data written: not the missing-grid loss of the export.
+    let to_lonlat = if held == Crs::LonLat { None } else { Some(held.to(Crs::LonLat).map_err(DataError::Format)?.unnoted()) };
     let shape_or_xml = matches!(ext, "shp" | "kml" | "kmz" | "gpx");
     let count_read_places = shape_or_xml && to_lonlat.is_some() && !src.says_unplaced_at_open();
     let count_mercator = crs == Crs::WebMercator;

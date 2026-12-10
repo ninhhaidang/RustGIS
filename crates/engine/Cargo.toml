@@ -22,6 +22,8 @@ serde_ignored = { workspace = true }
 log = { workspace = true }
 web-time = { workspace = true }
 base64 = { workspace = true }
+# A POST's body in the plugin fetch cache's key (#3885).
+sha2 = { workspace = true }
 rustgis-plugins = { workspace = true }
 # The system's time zone and locales, to pick the worldview of the built-in countries.
 iana-time-zone = { version = "0.1", features = ["fallback"] }
@@ -58,6 +60,8 @@ rustgis-analysis = { workspace = true, features = ["testing"] }
 tiny-skia = { workspace = true }
 # Parsing the addresses commands ask for in tests.
 url = { workspace = true }
+# Writing GeoParquet files with nested columns (#3889).
+parquet = { workspace = true }
 # Generated layers for the never-silent round trip (tests/integration/never_silent_roundtrip.rs).
 proptest = { workspace = true }
 

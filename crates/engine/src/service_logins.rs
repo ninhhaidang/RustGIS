@@ -948,7 +948,7 @@ pub fn open_connection(s: &mut Session, c: &Connection) -> Result<(), String> {
 /// Marks an outbound fetch address anonymous when `anonymous` is set, preventing implicit S3
 /// signing and Earthdata/Copernicus/ArcGIS sign-in tokens on that request without altering the
 /// plain URL kept in layers or parameters.
-pub(crate) fn fetch_url(anonymous: bool, url: &str) -> String {
+pub fn fetch_url(anonymous: bool, url: &str) -> String {
     if anonymous { crate::render::rustgis_tiles::s3::anonymous_once(url) } else { url.to_string() }
 }
 
@@ -960,7 +960,7 @@ pub fn request_params<'a>(s: &mut Session, p: &'a Value) -> Result<std::borrow::
         Some(Value::String(id)) => Some(id.as_str()),
         Some(_) => return Err(CONNECTION_TEXT.into()),
     };
-    if id.is_none() && (s.web_logins.anonymous || p.get("anonymous").and_then(Value::as_bool) == Some(true)) {
+    if id.is_none() && (s.web_logins.anonymous || crate::cmd::asks_anonymous(p)) {
         // An address bound to a web login or saved S3 connection is no authority for it here either.
         let mut plain = url;
         for _ in 0..8 {
@@ -992,9 +992,7 @@ pub fn request_params<'a>(s: &mut Session, p: &'a Value) -> Result<std::borrow::
             .map(|(id, _)| id.as_str())
             .or_else(|| origin.as_deref().and_then(|o| s.database_logins.selection(WEB, o)))
             .or_else(|| {
-                let mut matches = s.connections.connections.iter().filter(|c| is_service(c) && login_origin(c) == origin);
-                let first = matches.next()?;
-                matches.next().is_none().then_some(first.id.as_str())
+                sole_login(s.connections.connections.iter().filter(|c| is_service(c) && login_origin(c) == origin)).map(|c| c.id.as_str())
             })
     } else {
         None
@@ -1015,6 +1013,15 @@ pub fn request_params<'a>(s: &mut Session, p: &'a Value) -> Result<std::borrow::
 /// The web address a tile layer reads (a tile template's archive for a PMTiles or COG template).
 fn tile_address(url: &str) -> &str {
     crate::sources::template_archive(url).map_or(url, |(_, archive)| archive)
+}
+
+/// The address's only saved connection, taken for a layer that neither names one nor has one
+/// chosen this session: only one with a login, the one thing it gives such a layer. A public
+/// one would read the layer as it already reads, and leave its id on the layer, which asks for
+/// the connection once it is removed or the project is opened on another computer.
+fn sole_login<'a>(mut matches: impl Iterator<Item = &'a Connection>) -> Option<&'a Connection> {
+    let first = matches.next()?;
+    (matches.next().is_none() && !first.auth.is_empty()).then_some(first)
 }
 
 /// The web address a layer reads again later (a streamed source or a raster read in place).
@@ -1210,9 +1217,9 @@ fn reads(s: &Session) -> BTreeMap<(String, String), Reads> {
 
 /// Matches what the project reads from each origin (every origin, or those `only` names) to the
 /// saved connections of that origin, and logs in with the one that is clear: the connection the
-/// layers record, the one chosen this session, or the only one. Several, a missing login, or a
-/// recorded connection this computer doesn't have are asked about ([`LoginRequest`]), never
-/// guessed.
+/// layers record, the one chosen this session, or the only one if it has a login ([`sole_login`]).
+/// Several, a missing login, or a recorded connection this computer doesn't have are asked about
+/// ([`LoginRequest`]), never guessed.
 ///
 /// Under a scope that may not use saved logins by itself (a peer's text, an agent's import), a
 /// connection with a login is never logged in to here: its layers ask for the login instead
@@ -1248,7 +1255,7 @@ pub(crate) fn resolve(s: &mut Session, only: Option<&BTreeSet<String>>) {
             // A recorded connection this computer doesn't have is asked about: not replaced by
             // the origin's only connection, nor by an earlier choice (see [`adopt`]).
             [] if !r.recorded.is_empty() => None,
-            [] => selected.or_else(|| (candidates.len() == 1).then(|| candidates.first()).flatten()),
+            [] => selected.or_else(|| sole_login(candidates.iter())),
             _ => None,
         };
         let chosen = chosen.cloned();
@@ -1475,9 +1482,8 @@ pub(crate) fn tag(s: &mut Session, params: &Value, before: Before, out: &Value) 
                 if let Some(id) = s.database_logins.selection(WEB, o) {
                     return Some(id.to_string());
                 }
-                let mut matches = s.connections.connections.iter().filter(|c| is_service(c) && login_origin(c).as_ref() == Some(o));
-                let first = matches.next()?;
-                matches.next().is_none().then(|| first.id.clone())
+                sole_login(s.connections.connections.iter().filter(|c| is_service(c) && login_origin(c).as_ref() == Some(o)))
+                    .map(|c| c.id.clone())
             }
             (None, None) => None,
         }

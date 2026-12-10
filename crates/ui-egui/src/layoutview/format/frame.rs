@@ -165,38 +165,46 @@ fn grid_properties(app: &mut RustGisApp, ui: &mut Ui, grid: Option<&Grid>, li: u
         if measured {
             crs_row(app, ui, g, li, id, set);
         }
-        let input_label = ui.label(tl!("Interval"));
-        let mut step = g.step;
-        let drag = Dragged::lend(ui, key("step"), &mut step);
+        // The step between the lines up (longitudes, eastings), then the one across, which an MGRS
+        // grid hasn't: 0 there takes the first's.
         let (most, speed) = if measured {
             (rustgis_engine::map::layout::MAX_MEASURED_STEP, 10.0)
         } else {
             (rustgis_engine::map::layout::MAX_GRATICULE_STEP, 0.05)
         };
-        let r = ui
-            .add(
-                egui::DragValue::new(&mut step)
-                    .update_while_editing(false)
-                    .range(0.0..=most)
-                    .speed(speed)
-                    .max_decimals(4)
-                    .custom_formatter(|v, _| {
-                        if v <= 0.0 {
-                            tl!("Auto").to_string()
-                        } else if measured {
-                            // (The system's units: metres for UTM.)
-                            format!("{v}")
-                        } else {
-                            format!("{v}°")
-                        }
-                    }),
-            )
-            .on_hover_text(if measured { tl!("In the coordinate system's units: metres for UTM.") } else { tl!("In degrees.") })
-            .labelled_by(input_label.id);
-        if drag.settled(ui, &r, &mut step) && (step - g.step).abs() > 1e-9 {
-            set(app, json!({"step": step}));
+        for (name, param, current) in [(tl!("Interval"), "step", g.step), (tl!("Interval across"), "stepY", g.step_y.unwrap_or(0.0))] {
+            if param == "stepY" && g.mgrs {
+                continue;
+            }
+            let input_label = ui.label(name);
+            let mut step = current;
+            let drag = Dragged::lend(ui, key(param), &mut step);
+            let none = if param == "stepY" { tl!("Same") } else { tl!("Auto") };
+            let r = ui
+                .add(
+                    egui::DragValue::new(&mut step)
+                        .update_while_editing(false)
+                        .range(0.0..=most)
+                        .speed(speed)
+                        .max_decimals(4)
+                        .custom_formatter(|v, _| {
+                            if v <= 0.0 {
+                                none.to_string()
+                            } else if measured {
+                                // (The system's units: metres for UTM.)
+                                format!("{v}")
+                            } else {
+                                format!("{v}°")
+                            }
+                        }),
+                )
+                .on_hover_text(if measured { tl!("In the coordinate system's units: metres for UTM.") } else { tl!("In degrees.") })
+                .labelled_by(input_label.id);
+            if drag.settled(ui, &r, &mut step) && (step - current).abs() > 1e-9 {
+                set(app, json!({ param: step }));
+            }
+            ui.end_row();
         }
-        ui.end_row();
         let input_label = ui.label(tl!("Style"));
         egui::ComboBox::from_id_salt(("grid_style", id))
             .selected_text(tl!(g.style.label()))

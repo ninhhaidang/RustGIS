@@ -1264,7 +1264,13 @@ fn a_run_without_a_limit_pauses_when_the_same_call_keeps_failing() {
     assert!(matches!(next(&mut a, bad("again", "none"), &mut s), Step::Send(_)));
     // Declining isn't failing.
     a.ask("export it", &s);
-    let export = || ok(call("x", "run_command", json!({"command": "share.exportMap", "params": {"path": "no-dir/declined.png"}})));
+    let export = || {
+        ok(call(
+            "x",
+            "run_command",
+            json!({"command": "share.exportMap", "params": {"path": std::env::temp_dir().join("no-dir").join("declined.png")}}),
+        ))
+    };
     for _ in 0..SAME_FAILURES {
         assert_eq!(next(&mut a, export(), &mut s), Step::Confirm);
         assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)), "declined calls don't pause the run");
@@ -1697,7 +1703,8 @@ fn mcp_instructions_teach_the_help_and_discover_skills() {
         "A successful call ran without those keys",
         "apply only the remaining work",
         "After a failed call, check the project state",
-        "~ is not expanded",
+        "~ (the home folder)",
+        "relative to the saved project's folder",
         "Discover enabled guides with resources/list",
         "with prompts/get",
     ] {
@@ -1775,7 +1782,10 @@ fn the_assistant_runs_several_commands_in_one_call() {
     assert!(matches!(a.receive(a.generation(), ok(call("1", "run", json!({"script": script}))), &mut s), Step::Send(_)));
     assert!(matches!(a.transcript.last(), Some(Entry::Tool { error: false, .. })), "{:?}", a.transcript.last());
     assert_eq!((s.map().layers.len(), s.undo_depth()), (layers + 2, undo + 1));
-    let script = "layer.addSample {\"name\": \"rivers\"}\nlayer.addData {\"path\": \"no-such.geojson\"}";
+    let script = format!(
+        "layer.addSample {{\"name\": \"rivers\"}}\nlayer.addData {}",
+        json!({"path": std::env::temp_dir().join("no-such.geojson")})
+    );
     assert_eq!(a.receive(a.generation(), ok(call("2", "run", json!({"script": script}))), &mut s), Step::Confirm);
     assert_eq!(s.map().layers.len(), layers + 2);
     assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
@@ -2041,7 +2051,10 @@ fn mcp_limits_what_the_agent_may_do() {
         assert!(err);
     }
     // Opening a project or template reads a file.
-    for (cmd, params) in [("project.open", json!({"path": "a.rgis"})), ("project.fromTemplate", json!({"path": "a.rgistemplate"}))] {
+    let temp = std::env::temp_dir();
+    for (cmd, params) in
+        [("project.open", json!({"path": temp.join("a.rgis")})), ("project.fromTemplate", json!({"path": temp.join("a.rgistemplate")}))]
+    {
         let (err, text) = call_tool(&server, &mut s, "run_command", json!({"command": cmd, "params": params}));
         assert!(err && text.contains("--yes"), "{cmd}: {text}");
     }
@@ -2073,6 +2086,40 @@ fn mcp_access_levels_allow_replacing_a_private_project() {
         let attached = mcp::Server { users_project: true, ..server };
         let (err, text) = call_tool(&attached, &mut s, "run_command", json!({"command": "project.new"}));
         assert!(err && text.contains("approval"), "{level:?}: {text}");
+    }
+}
+
+/// The standalone server can't ask for approval, so at Full access (and with the legacy --yes) a
+/// local GeoTIFF and a new project file go through, as in `rustgis-cli run`; what still asks says
+/// which file held it back and what lets it run (#3985).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mcp_full_access_opens_local_rasters_and_saves_projects() {
+    use rustgis_engine::policy::AssistantAccess;
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data");
+    let dir = tempfile::tempdir().unwrap();
+    let (dem, gpkg) = (dir.path().join("dem.tif"), dir.path().join("sample.gpkg"));
+    std::fs::copy(data.join("dem.tif"), &dem).unwrap();
+    std::fs::copy(data.join("sample.gpkg"), &gpkg).unwrap();
+    // A sidecar of the raster's base name, in another case, is one of its files.
+    std::fs::write(dir.path().join("DEM.TIF.AUX.XML"), "<PAMDataset/>").unwrap();
+    let full = mcp::Server { access_level: Some(AssistantAccess::Full), ..mcp::Server::default() };
+    for server in [full, mcp::Server::new(true)] {
+        let mut s = sample();
+        let mut run =
+            |command: &str, params: Value| call_tool(&server, &mut s, "run_command", json!({"command": command, "params": params}));
+        let (err, text) = run("layer.addData", json!({"path": dem, "qgisStyle": false}));
+        assert!(!err, "{text}");
+        let saved = dir.path().join(format!("new-{}.rgis", server.allow_access));
+        let (err, text) = run("project.saveAs", json!({"path": saved}));
+        assert!(!err && saved.is_file(), "{text}");
+        let (err, text) = run("project.save", Value::Null);
+        assert!(!err, "{text}");
+        // A style beside the file may name pictures anywhere: refused, naming the file and the way out.
+        let (err, text) = run("layer.addData", json!({"path": gpkg}));
+        assert!(err && text.contains("sample.gpkg") && text.contains("\"qgisStyle\": false"), "{text}");
+        let (err, text) = run("layer.addData", json!({"path": gpkg, "qgisStyle": false}));
+        assert!(!err, "{text}");
     }
 }
 
@@ -3785,7 +3832,7 @@ fn skills_load_on_demand() {
     use crate::skills;
     let built = skills::built_in();
     let names: Vec<&str> = built.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["thematic-map", "explore-data", "print-layout", "geoprocessing", "add-data", "share-web-map"]);
+    assert_eq!(names, ["thematic-map", "explore-data", "print-layout", "poster-map", "geoprocessing", "add-data", "share-web-map"]);
     assert!(built.iter().all(|s| !s.description.is_empty() && s.body.starts_with('#')));
     // Front matter: name and description, then the body.
     let s = skills::parse("---\nname: flood-map\ndescription: \"Map a flood: depth, extent.\"\n---\n\n# Flood map\nDo this.").unwrap();
@@ -4074,7 +4121,7 @@ fn a_subagents_approvals_and_stops_reach_the_user() {
         Step::Send(_)
     ));
     // The subagent's export asks the user, through the main assistant.
-    let export = calls("run_command", json!({"command": "share.exportMap", "params": {"path": "map.png"}}));
+    let export = calls("run_command", json!({"command": "share.exportMap", "params": {"path": std::env::temp_dir().join("map.png")}}));
     assert_eq!(a.receive(a.generation(), ok(export), &mut s), Step::Confirm);
     let (what, _, _) = a.pending(&s).expect("an approval");
     assert!(what.starts_with("Subagent: share.exportMap"), "{what}");
@@ -4603,7 +4650,7 @@ fn a_subagents_declined_approval_returns_to_the_main_assistant() {
         a.receive(a.generation(), ok(calls("delegate", json!({"task": "Export the map to map.png"}))), &mut s),
         Step::Send(_)
     ));
-    let export = calls("run_command", json!({"command": "share.exportMap", "params": {"path": "map.png"}}));
+    let export = calls("run_command", json!({"command": "share.exportMap", "params": {"path": std::env::temp_dir().join("map.png")}}));
     assert_eq!(a.receive(a.generation(), ok(export), &mut s), Step::Confirm);
     assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
     assert!(matches!(a.receive(a.generation(), ok(say("Couldn't export.")), &mut s), Step::Send(_)));
@@ -5518,8 +5565,11 @@ fn peer_replacement_cancels_approvals_and_stale_replies() {
     let mut s = sample();
     let mut agent = Agent::new(cfg("openai"), &s);
     assert!(matches!(agent.ask("export the map", &s), Step::Send(_)));
-    let pending =
-        call("peer-old", "run_command", json!({"command":"share.exportMap", "params":{"path":"RGSYNTH_never_written_20261103.png"}}));
+    let pending = call(
+        "peer-old",
+        "run_command",
+        json!({"command":"share.exportMap", "params":{"path": std::env::temp_dir().join("RGSYNTH_never_written_20261103.png")}}),
+    );
     assert_eq!(agent.receive(agent.generation(), ok(pending), &mut s), Step::Confirm);
     let generation = agent.generation();
     let transcript = agent.transcript.len();
@@ -6585,3 +6635,5 @@ fn layer_mentions_bound_the_field_list_for_wide_layers() {
     assert_eq!(fields[99], "field_99 (Text)");
     assert_eq!(layers[0]["more_fields"], "1900 more fields. Use layer.fields to list them.");
 }
+
+mod open_guard;

@@ -84,8 +84,39 @@ pub(in crate::cmd::layout) fn series_page_inputs(input: &crate::cmd::InputContex
 }
 /// Collects only the selectors the requested surround validates, including chart field precedence.
 pub(in crate::cmd::layout) fn element_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
-    let s = input;
     let kind = ps(p, "kind").ok_or("kind is required")?;
+    let mut inputs = element_reads(input, p, kind)?;
+    let unlisted = kind == "profile"
+        || (kind == "legend" && {
+            let layout = input.project.layouts.get(index(input, p)?).ok_or("no layout")?;
+            legend_may_read_source(input, layout, frame_of(layout, p)?)
+        });
+    if !unlisted {
+        bind_picture_file(&mut inputs, p, kind == "picture")?;
+    }
+    Ok(inputs)
+}
+
+/// Binds a picture's exact path, or an empty list for an element that reads no files.
+fn bind_picture_file(inputs: &mut crate::cmd::Inputs, p: &Value, picture: bool) -> Result<(), String> {
+    let path = if picture { picture::picture_path_param(p)?.map(std::path::PathBuf::from) } else { None };
+    inputs.file_given = path.clone();
+    inputs.file_places = Some(path.into_iter().collect());
+    Ok(())
+}
+
+/// Measuring legend fit can read whole streamed layers. Leave those reads unlisted until their
+/// files can be bound. A missing frame map also leaves the files unknown.
+fn legend_may_read_source(input: &crate::cmd::InputContext<'_>, layout: &Layout, frame: u32) -> bool {
+    frame_map(input, layout, frame).ok().is_none_or(|map| {
+        map.layers
+            .iter()
+            .any(|layer| layer.source.as_ref().is_some_and(|source| source.chunk_source().is_some() || source.count_source().is_some()))
+    })
+}
+
+fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) -> Result<crate::cmd::Inputs, String> {
+    let s = input;
     // A profile reads the raster it draws (#2863 part 2).
     if kind == "profile" {
         let layout = s.project.layouts.get(index(input, p)?).ok_or("no layout")?;
@@ -113,6 +144,7 @@ pub(in crate::cmd::layout) fn element_inputs(input: &crate::cmd::InputContext<'_
         && legend_column_breaks(input, layout, frame, p)?.is_none()
         && legend_labels(input, layout, frame, p)?.is_none()
         && legend_class_labels(input, layout, frame, p)?.is_none()
+        && legend_hidden_classes(input, (layout, frame), &HiddenClasses::NONE, p)?.is_none()
     {
         let mut inputs = object_inputs(input, p)?;
         inputs.state["frame"] = json!(frame);
@@ -130,7 +162,9 @@ pub(in crate::cmd::layout) fn element_inputs(input: &crate::cmd::InputContext<'_
     } else {
         let (names, labels) = (legend_exclude(input, layout, frame, p)?, legend_labels(input, layout, frame, p)?);
         let (order, breaks) = (legend_layer_order(input, layout, frame, p)?, legend_column_breaks(input, layout, frame, p)?);
-        legend_inputs(&mut inputs, map, names, [order, breaks], labels, legend_class_labels(input, layout, frame, p)?);
+        let classes =
+            (legend_class_labels(input, layout, frame, p)?, legend_hidden_classes(input, (layout, frame), &HiddenClasses::NONE, p)?);
+        legend_inputs(&mut inputs, map, names, [order, breaks], labels, classes);
     }
     inputs.maps.push(map.instance_id());
     inputs.state = json!({"layout":index(input,p)?,"frame":frame,"selectors":inputs.state});
@@ -248,6 +282,21 @@ pub(in crate::cmd::layout) fn add_frame_inputs(input: &crate::cmd::InputContext<
 }
 /// Records only stored references actually validated by this element update.
 pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
+    let mut inputs = update_reads(input, p)?;
+    let layout = input.project.layouts.get(index(input, p)?).ok_or("no layout")?;
+    let kind = layout.element(element_id(p)?).map(|e| &e.kind);
+    let unlisted = match kind {
+        Some(ElementKind::Profile(_)) => true,
+        Some(ElementKind::Legend { frame, .. }) => legend_may_read_source(input, layout, *frame),
+        _ => false,
+    };
+    if !unlisted {
+        bind_picture_file(&mut inputs, p, matches!(kind, Some(ElementKind::Picture { .. })))?;
+    }
+    Ok(inputs)
+}
+
+fn update_reads(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     let s = input;
     let li = index(input, p)?;
     let id = element_id(p)?;
@@ -274,11 +323,11 @@ pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>
             let name = added_profile_layer(map, p)?;
             inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);
         }
-        Some(ElementKind::Legend { frame, .. }) => {
+        Some(ElementKind::Legend { frame, hidden_classes, .. }) => {
             let (names, labels) = (legend_exclude(input, l, *frame, p)?, legend_labels(input, l, *frame, p)?);
-            let classes = legend_class_labels(input, l, *frame, p)?;
+            let classes = (legend_class_labels(input, l, *frame, p)?, legend_hidden_classes(input, (l, *frame), hidden_classes, p)?);
             let lists = [legend_layer_order(input, l, *frame, p)?, legend_column_breaks(input, l, *frame, p)?];
-            if names.is_some() || lists.iter().any(Option::is_some) || labels.is_some() || classes.is_some() {
+            if names.is_some() || lists.iter().any(Option::is_some) || labels.is_some() || classes.0.is_some() || classes.1.is_some() {
                 legend_inputs(&mut inputs, frame_map(input, l, *frame)?, names, lists, labels, classes);
             }
         }
@@ -288,7 +337,7 @@ pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>
     Ok(inputs)
 }
 
-/// The layers a legend's `exclude`, `layerOrder`, `columnBreaks`, `labels` and `classLabels` name,
+/// The layers a legend's `exclude`, `layerOrder`, `columnBreaks`, `labels`, `classLabels` and `hiddenClasses` name,
 /// as inputs: every layer of a name, in any case, as the legend applies its lists, each once. Tile
 /// layers' names are stored selector text, not invented layer/table identities.
 pub(in crate::cmd::layout) fn legend_inputs(
@@ -297,7 +346,7 @@ pub(in crate::cmd::layout) fn legend_inputs(
     names: Option<Vec<String>>,
     [order, breaks]: [Option<Vec<String>>; 2],
     labels: Option<Vec<(String, Option<String>)>>,
-    classes: Option<GivenClassLabels>,
+    (classes, hidden): (Option<GivenClassLabels>, Option<GivenHiddenClasses>),
 ) {
     let named = names
         .iter()
@@ -305,11 +354,12 @@ pub(in crate::cmd::layout) fn legend_inputs(
         .chain(order.iter().flatten())
         .chain(breaks.iter().flatten())
         .chain(labels.iter().flatten().map(|(n, _)| n))
-        .chain(classes.iter().flatten().map(|(n, _)| n));
+        .chain(classes.iter().flatten().map(|(n, _)| n))
+        .chain(hidden.iter().flatten().map(|(n, _)| n));
     // Walking the map's layers, not the names, binds a layer two lists name once.
     let reached = map.layers.iter().filter(|l| named.clone().any(|n| l.name.eq_ignore_ascii_case(n)));
     inputs.layers.extend(reached.map(|l| (map.instance_id(), l.id)));
-    inputs.state = json!({"exclude": names, "layerOrder": order, "columnBreaks": breaks, "labels": labels, "classLabels": classes});
+    inputs.state = json!({"exclude": names, "layerOrder": order, "columnBreaks": breaks, "labels": labels, "classLabels": classes, "hiddenClasses": hidden});
 }
 
 /// Reference-only operations bind the actual chosen layout, without reading its stored maps.
@@ -344,8 +394,8 @@ pub(in crate::cmd::layout) fn element_selectors(kind: &ElementKind) -> Option<Va
         ElementKind::Chart { frame, layer, field, label, group, stack, .. } => {
             json!({"frame":frame,"layer":layer,"field":field,"label":label,"group":group,"stack":stack})
         }
-        ElementKind::Legend { frame, exclude, layer_order, column_breaks, labels, class_labels, .. } => {
-            json!({"frame":frame,"exclude":exclude,"layerOrder":layer_order,"columnBreaks":column_breaks,"labels":labels,"classLabels":class_labels})
+        ElementKind::Legend { frame, exclude, layer_order, column_breaks, labels, class_labels, hidden_classes, .. } => {
+            json!({"frame":frame,"exclude":exclude,"layerOrder":layer_order,"columnBreaks":column_breaks,"labels":labels,"classLabels":class_labels,"hiddenClasses":hidden_classes})
         }
         ElementKind::Colorbar { frame, layer, .. } => json!({"frame":frame,"layer":layer}),
         ElementKind::Profile(p) => json!({"frame":p.frame,"layer":p.layer,"section":p.section}),

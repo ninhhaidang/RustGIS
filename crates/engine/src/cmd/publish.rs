@@ -103,6 +103,7 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                     then: None,
                     owner: None,
                     crs_used: Vec::new(),
+                    crs_converted: Vec::new(),
                 });
             }
             let publish =
@@ -172,6 +173,7 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                 then: Some(then),
                 owner: None,
                 crs_used: Vec::new(),
+                crs_converted: Vec::new(),
             })
         }))
     }

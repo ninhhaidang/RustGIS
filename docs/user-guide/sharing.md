@@ -255,3 +255,83 @@ After opening a project, register its data stores again before writing to them, 
 **Share As** to choose each item's destination again before updating it. Saved share records do
 not grant permission to overwrite their paths. Undo changes the project record, not files
 already written.
+
+## Publishing to GeoLens
+
+**Publish › Share As › To GeoLens** publishes a feature layer to a [GeoLens](https://getgeolens.com)
+server (publish contract 2, GeoLens 1.36 or later) as a dataset, and publishes it again to the
+same dataset after edits. It runs in the desktop app, the command line and Python; the browser
+can't write the file it uploads. The app's pane and ribbon button are still to come, so for now
+it runs as commands.
+
+It needs a saved OGC API connection to the server's `/api` address (`https://gis.example.org/api`),
+its login an API key with the `publish` scope in the `X-Api-Key` header:
+
+```json
+{"kind":"ogcapi","name":"GeoLens","address":"https://gis.example.org/api","auth":"header","keyName":"X-Api-Key"}
+```
+
+1. **Analyze** (`share.analyzeGeoLens {"layer":"parcels","connection":"GeoLens"}`) reads the
+   server's capabilities and exports the layer to a temporary FlatGeobuf (a GeoPackage when the
+   server takes no FlatGeobuf) to say what would go: its features, those the definition query
+   leaves out, its fields, the coordinate system and the file's size against the server's limit.
+   Nothing of the layer is sent. It records the layer's shared item with a dataset key
+   (`rustgis-` and a random UUID) that every later publish of the layer sends. A definition query
+   that can't be read stops Analyze and Publish (`publish.query`), since every feature would go.
+2. **Publish** (`share.publishGeoLens {"layer":"parcels","connection":"GeoLens"}`) needs the
+   layer's item and its key in the saved project file, since the key is kept there: save it after
+   Analyze, as a project closed without saving the key loses it, and the next publish would make a
+   second dataset. Other changes not saved yet don't stop it. It exports and uploads the layer, sends the
+   publish manifest as a dry run, then publishes it and follows the server's import. A new dataset
+   is private; publishing again updates it and keeps its sharing. The shared item keeps the
+   dataset's id and page.
+
+Every publish also sets the dataset's status in GeoLens, as GeoLens's publish manifest requires
+one each time: the last of the server's statuses (such as `published`), or the first (`draft`)
+when the server asks for metadata before publishing. A status changed in GeoLens since the last
+publish is set back by the next one.
+
+The dry run stops the publish at any warning, with nothing published, and says each warning's
+code. RustGIS asks the server to cancel the upload; one the server doesn't cancel stays until
+GeoLens removes it as unclaimed. Publish again with those codes accepted to go ahead:
+`{"layer":"parcels","connection":"GeoLens","accept":["A053"]}`. A key that belongs to someone
+else's dataset (`A050`) is refused: **Analyze** with `"asNew": true` records a new item with a new
+key, and a publish naming that item (`"item"`) makes a new dataset. While the earlier item is
+still in the project, every publish of the layer names the item. A layer last published from another project file
+needs `"update": true` to update that dataset from this one. A layer read from the same GeoLens
+server is already there, so nothing is uploaded; when its address names the dataset, Analyze
+links to it.
+
+A shared item names its layer. When two layers in the project share a name (the same layer in two
+maps, say), or two GeoLens items on the server share it (one may be a removed layer's, or one
+published as new), which item is whose is unclear, so the commands ask for the item by its id
+(`"item"`) instead of guessing. Publish the second layer as new to give it a dataset of its own,
+then name its item each time. Analyze also records which layer the item is for (its map and the
+layer's id there), so a different layer given the name of one renamed or removed since doesn't
+publish to that layer's dataset unasked: the commands ask for Analyze with the item named, or for
+Publish as new. After the map is renamed, the layer's next publish asks the same once.
+
+Renaming a layer doesn't rename its item, so the renamed layer's next Analyze would make a new
+dataset. Analyze says so and lists the items whose layer name no layer has now; name the old item
+(`"item"`) in Analyze once and it takes the layer's new name. Both commands refuse an item recorded
+for another layer still in the project, and Publish refuses an item that names another layer, so
+moving an item to a layer is always that Analyze step.
+
+A project keeps up to 1,000 shared items. When it is full, the oldest file share goes off the list
+to make room (its file stays, and RustGIS says which went), but GeoLens items stay, so a project of
+only GeoLens items refuses new shares. `share.removeItem`
+(`{"item": 3}`) takes an item out of the project's list, and Undo brings it back. It doesn't delete
+the dataset on the server. With no other item for the layer on that server, the layer's next
+Analyze records a new item and key, and its publish makes a new dataset; with another (one
+published as new), publishes go to that item's dataset.
+
+Errors RustGIS finds itself carry a code of its own, such as `publish.scope` or `publish.size`;
+codes such as `A053` come from GeoLens.
+
+Cancel stops a publish before the server is told to publish it, and asks the server to cancel the
+upload; pressed just as RustGIS sends the request to publish, it can come too late, and the publish
+goes on. Once the server is told, Cancel stops following the import, which goes on on the server. Undo doesn't take back
+a shared item that points to a dataset on a server. A project that lists GeoLens items requires
+`shared-item-remote`, which an older RustGIS refuses rather than dropping the keys. The temporary
+file is removed when the run ends, unless the app is killed first or the system refuses to remove
+it.

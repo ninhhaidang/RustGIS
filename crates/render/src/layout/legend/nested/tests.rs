@@ -23,6 +23,7 @@ fn circles(min: f32, max: f32, edge: f32) -> Map {
 fn options(sizes: LegendSizes) -> LegendOptions<'static> {
     static LABELS: BTreeMap<String, String> = BTreeMap::new();
     static CLASSES: std::sync::LazyLock<ClassLabels> = std::sync::LazyLock::new(Default::default);
+    static HIDDEN: rustgis_map::layout::HiddenClasses = rustgis_map::layout::HiddenClasses::NONE;
     LegendOptions {
         hide_other: false,
         show_no_data: false,
@@ -33,6 +34,7 @@ fn options(sizes: LegendSizes) -> LegendOptions<'static> {
         one_row: false,
         labels: &LABELS,
         class_labels: &CLASSES,
+        hidden_classes: &HIDDEN,
         counts: None,
         scale: 1e6,
         size: 1.0,
@@ -166,6 +168,8 @@ fn classes_stay_rows_over_a_size_block() {
         other_fills: Vec::new(),
         expression: None,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     };
     l.size_by = Some(rustgis_map::symbol_by::SizeBy {
         field: "n".into(),
@@ -214,6 +218,8 @@ fn a_size_of_zero_takes_no_ink_and_gets_no_edge() {
         other_fills: Vec::new(),
         expression: None,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     };
     l.size_by = Some(rustgis_map::symbol_by::SizeBy {
         field: "n".into(),
@@ -295,7 +301,7 @@ fn every_mark_stands_on_the_base_and_its_leader_meets_its_top() {
                 crate::canvas::with_canvas(&mut pm, |c| {
                     draw(
                         c,
-                        (0.0, 0.0, 400.0),
+                        (0.0, 0.0, 400.0, 0.0),
                         (l, &block),
                         (opacity, 1e6),
                         (1.0, (super::super::Pass::Ink, Default::default(), 4.0)),

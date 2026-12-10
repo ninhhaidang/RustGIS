@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use rustgis_map::Layer;
+use rustgis_map::layout::{PAGES, is_slide_page};
 use rustgis_map::report::{Block, Doc, MAX_GROUPS, MAX_ITEMS, Report, ReportChart, Section, Stat, StatKind};
 use rustgis_map::symbology::fmt_num;
 use serde_json::{Value, json};
@@ -36,7 +37,7 @@ fn need_report(s: &Session) -> Option<&'static str> {
 pub fn commands() -> Vec<C> {
     vec![
         C::new("report.new", "New Report", "Publish › Report", new_report).inputs(new_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?: name|id (default: the selected layer), "name"?, "title"?, "fields"?: [names] (default: all), "where"?: sql, "selectedOnly"?: bool, "groups"?: [fields], "sort"?: field, "descending"?: bool, "page"?: "letter"|"a4"|…, "orientation"?: "portrait"|"landscape"}"#,
+            r#"{"layer"?: name|id (default: the selected layer), "name"?, "title"?, "fields"?: [names] (default: all), "where"?: sql, "selectedOnly"?: bool, "groups"?: [fields], "sort"?: field, "descending"?: bool, "page"?: "letter"|"a4"|…|"slide-16x9"|"slide-4x3" (paper defaults to portrait; slides to landscape), "orientation"?: "portrait"|"landscape"}"#,
         ),
         C::new("report.update", "Report Properties", "Report", update).inputs(update_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_report).params(
             r#"{"report"?: name|index, "name"?, "title"?, "layer"?: name|id, "where"?: sql, "selectedOnly"?, "sort"?: field|null, "descending"?, "page"?, "orientation"?, "width"?, "height"?: mm}"#,
@@ -75,14 +76,14 @@ pub fn commands() -> Vec<C> {
             let before = s.active_layout;
             let r = super::layout::new_layout(
                 s,
-                &json!({"name": ps(p, "name").map(str::to_string).unwrap_or(format!("{rname} page")), "page": ps(p, "page").unwrap_or("letter"), "orientation": ps(p, "orientation").unwrap_or("portrait"), "template": ps(p, "template").unwrap_or("map")}),
+                &json!({"name": ps(p, "name").map(str::to_string).unwrap_or(format!("{rname} page")), "page": ps(p, "page").unwrap_or("letter"), "orientation": page_orientation(p), "template": ps(p, "template").unwrap_or("map")}),
             )?;
             s.active_layout = before;
             let layout = r["name"].as_str().unwrap_or_default().to_string();
             add_section(s, &json!({"report": i}), Section::Layout { layout, end: b(p, "end").unwrap_or(false) })
         }).inputs(object_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_report)
-        .params(r#"{"report"?, "name"?, "page"?, "orientation"?, "template"?: "map"|"blank", "end"?: bool}"#),
+        .params(r#"{"report"?, "name"?, "page"?: page id as layout.new (paper defaults to portrait; slides to landscape), "orientation"?, "template"?: "map"|"blank", "end"?: bool}"#),
         C::new("report.existingTemplate", "Existing Template", "Publish › Report", |s, p| {
             let i = index(s, p)?;
             let layout = if let Some(n) = ps(p, "layout") {
@@ -532,14 +533,26 @@ fn unique_name(s: &Session, command: &str, whose: &str, base: &str, skip: Option
     super::numbered_saying(command, "a report", whose, &base, 200, taken)
 }
 
-/// Page size from `page`/`orientation`/`width`/`height`, portrait by default.
+/// The caller's orientation, or the report default for its named page: landscape for slides,
+/// portrait for paper. Resolve ids and labels as `layout::page_size` does.
+fn page_orientation(p: &Value) -> &str {
+    ps(p, "orientation").unwrap_or_else(|| {
+        let slide = ps(p, "page")
+            .and_then(|name| PAGES.iter().find(|(id, label, ..)| id.eq_ignore_ascii_case(name) || label.eq_ignore_ascii_case(name)))
+            .is_some_and(|(id, ..)| is_slide_page(id));
+        if slide { "landscape" } else { "portrait" }
+    })
+}
+
+/// Page size from `page`/`orientation`/`width`/`height`; named paper defaults to portrait,
+/// named slides to landscape. Without a named page, keep the existing orientation.
 fn page(p: &Value, current: Option<(f64, f64)>) -> Result<Option<(f64, f64)>, String> {
     if ["page", "orientation", "width", "height"].iter().all(|k| p.get(k).is_none()) {
         return Ok(None);
     }
     let mut q = p.clone();
     if ps(p, "orientation").is_none() && ps(p, "page").is_some() {
-        q["orientation"] = json!("portrait");
+        q["orientation"] = json!(page_orientation(p));
     }
     super::layout::page_size(&q, current).map(Some)
 }

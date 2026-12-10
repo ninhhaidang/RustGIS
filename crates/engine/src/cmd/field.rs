@@ -701,6 +701,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             refused_notes: Vec::new(),
             owner: None,
             crs_used: Vec::new(),
+            crs_converted: Vec::new(),
         })
     }))
 }

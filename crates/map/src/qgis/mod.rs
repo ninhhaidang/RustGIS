@@ -212,8 +212,9 @@ impl Report {
         self.note(layer, NoteKind::Skipped, text);
     }
 
-    /// Notes a loss of the layer's data (not of how it is drawn) with its code, which a notice
-    /// and `--strict` go by. A coded note never merges with a plain one.
+    /// Notes a loss with its code, which a notice and `--strict` go by: of the layer's data, or of
+    /// how it is drawn where a code says it (`approximated.levels`). A coded note never merges
+    /// with a plain one.
     pub fn lost(&mut self, layer: &str, kind: NoteKind, code: LossCode, text: impl Into<String>) {
         self.note_coded(layer, kind, Some(code), text.into());
     }
@@ -298,6 +299,14 @@ pub struct Style {
     /// What the heat map draws otherwise than QGIS, noted where it was read and taken back where
     /// the layer it goes on draws none ([`Style::not_heated`]). Import metadata only.
     pub heat_notes: Vec<(NoteKind, String)>,
+    /// Its points drawn as clusters (QGIS's point cluster renderer), applied to a point layer.
+    pub cluster: Option<crate::effects::Cluster>,
+    /// Its points drawn displaced (QGIS's point displacement renderer), applied to a point layer.
+    pub displacement: Option<crate::effects::Displacement>,
+    /// What the clusters or displacement draw otherwise than QGIS, noted where they were read and
+    /// taken back where the layer they go on draws neither ([`Style::not_grouped`]). Import
+    /// metadata only.
+    pub grouping_notes: Vec<(NoteKind, String)>,
     /// Its diagram: a pie or bar chart on each feature.
     pub diagram: Option<crate::DiagramSettings>,
     /// The scaled diagram's original classification, for checking once the destination fields
@@ -371,7 +380,7 @@ pub fn quoted_expression(expr: &str) -> String {
 /// Renames the Unique Values class `from` of `r` to `to`, with its label, strokes and fills;
 /// `false` (nothing renamed) when there is no such class or another class is already `to`.
 pub fn rename_class(r: &mut Renderer, from: &str, to: &str) -> bool {
-    let Renderer::Unique { classes, class_labels, class_strokes, class_fills, .. } = r else { return false };
+    let Renderer::Unique { classes, class_labels, class_strokes, class_fills, off, .. } = r else { return false };
     if from == to {
         return true;
     }
@@ -388,6 +397,9 @@ pub fn rename_class(r: &mut Renderer, from: &str, to: &str) -> bool {
     }
     if let Some(v) = class_fills.remove(from) {
         class_fills.insert(to.to_string(), v);
+    }
+    if off.remove(from) {
+        off.insert(to.to_string());
     }
     true
 }
@@ -568,7 +580,7 @@ impl Style {
         // layer's parts.
         if let Some(r) = layer.raster.as_mut() {
             if let Some(st) = self.raster.as_ref().filter(|_| self.raster_misfit(r).is_none()) {
-                r.style = st.clone();
+                r.set_explicit_style(st.clone());
             }
             return;
         }
@@ -613,16 +625,36 @@ impl Style {
         // Only a point layer draws a heat map; bins it had are kept for the way back. Another
         // renderer takes a heat map's place, as in QGIS: the points drawn with its symbols, not
         // binned (a layer binned without a heat map stays binned).
-        if let Some(h) = self.heat.as_ref().filter(|_| layer.geometry_type() == rustgis_data::GeometryType::Point) {
+        let points = layer.geometry_type() == rustgis_data::GeometryType::Point;
+        if let Some(h) = self.heat.as_ref().filter(|_| points) {
             let mut a = layer.aggregation.take().unwrap_or_else(|| crate::effects::Aggregation::bins(true, 24.0));
             a.heat = Some(h.clone());
-            // A heat map takes the clusters' place, keeping none of their settings, as
-            // `layer.aggregation` does.
+            // A heat map takes the place of clusters or displacement, keeping none of their
+            // settings, as `layer.aggregation` does.
             a.cluster = None;
+            a.displacement = None;
             layer.aggregation = Some(a);
-        } else if self.renderer.is_some() && layer.aggregation.as_ref().is_some_and(|a| a.heat.is_some() || a.cluster.is_some()) {
-            // Clusters too: in QGIS a point cluster renderer is the layer's renderer.
+        } else if points && (self.cluster.is_some() || self.displacement.is_some()) {
+            // Clusters or displacement in place of what the layer had, its bins kept for the
+            // way back, as `layer.aggregation` keeps them.
+            let mut a = layer.aggregation.take().unwrap_or_else(|| crate::effects::Aggregation::bins(true, 24.0));
+            a.heat = None;
+            a.cluster.clone_from(&self.cluster);
+            a.displacement.clone_from(&self.displacement);
+            layer.aggregation = Some(a);
+        } else if self.renderer.is_some()
+            && layer.aggregation.as_ref().is_some_and(|a| a.heat.is_some() || a.cluster.is_some() || a.displacement.is_some())
+        {
+            // Clusters and displacement too: in QGIS each is the layer's renderer.
             layer.aggregation = None;
+        }
+        // Classes switched off are kept only on a layer they leave out of its groups: elsewhere
+        // they change nothing drawn, and needn't be required of an older reader.
+        // (A heat map takes grouping's place, so the layer's own classes too.)
+        let groups = points && self.heat.is_none() && (self.cluster.is_some() || self.displacement.is_some());
+        let heat = points && self.heat.is_some();
+        if (self.renderer.is_some() || heat) && !groups {
+            layer.renderer.clear_off();
         }
     }
 
@@ -754,27 +786,63 @@ impl Style {
         }
     }
 
-    /// Whether a style applied to `layer` takes a heat map it has away: another renderer takes a
-    /// heat map's place, as in QGIS ([`Style::apply`]). Asked before applying, so it can be said.
-    pub fn replaces_heat(&self, layer: &crate::Layer) -> bool {
-        let heated = layer.aggregation.as_ref().is_some_and(|a| a.heat.is_some());
-        heated && self.renderer.is_some() && !(self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point)
+    /// What this style draws a point `layer`'s points as beside its renderer, by the name notes
+    /// give it: a heat map, clusters or displacement; `None` on another layer, or for none.
+    pub fn effect_on(&self, layer: &crate::Layer) -> Option<&'static str> {
+        if layer.geometry_type() != rustgis_data::GeometryType::Point {
+            return None;
+        }
+        if self.heat.is_some() {
+            Some("heat map")
+        } else if self.cluster.is_some() {
+            Some("point clusters")
+        } else {
+            self.displacement.as_ref().map(|_| "point displacement")
+        }
     }
 
-    /// Whether a style applied to `layer` takes its point clusters away: another renderer takes
-    /// their place, as in QGIS, where the cluster renderer is the layer's renderer
-    /// ([`Style::apply`]). Asked before applying, so it can be said.
-    pub fn replaces_clusters(&self, layer: &crate::Layer) -> bool {
-        let clustered = layer.aggregation.as_ref().is_some_and(|a| a.cluster.is_some() && a.heat.is_none());
-        clustered && self.renderer.is_some() && !(self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point)
+    /// What a style applied to `layer` takes away of how it draws its points, said: its heat map,
+    /// clusters or displacement, which the style's renderer, or its own of another kind, takes
+    /// the place of, as in QGIS, where each is the layer's renderer ([`Style::apply`]). Asked
+    /// before applying, so it can be said; one of the same kind is said after
+    /// ([`Style::own_effect_replaced`]).
+    pub fn replaced_effect(&self, layer: &crate::Layer) -> Option<String> {
+        let had = effect_of(layer)?;
+        match self.effect_on(layer) {
+            Some(own) if own == had => None,
+            Some(own) => {
+                let theirs = if had == "point clusters" { "their" } else { "its" };
+                let take = if own == "point clusters" { "take" } else { "takes" };
+                Some(format!("the layer's {had}, which the style's {own} {take} the place of ({theirs} settings aren't kept)"))
+            }
+            None if self.renderer.is_some() => Some(match had {
+                "heat map" => "the layer's heat map, which its renderer takes the place of: its points drawn with the style's symbols (the bins kept under the heat map aren't kept)".to_string(),
+                "point clusters" => "the layer's point clusters, which its renderer takes the place of: its points drawn one by one with the style's symbols".to_string(),
+                _ => "the layer's point displacement, which its renderer takes the place of: its points drawn where they are with the style's symbols".to_string(),
+            }),
+            None => None,
+        }
     }
 
-    /// Whether a style's heat map applied to `layer` takes its point clusters away: a heat map
-    /// takes their place, keeping none of their settings ([`Style::apply`]). Asked before
-    /// applying, so it can be said.
-    pub fn heat_replaces_clusters(&self, layer: &crate::Layer) -> bool {
-        let clustered = layer.aggregation.as_ref().is_some_and(|a| a.cluster.is_some());
-        clustered && self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point
+    /// Said after applying, `before` being the layer's aggregation then: its own heat map,
+    /// clusters or displacement settings, which the style's of the same kind replaced with
+    /// others.
+    pub fn own_effect_replaced(&self, before: Option<&crate::effects::Aggregation>, layer: &crate::Layer) -> Option<String> {
+        let kind = self.effect_on(layer)?;
+        let after = layer.aggregation.as_ref()?;
+        let before = before?;
+        let changed = match kind {
+            "heat map" => before.heat.is_some() && before.heat != after.heat,
+            "point clusters" => before.heat.is_none() && before.cluster.is_some() && before.cluster != after.cluster,
+            _ => {
+                before.heat.is_none()
+                    && before.cluster.is_none()
+                    && before.displacement.is_some()
+                    && before.displacement != after.displacement
+            }
+        };
+        let verb = if kind == "point clusters" { "replace" } else { "replaces" };
+        changed.then(|| format!("the layer's own {kind} settings, which the style's {kind} {verb}"))
     }
 
     /// Checks an applied 2.5D extrusion against the layer it went on: its height field must be
@@ -859,13 +927,47 @@ impl Style {
         }
     }
 
+    /// For a layer this style's clusters or displacement didn't go on (a raster, tiles, a layer
+    /// that isn't of points, one left out): takes back the notes on how they are drawn.
+    pub fn not_grouped(&self, name: &str, report: &mut Report) {
+        for (kind, t) in &self.grouping_notes {
+            report.forget(name, *kind, t);
+        }
+    }
+
+    /// Says a style's clusters or displacement that the layer they were applied to can't draw:
+    /// a layer that isn't of points, which draws with the renderer inside them.
+    pub fn check_grouping(&self, layer: &crate::Layer, name: &str, report: &mut Report) {
+        if let Some(what) = self.grouping_renderer().filter(|_| layer.geometry_type() != rustgis_data::GeometryType::Point) {
+            report.skipped(name, format!("its {what} renderer, which groups only points: its features drawn ungrouped"));
+        }
+    }
+
+    /// The QGIS renderer its clusters or displacement came from, by name, if either.
+    pub fn grouping_renderer(&self) -> Option<&'static str> {
+        if self.cluster.is_some() { Some("point cluster") } else { self.displacement.as_ref().map(|_| "point displacement") }
+    }
+
     /// Why this style's raster colouring doesn't fit the raster `r` (it reads a band the file
     /// hasn't), or `None` when it fits or there is none.
     pub fn raster_misfit(&self, r: &crate::raster::RasterLayer) -> Option<String> {
         let st = self.raster.as_ref()?;
-        let count = r.data.as_ref()?.band_count();
+        let count = r.drawing_grid()?.band_count();
         let band = st.renderer.bands().into_iter().find(|b| *b >= count)?;
         Some(format!("its raster colouring, which reads band {} of a raster with {count}", band + 1))
+    }
+}
+
+/// How `layer` draws its points beside its renderer, by the name notes give it: a heat map,
+/// clusters or displacement (as drawn: a heat map before clusters before displacement).
+fn effect_of(layer: &crate::Layer) -> Option<&'static str> {
+    let a = layer.aggregation.as_ref()?;
+    if a.heat.is_some() {
+        Some("heat map")
+    } else if a.cluster.is_some() {
+        Some("point clusters")
+    } else {
+        a.displacement.as_ref().map(|_| "point displacement")
     }
 }
 

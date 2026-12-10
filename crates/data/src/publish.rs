@@ -770,18 +770,55 @@ fn same_shapes(a: &[u8], b: &[u8], tolerance: f64) -> Option<String> {
 #[derive(PartialEq)]
 enum Cell<'a> {
     Bytes(&'a [u8]),
-    /// Negative, the whole digits without leading zeros, the decimals without trailing zeros.
-    Number(bool, &'a [u8], &'a [u8]),
+    Number(Decimal<'a>),
     Empty,
 }
 
-/// A number's text as its sign, whole digits and decimals with the zeros that don't count left
-/// off (`-003.50` is `-3.5`; `-0` is `0`), or `None` when it isn't plain decimal digits.
-fn decimal(text: &[u8]) -> Option<(bool, &[u8], &[u8])> {
-    let (negative, digits) = match text.split_first() {
+/// A number as the decimal its text says ([`decimal`]): its sign, its significant digits (`head`
+/// then `tail`, from the first that isn't 0 to the last that isn't) and how many digits come
+/// before the point, counted from the first of them (negative when zeros come first).
+#[derive(Clone, Copy)]
+struct Decimal<'a> {
+    negative: bool,
+    head: &'a [u8],
+    tail: &'a [u8],
+    point: i64,
+}
+
+impl PartialEq for Decimal<'_> {
+    /// The same number however its text puts it: `1500`, `1.5E+03` and `0001500.000`.
+    fn eq(&self, other: &Self) -> bool {
+        self.negative == other.negative
+            && self.point == other.point
+            && self.head.iter().chain(self.tail).eq(other.head.iter().chain(other.tail))
+    }
+}
+
+/// A text's sign and the rest: `-` is negative, `+` or none isn't.
+fn signed(text: &[u8]) -> (bool, &[u8]) {
+    match text.split_first() {
         Some((b'-', rest)) => (true, rest),
         Some((b'+', rest)) => (false, rest),
         _ => (false, text),
+    }
+}
+
+/// A number's text as the decimal it says ([`Decimal`]): `-003.50` is `-`, `35`, 1, and so is
+/// `-3.5E+00`; `1.00000000000e+06`, as ArcGIS writes a float column, is `1`, 7, as `1000000` is;
+/// `-0` is zero, not negative. `None` when it isn't decimal digits with at most one point and
+/// an exponent of up to four digits (more than any finite `f64` takes).
+fn decimal(text: &[u8]) -> Option<Decimal<'_>> {
+    let (negative, digits) = signed(text);
+    let (digits, exponent) = match digits.iter().position(|b| b.eq_ignore_ascii_case(&b'e')) {
+        Some(at) => {
+            let (minus, exponent) = signed(digits.get(at + 1..)?);
+            if exponent.is_empty() || exponent.len() > 4 || !exponent.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let exponent: i64 = std::str::from_utf8(exponent).ok()?.parse().ok()?;
+            (digits.get(..at)?, if minus { -exponent } else { exponent })
+        }
+        None => (digits, 0),
     };
     let (whole, decimals) = match digits.iter().position(|b| *b == b'.') {
         Some(at) => (digits.get(..at)?, digits.get(at + 1..)?),
@@ -792,7 +829,21 @@ fn decimal(text: &[u8]) -> Option<(bool, &[u8], &[u8])> {
     }
     let whole = whole.get(whole.iter().position(|b| *b != b'0').unwrap_or(whole.len())..)?;
     let decimals = decimals.get(..decimals.iter().rposition(|b| *b != b'0').map_or(0, |i| i + 1))?;
-    Some((negative && !(whole.is_empty() && decimals.is_empty()), whole, decimals))
+    let point = i64::try_from(whole.len()).ok()?.checked_add(exponent)?;
+    let (head, tail, point) = if whole.is_empty() {
+        // `0.0035`: the zeros after the point come before the first digit that counts.
+        let zeros = decimals.iter().position(|b| *b != b'0').unwrap_or(decimals.len());
+        (&b""[..], decimals.get(zeros..)?, point.checked_sub(i64::try_from(zeros).ok()?)?)
+    } else if decimals.is_empty() {
+        // `1500`: its trailing zeros are said by where the point is.
+        (whole.get(..whole.iter().rposition(|b| *b != b'0').map_or(0, |i| i + 1))?, &b""[..], point)
+    } else {
+        (whole, decimals, point)
+    };
+    if head.is_empty() && tail.is_empty() {
+        return Some(Decimal { negative: false, head, tail, point: 0 });
+    }
+    Some(Decimal { negative, head, tail, point })
 }
 
 /// What value `bytes` of a column of type `ty` holds ([`Cell`]).
@@ -814,7 +865,7 @@ fn cell(ty: u8, bytes: &[u8]) -> Cell<'_> {
                 return Cell::Empty;
             }
             match decimal(trimmed) {
-                Some((negative, whole, decimals)) => Cell::Number(negative, whole, decimals),
+                Some(number) => Cell::Number(number),
                 None => Cell::Bytes(trimmed),
             }
         }
@@ -1191,6 +1242,132 @@ mod tests {
         let raw = crate::dbf::raw_table(&after).unwrap();
         assert_eq!(raw.records.len(), 1);
         assert_eq!(raw.records[0][1], literals[0]);
+    }
+
+    /// Numbers a `.dbf` holds in exponent notation, as ArcGIS writes its float columns
+    /// (`F(19,11)`, `  1.00000000000e+06`), are the numbers they say (#4163): an edit elsewhere
+    /// publishes, each column keeps its type, width and decimals, untouched cells keep their bytes,
+    /// and an edited number too long for the column in fixed-point text is written in exponent
+    /// notation. A number that isn't finite is still refused, not written empty.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn numbers_in_exponent_notation_publish_as_the_numbers_they_are() {
+        use shapefile::dbase::{FieldValue, Record, TableWriterBuilder};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zones.shp");
+        // `area` is `F(19,11)`; `size` an `N(19,11)` in the same notation, whose numbers also fit
+        // it in fixed-point text. `2.5e+08` doesn't: it takes 21 characters with 11 decimals.
+        let cells = [["1.00000000000e+06", "1.5E+03"], ["2.50000000000e+08", "-2.0e-05"], ["-2.00000000000e-05", "1.59901749900e+05"]];
+        let values = [[1.0e6, 1.5e3], [2.5e8, -2.0e-5], [-2.0e-5, 159_901.749_9]];
+        {
+            let table = TableWriterBuilder::new()
+                .add_character_field("name".try_into().unwrap(), 10)
+                .add_numeric_field("area".try_into().unwrap(), 19, 11)
+                .add_numeric_field("size".try_into().unwrap(), 19, 11);
+            let mut w = shapefile::Writer::from_path(&path, table).unwrap();
+            for x in 0..3u8 {
+                let mut r = Record::default();
+                r.insert("name".into(), FieldValue::Character(Some(format!("z{x}"))));
+                r.insert("area".into(), FieldValue::Numeric(Some(0.0)));
+                r.insert("size".into(), FieldValue::Numeric(Some(0.0)));
+                w.write_shape_and_record(&shapefile::Point::new(f64::from(x), 1.0), &r).unwrap();
+            }
+        }
+        let dbf_path = path.with_extension("dbf");
+        let mut dbf = std::fs::read(&dbf_path).unwrap();
+        dbf[32 + 32 + 11] = b'F';
+        let header = usize::from(u16::from_le_bytes([dbf[8], dbf[9]]));
+        let stride = usize::from(u16::from_le_bytes([dbf[10], dbf[11]]));
+        let padded = |s: &str| format!("{s:>19}").into_bytes();
+        let at = |row: usize, column: usize| header + row * stride + 1 + 10 + column * 19;
+        for (row, pair) in cells.iter().enumerate() {
+            for (column, text) in pair.iter().enumerate() {
+                dbf[at(row, column)..at(row, column) + 19].copy_from_slice(&padded(text));
+            }
+        }
+        std::fs::write(&dbf_path, &dbf).unwrap();
+        let columns = crate::dbf::raw_table(&dbf).unwrap().columns;
+
+        let (mut ds, sync) = read(&path);
+        for (row, pair) in values.iter().enumerate() {
+            for (column, value) in pair.iter().enumerate() {
+                assert_eq!(ds.value(row, column + 1).as_f64(), Some(*value), "record {}, {}", row + 1, cells[row][column]);
+            }
+        }
+        // Streamed, as a large file is read, they are the same numbers.
+        let streamed = crate::source::materialize(&crate::source::shp::ShpSource::open_path(&path, "zones").unwrap()).unwrap().0;
+        assert!((0..3).all(|row| (1..3).all(|column| streamed.value(row, column) == ds.value(row, column))));
+        let mut rows: Vec<_> = ds.features.iter().cloned().collect();
+        rows[0].attrs[0] = Value::Text("Z0".into());
+        rows[2].attrs[1] = Value::Float(3.5e8);
+        ds.features = rows.into();
+        let published = shapefile(&ds, &path, &sync).unwrap();
+        assert!(published.notes.is_empty(), "{:?}", published.notes);
+        let after = std::fs::read(&dbf_path).unwrap();
+        let raw = crate::dbf::raw_table(&after).unwrap();
+        assert_eq!(raw.columns, columns);
+        for (row, pair) in cells.iter().enumerate() {
+            for (column, text) in pair.iter().enumerate().filter(|&(column, _)| (row, column) != (2, 0)) {
+                assert_eq!(raw.records[row][column + 1], padded(text));
+            }
+        }
+        assert_eq!(raw.records[2][1], padded("3.50000000000e+08"));
+        let (back, _) = crate::io::read_path(&path).unwrap();
+        assert_eq!(back.value(2, 1).as_f64(), Some(3.5e8));
+        assert_eq!(back.value(1, 1).as_f64(), Some(2.5e8));
+
+        // Exported to a new file, its numbers come through, in new columns' fixed-point text.
+        let exported = dir.path().join("exported.shp");
+        crate::io::write_path(&back, &exported).unwrap();
+        let (again, _) = crate::io::read_path(&exported).unwrap();
+        for row in 0..3 {
+            for column in 1..3 {
+                assert_eq!(again.value(row, column).as_f64(), back.value(row, column).as_f64(), "record {}, column {column}", row + 1);
+            }
+        }
+
+        // A whole number past 2^53 would be held only rounded in either notation: it's refused.
+        let (mut ds, sync) = read(&path);
+        let mut rows: Vec<_> = ds.features.iter().cloned().collect();
+        rows[1].attrs[1] = Value::Int(1_000_000_000_000_000_001);
+        ds.features = rows.into();
+        assert!(shapefile(&ds, &path, &sync).is_err(), "1000000000000000001 was published as 1.00000000000e+18");
+        assert_eq!(std::fs::read(&dbf_path).unwrap(), after);
+
+        // A number that isn't finite reads as empty, which publishing would write: it's refused.
+        let mut dbf = after;
+        dbf[at(0, 1)..at(0, 1) + 19].copy_from_slice(&padded("1.0e+999"));
+        std::fs::write(&dbf_path, &dbf).unwrap();
+        let (ds, sync) = read(&path);
+        assert_eq!(ds.value(0, 2), &Value::Null);
+        let Err(refused) = shapefile(&ds, &path, &sync).map(|_| ()) else { panic!("a number read as empty was published") };
+        let refused = refused.to_string();
+        assert!(refused.contains("1 values would change") && refused.contains("1.0e+999"), "{refused}");
+    }
+
+    /// A number's text is the decimal it says whatever its notation; text that isn't a number,
+    /// or an exponent longer than a finite number has, is left as its bytes.
+    #[test]
+    fn a_number_is_the_same_in_fixed_point_and_exponent_notation() {
+        let same = |a: &str, b: &str| cell(b'F', a.as_bytes()) == cell(b'F', b.as_bytes());
+        for (a, b) in [
+            ("1000000.00000000000", "  1.00000000000e+06"),
+            ("1500", "1.5E+03"),
+            ("-0.00002000000", "-2.0e-05"),
+            ("0.0035", "35e-4"),
+            ("-003.50", "-3.5E+00"),
+            ("159901.7499", "1.59901749900e+05"),
+            ("0", "-0.0e+05"),
+            ("12", "0.12e2"),
+        ] {
+            assert!(same(a, b), "{a} and {b}");
+        }
+        for (a, b) in [("1500", "1.5e+02"), ("-2.0e-05", "2.0e-05"), ("15", "1.5"), ("10", "1")] {
+            assert!(!same(a, b), "{a} and {b}");
+        }
+        for text in ["1e", "1e+", "e5", "1.5e+0x", "1e+12345", "1.5e3.0"] {
+            assert!(matches!(cell(b'F', text.as_bytes()), Cell::Bytes(_)), "{text}");
+        }
     }
 
     /// A table named in upper case (`parcels.DBF`) is written back under that name, and an edit

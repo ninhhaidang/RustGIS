@@ -799,7 +799,7 @@ impl Relay {
 
     /// Starts the reply's change report at the moment the admitted command actually runs (or is
     /// known never to run), so work the queue ran meanwhile is not attributed to the agent.
-    pub fn begin_archive_landing(&self, s: &Session) {
+    pub fn begin_archive_landing(&self, s: &mut Session) {
         if let Some(archive) = lock(&self.owner.shared.archive).as_mut() {
             archive.batch.begin_landing(s);
         }
@@ -2095,7 +2095,7 @@ mod tests {
             ("project.sample", json!({})),
             ("project.fromTemplate", json!({"template": "blank"})),
             ("project.openText", json!({"text": project})),
-            ("project.open", json!({"path": "elsewhere.rgis"})),
+            ("project.open", json!({"path": std::env::temp_dir().join("elsewhere.rgis")})),
         ];
         for (id, (command, params)) in (10..).zip(calls) {
             let call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {

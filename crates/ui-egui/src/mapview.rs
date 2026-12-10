@@ -59,6 +59,22 @@ enum DragKind {
         row: usize,
         origin: Pos2,
     },
+    /// Moving the selected shape (any graphic but a text), grabbed on it: its layer id and row, and
+    /// the place pressed. It ends on the primary button's release, which moves the shape; it is
+    /// dropped, moving nothing, when what was grabbed changes (see the drag in `interact`: the
+    /// selection, the map or project, the tool, what the map draws, an undo or redo, the place
+    /// pressed turning off the map, Esc, another button's release, the window losing focus, egui
+    /// losing the drag, the project edited by something else, the map not shown).
+    Shape {
+        layer: u32,
+        row: usize,
+        /// The place on the map that was grabbed: the press follows it when the view moves under
+        /// the drag (the arrow keys), and the move starts from it.
+        from: Coord,
+        /// The project and the map it was grabbed in (by their identity): another one shown drops
+        /// the drag.
+        scene: (u64, u64),
+    },
     /// Moving a layer's label with the Move Label tool: where the press was. The label, and what
     /// it labels, are in `MapView::moving_label`.
     Label {
@@ -189,7 +205,7 @@ pub(crate) fn start_pixel_read(app: &mut RustGisApp, ahead: rustgis_engine::cmd:
     let Some(popup) = &mut app.map.popup else {
         return;
     };
-    if !results_of(&popup.info).iter().any(|v| v["pixelState"] == "pending") {
+    if !results_of(&popup.info).iter().any(|v| v["pixelState"] == "pending" && v["overviewPending"] != true) {
         return;
     }
     let slot = crate::Slot::default();
@@ -211,7 +227,7 @@ pub(crate) fn start_pixel_read(app: &mut RustGisApp, ahead: rustgis_engine::cmd:
 }
 
 fn fail_pixels(info: &mut Value, error: &str) {
-    if info["pixelState"] == "pending" {
+    if info["pixelState"] == "pending" && info["overviewPending"] != true {
         info["pixelState"] = json!("failed");
         info["pixelError"] = json!(error);
     }
@@ -794,7 +810,8 @@ impl MapView {
         self.render_ms
     }
 
-    /// Drops unfinished map sketches, selection shapes and node previews without committing them.
+    /// Drops unfinished map sketches, selection shapes, node previews and a shape or text being
+    /// dragged without committing them.
     pub fn cancel_sketch(&mut self) {
         self.sketch.clear();
         self.sketch_class = None;
@@ -803,6 +820,7 @@ impl MapView {
         if self.drag.is_some_and(|(_, kind)| matches!(kind, DragKind::SelectLasso | DragKind::SelectRadius)) {
             self.drag = None;
         }
+        self.cancel_graphic_drags();
         self.selection_gesture = None;
         self.radius_preview = None;
         self.cancel_vertex_drag();
@@ -846,6 +864,24 @@ impl MapView {
     pub(crate) fn label_position_for_tests(&self, text: &str) -> Option<Pos2> {
         let label = self.labels.iter().find(|label| label.text == text)?;
         Some(self.view_rect?.0.min + vec2(label.x, label.y))
+    }
+
+    /// What a change made to the project by something else (a relay, a plugin, a script) ends: a
+    /// label, a text or a shape being dragged, which were grabbed in what it may have changed. (Those
+    /// reach the project only on the desktop.)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cancel_edit_drags(&mut self) {
+        self.cancel_label_drag();
+        self.cancel_graphic_drags();
+    }
+
+    /// Drops a shape or a text being dragged, leaving it where it is: what was grabbed is a row of
+    /// a layer, and what ends the drag here (a history step, the tool, the map not shown, something
+    /// else editing the project) may have changed that row.
+    pub(crate) fn cancel_graphic_drags(&mut self) {
+        if self.drag.is_some_and(|(_, kind)| matches!(kind, DragKind::Shape { .. } | DragKind::Text { .. })) {
+            self.drag = None;
+        }
     }
 
     /// Cancels a vertex preview and its pending release together, leaving other map gestures
@@ -1012,26 +1048,39 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     app.ui.in_use.drawn(crate::inuse::Pane::View, ui.layer_id(), ui.available_rect_before_wrap());
     crate::vertexedit::cancel_stale_drag(app);
     crate::vertexedit::say_unplaced(app);
+    // A shape held while the map isn't shown never sees its release: it is let go.
     if app.mb.shown() {
+        app.map.cancel_graphic_drags();
         crate::modeldesigner::show(app, ui);
         return;
     }
-    if app.session.active_layout.is_some() {
+    // A layout in a window of its own leaves the view to the map.
+    if app.session.active_layout.is_some() && !crate::layoutview::detached(app) {
+        app.map.cancel_graphic_drags();
         crate::layoutview::show(app, ui);
         return;
     }
     if app.ws.catalog_view {
+        app.map.cancel_graphic_drags();
         egui::Frame::NONE.inner_margin(egui::Margin::same(16)).show(ui, |ui| crate::workspacepanes::catalog_view(app, ui, &t));
         return;
     }
     // A text selected on the map opens the Format pane (#516).
     crate::graphicformat::follow(app, ui.ctx());
     animate(app, ui);
-    // Side by side: the other map on the right, following this one when views are linked.
-    if let Some(other) = split_map(app).filter(|i| *i != app.session.project.active_map) {
+    // Side by side: the other map on the right, following this one when views are linked. In its
+    // window of its own, the active map has the room.
+    if let Some(other) = crate::splitwindow::other(app).filter(|_| !crate::splitwindow::detached(app)) {
         let full = ui.available_rect_before_wrap();
         let right = Rect::from_min_max(pos2(full.center().x + 1.0, full.min.y), full.max);
         split_view(app, ui, other, right, &t);
+        // Detach at the right half's top right. Not in the touch interface, which has no such
+        // window.
+        let at = Rect::from_min_size(pos2(right.max.x - crate::detach::BUTTON.x - 8.0, right.min.y + 6.0), crate::detach::BUTTON);
+        // A refusal is told by `run`, as for any command.
+        if app.chrome.is_none() && crate::detach::button(ui, Some(at), tl!("Show the second map in a window of its own"), true) {
+            let _ = app.run("ui.splitView", json!({"window": true}));
+        }
         let mut left = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(full.min, pos2(full.center().x - 1.0, full.max.y))));
         main_view(app, &mut left, &t);
         ui.allocate_rect(full, Sense::hover());
@@ -1063,8 +1112,9 @@ fn animate(app: &mut RustGisApp, ui: &mut Ui) {
     ui.ctx().request_repaint();
 }
 
-/// The second map of a side-by-side view: drawn read-only at its own (or the linked) camera.
-fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &Tokens) {
+/// The second map of a side-by-side view: drawn read-only at its own (or the linked) camera, beside
+/// the active map or in its window.
+pub(crate) fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &Tokens) {
     let ppp = ui.ctx().pixels_per_point();
     rustgis_engine::render::rustgis_tiles::template::with_display_scale(ppp, || paint_split_view(app, ui, other, rect, t));
 }
@@ -1322,6 +1372,17 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         rustgis_engine::map::source::set_waker(move || ctx.request_repaint());
     });
     let mut key = key;
+    let rasters_without_pixels = || {
+        app.session
+            .map()
+            .layers
+            .iter()
+            .filter(|l| l.visible)
+            .filter_map(|l| l.raster.as_ref())
+            .filter(|r| r.reads_in_place() && r.data.is_none())
+    };
+    let opening_raster = rasters_without_pixels().any(|r| r.is_reading());
+    let drawing_raster_tiles = opening_raster || rasters_without_pixels().any(|r| r.drawing_grid().is_some());
     // A scene whose tile layers are all live places them for every frame: tiles arriving need no
     // new scene (#635).
     if gpu_ok
@@ -1334,7 +1395,8 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         key.tiles = 0;
     } else if fetches_tiles(app.session.map()) {
         key.tiles = rustgis_engine::render::rustgis_tiles::cache::generation();
-        if let Some(held) = held_tiles(key, app.map.tilt_settle.key(), app.map.key, time - app.map.last_render) {
+        // The new layer has no frame to fall back on while its first tiles arrive.
+        if !opening_raster && let Some(held) = held_tiles(key, app.map.tilt_settle.key(), app.map.key, time - app.map.last_render) {
             key.tiles = held;
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(TILE_REDRAW_GAP));
         }
@@ -1394,14 +1456,19 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     // moving again stops it. A change to the map itself (an edit, a layer shown or hidden, a
     // resize) is still drawn at once, so it shows without waiting. The browser has one thread: there
     // the worker draws it at once, as before.
+    // Opening a linked raster also uses the worker, so a wave of newly available tiles can be
+    // composed while the already drawn ones stay on the map.
     let flat_settle = cfg!(not(target_arch = "wasm32"))
         && !app.map.inline_frames
         && !globe_view
         && cam.bearing == 0.0
         && cam.pitch == 0.0
-        && app.session.map().tiles.is_empty()
-        && (app.map.texture.is_some() || app.map.gpu_frame.is_some())
-        && app.map.key.is_some_and(|k| k.rev == key.rev && k.size == key.size && k.sources == key.sources && (k.cam != key.cam || k.draft))
+        && settles_off_frame(
+            drawing_raster_tiles,
+            app.session.map().tiles.is_empty() && (app.map.texture.is_some() || app.map.gpu_frame.is_some()),
+            app.map.key,
+            key,
+        )
         // A frame the worker couldn't draw (it panicked, or the system refused its thread) is
         // drawn on the UI thread, as before: a refused thread costs smoothness, not the frame.
         && !app.map.tilt_settle.failed(key);
@@ -2644,6 +2711,166 @@ pub(crate) fn lonlat_to_screen(app: &RustGisApp, rect: Rect, c: Coord) -> Option
     Some(pos2(rect.min.x + x as f32, rect.min.y + y as f32))
 }
 
+/// The parts of a graphic's shape as the map shows them on the screen, each its points and whether
+/// it closes: the rings of a polygon, the parts of a line, the places of a point. A place the map
+/// doesn't show (behind the globe) is left out; a shape with a place that can't be given in
+/// longitude/latitude is left out whole (not grabbed, no preview), as the move would be refused;
+/// so is one across the edge of a world a projection draws once.
+///
+/// A line or a ring with a place the map doesn't show (behind the globe) is cut there into the runs
+/// of places that are shown, each its own open line: no edge is made across what is hidden, and a ring
+/// with a place hidden isn't closed (its inside isn't grabbed). On the globe the places of any shape
+/// are joined by straight edges between its vertices, where the map bends a long edge along the globe,
+/// so the grab and the preview have a chord there. A picture is the upright rectangle between two
+/// opposite corners of its extent, as the map draws it, whatever the map's turn.
+fn shape_on_screen(
+    app: &RustGisApp,
+    rect: Rect,
+    ds: &rustgis_engine::data::Dataset,
+    row: usize,
+    g: &rustgis_engine::data::Geometry,
+) -> Vec<(Vec<Pos2>, bool)> {
+    use rustgis_engine::data::{Dataset, Geometry};
+    // In longitude/latitude as the map shows it (the layer may hold another system), as for a text.
+    let Some(g) = ds.shown_conversion().ok().and_then(|to| Dataset::converted_to_lonlat(&to, g)) else {
+        return Vec::new();
+    };
+    // On a projection that draws the world once the map draws a shape across its edge in two pieces; as
+    // one ring it would be grabbed and previewed in a band across the world, and the engine refuses
+    // any move of it: left out whole.
+    if let rustgis_engine::map::projection::Flat::Custom(p) = app.session.map().flat()
+        && let Some(edge) = p.edge()
+    {
+        let lo = edge.lon - 360.0;
+        let outside = |cs: &[Coord]| cs.iter().any(|c| !(-1e-13..=1.0 + 1e-13).contains(&((c.x - lo) / 360.0)));
+        let crosses = match &*g {
+            Geometry::Point(c) => outside(std::slice::from_ref(c)),
+            Geometry::MultiPoint(v) => outside(v),
+            Geometry::Line(parts) => parts.iter().any(|p| outside(p)),
+            Geometry::Polygon(polygons) => polygons.iter().flatten().any(|ring| outside(ring)),
+        };
+        if crosses {
+            return Vec::new();
+        }
+    }
+    let at = |c: &Coord| lonlat_to_screen(app, rect, *c);
+    if rustgis_engine::map::graphics::kind(ds, row) == "picture" {
+        // The two corners the renderer draws between (`render_frame`): the upright rectangle of a picture.
+        let e = g.extent();
+        let (Some(a), Some(b)) = (at(&Coord::new(e.min_x, e.max_y)), at(&Coord::new(e.max_x, e.min_y))) else {
+            return Vec::new();
+        };
+        return vec![(vec![a, pos2(b.x, a.y), b, pos2(a.x, b.y)], true)];
+    }
+    match &*g {
+        Geometry::Point(c) => vec![(at(c).into_iter().collect(), false)],
+        Geometry::MultiPoint(v) => v.iter().map(|c| (at(c).into_iter().collect(), false)).collect(),
+        Geometry::Line(parts) => parts.iter().flat_map(|p| visible_runs(p, false, at)).collect(),
+        Geometry::Polygon(polygons) => polygons.iter().flatten().flat_map(|ring| visible_runs(ring, true, at)).collect(),
+    }
+}
+
+/// The places of a line or ring that `at` gives a screen point for, cut into runs where one isn't
+/// shown: a ring with every place shown is one closed run; with one hidden, open runs, the last
+/// joined to the first when the ring's closing edge is between two shown places.
+fn visible_runs(cs: &[Coord], closed: bool, at: impl Fn(&Coord) -> Option<Pos2>) -> Vec<(Vec<Pos2>, bool)> {
+    let shown: Vec<Option<Pos2>> = cs.iter().map(&at).collect();
+    if shown.iter().all(Option::is_some) {
+        return vec![(shown.into_iter().flatten().collect(), closed)];
+    }
+    let mut runs: Vec<Vec<Pos2>> = vec![Vec::new()];
+    for p in &shown {
+        match p {
+            Some(p) => {
+                if let Some(run) = runs.last_mut() {
+                    run.push(*p);
+                }
+            }
+            None if runs.last().is_some_and(|r| !r.is_empty()) => runs.push(Vec::new()),
+            None => {}
+        }
+    }
+    if runs.last().is_some_and(Vec::is_empty) {
+        runs.pop();
+    }
+    if closed && runs.len() > 1 && shown.first().is_some_and(Option::is_some) && shown.last().is_some_and(Option::is_some) {
+        let last = runs.pop().unwrap_or_default();
+        if let Some(first) = runs.first_mut() {
+            first.splice(0..0, last);
+        }
+    }
+    runs.into_iter().map(|r| (r, false)).collect()
+}
+
+/// How far the point `p` is from the segment `a`-`b`.
+fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    let t = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (p - (a + ab * t)).length()
+}
+
+/// Whether `p` is inside the ring, by the even-odd rule.
+fn ring_contains(ring: &[Pos2], p: Pos2) -> bool {
+    let mut inside = false;
+    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// The one row selected on the map, as (layer id, row): `None` with none selected or more than one.
+/// Every layer counts, hidden or not a graphics layer too: a selection kept there is still a
+/// selection, and the guide says «with nothing else selected on the map».
+/// The shape grab and the check on release read the selection through this, so they agree.
+fn only_selected(map: &rustgis_engine::map::Map) -> Option<(u32, usize)> {
+    let mut rows = map.layers.iter().flat_map(|l| l.selection.iter().map(move |r| (l.id, *r)));
+    let one = rows.next()?;
+    rows.next().is_none().then_some(one)
+}
+
+/// The layer of the graphic at (`id`, `row`) when it is one the map lets be grabbed and moved: a
+/// graphic of any shape but a text, on a layer that is selectable, that the map draws as it draws
+/// it (not hidden, not at no opacity, not in a row a filter or the time hides, not beyond the view
+/// clipping distance), as for a text.
+fn grabbable_shape(app: &RustGisApp, id: u32, row: usize) -> Option<&rustgis_engine::map::Layer> {
+    use rustgis_engine::map::graphics;
+    let (map, scale) = (app.session.map(), app.session.scale());
+    let l = map.layer(id)?;
+    if !l.graphics || !l.selectable || graphics::kind(&l.dataset, row) == "text" {
+        return None;
+    }
+    (map.draws_at(l, scale) && map.layer_opacity(l) > 0.0 && drawn_rows_in_view(map, l, scale).get(row) == Some(&true)).then_some(l)
+}
+
+/// The selected graphic of any shape but a text under the screen point `p`, as (layer id, row),
+/// when it is the only row selected on the map and `grabbable_shape`: inside it (a closed shape
+/// only), or within a few pixels of its outline or place.
+fn shape_graphic_at(app: &RustGisApp, rect: Rect, p: Pos2) -> Option<(u32, usize)> {
+    let (id, row) = only_selected(app.session.map())?;
+    let l = grabbable_shape(app, id, row)?;
+    let g = l.dataset.features.geometry(row)?;
+    let parts = shape_on_screen(app, rect, &l.dataset, row, g);
+    // A point has the wider reach; a line left with one place on the screen has the reach of a line.
+    let (near, point_extra) = (
+        6.0,
+        if matches!(g, rustgis_engine::data::Geometry::Point(_) | rustgis_engine::data::Geometry::MultiPoint(_)) { 4.0 } else { 0.0 },
+    );
+    let on_outline = parts.iter().any(|(pts, closed)| match pts.as_slice() {
+        [] => false,
+        [only] => (*only - p).length() <= near + point_extra,
+        _ => {
+            pts.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| distance_to_segment(p, *a, *b) <= near))
+                || (*closed && pts.first().zip(pts.last()).is_some_and(|(a, b)| distance_to_segment(p, *b, *a) <= near))
+        }
+    });
+    // Inside a polygon: an odd number of its rings (a hole takes it out again).
+    let inside = parts.iter().filter(|(pts, closed)| *closed && ring_contains(pts, p)).count() % 2 == 1;
+    (on_outline || inside).then_some((l.id, row))
+}
+
 /// The text graphic drawn on top under the screen point `p`, as (layer id, row): one whose text,
 /// with its dynamic values filled in as drawn, covers the point. A layer that isn't selectable
 /// (`layer.selectable`) is passed over: its texts can't be picked, so can't be edited either.
@@ -2653,35 +2880,31 @@ pub(crate) fn text_graphic_at(app: &RustGisApp, ctx: &egui::Context, rect: Rect,
     let tokens = graphics::TokenValues::of(map, scale);
     // Only what is drawn, as render_frame draws it: the first layer on top, and in a layer the
     // last row. Fully transparent layers and rows beyond the view clipping distance are not drawn.
-    let clip = map.view.clip_distance.and_then(|d| Some((map.to_lonlat(map.camera.center)?, d)));
     map.layers.iter().filter(|l| l.graphics && l.selectable && map.draws_at(l, scale) && map.layer_opacity(l) > 0.0).find_map(|l| {
-        let drawn = l.drawn_rows(scale);
-        // Boxes in longitude/latitude, as the view distance is measured there: none when the
-        // layer's coordinates can't be converted, as none of it is drawn then.
-        let to_lonlat = l.dataset.lonlat_conversion().ok()?;
+        let drawn = drawn_rows_in_view(map, l, scale);
         (0..l.dataset.features.len()).rev().filter(|r| drawn.get(*r) == Some(&true)).find_map(|row| {
-            let g = l.dataset.features.geometry(row)?;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "View Clipping's draw distance: picks only what the renderer draws, by its test (`within_view_distance`)"
-            )]
-            if let Some((centre, d)) = clip {
-                // No extent (an empty geometry, or one whose conversion isn't a number): nothing
-                // of it is drawn, and clamping to its extent would panic.
-                let e = to_lonlat.feature_extent(&g.extent());
-                if e.is_empty() {
-                    return None;
-                }
-                let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
-                if rustgis_engine::geom::haversine_m(centre, near) > d {
-                    return None;
-                }
-            }
             let (at, job) = text_shown(app, rect, &tokens, l, row)?;
             let size = ctx.fonts_mut(|f| f.layout_job(job).size());
             Rect::from_center_size(at, size).expand(3.0).contains(p).then_some((l.id, row))
         })
     })
+}
+
+/// The rows of a layer the map draws at `scale`: those its filter and the time keep, less those
+/// entirely beyond the view clipping distance, by the renderer's own test. None of a layer whose
+/// coordinates can't be given in longitude/latitude, as `Layer::projected_in` draws none.
+fn drawn_rows_in_view(map: &rustgis_engine::map::Map, l: &rustgis_engine::map::Layer, scale: f64) -> Vec<bool> {
+    let mut rows = l.drawn_rows(scale);
+    if l.dataset.lonlat_conversion().is_err() {
+        rows.fill(false);
+        return rows;
+    }
+    if let Some(d) = map.view.clip_distance
+        && let Some(centre) = map.to_lonlat(map.camera.center)
+    {
+        rustgis_engine::map::within_view_distance(&mut rows, &l.dataset, centre, d);
+    }
+    rows
 }
 
 /// A text graphic as the map shows it: the screen point its block is centred on, and its text
@@ -3330,41 +3553,55 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     // Arrow keys pan; Shift+Left and Shift+Right turn the map, Shift+Up and Shift+Down tilt it
     // (as in MapLibre). With Alt or Mod held the arrows are shortcuts (Alt+Shift+arrows move the
     // active layer in the Layers pane's outline, #836), not map moves. With the attribute table
-    // in use they move its current cell, and the map stays: held keys are read here, so the
-    // table taking the key presses wouldn't stop them.
-    if !ui.ctx().egui_wants_keyboard_input() && crate::inuse::pane(app) != crate::inuse::Pane::Table {
+    // in use they move its current cell, and with a layout's window in use (in the browser) its
+    // element, and the map stays: held keys are read here, so the table or the layout taking the
+    // key presses wouldn't stop them. Each arrow is the pane's it went down in, as it is held.
+    let now = crate::inuse::pane(app);
+    let map_owns = [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown]
+        .map(|key| !matches!(crate::inuse::held_in(app, key).unwrap_or(now), crate::inuse::Pane::Table | crate::inuse::Pane::Layout));
+    if !ui.ctx().egui_wants_keyboard_input() && map_owns.contains(&true) {
         let (mut dx, mut dy, mut turn, mut tilt) = (0.0, 0.0, 0.0, 0.0);
         ui.input(|i| {
+            // An arrow held down that is the map's.
+            let down = |key: egui::Key| {
+                let n = match key {
+                    egui::Key::ArrowLeft => 0,
+                    egui::Key::ArrowRight => 1,
+                    egui::Key::ArrowUp => 2,
+                    _ => 3,
+                };
+                i.key_down(key) && map_owns.get(n).copied().unwrap_or(false)
+            };
             if i.modifiers.alt || i.modifiers.command {
                 return;
             }
             // Ninety degrees a second, whatever the frame rate.
             let step = (f64::from(i.stable_dt) * 90.0).clamp(0.0, 15.0);
             if i.modifiers.shift && !planar_navigation {
-                if i.key_down(egui::Key::ArrowLeft) {
+                if down(egui::Key::ArrowLeft) {
                     turn -= step;
                 }
-                if i.key_down(egui::Key::ArrowRight) {
+                if down(egui::Key::ArrowRight) {
                     turn += step;
                 }
-                if i.key_down(egui::Key::ArrowUp) {
+                if down(egui::Key::ArrowUp) {
                     tilt += step / 2.0;
                 }
-                if i.key_down(egui::Key::ArrowDown) {
+                if down(egui::Key::ArrowDown) {
                     tilt -= step / 2.0;
                 }
                 return;
             }
-            if i.key_down(egui::Key::ArrowLeft) {
+            if down(egui::Key::ArrowLeft) {
                 dx += 12.0;
             }
-            if i.key_down(egui::Key::ArrowRight) {
+            if down(egui::Key::ArrowRight) {
                 dx -= 12.0;
             }
-            if i.key_down(egui::Key::ArrowUp) {
+            if down(egui::Key::ArrowUp) {
                 dy += 12.0;
             }
-            if i.key_down(egui::Key::ArrowDown) {
+            if down(egui::Key::ArrowDown) {
                 dy -= 12.0;
             }
         });
@@ -3413,14 +3650,25 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     {
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
         // The selected text, grabbed by its text, moves (#516); any other drag is as before.
-        let grabbed = (matches!(tool, Tool::Explore | Tool::Select) && !middle && !shift && !ctrl)
+        let plain_grab = matches!(tool, Tool::Explore | Tool::Select) && !middle && !shift && !ctrl;
+        // A touch has no other button to pan with: a shape covering the view would hold every drag.
+        let touch = ui.input(|i| i.any_touches());
+        let grabbed = plain_grab
             .then(|| text_graphic_at(app, ui.ctx(), rect, origin))
             .flatten()
             .filter(|hit| crate::graphicformat::selected(app) == Some(*hit));
         // With the Move Label tool, a layer's label grabbed by its text moves; elsewhere the map pans.
         let label = (tool == Tool::MoveLabel && !middle).then(|| label_at(app, rect, origin)).flatten();
+        // The selected shape, grabbed on it, moves (a text keeps its own grab above); any other drag is as before.
+        // A plugin waiting for a box keeps the drag (a text is grabbed all the same).
+        let shape = (grabbed.is_none() && plain_grab && !touch && !crate::pluginpanel::picks_box(app))
+            .then(|| shape_graphic_at(app, rect, origin))
+            .flatten()
+            .and_then(|(layer, row)| Some((layer, row, screen_to_lonlat(app, rect, origin)?)));
         let kind = if let Some((layer, row)) = grabbed {
             DragKind::Text { layer, row, origin }
+        } else if let Some((layer, row, from)) = shape {
+            DragKind::Shape { layer, row, from, scene: (app.session.opened, app.session.map().instance_id()) }
         } else if let Some(l) = label
             && let Some((layer, feature, class)) = l.collide.source
             && let Some(class) = label_class_name(app, layer, class)
@@ -3541,6 +3789,91 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             let (pos, r) = place_galley(Align2::CENTER_CENTER, at + (end - origin), &galley);
             painter.galley_with_override_text_color(pos, galley, t.accent);
             painter.rect_stroke(r.expand(3.0), 2.0, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Outside);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            ui.ctx().request_repaint();
+        }
+    }
+    // A dragged shape shows where it will land, moved on the screen as the pointer moves; it is moved
+    // there, as one undo step, on release. A move the engine refuses (a place the map doesn't show)
+    // is said.
+    if let Some((_, DragKind::Shape { layer, row, from, scene })) = app.map.drag {
+        // Dropped where it was when what was grabbed is no longer what the map lets be grabbed:
+        // another selection, map or project, a tool that doesn't grab it, a layer hidden or made
+        // unselectable or a row no longer drawn (a filter, the time, the view clipping distance);
+        // or when the gesture is over without a release of the primary button: Esc, the window
+        // losing focus.
+        if only_selected(app.session.map()) != Some((layer, row))
+            || scene != (app.session.opened, app.session.map().instance_id())
+            || !matches!(app.session.tool, Tool::Explore | Tool::Select)
+            // A plugin that began waiting for a box meanwhile takes the drag, as at the press.
+            || crate::pluginpanel::picks_box(app)
+            || grabbable_shape(app, layer, row).is_none()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape) || !i.focused)
+            // egui no longer has the drag (the map's widget changed, or the interact above returned for a
+            // tool that took over): nothing will ever tell this one it ended.
+            || !(resp.dragged() || resp.drag_stopped())
+        {
+            app.map.drag = None;
+            return;
+        }
+        // Where the grab is now on the screen: the view may have moved under the drag (the arrow
+        // keys), and the grab with it. Behind the globe, or out of a tilted view's reach, it is let go.
+        let grab = lonlat_to_screen(app, rect, from);
+        let Some(grab) = grab else {
+            // The view turned it away (the globe's far side): a change the drag didn't ask for, so said.
+            app.map.drag = None;
+            app.session.notify(tl!("The place grabbed went off the map; the graphic stays where it was."), true);
+            return;
+        };
+        let end = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()));
+        if resp.drag_stopped() {
+            app.map.drag = None;
+            // The drag also ends when another button is let go first: nothing is moved then.
+            if !resp.drag_stopped_by(egui::PointerButton::Primary) {
+                return;
+            }
+            let places = end.and_then(|end| screen_to_lonlat(app, rect, end)).map(|to| (from, to));
+            // (With no pointer position at all, a release the window never saw, there is nothing to say.)
+            if places.is_none() && end.is_some() {
+                // Past the globe's edge or over a tilted map's sky there is no place to move it to.
+                app.session.notify(tl!("No place there to move the graphic to; it stays where it was."), true);
+            }
+            if let Some((from, to)) = places
+                && from != to
+            {
+                // (A refusal is said by the run itself.)
+                let _ =
+                    app.run("graphics.edit", json!({"layer": layer, "row": row, "move": {"from": [from.x, from.y], "to": [to.x, to.y]}}));
+            }
+            return;
+        }
+        if let Some(end) = end {
+            let t = Tokens::get(ui.ctx());
+            let parts = app
+                .session
+                .map()
+                .layer(layer)
+                .and_then(|l| l.dataset.features.geometry(row).map(|g| shape_on_screen(app, rect, &l.dataset, row, g)))
+                .unwrap_or_default();
+            let by = end - grab;
+            let painter =
+                ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("shape_drag"))).with_clip_rect(rect);
+            let stroke = Stroke::new(2.0, t.accent);
+            for (pts, closed) in parts {
+                let pts: Vec<Pos2> = pts.into_iter().map(|q| q + by).collect();
+                match pts.as_slice() {
+                    [] => {}
+                    [one] => {
+                        painter.circle_stroke(*one, 5.0, stroke);
+                    }
+                    _ => {
+                        if closed && let Some((a, b)) = pts.first().zip(pts.last()) {
+                            painter.line_segment([*b, *a], stroke);
+                        }
+                        painter.add(egui::Shape::line(pts, stroke));
+                    }
+                }
+            }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             ui.ctx().request_repaint();
         }
@@ -4753,6 +5086,9 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     };
     let mut attrs = info["attributes"].as_object().cloned().unwrap_or_default();
     match info["pixelState"].as_str() {
+        Some("pending") if info["overviewPending"] == true => {
+            attrs.insert(tl!("Status").into(), json!(tl!("The raster overview is still being read. Identify again when it finishes.")));
+        }
         Some("pending") => {
             attrs.insert(tl!("Status").into(), json!(tl!("Reading full-resolution pixel…")));
         }
@@ -5210,11 +5546,15 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     app.ui.in_use.drawn(crate::inuse::Pane::Tabs, ui.layer_id(), r);
     ui.painter().rect_filled(r, 0.0, t.tab_strip);
     ui.painter().line_segment([pos2(r.min.x, r.max.y - 0.5), pos2(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, t.border));
+    // A layout in a window of its own isn't in view: the active map's tab is.
+    let layout = app.session.active_layout.filter(|_| !crate::layoutview::detached(app));
+    // A layout in view has Detach at the strip's right end (#4113).
+    let detach_w = if layout.is_some() && !app.mb.shown() { crate::detach::BUTTON.x + 8.0 } else { 0.0 };
     // The tabs take the strip but the New Map button's room and the gaps around it.
-    let room = (r.width() - 6.0 - 4.0 - NEW_TAB_W - 4.0).max(60.0);
+    let room = (r.width() - 6.0 - 4.0 - NEW_TAB_W - 4.0 - detach_w).max(60.0);
     let p = &app.session.project;
     let model = model_tab_name(app);
-    let in_view = if app.mb.shown() { (2, 0) } else { app.session.active_layout.map_or((0, p.active_map), |i| (1, i)) };
+    let in_view = if app.mb.shown() { (2, 0) } else { layout.map_or((0, p.active_map), |i| (1, i)) };
     // Where the tab in view starts in the row, and how wide it is: it moves when a tab before it
     // changes width, even when the row's total width doesn't (two names swapped across it).
     let tabs = p.maps.iter().enumerate().map(|(i, m)| ((0, i), &m.name));
@@ -5253,6 +5593,12 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if resp.on_hover_text(tl!("New Map")).clicked() {
         let _ = app.run("map.new", Value::Null);
     }
+    if detach_w > 0.0 {
+        let at = Rect::from_center_size(pos2(r.max.x - detach_w / 2.0, r.center().y), crate::detach::BUTTON);
+        if crate::detach::button(ui, Some(at), tl!("Show the layout in a window of its own"), false) {
+            let _ = app.run("ui.layout.window", json!({"detached": true}));
+        }
+    }
     if close.is_some() {
         app.map.deleting = close;
     }
@@ -5262,7 +5608,9 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// view scrolls into sight while `follow` says so. The map or layout whose close button was clicked, to confirm.
 fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, most: f32) -> Option<Deletion> {
     let names: Vec<String> = app.session.project.maps.iter().map(|m| m.name.clone()).collect();
-    let active = if app.session.active_layout.is_some() || app.mb.shown() { usize::MAX } else { app.session.project.active_map };
+    // The map's tab is the one in view while the layout is in a window of its own.
+    let layout_here = app.session.active_layout.is_some() && !crate::layoutview::detached(app);
+    let active = if layout_here || app.mb.shown() { usize::MAX } else { app.session.project.active_map };
     // A tab's close button asks to delete its map or layout.
     let mut close: Option<Deletion> = None;
     let mut map_tabs = Vec::with_capacity(names.len());
@@ -5298,7 +5646,10 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, mos
         }
         if resp.clicked() && !is {
             app.mb.active = false;
-            let _ = app.run("layout.close", Value::Null);
+            // A layout in its window stays open beside the map.
+            if layout_here {
+                let _ = app.run("layout.close", Value::Null);
+            }
             let _ = app.run("map.activate", json!({"name": n}));
             app.map.popup = None;
         }
@@ -5306,7 +5657,10 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, mos
         if resp.double_clicked() {
             let _ = app.run("ui.dialog", json!({"name": "renameMap", "target": n}));
         }
-        resp.context_menu(|ui| crate::panes::map_menu(app, ui, n));
+        resp.context_menu(|ui| {
+            crate::panes::map_menu(app, ui, n);
+            detach_map_item(app, ui, n);
+        });
     }
     // Layouts, after the maps.
     let layouts: Vec<String> = app.session.project.layouts.iter().map(|l| l.name.clone()).collect();
@@ -5317,7 +5671,8 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, mos
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, n));
         let dragging = drag_tab(ui, &resp, true, n);
         layout_tabs.push(tr);
-        let is = app.session.active_layout == Some(i) && !app.mb.shown();
+        // In its window, the layout's tab brings the window forward when clicked.
+        let is = app.session.active_layout == Some(i) && !app.mb.shown() && layout_here;
         if is && follow {
             crate::ribbon::scroll_tab_into_view(ui, tr);
         }
@@ -5351,7 +5706,10 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, mos
         if resp.double_clicked() {
             let _ = app.run("ui.dialog", json!({"name": "renameLayout", "target": n}));
         }
-        resp.context_menu(|ui| crate::panes::layout_menu(app, ui, n));
+        resp.context_menu(|ui| {
+            crate::panes::layout_menu(app, ui, n);
+            detach_layout_item(app, ui, i, n);
+        });
     }
     // Model Designer, after the layouts.
     if let Some(n) = model_tab_name(app) {
@@ -5391,6 +5749,43 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, mos
     let (tabs, names) = if layout { (layout_tabs, layouts) } else { (map_tabs, names) };
     tab_drop(app, ui, t, &tabs, &names, layout, false);
     close
+}
+
+/// Detach in a map tab's menu (#4113): the map `n` as the second map, in the second map's window. The
+/// active map stays in the main window; a refusal is told by `run`.
+fn detach_map_item(app: &mut RustGisApp, ui: &mut Ui, n: &str) {
+    ui.separator();
+    let active = app.session.map().name.eq_ignore_ascii_case(n);
+    let maps = &app.session.project.maps;
+    let out = crate::splitwindow::detached(app)
+        && crate::splitwindow::other(app).and_then(|i| maps.get(i)).is_some_and(|m| m.name.eq_ignore_ascii_case(n));
+    let off = if active { tl!("The active map stays in the main window") } else { tl!("This map is in a window of its own") };
+    let item = ui
+        .add_enabled(!active && !out, egui::Button::new(tl!("Detach")))
+        .on_hover_text(tl!("Show this map in a window of its own"))
+        .on_disabled_hover_text(off);
+    if item.clicked() {
+        let _ = app.run("ui.splitView", json!({"map": n, "window": true}));
+        ui.close();
+    }
+}
+
+/// Detach in a layout tab's menu (#4113): the layout `n`, at `i`, opened in the layout's window,
+/// as Layout Window does for the open one; a refusal is told by `run`.
+fn detach_layout_item(app: &mut RustGisApp, ui: &mut Ui, i: usize, n: &str) {
+    ui.separator();
+    let out = crate::layoutview::detached(app) && app.session.active_layout == Some(i);
+    let item = ui
+        .add_enabled(!out, egui::Button::new(tl!("Detach")))
+        .on_hover_text(tl!("Show this layout in a window of its own"))
+        .on_disabled_hover_text(tl!("This layout is in a window of its own"));
+    if item.clicked() {
+        let opened = app.session.active_layout == Some(i) || app.run("layout.activate", json!({"name": n})).is_ok();
+        if opened {
+            let _ = app.run("ui.layout.window", json!({"detached": true}));
+        }
+        ui.close();
+    }
 }
 
 /// A map or layout tab, or its row in the Browser (#2829), being dragged to another place among
@@ -5637,6 +6032,18 @@ fn later(a: u64, b: u64) -> bool {
     a.wrapping_sub(b).cast_signed() > 0
 }
 
+/// Whether a flat map's next exact frame is drawn off the UI thread ([`paint_map`]): a move of the
+/// view over a frame it can stand in for, or tiles of a raster read in place arriving. A change to
+/// the map itself (`rev`, size, streamed reads) is drawn at once either way.
+fn settles_off_frame(drawing_raster_tiles: bool, frame_to_move: bool, shown: Option<Key>, key: Key) -> bool {
+    shown.is_some_and(|k| {
+        k.rev == key.rev
+            && k.size == key.size
+            && k.sources == key.sources
+            && (drawing_raster_tiles || (frame_to_move && (k.cam != key.cam || k.draft)))
+    })
+}
+
 /// Whether a change to the map's contents keeps the frame on screen (`shown`) until the exact
 /// frame for `key` arrives, instead of a coarse preview of the whole map: the view and the layers
 /// shown are the same (a layer's colour, transparency, symbology or labels changed, or its
@@ -5677,7 +6084,7 @@ fn held_tiles(key: Key, drawing: Option<Key>, shown: Option<Key>, since_render: 
 
 #[cfg(test)]
 mod tile_redraw_tests {
-    use super::{KEEP_FRAME_MS, Key, held_tiles, keeps_frame, shows_finished};
+    use super::{KEEP_FRAME_MS, Key, held_tiles, keeps_frame, settles_off_frame, shows_finished};
 
     fn key(tiles: u64) -> Key {
         Key { rev: 4, cam: (1, 2, 3, 0, 0), size: [800, 600], draft: false, tiles, sources: 0, shown: 0 }
@@ -5839,6 +6246,23 @@ mod tile_redraw_tests {
         }
         assert_eq!(started, 0);
         assert_eq!(shown, Some(key(28)));
+    }
+
+    #[test]
+    fn a_change_to_the_map_is_drawn_at_once_while_raster_tiles_are_drawn() {
+        // Tiles of a raster read in place arriving, or the view moved: off the UI thread.
+        let moved = Key { cam: (9, 9, 9, 0, 0), ..key(3) };
+        assert!(settles_off_frame(true, false, Some(key(3)), key(4)));
+        assert!(settles_off_frame(true, false, Some(key(3)), moved));
+        // An edit, a layer shown or hidden, a resize: drawn at once (a dropped preview's tiles
+        // are still drawn from the file, so this holds for the rest of the session).
+        assert!(!settles_off_frame(true, true, Some(key(3)), Key { rev: 5, ..key(3) }));
+        assert!(!settles_off_frame(true, true, Some(key(3)), Key { size: [400, 300], ..key(3) }));
+        assert!(!settles_off_frame(true, true, None, key(3)));
+        // Without raster tiles, a move with a frame to move settles; the same view doesn't.
+        assert!(settles_off_frame(false, true, Some(key(3)), moved));
+        assert!(!settles_off_frame(false, true, Some(key(3)), key(3)));
+        assert!(!settles_off_frame(false, false, Some(key(3)), moved));
     }
 
     #[test]
@@ -6090,6 +6514,64 @@ fn clear_selection_quietly(app: &mut RustGisApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_or_ring_is_cut_where_a_place_is_hidden_and_a_ring_wraps_when_its_closing_edge_is_shown() {
+        // Places 0..=5 along x; those in `hidden` aren't shown.
+        let runs = |hidden: &[f64], closed: bool| {
+            let cs: Vec<Coord> = (0..6).map(|i| Coord::new(f64::from(i), 0.0)).collect();
+            visible_runs(&cs, closed, |c| (!hidden.contains(&c.x)).then(|| pos2(c.x as f32, 0.0)))
+                .into_iter()
+                .map(|(r, closed)| (r.iter().map(|p| p.x as i32).collect::<Vec<_>>(), closed))
+                .collect::<Vec<_>>()
+        };
+        // All shown: one run, closed as it was.
+        assert_eq!(runs(&[], true), [(vec![0, 1, 2, 3, 4, 5], true)]);
+        assert_eq!(runs(&[], false), [(vec![0, 1, 2, 3, 4, 5], false)]);
+        // A line cut at a hidden place: two open runs, nothing across the hole.
+        assert_eq!(runs(&[2.0], false), [(vec![0, 1], false), (vec![3, 4, 5], false)]);
+        // A ring with its closing edge between two shown places: the last run joins the first.
+        assert_eq!(runs(&[2.0], true), [(vec![3, 4, 5, 0, 1], false)]);
+        // A ring with its first place hidden: no wrap, the closing edge isn't shown.
+        assert_eq!(runs(&[0.0, 3.0], true), [(vec![1, 2], false), (vec![4, 5], false)]);
+        // Several hidden in a row, or all hidden: no empty run.
+        assert_eq!(runs(&[1.0, 2.0], false), [(vec![0], false), (vec![3, 4, 5], false)]);
+        assert!(runs(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0], true).is_empty());
+    }
+
+    #[test]
+    fn a_point_is_inside_a_ring_by_the_even_odd_rule_and_a_segment_has_a_distance() {
+        let square = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(0.0, 10.0)];
+        assert!(ring_contains(&square, pos2(5.0, 5.0)));
+        assert!(!ring_contains(&square, pos2(15.0, 5.0)));
+        // A point level with a horizontal edge is not counted twice.
+        assert!(!ring_contains(&square, pos2(-1.0, 10.0)));
+        // A hole: the inner ring takes the point out again (the parity `shape_graphic_at` counts).
+        let hole = [pos2(3.0, 3.0), pos2(7.0, 3.0), pos2(7.0, 7.0), pos2(3.0, 7.0)];
+        let rings = [&square[..], &hole[..]];
+        let inside = |p| rings.iter().filter(|r| ring_contains(r, p)).count() % 2 == 1;
+        assert!(inside(pos2(1.0, 1.0)) && !inside(pos2(5.0, 5.0)));
+        assert_eq!(distance_to_segment(pos2(3.0, 4.0), pos2(0.0, 0.0), pos2(0.0, 0.0)), 5.0);
+        assert_eq!(distance_to_segment(pos2(5.0, 3.0), pos2(0.0, 0.0), pos2(10.0, 0.0)), 3.0);
+        assert_eq!(distance_to_segment(pos2(-4.0, 3.0), pos2(0.0, 0.0), pos2(10.0, 0.0)), 5.0);
+    }
+
+    /// Something else changing the project (a relay, a plugin, a script) ends a shape or a text being
+    /// dragged, which was grabbed in what it may have changed; another kind of drag is left alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_made_by_something_else_ends_a_held_shape_or_text() {
+        let shape = DragKind::Shape { layer: 1, row: 0, from: Coord::new(0.0, 0.0), scene: (1, 1) };
+        let text = DragKind::Text { layer: 1, row: 0, origin: Pos2::ZERO };
+        for held in [shape, text] {
+            let mut mv = MapView { drag: Some((Pos2::ZERO, held)), ..MapView::default() };
+            mv.cancel_edit_drags();
+            assert!(mv.drag.is_none());
+        }
+        let mut mv = MapView { drag: Some((Pos2::ZERO, DragKind::Pan)), ..MapView::default() };
+        mv.cancel_edit_drags();
+        assert!(mv.drag.is_some(), "another drag is not this one's to end");
+    }
 
     #[test]
     fn the_split_map_uses_display_detail_and_refreshes_when_it_changes() {
@@ -7899,6 +8381,71 @@ mod tests {
         h.state_mut().ui.measurement_imperial = true;
         h.step();
         assert_eq!(crate::measure_units::parse_distance(&h.state().map.radius_text, true).unwrap(), Some(1000.0));
+    }
+
+    /// Steps frames until the read queue is idle, for a search that lands on the frame after its thread ends.
+    fn radius_search_settles(h: &mut egui_kittest::Harness<'_, RustGisApp>) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        h.step();
+        while crate::readjob::under_way(h.state()).is_some() {
+            assert!(std::time::Instant::now() < end, "the radius search never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the worker's completion is delivered by a real frame
+            h.step();
+        }
+    }
+
+    /// Select by Radius searches off the frame (#3241): by the drag and by the typed centre, Cancel keeps
+    /// the selection, a layer changed meanwhile refuses the result, and otherwise it lands.
+    #[test]
+    fn radius_selection_runs_off_the_frame_and_cancel_keeps_the_selection() {
+        for typed in [false, true] {
+            for outcome in ["land", "cancel", "stale"] {
+                let mut h = selection_harness();
+                h.state_mut().reads_off_frame = true;
+                h.state_mut().run("select.rows", json!({"layer": "Points", "rows": [3]})).unwrap();
+                h.state_mut().run("tool.set", json!({"tool": "selectRadius"})).unwrap();
+                let mark = h.state().session.notice_mark();
+                let label = format!("{typed} {outcome}");
+                if typed {
+                    h.state_mut().map.radius_text = "100 km".into();
+                    selection_click(&mut h, [0.5, 0.5]);
+                } else {
+                    let center = selection_screen(&h, [0.5, 0.5]);
+                    selection_pointer(&mut h, center, Some(true), egui::Modifiers::NONE);
+                    let end = selection_screen(&h, [1.5, 0.5]);
+                    selection_pointer(&mut h, end, None, egui::Modifiers::NONE);
+                    selection_pointer(&mut h, end, Some(false), egui::Modifiers::NONE);
+                }
+                // The search is under way, not done on the frame that asked for it.
+                assert!(crate::readjob::showing(h.state()), "{label}: no read under way");
+                assert_eq!(selection_rows(&h), vec![3], "{label}: selected on the frame");
+                let mut kept = vec![3];
+                match outcome {
+                    "cancel" => h.state().reads.cancel_for_tests(),
+                    "stale" => {
+                        let point = json!({"type": "Point", "coordinates": [0.5, 0.5]});
+                        h.state_mut().run("edit.addFeature", json!({"layer": "Points", "geometry": point})).unwrap();
+                        // The new feature is the selection now: the refused result leaves it.
+                        kept = selection_rows(&h);
+                    }
+                    _ => {}
+                }
+                radius_search_settles(&mut h);
+                let said: Vec<String> = h.state().session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+                let has = |text: &str| said.iter().any(|n| n.contains(text));
+                match outcome {
+                    "land" => assert_eq!(selection_rows(&h), vec![0], "{label}: {said:?}"),
+                    "cancel" => {
+                        assert_eq!(selection_rows(&h), kept, "{label}");
+                        assert!(has("Select by Radius was cancelled"), "{label}: {said:?}");
+                    }
+                    _ => {
+                        assert_eq!(selection_rows(&h), kept, "{label}");
+                        assert!(has("changed while Select by Radius searched"), "{label}: {said:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

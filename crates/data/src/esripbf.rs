@@ -29,7 +29,6 @@
 //! text values (field names and the WKT included) that would take more than 512 MB. Answers are
 //! hostile input: every length is checked, and nothing is read past the end.
 
-use crate::filegdb::{crs_of_code, esri_wkt_over_code};
 use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value};
 use rustgis_geom::Coord;
 
@@ -369,25 +368,27 @@ pub fn read_page_within(bytes: &[u8], name: &str, limit: usize) -> Result<Page> 
     if unknown > 0 {
         report.messages.push(format!("{unknown} fields have a type RustGIS doesn't know; their values are read as text"));
     }
-    let (code, wkt, wkt_utf8) = match reference {
+    let (code, wkt, wkt_bad) = match reference {
         Some(bytes) => spatial_reference(bytes, &mut tally)?,
-        None => (None, None, true),
+        None => (None, None, 0),
     };
-    // Only when the WKT may name the system: a code RustGIS knows goes first, unless the WKT is
-    // read in its place. If the replaced bytes break the WKT, it can't be told whether the WKT
-    // would have won, so that's said too. The WKT is looked at only when it isn't UTF-8, as this
-    // runs for every page.
+    // Whenever there is WKT: where a code RustGIS knows places the layer, the WKT is still read
+    // for the shifts and grids it gives that the code doesn't apply, which the replaced bytes
+    // could hide, and that is said with it. If the replaced bytes break the WKT, it can't be told
+    // whether the WKT would have won. The WKT is looked at only when it isn't UTF-8, as this runs
+    // for every page.
     // What reading the system says (its WKT's text, and what it assumes) holds only for a
     // geometry read in it.
     let said_before = report.messages.len();
-    if !wkt_utf8
-        && (code.and_then(crs_of_code).is_none()
-            || esri_wkt_over_code(code, wkt.as_deref()).is_some()
-            || !wkt.as_deref().is_some_and(crate::raster::wkt::parses))
-    {
+    if wkt_bad > 0 && wkt.is_some() {
+        // Decided as `esri_crs` places it, so the two readers agree.
+        let placed = crate::filegdb::placed_beside(code, wkt.as_deref());
         report.messages.push(crate::loss::Note::loss(
             crate::loss::LossCode::ChangedEncoding,
-            "the coordinate system's WKT isn't valid UTF-8; the bytes that can't be read are replaced with U+FFFD",
+            format!(
+                "the coordinate system's WKT isn't valid UTF-8: {} replaced with U+FFFD{placed}",
+                if wkt_bad == 1 { "1 character".to_string() } else { format!("{wkt_bad} characters") }
+            ),
         ));
     }
     let (crs, to_lonlat) = crate::filegdb::esri_crs(code, wkt.as_deref(), &mut report)?;
@@ -760,10 +761,10 @@ fn field(bytes: &[u8], tally: &mut Tally) -> Result<Declared> {
 }
 
 /// The code of an answer's coordinate system (its `latestWkid` when RustGIS knows it, else its
-/// `wkid`), its WKT and whether that WKT was valid UTF-8. The WKT is taken from the text room
-/// before it's made.
-fn spatial_reference(bytes: &[u8], tally: &mut Tally) -> Result<(Option<u32>, Option<String>, bool)> {
-    let (mut wkid, mut latest, mut wkt, mut utf8) = (None, None, None, true);
+/// `wkid`), its WKT and how many of its characters weren't valid UTF-8 (each replaced with
+/// U+FFFD). The WKT is taken from the text room before it's made.
+fn spatial_reference(bytes: &[u8], tally: &mut Tally) -> Result<(Option<u32>, Option<String>, usize)> {
+    let (mut wkid, mut latest, mut wkt, mut bad) = (None, None, None, 0);
     let mut r = Reader::new(bytes);
     while !r.done() {
         match r.key()? {
@@ -771,15 +772,16 @@ fn spatial_reference(bytes: &[u8], tally: &mut Tally) -> Result<(Option<u32>, Op
             (2, 0) => latest = u32::try_from(r.varint()?).ok().filter(|&c| c > 0),
             (5, 2) => {
                 let raw = r.message()?;
-                utf8 = std::str::from_utf8(raw).is_ok();
                 tally.spend_text(lossy_len(raw))?;
-                wkt = Some(String::from_utf8_lossy(raw).into_owned()).filter(|w| !w.trim().is_empty());
+                let (text, replaced) = crate::filegdb::utf8_text(raw);
+                bad = replaced;
+                wkt = Some(text).filter(|w| !w.trim().is_empty());
             }
             (_, wire) => r.skip(wire)?,
         }
     }
     let code = latest.filter(|&c| crate::filegdb::crs_of_code(c).is_some()).or(wkid).or(latest);
-    Ok((code, wkt, utf8))
+    Ok((code, wkt, bad))
 }
 
 /// How a field's values are read.

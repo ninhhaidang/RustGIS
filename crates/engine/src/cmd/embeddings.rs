@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 
-#[cfg(not(target_arch = "wasm32"))]
 use rustgis_data::loss::{LossCode, Note};
 use rustgis_data::{Geometry, GeometryType, raster};
 use rustgis_map::raster::RasterLayer;
@@ -520,6 +519,8 @@ pub(crate) fn style_points(s: &mut Session, id: u32) {
         other_fills: Vec::new(),
         expression: None,
         keep_order: false,
+        off: Default::default(),
+        other_off: false,
     };
 }
 
@@ -662,7 +663,7 @@ fn similarity_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super
 
 /// The points of a similarity's reference (longitude, latitude), what its answer says of the
 /// layer they are from, and what to say of it.
-type Taken = (Vec<(f64, f64)>, Option<Value>, Vec<String>);
+type Taken = (Vec<(f64, f64)>, Option<Value>, Vec<Note>);
 
 /// `embeddings.similarity`'s reference: `point`, or the `points` whose embeddings are averaged (a
 /// list, or a layer's). What it reads of the session is read now; a layer's points are taken
@@ -699,8 +700,8 @@ fn reference_points(s: &Session, p: &Value) -> Result<Box<dyn FnOnce() -> Result
 }
 
 /// `error`, with what a reference layer had to say (`notes`): it may be why.
-fn with_notes(error: String, notes: &[String]) -> String {
-    if notes.is_empty() { error } else { format!("{error} ({})", notes.join("; ")) }
+fn with_notes(error: String, notes: &[Note]) -> String {
+    if notes.is_empty() { error } else { format!("{error} ({})", notes.iter().map(Note::as_str).collect::<Vec<_>>().join("; ")) }
 }
 
 /// The point layer `p` names, for [`layer_points`]: what that reads of it (its rows shared, not
@@ -742,9 +743,10 @@ fn layer_points(mut l: rustgis_map::Layer) -> Result<Taken, String> {
     }
     let resolved = l.resolve_rows(ds, Policy::SelectionAndQuery, None)?;
     let filtered = resolved.query_error.is_none() && l.definition_query.as_deref().is_some_and(|q| !q.trim().is_empty());
-    let mut notes = Vec::new();
+    let mut notes: Vec<Note> = Vec::new();
     if let Some(e) = resolved.query_error {
-        notes.push(format!("{name}: its definition query can't be read, so it isn't applied: {e}"));
+        // Read without the query: a loss, coded as the commands that say the same do.
+        notes.push(Note::loss(LossCode::AssumedNoQuery, format!("{name}: its definition query can't be read, so it isn't applied: {e}")));
     }
     let (rows, taken): (Box<dyn Iterator<Item = usize>>, usize) = match resolved.rows {
         Rows::All => (Box::new(0..total), total),
@@ -764,7 +766,7 @@ fn layer_points(mut l: rustgis_map::Layer) -> Result<Taken, String> {
             (false, _) => "its definition query",
         };
         let of = if ds.windowed { "features read for the view" } else { "features" };
-        notes.push(format!("{name}: reference points taken from {taken} of its {total} {of} ({how})"));
+        notes.push(Note::plain(format!("{name}: reference points taken from {taken} of its {total} {of} ({how})")));
     }
     let to = ds.lonlat_conversion().map_err(|e| format!("{name}: {e}"))?;
     let (mut points, mut used) = (Vec::new(), 0usize);
@@ -807,7 +809,9 @@ fn layer_points(mut l: rustgis_map::Layer) -> Result<Taken, String> {
         (others, "features that aren't points"),
         (unplaced, "points that can't be given in longitude/latitude"),
     ];
-    notes.extend(left_out.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{name}: {what}, left out of the reference: {n}")));
+    notes.extend(
+        left_out.iter().filter(|(n, _)| *n > 0).map(|(n, what)| Note::plain(format!("{name}: {what}, left out of the reference: {n}"))),
+    );
     if points.is_empty() {
         return Err(with_notes(format!("{name} has no reference points"), &notes));
     }
@@ -843,7 +847,7 @@ pub(crate) fn similarity_work(s: &Session, p: &Value) -> Result<super::workflows
         let r = &w.raster;
         // A reference with no embedding fails with what its layer said.
         let (reference, missed) = reference(r, &points).map_err(|e| with_notes(e, &taken))?;
-        notes.extend(taken.into_iter().map(Note::plain));
+        notes.extend(taken);
         notes.extend(missed_points(missed, points.len()));
         let band = similarity_band(r, &reference)?;
         let name = name.unwrap_or_else(|| format!("AlphaEarth {year} similarity"));
@@ -1620,18 +1624,22 @@ mod tests {
             l.selection = selection.to_vec();
             taken(&s).map(|(points, from, notes)| (points.iter().map(|p| p.0).collect::<Vec<_>>(), from.unwrap(), notes))
         };
+        let texts = |notes: &[Note]| notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>();
         // A selection as it is clicked, a feature twice: each once.
         let (lon, from, notes) = with(None, &[3, 1, 3]).unwrap();
         assert_eq!(lon, [10.2, 10.4]);
         assert_eq!(from, json!({"layer": "Samples", "features": 2, "selected": true, "filtered": false}));
-        assert_eq!(notes, ["Samples: reference points taken from 2 of its 4 features (its selection)"]);
+        assert_eq!(texts(&notes), ["Samples: reference points taken from 2 of its 4 features (its selection)"]);
         let (lon, from, notes) = with(Some("n > 1"), &[]).unwrap();
         assert_eq!(lon, [10.2, 10.3, 10.4]);
         assert_eq!(from, json!({"layer": "Samples", "features": 3, "selected": false, "filtered": true}));
-        assert_eq!(notes, ["Samples: reference points taken from 3 of its 4 features (its definition query)"]);
+        assert_eq!(texts(&notes), ["Samples: reference points taken from 3 of its 4 features (its definition query)"]);
         let (lon, _, notes) = with(Some("n > 1"), &[0, 1]).unwrap();
         assert_eq!(lon, [10.2]);
-        assert_eq!(notes, ["Samples: reference points taken from 1 of its 4 features (its selection, within its definition query)"]);
+        assert_eq!(
+            texts(&notes),
+            ["Samples: reference points taken from 1 of its 4 features (its selection, within its definition query)"]
+        );
         // A query that hides none leaves none out; one that hides all is refused.
         assert!(with(Some("n > 0"), &[]).unwrap().2.is_empty());
         assert_eq!(
@@ -1643,9 +1651,12 @@ mod tests {
         let (lon, from, notes) = with(Some("n = = 1"), &[]).unwrap();
         assert_eq!((lon.len(), from["filtered"].as_bool()), (4, Some(false)));
         assert!(
-            notes.len() == 1 && notes[0].starts_with("Samples: its definition query can't be read, so it isn't applied: "),
+            notes.len() == 1 && notes[0].text.starts_with("Samples: its definition query can't be read, so it isn't applied: "),
             "{notes:?}"
         );
+        // Read without the query: a loss with its code; what narrowing says is none.
+        assert_eq!(notes[0].loss, Some(LossCode::AssumedNoQuery));
+        assert!(with(Some("n > 1"), &[]).unwrap().2.iter().all(|n| n.loss.is_none()));
     }
 
     #[test]
@@ -1665,7 +1676,7 @@ mod tests {
         assert_eq!(points, [(10.1, 45.0), (10.2, 45.0)]);
         assert_eq!(from.unwrap()["features"], 2);
         assert_eq!(
-            notes,
+            notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
             [
                 "Samples: features without geometry, left out of the reference: 3",
                 "Samples: features that aren't points, left out of the reference: 1",

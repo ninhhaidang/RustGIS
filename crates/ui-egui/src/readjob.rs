@@ -80,6 +80,9 @@ impl Reads {
                 && matches!(a.then.as_ref(), Some(Completion::ImageGrid(id)) if *id == request)
         });
     }
+    pub(crate) fn cancel_info_chart(&mut self, request: u64) {
+        self.cancel_where(|a| matches!(a.then, Some(Completion::InfoChart(id)) if id == request));
+    }
     fn cancel_where(&mut self, belongs: impl Fn(&Asked) -> bool) {
         if let Some(job) = &mut self.job
             && belongs(&job.asked)
@@ -122,6 +125,9 @@ struct Asked {
     then: Option<Completion>,
     /// A direct relay archive call owns its real completion, rather than a Native callback.
     relay: Option<rustgis_assistant::relay::Relay>,
+    /// Bounds automatic background retries when an image overview lands during shape fitting.
+    #[cfg(not(target_arch = "wasm32"))]
+    retried_overview: bool,
 }
 
 /// What a caller does once the command lands (Model Designer shows its run).
@@ -134,6 +140,7 @@ enum Completion {
     ShapeConversion(Option<u64>),
     WorkflowSimilar(u64),
     ImageGrid(u64),
+    InfoChart(u64),
 }
 impl Completion {
     fn deliver(self, app: &mut RustGisApp, result: Landed) {
@@ -144,6 +151,7 @@ impl Completion {
             }
             Self::ShapeConversion(request) => crate::shapeconvert::landed(app, request, result),
             Self::WorkflowSimilar(request) => crate::analysispane::similar_ran(app, request, result),
+            Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
             Self::ImageGrid(request) => crate::annotation::landed(app, request, result),
         }
     }
@@ -198,6 +206,10 @@ pub(crate) fn run_shape_conversion(app: &mut RustGisApp, p: Value) -> Result<Val
 /// Gives the final ranking to the pane request that asked for it, rather than its queue receipt.
 pub(crate) fn run_workflow_similar(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
     run_presented(app, "data.similar", p, Some(Completion::WorkflowSimilar(request)), None, None)
+}
+
+pub(crate) fn run_info_chart(app: &mut RustGisApp, p: Value, request: Option<u64>) -> Result<Value, String> {
+    run_presented(app, "info.chart", p, request.map(Completion::InfoChart), None, None)
 }
 
 /// Original grid lookup shares the read queue and carries its request through every outcome.
@@ -258,6 +270,7 @@ fn run_presented(
                 | "labels.convert"
                 | "source.syncState"
                 | "table.statistics"
+                | "info.chart"
                 | "data.similar"
                 | "raster.imageGrid"
                 | "raster.spectral"
@@ -348,6 +361,8 @@ fn run_presented(
         origin,
         then,
         relay: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        retried_overview: false,
     };
     if busy(app) {
         app.reads.waiting.push_back(asked);
@@ -371,7 +386,7 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
     };
     let params = params.clone();
     let archive = matches!(command, "map.reloadTiles" | "map.repairTiles").then(|| reads::archive_target(&app.session, &params)).flatten();
-    let layer = matches!(command, "table.statistics" | "data.similar" | "layer.sizeBy")
+    let layer = matches!(command, "table.statistics" | "info.chart" | "data.similar" | "layer.sizeBy")
         .then(|| app.session.layer_id(&params).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))
         .flatten();
     let what =
@@ -389,6 +404,8 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
         origin: None,
         then: None,
         relay: Some(relay),
+        #[cfg(not(target_arch = "wasm32"))]
+        retried_overview: false,
     };
     if busy(app) {
         app.reads.waiting.push_back(asked);
@@ -409,7 +426,7 @@ fn not_run_asked(app: &mut RustGisApp, asked: &Asked, why: String) {
     }
     not_run(app, asked.then.clone(), why.clone());
     if let Some(relay) = &asked.relay {
-        relay.begin_archive_landing(&app.session);
+        relay.begin_archive_landing(&mut app.session);
         finish_relay(app, relay, Err(why));
     }
 }
@@ -432,7 +449,7 @@ fn finish_relay(app: &mut RustGisApp, relay: &rustgis_assistant::relay::Relay, r
     let state = app.session.state();
     relay.finish_archive_read(&mut app.session, result);
     if app.session.state() != state {
-        app.map.cancel_label_drag();
+        app.map.cancel_edit_drags();
     }
 }
 
@@ -467,8 +484,10 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "model.run") => tl_raw!("Run Model"),
         (true, "topology.validate") => tl_raw!("Error Inspector"),
         (true, "table.statistics") => tl_raw!("Column Statistics"),
+        (true, "info.chart") => tl_raw!("Chart a Layer"),
         (true, "data.similar") => tl_raw!("Find Similar"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
+        (true, "select.byRadius") => tl_raw!("Select by Radius"),
         (true, "style.importQgis") => tl_raw!("Import QGIS Style"),
         (true, "project.importQgis") => tl_raw!("Import QGIS Project"),
         (true, "service.add") => tl_raw!("Add Service Layer"),
@@ -488,8 +507,8 @@ fn file_name(path: &str) -> &str {
     std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
 }
 
-/// Whether a read is under way or waiting.
-fn busy(app: &RustGisApp) -> bool {
+/// Whether a read is under way or waiting: a file or layer read, a model or a script run.
+pub(crate) fn busy(app: &RustGisApp) -> bool {
     app.reads.job.is_some() || !app.reads.waiting.is_empty() || !app.reads.cancelled.is_empty()
 }
 
@@ -638,18 +657,34 @@ fn start(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, Stri
 /// own, with Cancel, for the web addresses its layers name. When it is done, [`land`] opens their
 /// logins here and starts the import itself, which takes the project as parsed ([`scanned`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn scan(app: &mut RustGisApp, asked: Asked, p: Value) -> Result<Value, String> {
+fn scan(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, String> {
     let name = called(asked.command, "");
     let control = Control::stoppable();
     let (ctl, slot) = (control.clone(), crate::Slot::default());
     let out = slot.clone();
-    let params = p;
-    let log_inputs = app.session.log.on();
+    // The file the command will read (#3390): a relative path is beside the saved project, else
+    // in the working folder, made full so a save during the scan doesn't move it. The read keeps
+    // it, so the scan is used by the read it was made for.
+    let resolved = match app.session.command_paths(asked.command, &p) {
+        std::borrow::Cow::Owned(resolved) => Some(resolved),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
+    let mut params = resolved.unwrap_or(p);
+    for key in ["path", "dir"] {
+        if let Some(text) = params.get(key).and_then(Value::as_str) {
+            let full = rustgis_engine::cmd::given_paths::from_working_folder(text);
+            if full != text {
+                params[key] = Value::String(full);
+            }
+        }
+    }
+    asked.params = params.clone();
+    let capture_inputs = app.session.capture_project_inputs();
     let diagnostics = app.session.diagnostics.capture();
     let spawn = || {
         std::thread::Builder::new().name(name.into()).spawn(move || {
             let _diagnostics = diagnostics.enter();
-            let scanned = reads::scan_import(&params, &ctl, log_inputs);
+            let scanned = reads::scan_import(&params, &ctl, capture_inputs);
             *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scanned);
         })
     };
@@ -722,8 +757,22 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
             return Err(error);
         }
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let read = if app.reads_off_frame && !asked.retried_overview {
+        match read.retry_shape_conversion(&mut app.session) {
+            Ok(ahead) => {
+                let mut asked = asked;
+                asked.ahead = Some(ahead);
+                asked.retried_overview = true;
+                return start(app, asked, p);
+            }
+            Err(read) => *read,
+        }
+    } else {
+        read
+    };
     if let Some(relay) = &asked.relay {
-        relay.begin_archive_landing(&app.session);
+        relay.begin_archive_landing(&mut app.session);
     }
     let before = app.session.sources.changes();
     let r = app.run_read(asked.command, p, read);
@@ -891,7 +940,7 @@ pub fn stop(app: &mut RustGisApp, wait: std::time::Duration) {
 fn abandon_asked(app: &mut RustGisApp, asked: &Asked, why: String) {
     not_run(app, asked.then.clone(), why.clone());
     if let Some(relay) = &asked.relay {
-        relay.begin_archive_landing(&app.session);
+        relay.begin_archive_landing(&mut app.session);
         relay.abandon_archive_read(&mut app.session, why);
     }
 }
@@ -1380,6 +1429,85 @@ mod tests {
         assert!(!showing(h.state()));
         assert!(h.state().session.notices.iter().any(|n| n.error && n.text.contains("worker could not start")));
         assert!(h.query_by_label("Convert Now").is_some(), "the form remains available for retry");
+    }
+
+    /// When a shape preview read finishes with OVERVIEW_PENDING after the image overview has
+    /// landed, the desktop queue retries the fit on a background worker rather than on the UI
+    /// thread, and delivers the fitted proposal.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn shape_conversion_retries_on_worker_when_image_overview_lands() {
+        use rustgis_engine::{
+            Project, Session,
+            box_edit::Frame,
+            circle_edit::CircleSpec,
+            data::{
+                Dataset, GeometryType,
+                raster::{ColorHint, Crs, FileRevision, GeoTransform, Raster, geotiff},
+            },
+        };
+        let original = Raster::new(
+            "original",
+            8,
+            6,
+            vec![vec![1.; 48]],
+            GeoTransform { origin_x: 500000., origin_y: 5700000., pixel_width: 2., pixel_height: -3. },
+            Crs::from_epsg(32630).unwrap(),
+            None,
+            ColorHint::Gray,
+            "UInt8",
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("rustgis-readjob-shape-retry-{}.tif", std::process::id()));
+        std::fs::write(&path, geotiff::write(&original, 0).unwrap()).unwrap();
+        let frame = Frame::from_grid(&geotiff::read_image_grid(std::io::Cursor::new(std::fs::read(&path).unwrap())).unwrap()).unwrap();
+        let c = CircleSpec { frame, center: [4., 3.], radius: 1., tolerance: 0.01 };
+        let mut session = Session::new(Project::default());
+        let id = session.map_mut().add_dataset(Dataset::new("Polygons", GeometryType::Polygon, vec![]));
+        session.active_layer = Some(id);
+        session.run("edit.enable", &json!({"on":true})).unwrap();
+        session
+            .run("edit.addFeature", &json!({"geometry": rustgis_engine::data::io::geometry_to_geojson(&c.geometry().unwrap())}))
+            .unwrap();
+        let mut finish = None;
+        let layer = rustgis_engine::map::RasterLayer::opening_tiled(path.display().to_string(), original.clone(), false, |done| {
+            finish = Some(done)
+        });
+        let image = session.map_mut().add_raster("Image".to_string(), layer);
+        let mut app = RustGisApp::new(session);
+        app.reads_off_frame = true;
+        let delivered = crate::Slot::<Landed>::default();
+        let p = json!({"layer": id, "row": 0, "kind": "circle", "image": image, "request": 7});
+        run_with_reply(&mut app, "edit.previewShapeConversion", p, delivered.clone()).unwrap();
+        // Wait for the first background read (which sees OVERVIEW_PENDING) to finish its worker.
+        let started = std::time::Instant::now();
+        while app.reads.job.as_ref().is_some_and(|j| j.slot.lock().unwrap().is_none()) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "first preview worker timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: wait for first worker slot before landing overview
+        }
+        // Land the overview before the first read lands on the UI thread.
+        let mut landed_raster = original;
+        landed_raster.set_embedded_source_revision(FileRevision::of(&path).unwrap());
+        finish.take().unwrap()(Ok((landed_raster, false)));
+        app.session.notice_landed_rasters();
+        // Landing the first read must re-queue on a worker instead of fitting inline on the frame.
+        assert!(land(&mut app), "landing should start the background retry worker");
+        assert!(delivered.lock().unwrap().is_none(), "must not deliver synchronously on the frame");
+        assert!(app.reads.job.is_some(), "retry must run on a background worker");
+        let retry_started = std::time::Instant::now();
+        while delivered.lock().unwrap().is_none() {
+            assert!(retry_started.elapsed() < std::time::Duration::from_secs(10), "retry worker timed out");
+            land(&mut app);
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: wait for background retry worker completion
+        }
+        std::fs::remove_file(&path).unwrap();
+        let outcome = delivered.lock().unwrap().take().unwrap();
+        let answer = match outcome {
+            Landed::Ran(Ok(answer)) => answer,
+            Landed::Ran(Err(e)) => panic!("expected fitted shape, got Err({e})"),
+            Landed::NotRun(e) => panic!("expected fitted shape, got NotRun({e})"),
+        };
+        assert!(answer.get("shape").is_some(), "{answer}");
     }
 
     #[test]

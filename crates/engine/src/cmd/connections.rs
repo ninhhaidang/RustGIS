@@ -215,9 +215,22 @@ fn list(s: &mut Session, p: &Value) -> CmdResult {
         }).collect::<Vec<_>>() }))
 }
 
+/// Decodes percent-encoded tile placeholders (`%7Bz%7D` → `{z}`) for an `xyz` connection (or a
+/// `service` connection whose decoded address is an XYZ template). Other connection kinds stay
+/// untouched.
+fn decode_xyz_address(kind: &str, address: &str) -> Option<crate::render::rustgis_tiles::template::DecodedTemplate> {
+    if !matches!(kind, "xyz" | "service") {
+        return None;
+    }
+    let decoded = crate::render::rustgis_tiles::template::decode_placeholders(address.trim())?;
+    (kind == "xyz" || tile_test::is_template(&decoded.url)).then_some(decoded)
+}
+
 fn new(s: &mut Session, p: &Value) -> CmdResult {
     let kind = ps(p, "kind").ok_or_else(|| format!("kind is required ({})", KINDS.join(", ")))?.trim();
-    let address = ps(p, "address").unwrap_or("");
+    let raw_address = ps(p, "address").unwrap_or("");
+    let decoded = decode_xyz_address(kind, raw_address);
+    let address = decoded.as_ref().map_or(raw_address, |d| d.url.as_str());
     let mut c = Connection {
         kind: crate::connections::saved_kind(kind, address.trim()).into(),
         address: address.into(),
@@ -234,6 +247,9 @@ fn new(s: &mut Session, p: &Value) -> CmdResult {
     for said in s.connections.redaction_notices_since(redactions) {
         s.warn(said);
     }
+    if let Some(d) = &decoded {
+        s.notify(d.notice(&c.name), false);
+    }
     // A copy running a command of its session's (#2476) only records the connection: resolving
     // logins would set the process's database passwords from its own, empty, logins. Its session
     // makes the connection again when the command lands, and resolves them then.
@@ -241,7 +257,7 @@ fn new(s: &mut Session, p: &Value) -> CmdResult {
         resolve_keys(s, &address_keys(&c.address));
         resolve_origins(s, &[&c]);
     }
-    Ok(shown_stripped(s, &c, stripped, ps(p, "address").unwrap_or(""), key_hint.as_deref()))
+    Ok(shown_stripped(s, &c, stripped, address, key_hint.as_deref()))
 }
 
 /// What an ArcGIS Pro `.sde` connection file says: where to connect and as whom, never the
@@ -350,6 +366,11 @@ fn edit(s: &mut Session, p: &Value) -> CmdResult {
             *field = value.as_str().ok_or_else(|| format!("{key} is text"))?.into();
         }
     }
+    let decoded = if p.get("address").is_some() && c.kind == "xyz" { decode_xyz_address(&c.kind, &c.address) } else { None };
+    if let Some(d) = &decoded {
+        c.address = d.url.clone();
+    }
+    let given_address = decoded.as_ref().map_or_else(|| ps(p, "address").unwrap_or(""), |d| d.url.as_str());
     if let Some(v) = p.get("options") {
         c.options = options(v)?;
     }
@@ -410,7 +431,10 @@ fn edit(s: &mut Session, p: &Value) -> CmdResult {
             s3::disconnect(&c.name);
         }
     }
-    Ok(shown_stripped(s, &c, stripped, ps(p, "address").unwrap_or(""), key_hint.as_deref()))
+    if let Some(d) = &decoded {
+        s.notify(d.notice(&c.name), false);
+    }
+    Ok(shown_stripped(s, &c, stripped, given_address, key_hint.as_deref()))
 }
 
 fn duplicate(s: &mut Session, p: &Value) -> CmdResult {
@@ -1206,9 +1230,13 @@ fn tested(s: &Session, p: &Value) -> Result<Connection, String> {
         }
         return Ok(c.clone());
     }
+    let kind = ps(p, "kind").ok_or_else(|| format!("id, or kind and address, is required ({})", KINDS.join(", ")))?.trim();
+    let raw_address = ps(p, "address").unwrap_or("");
+    let decoded = decode_xyz_address(kind, raw_address);
+    let address = decoded.as_ref().map_or(raw_address, |d| d.url.as_str());
     let mut c = Connection {
-        kind: ps(p, "kind").ok_or_else(|| format!("id, or kind and address, is required ({})", KINDS.join(", ")))?.trim().into(),
-        address: ps(p, "address").unwrap_or("").into(),
+        kind: kind.into(),
+        address: address.into(),
         name: ps(p, "name").unwrap_or("").into(),
         group: ps(p, "group").unwrap_or("").into(),
         options: p.get("options").map(options).transpose()?.unwrap_or_default(),

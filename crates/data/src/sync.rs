@@ -180,7 +180,12 @@ fn hashes(ds: &crate::Dataset, lonlat: bool, native: bool) -> crate::Result<(Opt
     if held != crate::raster::Crs::LonLat {
         put(&mut b, &("held in", &held));
     }
-    let to = if lonlat { Some(ds.lonlat_conversion().map_err(crate::DataError::Format)?) } else { None };
+    // A digest, not data placed: not a missing grid's loss ([`crate::raster::Reprojection::unnoted`]).
+    let to = if lonlat {
+        Some(ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).map_err(crate::DataError::Format)?)
+    } else {
+        None
+    };
     let converts = to.as_ref().filter(|t| !t.is_identity());
     crate::progress::begin(ds.features.len());
     for f in ds.features.rows() {

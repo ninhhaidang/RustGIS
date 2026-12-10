@@ -535,7 +535,20 @@ fn add_layer(
     } else {
         heat_hides_diagram(s, s.active_layer, &layer.name, report);
     }
+    // Clusters' and displacement's likewise, for a layer drawn so.
+    if !(this && grouped(s, s.active_layer)) {
+        layer.style.not_grouped(&layer.name, report);
+        if let Some(what) = layer.style.grouping_renderer().filter(|_| tile.is_some()) {
+            report.skipped(&layer.name, format!("its {what} renderer: the layer is drawn as tiles, which take none"));
+        }
+    }
     added
+}
+
+/// Whether `id` is drawn as clusters or displaced (no heat map over them).
+fn grouped(s: &Session, id: Option<u32>) -> bool {
+    id.and_then(|id| s.map().layer(id))
+        .is_some_and(|l| l.aggregation.as_ref().is_some_and(|a| a.heat.is_none() && (a.cluster.is_some() || a.displacement.is_some())))
 }
 
 /// Whether `id` is drawn as a heat map.
@@ -892,6 +905,9 @@ fn add_styled_layer(
         if layer.style.heat.is_some() {
             report.skipped(name, "its heat map renderer, which draws only points");
         }
+        if let Some(what) = layer.style.grouping_renderer() {
+            report.skipped(name, format!("its {what} renderer, which groups only points"));
+        }
         layer.style.apply(l);
         return Ok(Some(added_name));
     }
@@ -916,6 +932,7 @@ fn add_styled_layer(
     }
     layer.style.check_extrusion(l, name, report);
     layer.style.check_heat(l, name, report);
+    layer.style.check_grouping(l, name, report);
     bind_time(l, name, layer.style.time.as_deref(), report);
     Ok(Some(added_name))
 }
@@ -2940,6 +2957,7 @@ pub(crate) fn with_style_text(s: &mut Session, p: &Value, add: impl FnOnce(&mut 
     if let Some(answer) = result.as_object_mut() {
         answer.insert("qgisStyle".into(), style);
     }
+    super::raster::refresh_file_rgb(s, &mut result);
     Ok(result)
 }
 
@@ -3401,6 +3419,9 @@ fn apply_style(s: &mut Session, id: u32, name: &str, style: &qgis::Style, report
     } else {
         heat_hides_diagram(s, Some(id), name, report);
     }
+    if !grouped(s, Some(id)) {
+        style.not_grouped(name, report);
+    }
     applied
 }
 
@@ -3423,7 +3444,7 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         } else {
             // Pixels still on their way (a remote raster) can't be checked: the style is applied,
             // and a band it reads that the file hasn't is drawn from the file's last band.
-            if style.raster.is_some() && l.raster.as_ref().is_some_and(|r| r.data.is_none()) {
+            if style.raster.is_some() && l.raster.as_ref().is_some_and(|r| r.drawing_grid().is_none()) {
                 report.approximated(
                     name,
                     "its raster colouring, applied before the raster's bands could be checked (a band the file hasn't is drawn from its last)",
@@ -3431,6 +3452,8 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
             }
             if style.heat.is_some() {
                 report.skipped(name, "its heat map renderer, which draws only points");
+            } else if let Some(what) = style.grouping_renderer() {
+                report.skipped(name, format!("its {what} renderer, which groups only points"));
             } else if style.raster.is_none() && style.renderer.is_some() {
                 report.skipped(
                     name,
@@ -3446,26 +3469,13 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         // Its symbols' own fills are drawn, as with Apply Style; a style without symbols leaves
         // No Fill on.
         let no_fill_dropped = style.renderer.as_ref().and_then(|_| super::layer::end_no_fill_for_new_renderer(l));
-        // A heat map the layer has, which the style's own replaces (said after `check_heat`).
-        let heat_before = l.aggregation.as_ref().and_then(|a| a.heat.clone());
-        // Its renderer takes the layer's heat map away, as in QGIS: said.
-        if style.replaces_heat(l) {
-            report.approximated(
-                name,
-                "the layer's heat map, which its renderer takes the place of: its points drawn with the style's symbols (the bins kept under the heat map aren't kept)",
-            );
-        }
-        if style.heat_replaces_clusters(l) {
-            report.approximated(
-                name,
-                "the layer's point clusters, which the style's heat map takes the place of (their settings aren't kept)",
-            );
-        }
-        if style.replaces_clusters(l) {
-            report.approximated(
-                name,
-                "the layer's point clusters, which its renderer takes the place of: its points drawn one by one with the style's symbols",
-            );
+        // How the layer drew its points, which the style's own of the same kind may replace
+        // (said after `check_heat`).
+        let before = l.aggregation.clone();
+        // Its renderer, or its own heat map, clusters or displacement, takes the place of the
+        // layer's, as in QGIS: said.
+        if let Some(text) = style.replaced_effect(l) {
+            report.approximated(name, text);
         }
         style.apply(l);
         check_fields(l, name, &style.rules, style.categories_by.as_ref(), &style.bool_classes, report);
@@ -3474,10 +3484,11 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         }
         style.check_extrusion(l, name, report);
         style.check_heat(l, name, report);
-        // The layer's own heat map settings, replaced by the style's where they differ: said.
-        let heat_after = l.aggregation.as_ref().and_then(|a| a.heat.as_ref());
-        if style.heat.is_some() && heat_before.as_ref().is_some_and(|b| heat_after.is_some_and(|a| a != b)) {
-            report.approximated(name, "the layer's own heat map settings, which the style's heat map replaces");
+        style.check_grouping(l, name, report);
+        // The layer's own settings of the same kind, replaced by the style's where they differ:
+        // said.
+        if let Some(text) = style.own_effect_replaced(before.as_ref(), l) {
+            report.approximated(name, text);
         }
         // Bound: the layer shows the slider's window at once (nothing changes while it is off).
         if bind_time(l, name, style.time.as_deref(), report) {

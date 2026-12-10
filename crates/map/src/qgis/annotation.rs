@@ -298,7 +298,7 @@ fn item_graphics(item: Node, dir: &str, layer: &str, read: &mut Reading, report:
         item.children()
             .find(|c| c.has_tag_name("symbol"))
             .filter(|s| s.attribute("type") == Some(want))
-            .map(|s| symbol::read(s, None, false, layer, report))
+            .map(|s| symbol::read(s, None, false, false, layer, report))
     };
     match kind {
         "marker" | "linestring" | "polygon" => {
@@ -413,7 +413,7 @@ fn boxed(item: Node, kind: &str, dir: &str, layer: &str, read: &mut Reading, rep
     let symbol_named = |name: &str, report: &mut Report| {
         item.descendants()
             .find(|d| d.has_tag_name("symbol") && d.attribute("name") == Some(name))
-            .map(|s| symbol::read(s, None, false, layer, report))
+            .map(|s| symbol::read(s, None, false, false, layer, report))
     };
     let none = Rgba::new(0, 0, 0, 0);
     let named = |name: &str| item.descendants().any(|d| d.has_tag_name("symbol") && d.attribute("name") == Some(name));

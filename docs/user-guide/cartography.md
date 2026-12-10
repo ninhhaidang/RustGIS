@@ -60,7 +60,8 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   while those stay under 40% of the values they were taken from: for a few very large values among
   many small ones (city sizes, incomes). It sets its own number of classes, at most the number
   asked. Manual keeps the bounds you type: each class's upper bound is a number to edit or take out, **Split the widest
-  class** adds one, and the field's largest value closes the last class. On a layer read in
+  class** adds one, and the field's largest value closes the last class. A first bound below the field's
+  smallest value leaves the first class empty, and its legend row reads "up to" that bound. On a layer read in
   place, whose values aren't all at hand, a GeoParquet file's column statistics give the field's
   smallest and largest values, which close the classes (the whole file's, even when a definition
   query keeps fewer rows); without them the range is unknown: the
@@ -296,18 +297,21 @@ For raster renderers and band stretches, see [Rasters](data.md#rasters).
 
 ### Edit a class
 
-With Unique Values or Graduated Colors, each class in the Symbology pane's list has a colour button
-and a legend label. Pick a colour and opacity to give that class its own. Type a label to show in the Layers
-pane and in layout legends instead of the value or range (for example `High income` for
-`1. High income: OECD`); clear it to show the value again. `<all other values>` can be edited the
-same way. The list shows up to 1,000 classes. A style imported with more says below the list how many
-it leaves out: the list's limit doesn't change how they're drawn, and `layer.classStyle` edits them,
-a Unique Values class by its `value` (a value listed twice is drawn, and edited, as its first class)
-and a Graduated Colors class by its `index`. Applying the symbology again on the same field keeps
-the colours, outlines and labels you set by hand on the classes that are still there (the others
-take the scheme's colours again); picking another colour scheme recolours every class but keeps the
-labels. A Graduated Colors class keeps its colour and label while its range stays the same. By
-command:
+With Unique Values or Graduated Colors — and on rasters drawn with Unique Values, Colormap or
+Classify — each class in the Symbology pane's list has a colour button and a legend label. Pick a
+colour and opacity to give that class its own. Type a label to show in the Layers pane and in
+layout legends instead of the value or range (for example `High income` for
+`1. High income: OECD`, or `Low` for raster value `2`); clear it to show the value again. On
+vector layers `<all other values>` can be edited the same way. The list shows up to 1,000 classes
+(256 on rasters). A style imported with more says below the list how many it leaves out: the list's
+limit doesn't change how they're drawn, and `layer.classStyle` edits them, a Unique Values or
+raster Colormap class by its `value` (exact pixel value or palette index; a vector value listed
+twice is drawn, and edited, as its first class) and a Graduated Colors or raster Classify class by
+its `index`. Applying the symbology again on the same field or band keeps the colours, outlines and
+labels you set by hand on the classes that are still there (the others take the scheme's colours
+again); picking another colour scheme recolours every class but keeps the labels. A Graduated
+Colors or raster Classify class keeps its label while its breaks stay the same, and keeps its colour
+while its breaks and colour scheme stay the same. By command:
 
 ```text
 layer.classStyle={"layer":"Countries","value":"1. High income: OECD","color":"#2E6B4F","label":"High income"}
@@ -315,6 +319,8 @@ layer.classStyle={"layer":"Countries","index":0,"label":"Under 1 million"}
 layer.classStyle={"layer":"Countries","index":0,"color":"#2E6B4FFF"}
 layer.classStyle={"layer":"Countries","other":true,"label":"No data"}
 layer.classStyle={"layer":"Countries","field":"income_grp","value":"New category","create":true}
+layer.classStyle={"layer":"Hazard","value":"2","color":"#FFAA00","label":"Low"}
+layer.classStyle={"layer":"Elevation","index":0,"color":"#2B83BA","label":"Lowland"}
 edit.setValue={"layer":"Annotations","row":0,"field":"class","value":"truck","classStyle":true}
 ```
 
@@ -455,6 +461,14 @@ place in the stack):
 layer.lineStrokes={"layer":"Roads","value":"Motorway","strokes":[{"color":"#5A3A1E","width":7,"level":0},{"color":"#F28C28","width":5,"level":1}]}
 layer.strokeLevels={"layer":"Roads","on":true}
 ```
+
+A point layer with marks draws them in levels too: **Draw marks in levels** draws every point's
+marks of one level before any of the next, so a halo at level 0 stays under every point's core
+where points overlap, as QGIS's symbol levels draw them. A point with no marks of its own draws
+its marker at level 0. As for lines, a layer read in place from its file draws its levels a batch
+of features at a time, and points drawn apart by **Displacement** draw their marks a point at a
+time (both noted, as `approximated.levels`). A frame holds as many features waiting for their
+levels as the memory left allows; past that, the rest draw a feature at a time, noted the same.
 
 A stroke can draw markers or hash marks along the line instead of a line, as railways, boundaries
 and directions of flow are drawn: its **Draw** menu picks **Line**, **Markers** or **Hash marks**.
@@ -1102,8 +1116,8 @@ the Layers pane, it changes what that pane shows, not the layer, so it isn't a s
 
 On the **Style** tab, **Masking** shows a layer only inside another layer's polygons;
 **Display Filters** show different features at different scales (a SQL condition per scale
-range); **Aggregation** draws points as hexagon or square bins coloured by count, as a heat map, or
-near points as clusters.
+range); **Aggregation** draws points as hexagon or square bins coloured by count (the darkest for the most points a bin on the map holds),
+as a heat map, or near points as clusters.
 **Extrusion** raises polygons by a constant height or numeric field (in metres), multiplied by
 **Factor**, with **Face Culling**, **Lighting** and **Cast Shadow** controls. It draws in an
 oblique view on an untilted flat map and in perspective on a tilted map; the globe draws the
@@ -1164,10 +1178,15 @@ selects all its points, as a selection rectangle reaching it does; selecting by 
 radius goes by where the points lie. A cluster holding a selected point is ringed in the selection's
 colour. A layer read from its source in parts (a large file kept in place) groups each part's points
 with the clusters before it, so a point alone in its part that a later part's point joins is drawn
-under its cluster's circle. The **Clusters** menu beside **Aggregation** sets:
+under its cluster's circle. A view holds only as many clusters as memory allows (at least about
+a million): past that, a point that would start another is drawn alone at its own place, while a
+later point near an existing cluster still joins it, and a notice (`approximated.grouping`) says how
+many were left out; filtering or clipping the layer to fewer groups than that groups them all. A
+click still finds such a point where the clusters would take it, as a click groups the layer in
+memory without that limit. The **Clusters** menu beside **Aggregation** sets:
 
-- **Distance**, how near on the page, in points (8.5 by default, QGIS's 3 mm; 1 to 200);
-- **Symbol size**, the circle's diameter in points (11.3 by default, QGIS's 4 mm; 4 to 100);
+- **Distance**, how near on the page, in points (11.3 by default, QGIS's 3 mm; 1 to 200);
+- **Symbol size**, the circle's diameter in points (15.1 by default, QGIS's 4 mm; 4 to 100);
 - **Show count**, the number written in white;
 - **Points' colour**: on, each circle takes its points' colour where they share one, else the
   layer's first symbol's; off, the colour you pick.
@@ -1183,7 +1202,62 @@ colour, or `false` for none. A cluster key left out keeps the layer's setting, a
 size saved out of range (a file edited by hand) draws, and is saved at its next change, held to its
 range. Bins or a heat map in the clusters' place keep none of their settings. A project, map or
 layer file with clusters lists the `point-clusters` capability, so a RustGIS from before it refuses
-the file instead of drawing bins.
+the file instead of drawing bins. A QGIS layer drawn with QGIS's point cluster renderer comes in
+as clusters ([QGIS projects and styles](workspace.md#qgis-projects-and-styles)).
+
+**Aggregation › Displacement** draws points that lie near one another on the page apart, each with
+its own symbol, around the middle of their group, as QGIS's point displacement renderer does. The
+points are grouped as clusters are (above). A group's points are placed as QGIS 4.4 places them: on
+one **Ring** around the middle (the first below it, the others in turn counter-clockwise), on
+**Concentric rings** around the center symbol, each holding as many as fit, or on a **Grid** filled
+row by row, its places joined by lines. A ring grows with the number of points and the group's
+largest symbol; symbols turned or not round may still touch unless a gap is set. Concentric rings
+draw the outermost one. A point with no other near it is drawn where it is. A displaced point keeps
+its own symbol, size, marks and turn; its label and diagram stay at its own place, as in QGIS.
+Clicking a displaced point's symbol identifies or selects that point, as a selection rectangle
+reaching it does, and a selected point is ringed where it is drawn; selecting by a drawn outline or
+a radius goes by where the points lie. The places are on the page, so they stay upright when the map
+turns, and grow with the layer's symbols at a reference scale. On a tilted map they are grouped
+and laid out at the scale the map shows, its display filters and symbol sizes by `@map_scale`
+included, as a click finds them, nearer and farther alike. A layer read in parts groups as
+clusters do: a point alone in its part that a later part's point joins is drawn both at its place
+and in its group, and a click reaches it in its group. Past the points memory allows (each
+grouped point is kept until all are in), a point that doesn't fit is drawn alone at its own place,
+as for clusters, while a later one may still fit; filtering or clipping the layer to fewer points
+than that groups them all. A QGIS style with a renderer of its own, or a
+heat map, imported onto the layer takes the displacement's place (said); one drawn with QGIS's
+point displacement renderer comes in as displacement
+([QGIS projects and styles](workspace.md#qgis-projects-and-styles)). The **Displacement** menu
+beside **Aggregation** sets:
+
+- the placement (**Ring**, **Concentric rings** or **Grid**);
+- **Distance**, how near on the page, in points (11.3 by default, QGIS's 3 mm; 1 to 200);
+- **Gap**, more room between the middle and the ring, or between a grid's places, in points (0 by
+  default; up to 100);
+- **Ring width** (1.5 points by default, QGIS's 0.4 mm; up to 20) and **Show ring**, which on a
+  grid are its lines;
+- **Center size** (7.6 points by default, QGIS's 2 mm; up to 100) and **Show center**, a circle at
+  the group's middle;
+- **Center outline**, the circle's outline (dark grey by default). A clear center with no outline
+  draws nothing but keeps its room, as QGIS's clear center symbol does;
+- **Ring color** (grey by default), **Center color** (red by default) or **Outline color**, picked
+  one at a time.
+
+A center outline other than dark grey, or none, is saved with the `displacement-centre-outline`
+capability, so a RustGIS from before it refuses the project instead of drawing it dark grey.
+
+```text
+layer.aggregation={"layer":"Museums","shape":"displacement"}
+layer.aggregation={"layer":"Museums","shape":"displacement","placement":"grid","gap":4,"ring":"#2850C8"}
+layer.aggregation={"layer":"Museums","shape":"displacement","center":false,"ringWidth":0.5}
+layer.aggregation={"layer":"Museums","shape":"displacement","center":"#00000000","centerOutline":false}
+```
+
+A displacement key left out keeps the layer's setting; switching from clusters, or back to
+them, keeps the distance. `ring` and `center` take a colour, `true` to show it (in the default
+colour when it was off), or `false` for none. A number saved out of range (a file edited by hand) draws, and is saved at its next change, held to its
+range. A project, map or layer file with displacement lists the `point-displacement` capability, so
+a RustGIS from before it refuses the file instead of drawing bins.
 
 An extrusion can stand on a **base**: its walls rise from the base to the base plus the height,
 so a balcony or a bridge floats above the ground. The base is a numeric field's value (such as the
@@ -1227,6 +1301,52 @@ the range** turns it round. Where the raster has no value, the layer is hidden. 
 as the map draws it, and it may be hidden itself. The Layer Properties pane's Display tab has the
 same choices (`layer.mask` with `{"raster", "min", "max", "inside", "feather"}`).
 
+A feature layer can cast a **Drop Shadow** (**Style › Drawing Effects › Drop Shadow**): a soft copy
+of its features, offset **Across** and **Down**, with a **Blur** (all in points, so the view and an
+export look alike), an **Opacity** and a **Colour**, drawn just beneath the layer. Its labels cast
+none; a diagram's value or percent text, drawn with its chart, casts one with it. The layer's transparency, blend and mask apply to the layer and its shadow together, so a
+polygon masked by the area around it shows only the shadow it casts there. A PNG draws the shadow
+at the export's resolution; a PDF or SVG keeps the layer as vectors over one picture of its shadow,
+unless something else already makes the layer a picture there (a mask, for one). Features just
+outside the map's edge cast their shadows onto it, except a water layer's shore band and, in a PDF
+or SVG, what is drawn there as pixels (a shapeburst fill, a heat map); a heat map without the memory
+for its heat past the edge casts none from there, and says so. A tilted view's extrusions cast none (the frame says so). When there
+isn't memory for the pictures a shadow is cast with, the layer is drawn without it, and the frame
+says so. These notices carry the loss code [`dropped.effect`](loss-codes.md#dropped.effect), so
+`rustgis-cli run --strict` stops at them unless `--allow dropped.effect` (or `dropped`) is given.
+`layer.shadow` sets it (`dx`, `dy`, `blur`, `color`, `opacity`; `"off": true` removes it,
+and clears one saved with a raster layer, which casts none).
+
+A feature layer can also have an **Outer Glow** (**Style › Drawing Effects › Outer Glow**): a soft
+halo round its features, widened by a **Spread** and softened by a **Blur** (both in points), with
+an **Opacity** and a **Colour** (white, at 90%, by default), so a small coloured symbol reads over
+any part of an aerial photo, or a line glows on a dark basemap. It is drawn just beneath the layer
+and over its drop shadow, each cast from the layer's own features, and everything said above of
+the shadow holds for it: labels cast none, the layer's transparency, blend and mask apply to it,
+a PDF or SVG keeps it as one more picture under the layer's vectors, and features just outside the
+map's edge cast theirs onto it. What is drawn at a quarter of full opacity or more is widened as
+an opaque feature is, and before the blur the glow under it is no stronger than it (the blur can
+then spread a stronger part's glow under it). Fainter parts (a fill under a quarter of full
+opacity, a line thinner than a quarter of a pixel) are blurred but not widened, and within the
+spread of a stronger part (a faint fill inside an opaque outline) the glow under them is as strong
+as round that part. When there isn't memory for one of them, the layer is drawn without both, and
+the frame says so, with the same [`dropped.effect`](loss-codes.md#dropped.effect) code. `layer.glow` sets it (`spread`, `blur`, `color`, `opacity`; `"off": true`
+removes it, and clears one saved with a raster layer, which casts none).
+
+A layout's legend draws both under the layer's rows, cast from each row's symbol as the map casts
+them (from a block of nested sizes as one), at the symbol's own size, in a PNG, PDF or SVG.
+A row cuts them where it cuts its symbol: at its top and bottom, at its column's indent (the
+legend's edge, in the first column) and before its text; a block of nested sizes is cut at its
+bottom: its base, or its lowest label. A drop shadow whose offset moves its symbol mostly outside
+its row is drawn as far as the row reaches, and the export says so; a taller legend patch or a
+smaller offset may show it. When there isn't memory for the pictures a row casts them with, the
+row draws its swatch without them, and the export says so. Both notices carry the
+[`dropped.effect`](loss-codes.md#dropped.effect) code, as the map's do. The Layers pane, and a line layer's widths "In the legend" in the Style
+pane, draw both as a soft shape round each row's patch (a circle for a point, a band along a line, the
+patch's box for an area, whatever marks or fills it stacks), with its offset, spread and blur each
+drawn at most 3 points, so that it stays beside the patch; a layer that is itself wholly
+transparent shows neither.
+
 ## Graphics
 
 **Edit › Graphics** draws shapes in a graphics layer (**Home › Add › Add Data › Graphics Layer**, or
@@ -1259,7 +1379,43 @@ looks the same on the map and in an exported map. Each change is one undo step o
 (`graphics.edit` does the same by layer and row, with `text`, `fontSize`, `fill` for the colour,
 `bold`, `italic`, `align` and `letterSpacing`). Once a text is selected, drag it by
 its text to move it, as one undo step (`points` on `graphics.edit`); a drag anywhere else, or on a
-text that isn't selected, pans the map as usual. A graphics layer that isn't **Selectable** keeps
-its texts from being picked, moved or edited. Closing the
+text that isn't selected, pans the map as usual. Any graphic, of any shape, is moved by `move` on
+`graphics.edit` (`{"from": [lon, lat], "to": [lon, lat]}`: every point goes by what the map shows
+between the two places, on a map in any flat projection and on a turned one; the globe moves as
+Web Mercator), with editing off, as one undo step; it can't be given with `points`. On the globe
+and on a regional or a polar view, where a longitude and the same a whole turn on are one place,
+longitudes more than half a turn apart are read the short way round. On flat Web Mercator, which
+draws a graphic once, at the longitude it is stored at, and on a projection that draws the world
+once, the drag is what is given, so the place grabbed lands where it is dropped. A move of no
+distance changes nothing. A move that would put a part of the graphic where the map doesn't show it
+(past 85.05° of latitude on Web Mercator, or off a world drawn once) is refused, and so is one that
+would leave it past 540° of longitude, what a graphic is kept within (where a whole turn is the
+same place, the graphic is first brought back by whole turns). On a world drawn once a move is also
+refused when it would leave a place on the edge of that world, or for a graphic that lies in more
+than one copy of it; a graphic that starts on the edge can still be moved inward.
+
+Select a graphic of any shape but a text, with nothing else selected on the map, and with the
+Explore or Select tool drag it by the shape to move it: a preview shows where it will land, and it
+is one undo step. It is grabbed inside it (a closed shape) or on its outline, within 6 px (10 px for
+a point), whatever size it is drawn at; a line or a point is grabbed only on itself. A drag that
+starts anywhere else does what it does with that tool (it pans the map with Explore and draws a
+selection box with Select), and so does a drag with Shift or Ctrl held. A selected shape that fills
+the view takes every left-button drag that starts on it: pan then with the middle button. A touch
+never starts the drag, so on a phone a one-finger drag does what it did (it pans with Explore and
+draws a selection box with Select); neither does one while a plugin waits for a box. A move the map
+can't show (see above, or a drop where the map shows no place) is said in the status bar and leaves
+the shape. A shape on a hidden layer, or in a row the map doesn't draw (a filter, the time, the view
+clipping distance), isn't grabbed, and one held while it stops being drawn or selectable is let go;
+so is one held while the selection, the tool, the map or the project changes, or the window loses
+focus, or Esc is pressed, or the place held turns behind the globe (said in the status bar). On a
+projection that draws the world once, a shape across its edge isn't grabbed. On the globe the
+preview slides the shape across the screen; it lands where the move puts it, which can differ in
+size and outline. There a shape is grabbed and previewed by its places joined by straight edges,
+where the map bends a long edge along the globe; a line or a shape with a place behind the globe is
+grabbed on the stretches of it that the map shows (no edge is made across what is hidden), and one
+of them with such a place isn't grabbed inside. A picture is grabbed where the map draws it: the
+upright rectangle between two opposite corners of its extent, as the map draws it on a turned map,
+on the globe or in another projection, whatever it lands as. A graphics layer that isn't **Selectable**
+keeps its texts and shapes from being picked, moved or edited. Closing the
 pane keeps the text selected; double-clicking it or right-clicking it › **Edit Text…** opens the
 pane again. Text sizes go from 2 to 400 points, on the map as on a layout page.

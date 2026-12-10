@@ -26,6 +26,20 @@ impl Effects {
     pub const fn contains(self, effect: Effect) -> bool {
         self.0 & (1 << effect as u16) != 0
     }
+    /// An effect that can reach beyond edits to the current in-memory project.
+    pub(crate) const fn reaches_outside_project(self) -> bool {
+        self.contains(Effect::Files)
+            || self.contains(Effect::Network)
+            || self.contains(Effect::Plugin)
+            || self.contains(Effect::Automation)
+            || self.contains(Effect::Reserved)
+            || self.contains(Effect::Replaces)
+            || self.contains(Effect::Unreviewed)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const fn without_files(self) -> Self {
+        Self(self.0 & !(1 << Effect::Files as u16))
+    }
     /// Combines reviewed effects from a command and its nested operations.
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)

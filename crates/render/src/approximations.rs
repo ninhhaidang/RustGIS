@@ -1,6 +1,7 @@
 //! What frames drew otherwise than their layers ask (Never silent): a dashed line drawn solid,
-//! a fill left off a block diagram's walls, ground with no height taken as 0 under a block, and,
-//! in an export's drawing, a layer drawn from less than it needs (the map view says its own).
+//! a line's marks left out past what a stroke draws, a fill left off a block diagram's walls,
+//! ground with no height taken as 0 under a block, and, in an export's drawing, a layer drawn
+//! from less than it needs (the map view says its own).
 //!
 //! The drawing code has no session to tell, and a frame comes many times a second, so a frame
 //! keeps what it approximated on the thread drawing it, one notice per layer and kind (its key),
@@ -17,15 +18,27 @@ use std::collections::BTreeSet;
 
 use rustgis_data::loss::{LossCode, Note};
 
-/// The most individual notices a thread (or the relay) keeps unread. Glyph losses from further
-/// subjects share one extra notice so a full store still reports their loss code.
+/// The most individual notices a thread (or the relay) keeps unread. Past them, glyph losses
+/// from further subjects share one extra notice, grid labels cut by the page keep their own one
+/// notice, and other losses share one extra notice for each loss code (#4117), so a full store
+/// still reports their loss codes.
 const KEPT: usize = 64;
 const EXTRA_GLYPHS: &str = "\0more-missing-glyphs";
+/// The kind of the one notice of grid labels cut by the page ([`grid_labels_cut`]).
+const GRID_LABELS_CUT: &str = "\0grid labels cut";
+/// Starts the key of the extra notice for the losses of one code past [`KEPT`] kinds; the code's
+/// id follows.
+const MORE_LOSSES: &str = "\0more-losses\0";
+
+/// Whether `key` is that of a notice kept past the [`KEPT`] ones, after them.
+fn is_summary(key: &str) -> bool {
+    key == EXTRA_GLYPHS || key == GRID_LABELS_CUT || key.starts_with(MORE_LOSSES)
+}
 
 /// One thing approximated: its kind (the layer and what), and what to say of it.
 type Entry = (String, Detail);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Detail {
     Text(String),
     /// A loss, with its code.
@@ -36,6 +49,14 @@ pub(crate) enum Detail {
     },
     /// The map frames whose grid labels outside them run off the page, as each is named (#3847).
     GridLabelsCut(BTreeSet<String>),
+    /// Losses of `code` past [`KEPT`] kinds (#4117): the first one's text, and the kinds they are,
+    /// at most [`KEPT`] of them (`more`: there were others).
+    MoreLosses {
+        code: LossCode,
+        first: String,
+        kinds: BTreeSet<String>,
+        more: bool,
+    },
 }
 
 impl Detail {
@@ -52,6 +73,17 @@ impl Detail {
                     format!(
                         "grid labels of {} map frame(s) run off the page, so they are cut off: {named}{more}; moving a frame in from the page's edge would show them",
                         frames.len()
+                    ),
+                )
+            }
+            Self::MoreLosses { code, first, kinds, more } => {
+                // (`more` with no kind left: those held were all said apart by the store it merged into.)
+                let count = if more { format!("at least {}", kinds.len().max(1)) } else { kinds.len().to_string() };
+                Note::loss(
+                    code,
+                    format!(
+                        "{count} more kind(s) of {} loss in the map's frames weren't kept to be said apart; the first: {first}",
+                        code.spec().id
                     ),
                 )
             }
@@ -72,7 +104,7 @@ impl Detail {
 }
 
 /// Distinct omitted characters, bounded even when a layer contains many scripts.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct MissingGlyphs {
     chars: BTreeSet<char>,
     more: bool,
@@ -104,6 +136,8 @@ thread_local! {
     static LAYER: RefCell<Option<String>> = const { RefCell::new(None) };
     /// How many dashed lines of [`LAYER`] were drawn solid ([`dashes_drawn_solid`]).
     static SOLID_DASHES: Cell<u32> = const { Cell::new(0) };
+    /// How many lines of [`LAYER`] had marks left out past what a stroke draws ([`marks_capped`]).
+    static CAPPED_MARKS: Cell<u32> = const { Cell::new(0) };
     /// Distinct glyphs omitted while drawing. `None` while a layout probe draws.
     static MISSING_GLYPHS: RefCell<Option<MissingGlyphs>> = const { RefCell::new(Some(MissingGlyphs {
         chars: BTreeSet::new(), more: false, label_left_out: false,
@@ -118,6 +152,49 @@ thread_local! {
     static HIGHLIGHTING: Cell<bool> = const { Cell::new(false) };
     /// How many kinds [`SAID`] turned away, full ([`KEPT`]): said when it is taken.
     static TURNED_AWAY: Cell<usize> = const { Cell::new(0) };
+}
+
+/// What the drawing thread had counted before a frame that might need to be redrawn.
+pub(crate) struct Checkpoint {
+    said: Vec<Entry>,
+    layer: Option<String>,
+    solid_dashes: u32,
+    capped_marks: u32,
+    missing_glyphs: Option<MissingGlyphs>,
+    element: Option<String>,
+    obstacles_left: std::collections::BTreeMap<String, usize>,
+    highlighting: bool,
+    turned_away: usize,
+}
+
+impl Checkpoint {
+    /// Copies the counters and notes without flushing pending counts into the notices.
+    pub(crate) fn capture() -> Self {
+        Self {
+            said: SAID.with_borrow(Clone::clone),
+            layer: LAYER.with_borrow(Clone::clone),
+            solid_dashes: SOLID_DASHES.get(),
+            capped_marks: CAPPED_MARKS.get(),
+            missing_glyphs: MISSING_GLYPHS.with_borrow(Clone::clone),
+            element: ELEMENT.with_borrow(Clone::clone),
+            obstacles_left: OBSTACLES_LEFT.with_borrow(Clone::clone),
+            highlighting: HIGHLIGHTING.get(),
+            turned_away: TURNED_AWAY.get(),
+        }
+    }
+
+    /// Discards the abandoned frame's approximations and restores the earlier drawing state.
+    pub(crate) fn restore(self) {
+        SAID.set(self.said);
+        LAYER.set(self.layer);
+        SOLID_DASHES.set(self.solid_dashes);
+        CAPPED_MARKS.set(self.capped_marks);
+        MISSING_GLYPHS.set(self.missing_glyphs);
+        ELEMENT.set(self.element);
+        OBSTACLES_LEFT.set(self.obstacles_left);
+        HIGHLIGHTING.set(self.highlighting);
+        TURNED_AWAY.set(self.turned_away);
+    }
 }
 
 /// Where a worker drawing frames for the map view hands what they approximated ([`Relay::hand_over`]),
@@ -152,32 +229,73 @@ impl Relay {
     }
 }
 
-/// Adds or merges an entry. Past [`KEPT`] subjects, glyph losses share a coded summary at the
-/// end of `to`; other entries are turned away (returns `false`).
-fn add(to: &mut Vec<Entry>, entry: Entry) -> bool {
+/// Adds or merges an entry. Past [`KEPT`] kinds, glyph losses share a coded summary at the end
+/// of `to`, grid labels cut by the page keep their own coded notice there, and other losses share
+/// one coded summary for each loss code (#4117); entries without a loss are turned away (returns
+/// `false`).
+fn add(to: &mut Vec<Entry>, mut entry: Entry) -> bool {
+    // Another store's summary counts only the kinds this one doesn't say apart already.
+    if let Detail::MoreLosses { kinds, more, .. } = &mut entry.1 {
+        kinds.retain(|kind| !to.iter().any(|(key, _)| key == kind));
+        if kinds.is_empty() && !*more {
+            return true;
+        }
+    }
     if let Some((_, detail)) = to.iter_mut().find(|(k, _)| *k == entry.0) {
         match (detail, entry.1) {
             (Detail::Glyphs { missing, .. }, Detail::Glyphs { missing: other, .. }) => missing.merge(other),
             (Detail::GridLabelsCut(frames), Detail::GridLabelsCut(other)) => frames.extend(other),
+            (Detail::MoreLosses { kinds, more, .. }, Detail::MoreLosses { kinds: other, more: other_more, .. }) => {
+                *more |= other_more;
+                for kind in other {
+                    add_kind(kinds, more, kind);
+                }
+            }
             _ => {}
         }
         return true;
     }
-    let has_summary = to.last().is_some_and(|(key, _)| key == EXTRA_GLYPHS);
-    let kept = to.len() - usize::from(has_summary);
-    if kept < KEPT && entry.0 != EXTRA_GLYPHS {
+    let kept = to.iter().take_while(|(key, _)| !is_summary(key)).count();
+    if kept < KEPT && !is_summary(&entry.0) {
         to.insert(kept, entry);
         return true;
     }
-    let Detail::Glyphs { missing, .. } = entry.1 else {
-        return false;
-    };
-    if let Some((_, Detail::Glyphs { missing: total, .. })) = to.last_mut().filter(|(key, _)| key == EXTRA_GLYPHS) {
-        total.merge(missing);
-    } else {
-        to.push((EXTRA_GLYPHS.to_string(), Detail::Glyphs { subject: "Additional drawing text".to_string(), missing }));
+    let (key, detail) = entry;
+    match detail {
+        Detail::Glyphs { missing, .. } => {
+            if let Some((_, Detail::Glyphs { missing: total, .. })) = to.iter_mut().find(|(key, _)| key == EXTRA_GLYPHS) {
+                total.merge(missing);
+            } else {
+                to.push((EXTRA_GLYPHS.to_string(), Detail::Glyphs { subject: "Additional drawing text".to_string(), missing }));
+            }
+        }
+        // Another store's summary, of a code this one has none of yet, or the one notice of grid
+        // labels cut, which names every frame already.
+        Detail::MoreLosses { .. } | Detail::GridLabelsCut(_) => to.push((key, detail)),
+        Detail::Loss(code, text) => more_losses(to, key, code, text),
+        Detail::Text(_) => return false,
     }
     true
+}
+
+/// Counts the loss of kind `key`, said `text`, in the summary of its `code` at the end of `to`,
+/// starting it with `text` if there is none yet.
+fn more_losses(to: &mut Vec<Entry>, key: String, code: LossCode, text: String) {
+    let summary = format!("{MORE_LOSSES}{}", code.spec().id);
+    if let Some((_, Detail::MoreLosses { kinds, more, .. })) = to.iter_mut().find(|(k, _)| *k == summary) {
+        add_kind(kinds, more, key);
+    } else {
+        to.push((summary, Detail::MoreLosses { code, first: text, kinds: BTreeSet::from([key]), more: false }));
+    }
+}
+
+/// Counts kind `key` in a summary's `kinds`, once, holding at most [`KEPT`] of them (`more` past).
+fn add_kind(kinds: &mut BTreeSet<String>, more: &mut bool, key: String) {
+    if kinds.len() < KEPT {
+        kinds.insert(key);
+    } else if !kinds.contains(&key) {
+        *more = true;
+    }
 }
 
 /// What to say of `n` kinds turned away, as one more entry of its own.
@@ -186,14 +304,16 @@ fn turned_away(n: usize) -> Entry {
 }
 
 /// Keeps `text` under kind `key`, unless this thread keeps that kind already; past [`KEPT`] kinds,
-/// it is counted as turned away instead, and the count said when they are taken.
+/// it is counted as turned away instead, and the count said when they are taken ([`note_loss`]
+/// keeps a loss in its code's summary instead).
 pub(crate) fn note(key: String, text: String) {
     if !SAID.with(|s| add(&mut s.borrow_mut(), (key, Detail::Text(text)))) {
         turn_away(1);
     }
 }
 
-/// [`note`], for a loss: said with its `code`.
+/// [`note`], for a loss: said with its `code`. Past [`KEPT`] kinds, it is counted in the one
+/// notice for the losses of its code past them (#4117), not turned away.
 pub(crate) fn note_loss(key: String, code: LossCode, text: String) {
     if !SAID.with(|s| add(&mut s.borrow_mut(), (key, Detail::Loss(code, text)))) {
         turn_away(1);
@@ -203,7 +323,7 @@ pub(crate) fn note_loss(key: String, code: LossCode, text: String) {
 /// Notes the map frame `named` as drawn with grid labels outside it cut by the page: one loss for
 /// every such frame, counting them (#3847).
 pub(crate) fn grid_labels_cut(named: String) {
-    let entry = ("\0grid labels cut".to_string(), Detail::GridLabelsCut(BTreeSet::from([named])));
+    let entry = (GRID_LABELS_CUT.to_string(), Detail::GridLabelsCut(BTreeSet::from([named])));
     if !SAID.with(|s| add(&mut s.borrow_mut(), entry)) {
         turn_away(1);
     }
@@ -222,12 +342,12 @@ pub(crate) fn take() -> Vec<Note> {
 }
 
 /// What frames drawn on this thread approximated so far, with their kinds, and how many kinds were
-/// turned away; forgotten here, for [`restore`] or to say. Lines drawn solid outside any layer
-/// since the last layer ended are noted first ([`flush_stray_dashes`]), as no later layer call
-/// may come to say them.
+/// turned away; forgotten here, for [`restore`] or to say. Lines drawn solid, or with marks left
+/// out, outside any layer since the last layer ended are noted first ([`flush_stray_lines`]), as
+/// no later layer call may come to say them.
 pub(crate) fn keep() -> (Vec<Entry>, usize) {
     flush_missing_glyphs();
-    flush_stray_dashes();
+    flush_stray_lines();
     flush_obstacles_left();
     (SAID.with(|s| std::mem::take(&mut *s.borrow_mut())), TURNED_AWAY.with(|c| c.replace(0)))
 }
@@ -274,6 +394,7 @@ pub(crate) fn restore((kept, n): (Vec<Entry>, usize)) {
 pub(crate) fn layer(name: Option<&str>) {
     flush_missing_glyphs();
     let solid = SOLID_DASHES.with(|c| c.replace(0));
+    let capped = CAPPED_MARKS.with(|c| c.replace(0));
     LAYER.with(|l| {
         let mut l = l.borrow_mut();
         if solid > 0 {
@@ -282,6 +403,9 @@ pub(crate) fn layer(name: Option<&str>) {
                 // Counted outside any layer (a legend's swatch, say): said on its own.
                 None => note_stray_dashes(solid),
             }
+        }
+        if capped > 0 {
+            note_capped_marks(l.as_deref(), capped);
         }
         match name {
             Some(n) if l.as_deref() != Some(n) => *l = Some(n.to_string()),
@@ -315,14 +439,18 @@ fn note_stray_dashes(n: u32) {
     note("\0dashes\0outside".to_string(), solid_dashes_text("Lines outside any layer", n));
 }
 
-/// Notes lines drawn solid outside any layer since the last layer ended: whoever reads
-/// ([`keep`]) reads them too, though no later [`layer`] call would say them. A layer still being
-/// drawn keeps its count for [`layer`] to say.
-fn flush_stray_dashes() {
+/// Notes lines drawn solid, or with marks left out, outside any layer since the last layer
+/// ended: whoever reads ([`keep`]) reads them too, though no later [`layer`] call would say them.
+/// A layer still being drawn keeps its counts for [`layer`] to say.
+fn flush_stray_lines() {
     if LAYER.with(|l| l.borrow().is_none()) {
         let n = SOLID_DASHES.with(|c| c.replace(0));
         if n > 0 {
             note_stray_dashes(n);
+        }
+        let n = CAPPED_MARKS.with(|c| c.replace(0));
+        if n > 0 {
+            note_capped_marks(None, n);
         }
     }
 }
@@ -411,6 +539,7 @@ fn discard() {
         }
     });
     SOLID_DASHES.with(|c| c.set(0));
+    CAPPED_MARKS.with(|c| c.set(0));
     LAYER.with(|l| *l.borrow_mut() = None);
 }
 
@@ -461,6 +590,171 @@ fn solid_dashes_text(name: &str, n: u32) -> String {
         max / 1000,
         max % 1000
     )
+}
+
+/// A line of the layer being drawn ([`layer`]) had marks left out, past what a stroke draws on a
+/// line ([`crate::line_markers::MAX_MARKS`]): on the map, or past its edge for its drop shadow or
+/// outer glow.
+/// Its callers call it once for a line however many of its strokes, or of its symbol levels, left
+/// marks out, and not for a selected line's highlight, which draws the line again: the notice
+/// counts lines. A line of a layer wholly transparent is counted only when selected, as only its
+/// highlight shows its marks.
+pub(crate) fn marks_capped() {
+    CAPPED_MARKS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Whether a line of the layer being drawn had marks left out ([`marks_capped`]), not said yet:
+/// for a frame not to keep the layer so, as a frame drawn from it wouldn't say it.
+pub(crate) fn marks_capped_in_layer() -> bool {
+    CAPPED_MARKS.with(Cell::get) > 0
+}
+
+/// Notes `n` lines of layer `name` with marks left out ([`marks_capped`]); outside any layer
+/// (`None`, a legend's swatch, say), under a key no layer's (`{layer}\0marks`) can be.
+fn note_capped_marks(name: Option<&str>, n: u32) {
+    let (key, name) = match name {
+        Some(name) => (format!("{name}\0marks"), name),
+        None => ("\0marks\0outside".to_string(), "Lines outside any layer"),
+    };
+    let max = crate::line_markers::MAX_MARKS;
+    note(
+        key,
+        format!(
+            "{name}: {n} line(s) have more marks than are drawn, as a stroke draws at most {},{:03} marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all",
+            max / 1000,
+            max % 1000
+        ),
+    );
+}
+
+/// Layer `name`'s drop shadow or outer glow (#3734), `what` ([`crate::shadow::Beneath::what`]),
+/// wasn't drawn: the pictures it is cast with couldn't be allocated. Said as a dropped effect
+/// (#4109), as are [`heat_shadow_short`] and [`shadow_not_stood_up`].
+pub(crate) fn shadow_left_out(name: &str, what: &str) {
+    let (isnt, it_is) = if what.contains(" and ") { ("aren't", "they are") } else { ("isn't", "it is") };
+    note_loss(
+        format!("{name} shadow"),
+        LossCode::DroppedEffect,
+        format!(
+            "{name}: its {what} {isnt} drawn, as there isn't memory for the pictures {it_is} cast with; a smaller export or view may draw it"
+        ),
+    );
+}
+
+/// Layer `name`'s heat map casts no drop shadow or outer glow (#3734), `what`, from its heat just
+/// past the map's edge: the grid over the pad round the map couldn't be held, and a point's heat
+/// reaches the pad.
+pub(crate) fn heat_shadow_short(name: &str, what: &str) {
+    note_loss(
+        format!("{name} shadow heat"),
+        LossCode::DroppedEffect,
+        format!(
+            "{name}: its heat just past the map's edge casts no {what}, as there isn't memory for it; a smaller export or view may draw it"
+        ),
+    );
+}
+
+/// Layer `name`'s extrusions, stood up in a tilted view apart from its flat drawing, cast none of
+/// its drop shadow or outer glow (#3734), `what`.
+pub(crate) fn shadow_not_stood_up(name: &str, what: &str) {
+    note_loss(
+        format!("{name} shadow tilted"),
+        LossCode::DroppedEffect,
+        format!("{name}: its extrusions cast no {what} in a tilted view; the flat map draws it"),
+    );
+}
+
+/// Layer `name`'s legend rows leave out its drop shadow or outer glow (#3734), `what`: the
+/// pictures they are cast with under a swatch couldn't be allocated. Said as a dropped effect
+/// (#4109), as the map's [`shadow_left_out`] is.
+pub(crate) fn legend_shadow_left_out(name: &str, what: &str) {
+    let isnt = if what.contains(" and ") { "aren't" } else { "isn't" };
+    note_loss(
+        format!(" legend shadow {name}"),
+        LossCode::DroppedEffect,
+        format!("{name}: its {what} {isnt} drawn in its legend rows, as there isn't memory for the pictures cast under their swatches"),
+    );
+}
+
+/// A map frame's graticule step of `asked` degrees was too fine for the frame, which it would have
+/// taken more than `most` lines to cover, so it was drawn at `drawn` (#4068). One notice for each
+/// layout frame, named as the element drawing it, with the first step it was said for.
+pub(crate) fn grid_step_widened(asked: f64, drawn: f64, most: usize) {
+    // (Whole degrees, or up to four decimals: a step is at least 0.001°.)
+    let degrees = |d: f64| format!("{d:.4}").trim_end_matches('0').trim_end_matches('.').to_string();
+    let frame = ELEMENT.with_borrow(Clone::clone);
+    note_loss(
+        format!("\0graticule step widened {}", frame.as_deref().unwrap_or_default()),
+        LossCode::ChangedGridStep,
+        format!(
+            "{}a graticule's step of {}° is too fine for its map frame (it would take more than about {most} lines), so it was drawn at {}°; a larger step, or a smaller frame, keeps the step asked",
+            frame.map_or_else(String::new, |f| format!("{f}: ")),
+            degrees(asked),
+            degrees(drawn)
+        ),
+    );
+}
+
+/// Layer `name`'s drop shadow (#3734) falls mostly outside a legend row of it: its offset moves
+/// more than half of the swatch's shape out of the room the row gives it. Said as a dropped effect
+/// (#4109): the rows cut off what they don't show of it.
+pub(crate) fn legend_shadow_past_row(name: &str) {
+    note_loss(
+        format!(" legend shadow past {name}"),
+        LossCode::DroppedEffect,
+        format!(
+            "{name}: its drop shadow's offset moves it mostly outside its legend rows, so a row shows only part of it or none; a taller legend patch or a smaller offset may show it"
+        ),
+    );
+}
+
+/// Layer `name`'s clusters or displaced groups (#882 piece 8c) left `n` of its points ungrouped,
+/// drawn alone at their own place, as a frame's grouping holds only as many as memory allows.
+pub(crate) fn grouping_left_out(name: &str, n: usize) {
+    if n > 0 {
+        note_loss(
+            format!("{name}\0grouping"),
+            LossCode::ApproximatedGrouping,
+            format!(
+                "{name}: {n} of its points aren't clustered or displaced but drawn at their own place, as a frame groups only as many points as memory allows; filter or clip the layer to fewer points to group them all"
+            ),
+        );
+    }
+}
+
+/// Layer `name`, drawn in symbol levels, drew `n` of its features (over all its batches) a feature
+/// at a time, past what the memory left lets its levels hold waiting.
+pub(crate) fn levels_past_memory(name: &str, n: usize) {
+    note_loss(
+        format!("{name}\0levels memory"),
+        LossCode::ApproximatedLevels,
+        format!(
+            "{name}: {n} of its features {} drawn a feature at a time, not in symbol levels, as a frame holds only as many waiting as memory allows; filter or clip the layer to fewer features to draw them all in levels",
+            if n == 1 { "is" } else { "are" }
+        ),
+    );
+}
+
+/// Layer `name`, read in place from its source and drawn in symbol levels, drew its levels a batch
+/// of features at a time: a later batch's lower marks or strokes may cover an earlier one's upper.
+pub(crate) fn levels_by_batch(name: &str) {
+    note_loss(
+        format!("{name}\0batched levels"),
+        LossCode::ApproximatedLevels,
+        format!(
+            "{name}: read in place from its file, it draws its symbol levels a batch of features at a time, so where batches overlap a later one's lower levels may cover an earlier one's upper ones"
+        ),
+    );
+}
+
+/// Displaced points of layer `name`, drawn in symbol levels, whose marks went down a point at a
+/// time: a displacement group's points are drawn after the layer's other features, each whole.
+pub(crate) fn displaced_marks_unlevelled(name: &str) {
+    note_loss(
+        format!("{name}\0displaced levels"),
+        LossCode::ApproximatedLevels,
+        format!("{name}: its displaced points draw their marks a point at a time, not in symbol levels as its other points do"),
+    );
 }
 
 /// What a block diagram's walls drew of walls layer `name`: `n` of the polygons along them fill
@@ -753,6 +1047,172 @@ mod tests {
             });
         });
         assert!(take_keyed(&[&relay]).is_empty());
+    }
+
+    /// The plain count of kinds turned away, as [`take`] says it.
+    fn plain_count(n: usize) -> String {
+        format!("{n} more kind(s) of approximation in the map's frames weren't kept to be said")
+    }
+
+    #[test]
+    fn a_coded_loss_past_the_kept_kinds_is_said_with_its_code() {
+        // With room left for it, and with none: said with its code either way, which a strict run,
+        // Python and MCP read (#4117). The plain count counts only the plain kind turned away.
+        for earlier in [KEPT - 1, KEPT] {
+            let (_, said) = crate::shadows_said(|| {
+                for i in 0..earlier {
+                    walls_left_plain(&format!("Layer {i}"), 1);
+                }
+                shadow_not_stood_up("Blocks", "drop shadow");
+                shadow_not_stood_up("Blocks", "drop shadow");
+                walls_left_plain("Late", 1);
+            });
+            let effects: Vec<_> = said.notices.iter().filter(|n| n.loss == Some(LossCode::DroppedEffect)).collect();
+            assert_eq!(effects.len(), 1, "{earlier}: {:?}", said.notices);
+            let text = effects.first().map(|n| n.text.as_str()).unwrap_or_default();
+            assert!(text.contains("Blocks: its extrusions cast no drop shadow in a tilted view; the flat map draws it"), "{text}");
+            assert_eq!(
+                text.starts_with("1 more kind(s) of dropped.effect loss in the map's frames weren't kept to be said apart; the first: "),
+                earlier == KEPT,
+                "{text}"
+            );
+            assert_eq!(said.notices.last().map(|n| n.text.clone()), Some(plain_count(1)), "{earlier}");
+            assert_eq!(said.notices.len(), KEPT + 1 + usize::from(earlier == KEPT), "{earlier}");
+        }
+    }
+
+    #[test]
+    fn coded_losses_past_the_kept_kinds_share_one_notice_for_each_code() {
+        take();
+        for i in 0..KEPT {
+            walls_left_plain(&format!("Layer {i}"), 1);
+        }
+        shadow_not_stood_up("Blocks", "drop shadow");
+        legend_shadow_past_row("Parks");
+        // The same kind again (another frame): counted once.
+        shadow_not_stood_up("Blocks", "drop shadow");
+        grouping_left_out("Wells", 3);
+        grid_labels_cut("Main map".to_string());
+        grid_labels_cut("Inset".to_string());
+        let said = take();
+        // The kept kinds, and one notice for each code past them; nothing plain turned away.
+        assert_eq!(said.len(), KEPT + 3, "{said:?}");
+        let coded = |code| said.iter().filter(|n| n.loss == Some(code)).map(|n| n.text.as_str()).collect::<Vec<_>>();
+        let effect = coded(LossCode::DroppedEffect);
+        assert!(
+            effect.len() == 1
+                && effect.first().is_some_and(|t| t.starts_with("2 more kind(s) of dropped.effect loss")
+                    && t.ends_with("the first: Blocks: its extrusions cast no drop shadow in a tilted view; the flat map draws it")),
+            "{effect:?}"
+        );
+        let grouping = coded(LossCode::ApproximatedGrouping);
+        assert!(
+            grouping.len() == 1
+                && grouping
+                    .first()
+                    .is_some_and(|t| t.starts_with("1 more kind(s) of approximated.grouping loss") && t.contains("Wells: 3 of its points")),
+            "{grouping:?}"
+        );
+        // Grid labels cut keep their own notice, naming every frame.
+        let cut = coded(LossCode::DroppedOffPage);
+        assert!(
+            cut.len() == 1 && cut.first().is_some_and(|t| t.starts_with("grid labels of 2 map frame(s)") && t.contains("Inset, Main map")),
+            "{cut:?}"
+        );
+        assert!(take().is_empty());
+    }
+
+    #[test]
+    fn a_summary_holds_a_bounded_number_of_kinds() {
+        take();
+        for i in 0..KEPT * 3 {
+            grouping_left_out(&format!("Layer {i}"), 1);
+        }
+        let said = take();
+        assert_eq!(said.len(), KEPT + 1, "{said:?}");
+        let summary = said.last().map(|n| (n.loss, n.text.as_str()));
+        assert!(
+            summary.is_some_and(|(code, t)| code == Some(LossCode::ApproximatedGrouping)
+                && t.starts_with(&format!("at least {KEPT} more kind(s) of approximated.grouping loss"))),
+            "{summary:?}"
+        );
+    }
+
+    #[test]
+    fn a_coded_loss_past_the_kept_kinds_keeps_its_code_through_a_relay_and_a_restore() {
+        take();
+        let relay = Relay::default();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for i in 0..KEPT {
+                    walls_left_plain(&format!("Layer {i}"), 1);
+                }
+                shadow_not_stood_up("Blocks", "drop shadow");
+                relay.hand_over();
+            });
+        });
+        let said = take_keyed(&[&relay]);
+        assert_eq!(said.len(), KEPT + 1, "{said:?}");
+        let last = said.last().map(|(key, n)| (key.as_str(), n.loss));
+        assert_eq!(last, Some(("\0more-losses\0dropped.effect", Some(LossCode::DroppedEffect))), "{said:?}");
+        // What a caller kept to read on its own, put back with what came since: one summary.
+        for i in 0..KEPT {
+            walls_left_plain(&format!("Layer {i}"), 1);
+        }
+        shadow_not_stood_up("Blocks", "drop shadow");
+        let kept = keep();
+        shadow_not_stood_up("Towers", "outer glow");
+        walls_left_plain("Late", 1);
+        restore(kept);
+        let said = take();
+        let effect: Vec<_> = said.iter().filter(|n| n.loss == Some(LossCode::DroppedEffect)).map(|n| n.text.as_str()).collect();
+        assert!(
+            effect.len() == 1
+                && effect.first().is_some_and(|t| t.starts_with("2 more kind(s) of dropped.effect loss") && t.contains("Blocks:")),
+            "{effect:?}"
+        );
+        assert_eq!(said.last().map(|n| n.text.clone()), Some(plain_count(1)), "{said:?}");
+    }
+
+    #[test]
+    fn summaries_of_the_same_code_merge_and_count_only_kinds_not_said_apart() {
+        take();
+        let relay = Relay::default();
+        let from_a_worker = |work: &(dyn Fn() + Sync)| {
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    work();
+                    relay.hand_over();
+                });
+            });
+        };
+        let full_then = |name: &'static str| {
+            move || {
+                for i in 0..KEPT {
+                    walls_left_plain(&format!("Layer {i}"), 1);
+                }
+                shadow_not_stood_up(name, "drop shadow");
+            }
+        };
+        // Two workers' summaries of the same code: one notice, counting both kinds.
+        from_a_worker(&full_then("Blocks"));
+        from_a_worker(&full_then("Towers"));
+        let said = take_keyed(&[&relay]);
+        let effect: Vec<_> = said.iter().filter(|(_, n)| n.loss == Some(LossCode::DroppedEffect)).map(|(_, n)| n.text.as_str()).collect();
+        assert!(
+            effect.len() == 1
+                && effect.first().is_some_and(|t| t.starts_with("2 more kind(s) of dropped.effect loss") && t.contains("Blocks:")),
+            "{effect:?}"
+        );
+        assert_eq!(said.len(), KEPT + 1, "{said:?}");
+        // A kind said apart already isn't counted again in a summary handed over after it.
+        from_a_worker(&|| shadow_not_stood_up("Blocks", "drop shadow"));
+        from_a_worker(&full_then("Blocks"));
+        let said = take_keyed(&[&relay]);
+        let effect: Vec<_> = said.iter().filter(|(_, n)| n.loss == Some(LossCode::DroppedEffect)).map(|(_, n)| n.text.as_str()).collect();
+        assert_eq!(effect, vec!["Blocks: its extrusions cast no drop shadow in a tilted view; the flat map draws it"], "{said:?}");
+        // The wall kind that no longer fits behind it is counted, plain.
+        assert_eq!(said.last().map(|(_, n)| n.text.clone()), Some(plain_count(1)), "{said:?}");
     }
 }
 

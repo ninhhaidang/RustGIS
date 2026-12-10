@@ -530,7 +530,7 @@ pub fn cube_from(s: &mut Session, p: &Value, needs: Needs) -> Result<Box<dyn Tim
         for (k, v) in list.iter().enumerate() {
             let id = s.layer_id(&json!({ "layer": v }))?;
             let l = s.map().layer(id).ok_or("no such layer")?;
-            let r = l.raster.as_ref().and_then(|r| r.data.clone()).ok_or_else(|| format!("{} isn't a raster read into the map", l.name))?;
+            let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("{} isn't a raster read into the map", l.name))?;
             if band >= r.bands.len() {
                 return Err(format!("{} has {} bands", l.name, r.bands.len()));
             }
@@ -598,7 +598,7 @@ pub fn cube_from(s: &mut Session, p: &Value, needs: Needs) -> Result<Box<dyn Tim
     }
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let r = l.raster.as_ref().and_then(|r| r.data.clone()).ok_or_else(|| format!("{} isn't a raster", l.name))?;
+    let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("{} isn't a raster", l.name))?;
     if r.bands.len() < needs.min_dates {
         return Err(format!(
             "{} has {} band(s): a {what}'s cube is a raster of {} bands or more (a date each), a Zarr variable with a time dimension, or \"layers\"",
@@ -1558,7 +1558,8 @@ pub(crate) fn output_layer(r: Raster) -> Result<(String, rustgis_map::raster::Ra
     if !named.is_empty() && named.len() <= rustgis_map::raster::MAX_UNIQUE_VALUES {
         let ramp = rustgis_map::color::Ramp::Viridis;
         let values = named.iter().enumerate().map(|(k, v)| (*v, ramp.pick(k, named.len()))).collect();
-        layer.style.renderer = rustgis_map::raster::RasterRenderer::UniqueValues { band: 0, ramp, values };
+        layer.style.renderer =
+            rustgis_map::raster::RasterRenderer::UniqueValues { band: 0, ramp, values, class_labels: Default::default() };
         layer.style.stretch = rustgis_map::raster::Stretch::None;
         layer.style.resampling = rustgis_map::raster::Resampling::Nearest;
     }

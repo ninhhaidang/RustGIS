@@ -340,6 +340,10 @@ pub(crate) struct Node {
     pub(super) targets: Vec<Target>,
     pub(super) places: Vec<Value>,
     pub(super) file_places: Option<Vec<std::path::PathBuf>>,
+    /// The file the call names ([`crate::cmd::Inputs::file_given`]).
+    pub(super) file_given: Option<std::path::PathBuf>,
+    /// Why `file_places` is `None` ([`crate::cmd::Inputs::unlisted`]).
+    pub(super) unlisted: crate::cmd::Unlisted,
     pub(super) display: ReviewDetail,
     pub(super) children: Vec<Node>,
     pub(super) item: Option<(&'static str, String, bool, Value)>,
@@ -349,6 +353,19 @@ pub(crate) struct Node {
     pub(super) graph_output: bool,
     pub(super) fixed_tool: Option<ToolPin>,
     pub(super) auth: Option<Arc<super::scope::RuntimeAccounts>>,
+    /// Set by its review and admission ([`super::decide::open_guard`]).
+    pub(super) open_guard: OpenGuard,
+}
+/// The guard a node's run opens its files under, fixed when it is admitted (#4005): a file then
+/// swapped for a link into RustGIS's own folders is refused as it is opened, even where a later
+/// check (a read's landing) would find it there and run it unguarded. It isn't part of what is
+/// planned or approved: nodes compare equal whatever it holds.
+#[derive(Clone, Default)]
+pub(crate) struct OpenGuard(pub(super) Option<rustgis_data::open_guard::Guard>);
+impl PartialEq for OpenGuard {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 /// An in-memory layer incarnation qualified by its owning map; numeric ids repeat across maps.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -427,6 +444,8 @@ struct Builder<'a> {
     outputs: std::collections::BTreeSet<(u64, String)>,
     table_outputs: std::collections::BTreeSet<String>,
     dataset_outputs: std::collections::BTreeMap<String, (u16, u64)>,
+    /// Whether the caller is an agent, for its relative paths ([`Session::given_paths`]).
+    agent: bool,
 }
 impl Session {
     /// Expands a bounded ordered plan and binds project/defaults, namespaces and private identities.
@@ -446,6 +465,7 @@ impl Session {
             outputs: Default::default(),
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
+            agent: scope.kind.is_agent(),
         };
         b.charge(&self.connections)?;
         let accounts = self.policy_accounts();
@@ -502,6 +522,7 @@ impl Session {
             outputs: Default::default(),
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
+            agent: self.policy_agent(),
         }
         .call(scope, call)
         .map_err(String::from)
@@ -523,6 +544,7 @@ impl Session {
             outputs: Default::default(),
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
+            agent: self.policy_agent(),
         }
         .command(id, params, 0)
         .map_err(String::from)
@@ -544,6 +566,7 @@ impl Session {
             outputs: Default::default(),
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
+            agent: self.policy_agent(),
         }
         .tool(name, params)
         .map_err(String::from)
@@ -581,6 +604,7 @@ impl<'a> Builder<'a> {
     }
     /// Shares execution parsing and whole-script refusal preflight with the approval planner.
     fn call(&mut self, scope: &Scope, call: &Call) -> Result<Node, PlanError> {
+        self.agent = scope.kind.is_agent();
         Ok(match &call.kind {
             CallKind::Command { id, params } => self.command(id, params, 0)?,
             CallKind::Script(script) => {
@@ -632,6 +656,8 @@ impl<'a> Builder<'a> {
             targets: Vec::new(),
             places: Vec::new(),
             file_places: None,
+            file_given: None,
+            unlisted: crate::cmd::Unlisted::Unknown,
             display: ReviewDetail { operation: String::new(), targets: Vec::new(), places: Vec::new() },
             children: Vec::new(),
             item: None,
@@ -641,6 +667,7 @@ impl<'a> Builder<'a> {
             graph_output: false,
             fixed_tool: None,
             auth: None,
+            open_guard: OpenGuard::default(),
         }
     }
     /// Parses each line through the execution parser and preserves its order in the plan.
@@ -672,6 +699,10 @@ impl<'a> Builder<'a> {
             return Ok(n);
         }
         let spec = *self.s.registry.get(id).ok_or_else(|| format!("unknown command '{id}'"))?;
+        // `~` and a relative path are resolved first, so the node's effects, its bound files and
+        // the access check all see the file the command will use (#3390).
+        let resolved = self.s.given_paths(self.agent, id, params)?;
+        let params = &*resolved;
         if self.strict && self.selection.names_changed && (spec.inputs.is_some() || params.get("map").is_some()) {
             return Err(
                 "a later map selector follows a rename whose namespace cannot be frozen; split the request or run it yourself".into()
@@ -818,8 +849,11 @@ impl<'a> Builder<'a> {
         {
             n.effects = n.effects.with(Effect::Files);
             inputs.review_places.push(crate::sources::redact(path));
-            // The destination is known, but tile reads have no complete file binding.
-            if !render.contains(Effect::Files) {
+            // The destination is bound either way (#4005): alone when the render reads no files,
+            // and as the file the call names when its tile reads can't all be listed.
+            if render.contains(Effect::Files) {
+                inputs.file_given = Some(path.into());
+            } else {
                 inputs.file_places = Some(vec![path.into()]);
             }
         }
@@ -914,7 +948,11 @@ impl<'a> Builder<'a> {
             if let Some(inputs) = selected {
                 let inputs = match inputs {
                     Ok(inputs) => inputs,
-                    Err(_) if !self.strict => crate::cmd::Inputs::unresolved(),
+                    Err(e) if !self.strict => {
+                        let mut inputs = crate::cmd::Inputs::unresolved();
+                        inputs.unlisted = crate::cmd::Unlisted::Refused(e);
+                        inputs
+                    }
                     Err(e) => return Err(e.into()),
                 };
                 if self.strict && inputs.unresolved {
@@ -929,6 +967,17 @@ impl<'a> Builder<'a> {
                         self.charge(&path.to_string_lossy())?;
                     }
                     n.file_places = inputs.file_places;
+                    if let crate::cmd::Unlisted::Style { files: Some(files), .. } = &inputs.unlisted {
+                        for path in files {
+                            self.charge(&path.to_string_lossy())?;
+                        }
+                    }
+                }
+                // Why the files aren't listed holds for an unresolved call too (its resolver's
+                // refusal); a wired call's paths are known only when it runs.
+                if n.wires.is_empty() {
+                    n.file_given = inputs.file_given;
+                    n.unlisted = inputs.unlisted;
                 }
                 let uses_default = inputs.uses_default;
                 for name in inputs.future_layers {
@@ -1052,6 +1101,17 @@ impl<'a> Builder<'a> {
             if let Some(key) = key {
                 self.capture_source(key)?;
             }
+        }
+        // The file an export writes is bound even where its other files can't all be listed
+        // (#4005). A refusal keeps its reason: the file's place doesn't replace it.
+        if !self.s.downloads_files()
+            && n.file_given.is_none()
+            && !matches!(n.unlisted, crate::cmd::Unlisted::Refused(_))
+            && let Some((key, path)) = crate::cmd::exports::destination(n.id(), params, tool)
+            && !n.wires.iter().any(|w| w.key == key)
+        {
+            self.charge(&path)?;
+            n.file_given = Some(path.into());
         }
         if n.id() == "locator.find" {
             let path = crate::cmd::sharing::locator_path(self.s, params)?;
@@ -1371,13 +1431,7 @@ impl Node {
         fn visit(s: &Session, scope: &Scope, n: &Node, context: &DecisionContext) -> Result<Decision, String> {
             let own = decide::decide(s, scope, n, context);
             let mut d = Decision::Allow;
-            let scope = if let Some((kind, name, false, _)) = &n.item {
-                let mut scope = scope.clone();
-                scope.kind = super::scope::Kind::Item { kind, name: name.clone(), within: Box::new(scope.kind) };
-                scope
-            } else {
-                scope.clone()
-            };
+            let scope = n.children_scope(scope);
             // Report the actual pinned child operation before its vehicle's broad effects.
             // Both decisions still finish before the vehicle's first effect.
             for c in &n.children {
@@ -1388,6 +1442,25 @@ impl Node {
             Ok(d.max(own?))
         }
         visit(s, scope, self, context)
+    }
+    /// The scope this node's children are decided in: an untrusted item's content-bound restriction.
+    fn children_scope(&self, scope: &Scope) -> Scope {
+        let mut scope = scope.clone();
+        if let Some((kind, name, false, _)) = &self.item {
+            scope.kind = super::scope::Kind::Item { kind, name: name.clone(), within: Box::new(scope.kind) };
+        }
+        scope
+    }
+    /// Fixes, as the plan is reviewed, the guard each step opens its files under, so a file
+    /// swapped for a link into RustGIS's own folders between the approval and the run is refused
+    /// as it is opened; the step's admission keeps it ([`Session::admit`], #4005).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn guard_opens(&mut self, context: &DecisionContext, scope: &Scope) {
+        self.open_guard = OpenGuard(decide::open_guard(context, scope, self, None));
+        let scope = self.children_scope(scope);
+        for c in &mut self.children {
+            c.guard_opens(context, &scope);
+        }
     }
 }
 impl Plan {

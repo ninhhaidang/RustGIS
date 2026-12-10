@@ -66,6 +66,7 @@ pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -
     crate::project::check_format(text, "layer file")?;
     let mut file = read(text)?;
     let label_notices = crate::project::label_losses::group_file_notices(text, &file.layers, outermost(&file), true);
+    let effect_notices = crate::project::label_losses::effect_notices(file.layers.iter());
     let picture_notices = crate::project::picture_notices(&file.layers, []);
     // A binding in a file is no authority to use a login here.
     for l in &mut file.layers {
@@ -79,6 +80,9 @@ pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -
     let placed = super::layer_copy::place(s, mi, LayerClip { layers: file.layers, groups: file.groups }, p)?;
     for notice in label_notices {
         s.notify(notice, false);
+    }
+    for (code, text) in effect_notices {
+        s.notify_loss(code, text);
     }
     for notice in picture_notices {
         s.notify_text(notice, false);

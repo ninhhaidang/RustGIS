@@ -1069,18 +1069,20 @@ pub(crate) fn follow(app: &mut RustGisApp, step: Step, ctx: &egui::Context) {
 /// Runs `f` on the agent and the session; errors of the commands it ran show in the transcript,
 /// not as notices too.
 fn with_agent<T>(app: &mut RustGisApp, f: impl FnOnce(&mut Agent, &mut rustgis_engine::Session) -> T) -> Option<T> {
-    let mut agent = app.assistant.agent.take()?;
-    let before = app.session.notices.len();
-    let position = app.session.history_position();
-    let step = f(&mut agent, &mut app.session);
-    remember_reply_edits(app, &agent, position, agent.turn_has_late_edit());
-    let mut i = 0;
-    app.session.notices.retain(|n| {
-        i += 1;
-        i <= before || !n.error
-    });
-    app.assistant.agent = Some(agent);
-    Some(step)
+    crate::panes::without_class_color_preview(app, true, |app| {
+        let mut agent = app.assistant.agent.take()?;
+        let before = app.session.notices.len();
+        let position = app.session.history_position();
+        let step = f(&mut agent, &mut app.session);
+        remember_reply_edits(app, &agent, position, agent.turn_has_late_edit());
+        let mut i = 0;
+        app.session.notices.retain(|n| {
+            i += 1;
+            i <= before || !n.error
+        });
+        app.assistant.agent = Some(agent);
+        Some(step)
+    })
 }
 
 /// A turn's project edits, attached to its latest visible reply or tool result.
@@ -2151,6 +2153,22 @@ pub(crate) fn peer_replaced(app: &mut RustGisApp) {
 mod reply_undo_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn assistant_session_queues_a_vector_area_for_the_app() {
+        let mut app = RustGisApp::with_sample();
+        let p = json!({"url": "http://127.0.0.1:1/roads.fgb", "bbox": [1, 2, 3, 4], "where": "kind = 2"});
+        // The Assistant runs commands directly on the app's session.
+        let result = app.session.run("layer.addUrl", &p).unwrap();
+        assert_eq!(result["pending"], true);
+        let request = app.session.take_url_requests().pop().unwrap();
+        assert_eq!(request.params()["bbox"], p["bbox"]);
+        assert_eq!(request.params()["where"], p["where"]);
+        app.ws.recording = Some(Vec::new());
+        let result = app.run("layer.addUrl", p).unwrap();
+        assert_eq!(result["pending"], true);
+        assert!(app.ws.recording.as_ref().unwrap().is_empty());
+    }
 
     #[test]
     fn assistant_reply_undo_is_disabled_after_a_pending_add_url() {

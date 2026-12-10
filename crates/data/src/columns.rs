@@ -746,6 +746,14 @@ impl Table {
         self.parts.iter().fold(metadata, |bytes, part| bytes.saturating_add(column_buffer_bytes(part.len())))
     }
 
+    pub(crate) fn column_write_bytes(&self, field: usize, mut measure: impl FnMut(crate::Piece) -> usize) -> usize {
+        self.parts.iter().filter_map(|part| part.cols.get(field)).fold(self.column_edit_metadata_bytes(0), |bytes, column| {
+            bytes
+                .saturating_add(measure(crate::Piece::of(column)))
+                .saturating_add(allocation_block(size_of::<Vec<Value>>() + 2 * size_of::<usize>()))
+        })
+    }
+
     /// Adds `n` columns holding `value` in every row: new columns, nothing copied.
     pub(crate) fn add_columns(&mut self, n: usize, value: &Value) {
         self.clear_reservation();
@@ -1128,13 +1136,19 @@ impl CellBytes for Value {
 
 impl CellBytes for Option<Geometry> {
     fn heap_bytes(&self, block: &impl Fn(usize) -> usize) -> usize {
+        self.as_ref().map_or(0, |geometry| geometry.heap_bytes(block))
+    }
+}
+
+impl CellBytes for Geometry {
+    fn heap_bytes(&self, block: &impl Fn(usize) -> usize) -> usize {
         let ring = |r: &Vec<Coord>| block(vec_bytes(r));
         let parts = |p: &Vec<Vec<Coord>>| p.iter().fold(block(vec_bytes(p)), |n, r| n.saturating_add(ring(r)));
         match self {
-            None | Some(Geometry::Point(_)) => 0,
-            Some(Geometry::MultiPoint(p)) => ring(p),
-            Some(Geometry::Line(p)) => parts(p),
-            Some(Geometry::Polygon(p)) => p.iter().fold(block(vec_bytes(p)), |n, r| n.saturating_add(parts(r))),
+            Geometry::Point(_) => 0,
+            Geometry::MultiPoint(p) => ring(p),
+            Geometry::Line(p) => parts(p),
+            Geometry::Polygon(p) => p.iter().fold(block(vec_bytes(p)), |n, r| n.saturating_add(parts(r))),
         }
     }
 }

@@ -111,8 +111,8 @@ pub enum Op {
     Ge,
 }
 
-/// Pre-lowercased `LIKE` pattern kept on [`Expr::Like`] so row evaluation avoids re-allocating
-/// and re-lowercasing the constant pattern on every row.
+/// Pre-folded `LIKE` pattern kept on [`Expr::Like`] so row evaluation avoids re-allocating
+/// and re-folding the constant pattern on every row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LikePattern {
     kind: CompiledLike,
@@ -122,7 +122,7 @@ pub struct LikePattern {
 enum CompiledLike {
     /// Pure ASCII pattern, already lowercased to ASCII bytes.
     Ascii(Vec<u8>),
-    /// Pattern containing non-ASCII characters, already lowercased to `char`s.
+    /// Pattern containing non-ASCII characters, already folded to `char`s ([`crate::value::fold_case`]).
     Unicode(Vec<char>),
 }
 
@@ -131,7 +131,7 @@ impl LikePattern {
         let kind = if pat.is_ascii() {
             CompiledLike::Ascii(pat.bytes().map(|b| b.to_ascii_lowercase()).collect())
         } else {
-            CompiledLike::Unicode(pat.to_lowercase().chars().collect())
+            CompiledLike::Unicode(pat.chars().flat_map(crate::value::fold_case).collect())
         };
         Self { kind }
     }
@@ -910,34 +910,53 @@ pub(crate) fn whole_digits_round(t: &str) -> bool {
     if !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()) {
         return false;
     }
-    let digits = format!("{int}{frac}");
-    // Where the point falls in `digits`, the exponent moving it.
+    // Where the point falls in the written digits, the exponent moving it.
     let Some(point) = i64::try_from(int.len()).ok().and_then(|n| n.checked_add(exp)).and_then(|p| usize::try_from(p).ok()) else {
         return false;
     };
-    let written: String = digits.chars().take(point).collect();
-    let added = point.saturating_sub(digits.len());
-    if added == 0 {
-        // The whole part of the decimal read must be the one written: a decimal that can't hold
-        // those digits (`9007199254740993.0`) changes them, and so does a fraction that rounds up
-        // into them (`1000000000000000.99` reads as 1000000000000001).
-        let written = written.trim_start_matches('0');
-        let written = if written.is_empty() { "0" } else { written };
-        !t.parse::<f64>().is_ok_and(|x| x.is_finite() && format!("{:.0}", x.abs().trunc()) == written)
-    } else {
-        // Every digit written counts, trailing zeros too (`100000000000000000000000e1`): the decimal
-        // read, to as many significant digits, must give them back. The zeros the exponent adds
-        // weren't written, so `1e24` needs only its `1`.
-        let written = written.trim_start_matches('0');
-        if written.is_empty() {
-            return false;
-        }
-        let precision = written.len() - 1;
-        !t.parse::<f64>().is_ok_and(|x| {
-            let shown = format!("{:.*e}", precision, x.abs());
-            x.is_finite() && shown.split(['e', 'E']).next().is_some_and(|m| m.replace('.', "") == written)
-        })
+    let digits = int.bytes().chain(frac.bytes()).take(point).skip_while(|&b| b == b'0');
+    let added = point.saturating_sub(int.len().saturating_add(frac.len()));
+    let Ok(value) = t.parse::<f64>() else { return true };
+    if !value.is_finite() {
+        return added == 0 || digits.count() != 0;
     }
+    if added == 0 {
+        // Compare the formatted whole part while it is written. A zero whole part
+        // has no significant digits after trimming the input's leading zeros.
+        let written = digits.clone().next().is_none().then_some(b'0').into_iter().chain(digits);
+        !same_whole_digits(format_args!("{:.0}", value.abs().trunc()), written)
+    } else {
+        // Trailing written zeros count too. The extra zeros from the exponent
+        // are implicit, so compare just the significand.
+        let Some(precision) = digits.clone().count().checked_sub(1) else { return false };
+        !same_whole_digits(format_args!("{:.*e}", precision, value.abs()), digits)
+    }
+}
+
+/// Compares the display digits without allocating either the written or displayed number.
+fn same_whole_digits(shown: std::fmt::Arguments<'_>, written: impl Iterator<Item = u8>) -> bool {
+    struct Compare<I> {
+        written: I,
+        exponent: bool,
+    }
+
+    impl<I: Iterator<Item = u8>> std::fmt::Write for Compare<I> {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for byte in text.bytes() {
+                if self.exponent || matches!(byte, b'e' | b'E') {
+                    self.exponent = true;
+                    break;
+                }
+                if byte != b'.' && self.written.next() != Some(byte) {
+                    return Err(std::fmt::Error);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut compare = Compare { written, exponent: false };
+    std::fmt::write(&mut compare, shown).is_ok() && compare.written.next().is_none()
 }
 
 /// A number literal: whole numbers are integers.
@@ -1662,7 +1681,7 @@ fn parse_expression(text: &str, ds: &Dataset, validate_areas: bool) -> Result<Ex
 fn eq(a: &Value, b: &Value) -> bool {
     // Fast paths for same-type text and integer values (neither is a date/date-time).
     if let (Value::Text(x), Value::Text(y)) = (a, b) {
-        return x.eq_ignore_ascii_case(y);
+        return same_text(x, y);
     }
     // Whole numbers compare exactly: through f64, neighbours above 2^53 would be equal.
     if let (Value::Int(x), Value::Int(y)) = (a, b) {
@@ -1677,7 +1696,18 @@ fn eq(a: &Value, b: &Value) -> bool {
             a.partial_cmp(b) == Some(std::cmp::Ordering::Equal)
         }
         (Some(x), Some(y)) if !matches!(a, Value::Text(_)) || !matches!(b, Value::Text(_)) => x == y,
-        _ => a.to_string().eq_ignore_ascii_case(&b.to_string()),
+        _ => same_text(&a.to_string(), &b.to_string()),
+    }
+}
+
+/// Two texts equal ignoring the case of every letter, not only A to Z (`'MÜNCHEN' = 'München'`),
+/// as `<` and `>` order texts by their lower case. Each letter is folded on its own
+/// ([`crate::value::fold_case`]), so `ΟΔΟΣ`, `οδοσ` and `οδος` are equal, and no text is allocated.
+fn same_text(x: &str, y: &str) -> bool {
+    if x.is_ascii() && y.is_ascii() {
+        x.eq_ignore_ascii_case(y)
+    } else {
+        x.chars().flat_map(crate::value::fold_case).eq(y.chars().flat_map(crate::value::fold_case))
     }
 }
 
@@ -1743,11 +1773,11 @@ fn like_within_compiled(text: &str, pat: &LikePattern, budget: &Cell<usize>) -> 
     let m = match &pat.kind {
         CompiledLike::Ascii(p) if text.is_ascii() => like_steps_ascii::<true>(text.as_bytes(), p, &mut left),
         CompiledLike::Ascii(p) => {
-            let t: Vec<char> = text.to_lowercase().chars().collect();
+            let t: Vec<char> = text.chars().flat_map(crate::value::fold_case).collect();
             like_steps_chars(&t, p, &mut left)
         }
         CompiledLike::Unicode(p) => {
-            let t: Vec<char> = text.to_lowercase().chars().collect();
+            let t: Vec<char> = text.chars().flat_map(crate::value::fold_case).collect();
             like_steps_chars(&t, p, &mut left)
         }
     };
@@ -1760,8 +1790,8 @@ fn like_steps(text: &str, pat: &str, left: &mut usize) -> Option<bool> {
     if text.is_ascii() && pat.is_ascii() {
         return like_steps_ascii::<false>(text.as_bytes(), pat.as_bytes(), left);
     }
-    let t: Vec<char> = text.to_lowercase().chars().collect();
-    let p: Vec<char> = pat.to_lowercase().chars().collect();
+    let t: Vec<char> = text.chars().flat_map(crate::value::fold_case).collect();
+    let p: Vec<char> = pat.chars().flat_map(crate::value::fold_case).collect();
     like_steps_chars(&t, &p, left)
 }
 
@@ -1904,6 +1934,14 @@ pub fn value_or_fault_at(e: &Expr, ds: &Dataset, row: usize, env: &Env, offset: 
     (v, fault)
 }
 
+/// Matches a decoded source feature before inserting it into a dataset's columns.
+pub(crate) fn matches_feature(e: &Expr, ds: &Dataset, feature: &crate::Feature, row: usize) -> bool {
+    let env = Env::default();
+    let mut eval = Eval::new(ds, row, &env);
+    eval.feature = Some(feature);
+    eval.cond(e) == Some(true)
+}
+
 /// The expression's value for one row.
 pub fn value(e: &Expr, ds: &Dataset, row: usize, env: &Env) -> Value {
     Eval::new(ds, row, env).value(e).into_owned()
@@ -2043,6 +2081,7 @@ fn channel(v: f64) -> u8 {
 
 struct Eval<'a> {
     ds: &'a Dataset,
+    feature: Option<&'a crate::Feature>,
     row: usize,
     row_offset: usize,
     env: &'a Env,
@@ -2054,7 +2093,14 @@ struct Eval<'a> {
 
 impl<'a> Eval<'a> {
     fn new(ds: &'a Dataset, row: usize, env: &'a Env) -> Self {
-        Eval { ds, row, row_offset: env.row_offset, env, like_steps: Cell::new(MAX_ROW_LIKE_STEPS), fault: Cell::new(None) }
+        Eval { ds, feature: None, row, row_offset: env.row_offset, env, like_steps: Cell::new(MAX_ROW_LIKE_STEPS), fault: Cell::new(None) }
+    }
+
+    fn field_value(&self, i: usize) -> &'a Value {
+        match self.feature {
+            Some(feature) => feature.attrs.get(i).unwrap_or(&Value::Null),
+            None => self.ds.value(self.row, i),
+        }
     }
 
     /// Null, for the error `fault`, kept when it is the row's first.
@@ -2116,7 +2162,6 @@ impl<'a> Eval<'a> {
 
     /// [`cond`](Self::cond), before keeping or dropping the errors met inside it.
     fn cond_of(&self, e: &'a Expr) -> Option<bool> {
-        let (ds, row) = (self.ds, self.row);
         match e {
             Expr::And(terms) => {
                 let mut all = Some(true);
@@ -2141,9 +2186,9 @@ impl<'a> Eval<'a> {
                 any
             }
             Expr::Not(a) => self.cond(a).map(|v| !v),
-            Expr::IsNull { field, negate } => Some(ds.value(row, *field).is_null() != *negate),
+            Expr::IsNull { field, negate } => Some(self.field_value(*field).is_null() != *negate),
             Expr::Like { field, pattern, negate } => {
-                let v = ds.value(row, *field);
+                let v = self.field_value(*field);
                 // Out of steps for this row: unknown, without copying the text.
                 if v.is_null() || self.like_steps.get() == 0 {
                     return None;
@@ -2159,10 +2204,10 @@ impl<'a> Eval<'a> {
                 like_within_compiled(text, pattern, &self.like_steps).map(|m| m != *negate)
             }
             Expr::In { field, values, negate } => {
-                let v = ds.value(row, *field);
+                let v = self.field_value(*field);
                 (!v.is_null()).then(|| values.iter().any(|x| !x.is_null() && eq(v, x)) != *negate)
             }
-            Expr::Cmp { field, op, lit } => compare(ds.value(row, *field), *op, lit),
+            Expr::Cmp { field, op, lit } => compare(self.field_value(*field), *op, lit),
             Expr::Compare(op, l, r) => {
                 let (a, b) = (self.value(l), self.value(r));
                 compare(&a, *op, &b)
@@ -2237,7 +2282,7 @@ impl<'a> Eval<'a> {
     fn value_of(&self, e: &'a Expr) -> Cow<'a, Value> {
         match e {
             Expr::Lit(v) => Cow::Borrowed(v),
-            Expr::Field(i) => Cow::Borrowed(self.ds.value(self.row, *i)),
+            Expr::Field(i) => Cow::Borrowed(self.field_value(*i)),
             Expr::Var(v) => Cow::Owned(match v {
                 Var::MapScale => self.env.map_scale.map(real).unwrap_or(Value::Null),
                 Var::PageFeatureId => {
@@ -2250,8 +2295,18 @@ impl<'a> Eval<'a> {
                     .and_then(|r| r.checked_add(1))
                     .map(Value::Int)
                     .unwrap_or(Value::Null),
-                Var::Id => self.ds.features.row(self.row).and_then(|f| i64::try_from(f.id()).ok()).map(Value::Int).unwrap_or(Value::Null),
-                Var::Measure(m, size) => match self.ds.features.row(self.row).and_then(|f| f.geometry()) {
+                Var::Id => self
+                    .feature
+                    .map(|f| f.id)
+                    .or_else(|| self.ds.features.row(self.row).map(|f| f.id()))
+                    .and_then(|id| i64::try_from(id).ok())
+                    .map(Value::Int)
+                    .unwrap_or(Value::Null),
+                Var::Measure(m, size) => match if let Some(feature) = self.feature {
+                    feature.geometry.as_ref()
+                } else {
+                    self.ds.features.row(self.row).and_then(|f| f.geometry())
+                } {
                     None => Value::Null,
                     // Measured in longitude/latitude: a place that can't be converted is an error.
                     Some(g) => match self.ds.wgs84_measure(g, *m) {
@@ -2402,9 +2457,13 @@ impl<'a> Eval<'a> {
                     (Value::Int(i), Some(p)) if p >= 0 => Value::Int(i),
                     (v, Some(p)) => match number(&v) {
                         Some(x) => {
-                            let m = 10f64.powi(p);
+                            // An exact power of ten (up to 10^15): to round to tens and beyond, x is
+                            // divided by it, as 10^-p isn't held exactly (1e-5 is
+                            // 1.0000000000000002e-5) and round(100000, -5) came out 99999.
+                            let m = 10f64.powi(p.abs());
+                            let r = if p >= 0 { (x * m).round() / m } else { (x / m).round() * m };
                             // So large it has no places to round: as it is.
-                            let r = if (x * m).is_finite() { (x * m).round() / m } else { x };
+                            let r = if r.is_finite() { r } else { x };
                             if p <= 0 { whole(r) } else { real(r) }
                         }
                         None => Value::Null,

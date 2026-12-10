@@ -48,18 +48,31 @@ impl FileRevision {
         let modified = metadata
             .modified()
             .map_err(|e| format!("{shown}: could not observe the {noun} modification time ({e}); check file access and retry"))?;
+        Ok(Some(Self::from_metadata(&metadata, modified)))
+    }
+
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Option<Self> {
+        metadata.is_file().then_some(())?;
+        Some(Self::from_metadata(metadata, metadata.modified().ok()?))
+    }
+
+    pub(crate) fn matches_handle(&self, file: &std::fs::File) -> bool {
+        file.metadata().ok().and_then(|meta| Self::of(&meta)).as_ref() == Some(self)
+    }
+
+    fn from_metadata(metadata: &std::fs::Metadata, modified: web_time::SystemTime) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         #[cfg(windows)]
         use std::os::windows::fs::MetadataExt;
-        Ok(Some(Self {
+        Self {
             len: metadata.len(),
             modified,
             #[cfg(unix)]
             identity_change: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
             #[cfg(windows)]
             created: metadata.creation_time(),
-        }))
+        }
     }
 }
 

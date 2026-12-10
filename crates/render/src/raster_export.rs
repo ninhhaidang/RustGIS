@@ -44,6 +44,16 @@ pub fn export_within(
     if min_zoom > max_zoom || max_zoom > 16 {
         return Err("zoom range must satisfy 0 <= minZoom <= maxZoom <= 16".into());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut reading;
+    #[cfg(not(target_arch = "wasm32"))]
+    let layer = if layer.overview_reading() {
+        reading = layer.clone();
+        reading.wait_for_overview()?;
+        &reading
+    } else {
+        layer
+    };
     let r = layer.data.as_deref().ok_or("the raster's pixels are not loaded")?;
     r.require_coordinates()?;
     if layer.style.dra || layer.style.rotation.rem_euclid(360.0) != 0.0 {

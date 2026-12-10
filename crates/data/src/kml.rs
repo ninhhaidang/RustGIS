@@ -29,9 +29,9 @@ pub struct Style {
     pub width: Option<f32>,
     /// The polygon fill; `None` when the style says not to fill.
     pub fill: Option<[u8; 4]>,
-    /// Whether polygons are filled (`<fill>0</fill>` turns it off).
+    /// Whether polygons are filled (`<fill>0</fill>` or `<fill>false</fill>` turns it off).
     pub filled: bool,
-    /// Whether polygons are outlined (`<outline>0</outline>` turns it off).
+    /// Whether polygons are outlined (`<outline>0</outline>` or `<outline>false</outline>` turns it off).
     pub outlined: bool,
     /// The point icon's colour tint.
     pub icon: Option<[u8; 4]>,
@@ -303,8 +303,10 @@ fn style_of(n: &Node) -> Style {
     }
     if let Some(p) = child(n, "PolyStyle") {
         s.fill = child_text(&p, "color").and_then(|c| color(&c));
-        s.filled = child_text(&p, "fill").is_none_or(|f| f != "0");
-        s.outlined = child_text(&p, "outline").is_none_or(|f| f != "0");
+        // `xsd:boolean`s, which a file may write `0` or `false`.
+        let off = |f: String| matches!(f.as_str(), "0" | "false");
+        s.filled = !child_text(&p, "fill").is_some_and(off);
+        s.outlined = !child_text(&p, "outline").is_some_and(off);
     }
     if let Some(i) = child(n, "IconStyle") {
         s.icon = child_text(&i, "color").and_then(|c| color(&c));
@@ -1338,6 +1340,22 @@ mod tests {
         assert_eq!(layer.dataset.value(0, layer.dataset.field_index("id_1").unwrap()), &Value::Text("different".into()));
         assert_eq!(layer.report.messages.len(), 1);
         assert!(layer.report.messages[0].contains("'id' → 'id_1'"));
+    }
+
+    /// `fill` and `outline` are `xsd:boolean`s in the KML 2.2 schema: `false` turns them off as `0`
+    /// does, and `true` leaves them on.
+    #[test]
+    fn fill_and_outline_read_false_as_off() {
+        let doc = r##"<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Style id="hollow"><PolyStyle><fill>false</fill><outline>false</outline></PolyStyle></Style>
+  <Style id="solid"><PolyStyle><fill>true</fill><outline>1</outline></PolyStyle></Style>
+  <Placemark><styleUrl>#hollow</styleUrl><Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 1,0 1,1 0,0</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+  <Placemark><styleUrl>#solid</styleUrl><Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 1,0 1,1 0,0</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+</Document></kml>"##;
+        let layers = read("a.kml", doc.as_bytes()).unwrap();
+        let style = |id: &str| layers[0].styles.iter().find(|(s, _)| s == id).unwrap().1;
+        assert_eq!((style("hollow").filled, style("hollow").outlined), (false, false));
+        assert_eq!((style("solid").filled, style("solid").outlined), (true, true));
     }
 
     #[test]

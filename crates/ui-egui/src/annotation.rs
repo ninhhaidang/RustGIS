@@ -4,8 +4,15 @@ use rustgis_engine::data::GeometryType;
 use rustgis_engine::{Tool, box_edit::Frame, image_grid::Source};
 use serde_json::{Value, json};
 
+struct NewLayer {
+    name: String,
+    template: &'static str,
+    add_class_field: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
+    new_layer: Option<NewLayer>,
     pub(crate) classes: crate::annotation_classes::State,
     context: Option<(u64, u64)>,
     image: Option<u32>,
@@ -429,10 +436,7 @@ pub(crate) fn grid_controls(app: &mut RustGisApp, ui: &mut egui::Ui) {
         ui.colored_label(egui::Color32::RED, error);
     }
 }
-pub(crate) fn panel(app: &mut RustGisApp, ui: &mut egui::Ui) {
-    ui.heading(tl!("Image annotation"));
-    grid_controls(app, ui);
-    ui.separator();
+fn target_picker(app: &mut RustGisApp, ui: &mut egui::Ui) {
     let active = app.session.active_layer.filter(|id| annotation_layer(app, *id));
     let mut layer = active;
     let name = layer
@@ -448,9 +452,54 @@ pub(crate) fn panel(app: &mut RustGisApp, ui: &mut egui::Ui) {
     {
         let _ = app.run("ui.annotationLayer", json!({"layer":id}));
     }
-    if layer.is_none() {
-        ui.label(tl!("Add or create a point or polygon feature layer using Data, then choose it here."));
+}
+
+fn create_layer_controls(app: &mut RustGisApp, ui: &mut egui::Ui) {
+    let Some(draft) = &mut app.annotation.new_layer else {
+        if ui.button(tl!("Create layer…")).clicked() {
+            app.annotation.new_layer = Some(NewLayer { name: "Annotations".into(), template: "polygons", add_class_field: true });
+        }
+        return;
+    };
+    let (create, cancel) = ui
+        .group(|ui| {
+            let label = ui.label(tl!("Layer name"));
+            ui.text_edit_singleline(&mut draft.name).labelled_by(label.id);
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut draft.template, "polygons", tl!("Polygon"));
+                ui.radio_value(&mut draft.template, "points", tl!("Point"));
+            });
+            ui.checkbox(&mut draft.add_class_field, tl!("Add class field"));
+            ui.horizontal_wrapped(|ui| {
+                let create = ui.add_enabled(!draft.name.trim().is_empty(), egui::Button::new(tl!("Create"))).clicked();
+                (create, ui.button(tl!("Cancel")).clicked())
+            })
+            .inner
+        })
+        .inner;
+    if create {
+        let template = match (draft.template, draft.add_class_field) {
+            ("points", true) => "annotationPoints",
+            ("polygons", true) => "annotationPolygons",
+            (template, _) => template,
+        };
+        let params = json!({"template":template,"name":draft.name.trim()});
+        if let Ok(target) = app.run("layer.template", params) {
+            app.annotation.new_layer = None;
+            let _ = app.run("ui.annotationLayer", target);
+        }
+    } else if cancel {
+        app.annotation.new_layer = None;
     }
+}
+
+pub(crate) fn panel(app: &mut RustGisApp, ui: &mut egui::Ui) {
+    ui.heading(tl!("Image annotation"));
+    grid_controls(app, ui);
+    ui.separator();
+    target_picker(app, ui);
+    create_layer_controls(app, ui);
+    let active = app.session.active_layer.filter(|id| annotation_layer(app, *id));
     let mut enabled = app.session.map().editing.settings.enabled;
     if ui.checkbox(&mut enabled, tl!("Enable editing")).changed() {
         let _ = app.run("edit.enable", json!({"on":enabled}));
@@ -471,7 +520,7 @@ pub(crate) fn panel(app: &mut RustGisApp, ui: &mut egui::Ui) {
             "This is an ordinary polygon. To edit it as an exact shape, right-click it and choose Convert to Shape…; otherwise use Edit Vertices."
         ));
     }
-    let target = layer.and_then(|id| app.session.map().layer(id));
+    let target = active.and_then(|id| app.session.map().layer(id));
     let geometry = target.map(|l| l.geometry_type());
     let editable = target.is_some_and(|l| app.session.map().draws_at(l, app.session.scale())) && enabled;
     let constrained = geometry != Some(GeometryType::Point);
@@ -539,7 +588,7 @@ pub(crate) fn panel(app: &mut RustGisApp, ui: &mut egui::Ui) {
             ui.small(tl!("Select an image with an available filename, or uncheck Use image filename."));
         }
     }
-    ui.add_enabled_ui(layer.is_some() && (!image_filename || name.is_some()), |ui| {
+    ui.add_enabled_ui(active.is_some() && (!image_filename || name.is_some()), |ui| {
         if ui.button(tl!("Export GeoJSON…")).clicked() {
             let _ = app.run("ui.annotationExport", json!({"format":"geojson"}));
         }
@@ -1299,6 +1348,87 @@ mod tests {
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Circle").click();
         h.run();
         assert_eq!(h.state().session.tool, Tool::Circle);
+    }
+    #[test]
+    fn create_annotation_target_in_the_pane() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let (mut app, image, old_layer, frame) = app();
+        app.run("layer.remove", json!({"layer":old_layer})).unwrap();
+        app.run("edit.enable", json!({"on":false})).unwrap();
+        app.run("ui.annotationImage", json!({"image":image})).unwrap();
+        app.run("ui.pane.annotation", Value::Null).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(360., 1000.)).build_ui_state(|ui, app| panel(app, ui), app);
+        let click = |h: &mut egui_kittest::Harness<'_, RustGisApp>, label: &str| {
+            h.get_by_role_and_label(Role::Button, label).click();
+            h.run();
+        };
+
+        // The image is the only layer. Create the default target, then draw into it.
+        click(&mut h, "Create layer…");
+        click(&mut h, "Create");
+        let polygon = h.state().session.active_layer.unwrap();
+        let layer = h.state().session.map().layer(polygon).unwrap();
+        assert_eq!((layer.name.as_str(), layer.geometry_type()), ("Annotations", GeometryType::Polygon));
+        let class = layer.dataset.field_index("class").unwrap();
+        assert_eq!(layer.dataset.fields[class].ty, rustgis_engine::data::FieldType::Text);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Class field").value().as_deref(), Some("class"));
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Active class").value().as_deref(), Some("No class default"));
+        assert!(!h.state().session.map().editing.settings.enabled);
+        h.get_by_label("Enable editing").click();
+        h.run();
+        click(&mut h, "Circle");
+        drag(h.state_mut(), &frame, [20., 20.], [60., 60.], true);
+        assert_eq!(h.state().session.map().layer(polygon).unwrap().dataset.features.len(), 1);
+
+        // An existing target also offers creation. Cancel keeps the target and its tool.
+        let depth = h.state().session.undo_depth();
+        click(&mut h, "Create layer…");
+        click(&mut h, "Cancel");
+        assert_eq!(h.state().session.map().layers.len(), 2);
+        assert_eq!(h.state().session.active_layer, Some(polygon));
+        assert_eq!(h.state().session.tool, Tool::Circle);
+        assert_eq!(h.state().session.undo_depth(), depth);
+
+        click(&mut h, "Create layer…");
+        h.get_by_label("Add class field").click();
+        h.run();
+        h.get_by_role_and_label(Role::RadioButton, "Point").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Layer name").focus();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(Role::TextInput, "Layer name").type_text("Sightings");
+        h.run();
+        click(&mut h, "Create");
+        let app = h.state();
+        let point = app.session.map().layer(app.session.active_layer.unwrap()).unwrap();
+        assert_eq!((point.name.as_str(), point.geometry_type()), ("Sightings", GeometryType::Point));
+        assert!(point.dataset.field_index("class").is_none());
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Class field").value().as_deref(), Some("No class field"));
+        assert_eq!(app.session.tool, Tool::Select);
+        assert!(app.session.map().editing.settings.enabled);
+        assert_eq!(app.annotation.image, Some(image));
+        assert_eq!(app.ui.right, Some(RightPane::Annotation));
+        assert_eq!(app.session.undo_depth(), depth + 1);
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        assert!(h.state().session.map().layer_by_name("Sightings").is_none());
+
+        // A fresh form defaults back to checked and never carries a class value to the new target.
+        h.state_mut().run("ui.annotationLayer", json!({"layer":polygon})).unwrap();
+        h.state_mut().run("ui.annotationClass", json!({"value":"building"})).unwrap();
+        h.run();
+        let depth = h.state().session.undo_depth();
+        click(&mut h, "Create layer…");
+        h.get_by_role_and_label(Role::RadioButton, "Point").click();
+        h.run();
+        click(&mut h, "Create");
+        let app = h.state();
+        let point = app.session.map().layer(app.session.active_layer.unwrap()).unwrap();
+        assert_eq!(point.geometry_type(), GeometryType::Point);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Class field").value().as_deref(), Some("class"));
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Active class").value().as_deref(), Some("No class default"));
+        assert_eq!(app.session.undo_depth(), depth + 1);
     }
     #[test]
     fn annotation_grid_refused_gestures_notify_with_shape_details_collapsed() {

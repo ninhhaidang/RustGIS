@@ -113,7 +113,7 @@ pub fn color_scale(rl: &RasterLayer) -> Option<ColorScale> {
                         [_, b] => at(*b),
                         _ => None,
                     }
-                    .unwrap_or_else(|| ramp.pick(i, breaks.len()))
+                    .unwrap_or_else(|| style.renderer.classify_color(i).unwrap_or_else(|| ramp.pick(i, breaks.len())))
                 })
                 .collect();
             Some(ColorScale::Steps { edges, colors })
@@ -127,7 +127,7 @@ pub fn color_scale(rl: &RasterLayer) -> Option<ColorScale> {
                 .collect();
             (!v.is_empty()).then_some(ColorScale::Values(v))
         }
-        RasterRenderer::Colormap => {
+        RasterRenderer::Colormap { .. } => {
             let cats = r.bands.first().and_then(|b| b.stats.categories.as_ref())?;
             let v: Vec<(f64, Rgba)> =
                 cats.iter().filter(|v| !mask.hides(**v as f32)).filter_map(|v| at(*v).map(|c| (*v, c))).take(MAX_COLORBAR_VALUES).collect();

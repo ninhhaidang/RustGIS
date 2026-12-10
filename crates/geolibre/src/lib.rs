@@ -245,6 +245,32 @@ fn field_kind(name: &str) -> Option<ParamKind> {
     }
 }
 
+/// What the runner's guess makes of a parameter it has no type for, corrected (#4063).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Misread {
+    /// A choice of these values, guessed an output file.
+    Choice(&'static [&'static str]),
+    /// A checkbox, guessed an input raster.
+    Bool,
+    /// One raster layer, guessed text.
+    Raster,
+}
+
+/// The runner (GeoLibre 1.8.x) guesses the type of a parameter its tool doesn't declare from the
+/// name and description, and gets these wrong (#4063): a name starting with `output` makes an
+/// output file, the word "raster" in a description makes an input raster, and `composite`'s
+/// description has neither word, so it stays text. Each is corrected only while the manifest
+/// still gives that guess (`role` and `data` are its `io_role` and `data_kind`), so a runner that
+/// declares another type wins.
+fn misread(id: &str, name: &str, role: Option<&str>, data: Option<&str>) -> Option<Misread> {
+    match (id, name, role, data) {
+        ("panchromatic_sharpening", "output_mode", Some("output"), _) => Some(Misread::Choice(&["packed", "bands"])),
+        ("panchromatic_sharpening", "composite", None, Some("string")) => Some(Misread::Raster),
+        ("clip_raster_to_polygon", "maintain_dimensions", Some("input"), Some("raster")) => Some(Misread::Bool),
+        _ => None,
+    }
+}
+
 /// Builds the form and staging metadata together, including legacy Composite Bands inputs.
 fn spec_of(m: &Value) -> Option<(ToolSpec, Meta)> {
     let id = m.get("id")?.as_str()?;
@@ -266,8 +292,17 @@ fn spec_of(m: &Value) -> Option<(ToolSpec, Meta)> {
             && schema.and_then(|s| s.get("kind")).and_then(Value::as_str) == Some("string");
         // Raster Calculator takes several rasters, though GeoLibre 1.8.1 calls the input single.
         let calculator_inputs = id == CALCULATOR && pname == "inputs";
-        let data = if composite_inputs { Data::Raster } else { Data::of(p.get("data_kind").and_then(Value::as_str).unwrap_or("")) };
+        let misread = misread(id, pname, p.get("io_role").and_then(Value::as_str), p.get("data_kind").and_then(Value::as_str));
+        let data = match misread {
+            Some(Misread::Raster) => Data::Raster,
+            Some(Misread::Bool) => Data::Bool,
+            Some(Misread::Choice(_)) => Data::Other,
+            None if composite_inputs => Data::Raster,
+            None => Data::of(p.get("data_kind").and_then(Value::as_str).unwrap_or("")),
+        };
         let role = match p.get("io_role").and_then(Value::as_str) {
+            _ if misread == Some(Misread::Raster) => Role::Input,
+            _ if misread.is_some() => Role::Option,
             None if composite_inputs => Role::Input,
             Some("input") => Role::Input,
             Some("output") => Role::Output,
@@ -285,6 +320,7 @@ fn spec_of(m: &Value) -> Option<(ToolSpec, Meta)> {
             continue;
         }
         let kind = match role {
+            _ if let Some(Misread::Choice(options)) = misread => ParamKind::Choice(options),
             // Several layers, picked in order in the form (#270); files typed in go as text.
             Role::Input if many => match data {
                 Data::Raster => ParamKind::RasterLayers,
@@ -521,6 +557,14 @@ fn stage(inputs: &dyn Inputs, value: &str, data: Data, tf: &Transformer, job: &m
         if let Some(p) = r.path.filter(|p| on_disk(p)) {
             return Ok(FileRef::Path(p.to_string()));
         }
+        // A preview grid holds only header metadata, never real pixels: refuse a vanished source
+        // instead of writing out its 1×1 NaN placeholder as a TIFF.
+        if r.header_only {
+            return Err(match r.path {
+                Some(p) => format!("{value}: its file {p} is no longer there: Reload Data or Repair Data Source first"),
+                None => format!("{value}: its file is unavailable: Reload Data or Repair Data Source first"),
+            });
+        }
         // The parts of a large GeoTIFF the web app read are RustGIS's own: written out below instead.
         if let Some((file_name, bytes)) = r.embedded.filter(|(_, b)| !rustgis_data::raster::cog::Sparse::is_container(b)) {
             // The tools tell formats apart by extension.
@@ -732,22 +776,48 @@ pub fn prepare(spec: &ToolSpec, inputs: &dyn Inputs, params: &Value) -> Result<J
     prepare_with(spec, &meta, inputs, params)
 }
 
+/// The value `params` gives the input `name`, unless it gives none.
+fn value_of<'a>(params: &'a Value, name: &str) -> Option<&'a Value> {
+    params.get(name).filter(|v| !v.is_null() && v.as_str() != Some(""))
+}
+
+/// The names `params` gives the inputs of a tool, in order: each a layer's, or a file's path,
+/// which [`prepare`] stages.
+fn input_names<'a>(meta: &Meta, params: &'a Value) -> Result<Vec<&'a str>, String> {
+    let mut names = Vec::new();
+    for p in meta.params.iter().filter(|p| p.role == Role::Input) {
+        names.extend(value_of(params, &p.name).map(rustgis_analysis::layer_list).transpose()?.unwrap_or_default());
+    }
+    Ok(names)
+}
+
+/// The names [`prepare`] would stage for `spec` (a GeoLibre tool) from `params`, read as it reads
+/// them: a layer's name stages that layer's file by its path. An error where it would refuse them,
+/// and for a tool whose metadata isn't of the load `spec` came from (as [`ResolvedTool::capture`]),
+/// which could list other inputs.
+pub fn staged_names<'a>(spec: &ToolSpec, params: &'a Value) -> Result<Vec<&'a str>, String> {
+    let id = spec.id.strip_prefix(PREFIX).ok_or("not a GeoLibre tool")?;
+    let meta = META.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(id)).cloned()).ok_or("the GeoLibre metadata is unavailable")?;
+    if !std::ptr::eq(meta.schema, spec.params) {
+        return Err("the GeoLibre metadata and analysis schema belong to different loads".into());
+    }
+    input_names(&meta, params)
+}
+
 /// Validates input name lists before choosing a CRS or staging files, preserving their order.
 fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Value) -> Result<Job, String> {
     let id = spec.id.strip_prefix(PREFIX).ok_or("not a GeoLibre tool")?;
-    let value_of = |name: &str| params.get(name).filter(|v| !v.is_null() && v.as_str() != Some(""));
+    let value_of = |name: &str| value_of(params, name);
     let names = rustgis_analysis::layer_list;
 
     // Rasters set the coordinate system; otherwise the vector data's UTM zone.
     let mut raster_crs = Vec::new();
     let mut vector_extents = Vec::new();
-    for p in meta.params.iter().filter(|p| p.role == Role::Input) {
-        for n in value_of(&p.name).map(names).transpose()?.unwrap_or_default() {
-            if let Some(r) = inputs.raster(n) {
-                raster_crs.push(r.raster.crs);
-            } else if let Some(ds) = inputs.dataset(n) {
-                vector_extents.push(ds.lonlat_extent());
-            }
+    for n in input_names(meta, params)? {
+        if let Some(r) = inputs.raster(n) {
+            raster_crs.push(r.raster.crs);
+        } else if let Some(ds) = inputs.dataset(n) {
+            vector_extents.push(ds.lonlat_extent());
         }
     }
     let crs = working_crs(&raster_crs, &vector_extents);
@@ -1011,6 +1081,46 @@ fn json_string(json: &[u8], start: usize, decode: bool) -> (Option<String>, usiz
     (decode.then(|| String::from_utf8_lossy(&out).into_owned()), json.len())
 }
 
+/// The EPSG code a run asked its vector output to be in: Reproject Vector's `epsg` (#4164).
+fn asked_epsg(job: &Job) -> Option<u64> {
+    if job.tool != "reproject_vector" {
+        return None;
+    }
+    job.args.iter().find_map(|(k, a)| match a {
+        Arg::Value(v) if k == "epsg" => v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())),
+        _ => None,
+    })
+}
+
+/// Holds a vector output read back in longitude/latitude in the system its run asked for
+/// ([`asked_epsg`]), so its exports and `.prj` default to that system, as a layer read from a file
+/// in it does (#4164). The runner does reproject to it, but writes the GeoJSON RustGIS asks for in
+/// longitude/latitude, as RFC 7946 has it, so the file no longer says it. Positions are converted
+/// back from longitude/latitude by RustGIS. Where RustGIS doesn't know the code, or a place can't
+/// be held in it, the layer stays in longitude/latitude, and that is a loss.
+fn hold_as_asked(ds: &mut Dataset, layer_name: &str, job: &Job, losses: &mut Vec<LossMessage>) {
+    let Some(code) = asked_epsg(job) else { return };
+    // An output that says its system is held in it as read; one with no geometry is a table.
+    if ds.coord_crs() != Crs::LonLat || ds.features.rows().all(|f| f.geometry().is_none()) {
+        return;
+    }
+    // The number read as the coordinate system boxes read one: EPSG's, else ESRI's (102003).
+    let (asked, why) = match Crs::parse(&code.to_string()) {
+        Ok(Crs::LonLat) => return,
+        Ok(crs) => match ds.hold_as(crs, Some(crs)) {
+            Ok(()) => return,
+            Err(e) => (crs.label(), format!("it can't be held there ({})", e.strip_prefix(&format!("{layer_name}: ")).unwrap_or(&e))),
+        },
+        Err(_) => (format!("EPSG:{code}"), "RustGIS doesn't know that system".to_string()),
+    };
+    losses.push(LossMessage {
+        code: LossCode::DroppedCrsName,
+        text: format!(
+            "{layer_name}: kept in WGS 84 longitude/latitude, not {asked} as asked: the runner writes its output in longitude/latitude, and {why}; `share.exportLayer` with \"crs\" writes it in another system"
+        ),
+    });
+}
+
 /// Reads one output file back as a layer, table or message. `dir` is the native working folder,
 /// for formats read with their sidecar files (shapefiles).
 fn load(
@@ -1084,6 +1194,15 @@ fn load(
                             None => messages.push(note.text),
                         }
                     }
+                    // A vector output with no features isn't a table, though none of its rows has a
+                    // geometry (#4091). It isn't added as a layer either: no reader gives an empty
+                    // file a geometry type, so the layer's would be a guess. Said, as having none
+                    // that could be read when the reader left out the ones it had (said above).
+                    if ds.features.is_empty() && ext != "csv" {
+                        let none = if report.skipped > 0 { "no features that could be read" } else { "no features" };
+                        messages.push(format!("{}: the output '{layer_name}' has {none}, so no layer is added", job.name));
+                        return None;
+                    }
                     // An output that says its system (a .prj, a GeoJSON `crs`) is held in it as
                     // read; one in the working system that doesn't is relabelled to it.
                     if job.crs != Crs::LonLat && ds.coord_crs() == Crs::LonLat && looks_projected(&ds) {
@@ -1125,6 +1244,7 @@ fn load(
                             )),
                         }
                     }
+                    hold_as_asked(&mut ds, layer_name, job, losses);
                     Some(if ds.features.rows().all(|f| f.geometry().is_none()) { OutputLayer::Table(ds) } else { OutputLayer::Vector(ds) })
                 }
                 // A JSON report rather than GeoJSON: show it. GeoJSON that can't be read says why.

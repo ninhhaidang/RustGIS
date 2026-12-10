@@ -60,6 +60,8 @@ fn bare(layer: &Layer) -> Layer {
         blend,
         mask,
         raster_mask,
+        shadow,
+        glow,
         display_filters,
         aggregation,
         extrusion,
@@ -92,11 +94,13 @@ fn bare(layer: &Layer) -> Layer {
         projected_own,
         display,
         display_rejected: _,
+        display_shapes: _,
         display_levels,
         projected_extents,
         projected_vertices,
         thinned,
         projected_rev,
+        projected_shapes: _,
         projected_for,
         projected_crs,
         lonlat,
@@ -135,6 +139,8 @@ fn bare(layer: &Layer) -> Layer {
         blend: *blend,
         mask: mask.clone(),
         raster_mask: raster_mask.clone(),
+        shadow: *shadow,
+        glow: *glow,
         display_filters: display_filters.clone(),
         aggregation: aggregation.clone(),
         extrusion: extrusion.clone(),
@@ -172,11 +178,13 @@ fn bare(layer: &Layer) -> Layer {
         projected_own: *projected_own,
         display: display.clone(),
         display_rejected: Vec::new(),
+        display_shapes: None,
         display_levels: display_levels.clone(),
         projected_extents: projected_extents.clone(),
         projected_vertices: *projected_vertices,
         thinned: thinned.clone(),
         projected_rev: *projected_rev,
+        projected_shapes: Default::default(),
         projected_for: projected_for.clone(),
         projected_crs: *projected_crs,
         lonlat: lonlat.clone(),
@@ -241,6 +249,8 @@ impl LayerLook {
             blend,
             mask,
             raster_mask,
+            shadow,
+            glow,
             display_filters,
             aggregation,
             extrusion,
@@ -274,11 +284,13 @@ impl LayerLook {
             projected_own: _,
             display: _,
             display_rejected: _,
+            display_shapes: _,
             display_levels: _,
             projected_extents: _,
             projected_vertices: _,
             thinned: _,
             projected_rev: _,
+            projected_shapes: _,
             projected_for: _,
             projected_crs: _,
             lonlat: _,
@@ -308,6 +320,8 @@ impl LayerLook {
             && *blend == layer.blend
             && *mask == layer.mask
             && *raster_mask == layer.raster_mask
+            && *shadow == layer.shadow
+            && *glow == layer.glow
             && *display_filters == layer.display_filters
             && *aggregation == layer.aggregation
             && *extrusion == layer.extrusion
@@ -326,7 +340,9 @@ impl LayerLook {
             && *instance_id == layer.instance_id
             && *replacement_rev == layer.replacement_rev
             && *geometry_rev == layer.geometry_rev;
-        if !drawn {
+        // A layer at no opacity casts no drop shadow (#3734): its picture, without one, can't be
+        // placed at another opacity.
+        if !drawn || (self.layer.opacity() > 0.0) != (layer.opacity() > 0.0) {
             Change::Drawn
         } else if transparency.to_bits() != layer.transparency.to_bits() {
             Change::Transparency
@@ -584,6 +600,18 @@ mod tests {
             }),
             Change::Drawn
         );
+    }
+
+    /// To or from no opacity, where a layer casts no drop shadow, the layer is drawn again.
+    #[test]
+    fn opacity_to_or_from_none_is_drawn_again() {
+        assert_eq!(change(|l| l.transparency = 100.0), Change::Drawn);
+        let mut l = layer();
+        l.transparency = 100.0;
+        let before = LayerLook::of(&l).expect("a look");
+        l.transparency = 50.0;
+        assert_eq!(LayerLook::of(&l).map(|now| before.change(&now)), Some(Change::Drawn));
+        assert_eq!(change(|l| l.transparency = 99.0), Change::Transparency);
     }
 
     #[test]

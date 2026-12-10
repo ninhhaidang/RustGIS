@@ -629,7 +629,9 @@ fn query(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
         app.definition_query_count = None;
         None
     } else {
-        let pass = ui.ctx().cumulative_pass_nr();
+        // The main window's pass, which the cleanup after the frame compares: a pane's own system
+        // window counts its passes apart.
+        let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
         let (last_pass, count) = app.definition_query_count.get_or_insert_with(|| (pass, Default::default()));
         *last_pass = pass;
         count.definition_query(ui.ctx(), clause, &l.name, &l.dataset, !offering && !windowed)

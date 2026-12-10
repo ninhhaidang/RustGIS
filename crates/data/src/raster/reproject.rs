@@ -15,7 +15,7 @@
 //! The direct operation's own grids are noted and downloaded as a system's are
 //! ([`super::crs::missing_grids_between`]).
 
-use super::crs::{Crs, DirectPair, Transformer};
+use super::crs::{ConvertMark, Crs, DirectPair, Transformer};
 use crate::Geometry;
 use rustgis_geom::{Coord, Extent};
 
@@ -31,6 +31,9 @@ pub struct Reprojection {
     /// The direct operation between the two, when neither is longitude/latitude or Web Mercator
     /// and terrio-crs has one.
     direct: Option<std::sync::Arc<DirectPair>>,
+    /// Notes a place converted by the direct operation under its pair's key
+    /// ([`super::crs::take_converted`]), as each transformer notes its system's.
+    pair: Option<std::sync::Arc<ConvertMark>>,
     /// Two conversions one after the other, through a system between ([`Crs::to_via`]); the
     /// fields above are then unused.
     through: Option<std::sync::Arc<(Reprojection, Reprojection)>>,
@@ -54,7 +57,8 @@ impl Crs {
             (Some(a), Some(b)) => DirectPair::new(self, other, a, b).map(std::sync::Arc::new),
             _ => None,
         };
-        Ok(Reprojection { source: self, target: other, unproject, project, direct, through: None })
+        let pair = direct.as_ref().and_then(|d| ConvertMark::of(d.key(), || d.label()));
+        Ok(Reprojection { source: self, target: other, unproject, project, direct, pair, through: None })
     }
 
     /// The conversion of coordinates in this system to `other`'s through `via`: this system's to
@@ -74,6 +78,7 @@ impl Crs {
             unproject: None,
             project: None,
             direct: None,
+            pair: None,
             through: Some(std::sync::Arc::new((first, second))),
         })
     }
@@ -88,6 +93,23 @@ impl Reprojection {
     /// The system it converts to.
     pub fn target(&self) -> Crs {
         self.target
+    }
+
+    /// This conversion, its places not noted for the missing-grid loss of the command converting
+    /// them ([`super::crs::take_converted`]): for one that measures (an extent, a count) rather
+    /// than placing the data a command makes or writes.
+    pub fn unnoted(self) -> Reprojection {
+        let through = self.through.map(|t| {
+            let (first, second) = std::sync::Arc::unwrap_or_clone(t);
+            std::sync::Arc::new((first.unnoted(), second.unnoted()))
+        });
+        Reprojection {
+            unproject: self.unproject.map(Transformer::unnoted),
+            project: self.project.map(Transformer::unnoted),
+            pair: None,
+            through,
+            ..self
+        }
     }
 
     /// Whether it converts a system to itself, leaving coordinates as they are.
@@ -122,14 +144,26 @@ impl Reprojection {
         if !out.is_finite() {
             return None;
         }
-        Some(self.direct.as_ref().and_then(|d| d.point(c, out)).unwrap_or(out))
+        let direct = self.direct.as_ref().and_then(|d| d.point(c, out));
+        if direct.is_some()
+            && let Some(pair) = &self.pair
+        {
+            pair.hit();
+        }
+        Some(direct.unwrap_or(out))
     }
 
     /// The place `c` in the target system when `via` is where the way through WGS 84 puts it in
     /// the target, as a caller with its own checks there found it (the map's projection): the
     /// direct operation's coordinates where it has one that lands near `via`, else `via`.
     pub fn point_near(&self, c: Coord, via: Coord) -> Coord {
-        self.direct.as_ref().and_then(|d| d.point(c, via)).unwrap_or(via)
+        let direct = self.direct.as_ref().and_then(|d| d.point(c, via));
+        if direct.is_some()
+            && let Some(pair) = &self.pair
+        {
+            pair.hit();
+        }
+        direct.unwrap_or(via)
     }
 
     /// A copy of `g` in the target system, its places that can't be converted NaN (which drawing
@@ -286,6 +320,48 @@ mod tests {
             let _ = crate::raster::crs::take_used();
             Crs::LonLat.to(lv95).unwrap();
             assert!(crate::raster::crs::take_used().iter().any(|(d, _)| d == def));
+        }
+    }
+
+    /// A conversion notes what its places went through, once between two looks: asked for and
+    /// not used (an export in a layer's own system), it notes nothing; a direct operation notes
+    /// its pair beside its two systems.
+    #[test]
+    fn a_conversion_notes_what_it_converted_through() {
+        use crate::raster::crs::{epsg_proj4, take_converted};
+        let (lv95, utm) = (Crs::Epsg(2056), Crs::Epsg(32632));
+        let def = epsg_proj4(2056).unwrap();
+        let _ = take_converted();
+        let r = Crs::LonLat.to(lv95).unwrap();
+        assert_eq!(take_converted(), Vec::<String>::new());
+        for _ in 0..2 {
+            r.point(Coord::new(7.44, 46.95)).unwrap();
+            r.point(Coord::new(7.45, 46.96)).unwrap();
+            assert_eq!(take_converted(), [def.to_string()]);
+        }
+        let between = lv95.to(utm).unwrap();
+        assert!(between.is_direct());
+        between.point(Coord::new(2_600_000.0, 1_200_000.0)).unwrap();
+        let keys = take_converted();
+        assert_eq!(keys.len(), 3, "{keys:?}");
+        assert!(keys.iter().any(|k| k == def) && keys.iter().any(|k| k.starts_with("PAIR ")), "{keys:?}");
+    }
+
+    /// A conversion made here with a transformer asked for on another thread (a layer's, read
+    /// there) is noted for this thread, the one converting, as well as for that one.
+    #[test]
+    fn a_conversion_is_noted_for_the_thread_converting() {
+        use crate::raster::crs::{epsg_proj4, take_converted};
+        let lv95 = Crs::Epsg(2056);
+        let def = epsg_proj4(2056).unwrap().to_string();
+        let r = std::thread::scope(|scope| {
+            std::thread::Builder::new().spawn_scoped(scope, || Crs::LonLat.to(lv95).unwrap()).unwrap().join().unwrap()
+        });
+        let _ = take_converted();
+        for _ in 0..2 {
+            r.point(Coord::new(7.44, 46.95)).unwrap();
+            r.point(Coord::new(7.45, 46.96)).unwrap();
+            assert_eq!(take_converted(), std::slice::from_ref(&def));
         }
     }
 

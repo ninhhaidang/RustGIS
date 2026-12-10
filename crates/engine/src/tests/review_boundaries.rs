@@ -219,9 +219,9 @@ fn permission_review_render_owners_require_tile_network_access() {
     let scope = without_effect(Effect::Network);
     let mut admitted = Vec::new();
     for (id, params) in [
-        ("time.export", json!({"path":"review-frames.zip"})),
-        ("animation.export", json!({"path":"review-camera.zip"})),
-        ("map.exportOrbit", json!({"path":"review-orbit.zip","frames":2})),
+        ("time.export", json!({"path": temp_path("review-frames.zip")})),
+        ("animation.export", json!({"path": temp_path("review-camera.zip")})),
+        ("map.exportOrbit", json!({"path": temp_path("review-orbit.zip"),"frames":2})),
         ("project.thumbnail", json!({"create":true})),
         ("map.thumbnail", json!({"create":true})),
     ] {
@@ -244,10 +244,10 @@ fn permission_review_render_owners_require_tile_network_access() {
 #[test]
 fn permission_review_render_owners_count_terrain_elevation_tiles() {
     let calls = [
-        ("time.export", json!({"path":"review-frames.zip"})),
-        ("animation.export", json!({"path":"review-camera.zip"})),
-        ("map.exportOrbit", json!({"path":"review-orbit.zip","frames":2})),
-        ("share.exportMap", json!({"path":"review-map.png"})),
+        ("time.export", json!({"path": temp_path("review-frames.zip")})),
+        ("animation.export", json!({"path": temp_path("review-camera.zip")})),
+        ("map.exportOrbit", json!({"path": temp_path("review-orbit.zip"),"frames":2})),
+        ("share.exportMap", json!({"path": temp_path("review-map.png")})),
         ("map.thumbnail", json!({"create":true})),
     ];
     let mut s = rendering_session();
@@ -289,9 +289,9 @@ fn permission_review_render_owners_count_terrain_elevation_tiles() {
 fn permission_review_render_owners_bind_raw_tile_routes() {
     let mut unchanged = Vec::new();
     for (id, params) in [
-        ("time.export", json!({"path":"review-frames.zip"})),
-        ("animation.export", json!({"path":"review-camera.zip"})),
-        ("map.exportOrbit", json!({"path":"review-orbit.zip","frames":2})),
+        ("time.export", json!({"path": temp_path("review-frames.zip")})),
+        ("animation.export", json!({"path": temp_path("review-camera.zip")})),
+        ("map.exportOrbit", json!({"path": temp_path("review-orbit.zip"),"frames":2})),
         ("project.thumbnail", json!({"create":true})),
         ("map.thumbnail", json!({"create":true})),
     ] {
@@ -328,7 +328,7 @@ fn permission_review_time_export_includes_only_selected_frame_routes() {
     s.map_mut().tiles.push(tile);
     s.run("time.goTo", &json!({"step":0})).unwrap();
     assert!(!s.map().tiles[0].draws(), "the current frame has no imagery");
-    let call = |date| Call::command("time.export", json!({"path":"review-time.zip","from":date,"to":date}));
+    let call = |date| Call::command("time.export", json!({"path": temp_path("review-time.zip"),"from":date,"to":date}));
     assert!(
         matches!(s.review(&without_effect(Effect::Network), &call("2020-01-01")), Outcome::Allowed),
         "excluded imagery adds no network reach"

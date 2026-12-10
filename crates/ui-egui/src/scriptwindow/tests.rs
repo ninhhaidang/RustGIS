@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::RightPane;
-use crate::theme::Tokens;
 
 /// What the script's system window was given, and what it drew and asked, in its last pass.
 #[derive(Default)]
@@ -67,7 +66,8 @@ fn system_windows() {
     });
 }
 
-/// The pane, if open, and the window, as the app draws them in a frame.
+/// The side panes, the Script pane among them if open, and the window, as the app draws them in a
+/// frame.
 fn harness(script: &str, system: bool) -> Harness<'static, RustGisApp> {
     WINDOW.take();
     if system {
@@ -86,9 +86,8 @@ fn harness(script: &str, system: bool) -> Harness<'static, RustGisApp> {
             }
             let ctx = ui.ctx().clone();
             crate::fieldmenu::play(app, &ctx);
-            if app.ui.right == Some(RightPane::Script) {
-                crate::analysispane::script_pane(app, ui, &Tokens::light());
-            }
+            // The side panes, with the right one's header and its Detach.
+            crate::panes::show(app, ui);
             show(app, &ctx);
             if !owns_details(app, &ctx) {
                 crate::analysispane::script_details(app, &ctx);
@@ -173,6 +172,18 @@ fn the_buttons_detach_and_closing_the_window_attaches() {
     assert_eq!(h.state().workflow.script, "map.zoomIn {}");
 }
 
+/// The Script tab's menu has Detach, as the other right panes' tabs have (#4113).
+#[test]
+fn detach_in_the_script_tabs_menu() {
+    let mut h = harness("map.zoomIn {}", true);
+    h.get_by_label("Script").click_secondary();
+    steps(&mut h);
+    crate::detach::menu_detach(&h).click();
+    steps(&mut h);
+    assert!(h.state().workflow.script_window.out);
+    assert_eq!(h.state().ui.right, None);
+}
+
 #[test]
 fn opening_the_script_while_detached_says_where_it_is_and_brings_the_window_forward() {
     let mut h = harness("map.zoomIn {}", true);
@@ -181,6 +192,14 @@ fn opening_the_script_while_detached_says_where_it_is_and_brings_the_window_forw
     run(&mut h, "ui.pane.script", Value::Null);
     assert!(asked_focus(viewport()));
     h.get_by_label("The script is in a window of its own.");
+    // Out already: no Detach on the pane's header, nor in its tab's menu.
+    assert!(h.query_by_label("Detach").is_none());
+    h.get_by_label("Script").click_secondary();
+    steps(&mut h);
+    assert!(h.query_by_label("Close Others").is_some(), "the tab's menu is open");
+    assert!(h.query_by_label("Detach").is_none());
+    h.key_press(egui::Key::Escape);
+    steps(&mut h);
     h.get_by_label("Bring it back").click();
     steps(&mut h);
     h.get_by_label("Detach");

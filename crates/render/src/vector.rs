@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use ab_glyph::{Font, FontRef, GlyphId};
 use rustgis_map::effects::Blend;
-#[cfg(test)]
 use tiny_skia::Pixmap;
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Path, PixmapRef, Transform};
 
@@ -378,6 +377,24 @@ impl Drawing {
         }
     }
 
+    /// Places `image` beneath everything kept so far, the groups still open included (a layer's
+    /// drop shadow, [`crate::shadow`]).
+    pub(crate) fn image_beneath(&mut self, image: PixmapRef, transform: Transform) {
+        let (open, kept) = (std::mem::take(&mut self.open), std::mem::take(&mut self.items));
+        self.image(image, transform, 1.0, true);
+        self.items.extend(kept);
+        self.open = open;
+    }
+
+    /// Draws what is kept so far back onto `pm`, moved by `at` ([`replay_with`]); the items of
+    /// groups still open are drawn as they are, without the group's opacity, blend or clip. False
+    /// when a group's own pixels couldn't be allocated.
+    pub(crate) fn replay_onto(&self, pm: &mut Pixmap, at: Transform) -> bool {
+        let decoded = &mut Decoded::default();
+        replay_with(&self.items, pm, at, decoded)
+            && self.open.iter().all(|g| replay_with(&g.items, pm, at.pre_concat(g.transform), decoded))
+    }
+
     /// The items, every group ended.
     pub fn finish(mut self) -> (f32, f32, Vec<Item>) {
         while !self.open.is_empty() {
@@ -424,6 +441,12 @@ impl Brush {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times pictures were decoded ([`Pixels::pixmap`]), for a test.
+    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Pixels {
     /// `pm` compressed (see [`compress_rgba`]); `None` for one with nothing showing.
     pub(crate) fn new(pm: PixmapRef) -> Option<Pixels> {
@@ -438,6 +461,8 @@ impl Pixels {
 
     /// The picture's pixels, decompressed (its alpha where it keeps one).
     pub(crate) fn pixmap(&self) -> Option<tiny_skia::Pixmap> {
+        #[cfg(test)]
+        DECODES.with(|d| d.set(d.get() + 1));
         let rgb = miniz_oxide::inflate::decompress_to_vec_zlib(&self.rgb_z).ok()?;
         let alpha = match &self.alpha_z {
             Some(a) => Some(miniz_oxide::inflate::decompress_to_vec_zlib(a).ok()?),
@@ -514,10 +539,52 @@ pub(crate) fn without_layers(items: Vec<Item>) -> Vec<Item> {
         .collect()
 }
 
-/// Draws `items` (moved by `base`) back onto pixels with tiny-skia: for tests comparing a
-/// recording with what the renderer draws.
+/// [`replay_with`], for tests comparing a recording with what the renderer draws.
 #[cfg(test)]
-pub(crate) fn replay(items: &[Item], pm: &mut Pixmap, base: Transform) {
+pub(crate) fn replay(items: &[Item], pm: &mut Pixmap, base: Transform) -> bool {
+    replay_with(items, pm, base, &mut Decoded::default())
+}
+
+/// The most pixels of decoded pictures a replay keeps: 16 MB.
+const DECODED_PIXELS: usize = 1 << 22;
+
+/// The pictures placed in many places ([`Image::shared`], a picture marker at each point) that a
+/// replay has decoded, by their pixels, so each is decoded once rather than at every place: as
+/// many as fit in [`DECODED_PIXELS`], the oldest let go first. Freed when the replay ends.
+#[derive(Default)]
+struct Decoded {
+    kept: std::collections::VecDeque<(Arc<Pixels>, Option<Arc<Pixmap>>)>,
+    pixels: usize,
+}
+
+impl Decoded {
+    /// `pixels` decoded, kept for the places after when shared; `None` when they can't be.
+    fn get(&mut self, pixels: &Arc<Pixels>, shared: bool) -> Option<Arc<Pixmap>> {
+        if !shared {
+            return pixels.pixmap().map(Arc::new);
+        }
+        if let Some((_, pic)) = self.kept.iter().find(|(p, _)| Arc::ptr_eq(p, pixels)) {
+            return pic.clone();
+        }
+        let pic = pixels.pixmap().map(Arc::new);
+        let n = (pixels.width as usize).saturating_mul(pixels.height as usize);
+        if n <= DECODED_PIXELS {
+            while self.pixels.saturating_add(n) > DECODED_PIXELS {
+                let Some((old, _)) = self.kept.pop_front() else { break };
+                self.pixels = self.pixels.saturating_sub((old.width as usize).saturating_mul(old.height as usize));
+            }
+            self.kept.push_back((Arc::clone(pixels), pic.clone()));
+            self.pixels += n;
+        }
+        pic
+    }
+}
+
+/// Draws `items` (moved by `base`) back onto pixels with tiny-skia, the shared pictures decoded
+/// so far in `decoded`: for a layer's drop shadow cast from its recording ([`crate::shadow`],
+/// through [`Drawing::replay_onto`]). False, and drawn only in part, when a group's own pixels or
+/// mask couldn't be allocated (reserved without aborting).
+fn replay_with(items: &[Item], pm: &mut Pixmap, base: Transform, decoded: &mut Decoded) -> bool {
     use tiny_skia::{GradientStop, Paint, PixmapPaint, Point, SpreadMode};
     let paint = |c: Color| {
         let mut p = Paint::default();
@@ -573,23 +640,49 @@ pub(crate) fn replay(items: &[Item], pm: &mut Pixmap, base: Transform) {
                 }
             }
             Item::Image(image) => {
-                let Some(pic) = image.pixels.pixmap() else { continue };
-                let pp = PixmapPaint { opacity: image.opacity, quality: tiny_skia::FilterQuality::Bilinear, ..PixmapPaint::default() };
-                pm.draw_pixmap(0, 0, pic.as_ref(), &pp, base.pre_concat(image.transform), None);
+                let Some(pic) = decoded.get(&image.pixels, image.shared) else { continue };
+                // As smooth as it was drawn: a raster drawn as its cells stays blocky.
+                let quality = if image.smooth { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest };
+                let pp = PixmapPaint { opacity: image.opacity, quality, ..PixmapPaint::default() };
+                pm.draw_pixmap(0, 0, Pixmap::as_ref(&pic), &pp, base.pre_concat(image.transform), None);
+            }
+            // Unclipped, opaque and of normal blend: drawn straight on, which is what its own
+            // pixels placed over the canvas would give (source-over is associative), without them.
+            Item::Group(g) if g.clip.is_none() && g.opacity >= 1.0 && g.blend == Blend::Normal => {
+                if !replay_with(&g.items, pm, base.pre_concat(g.transform), decoded) {
+                    return false;
+                }
             }
             Item::Group(g) => {
-                let Some(mut own) = Pixmap::new(pm.width(), pm.height()) else { continue };
-                replay(&g.items, &mut own, base.pre_concat(g.transform));
-                let mask = g.clip.as_ref().and_then(|c| {
-                    let mut m = tiny_skia::Mask::new(pm.width(), pm.height())?;
-                    m.fill_path(&c.path, c.rule, true, base.pre_concat(c.transform));
-                    Some(m)
-                });
+                // Its own pixels over what its clip leaves of the canvas (a polygon's conical
+                // gradient is kept as a picture clipped to it), else over the whole canvas.
+                let Some(canvas) = tiny_skia::IntRect::from_xywh(0, 0, pm.width(), pm.height()) else { continue };
+                let area = match &g.clip {
+                    Some(c) => {
+                        let bounds = c.path.bounds().transform(base.pre_concat(c.transform)).and_then(|r| r.round_out());
+                        match bounds.and_then(|r| r.intersect(&canvas)) {
+                            Some(a) => a,
+                            None => continue,
+                        }
+                    }
+                    None => canvas,
+                };
+                let shift = Transform::from_translate(-(area.x() as f32), -(area.y() as f32));
+                let Some(mut own) = crate::shadow::try_pixmap(area.width(), area.height()) else { return false };
+                if !replay_with(&g.items, &mut own, shift.pre_concat(base.pre_concat(g.transform)), decoded) {
+                    return false;
+                }
+                if let Some(c) = &g.clip {
+                    let Some(mut m) = crate::shadow::try_mask(area.width(), area.height()) else { return false };
+                    m.fill_path(&c.path, c.rule, true, shift.pre_concat(base.pre_concat(c.transform)));
+                    own.apply_mask(&m);
+                }
                 let pp = PixmapPaint { opacity: g.opacity, blend_mode: crate::blend_mode(g.blend), ..PixmapPaint::default() };
-                pm.draw_pixmap(0, 0, own.as_ref(), &pp, Transform::identity(), mask.as_ref());
+                pm.draw_pixmap(area.x(), area.y(), own.as_ref(), &pp, Transform::identity(), None);
             }
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -599,6 +692,81 @@ mod tests {
 
     fn square() -> Path {
         PathBuilder::from_rect(tiny_skia::Rect::from_xywh(1.0, 1.0, 4.0, 4.0).unwrap())
+    }
+
+    /// An unclipped group at full opacity and normal blend is drawn straight on, as its items
+    /// would be; a see-through one is placed from its own pixels, at its opacity.
+    #[test]
+    fn a_plain_group_replays_as_its_items() {
+        // A red square and a see-through black outline, in a group at `opacity` or in none.
+        let items = |opacity: Option<f32>| {
+            let mut d = Drawing::new(10.0, 10.0);
+            if let Some(o) = opacity {
+                d.begin_group(o, Blend::Normal, None);
+            }
+            d.fill(square(), Brush::Solid(Color::from_rgba8(200, 40, 40, 255)), FillRule::Winding, Transform::identity());
+            d.stroke(square(), Color::from_rgba8(0, 0, 0, 128), Stroke::default(), Transform::from_translate(2.0, 2.0));
+            if opacity.is_some() {
+                d.end_group();
+            }
+            d.finish().2
+        };
+        let drawn = |items: &[Item]| {
+            let mut pm = Pixmap::new(10, 10).unwrap();
+            assert!(replay(items, &mut pm, Transform::identity()));
+            pm
+        };
+        let group = items(Some(1.0));
+        assert!(matches!(group.as_slice(), [Item::Group(_)]));
+        assert_eq!(drawn(&group).data(), drawn(&items(None)).data());
+        // At half its opacity, from its own pixels: the fill where the outline doesn't reach.
+        let px = drawn(&items(Some(0.5))).pixel(1, 1).unwrap();
+        assert!((99..=101).contains(&px.red()) && (127..=128).contains(&px.alpha()), "{px:?}");
+    }
+
+    /// A picture placed in many places (a picture marker) is decoded once in a replay and drawn at
+    /// each place, with that place's transform and opacity.
+    #[test]
+    fn a_shared_picture_is_decoded_once_in_a_replay() {
+        let mut dot = Pixmap::new(4, 4).unwrap();
+        dot.fill(Color::from_rgba8(200, 40, 40, 255));
+        let pixels = Arc::new(Pixels::new(dot.as_ref()).unwrap());
+        let mut d = Drawing::new(60.0, 10.0);
+        for i in 0..10 {
+            d.shared_image(&pixels, Transform::from_translate(i as f32 * 6.0, 2.0), if i % 2 == 0 { 1.0 } else { 0.5 }, false);
+        }
+        let (_, _, items) = d.finish();
+        DECODES.with(|n| n.set(0));
+        let mut pm = Pixmap::new(60, 10).unwrap();
+        assert!(replay(&items, &mut pm, Transform::identity()));
+        assert_eq!(DECODES.with(std::cell::Cell::get), 1);
+        // Each place with its own opacity.
+        let alpha = |x: u32| pm.pixel(x, 3).map(|p| p.alpha());
+        assert_eq!((alpha(1), alpha(13)), (Some(255), Some(255)));
+        assert!(alpha(7).is_some_and(|a| (127..=128).contains(&a)), "{:?}", alpha(7));
+    }
+
+    /// A picture drawn blocky (a raster drawn as its cells) is replayed blocky, and one drawn
+    /// smooth is replayed smooth.
+    #[test]
+    fn a_picture_is_replayed_as_smooth_as_it_was_drawn() {
+        // A red cell beside a blue one, each grown to 5 by 5 pixels.
+        let mut cells = Pixmap::new(2, 1).unwrap();
+        cells.pixels_mut()[0] = tiny_skia::ColorU8::from_rgba(255, 0, 0, 255).premultiply();
+        cells.pixels_mut()[1] = tiny_skia::ColorU8::from_rgba(0, 0, 255, 255).premultiply();
+        // The colours across the replayed row, at mid-height.
+        let row = |smooth: bool| {
+            let mut d = Drawing::new(10.0, 5.0);
+            d.image(cells.as_ref(), Transform::from_scale(5.0, 5.0), 1.0, smooth);
+            let (_, _, items) = d.finish();
+            let mut pm = Pixmap::new(10, 5).unwrap();
+            assert!(replay(&items, &mut pm, Transform::identity()));
+            (0..10).map(|x| pm.pixel(x, 2).map(|p| (p.red(), p.blue()))).collect::<Vec<_>>()
+        };
+        let red = Some((255, 0));
+        let blue = Some((0, 255));
+        assert_eq!(row(false), [red, red, red, red, red, blue, blue, blue, blue, blue]);
+        assert!(row(true).iter().any(|c| *c != red && *c != blue), "{:?}", row(true));
     }
 
     #[test]

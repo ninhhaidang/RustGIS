@@ -27,6 +27,8 @@ fn three_layers() -> Map {
                     other_fills: Vec::new(),
                     expression: None,
                     keep_order: false,
+                    off: Default::default(),
+                    other_off: false,
                 };
             }
         }

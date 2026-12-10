@@ -233,6 +233,138 @@ pub fn xyz_sample_zoom(template: &str) -> Option<u8> {
     }
 }
 
+/// A tile template whose percent-encoded braces (`%7Bz%7D` → `{z}`) were decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedTemplate {
+    /// The address with accepted percent-encoded placeholders decoded; the rest of the address
+    /// (including query parameters such as `?key=a%2Bb` and any `#fragment`) is unchanged.
+    pub url: String,
+    /// Distinct accepted placeholder names decoded, in order of first appearance.
+    pub placeholders: Vec<&'static str>,
+}
+
+impl DecodedTemplate {
+    /// Short factual notice naming the layer or connection and the decoded placeholders, e.g.
+    /// `'OSM': read %7Bz%7D/%7Bx%7D/%7By%7D in the address as {z}/{x}/{y}`.
+    pub fn notice(&self, name: &str) -> String {
+        let encoded = self.placeholders.iter().map(|p| format!("%7B{p}%7D")).collect::<Vec<_>>().join("/");
+        let decoded = self.placeholders.iter().map(|p| format!("{{{p}}}")).collect::<Vec<_>>().join("/");
+        format!("'{name}': read {encoded} in the address as {decoded}")
+    }
+}
+
+/// Whether `token` (the text inside `{…}`) is a tile template placeholder [`expand`] accepts:
+/// `(locates_tile, notice_label)`. Only templates that decode at least one tile-locating
+/// placeholder (`{z}`, `{zoom}`, `{x}`, `{y}`, `{-y}`, `{q}`, `{quadkey}`, `{bbox-epsg-3857}`)
+/// are rewritten; auxiliary placeholders (`{s}`, `{width}`, `{height}`, `{r}`, `{ratio}`,
+/// `{switch:…}`) are then decoded alongside them.
+fn accepted_placeholder(token: &str) -> Option<(bool, &'static str)> {
+    match token {
+        "z" => Some((true, "z")),
+        "zoom" => Some((true, "zoom")),
+        "x" => Some((true, "x")),
+        "y" => Some((true, "y")),
+        "-y" => Some((true, "-y")),
+        "q" => Some((true, "q")),
+        "quadkey" => Some((true, "quadkey")),
+        "bbox-epsg-3857" => Some((true, "bbox-epsg-3857")),
+        "s" => Some((false, "s")),
+        "width" => Some((false, "width")),
+        "height" => Some((false, "height")),
+        "r" => Some((false, "r")),
+        "ratio" => Some((false, "ratio")),
+        _ => token
+            .strip_prefix("switch:")
+            .filter(|opts| {
+                !opts.is_empty()
+                    && opts.len() <= 256
+                    && !opts.chars().any(|c| matches!(c, '{' | '}') || c.is_control() || c.is_whitespace())
+            })
+            .map(|_| (false, "switch:…")),
+    }
+}
+
+/// Decodes percent-encoded tile placeholders (`%7Bz%7D` → `{z}`, case-insensitive hex) in `url`
+/// when the address (before any `#fragment`) has no literal `{` and decoding yields at least one
+/// tile-locating placeholder [`expand`] accepts. Only the braces and any encoded text inside an
+/// accepted placeholder are decoded; the rest of the address (such as `?key=a%2Bb`) stays as
+/// written.
+pub fn decode_placeholders(url: &str) -> Option<DecodedTemplate> {
+    let (base, fragment) = match url.find('#') {
+        Some(i) => (url.get(..i).unwrap_or(url), url.get(i..).unwrap_or_default()),
+        None => (url, ""),
+    };
+    if base.contains('{') {
+        return None;
+    }
+    let bytes = base.as_bytes();
+    let is_open = |i: usize| matches!(bytes.get(i..i + 3), Some([b'%', b'7', b'b' | b'B']));
+    let is_close = |i: usize| matches!(bytes.get(i..i + 3), Some([b'%', b'7', b'd' | b'D']));
+    if !bytes.windows(3).any(|w| matches!(w, [b'%', b'7', b'b' | b'B'])) {
+        return None;
+    }
+    let mut out = String::with_capacity(url.len());
+    let mut placeholders: Vec<&'static str> = Vec::new();
+    let mut has_primary = false;
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        let Some(rel) = (cursor..bytes.len().saturating_sub(2)).find(|&i| is_open(i)) else {
+            out.push_str(base.get(cursor..).unwrap_or_default());
+            break;
+        };
+        out.push_str(base.get(cursor..rel).unwrap_or_default());
+        let mut scan = rel + 3;
+        let mut matched = false;
+        while scan + 3 <= bytes.len() {
+            if is_open(scan) {
+                // An unclosed `%7B` before another `%7B`: keep the first verbatim and retry at the next.
+                out.push_str(base.get(rel..scan).unwrap_or_default());
+                cursor = scan;
+                matched = true;
+                break;
+            }
+            if is_close(scan) {
+                let raw_inner = base.get(rel + 3..scan).unwrap_or_default();
+                let decoded_inner = if raw_inner.len() <= 1024 {
+                    if raw_inner.contains('%') {
+                        Some(rustgis_data::address::percent_decode(raw_inner))
+                    } else {
+                        Some(raw_inner.to_string())
+                    }
+                } else {
+                    None
+                };
+                if let Some(inner) = decoded_inner
+                    && let Some((primary, label)) = accepted_placeholder(&inner)
+                {
+                    has_primary |= primary;
+                    out.push('{');
+                    out.push_str(&inner);
+                    out.push('}');
+                    if !placeholders.contains(&label) {
+                        placeholders.push(label);
+                    }
+                } else {
+                    out.push_str(base.get(rel..scan + 3).unwrap_or_default());
+                }
+                cursor = scan + 3;
+                matched = true;
+                break;
+            }
+            scan += 1;
+        }
+        if !matched {
+            out.push_str(base.get(rel..).unwrap_or_default());
+            break;
+        }
+    }
+    if !has_primary {
+        return None;
+    }
+    out.push_str(fragment);
+    Some(DecodedTemplate { url: out, placeholders })
+}
+
 /// Fills in a tile address template: `{z}`, `{x}`, `{y}`, `{-y}` (rows from the south), `{s}`
 /// (one of `subdomains`, chosen by the tile), `{switch:a,b,c}`, `{q}`/`{quadkey}`,
 /// `{bbox-epsg-3857}` (a WMS box), `{width}`/`{height}`, `{r}` (dropped) and `{ratio}` (1).
@@ -615,5 +747,38 @@ mod tests {
             "https://tiles.example/a/b/0?q=x/y"
         );
         assert_eq!(expand("https://{switch:a/b,c}.example/{z}", t, 256, false, &[]), "https://a%2Fb.example/0");
+    }
+
+    #[test]
+    fn decodes_percent_encoded_placeholders_only() {
+        let d = decode_placeholders("https://tile.openstreetmap.org/%7Bz%7D/%7Bx%7D/%7By%7D.png").unwrap();
+        assert_eq!(d.url, "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+        assert_eq!(d.placeholders, ["z", "x", "y"]);
+        assert_eq!(d.notice("OSM"), "'OSM': read %7Bz%7D/%7Bx%7D/%7By%7D in the address as {z}/{x}/{y}");
+
+        // Lowercase and mixed-case hex, auxiliary placeholders, and encoded inner punctuation.
+        let d =
+            decode_placeholders("https://%7bs%7d.tiles.example/%7Bz%7d/%7bx%7D/%7B%2Dy%7D.png?key=a%2Bb&tag=%7Bfoo%7D#%7Bz%7D").unwrap();
+        assert_eq!(d.url, "https://{s}.tiles.example/{z}/{x}/{-y}.png?key=a%2Bb&tag=%7Bfoo%7D#%7Bz%7D");
+        assert_eq!(d.placeholders, ["s", "z", "x", "-y"]);
+
+        // WMS bbox and quadkey templates decode too.
+        let wms = decode_placeholders("https://wms.example/wms?BBOX=%7Bbbox-epsg-3857%7D&WIDTH=%7Bwidth%7D&HEIGHT=%7Bheight%7D").unwrap();
+        assert_eq!(wms.url, "https://wms.example/wms?BBOX={bbox-epsg-3857}&WIDTH={width}&HEIGHT={height}");
+        let quad = decode_placeholders("https://aerial.example/%7Bq%7D.jpg").unwrap();
+        assert_eq!(quad.url, "https://aerial.example/{q}.jpg");
+
+        // Mixed literal `{` + `%7B`, clean templates, unknown placeholders, fragment-only, and auxiliary-only stay unchanged.
+        for unchanged in [
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            "https://tile.openstreetmap.org/{z}/%7Bx%7D/%7By%7D.png",
+            "https://tiles.example/tilejson.json?x=%7Bfoo%7D",
+            "https://tiles.example/tilejson.json?x=%7Bs%7D",
+            "https://tiles.example/tilejson.json#%7Bz%7D",
+            "https://tiles.example/plain.png",
+            "https://tiles.example/%7B",
+        ] {
+            assert_eq!(decode_placeholders(unchanged), None, "{unchanged}");
+        }
     }
 }

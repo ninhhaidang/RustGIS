@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 hayro = { workspace = true, optional = true }
+hayro-font = { workspace = true, optional = true }
 rustgis-geom = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -74,6 +75,8 @@ webpki-roots = { workspace = true }
 # Native web clients verify servers with the system's trust (see `http`).
 # Hashes a source's files, to tell whether they changed since a layer was read (`sync`).
 sha2 = { workspace = true }
+# Identifies accidental changes to the saved project used for desktop recovery.
+twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_128"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "platform-verifier"] }
 # Private temporary workspaces for downloaded JPEG 2000 conversion through GDAL.
 tempfile = "3"
@@ -93,7 +96,7 @@ rustix = { version = "1.1", features = ["process", "fs"] }
 # PDF pages read as rasters, GeoPDFs placed by their coordinates (#2336): the desktop, command line
 # and Python apps turn it on; the browser and phone apps leave it off, where it would add megabytes
 # for a format seldom opened there. An app built on the engine may turn it on anywhere.
-pdf = ["dep:hayro"]
+pdf = ["dep:hayro", "dep:hayro-font"]
 # The JSON Schema of the saved types (`cargo xtask schema`).
 schema = ["dep:schemars", "rustgis-geom/schema"]
 # Tests only (each package turns it on in its dev-dependencies): a layer's rows as a slice of

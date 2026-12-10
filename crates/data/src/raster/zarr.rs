@@ -2044,7 +2044,7 @@ fn crs_of(store: &Store, a: &Array) -> Option<(Crs, Option<crate::loss::Note>)> 
 
 /// What a coordinate system given as a PROJ definition says when it names an ellipsoid and no shift
 /// to WGS 84 ([`Crs::lacks_datum_shift`]), as a WKT's datum without one does.
-const NO_DATUM_SHIFT: &str =
+pub(super) const NO_DATUM_SHIFT: &str =
     "its datum has no conversion to WGS 84 in the definition, so positions may be off by up to a few hundred metres";
 
 /// One axis from its coordinates: the first cell's outer edge and the cell size, if the

@@ -1,6 +1,7 @@
 //! The legend's limits and columns.
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// The most layers a legend leaves out, and the most it orders (#3279).
 pub const MAX_LEGEND_EXCLUDED: usize = 1000;
@@ -124,6 +125,95 @@ impl<'de> Deserialize<'de> for ClassLabels {
                         match text {
                             Value::String(text) => {
                                 kept.insert(class, text);
+                            }
+                            _ => read.damaged = true,
+                        }
+                    }
+                    read.by_layer.insert(layer, kept);
+                }
+            }
+            _ => read.damaged = true,
+        }
+        Ok(read)
+    }
+}
+
+/// The classes a legend leaves out though the map draws them (#3735): by the layer's name (any
+/// case) and the label the layer gives each class, as [`ClassLabels`] names them.
+///
+/// A file's value of another shape is read keeping its good entries and marked `damaged`, so the
+/// read never fails; [`Layout::clamp`] clears the mark and counts the element.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HiddenClasses {
+    pub by_layer: BTreeMap<String, BTreeSet<String>>,
+    damaged: bool,
+}
+
+impl HiddenClasses {
+    /// No class left out.
+    pub const NONE: HiddenClasses = HiddenClasses { by_layer: BTreeMap::new(), damaged: false };
+
+    pub fn is_empty(&self) -> bool {
+        self.by_layer.is_empty()
+    }
+
+    /// The classes left out of the layer named `name`, in any case.
+    pub fn of(&self, name: &str) -> Option<&BTreeSet<String>> {
+        self.by_layer.get(name).or_else(|| self.by_layer.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, c)| c))
+    }
+
+    /// Brought into range, as [`ClassLabels`] are: layers left with no class go, one entry per
+    /// layer in any case, at most [`MAX_LEGEND_LABELS`] classes in all. A class's name is never
+    /// cut: it would no longer match. Whether anything was cut.
+    pub(super) fn clamp(&mut self) -> bool {
+        // Cleared, not counted here: `Layout::clamp` counts the element as adjusted because the
+        // mark differs from the copy it took before.
+        self.damaged = false;
+        let mut cut = false;
+        let mut seen = std::collections::HashSet::new();
+        let mut room = MAX_LEGEND_LABELS;
+        self.by_layer.retain(|name, classes| {
+            if classes.is_empty() {
+                return false;
+            }
+            if room == 0 || !seen.insert(name.to_ascii_lowercase()) {
+                cut = true;
+                return false;
+            }
+            while classes.len() > room {
+                classes.pop_last();
+                cut = true;
+            }
+            room -= classes.len();
+            true
+        });
+        cut
+    }
+}
+
+impl Serialize for HiddenClasses {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.by_layer.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for HiddenClasses {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<HiddenClasses, D::Error> {
+        use serde_json::Value;
+        let mut read = HiddenClasses::default();
+        match Value::deserialize(d)? {
+            Value::Null => {}
+            Value::Object(layers) => {
+                for (layer, classes) in layers {
+                    let Value::Array(classes) = classes else {
+                        read.damaged = true;
+                        continue;
+                    };
+                    let mut kept = BTreeSet::new();
+                    for class in classes {
+                        match class {
+                            Value::String(class) => {
+                                kept.insert(class);
                             }
                             _ => read.damaged = true,
                         }

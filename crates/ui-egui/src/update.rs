@@ -123,7 +123,7 @@ fn last_install_notice(current: &str) -> Option<(String, bool)> {
 /// Whether `a` and `b` name the same version (`v0.6.0` and `0.6.0`).
 #[cfg(not(target_arch = "wasm32"))]
 fn version_eq(a: &str, b: &str) -> bool {
-    version(a).is_some() && !is_newer(a, b) && !is_newer(b, a)
+    is_version(a) && is_version(b) && !is_newer(a, b) && !is_newer(b, a)
 }
 
 /// A file published with a release.
@@ -153,7 +153,7 @@ pub fn parse_release(body: &[u8]) -> Result<Release, String> {
     let tag =
         v.get("tag_name").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).ok_or("GitHub's reply names no release")?;
     // A tag that isn't a version can't be compared: saying "up to date" would be a guess.
-    if version(tag).is_none() {
+    if !is_version(tag) {
         return Err("GitHub's latest release has no version number".into());
     }
     let url = v.get("html_url").and_then(Value::as_str).filter(|u| u.starts_with("https://")).unwrap_or(RELEASES);
@@ -274,52 +274,29 @@ fn local_release(url: &str) -> bool {
     !url.starts_with("https://") && rustgis_engine::plugins::registry::allowed_url(url)
 }
 
-/// A pre-release identifier: numbers sort numerically and before words (`beta.2` < `beta.10`,
-/// `1` < `alpha`).
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Ident {
-    Num(u64),
-    Word(String),
+/// A version without its `v`, for the plugin manifest's comparator.
+fn strip(v: &str) -> &str {
+    v.trim().trim_start_matches(['v', 'V'])
 }
 
-/// A version's dotted numbers (one to three; missing ones are 0) and its pre-release
-/// identifiers, without build metadata; `None` when it isn't a version.
-fn version(v: &str) -> Option<([u64; 3], Vec<Ident>)> {
-    let v = v.trim().trim_start_matches(['v', 'V']);
+/// Whether `v` is a version: one to three dotted numbers (missing ones are 0), each fitting a
+/// `u64`, then an optional pre-release of non-empty identifiers and optional build metadata.
+fn is_version(v: &str) -> bool {
+    let v = strip(v);
     let v = v.split('+').next().unwrap_or(v);
     let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
     let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() > 3 {
-        return None;
-    }
-    let mut n = [0u64; 3];
-    for (slot, part) in n.iter_mut().zip(&parts) {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        *slot = part.parse().ok()?;
-    }
-    let pre = match pre {
-        None => Vec::new(),
-        Some("") => return None,
-        Some(p) => p.split('.').map(|i| i.parse().map_or_else(|_| Ident::Word(i.to_string()), Ident::Num)).collect(),
-    };
-    Some((n, pre))
+    parts.len() <= 3
+        && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u64>().is_ok())
+        && pre.is_none_or(|p| p.split('.').all(|i| !i.is_empty()))
 }
 
 /// Whether version `latest` is newer than `current`, in semantic-version order: the numbers
 /// first, then a pre-release (`0.2.0-beta.1`) before its release, and pre-releases by their
-/// identifiers. False when either isn't a version.
+/// identifiers. False when either isn't a version. The order is the plugin manifest's, so
+/// RustGIS and its plugins sort versions alike (#2644).
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    let (Some((a, a_pre)), Some((b, b_pre))) = (version(latest), version(current)) else { return false };
-    if a != b {
-        return a > b;
-    }
-    match (a_pre.is_empty(), b_pre.is_empty()) {
-        (true, true) | (false, true) => false,
-        (true, false) => true,
-        (false, false) => a_pre > b_pre,
-    }
+    is_version(latest) && is_version(current) && rustgis_engine::plugins::manifest::version_cmp(strip(latest), strip(current)).is_gt()
 }
 
 /// What a click in the window asks for, done once it has drawn.
@@ -630,6 +607,11 @@ mod tests {
         assert!(!is_newer("release-2.0.0", "0.1.0"));
         assert!(!is_newer("1.2.3.4", "0.1.0"));
         assert!(!is_newer("", ""));
+        // A numeric identifier past `u64` still compares as a number, and an empty one isn't a version.
+        assert!(is_newer("0.2.0-100000000000000000000", "0.2.0-99999999999999999999"));
+        assert!(!is_newer("0.2.0-99999999999999999999", "0.2.0-100000000000000000000"));
+        assert!(!is_newer("0.2.0-a..b", "0.1.0"));
+        assert!(!is_newer("0.2.0-a.", "0.1.0"));
     }
 
     #[test]

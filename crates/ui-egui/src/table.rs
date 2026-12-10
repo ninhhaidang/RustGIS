@@ -256,6 +256,9 @@ struct ColumnStats {
     rows: std::sync::Weak<rustgis_engine::data::Table>,
     /// Selected-only answers cease to match when the layer's selection changes.
     selection: Option<Vec<usize>>,
+    /// The layer's definition query it counted under: the count leaves out the rows it hides, so
+    /// another query stops it matching.
+    query: Option<String>,
     answer: Value,
 }
 
@@ -271,6 +274,7 @@ impl ColumnStats {
                 l.instance_id() == self.instance
                     && l.dataset.features.allocation_key().ptr_eq(&self.rows)
                     && self.selection.as_ref().is_none_or(|s| *s == l.selection)
+                    && self.query == l.definition_query
             })
     }
 }
@@ -299,6 +303,7 @@ pub(crate) fn statistics_landed(app: &mut RustGisApp, landed: crate::Landed) {
         map: app.session.map().instance_id(),
         rows: l.dataset.features.allocation_key(),
         selection: (answer.get("selected").and_then(Value::as_bool) == Some(true)).then(|| l.selection.clone()),
+        query: l.definition_query.clone(),
         answer,
     });
 }
@@ -688,15 +693,20 @@ impl crate::detach::Part for Window {
     }
 }
 
-/// Detach, or Attach in the table's window: a window of its own, for a second monitor. Not in
-/// the touch interface.
+/// Detach, the five parts' button (#4113), or Attach in the table's window: a window of its own,
+/// for a second monitor. Not in the touch interface.
 fn detach_button(app: &mut RustGisApp, ui: &mut Ui, in_window: bool) {
-    let (label, hover) = if in_window {
-        (tl!("Attach"), tl!("Put the table back under the map"))
+    if app.chrome.is_some() {
+        return;
+    }
+    let clicked = if in_window {
+        ui.add(egui::Button::new(egui::RichText::new(tl!("Attach")).size(11.5)))
+            .on_hover_text(tl!("Put the table back under the map"))
+            .clicked()
     } else {
-        (tl!("Detach"), tl!("Show the table in a window of its own"))
+        crate::detach::button(ui, None, tl!("Show the table in a window of its own"), false)
     };
-    if app.chrome.is_none() && ui.add(egui::Button::new(egui::RichText::new(label).size(11.5))).on_hover_text(hover).clicked() {
+    if clicked {
         let _ = app.run("ui.table.window", json!({"detached": !in_window}));
     }
 }
@@ -754,11 +764,9 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                 app.session.table_standalone = None;
                 app.table.editing = None;
             }
-            // In its window, Attach is the way back and stays in sight by Close: the window is
-            // never so narrow that the row can't show its widest button beside them.
-            if in_window {
-                detach_button(app, ui, true);
-            }
+            // Detach, or in its window Attach, the way back, stays in sight by Close, outside the
+            // toolbar's scrolling row: the window is never so narrow that Attach can't show.
+            detach_button(app, ui, in_window);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 crate::widgets::scrolling_row(ui, "table_toolbar", |ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
@@ -851,11 +859,6 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                         ui.add_space(6.0);
                     }
                     ui.add(egui::TextEdit::singleline(&mut app.table.filter).hint_text(tl!("Filter rows…")).desired_width(160.0));
-                    // Under the map, Detach ends the row rather than standing by Close: a table
-                    // narrowed by both panes still scrolls its widest button into view.
-                    if !in_window {
-                        detach_button(app, ui, false);
-                    }
                 });
             });
         });
@@ -1416,12 +1419,22 @@ fn stats_title(answer: &Value) -> String {
     crate::i18n::fmt("{layer} › {field}", &[("layer", &text("layer")), ("field", &text("field"))])
 }
 
-/// Which rows the statistics cover: all of them, or the selected ones.
+/// Which rows the statistics cover: all of them, or the selected ones, and how many of those the
+/// layer's definition query left out (the table itself lists them all).
 fn stats_coverage(answer: &Value) -> String {
     let n = answer.get("rows").and_then(Value::as_u64).unwrap_or(0);
     let selected = answer.get("selected").and_then(Value::as_bool).unwrap_or(false);
+    let hidden = answer.get("hiddenByQuery").and_then(Value::as_u64).unwrap_or(0);
     let count = fmt_stat(n as f64);
-    let args = [("n", count.as_str())];
+    let left_out = fmt_stat(hidden as f64);
+    let args = [("n", count.as_str()), ("hidden", left_out.as_str())];
+    if hidden > 0 {
+        return if selected {
+            crate::i18n::fmt("{n} selected row(s) counted; {hidden} hidden by the definition query", &args)
+        } else {
+            crate::i18n::fmt("{n} row(s) counted; {hidden} hidden by the definition query", &args)
+        };
+    }
     match (selected, n) {
         (true, 1) => crate::i18n::fmt("The 1 selected row", &args),
         (true, _) => crate::i18n::fmt("The {n} selected rows", &args),
@@ -2163,6 +2176,35 @@ mod tests {
         (app, id)
     }
 
+    /// An arrow held in a table that closes acts no more, in it or in the next table shown, until
+    /// it is let go.
+    #[test]
+    fn an_arrow_held_in_a_table_that_closed_moves_no_cell() {
+        let (app, id) = places();
+        let mut h = window(app);
+        h.get_by_label("Bravo").click();
+        h.run_steps(3);
+        h.key_down(egui::Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(current(&h), at("Charlie", "Name"));
+        h.state_mut().session.table_layer = None;
+        h.run_steps(2);
+        h.state_mut().session.table_layer = Some(id);
+        h.run_steps(2);
+        h.get_by_label("Bravo").click();
+        h.run_steps(3);
+        assert_eq!(current(&h), at("Bravo", "Name"));
+        // Still held: a repeat.
+        h.key_down(egui::Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(current(&h), at("Bravo", "Name"), "the repeat of a key held in the closed table");
+        h.key_up(egui::Key::ArrowDown);
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(current(&h), at("Charlie", "Name"), "pressed again, it moves");
+    }
+
     /// Of two fields of one name, one is deleted: which of them the current cell was in can't be
     /// told any more, so there is none, rather than one in the field that is left.
     #[test]
@@ -2297,6 +2339,19 @@ mod tests {
             h.run_steps(3);
             assert_eq!(current(&h), at(want, "Feature ID"), "held {held:?}");
         }
+        // Held from the map, then the wheel turned over the table: the table doesn't take the
+        // map's held arrow.
+        let row = h.get_by_label("Charlie").rect().center();
+        let arrow =
+            |pressed, repeat| egui::Event::Key { key: ArrowUp, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE };
+        h.input_mut().events.extend([egui::Event::PointerMoved(ON_THE_VIEW), crate::inuse::wheel_for_tests(), arrow(true, false)]);
+        h.run_steps(2);
+        h.input_mut().events.extend([egui::Event::PointerMoved(row), crate::inuse::wheel_for_tests(), arrow(true, true)]);
+        h.run_steps(2);
+        assert_eq!(crate::inuse::pane(h.state()), crate::inuse::Pane::Table);
+        assert_eq!(current(&h), at("Charlie", "Feature ID"), "the map's held arrow moves no cell");
+        h.input_mut().events.push(arrow(false, false));
+        h.run_steps(2);
 
         // Sorted by rank (Bravo, Delta, Alpha, Charlie), Rank moved to the front and Note hidden.
         let fields = h.state().session.map().layer(id).unwrap().dataset.fields.clone();
@@ -3163,6 +3218,12 @@ mod tests {
         assert_eq!(stats_coverage(&all), "All 1,234 rows");
         let some = json!({"layer": "L", "field": "f", "selected": true, "rows": 12});
         assert_eq!(stats_coverage(&some), "The 12 selected rows");
+        let kept = json!({"layer": "L", "field": "f", "selected": false, "rows": 1234, "hiddenByQuery": 2});
+        assert_eq!(stats_coverage(&kept), "1,234 row(s) counted; 2 hidden by the definition query");
+        let kept = json!({"layer": "L", "field": "f", "selected": true, "rows": 1, "hiddenByQuery": 1});
+        assert_eq!(stats_coverage(&kept), "1 selected row(s) counted; 1 hidden by the definition query");
+        let none = json!({"layer": "L", "field": "f", "selected": false, "rows": 4, "hiddenByQuery": 0});
+        assert_eq!(stats_coverage(&none), "All 4 rows", "nothing left out: as before");
         let numbers = json!({"kind": "number", "count": 3, "nulls": 1, "skipped": 0, "sum": 12000.5, "mean": 4000.1667, "min": 2.0, "max": 6.0, "stdDev": 1.5});
         let lines = stats_lines(&numbers);
         assert_eq!(lines.iter().find(|(n, _, _)| n == "Sum").map(|l| l.1.as_str()), Some("12,000.5"));
@@ -3302,6 +3363,7 @@ mod tests {
             map: st.map,
             rows: st.rows.clone(),
             selection: st.selection.clone(),
+            query: st.query.clone(),
             answer: Value::Null,
         };
         assert!(!other_project.of(&app, Some(id)), "another project");
@@ -3375,6 +3437,25 @@ mod tests {
             output.textures_delta.clear();
             assert_eq!(app.table.stats.is_some(), !selected, "only the selected-row window closes");
         }
+    }
+
+    /// The count leaves out the rows the definition query hides, so the window stops matching once
+    /// the query changes, as it does once the rows do.
+    #[test]
+    fn statistics_stop_matching_when_the_definition_query_changes() {
+        use rustgis_engine::data::{FieldType, GeometryType};
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let mut ds = Dataset::new("counted", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        ds.push(None, vec![V::Int(1)]);
+        ds.push(None, vec![V::Int(2)]);
+        let id = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+        app.session.run("layer.definitionQuery", &json!({"layer": id, "where": "n > 1"})).unwrap();
+        let answer = app.run("table.statistics", json!({"layer": id, "field": "n"})).unwrap();
+        assert_eq!((answer["sum"].clone(), answer["hiddenByQuery"].clone()), (json!(2.0), json!(1)));
+        statistics_landed(&mut app, crate::Landed::Ran(Ok(answer)));
+        assert!(app.table.stats.as_ref().is_some_and(|s| s.of(&app, Some(id))), "kept while the query is as counted");
+        app.session.run("layer.definitionQuery", &json!({"layer": id, "where": ""})).unwrap();
+        assert!(app.table.stats.as_ref().is_some_and(|s| !s.of(&app, Some(id))), "a cleared query changes the rows counted");
     }
 
     /// Replacing the project via `open_peer_text` prunes stale column views from the previous project.

@@ -48,8 +48,28 @@ impl Source {
                 l.instance_id() == self.instance
                     && l.replacement_revision() == self.replacement
                     && l.raster.as_ref().is_some_and(|r| {
-                        r.path == self.raster.path && same_arc(&r.embedded, &self.raster.embedded) && same_arc(&r.data, &self.raster.data)
+                        r.path == self.raster.path
+                            && same_arc(&r.embedded, &self.raster.embedded)
+                            && same_arc(&r.data, &self.raster.data)
+                            && r.overview_reading() == self.raster.overview_reading()
+                            && r.error == self.raster.error
                     })
+            })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn layer_id(&self) -> u32 {
+        self.layer
+    }
+    /// Whether this source was captured while its overview was still loading and the same layer
+    /// opening now holds the landed overview.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn overview_landed(&self, s: &Session) -> bool {
+        self.raster.overview_reading()
+            && s.map().instance_id() == self.map
+            && s.map().layer(self.layer).is_some_and(|l| {
+                l.instance_id() == self.instance
+                    && l.replacement_revision() == self.replacement
+                    && l.raster.as_ref().is_some_and(|r| r.path == self.raster.path && r.data.is_some() && !r.overview_reading())
             })
     }
 }
@@ -87,9 +107,15 @@ pub(crate) fn read(r: &RasterLayer) -> Result<Frame, String> {
                 return Err("Original image grids require a GeoTIFF source. Export this image as a GeoTIFF and add that file.".into());
             }
             placed()?;
-            let input = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
-            let displayed = r.data.as_ref().ok_or("The image pixels are not loaded. Use Reload Data, then retry the operation.")?;
-            displayed.read_original_image_grid(&input, std::path::Path::new(path))
+            if r.overview_reading() {
+                return Err(crate::cmd::raster::OVERVIEW_PENDING.into());
+            }
+            // Under the open guard the layer kept (#4005), as its other later reads.
+            r.open_guard.with(|| {
+                let input = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
+                let displayed = r.data.as_ref().ok_or("The image pixels are not loaded. Use Reload Data, then retry the operation.")?;
+                displayed.read_original_image_grid(&input, std::path::Path::new(path))
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {

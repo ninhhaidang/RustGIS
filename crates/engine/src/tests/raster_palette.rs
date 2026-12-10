@@ -13,7 +13,7 @@ fn palette_loss_project_reopens_with_adjustments_and_one_typed_notice() {
     let layer = &s.map().layers[0];
     let raster = layer.raster.as_ref().unwrap();
     expected.renderer = RasterStyle::default_for(raster.data.as_ref().unwrap()).renderer;
-    assert!(!matches!(expected.renderer, RasterRenderer::Colormap));
+    assert!(!matches!(expected.renderer, RasterRenderer::Colormap { .. }));
     assert_eq!(raster.style, expected);
     let losses =
         |s: &Session| s.notices.iter().filter(|n| n.loss() == Some(LossCode::ChangedRepaired) && n.text.contains("colour table")).count();

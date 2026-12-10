@@ -251,6 +251,8 @@ pub struct Layout {
     // A metadata precedence notice, independent of the header losses that can block admission.
     /// Overrides are reported on the resulting raster, including when it can be read in place.
     pam_override: Option<crate::loss::Note>,
+    /// A sidecar role disagrees with the TIFF layout. Its pixels can still be read as stored.
+    pub pam_colour_loss: Option<crate::loss::Note>,
     pub bands: usize,
     pub color: ColorHint,
     pub data_type: &'static str,
@@ -280,6 +282,32 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Applies band metadata from the captured header and sidecar, with the same precedence
+    /// as a whole-file read. The caller has already built the raster in the layout's pixel grid.
+    pub fn apply_band_metadata(&self, raster: &mut super::Raster) {
+        if let Some(described) = &self.described {
+            raster.apply_pam(described, super::pam::GDAL_METADATA);
+        }
+        if let Some(sidecar) = &self.sidecar {
+            raster.apply_tiff_pam(sidecar);
+        }
+    }
+
+    /// Whether opening a window can expose band metadata omitted by the tile layer.
+    pub fn has_tile_band_metadata(&self) -> bool {
+        let alpha = self.color.alpha(self.bands).map(|(index, _)| index + 1);
+        let palette = matches!(self.color, ColorHint::Palette(_));
+        self.described.iter().chain(self.sidecar.as_deref()).any(|pam| {
+            pam.bands.iter().any(|b| {
+                (1..=self.bands).contains(&b.band)
+                    && (b.description.is_some()
+                        || !b.categories.is_empty()
+                        || b.wavelength.is_some()
+                        || (b.rgb_channel().is_some() && b.accepts_colour(&self.color, palette, alpha)))
+            })
+        })
+    }
+
     /// The header notice explaining an incomplete directory scan.
     pub fn scan_stop_reason(&self) -> Option<&str> {
         self.lost.texts().find(|text| text.starts_with("the scan for overviews stopped"))
@@ -340,12 +368,7 @@ pub fn describe_overview(raster: &mut super::Raster, source: &str, layout: &Layo
     raster.white_is_zero = layout.white_is_zero;
     raster.sample_bits = layout.sample_bits;
     raster.copyright.clone_from(&layout.copyright);
-    if let Some(described) = &layout.described {
-        raster.apply_pam(described, super::pam::GDAL_METADATA);
-    }
-    if let Some(sidecar) = &layout.sidecar {
-        raster.apply_tiff_pam(sidecar);
-    }
+    layout.apply_band_metadata(raster);
     raster.source = Some(source.to_string());
 }
 
@@ -528,6 +551,7 @@ fn read_layout(r: Sparse, sidecar: Option<&Arc<super::pam::Pam>>) -> Result<Pars
         },
         _ => None,
     };
+    let pam_colour_loss = pam.and_then(|p| p.unapplied_colours(&color, palette.is_some(), bands, super::pam::SIDECAR));
     let described = match tag(&mut dec, Tag::Unknown(42112))? {
         Ok(None) => None,
         Ok(Some(v)) => match v.into_string() {
@@ -799,6 +823,7 @@ fn read_layout(r: Sparse, sidecar: Option<&Arc<super::pam::Pam>>) -> Result<Pars
         nodata_exact,
         sidecar: sidecar.cloned(),
         pam_override: geo.pam_override,
+        pam_colour_loss,
         bands,
         color,
         data_type,
@@ -875,6 +900,20 @@ pub fn decode_tile_counted(header: &Sparse, layout: &Layout, level: usize, index
 /// without one, or whose values are indexes (a palette image's, a band whose classes are named),
 /// every band of a file with an alpha band, and one whose scale is 0 or not finite.
 pub fn tile_scalings(layout: &Layout, sidecar: Option<&super::pam::Pam>) -> Vec<Option<super::pam::Scaling>> {
+    given_scalings(layout, sidecar).into_iter().map(|g| g.filter(|g| g.why.is_none()).map(|g| g.scaling)).collect()
+}
+
+/// A scale and offset a file gives a band: where from ([`super::pam::GDAL_METADATA`] or
+/// [`super::pam::SIDECAR`]), and why it isn't applied, if it isn't ([`super::unscaled_because`]).
+#[derive(Clone, Copy)]
+struct Given {
+    scaling: super::pam::Scaling,
+    from: &'static str,
+    why: Option<&'static str>,
+}
+
+/// [`tile_scalings`], each band's scaling given with where it came from and why it isn't applied.
+fn given_scalings(layout: &Layout, sidecar: Option<&super::pam::Pam>) -> Vec<Option<Given>> {
     let own = layout.described.as_ref();
     if own.is_none() && sidecar.is_none() {
         return Vec::new();
@@ -883,13 +922,37 @@ pub fn tile_scalings(layout: &Layout, sidecar: Option<&super::pam::Pam>) -> Vec<
     (0..layout.bands)
         .map(|i| {
             let (mine, theirs) = (own.and_then(|p| p.band(i + 1)), sidecar.and_then(|p| p.band(i + 1)));
-            let given = theirs.filter(|b| b.gives_scale()).or(mine.filter(|b| b.gives_scale()))?;
+            let (given, from) = match theirs.filter(|b| b.gives_scale()) {
+                Some(b) => (b, super::pam::SIDECAR),
+                None => (mine.filter(|b| b.gives_scale())?, super::pam::GDAL_METADATA),
+            };
             // Class names from either document make the values classes, as reading them does.
             let named = [mine, theirs].into_iter().flatten().any(|b| !b.categories.is_empty());
-            let indexed = layout.palette.is_some() || named || alpha;
-            given.scaling().filter(|s| !indexed && s.refused().is_none())
+            let scaling = given.scaling()?;
+            Some(Given { scaling, from, why: super::unscaled_because(layout.palette.is_some(), named, alpha, &scaling) })
         })
         .collect()
+}
+
+/// What a file read in place and drawn in physical units says of its bands' scales and offsets (a
+/// tile layer's look with `scaled`): the scales applied, as one plain note, as
+/// [`super::Raster::to_physical`] says them; and each it leaves as stored, with why, with
+/// [`crate::loss::LossCode::DroppedScale`]. Empty for a file that gives none.
+pub fn scales_applied(layout: &Layout) -> Vec<crate::loss::Note> {
+    let mut applied = Vec::new();
+    let mut said = Vec::new();
+    for (i, g) in given_scalings(layout, layout.sidecar.as_deref()).into_iter().enumerate() {
+        let Some(g) = g else { continue };
+        match g.why {
+            Some(why) => said.push(super::scale_refused(g.from, i, g.scaling, why)),
+            None => applied.push(super::scale_applied(g.from, i, g.scaling)),
+        }
+    }
+    if !applied.is_empty() {
+        applied.push("values in physical units".to_string());
+        said.insert(0, crate::loss::Note::plain(applied.join(", ")));
+    }
+    said
 }
 
 /// What says the scales and offsets a file read in place gives its bands aren't applied, for a
@@ -1461,6 +1524,39 @@ pub(crate) mod tests {
         assert!(scales_not_applied(&l).is_empty());
     }
 
+    /// A file drawn in physical units (#3955) says the scales applied as a raster read whole says
+    /// them, a plain note, a sidecar's in place of the file's own; one it leaves as stored (a
+    /// band beside an alpha band) with why and `dropped.scale`; one with none says nothing.
+    #[test]
+    fn scales_applied_say_what_a_tile_layer_in_physical_units_applies() {
+        let layout = |e: &Example, pam: Option<&str>| {
+            let header = Sparse::default().with(0, example_with(e));
+            let pam = pam.and_then(super::super::pam::parse);
+            let Parse::Done(l) = layout_with_pam(&header, pam.as_ref()).unwrap() else { panic!("a layout") };
+            l
+        };
+        let texts = |l: &Layout| scales_applied(l).into_iter().map(|n| (n.loss, n.text)).collect::<Vec<_>>();
+        let e = Example { size: 16, tile: 16, no_overviews: true, bands: 2, scaled: true, ..Example::default() };
+        assert_eq!(texts(&layout(&e, None)), [(None, "band 1 scaled by 0.1 (GDAL metadata), values in physical units".to_string())]);
+        let side = r#"<PAMDataset><PAMRasterBand band="2"><Scale>2</Scale><Offset>1</Offset></PAMRasterBand></PAMDataset>"#;
+        assert_eq!(
+            texts(&layout(&e, Some(side))),
+            [(
+                None,
+                "band 1 scaled by 0.1 (GDAL metadata), band 2 scaled by 2 plus 1 (.aux.xml sidecar), values in physical units".to_string()
+            )]
+        );
+        let alpha = Example { alpha: true, ..e };
+        assert_eq!(
+            texts(&layout(&alpha, None)),
+            [(
+                Some(crate::loss::LossCode::DroppedScale),
+                "its GDAL metadata: band 1 isn't scaled (scaled by 0.1), as the raster has an alpha band, whose range follows the stored type: its values are as stored".to_string()
+            )]
+        );
+        assert!(texts(&layout(&Example { scaled: false, ..e }, None)).is_empty());
+    }
+
     #[test]
     fn cog_scan_retains_a_usable_layout_when_an_optional_tag_is_malformed() {
         use crate::loss::LossCode;
@@ -1728,6 +1824,33 @@ pub(crate) mod tests {
         match layout(&s).unwrap() {
             Parse::Done(l) => (s, l),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn tile_metadata_notice_only_covers_bands_a_window_can_read() {
+        let (_, mut layout) = layout_of(&example(64, 16));
+        for (band, available) in [(2, false), (1, true)] {
+            let sidecar = super::super::pam::parse(&format!(
+                r#"<PAMDataset><PAMRasterBand band="{band}"><Description>Elevation</Description></PAMRasterBand></PAMDataset>"#
+            ))
+            .unwrap();
+            layout.sidecar = Some(Arc::new(sidecar));
+            assert_eq!(layout.has_tile_band_metadata(), available);
+        }
+    }
+
+    #[test]
+    fn tile_metadata_notice_requires_a_role_the_window_can_apply() {
+        let file = example_with(&Example { size: 64, tile: 16, bands: 4, photometric: 2, alpha: true, ..Example::default() });
+        let (_, mut layout) = layout_of(&file);
+        for (band, extra, recoverable) in [(4, "", false), (3, "", true), (4, "<Description>Mask</Description>", true)] {
+            let sidecar = super::super::pam::parse(&format!(
+                r#"<PAMDataset><PAMRasterBand band="{band}"><ColorInterp>Red</ColorInterp>{extra}</PAMRasterBand></PAMDataset>"#
+            ))
+            .unwrap();
+            layout.sidecar = Some(Arc::new(sidecar));
+            assert_eq!(layout.has_tile_band_metadata(), recoverable, "only metadata the window can apply is recoverable");
         }
     }
 

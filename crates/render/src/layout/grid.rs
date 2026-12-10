@@ -9,6 +9,11 @@ pub(super) fn grid_label(g: &Grid, v: f64, lon: bool, step: f64) -> String {
     if text::covers(&s, false) { s } else { s.replace('′', "'").replace('″', "\"") }
 }
 
+/// The most lines a graticule draws up, and across (the lines across share the budget with the
+/// lines up unless a step across is set, #4019): a step that would take more is widened.
+const MAX_UP_LINES: usize = 200;
+const MAX_ACROSS_LINES: usize = 400;
+
 /// A graticule's lines over `ext` (longitude/latitude), each with its label.
 pub(super) fn graticule_lines(g: &Grid, ext: Extent, comma: bool, lines: &mut Vec<(Vec<Coord>, String, bool)>) {
     if ext.is_empty() {
@@ -20,26 +25,52 @@ pub(super) fn graticule_lines(g: &Grid, ext: Extent, comma: bool, lines: &mut Ve
     } else {
         *[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 45.0].iter().find(|s| span / **s <= 8.0).unwrap_or(&60.0)
     };
+    // A step too fine for the frame would be cut off from its bottom and left, leaving the rest bare:
+    // widened to about `WIDENED_LINES` lines, as a measured grid's is, and said (#4068). Only where
+    // the loops below would cut it, counting the lines as they do. With a step across of its own, each
+    // way is counted and widened along its own side; without, one step serves both, which share the
+    // budget, and is widened over the longer side.
+    let own_y = g.step_y.filter(|y| *y > 0.0).map(|y| y.max(0.001));
+    let count = |lo: f64, hi: f64, step: f64| ((hi + step * 1e-9) / step).floor() - (lo / step).floor() + 1.0;
+    let (up, across) = (|s: f64| count(ext.min_x, ext.max_x, s), |s: f64| count(ext.min_y, ext.max_y, s));
+    let wider = |asked: f64, along: f64| if along.is_finite() { nice_step(along * 8.0 / WIDENED_LINES, asked) } else { asked };
+    let asked = step;
+    let step = match own_y {
+        Some(_) if up(asked) > MAX_UP_LINES as f64 => wider(asked, ext.width()),
+        None if up(asked) > MAX_UP_LINES as f64 || up(asked) + across(asked) > MAX_ACROSS_LINES as f64 => wider(asked, span),
+        _ => asked,
+    };
+    // The lines across keep the same step unless a Y step is given.
+    let step_y = own_y.map_or(step, |y| if across(y) > MAX_ACROSS_LINES as f64 { wider(y, ext.height()) } else { y });
+    if step > asked {
+        crate::approximations::grid_step_widened(asked, step, MAX_UP_LINES);
+    }
+    if let Some(y) = own_y.filter(|y| step_y > *y) {
+        crate::approximations::grid_step_widened(y, step_y, MAX_ACROSS_LINES);
+    }
     // Lines run a little past the frame so they cross its edges rather than end on them.
     let pad = span * 0.02;
     let (lat0, lat1) = ((ext.min_y - pad).max(-89.9), (ext.max_y + pad).min(89.9));
     let (lon0, lon1) = (ext.min_x - pad, ext.max_x + pad);
     let mut n = 0;
     let mut lon = (ext.min_x / step).floor() * step;
-    while lon <= ext.max_x + step * 1e-9 && n < 200 {
+    while lon <= ext.max_x + step * 1e-9 && n < MAX_UP_LINES {
         let pts = (0..=48).map(|i| Coord::new(lon, lat0 + (lat1 - lat0) * i as f64 / 48.0)).collect();
         lines.push((pts, decimal(grid_label(g, lon, true, step), comma), true));
         lon += step;
         n += 1;
     }
-    let mut lat = (ext.min_y / step).floor() * step;
-    while lat <= ext.max_y + step * 1e-9 && n < 400 {
+    // (A step across of its own has a count of its own, so the lines up don't cut it short; without
+    // one the lines share the budget, as they always have.)
+    let mut m = if g.step_y.is_some_and(|y| y > 0.0) { 0 } else { n };
+    let mut lat = (ext.min_y / step_y).floor() * step_y;
+    while lat <= ext.max_y + step_y * 1e-9 && m < MAX_ACROSS_LINES {
         if lat.abs() <= 90.0 {
             let pts = (0..=48).map(|i| Coord::new(lon0 + (lon1 - lon0) * i as f64 / 48.0, lat)).collect();
-            lines.push((pts, decimal(grid_label(g, lat, false, step), comma), false));
+            lines.push((pts, decimal(grid_label(g, lat, false, step_y), comma), false));
         }
-        lat += step;
-        n += 1;
+        lat += step_y;
+        m += 1;
     }
 }
 
@@ -76,15 +107,21 @@ pub(crate) fn measured_lines(
         nice_step(span, rustgis_map::layout::MIN_MEASURED_STEP)
     };
     // A step too fine for the frame (a 1 m grid over a country) is widened, not drawn as a blur.
-    let step = if span / step > MAX_MEASURED_LINES { nice_step(span * 8.0 / WIDENED_LINES, step) } else { step };
+    let widen = |step: f64| if span / step > MAX_MEASURED_LINES { nice_step(span * 8.0 / WIDENED_LINES, step) } else { step };
+    let step = widen(step);
+    // The northings keep the same step unless a Y step is given.
+    let step_y = match g.step_y.filter(|_| !g.mgrs).map(|y| y.clamp(0.0, rustgis_map::layout::MAX_MEASURED_STEP)) {
+        Some(y) if y > 0.0 => widen(y.max(rustgis_map::layout::MIN_MEASURED_STEP)),
+        _ => step,
+    };
     let pad = span * 0.02;
     let (x0, x1, y0, y1) = (ext.min_x - pad, ext.max_x + pad, ext.min_y - pad, ext.max_y + pad);
     let back = |x: f64, y: f64| tr.to_lonlat(Coord::new(x, y));
     // Counted too: at coordinates far larger than the step, adding it may not move a line on.
     let most = 2 * MAX_MEASURED_LINES as usize;
-    let first = |min: f64| (min / step).floor() * step;
+    let first = |min: f64, step: f64| (min / step).floor() * step;
     for (i, x) in
-        std::iter::successors(Some(first(ext.min_x)), |x| Some(x + step)).take_while(|x| *x <= ext.max_x + step * 1e-9).enumerate()
+        std::iter::successors(Some(first(ext.min_x, step)), |x| Some(x + step)).take_while(|x| *x <= ext.max_x + step * 1e-9).enumerate()
     {
         if i >= most {
             break;
@@ -93,14 +130,15 @@ pub(crate) fn measured_lines(
         let pts: Vec<Coord> = (0..=48).filter_map(|i| back(x, y0 + (y1 - y0) * f64::from(i) / 48.0)).collect();
         lines.push((pts, decimal(g.measured_label(x, step), comma), true));
     }
-    for (i, y) in
-        std::iter::successors(Some(first(ext.min_y)), |y| Some(y + step)).take_while(|y| *y <= ext.max_y + step * 1e-9).enumerate()
+    for (i, y) in std::iter::successors(Some(first(ext.min_y, step_y)), |y| Some(y + step_y))
+        .take_while(|y| *y <= ext.max_y + step_y * 1e-9)
+        .enumerate()
     {
         if i >= most {
             break;
         }
         let pts: Vec<Coord> = (0..=48).filter_map(|i| back(x0 + (x1 - x0) * f64::from(i) / 48.0, y)).collect();
-        lines.push((pts, decimal(g.measured_label(y, step), comma), false));
+        lines.push((pts, decimal(g.measured_label(y, step_y), comma), false));
     }
 }
 
