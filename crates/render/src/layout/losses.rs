@@ -758,11 +758,7 @@ pub fn named_off_page_notice(named: Vec<String>) -> Option<String> {
     if named.is_empty() {
         return None;
     }
-    let n = named.len();
-    let mut names = named.into_iter().take(10).collect::<Vec<_>>().join(", ");
-    if n > 10 {
-        names.push_str(&format!(" and {} more", n - 10));
-    }
+    let (n, names) = up_to_ten(named);
     let (counted, they) = if n == 1 { ("1 layout element runs".to_string(), "it") } else { (format!("{n} layout elements run"), "them") };
     Some(format!(
         "{counted} past the page's edge, so an export cuts {they} there or leaves {they} out: {names}; move {they} inside the page, make {they} smaller or make the page larger"
