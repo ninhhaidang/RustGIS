@@ -5921,6 +5921,676 @@ fn a_selected_text_is_dragged_on_the_map() {
     assert_eq!(h.state().session.undo_label(), Some("Edit Graphic"));
 }
 
+/// A rectangle graphic around the middle of the map, selected when `select` (else with nothing
+/// selected in its layer): its layer and row, and the screen point of its centre.
+fn selected_rectangle(h: &mut egui_kittest::Harness<'_, RustGisApp>, select: bool) -> ((u32, usize), egui::Pos2) {
+    h.step();
+    let map = h.state().session.map();
+    let c = map.to_lonlat(map.camera.center).unwrap();
+    let r = h
+        .state_mut()
+        .run("graphics.add", json!({"shape": "rectangle", "points": [[c.x - 10.0, c.y - 6.0], [c.x + 10.0, c.y + 6.0]]}))
+        .unwrap();
+    let at = (r["layer"].as_u64().unwrap() as u32, r["row"].as_u64().unwrap() as usize);
+    if select {
+        h.state_mut().session.map_mut().layer_mut(at.0).unwrap().selection = vec![at.1];
+    } else {
+        h.state_mut().session.map_mut().layer_mut(at.0).unwrap().selection.clear();
+    }
+    h.run_steps(2);
+    let on_screen = h.state().lonlat_to_screen(c.x, c.y).unwrap();
+    (at, on_screen)
+}
+
+/// The west edge of the rectangle graphic, in the layer's own coordinates.
+fn rectangle_west(h: &egui_kittest::Harness<'_, RustGisApp>, (layer, row): (u32, usize)) -> f64 {
+    use rustgis_ui_egui::rustgis_engine::data::Geometry;
+    match h.state().session.map().layer(layer).unwrap().dataset.features.geometry(row) {
+        Some(Geometry::Polygon(p)) => p.iter().flatten().flatten().map(|c| c.x).fold(f64::MAX, f64::min),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A drag of the primary button from one screen point to another, in steps.
+fn drag_map(h: &mut egui_kittest::Harness<'_, RustGisApp>, from: egui::Pos2, to: egui::Pos2) {
+    drag_map_with(h, from, to, egui::Modifiers::NONE);
+}
+
+/// The same, with modifier keys held.
+fn drag_map_with(h: &mut egui_kittest::Harness<'_, RustGisApp>, from: egui::Pos2, to: egui::Pos2, modifiers: egui::Modifiers) {
+    h.input_mut().events.push(egui::Event::ModifiersChanged(modifiers));
+    h.input_mut().events.push(egui::Event::PointerMoved(from));
+    h.input_mut().events.push(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
+    h.step();
+    for i in 1..=3 {
+        h.input_mut().events.push(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 3.0)));
+        h.step();
+    }
+    h.input_mut().events.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    h.step();
+    h.step();
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+}
+
+/// The selected shape, grabbed on it, is dragged to another place, as one undo step; the map stays
+/// where it was.
+#[test]
+fn a_selected_shape_is_dragged_on_the_map() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    drag_map(&mut h, centre, centre + egui::vec2(80.0, 0.0));
+    let after = rectangle_west(&h, shape);
+    assert!(after > before + 1e-6, "{before} → {after}");
+    assert_eq!(h.state().session.map().camera.center, camera, "the map didn't pan");
+    assert_eq!(h.state().session.undo_label(), Some("Edit Graphic"));
+}
+
+/// A drag that starts off the selected shape pans the map as usual, and leaves the shape.
+#[test]
+fn a_drag_off_the_selected_shape_pans_the_map() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    drag_map(&mut h, centre + egui::vec2(0.0, 300.0), centre + egui::vec2(80.0, 300.0));
+    assert_eq!(rectangle_west(&h, shape), before);
+    assert_ne!(h.state().session.map().camera.center, camera, "the map panned");
+}
+
+/// A shape that isn't selected is not grabbed: the drag pans the map.
+#[test]
+fn a_shape_that_is_not_selected_is_not_dragged() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, false);
+    let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    drag_map(&mut h, centre, centre + egui::vec2(80.0, 0.0));
+    assert_eq!(rectangle_west(&h, shape), before);
+    assert_ne!(h.state().session.map().camera.center, camera, "the map panned");
+}
+
+/// A selected shape the map doesn't draw (its layer hidden, or drawn at no opacity) is not grabbed:
+/// the drag pans the map, as for a text.
+#[test]
+fn a_selected_shape_the_map_does_not_draw_is_not_dragged() {
+    use rustgis_ui_egui::rustgis_engine::map::Layer;
+    let hides: [fn(&mut Layer); 2] = [|l| l.visible = false, |l| l.transparency = 100.0];
+    for hide in hides {
+        let mut h = harness();
+        let (shape, centre) = selected_rectangle(&mut h, true);
+        hide(h.state_mut().session.map_mut().layer_mut(shape.0).unwrap());
+        h.run_steps(2);
+        let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+        drag_map(&mut h, centre, centre + egui::vec2(80.0, 0.0));
+        assert_eq!(rectangle_west(&h, shape), before);
+        assert_ne!(h.state().session.map().camera.center, camera, "the map panned");
+    }
+}
+
+/// A selected shape beyond the view clipping distance isn't drawn, so isn't grabbed: the drag pans.
+/// (Without the distance the same drag moves it.)
+#[test]
+fn a_selected_shape_beyond_the_view_distance_is_not_dragged() {
+    for (clip, moved) in [(None, true), (Some(1000.0), false)] {
+        let mut h = harness();
+        let (shape, _) = selected_rectangle(&mut h, true);
+        let c = h.state().session.map().to_lonlat(h.state().session.map().camera.center).unwrap();
+        // The view centre goes about 18° east: the rectangle's edge is then far past 1 km from it.
+        h.state_mut().session.map_mut().camera.center.x += 2_000_000.0;
+        h.state_mut().session.map_mut().view.clip_distance = clip;
+        h.run_steps(2);
+        let at = h.state().lonlat_to_screen(c.x, c.y).unwrap();
+        let before = rectangle_west(&h, shape);
+        drag_map(&mut h, at, at + egui::vec2(80.0, 0.0));
+        assert_eq!(rectangle_west(&h, shape) != before, moved, "clip {clip:?}");
+    }
+}
+
+/// What may grab the selected shape, in one table: the Select tool does; Shift or Ctrl (a box, a turn)
+/// and a touch do not; the outline is grabbed from 4 px outside it and not from 14 px.
+#[test]
+fn what_grabs_the_selected_shape() {
+    use egui::Modifiers;
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    // (tool, modifiers, touch, how far outside the west edge the press is, moves)
+    let cases = [
+        ("explore", Modifiers::NONE, false, 0.0, true),
+        ("select", Modifiers::NONE, false, 0.0, true),
+        ("explore", Modifiers::SHIFT, false, 0.0, false),
+        ("explore", ctrl, false, 0.0, false),
+        ("explore", Modifiers::NONE, true, 0.0, false),
+        ("explore", Modifiers::NONE, false, 4.0, true),
+        ("explore", Modifiers::NONE, false, 14.0, false),
+    ];
+    for (tool, modifiers, touch, outside, moves) in cases {
+        let mut h = harness();
+        let (shape, _) = selected_rectangle(&mut h, true);
+        h.state_mut().run("tool.set", json!({"tool": tool})).unwrap();
+        let map = h.state().session.map();
+        let c = map.to_lonlat(map.camera.center).unwrap();
+        let edge = h.state().lonlat_to_screen(c.x - 10.0, c.y).unwrap();
+        let at = edge - egui::vec2(outside, 0.0);
+        h.run_steps(2);
+        let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+        if touch {
+            h.input_mut().events.push(egui::Event::Touch {
+                device_id: egui::TouchDeviceId(0),
+                id: egui::TouchId(0),
+                phase: egui::TouchPhase::Start,
+                pos: at,
+                force: None,
+            });
+        }
+        drag_map_with(&mut h, at, at + egui::vec2(80.0, 0.0), modifiers);
+        let case = format!("{tool} {modifiers:?} touch {touch} outside {outside}");
+        assert_eq!(rectangle_west(&h, shape) != before, moves, "{case}");
+        // What isn't grabbed pans the map, as a plain drag does (a Shift box and a Ctrl turn don't).
+        if !moves && modifiers == Modifiers::NONE {
+            assert_ne!(h.state().session.map().camera.center, camera, "{case}: the map panned");
+        }
+    }
+}
+
+/// A shape held in another coordinate system is grabbed where the map draws it, and moves.
+#[test]
+fn a_shape_held_in_another_system_is_dragged_where_it_is_drawn() {
+    use rustgis_ui_egui::rustgis_engine::data::raster::Crs;
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    h.state_mut().session.map_mut().layer_mut(shape.0).unwrap().dataset.hold_in(Crs::WebMercator).unwrap();
+    h.run_steps(2);
+    let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    drag_map(&mut h, centre, centre + egui::vec2(80.0, 0.0));
+    assert!(rectangle_west(&h, shape) > before + 1.0, "the shape moved, in metres");
+    assert_eq!(h.state().session.map().camera.center, camera, "the map didn't pan");
+}
+
+/// A drop where the map shows no place (off the globe) is said, and the shape stays.
+#[test]
+fn a_shape_dropped_off_the_globe_says_so_and_stays() {
+    let mut h = harness();
+    let (shape, _) = selected_rectangle(&mut h, true);
+    h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+    h.run_steps(2);
+    let map = h.state().session.map();
+    let c = map.to_lonlat(map.camera.center).unwrap();
+    let centre = h.state().lonlat_to_screen(c.x, c.y).unwrap();
+    let (before, mark) = (rectangle_west(&h, shape), h.state().session.notice_mark());
+    drag_map(&mut h, centre, centre + egui::vec2(600.0, -330.0));
+    assert_eq!(rectangle_west(&h, shape), before);
+    let said: Vec<_> = h.state().session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.clone()).collect();
+    assert_eq!(said, ["No place there to move the graphic to; it stays where it was."], "said once, by its own branch");
+}
+
+/// What the drag holds is checked on release: with the selection changed meanwhile, nothing moves.
+#[test]
+fn a_shape_drag_whose_selection_changed_moves_nothing() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(button(centre, true));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerMoved(centre + egui::vec2(80.0, 0.0)));
+    h.step();
+    h.step();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Grabbing, "the shape is held");
+    h.state_mut().session.map_mut().layer_mut(shape.0).unwrap().selection.clear();
+    h.step();
+    h.input_mut().events.push(button(centre + egui::vec2(80.0, 0.0), false));
+    h.step();
+    h.step();
+    assert_eq!(rectangle_west(&h, shape), before);
+    assert_eq!(h.state().session.map().camera.center, camera, "the grab happened (a drag that missed would have panned)");
+}
+
+/// With another project shown meanwhile (the same layer id and selection in it), nothing moves.
+#[test]
+fn a_shape_drag_whose_project_changed_moves_nothing() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(button(centre, true));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerMoved(centre + egui::vec2(80.0, 0.0)));
+    h.step();
+    h.step();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Grabbing, "the shape is held");
+    h.state_mut().session.opened += 1;
+    h.step();
+    h.input_mut().events.push(button(centre + egui::vec2(80.0, 0.0), false));
+    h.step();
+    h.step();
+    assert_eq!(rectangle_west(&h, shape), before);
+    assert_eq!(h.state().session.map().camera.center, camera, "the grab happened (a drag that missed would have panned)");
+}
+
+/// The view moving under a drag (the arrow keys) takes the grab with it: the place pressed is the
+/// one that ends under the pointer.
+#[test]
+fn a_shape_drag_follows_the_place_grabbed_when_the_view_moves() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let (before, c) = (rectangle_west(&h, shape), {
+        let map = h.state().session.map();
+        map.to_lonlat(map.camera.center).unwrap()
+    });
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let end = centre + egui::vec2(80.0, 0.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(button(centre, true));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerMoved(end));
+    h.step();
+    h.state_mut().session.map_mut().camera.center.x += 3.0e5;
+    h.run_steps(2);
+    h.input_mut().events.push(button(end, false));
+    h.step();
+    h.step();
+    let moved = rectangle_west(&h, shape) - before;
+    assert!(moved != 0.0, "the shape moved");
+    let landed = h.state().lonlat_to_screen(c.x + moved, c.y).unwrap();
+    assert!((landed.x - end.x).abs() < 2.0, "the place grabbed ends under the pointer: {landed:?} not {end:?}");
+}
+
+/// A tool chosen and left again during a drag does not bring the old drag back.
+#[test]
+fn a_shape_drag_does_not_outlive_a_tool_change() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(button(centre, true));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerMoved(centre + egui::vec2(80.0, 0.0)));
+    h.step();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Grabbing, "the shape is held");
+    h.state_mut().run("tool.set", json!({"tool": "measure"})).unwrap();
+    h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+    h.input_mut().events.push(button(centre + egui::vec2(80.0, 0.0), false));
+    h.step();
+    h.step();
+    assert_eq!(rectangle_west(&h, shape), before);
+    assert_eq!(h.state().session.map().camera.center, camera, "the press grabbed the shape (a drag that missed would have panned)");
+}
+
+/// Undoing while a shape is held lets it go: the geometry history put back is not what was grabbed.
+#[test]
+fn a_shape_drag_does_not_outlive_an_undo() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let before = rectangle_west(&h, shape);
+    drag_map(&mut h, centre, centre + egui::vec2(60.0, 0.0));
+    let (moved, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    assert!(moved != before, "the first move happened");
+    let lat = {
+        let map = h.state().session.map();
+        map.to_lonlat(map.camera.center).unwrap().y
+    };
+    let at = h.state().lonlat_to_screen(moved + 10.0, lat).unwrap();
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.input_mut().events.push(button(at, true));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerMoved(at + egui::vec2(50.0, 0.0)));
+    h.step();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Grabbing, "the shape is held");
+    assert_eq!(h.state().session.map().camera.center, camera, "the second press grabbed the shape");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.input_mut().events.push(button(at + egui::vec2(50.0, 0.0), false));
+    h.step();
+    h.step();
+    assert_eq!(rectangle_west(&h, shape), before, "the undone move stays undone");
+}
+
+/// A view that turns the grabbed place away (the globe's far side) ends the drag, and says so.
+#[test]
+fn a_shape_drag_whose_place_is_turned_away_says_so_and_moves_nothing() {
+    let mut h = harness();
+    let (shape, _) = selected_rectangle(&mut h, true);
+    h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+    h.run_steps(2);
+    let map = h.state().session.map();
+    let c = map.to_lonlat(map.camera.center).unwrap();
+    let centre = h.state().lonlat_to_screen(c.x, c.y).unwrap();
+    let (before, mark) = (rectangle_west(&h, shape), h.state().session.notice_mark());
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(button(centre, true));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerMoved(centre + egui::vec2(40.0, 0.0)));
+    h.step();
+    // The far side of the globe faces us.
+    h.state_mut().session.map_mut().camera.center.x += 18_000_000.0;
+    h.run_steps(2);
+    h.input_mut().events.push(button(centre + egui::vec2(40.0, 0.0), false));
+    h.step();
+    h.step();
+    assert_eq!(rectangle_west(&h, shape), before);
+    let said: Vec<_> = h.state().session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.clone()).collect();
+    assert_eq!(said, ["The place grabbed went off the map; the graphic stays where it was."], "said once, by its own branch");
+}
+
+/// Presses on the selected shape and moves 60 px, the button held; the shape's preview is up (the
+/// grabbing cursor), which only a shape drag sets. Returns the point the pointer is at.
+fn hold_shape(h: &mut egui_kittest::Harness<'_, RustGisApp>, centre: egui::Pos2) -> egui::Pos2 {
+    let at = centre + egui::vec2(60.0, 0.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: centre,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.step();
+    h.step();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Grabbing, "the shape is held");
+    at
+}
+
+/// The primary button let go at `at`.
+fn release_primary(h: &mut egui_kittest::Harness<'_, RustGisApp>, at: egui::Pos2) {
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    h.step();
+    h.step();
+}
+
+/// What the grab needs is checked while the shape is held, not only when it is grabbed: a layer
+/// hidden, made transparent or made unselectable meanwhile leaves the shape where it was.
+#[test]
+fn a_shape_held_while_the_map_stops_drawing_or_letting_it_be_picked_stays() {
+    use rustgis_ui_egui::rustgis_engine::map::Layer;
+    let changes: [fn(&mut Layer); 3] = [|l| l.visible = false, |l| l.transparency = 100.0, |l| l.selectable = false];
+    for change in changes {
+        let mut h = harness();
+        let (shape, centre) = selected_rectangle(&mut h, true);
+        let before = rectangle_west(&h, shape);
+        let at = hold_shape(&mut h, centre);
+        change(h.state_mut().session.map_mut().layer_mut(shape.0).unwrap());
+        h.run_steps(2);
+        release_primary(&mut h, at);
+        assert_eq!(rectangle_west(&h, shape), before);
+    }
+}
+
+/// A drag also ends, for egui, when another button is let go first: nothing is moved by that.
+#[test]
+fn letting_go_of_another_button_first_does_not_move_the_held_shape() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let before = rectangle_west(&h, shape);
+    let at = hold_shape(&mut h, centre);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.step();
+    }
+    h.step();
+    assert_eq!(rectangle_west(&h, shape), before, "nothing moved while the primary button is still down");
+    release_primary(&mut h, at);
+    assert_eq!(rectangle_west(&h, shape), before);
+}
+
+/// The window losing focus with the button held ends the drag, moving nothing: the release may
+/// never be seen.
+#[test]
+fn a_shape_held_while_the_window_loses_focus_stays() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let before = rectangle_west(&h, shape);
+    let at = hold_shape(&mut h, centre);
+    h.input_mut().focused = false;
+    h.step();
+    h.input_mut().focused = true;
+    h.step();
+    release_primary(&mut h, at);
+    assert_eq!(rectangle_west(&h, shape), before);
+}
+
+/// The middle button pans the map even from a selected shape: the guide's way round a shape that fills the view.
+#[test]
+fn a_middle_button_drag_on_the_selected_shape_pans_the_map() {
+    let mut h = harness();
+    let (shape, centre) = selected_rectangle(&mut h, true);
+    let (before, camera) = (rectangle_west(&h, shape), h.state().session.map().camera.center);
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Default::default() };
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(button(centre, true));
+    h.step();
+    for i in 1..=3 {
+        h.input_mut().events.push(egui::Event::PointerMoved(centre + egui::vec2(25.0 * i as f32, 0.0)));
+        h.step();
+    }
+    h.input_mut().events.push(button(centre + egui::vec2(75.0, 0.0), false));
+    h.step();
+    h.step();
+    assert_eq!(rectangle_west(&h, shape), before);
+    assert_ne!(h.state().session.map().camera.center, camera, "the map panned");
+}
+
+/// On a projection that draws the world once, a shape across its edge is not drawn as one ring, so it
+/// isn't grabbed as one: a drag far from both of its drawn pieces pans the map.
+#[test]
+fn a_shape_across_the_edge_of_a_world_drawn_once_is_not_grabbed_far_from_where_it_is_drawn() {
+    let mut h = harness();
+    h.step();
+    h.state_mut().run("map.projection", json!({"type": "ESRI:54030"})).unwrap();
+    let r = h.state_mut().run("graphics.add", json!({"shape": "rectangle", "points": [[178.0, 10.0], [182.0, 14.0]]})).unwrap();
+    let at = (r["layer"].as_u64().unwrap() as u32, r["row"].as_u64().unwrap() as usize);
+    h.state_mut().session.map_mut().layer_mut(at.0).unwrap().selection = vec![at.1];
+    h.state_mut().run("map.zoomToExtent", json!({"extent": [-179, -60, 179, 80]})).unwrap();
+    h.run_steps(3);
+    let far = h.state().lonlat_to_screen(0.0, 12.0).unwrap();
+    let (before, camera, mark) = (rectangle_west(&h, at), h.state().session.map().camera.center, h.state().session.notice_mark());
+    drag_map(&mut h, far, far + egui::vec2(60.0, 0.0));
+    assert_eq!(rectangle_west(&h, at), before);
+    assert_ne!(h.state().session.map().camera.center, camera, "the map panned");
+    assert!(h.state().session.notices_since(mark).iter().all(|n| !n.error), "no refusal: nothing was grabbed");
+}
+
+/// A graphic of `shape` at the given longitudes and latitudes (relative to the map's middle), selected.
+fn selected_graphic(h: &mut egui_kittest::Harness<'_, RustGisApp>, shape: &str, around: &[(f64, f64)]) -> (u32, usize) {
+    h.step();
+    let map = h.state().session.map();
+    let c = map.to_lonlat(map.camera.center).unwrap();
+    let points: Vec<_> = around.iter().map(|(x, y)| json!([c.x + x, c.y + y])).collect();
+    let r = h.state_mut().run("graphics.add", json!({"shape": shape, "points": points})).unwrap();
+    let at = (r["layer"].as_u64().unwrap() as u32, r["row"].as_u64().unwrap() as usize);
+    h.state_mut().session.map_mut().layer_mut(at.0).unwrap().selection = vec![at.1];
+    h.run_steps(2);
+    at
+}
+
+/// A point is grabbed within 10 px, wider than a line's 6 px, and not beyond.
+#[test]
+fn a_selected_point_is_grabbed_within_ten_pixels_and_not_beyond() {
+    for (away, moves) in [(8.0, true), (13.0, false)] {
+        let mut h = harness();
+        let at = selected_graphic(&mut h, "point", &[(0.0, 0.0)]);
+        let map = h.state().session.map();
+        let c = map.to_lonlat(map.camera.center).unwrap();
+        let on = h.state().lonlat_to_screen(c.x, c.y).unwrap();
+        let (before, camera) = (point_x(&h, at), h.state().session.map().camera.center);
+        let press = on + egui::vec2(away, 0.0);
+        drag_map(&mut h, press, press + egui::vec2(80.0, 0.0));
+        assert_eq!(point_x(&h, at) != before, moves, "{away} px away");
+        assert_eq!(
+            h.state().session.map().camera.center != camera,
+            !moves,
+            "{away} px away: the map {}",
+            if moves { "stays" } else { "pans" }
+        );
+    }
+}
+
+/// The longitude of the point graphic.
+fn point_x(h: &egui_kittest::Harness<'_, RustGisApp>, (layer, row): (u32, usize)) -> f64 {
+    use rustgis_ui_egui::rustgis_engine::data::Geometry;
+    match h.state().session.map().layer(layer).unwrap().dataset.features.geometry(row) {
+        Some(Geometry::Point(c)) => c.x,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A line is grabbed on itself only: a press in the bend of a V, away from both arms, pans the map.
+#[test]
+fn a_selected_line_is_grabbed_on_itself_and_not_between_its_arms() {
+    use rustgis_ui_egui::rustgis_engine::data::Geometry;
+    let x_of = |h: &egui_kittest::Harness<'_, RustGisApp>, (layer, row): (u32, usize)| match h
+        .state()
+        .session
+        .map()
+        .layer(layer)
+        .unwrap()
+        .dataset
+        .features
+        .geometry(row)
+    {
+        Some(Geometry::Line(p)) => p[0][0].x,
+        other => panic!("{other:?}"),
+    };
+    // (where to press, relative to the middle; whether it grabs)
+    for ((px, py), moves) in [((-5.0, 0.0), true), ((0.0, 6.0), false)] {
+        let mut h = harness();
+        let at = selected_graphic(&mut h, "line", &[(-10.0, 6.0), (0.0, -6.0), (10.0, 6.0)]);
+        let map = h.state().session.map();
+        let c = map.to_lonlat(map.camera.center).unwrap();
+        let press = h.state().lonlat_to_screen(c.x + px, c.y + py).unwrap();
+        let (before, camera) = (x_of(&h, at), h.state().session.map().camera.center);
+        drag_map(&mut h, press, press + egui::vec2(60.0, 0.0));
+        assert_eq!(x_of(&h, at) != before, moves, "press at {px},{py}");
+        assert_eq!(h.state().session.map().camera.center != camera, !moves, "press at {px},{py}");
+    }
+}
+
+/// On the globe a line with a place behind the horizon is grabbed on the runs of places the map shows, not
+/// along a chord drawn across the visible map between the neighbours of the hidden place.
+#[test]
+fn a_line_with_a_place_behind_the_globe_is_not_grabbed_along_a_chord_across_the_map() {
+    // (where to press; whether it grabs): at the first shown place it does; half way along the chord
+    // between the two shown places, far from both, it doesn't.
+    for (half_way, grabs) in [(false, true), (true, false)] {
+        let mut h = harness();
+        h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+        h.run_steps(2);
+        selected_graphic(&mut h, "line", &[(-40.0, -20.0), (170.0, 0.0), (-40.0, 20.0)]);
+        let map = h.state().session.map();
+        let c = map.to_lonlat(map.camera.center).unwrap();
+        let first = h.state().lonlat_to_screen(c.x - 40.0, c.y - 20.0).expect("the first place is shown");
+        let last = h.state().lonlat_to_screen(c.x - 40.0, c.y + 20.0).expect("the last place is shown");
+        assert!(h.state().lonlat_to_screen(c.x + 170.0, c.y).is_none(), "the middle place is behind the globe");
+        assert!((last - first).length() > 60.0, "the two shown places are far apart on the screen");
+        let press = if half_way { first + (last - first) * 0.5 } else { first };
+        let camera = h.state().session.map().camera.center;
+        drag_map(&mut h, press, press + egui::vec2(20.0, 0.0));
+        assert_eq!(
+            h.state().session.map().camera.center == camera,
+            grabs,
+            "press {}",
+            if half_way { "on the chord" } else { "on the first place" }
+        );
+    }
+}
+
+/// A picture is drawn upright between two opposite corners of its extent whatever the map's turn, so it is
+/// grabbed there: where the turned outline lies outside that rectangle nothing is drawn to grab.
+#[test]
+fn a_picture_on_a_turned_map_is_grabbed_where_the_map_draws_it() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    let contains = |poly: &[egui::Pos2], p: egui::Pos2| {
+        let mut inside = false;
+        for (a, b) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+            if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+                inside = !inside;
+            }
+        }
+        inside
+    };
+    for upright in [true, false] {
+        let mut h = harness();
+        h.step();
+        h.state_mut().run("map.setBearing", json!({"bearing": 45.0})).unwrap();
+        let map = h.state().session.map();
+        let c = map.to_lonlat(map.camera.center).unwrap();
+        let r = h
+            .state_mut()
+            .run("graphics.add", json!({"shape": "picture", "image": PNG, "points": [[c.x - 10.0, c.y - 6.0], [c.x + 10.0, c.y + 6.0]]}))
+            .unwrap();
+        let at = (r["layer"].as_u64().unwrap() as u32, r["row"].as_u64().unwrap() as usize);
+        h.state_mut().session.map_mut().layer_mut(at.0).unwrap().selection = vec![at.1];
+        h.run_steps(3);
+        let sc = |lon: f64, lat: f64| h.state().lonlat_to_screen(lon, lat).unwrap();
+        let (nw, ne, se, sw) = (sc(c.x - 10.0, c.y + 6.0), sc(c.x + 10.0, c.y + 6.0), sc(c.x + 10.0, c.y - 6.0), sc(c.x - 10.0, c.y - 6.0));
+        let turned = [nw, ne, se, sw];
+        let drawn = egui::Rect::from_two_pos(nw, se);
+        // Upright: a point near a corner of the drawn rectangle that the turned outline misses. Turned: a
+        // point near a corner of the turned outline that the drawn rectangle misses.
+        let toward = |from: egui::Pos2, to: egui::Pos2| from + (to - from).normalized() * 6.0;
+        let press = if upright {
+            toward(egui::pos2(nw.x, se.y), drawn.center())
+        } else {
+            toward(if drawn.contains(ne) { sw } else { ne }, drawn.center())
+        };
+        if upright {
+            assert!(drawn.contains(press) && !contains(&turned, press), "the point is in the drawn rectangle only");
+        } else {
+            assert!(contains(&turned, press) && !drawn.contains(press), "the point is in the turned outline only");
+        }
+        let camera = h.state().session.map().camera.center;
+        drag_map(&mut h, press, press + egui::vec2(10.0, 0.0));
+        assert_eq!(
+            h.state().session.map().camera.center == camera,
+            upright,
+            "press {}",
+            if upright { "in the drawn rectangle" } else { "outside it" }
+        );
+    }
+}
+
+/// A move the engine refuses is said once, by the run, not again by the drag.
+#[test]
+fn a_shape_move_the_engine_refuses_is_said_once() {
+    let mut h = harness();
+    h.step();
+    // On a world drawn once, a shape carried across its edge is refused.
+    h.state_mut().run("map.projection", json!({"type": "ESRI:54030"})).unwrap();
+    let r = h.state_mut().run("graphics.add", json!({"shape": "rectangle", "points": [[150.0, 10.0], [170.0, 14.0]]})).unwrap();
+    let at = (r["layer"].as_u64().unwrap() as u32, r["row"].as_u64().unwrap() as usize);
+    h.state_mut().session.map_mut().layer_mut(at.0).unwrap().selection = vec![at.1];
+    h.state_mut().run("map.zoomToExtent", json!({"extent": [140, 5, 180, 20]})).unwrap();
+    h.run_steps(3);
+    let grab = h.state().lonlat_to_screen(160.0, 12.0).unwrap();
+    let drop = h.state().lonlat_to_screen(179.0, 12.0).unwrap();
+    let (before, mark) = (rectangle_west(&h, at), h.state().session.notice_mark());
+    drag_map(&mut h, grab, drop);
+    let errors: Vec<_> = h.state().session.notices_since(mark).iter().filter(|n| n.error).collect();
+    assert_eq!(rectangle_west(&h, at), before, "the refused move leaves the shape");
+    assert_eq!(errors.len(), 1, "said once: {errors:?}");
+    assert!(errors[0].text.contains("where the map doesn't show it"), "by the engine's refusal: {errors:?}");
+}
+
 /// The text of the one text graphic selected, if that is what is selected.
 fn selected_text(h: &egui_kittest::Harness<'_, RustGisApp>) -> Option<String> {
     use rustgis_ui_egui::rustgis_engine::map::graphics;

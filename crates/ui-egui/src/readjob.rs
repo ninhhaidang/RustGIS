@@ -449,7 +449,7 @@ fn finish_relay(app: &mut RustGisApp, relay: &rustgis_assistant::relay::Relay, r
     let state = app.session.state();
     relay.finish_archive_read(&mut app.session, result);
     if app.session.state() != state {
-        app.map.cancel_label_drag();
+        app.map.cancel_edit_drags();
     }
 }
 

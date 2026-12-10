@@ -1392,7 +1392,30 @@ distance changes nothing. A move that would put a part of the graphic where the 
 would leave it past 540° of longitude, what a graphic is kept within (where a whole turn is the
 same place, the graphic is first brought back by whole turns). On a world drawn once a move is also
 refused when it would leave a place on the edge of that world, or for a graphic that lies in more
-than one copy of it; a graphic that starts on the edge can still be moved inward. A graphics layer
-that isn't **Selectable** keeps its texts from being picked, moved or edited. Closing the
+than one copy of it; a graphic that starts on the edge can still be moved inward.
+
+Select a graphic of any shape but a text, with nothing else selected on the map, and with the
+Explore or Select tool drag it by the shape to move it: a preview shows where it will land, and it
+is one undo step. It is grabbed inside it (a closed shape) or on its outline, within 6 px (10 px for
+a point), whatever size it is drawn at; a line or a point is grabbed only on itself. A drag that
+starts anywhere else does what it does with that tool (it pans the map with Explore and draws a
+selection box with Select), and so does a drag with Shift or Ctrl held. A selected shape that fills
+the view takes every left-button drag that starts on it: pan then with the middle button. A touch
+never starts the drag, so on a phone a one-finger drag does what it did (it pans with Explore and
+draws a selection box with Select); neither does one while a plugin waits for a box. A move the map
+can't show (see above, or a drop where the map shows no place) is said in the status bar and leaves
+the shape. A shape on a hidden layer, or in a row the map doesn't draw (a filter, the time, the view
+clipping distance), isn't grabbed, and one held while it stops being drawn or selectable is let go;
+so is one held while the selection, the tool, the map or the project changes, or the window loses
+focus, or Esc is pressed, or the place held turns behind the globe (said in the status bar). On a
+projection that draws the world once, a shape across its edge isn't grabbed. On the globe the
+preview slides the shape across the screen; it lands where the move puts it, which can differ in
+size and outline. There a shape is grabbed and previewed by its places joined by straight edges,
+where the map bends a long edge along the globe; a line or a shape with a place behind the globe is
+grabbed on the stretches of it that the map shows (no edge is made across what is hidden), and one
+of them with such a place isn't grabbed inside. A picture is grabbed where the map draws it: the
+upright rectangle between two opposite corners of its extent, as the map draws it on a turned map,
+on the globe or in another projection, whatever it lands as. A graphics layer that isn't **Selectable**
+keeps its texts and shapes from being picked, moved or edited. Closing the
 pane keeps the text selected; double-clicking it or right-clicking it › **Edit Text…** opens the
 pane again. Text sizes go from 2 to 400 points, on the map as on a layout page.
