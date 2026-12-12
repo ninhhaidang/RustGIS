@@ -9,7 +9,9 @@ use rustgis_engine::render::layout::PageInfo;
 use std::sync::{Arc, mpsc};
 
 /// A page to draw. Sent to one long-lived thread: decoded pictures and charts are kept per
-/// thread, and a thread per drawing would decode them again each time.
+/// thread, and a thread per drawing would decode them again each time. The pictures' budget is the
+/// process's, shared with the interface thread's own cache (`rustgis_render`'s `picture::decoded`),
+/// so this thread's pictures don't add another budget beside it.
 struct Job {
     layout: Arc<Layout>,
     copy: PageMaps,
