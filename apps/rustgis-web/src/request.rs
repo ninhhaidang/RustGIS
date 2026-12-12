@@ -100,6 +100,16 @@ pub(crate) fn earthdata_refused(status: u16, carries: bool, answered: &str) -> b
     status == 401 && carries && rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::earthdata::is_data_host(answered)
 }
 
+/// Why a ranged answer isn't read as the range asked for, as on the desktop: a `206` whose
+/// `Content-Range` names other octets than the range asked for ([`cache::other_octets`], #4126).
+/// Cross-origin, the page reads that header only when the server's CORS rules expose it; unread,
+/// the answer is taken as it was before.
+pub(crate) fn other_octets_refused(url: &str, range: Option<(u64, u64)>, status: u16, content_range: Option<&str>) -> Option<String> {
+    use rustgis_ui_egui::rustgis_engine::data::diagnostics::message_with_address;
+    let asked = range.filter(|_| status == 206)?;
+    cache::other_octets(asked, content_range).map(|why| message_with_address(url, &why))
+}
+
 /// How a request treats a redirect, given whether it carries credentials and whether the Earthdata
 /// token is the only one it carries.
 /// - Anonymous: `manual`. Fetch hides the redirect's `Location`, so the opaque answer is refused
@@ -426,5 +436,36 @@ mod tests {
         assert_eq!(sends.get(), 0);
         assert!(finished.get());
         assert!(cache::current_still().is_none());
+    }
+
+    /// A 206 for other octets than the range asked for is refused, as on the desktop (#4126): it
+    /// starts elsewhere, runs past the range, or stops short while the file goes on. The same
+    /// octets, fewer at the file's end, a whole answer (200), no range asked for, or a
+    /// `Content-Range` the page can't read go on as before.
+    #[test]
+    fn a_partial_answer_for_other_octets_is_refused() {
+        let url = "https://example.com/a.tif";
+        for (header, said) in [
+            ("bytes 10-19/100", "the server answered octets 10-19, not the 0-9 asked for"),
+            ("bytes 0-19/100", "the server answered octets 0-19, not the 0-9 asked for"),
+            ("bytes 0-5/100", "the server answered octets 0-5, not the 0-9 asked for"),
+        ] {
+            assert_eq!(
+                other_octets_refused(url, Some((0, 9)), 206, Some(header)).as_deref(),
+                Some(format!("https://example.com/a.tif: {said}").as_str()),
+                "{header}"
+            );
+        }
+        let unchanged = [
+            (Some((0, 9)), 206, Some("bytes 0-9/100")),
+            (Some((0, 9)), 206, Some("bytes 0-5/6")),
+            (Some((0, 9)), 206, None),
+            (Some((0, 9)), 206, Some("bytes */100")),
+            (Some((0, 9)), 200, Some("bytes 10-19/100")),
+            (None, 206, Some("bytes 10-19/100")),
+        ];
+        for (range, status, header) in unchanged {
+            assert_eq!(other_octets_refused(url, range, status, header), None, "{range:?} {status} {header:?}");
+        }
     }
 }

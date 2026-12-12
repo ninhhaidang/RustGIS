@@ -1640,6 +1640,30 @@ pub fn range_len(a: u64, b: u64) -> Option<u64> {
     b.checked_sub(a)?.checked_add(1)
 }
 
+/// The octets a `Content-Range` header says an answer holds, and the file's length when it gives
+/// one (`bytes 200-299/1000`: 200, 299 and 1000); none when it can't be read (`bytes */1000`,
+/// another unit).
+fn content_range_span(header: &str) -> Option<(u64, u64, Option<u64>)> {
+    let header = header.trim();
+    let rest = header.get(..5).filter(|unit| unit.eq_ignore_ascii_case("bytes")).and(header.get(5..))?.trim_start();
+    let (span, total) = match rest.split_once('/') {
+        Some((span, total)) => (span, total.trim().parse().ok()),
+        None => (rest, None),
+    };
+    let (a, b) = span.split_once('-')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?, total))
+}
+
+/// Why a `206 Partial Content` for the octets `a..=b` isn't them: its `Content-Range` starts at
+/// another octet, runs past `b`, is inverted, or stops before `b` while the file goes on past it.
+/// It may stop sooner at the file's end, or when it doesn't give the file's length (`/*`). No
+/// header, or one that can't be read, says nothing against it.
+pub fn other_octets((a, b): (u64, u64), content_range: Option<&str>) -> Option<String> {
+    let (from, to, total) = content_range.and_then(content_range_span)?;
+    let short = to < b && total.is_some_and(|len| to.saturating_add(1) < len);
+    (from != a || to > b || to < from || short).then(|| format!("the server answered octets {from}-{to}, not the {a}-{b} asked for"))
+}
+
 /// Splits an address into the address to fetch and the byte range it asks for, if any.
 pub fn split_range(url: &str) -> (&str, Option<(u64, u64)>) {
     match url.rsplit_once(RANGE) {
@@ -4171,14 +4195,6 @@ mod native {
         len.trim().parse::<u64>().ok().filter(|len| *len > 0)
     }
 
-    /// The octets a `Content-Range` header says an answer holds (`bytes 200-299/1000`: 200 and
-    /// 299); none when it can't be read.
-    pub(super) fn content_range_span(header: &str) -> Option<(u64, u64)> {
-        let span = header.trim().strip_prefix("bytes")?.trim_start().split('/').next()?;
-        let (a, b) = span.split_once('-')?;
-        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
-    }
-
     /// The sign-ins' tokens a hop to `at` carries, as (header, value, whether a refusal must be
     /// status-only): none for a `bare` request (signed for S3, or read anonymously, as a plugin's
     /// `host.fetch` is), at any hop.
@@ -4468,11 +4484,9 @@ mod native {
             }
             // A range answered (206) with other octets than asked for: never read as the range. An
             // answer may end sooner (the file's end), never start elsewhere or run past the range.
-            if let Some((a, b)) = range.filter(|_| !whole)
-                && let Some((from, to)) = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(content_range_span)
-                && (from != a || to > b)
+            if let Some(asked) = range.filter(|_| !whole)
+                && let Some(why) = super::other_octets(asked, resp.headers().get("content-range").and_then(|v| v.to_str().ok()))
             {
-                let why = format!("the server answered octets {from}-{to}, not the {a}-{b} asked for");
                 return Err(rustgis_data::diagnostics::message_with_address(url, &why).into());
             }
             let mut buf = Vec::new();
@@ -7276,6 +7290,82 @@ Connection: close
         for unknown in ["bytes 0-0/*", "bytes 0-0/0", "bytes 0-0", "bytes 0-0/-5", ""] {
             assert_eq!(native::content_range_total(unknown), None, "{unknown}");
         }
+    }
+
+    /// A 206's `Content-Range` against the octets asked for (#4126): another first octet, a span
+    /// past the last, an inverted one, or one stopping short while the file goes on is named; the
+    /// same span, or one ending at the file's end or with its length unknown, isn't. No header,
+    /// or one that can't be read (`*`, another unit), says nothing against it.
+    #[test]
+    fn a_partial_answer_for_other_octets_is_named() {
+        let asked = (0, 9);
+        assert_eq!(
+            super::other_octets(asked, Some("bytes 10-19/100")).as_deref(),
+            Some("the server answered octets 10-19, not the 0-9 asked for")
+        );
+        assert_eq!(
+            super::other_octets(asked, Some("bytes 0-19/100")).as_deref(),
+            Some("the server answered octets 0-19, not the 0-9 asked for")
+        );
+        assert_eq!(
+            super::other_octets((88, 175), Some(" bytes 0-87/176 ")).as_deref(),
+            Some("the server answered octets 0-87, not the 88-175 asked for")
+        );
+        assert_eq!(
+            super::other_octets(asked, Some("bytes 0-5/100")).as_deref(),
+            Some("the server answered octets 0-5, not the 0-9 asked for")
+        );
+        assert_eq!(
+            super::other_octets((9, 20), Some("bytes 9-0/100")).as_deref(),
+            Some("the server answered octets 9-0, not the 9-20 asked for")
+        );
+        assert_eq!(
+            super::other_octets(asked, Some("Bytes 10-19/100")).as_deref(),
+            Some("the server answered octets 10-19, not the 0-9 asked for")
+        );
+        for same in [
+            "bytes 0-9/100",
+            "BYTES 0-9/100",
+            "bytes 0-9/*",
+            "bytes 0-5/6",
+            "bytes 0-5/*",
+            "bytes 0-5",
+            "bytes */100",
+            "items 0-9/100",
+            "bytes 0-x/100",
+            "",
+        ] {
+            assert_eq!(super::other_octets(asked, Some(same)), None, "{same}");
+        }
+        assert_eq!(super::other_octets(asked, None), None);
+    }
+
+    /// On the desktop too, a 206 that stops before the range asked for while the file goes on is
+    /// refused, the octets it holds named (#4126); one that stops at the file's end is read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_partial_answer_stopping_short_is_refused() {
+        let _turn = turn();
+        let agent = native::agent();
+        let base = serve(vec![
+            "HTTP/1.1 206 Partial Content
+Content-Range: bytes 0-5/100
+Content-Length: 6
+Connection: close
+
+012345"
+                .into(),
+            "HTTP/1.1 206 Partial Content
+Content-Range: bytes 0-5/6
+Content-Length: 6
+Connection: close
+
+012345"
+                .into(),
+        ]);
+        let f = native::get_detailed(&agent, &format!("{base}/f.bin{RANGE}0-9")).unwrap_err();
+        assert!(f.message.ends_with("the server answered octets 0-5, not the 0-9 asked for"), "{}", f.message);
+        assert_eq!(native::get_detailed(&agent, &format!("{base}/f.bin{RANGE}0-9")).unwrap(), b"012345");
     }
 
     /// A range from the start answered whole (200) is read one byte past the range, no further
