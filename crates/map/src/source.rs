@@ -3132,6 +3132,18 @@ impl SourceLayer {
     pub fn sampled_narrowed(&self) -> Option<Applied> {
         self.window.as_ref().and_then(|w| w.narrowed)
     }
+
+    /// Whether every row of `features` matches `query` (on a layer of `fields`): they are the rows
+    /// the view read installed, unchanged (the same allocation, which any edit or replacement
+    /// changes, such as a whole-source read put in their place), and its source applied all of
+    /// that query exactly as it read ([`Applied::Exactly`]), so the layer needn't apply it again. A
+    /// query changed since is read again ([`SourceLayer::set_query`]), so the view's rows are for
+    /// the query the source has.
+    pub fn read_exactly(&self, features: &rustgis_data::Features, query: &str, fields: &[rustgis_data::Field]) -> bool {
+        self.area_features.as_ref().is_some_and(|key| Weak::ptr_eq(key, &features.allocation_key()))
+            && self.window.as_ref().is_some_and(|w| w.narrowed == Some(Applied::Exactly))
+            && self.query.as_ref().is_some_and(|q| q.text == query.trim() && q.fields == fields)
+    }
 }
 
 /// Checks a count that a provider can independently verify before trusting its metadata.

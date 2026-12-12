@@ -2409,14 +2409,24 @@ impl Layer {
     }
 
     /// Which rows of `dataset` (this layer's features, or the whole source it streams) its
-    /// definition query keeps. `None` when it has no query, or one that doesn't read: every feature
-    /// is drawn then.
+    /// definition query keeps. `None` when it has no query, one that doesn't read, or a view whose
+    /// source applied all of it exactly ([`source::SourceLayer::read_exactly`]): every feature is
+    /// drawn then.
     pub fn query_rows(&self, dataset: &Dataset) -> Option<Vec<bool>> {
         self.query_rows_with(dataset, &rustgis_data::query::Env::default())
     }
 
     /// Applies the definition query in the supplied drawing context.
     pub fn query_rows_with(&self, dataset: &Dataset, env: &rustgis_data::query::Env) -> Option<Vec<bool>> {
+        // The view of a source that applied the whole query exactly holds only its matches: not
+        // evaluated again on each row, nor compiled again on each frame (a series page's query is,
+        // as the page drawn may not be the one read).
+        if let Some(source) = self.source.as_ref().filter(|_| std::ptr::eq(dataset, &self.dataset))
+            && let Some(text) = self.definition_query.as_deref().filter(|q| !rustgis_data::query::reads_series_page(q))
+            && source.read_exactly(&dataset.features, text, &dataset.fields)
+        {
+            return None;
+        }
         let query = rustgis_data::rows::Query::compile(self.definition_query.as_deref(), dataset).ok()?;
         if !query.is_filtered() {
             return None;
@@ -6307,6 +6317,53 @@ mod tests {
             assert!(shown.iter().all(|w| *w == Value::Int(week)), "week {week}: {shown:?}");
             let src = l.source.as_ref().unwrap();
             assert_eq!((src.sampled(), src.sampled_matches()), (Some((50, 100)), true));
+        }
+    }
+
+    /// The view of a source that applied the whole query exactly isn't filtered again on the frame
+    /// (each of its rows matches), one that applied it in part or rechecks it is, and so is one
+    /// read with another query. The source here keeps every row, whatever it says it applied, so
+    /// which rows show tells whether the layer applied the query again.
+    #[test]
+    fn only_a_view_its_source_applied_the_query_to_exactly_is_not_filtered_again() {
+        struct Keeps(Box<dyn rustgis_data::source::FeatureSource>, Applied);
+        impl rustgis_data::source::FeatureSource for Keeps {
+            fn info(&self) -> &rustgis_data::source::SourceInfo {
+                self.0.info()
+            }
+            fn read(&self, req: &rustgis_data::source::Request) -> rustgis_data::Result<rustgis_data::source::Batch> {
+                self.0.read(req)
+            }
+            fn narrowed(&self, _: &rustgis_data::query::Expr, _: &[Field]) -> Option<rustgis_data::source::Narrowed> {
+                let bytes = self.0.read(&rustgis_data::source::Request::all()).ok()?;
+                let mut ds = Dataset::new("weeks", GeometryType::Point, vec![Field::new("week", FieldType::Integer)]);
+                ds.features = bytes.features.into();
+                let source = rustgis_data::source::open_bytes("kept.fgb", rustgis_data::source::fgb::write(&ds).ok()?, None).ok()?;
+                Some(rustgis_data::source::Narrowed { source, applied: self.1 })
+            }
+        }
+        let mut ds = Dataset::new("weeks", GeometryType::Point, vec![Field::new("week", FieldType::Integer)]);
+        for i in 0..8 {
+            ds.push(Some(Geometry::Point(Coord::new(f64::from(i) * 0.01, 0.0))), vec![Value::Int(i64::from(i % 4))]);
+        }
+        let bytes = std::sync::Arc::new(rustgis_data::source::fgb::write(&ds).unwrap());
+        let view = Extent::new(-1.0, -1.0, 5.0, 1.0);
+        for (applied, shown) in [(Applied::Exactly, 8), (Applied::Rechecked, 2), (Applied::Part, 2)] {
+            let handle = rustgis_data::source::open_shared("weeks.fgb", bytes.clone(), None).unwrap();
+            let src = source::SourceLayer::from_bytes("weeks.fgb", bytes.clone(), None, Box::new(Keeps(handle, applied)));
+            let mut l = Layer::new_streamed(1, src);
+            l.definition_query = Some("week = 1".into());
+            l.sync_source(&view, true);
+            let visible = l.visible_rows();
+            assert_eq!((l.dataset.features.len(), visible.iter().filter(|v| **v).count()), (8, shown), "{applied:?}");
+            assert_eq!(l.drawn_rows(1.0).iter().filter(|v| **v).count(), shown, "{applied:?}");
+            // Other rows in their place (a whole-source read, as a web share makes): filtered.
+            let mut copy = l.clone();
+            copy.dataset.features = ds.features.clone();
+            assert_eq!(copy.visible_rows().iter().filter(|v| **v).count(), 2, "{applied:?}: replaced rows");
+            // Another query, not yet read: the rows read for the last one are filtered by it.
+            l.definition_query = Some("week = 2".into());
+            assert_eq!(l.visible_rows().iter().filter(|v| **v).count(), 2, "{applied:?}");
         }
     }
 
