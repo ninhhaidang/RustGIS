@@ -1,25 +1,37 @@
 name: Python package
 
-# The `rustgis` package on PyPI (apps/rustgis-python): tested on every push to main and on pull
-# requests that change it (see below); wheels for every platform built on each published release, attached to it and
-# uploaded to PyPI with trusted publishing (the `pypi` environment, no token). The package's
-# version is the workspace's, so each release's wheels carry its tag's version.
+# The `rustgis` package on PyPI (apps/rustgis-python): tested on Linux when pushes to main or pull
+# requests change the package or Cargo manifests, on every platform nightly (nightly.yml), and for
+# every published release (wheels built, attached and uploaded to PyPI with trusted publishing).
+# The package's version is the workspace's, so each release's wheels carry its tag's version.
 #
-# Pull requests test on Linux, and only when they change the package, a Cargo manifest or this
-# workflow (CI's lint job compiles the bindings on every pull request; main tests every change).
-# macOS and Windows test on main, by hand and for releases, and for a pull request labelled
-# `ci:macos`, `ci:windows` or `ci:full`, which also tests it whatever it changes (adding the label
-# runs that platform straight away, in ci-label.yml; later pushes include it here).
+# Pull requests test on Linux only when they change the package, a Cargo manifest or this workflow
+# (CI's lint job compiles the bindings on every pull request touching crates; nightly.yml tests the
+# full 4-platform / 3-Python matrix and sdist daily). macOS and Windows test nightly, by hand and
+# for releases, and for a pull request labelled `ci:macos`, `ci:windows` or `ci:full` (adding the
+# label runs that platform straight away in ci-label.yml; later pushes include it here).
 
 on:
   push:
     branches: [main]
+    paths:
+      - "apps/rustgis-python/**"
+      - "Cargo.toml"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - "LICENSE"
+      - "THIRD-PARTY-LICENSES.txt"
+      - ".github/workflows/python.yml"
+      - ".github/workflows/test-python.yml"
+      - ".github/scripts/platforms.sh"
   pull_request:
     paths:
       - "apps/rustgis-python/**"
-      - "crates/**"
       - "Cargo.toml"
+      - "**/Cargo.toml"
       - "Cargo.lock"
+      - "LICENSE"
+      - "THIRD-PARTY-LICENSES.txt"
       - ".github/workflows/python.yml"
       - ".github/workflows/test-python.yml"
       - ".github/scripts/platforms.sh"
@@ -163,6 +175,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          shared-key: sdist
           # Only main saves the cache (see test-rust.yml).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The Python package ships a copy of the license (pyproject.toml's license-files can't

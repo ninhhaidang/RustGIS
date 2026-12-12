@@ -1,14 +1,13 @@
 name: Rust tests
 
 # The workspace's tests (or those of the `packages` given) and layering check on each runner in `os`
-# (a JSON list), for CI and CI on label, and the release build of the apps as well for the nightly
-# run.
+# (a JSON list), for CI, CI on label and Nightly, plus the release build of the apps for Nightly
+# and `ci:full`.
 #
-# Linux, the merge queue's critical path, builds the tests once (`linux`) and, when there are many,
-# runs them in slices on two to four runners (`linux-shard`), as the build can't be split but the
-# tests can: the runners' four cores are busy throughout. A few thousand tests run in `linux`
-# itself, where they save the archive's upload and download. macOS and Windows build and test in
-# one job each (`test`).
+# Linux runs the tests in-place in a single job (`linux`) without sharding: under concurrent PR and
+# merge-queue load, sharding across 2-4 runners added a second queue hop, 1.8 GB artifact upload
+# and 4x download/unpack overhead, and saturated the repository's runner pool. macOS and Windows
+# each run in one job (`test`) on Nightly, releases, manual runs, and `ci:macos`/`ci:windows`/`ci:full`.
 #
 # The tests run under cargo-nextest, which runs a test that fails again, up to twice (the `ci`
 # profile in .config/nextest.toml). A test that passes on a retry is flaky: it is listed in the
@@ -34,6 +33,21 @@ on:
         required: false
         type: string
         default: --workspace
+      programs:
+        description: Run the GDAL and DuckDB second test pass when rustgis-data or rustgis-engine is tested
+        required: false
+        type: boolean
+        default: true
+      overlay:
+        description: Run the GEOS generated polygon overlay comparison when rustgis-analysis is tested
+        required: false
+        type: boolean
+        default: true
+      test-filter:
+        description: Optional cargo-nextest filter expression (-E) to skip nightly-only slow suites on PRs
+        required: false
+        type: string
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -53,7 +67,7 @@ jobs:
     env:
       RUSTFLAGS: ${{ startsWith(matrix.os, 'windows') && '-D warnings -C target-feature=+crt-static' || '-D warnings' }}
       # Omit debug info in CI test builds (as lint, wasm, and schema already do): speeds up
-      # codegen and linking of the 48 test binaries and shrinks the cross-platform Rust caches.
+      # codegen and linking of the test binaries and shrinks the cross-platform Rust caches.
       CARGO_PROFILE_DEV_DEBUG: 0
     strategy:
       fail-fast: false
@@ -71,12 +85,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: inputs.packages != 'none'
         with:
-          # Pull requests restore main's cache but don't save their own: saving takes minutes on
-          # Windows, and pull request caches crowd main's out of the repository's cache space. A
-          # run with the release build (the nightly, `ci:full`) restores it too and saves nothing:
-          # its own cache would hold the release build as well, and one used once a night is
-          # evicted before the next.
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.release-build }}
+          # Pull requests restore main's cache without saving their own. Because macOS and Windows
+          # run on Nightly (with `release-build: true`) rather than every push to main, Nightly
+          # saves the dev-test cache while `Build release apps` writes to a separate target dir
+          # so release artifacts don't bloat the cache.
+          save-if: ${{ github.ref == 'refs/heads/main' && (!inputs.release-build || github.workflow == 'Nightly') }}
       # Nextest's own checksums are verified by the action, as for the tools the other workflows
       # install; the version is pinned.
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
@@ -87,14 +100,37 @@ jobs:
         if: inputs.packages != 'none'
         shell: bash
         run: rm -f target/nextest/ci/junit.xml
-      # PACKAGES is several words, so it is left unquoted. A pull request that changes only a
-      # package with no tests runs none (`--no-tests=warn`).
+      # Exclude `rustgis-python` from Rust nextest runs: it has no Rust #[test]s (its bindings are
+      # checked by Clippy and tested by pytest in python.yml / nightly.yml).
       - name: Tests
         if: inputs.packages != 'none'
         shell: bash
         env:
           PACKAGES: ${{ inputs.packages }}
-        run: cargo nextest run $PACKAGES --locked --profile ci --no-tests=warn
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          set -euo pipefail
+          if [ "$PACKAGES" = --workspace ]; then
+            pkg_args=(--workspace --exclude rustgis-python)
+          else
+            read -r -a raw <<<"$PACKAGES"
+            pkg_args=()
+            i=0
+            while [ "$i" -lt "${#raw[@]}" ]; do
+              if [ "${raw[$i]}" = -p ] && [ $((i + 1)) -lt "${#raw[@]}" ] && [ "${raw[$((i + 1))]}" = rustgis-python ]; then
+                i=$((i + 2))
+                continue
+              fi
+              pkg_args+=("${raw[$i]}")
+              i=$((i + 1))
+            done
+          fi
+          [ "${#pkg_args[@]}" -gt 0 ] || exit 0
+          filter_args=()
+          if [ -n "$TEST_FILTER" ]; then
+            filter_args=(-E "$TEST_FILTER")
+          fi
+          cargo nextest run "${pkg_args[@]}" "${filter_args[@]}" --locked --profile ci --no-tests=warn
       - name: Flaky tests
         id: flaky
         if: ${{ !cancelled() && inputs.packages != 'none' }}
@@ -125,14 +161,14 @@ jobs:
       - name: Layering check
         if: inputs.packages != 'none'
         run: cargo xtask layers
+      # Separate CARGO_TARGET_DIR so release build artifacts aren't swept into the dev-test cache.
       - name: Build release apps
         if: inputs.release-build
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/release-target
         run: cargo build --release --locked -p rustgis -p rustgis-cli
 
-  # Linux: builds the tests, and either runs them here or archives them for `linux-shard`. A job's
-  # outputs are only ready when it ends, so when the shards run them, everything after the upload
-  # here delays them: keep that quick (about 30 s). The release build is its own job,
-  # `linux-release`, beside them.
+  # Linux: builds and runs the tests in one job with clang + mold.
   linux:
     name: Test (ubuntu-latest)
     if: contains(fromJSON(inputs.os), 'ubuntu-latest')
@@ -141,12 +177,9 @@ jobs:
     env:
       RUSTFLAGS: -D warnings -C linker=clang -C link-arg=-fuse-ld=mold
       CARGO_PROFILE_DEV_DEBUG: 0
-      # The tests that run GDAL and DuckDB, after the others (not nightly, nor without rustgis-data
-      # or rustgis-engine).
-      PROGRAMS: ${{ github.workflow != 'Nightly' && (inputs.packages == '--workspace' || contains(format('{0} ', inputs.packages), '-p rustgis-data ') || contains(format('{0} ', inputs.packages), '-p rustgis-engine ')) }}
-    outputs:
-      shards: ${{ steps.build.outputs.shards }}
-      programs: ${{ env.PROGRAMS }}
+      # The tests that run GDAL and DuckDB, after the others (including Nightly, and on PRs when
+      # `preflight` saw GDAL/DuckDB/reload paths change).
+      PROGRAMS: ${{ inputs.programs && (inputs.packages == '--workspace' || contains(format('{0} ', inputs.packages), '-p rustgis-data ') || contains(format('{0} ', inputs.packages), '-p rustgis-engine ')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -159,62 +192,54 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: inputs.packages != 'none'
         with:
-          # As in `test` above; the shards restore no cache and save none. The key names the job:
-          # `test` keeps the one Linux had as part of `test`, rather than adding a second.
+          # Keep the `test` shared key so Linux PRs and main share one cache entry.
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.release-build }}
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
         if: inputs.packages != 'none'
         with:
           tool: cargo-nextest@0.9.151
-      # One shard per 3,500 tests, up to four: the whole workspace (about 15,500) gets four.
-      # Below two, the tests run here: a shard's archive download and unpacking (1.8 GB for the
-      # workspace, one to two minutes) would cost more than it saves. The archive holds the test
-      # binaries, the programs the integration tests run and the build scripts' output; the shards
-      # check out the same commit at the same path, so the paths compiled into the tests hold.
-      - name: Build the tests
-        id: build
+      # A pull request that changes only a package with no Rust tests runs none (`--no-tests=warn`).
+      # The restored cache may hold an earlier run's report. Exclude `rustgis-python` because it has
+      # no Rust #[test]s (Clippy checks it in `lint`, pytest tests it in python.yml / nightly.yml).
+      - name: Tests
+        id: tests
         if: inputs.packages != 'none'
         env:
           PACKAGES: ${{ inputs.packages }}
-          TESTS_PER_SHARD: 3500
-          MAX_SHARDS: 4
+          TEST_FILTER: ${{ inputs.test-filter }}
         run: |
           set -euo pipefail
-          count="$(cargo nextest list $PACKAGES --locked --message-format json \
-            | jq '[."rust-suites"[].testcases[] | select(."filter-match".status == "matches")] | length')"
-          shards=$(( count / TESTS_PER_SHARD ))
-          [ "$shards" -le "$MAX_SHARDS" ] || shards=$MAX_SHARDS
-          if [ "$shards" -lt 2 ]; then
-            echo "shards=[]" >> "$GITHUB_OUTPUT"
-            echo "$count tests, run in this job." | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f target/nextest/ci/junit.xml target/nextest/ci/junit-first.xml
+          if [ "$PACKAGES" = --workspace ]; then
+            pkg_args=(--workspace --exclude rustgis-python)
           else
-            cargo nextest archive $PACKAGES --locked --archive-file "$RUNNER_TEMP/tests.tar.zst"
-            echo "shards=$(jq -cn --argjson n "$shards" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
-            size="$(du -h "$RUNNER_TEMP/tests.tar.zst" | cut -f1)"
-            echo "$count tests in $shards shards; archive $size." | tee -a "$GITHUB_STEP_SUMMARY"
+            read -r -a raw <<<"$PACKAGES"
+            pkg_args=()
+            i=0
+            while [ "$i" -lt "${#raw[@]}" ]; do
+              if [ "${raw[$i]}" = -p ] && [ $((i + 1)) -lt "${#raw[@]}" ] && [ "${raw[$((i + 1))]}" = rustgis-python ]; then
+                i=$((i + 2))
+                continue
+              fi
+              pkg_args+=("${raw[$i]}")
+              i=$((i + 1))
+            done
           fi
-      # Already compressed by zstd, so stored as it is.
-      - name: Keep the tests for the shards
-        if: steps.build.outputs.shards != '[]' && steps.build.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: rust-tests-linux
-          path: ${{ runner.temp }}/tests.tar.zst
-          compression-level: 0
-          retention-days: 1
-      # A pull request that changes only a package with no tests runs none (`--no-tests=warn`).
-      # The restored cache may hold an earlier run's report.
-      - name: Tests
-        if: steps.build.outputs.shards == '[]'
-        env:
-          PACKAGES: ${{ inputs.packages }}
-        run: |
-          rm -f target/nextest/ci/junit.xml
-          cargo nextest run $PACKAGES --locked --profile ci --no-tests=warn
+          if [ "${#pkg_args[@]}" -eq 0 ]; then
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ran=true" >> "$GITHUB_OUTPUT"
+          echo "pkg_args=${pkg_args[*]}" >> "$GITHUB_OUTPUT"
+          filter_args=()
+          if [ -n "$TEST_FILTER" ]; then
+            filter_args=(-E "$TEST_FILTER")
+          fi
+          cargo nextest run "${pkg_args[@]}" "${filter_args[@]}" --locked --profile ci --no-tests=warn
       - name: Flaky tests
         id: flaky
-        if: ${{ !cancelled() && steps.build.outputs.shards == '[]' }}
+        if: ${{ !cancelled() && steps.tests.outputs.ran == 'true' }}
         run: .github/scripts/flaky-report.sh target/nextest/ci/junit.xml ubuntu-latest ubuntu-latest
       - name: Keep the flaky tests' names
         if: ${{ !cancelled() && steps.flaky.outputs.found == 'true' && github.event_name == 'push' }}
@@ -232,18 +257,19 @@ jobs:
       - name: Layering check
         if: inputs.packages != 'none'
         run: cargo xtask layers
-      # Last, so a disagreement here doesn't skip the doctests or layering check.
+      # Last before GDAL/DuckDB, so a disagreement here doesn't skip the doctests or layering check.
+      # Nightly runs its own dedicated 256-case fresh-seed `overlay` job.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: github.workflow != 'Nightly' && (inputs.packages == '--workspace' || contains(format('{0} ', inputs.packages), '-p rustgis-analysis '))
+        if: inputs.overlay && github.workflow != 'Nightly' && (inputs.packages == '--workspace' || contains(format('{0} ', inputs.packages), '-p rustgis-analysis '))
       - name: Compare generated polygon overlays with GEOS
-        if: github.workflow != 'Nightly' && (inputs.packages == '--workspace' || contains(format('{0} ', inputs.packages), '-p rustgis-analysis '))
+        if: inputs.overlay && github.workflow != 'Nightly' && (inputs.packages == '--workspace' || contains(format('{0} ', inputs.packages), '-p rustgis-analysis '))
         id: overlay
         env:
-          PACKAGES: ${{ inputs.packages }}
+          PKG_ARGS: ${{ steps.tests.outputs.pkg_args || inputs.packages }}
         run: |
           set -euo pipefail
           # Use the test binary already built by nextest with these workspace features.
-          cargo nextest list $PACKAGES --locked --list-type binaries-only --message-format json > "$RUNNER_TEMP/test-binaries.json"
+          cargo nextest list $PKG_ARGS --locked --list-type binaries-only --message-format json > "$RUNNER_TEMP/test-binaries.json"
           runner="$(jq -er '."rust-binaries"["rustgis-analysis::reference"]["binary-path"]' "$RUNNER_TEMP/test-binaries.json")"
           time uv run crates/analysis/tests/reference/generate.py --overlay "$runner" --findings "$RUNNER_TEMP/overlay-findings"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -274,20 +300,20 @@ jobs:
           # with the tests between the build and this step) already matched.
           sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
           cargo xtask memory --cli target/debug/rustgis-cli
-      # Last in the job, when the tests ran here, so the tests above, doctests, overlay comparison
-      # and peak memory all run without GDAL or DuckDB on PATH (matching a user without them).
+      # Last in the job, so the tests above, doctests, overlay comparison and peak memory all run
+      # without GDAL or DuckDB on PATH (matching a user without them).
       - name: Install GDAL and DuckDB
-        if: steps.build.outputs.shards == '[]' && env.PROGRAMS == 'true'
+        if: env.PROGRAMS == 'true' && steps.tests.outputs.ran == 'true'
         run: .github/scripts/install-gdal-duckdb.sh
       - name: GDAL and DuckDB
         id: gdal_duckdb
-        if: steps.build.outputs.shards == '[]' && env.PROGRAMS == 'true'
+        if: env.PROGRAMS == 'true' && steps.tests.outputs.ran == 'true'
         env:
-          PACKAGES: ${{ inputs.packages }}
+          PKG_ARGS: ${{ steps.tests.outputs.pkg_args || inputs.packages }}
           EVENT: ${{ github.event_name }}
           RUSTGIS_REQUIRE_GDAL: "1"
           RUSTGIS_REQUIRE_DUCKDB: "1"
-        run: .github/scripts/gdal-duckdb-tests.sh $PACKAGES --locked
+        run: .github/scripts/gdal-duckdb-tests.sh $PKG_ARGS --locked
       - name: Flaky tests (GDAL and DuckDB)
         id: flaky_programs
         if: ${{ !cancelled() && steps.gdal_duckdb.outcome != 'skipped' }}
@@ -303,95 +329,10 @@ jobs:
       # set how long the tests take, and the merge queue waits for them. Both runs' reports, as the
       # tests that need GDAL or DuckDB do their work only in the second (slow-tests.sh).
       - name: Slow tests
-        if: ${{ !cancelled() && inputs.packages != 'none' && steps.build.outputs.shards == '[]' }}
+        if: ${{ !cancelled() && steps.tests.outputs.ran == 'true' }}
         run: .github/scripts/slow-tests.sh 5 target/nextest/ci/junit-first.xml target/nextest/ci/junit.xml
 
-  # One slice of the tests `linux` built (`--partition slice`: round-robin over every test, so the
-  # numbered parts of a long test land on different shards), then the same slice of the GDAL and
-  # DuckDB tests. Installs no Rust toolchain and restores no cache: nextest runs the archived
-  # binaries, with the runner image's own `cargo` only to start it.
-  linux-shard:
-    name: Test (ubuntu-latest, ${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: linux
-    # On the archive, not on `linux` passing: a later check failing there (doctests, layering,
-    # memory) still lets the tests run and report. Without an archive, `shards` is empty.
-    if: ${{ !cancelled() && needs.linux.outputs.shards != '[]' && needs.linux.outputs.shards != '' }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.linux.outputs.shards) }}
-    env:
-      SHARD: ${{ matrix.shard }}
-      # The archive's own metadata, unpacked where `linux` built it.
-      FROM_ARCHIVE: >-
-        --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
-        --cargo-metadata target/nextest/cargo-metadata.json
-        --binaries-metadata target/nextest/binaries-metadata.json
-    steps:
-      # The tests read fixtures from the checkout.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
-        with:
-          tool: cargo-nextest@0.9.151
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: rust-tests-linux
-          path: ${{ runner.temp }}
-      # Into target/, where `linux` built them, so that paths compiled into the tests
-      # (`env!("CARGO_BIN_EXE_…")`) hold.
-      - name: Unpack the tests
-        run: |
-          tar --zstd -xf "$RUNNER_TEMP/tests.tar.zst" -C "$GITHUB_WORKSPACE"
-          rm "$RUNNER_TEMP/tests.tar.zst"
-      # FROM_ARCHIVE is several words, so it is left unquoted.
-      - name: Tests
-        run: cargo nextest run --profile ci --no-tests=warn $FROM_ARCHIVE
-      - name: Flaky tests
-        id: flaky
-        if: ${{ !cancelled() }}
-        run: .github/scripts/flaky-report.sh target/nextest/ci/junit.xml "ubuntu-latest-shard$SHARD" "ubuntu-latest, shard $SHARD"
-      # ci.yml's `flaky` job names the runner without the `-shard<n>`.
-      - name: Keep the flaky tests' names
-        if: ${{ !cancelled() && steps.flaky.outputs.found == 'true' && github.event_name == 'push' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: flaky-ubuntu-latest-shard${{ matrix.shard }}
-          path: flaky-ubuntu-latest-shard${{ matrix.shard }}.txt
-          retention-days: 1
-      # After the tests above, so they run without GDAL or DuckDB on PATH.
-      - name: Install GDAL and DuckDB
-        if: needs.linux.outputs.programs == 'true'
-        run: .github/scripts/install-gdal-duckdb.sh
-      - name: GDAL and DuckDB
-        id: gdal_duckdb
-        if: needs.linux.outputs.programs == 'true'
-        env:
-          EVENT: ${{ github.event_name }}
-          RUSTGIS_REQUIRE_GDAL: "1"
-          RUSTGIS_REQUIRE_DUCKDB: "1"
-        run: .github/scripts/gdal-duckdb-tests.sh $FROM_ARCHIVE
-      - name: Flaky tests (GDAL and DuckDB)
-        id: flaky_programs
-        if: ${{ !cancelled() && steps.gdal_duckdb.outcome != 'skipped' }}
-        run: .github/scripts/flaky-report.sh target/nextest/ci/junit.xml "programs-shard$SHARD" "GDAL and DuckDB, shard $SHARD"
-      - name: Keep the GDAL and DuckDB flaky tests' names
-        if: ${{ !cancelled() && steps.flaky_programs.outputs.found == 'true' && github.event_name == 'push' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: flaky-programs-shard${{ matrix.shard }}
-          path: flaky-programs-shard${{ matrix.shard }}.txt
-          retention-days: 1
-      # A warning for each test that took 5 s or longer, so the slowest don't grow unnoticed: they
-      # set how long the tests take, and the merge queue waits for them. Both runs' reports, as the
-      # tests that need GDAL or DuckDB do their work only in the second (slow-tests.sh).
-      - name: Slow tests
-        if: ${{ !cancelled() }}
-        run: .github/scripts/slow-tests.sh 5 target/nextest/ci/junit-first.xml target/nextest/ci/junit.xml
-
-  # The release apps (nightly and `ci:full`), beside the Linux tests rather than ahead of the shards.
+  # The release apps (nightly and `ci:full`), beside the Linux tests.
   linux-release:
     name: Release build (ubuntu-latest)
     if: inputs.release-build && contains(fromJSON(inputs.os), 'ubuntu-latest')

@@ -1,14 +1,17 @@
 # Publishes the browser app to the dedicated opengeos/rustgis-web GitHub Pages repository
-# (https://web.rustgis.app) after every update to main. The hosting repository holds only the
-# generated site; this workflow stays beside the source it builds.
+# (https://web.rustgis.app) after CI passes on `main` (including the Chrome browser smoke tests)
+# whenever web-affecting files changed since the last deployed commit. The hosting repository holds
+# only the generated site; this workflow stays beside the source it builds.
 #
 # Required repository secret:
 #   WEB_DEPLOY_KEY - private half of an SSH deploy key with write access to opengeos/rustgis-web
 name: Deploy web.rustgis.app
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
     branches: [main]
+    types: [completed]
   workflow_dispatch:
     inputs:
       ref:
@@ -25,32 +28,66 @@ concurrency:
 jobs:
   deploy:
     name: Build and publish
-    if: github.repository == 'opengeos/RustGIS'
+    if: >-
+      github.repository == 'opengeos/RustGIS' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ inputs.ref || github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Record the commit that was built
         id: built
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          should_deploy=true
+          if [ "$EVENT" = workflow_run ]; then
+            msg="$(gh api repos/opengeos/rustgis-web/commits/gh-pages --jq '.commit.message' 2>/dev/null || true)"
+            last_sha="$(sed -nE 's/^Deploy ([0-9a-f]{40}) from .*/\1/p' <<<"$msg" | head -n 1)"
+            if [ -n "$last_sha" ] && git cat-file -e "${last_sha}^{commit}" 2>/dev/null; then
+              if [ "$last_sha" = "$sha" ]; then
+                echo "Commit $sha is already deployed."
+                should_deploy=false
+              else
+                changed_file="$(mktemp)"
+                trap 'rm -f "$changed_file"' EXIT
+                git diff -z --no-renames --name-only "$last_sha" "$sha" >"$changed_file"
+                if ! grep -zqE '^(apps/rustgis-web/|crates/(geom|data|map|analysis|tiles|keychain|render|plugins|geolibre|engine|assistant|ui-egui)/|Cargo\.toml$|Cargo\.lock$|rust-toolchain|xtask/|LICENSE$|THIRD-PARTY-LICENSES\.txt$|\.github/workflows/web-deploy\.yml$)' "$changed_file"; then
+                  echo "No web-affecting files changed between $last_sha and $sha; skipping deploy."
+                  should_deploy=false
+                fi
+              fi
+            fi
+          fi
+          echo "deploy=$should_deploy" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        if: steps.built.outputs.deploy == 'true'
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.built.outputs.deploy == 'true'
         with:
           # Shared with the pull request previews' build of the same app (docs-preview.yml),
-          # which restores this cache and saves none of its own. Saved from main's pushes only: a
-          # run started by hand may build another ref, which the previews would then restore.
+          # which restores this cache and saves none of its own. Saved from main's CI-verified
+          # deploys only: a run started by hand may build another ref.
           shared-key: web
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.event_name == 'workflow_run' }}
 
       - name: Build the web app
+        if: steps.built.outputs.deploy == 'true'
         run: |
           set -euo pipefail
           # Pinned Trunk release, checksum-verified, installed outside root-owned directories.
@@ -62,6 +99,7 @@ jobs:
           trunk build --release --public-url /
 
       - name: Add Google Analytics
+        if: steps.built.outputs.deploy == 'true'
         # The measurement ID comes from the RUSTGIS_WEB_GA_MEASUREMENT_ID repository variable (its own
         # GA4 data stream), falling back to RUSTGIS_GA_MEASUREMENT_ID, the docs site's. Only this
         # deploy adds the tag: the desktop app, the CLI, local and fork builds never load it. A value
@@ -112,9 +150,11 @@ jobs:
       # them by content hash) so the installed app starts offline, and its version changes with any
       # of them so a new deploy is picked up.
       - name: Add the service worker
+        if: steps.built.outputs.deploy == 'true'
         run: cargo xtask web-pwa dist/web
 
       - name: Prepare the site for GitHub Pages
+        if: steps.built.outputs.deploy == 'true'
         working-directory: dist/web
         run: |
           set -euo pipefail
@@ -131,6 +171,7 @@ jobs:
           echo "Built site: $(du -sh . | cut -f1)"
 
       - name: Configure the hosting repository deploy key
+        if: steps.built.outputs.deploy == 'true'
         env:
           WEB_DEPLOY_KEY: ${{ secrets.WEB_DEPLOY_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -147,6 +188,7 @@ jobs:
           chmod 600 "$HOME/.ssh/known_hosts"
 
       - name: Publish an orphan snapshot
+        if: steps.built.outputs.deploy == 'true'
         working-directory: dist/web
         env:
           BUILT_SHA: ${{ steps.built.outputs.sha }}

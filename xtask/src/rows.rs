@@ -1,8 +1,8 @@
-//! `cargo xtask rows [--update] [--list]`: counts the places outside `rustgis-data` that use a
-//! layer's rows directly (the row vector behind `Features`, or a `Feature`'s `id`, `geometry` and
-//! `attrs`) instead of the row accessors, and fails when there are more than `xtask/row-uses.txt`
-//! allows (#2431). Moving the rows to columns needs that number at zero; this stops it growing in
-//! the meantime.
+//! `cargo xtask rows [--update] [--list] [--workspace | -p <package>...]`: counts the places
+//! outside `rustgis-data` that use a layer's rows directly (the row vector behind `Features`, or a
+//! `Feature`'s `id`, `geometry` and `attrs`) instead of the row accessors, and fails when there are
+//! more than `xtask/row-uses.txt` allows (#2431). Moving the rows to columns needs that number at
+//! zero; this stops it growing in the meantime.
 //!
 //! The compiler finds them, not a pattern: `cargo check` of the workspace's libraries and programs
 //! (not tests, examples or benches) with `rustgis-data`'s `count-row-uses` feature, which marks the
@@ -103,13 +103,31 @@ fn errors(output: &str) -> Vec<String> {
         .collect()
 }
 
-/// Runs the check build and returns the uses it reports.
-fn measure(root: &Path) -> Result<BTreeSet<Use>, String> {
-    let args =
-        ["check", "--workspace", "--lib", "--bins", "--locked", "--features", "rustgis-data/count-row-uses", "--message-format=json"];
+/// Runs the check build and returns the uses it reports. When `packages` is empty, checks the whole
+/// workspace; otherwise checks only those packages (only allowed when the stored limit is zero).
+/// A `-p` build activates only features enabled by the listed packages, so callers that want full
+/// feature coverage pass the full reverse-dependency closure (as `cargo xtask changed --list` does)
+/// or leave `packages` empty to check `--workspace`.
+fn measure(root: &Path, packages: &[String]) -> Result<BTreeSet<Use>, String> {
+    let mut args: Vec<String> = vec!["check".into()];
+    if packages.is_empty() {
+        args.push("--workspace".into());
+    } else {
+        // Cargo's `pkg/feature` syntax requires `rustgis-data` to be in the selected package set
+        // so `rustgis-data/count-row-uses` can be activated; `uses()` ignores `crates/data/`.
+        if !packages.iter().any(|p| p == "rustgis-data") {
+            args.push("-p".into());
+            args.push("rustgis-data".into());
+        }
+        for p in packages {
+            args.push("-p".into());
+            args.push(p.clone());
+        }
+    }
+    args.extend(["--lib", "--bins", "--locked", "--features", "rustgis-data/count-row-uses", "--message-format=json"].map(str::to_string));
     println!("$ cargo {}", args.join(" "));
     let mut cmd = Command::new(env!("CARGO"));
-    cmd.args(args).current_dir(root).stderr(Stdio::inherit());
+    cmd.args(&args).current_dir(root).stderr(Stdio::inherit());
     // Cargo reads `CARGO_ENCODED_RUSTFLAGS` (words split by 0x1f) before `RUSTFLAGS`. Setting the
     // flags replaces a config file's `rustflags`; those only matter for linking, which a check skips.
     match std::env::var("CARGO_ENCODED_RUSTFLAGS").ok().filter(|f| !f.is_empty()) {
@@ -131,22 +149,51 @@ fn measure(root: &Path) -> Result<BTreeSet<Use>, String> {
     Ok(uses(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Runs `cargo xtask rows` with the arguments after `rows`.
-pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: cargo xtask rows [--update] [--list]";
+#[derive(Debug, PartialEq)]
+struct Options {
+    update: bool,
+    list: bool,
+    packages: Vec<String>,
+}
+
+fn parse_args(args: &[String]) -> Result<Options, String> {
+    const USAGE: &str = "usage: cargo xtask rows [--update] [--list] [--workspace | -p <package>...]";
     let (mut update, mut list) = (false, false);
-    for a in args {
+    let mut packages = Vec::new();
+    let mut workspace = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--update" => update = true,
             "--list" => list = true,
+            "--workspace" => workspace = true,
+            "-p" | "--package" => {
+                let Some(pkg) = it.next().filter(|p| !p.starts_with('-')) else { return Err(USAGE.into()) };
+                packages.push(pkg.clone());
+            }
             _ => return Err(USAGE.into()),
         }
     }
+    if workspace {
+        packages.clear();
+    }
+    if update && !packages.is_empty() {
+        return Err("rows: --update requires checking the whole workspace".into());
+    }
+    Ok(Options { update, list, packages })
+}
+
+/// Runs `cargo xtask rows` with the arguments after `rows`.
+pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
+    let opts = parse_args(args)?;
     let path = root.join(FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{FILE}: {e}"))?;
     let limit = allowed(&text)?;
-    let found = measure(root)?;
-    if list {
+    if !opts.packages.is_empty() && limit > 0 {
+        return Err(format!("rows: -p is only sound when {FILE} allows 0 uses (currently {limit})"));
+    }
+    let found = measure(root, &opts.packages)?;
+    if opts.list {
         found.iter().for_each(|(f, l, c)| println!("{f}:{l}:{c}"));
     }
     let mut by_package: BTreeMap<String, usize> = BTreeMap::new();
@@ -164,7 +211,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         ));
     }
     if count < limit {
-        if update {
+        if opts.update {
             std::fs::write(&path, with_count(&text, count)).map_err(|e| format!("{FILE}: {e}"))?;
             println!("rows: wrote {count} to {FILE}");
         } else {
@@ -252,5 +299,19 @@ mod tests {
     fn the_stored_count_parses() {
         let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("row-uses.txt")).unwrap();
         assert!(allowed(&text).is_ok());
+    }
+
+    #[test]
+    fn parses_package_flags_and_rejects_partial_update() {
+        let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_args(&s(&[])), Ok(Options { update: false, list: false, packages: vec![] }));
+        assert_eq!(
+            parse_args(&s(&["-p", "rustgis-ui-egui", "--package", "rustgis"])),
+            Ok(Options { update: false, list: false, packages: s(&["rustgis-ui-egui", "rustgis"]) })
+        );
+        assert_eq!(parse_args(&s(&["--workspace"])), Ok(Options { update: false, list: false, packages: vec![] }));
+        assert!(parse_args(&s(&["--update", "-p", "rustgis-ui-egui"])).is_err());
+        assert!(parse_args(&s(&["-p"])).is_err());
+        assert!(parse_args(&s(&["-p", "--list"])).is_err());
     }
 }

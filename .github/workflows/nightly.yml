@@ -59,6 +59,149 @@ jobs:
       os: '["ubuntu-latest", "macos-latest", "windows-latest", "windows-11-arm"]'
       release-build: true
 
+  # Mobile apps (apps/rustgis-mobile): built daily here (and on PRs touching apps/rustgis-mobile
+  # via mobile.yml, or labelled ci:macos/ci:full) rather than on every push to main.
+  ios:
+    name: iOS app
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: macos-latest
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ios
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Lint the app for devices
+        run: cargo clippy --locked --target aarch64-apple-ios -p rustgis-mobile --all-targets
+      - name: Build the app for the Simulator
+        run: apps/rustgis-mobile/build-ios.sh --debug simulator
+
+  android:
+    name: Android app
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
+        with:
+          tool: cargo-ndk
+      - name: The Android platform
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" >/dev/null
+      - name: Build the APK
+        run: apps/rustgis-mobile/build-apk.sh --debug x86_64
+
+  # Full multi-platform Python matrix (all 3 Linux Pythons, macOS, Windows x64 and ARM64) and
+  # sdist build: run daily here (and on releases / ci:* labels) instead of on every push to main.
+  python:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    uses: ./.github/workflows/test-python.yml
+    with:
+      os: '["ubuntu-latest", "macos-latest", "windows-latest", "windows-11-arm"]'
+
+  python-sdist:
+    name: Python source distribution
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sdist
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: The license copy matches LICENSE
+        run: cmp LICENSE apps/rustgis-python/LICENSE || { echo "::error::apps/rustgis-python/LICENSE differs from LICENSE."; exit 1; }
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          working-directory: apps/rustgis-python
+          command: sdist
+          args: --out dist
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - name: Build and test from the sdist alone
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          mkdir -p /tmp/sdist-check
+          cp apps/rustgis-python/dist/*.tar.gz apps/rustgis-python/tests/test_session.py /tmp/sdist-check/
+          cd /tmp/sdist-check
+          tar tzf ./*.tar.gz | grep -E '^[^/]+/LICENSE$' || { echo "::error::The sdist has no LICENSE file at its root."; exit 1; }
+          tar tzf ./*.tar.gz | grep -E '^[^/]+/THIRD-PARTY-LICENSES.txt$' || { echo "::error::The sdist has no THIRD-PARTY-LICENSES.txt at its root."; exit 1; }
+          python -m pip install ./*.tar.gz pytest
+          python -m pytest -q test_session.py
+
+  # Full browser build and Chrome smoke tests (run.mjs + ranges.mjs) once a night in addition to
+  # pushes to main and PRs touching apps/rustgis-web.
+  wasm:
+    name: Web app (wasm32)
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_DEV_OPT_LEVEL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: wasm
+          save-if: false
+      - name: Build for the browser
+        run: cargo build --locked --target wasm32-unknown-unknown -p rustgis-web
+      - name: Run the web app in a browser
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/trunk.tar.gz" https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz
+          echo "f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b  $RUNNER_TEMP/trunk.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/bin" trunk
+          sed -i 's/ data-cargo-profile="web"//' apps/rustgis-web/index.html
+          if grep -q 'data-cargo-profile=' apps/rustgis-web/index.html; then echo "::error::apps/rustgis-web/index.html still names a Cargo profile" >&2; exit 1; fi
+          (cd apps/rustgis-web && "$RUNNER_TEMP/bin/trunk" build --locked --cargo-profile dev)
+          cargo xtask web-pwa dist/web
+          node --test apps/rustgis-web/smoke/chrome.test.mjs
+          node apps/rustgis-web/smoke/run.mjs --dist dist/web --chrome google-chrome
+          (cd apps/rustgis-web && "$RUNNER_TEMP/bin/trunk" build smoke/ranges.html --locked --cargo-profile dev --dist "$GITHUB_WORKSPACE/dist/ranges")
+          node apps/rustgis-web/smoke/ranges.mjs --dist dist/ranges --chrome google-chrome
+
   # Everyday jobs on real data: the Census Bureau's tracts for Shelby County, Tennessee, checked
   # against the areas it publishes (crates/engine/tests/integration/workflows.rs). The files are public domain
   # and pinned by checksum; a changed file fails the run, a download that fails skips the tests
@@ -246,24 +389,32 @@ jobs:
 
   report:
     name: Report
-    needs: [changed, rust, workflows]
+    needs: [changed, rust, ios, android, python, python-sdist, wasm, workflows]
     # A cancelled run is neither a failure nor a fix. A job that ran out of time ends cancelled too,
     # but the run isn't: that is a failure.
     if: ${{ !cancelled() && github.event_name == 'schedule' && needs.changed.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       issues: write
+    outputs:
+      result: ${{ steps.report.outputs.result }}
+      issue: ${{ steps.report.outputs.issue }}
+      failed_jobs: ${{ steps.report.outputs.failed_jobs }}
     steps:
-      - env:
+      - id: report
+        env:
           GH_TOKEN: ${{ github.token }}
           # "incomplete": everything ran passed, but the real-data tests couldn't download their files.
-          RESULT: ${{ (needs.rust.result != 'success' || needs.workflows.result != 'success') && 'failure' || (needs.workflows.outputs.tested == 'true' && 'success' || 'incomplete') }}
+          RESULT: ${{ (needs.rust.result != 'success' || needs.ios.result != 'success' || needs.android.result != 'success' || needs.python.result != 'success' || needs.python-sdist.result != 'success' || needs.wasm.result != 'success' || needs.workflows.result != 'success') && 'failure' || (needs.workflows.outputs.tested == 'true' && 'success' || 'incomplete') }}
+          NEEDS: ${{ toJSON(needs) }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          failed_jobs="$(jq -r 'to_entries | map(select(.key != "changed" and .value.result != "success") | "\(.key) (\(.value.result))") | join(", ")' <<<"$NEEDS")"
           title="Nightly build failed"
           open="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
-            | jq -sr --arg t "$title" '[.[][] | select(.pull_request | not) | select(.title == $t)][0].number // ""')"
+            | jq -sr --arg t "$title" '[.[][] | select(.pull_request | not) | select(.user.login == "github-actions[bot]") | select(.title == $t)][0].number // ""')"
+          issue="$open"
           if [ "$RESULT" = incomplete ]; then
             echo "The real-data tests didn't run (download failed): leaving the nightly issue as it is."
           elif [ "$RESULT" = success ]; then
@@ -271,8 +422,29 @@ jobs:
               gh issue close "$open" -R "$GITHUB_REPOSITORY" --comment "Fixed: the nightly run on $GITHUB_SHA passed ($RUN)."
             fi
           elif [ -n "$open" ]; then
-            gh issue comment "$open" -R "$GITHUB_REPOSITORY" --body "Still failing on $GITHUB_SHA: $RUN"
+            gh issue comment "$open" -R "$GITHUB_REPOSITORY" --body "Still failing on $GITHUB_SHA (failed: ${failed_jobs:-unknown}): $RUN"
           else
-            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" \
-              --body "The nightly run on $GITHUB_SHA failed ($RESULT): $RUN. This issue closes itself when a nightly run passes."
+            url="$(gh issue create -R "$GITHUB_REPOSITORY" --title "$title" \
+              --body "The nightly run on $GITHUB_SHA failed (${failed_jobs:-unknown}): $RUN. This issue closes itself when a nightly run passes.")"
+            issue="${url##*/}"
           fi
+          {
+            echo "result=$RESULT"
+            echo "issue=$issue"
+            echo "failed_jobs=$failed_jobs"
+          } >> "$GITHUB_OUTPUT"
+
+  autofix:
+    needs: report
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.report.outputs.result == 'failure' && needs.report.outputs.issue != '' }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    uses: ./.github/workflows/daily-autofix.yml
+    with:
+      issue: ${{ needs.report.outputs.issue }}
+      run-id: ${{ github.run_id }}
+      slug: nightly
+      failed-jobs: ${{ needs.report.outputs.failed_jobs }}
+    secrets: inherit

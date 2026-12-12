@@ -37,7 +37,7 @@ name: docs-preview-publish
 
 on:
   workflow_run:
-    workflows: [docs-preview]
+    workflows: [docs-preview, docs-preview-label]
     types: [completed]
 
 permissions:

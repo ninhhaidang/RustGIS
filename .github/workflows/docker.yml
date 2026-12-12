@@ -7,37 +7,29 @@
 #
 # with the tags
 #
-#   latest, edge, sha-<commit>    every update to main
+#   latest, edge, sha-<commit>    nightly from main (when main has new commits) and manual runs
 #   <version>, <major>.<minor>    every published release (a pre-release gets only its version)
 #
-# A pull request that changes an image, or a manual run on another branch, builds and smoke-tests
-# both without publishing. The web app is WebAssembly, so its build stage runs once, on the
-# runner's platform, for both platforms; the command line is native code, so each platform is
-# built on a runner of its own and the two are then published under one multi-platform tag.
+# A pull request that changes the Docker packaging files, or a manual run on another branch, builds
+# and smoke-tests without publishing (amd64 only on pull requests; nightly and releases build both
+# amd64 and arm64). The web app is WebAssembly, so its build stage runs once, on the runner's
+# platform, for both platforms; the command line is native code, so each platform is built on a
+# runner of its own and the two are then published under one multi-platform tag.
 name: Docker images
 
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "15 6 * * *"
   release:
     types: [published]
-  # The images' own files and what changes how they build: the dependencies, the build tasks and
-  # the two apps. A change to the crates' code is built natively and for wasm by
-  # ci.yml already; a new build dependency of theirs arrives through Cargo.lock.
+  # Only the Docker packaging files trigger PR image builds; crates and apps are built and tested
+  # natively and for wasm by ci.yml, and main's edge/latest images are built nightly.
   pull_request:
     paths:
       - Dockerfile
       - .dockerignore
       - packaging/docker/**
       - .github/workflows/docker.yml
-      - Cargo.toml
-      - Cargo.lock
-      - .cargo/**
-      - xtask/**
-      - apps/rustgis-web/**
-      - apps/rustgis-cli/**
-      - LICENSE
-      - THIRD-PARTY-LICENSES.txt
   workflow_dispatch:
 
 permissions:
@@ -68,9 +60,43 @@ env:
     type=raw,value=latest,enable=${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
 jobs:
+  changed:
+    name: New commits
+    if: github.repository == 'opengeos/RustGIS'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+      cli_matrix: ${{ steps.check.outputs.cli_matrix }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          last=""
+          if [ "$EVENT" = schedule ]; then
+            last="$(gh run list -R "$GITHUB_REPOSITORY" --workflow docker.yml --event schedule --status success \
+              --limit 1 --json headSha --jq '.[0].headSha // ""' || true)"
+          fi
+          if [ -n "$last" ] && [ "$last" = "$GITHUB_SHA" ]; then
+            echo "No commits since the last successful scheduled Docker build ($last)."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$EVENT" = pull_request ]; then
+            echo 'cli_matrix=[{"arch":"amd64","runner":"ubuntu-latest"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'cli_matrix=[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]' >> "$GITHUB_OUTPUT"
+          fi
+
   web:
     name: Web app image
-    if: github.repository == 'opengeos/RustGIS'
+    needs: changed
+    if: github.repository == 'opengeos/RustGIS' && needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -158,7 +184,8 @@ jobs:
 
   cli:
     name: Command line image (${{ matrix.arch }})
-    if: github.repository == 'opengeos/RustGIS'
+    needs: changed
+    if: github.repository == 'opengeos/RustGIS' && needs.changed.outputs.run == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -167,11 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        include: ${{ fromJSON(needs.changed.outputs.cli_matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -307,3 +330,60 @@ jobs:
             --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
             "${sources[@]}"
           docker buildx imagetools inspect "$CLI_IMAGE:$DOCKER_METADATA_OUTPUT_VERSION"
+
+  report:
+    name: Report
+    needs: [changed, web, cli, cli-manifest]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.changed.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    outputs:
+      result: ${{ steps.report.outputs.result }}
+      issue: ${{ steps.report.outputs.issue }}
+      failed_jobs: ${{ steps.report.outputs.failed_jobs }}
+    steps:
+      - id: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ (needs.web.result != 'success' || needs.cli.result != 'success' || needs.cli-manifest.result != 'success') && 'failure' || 'success' }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          failed_jobs="$(jq -r 'to_entries | map(select(.key != "changed" and .value.result != "success") | "\(.key) (\(.value.result))") | join(", ")' <<<"$NEEDS")"
+          title="Nightly Docker image build failed"
+          open="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+            | jq -sr --arg t "$title" '[.[][] | select(.pull_request | not) | select(.user.login == "github-actions[bot]") | select(.title == $t)][0].number // ""')"
+          issue="$open"
+          if [ "$RESULT" = success ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" -R "$GITHUB_REPOSITORY" --comment "Fixed: the nightly Docker image build on $GITHUB_SHA passed ($RUN)."
+            fi
+          elif [ -n "$open" ]; then
+            gh issue comment "$open" -R "$GITHUB_REPOSITORY" --body "Still failing on $GITHUB_SHA (failed: ${failed_jobs:-unknown}): $RUN"
+          else
+            url="$(gh issue create -R "$GITHUB_REPOSITORY" --title "$title" \
+              --body "The nightly Docker image build on $GITHUB_SHA failed (${failed_jobs:-unknown}): $RUN. This issue closes itself when a nightly Docker run passes.")"
+            issue="${url##*/}"
+          fi
+          {
+            echo "result=$RESULT"
+            echo "issue=$issue"
+            echo "failed_jobs=$failed_jobs"
+          } >> "$GITHUB_OUTPUT"
+
+  autofix:
+    needs: report
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.report.outputs.result == 'failure' && needs.report.outputs.issue != '' }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    uses: ./.github/workflows/daily-autofix.yml
+    with:
+      issue: ${{ needs.report.outputs.issue }}
+      run-id: ${{ github.run_id }}
+      slug: docker
+      failed-jobs: ${{ needs.report.outputs.failed_jobs }}
+    secrets: inherit
