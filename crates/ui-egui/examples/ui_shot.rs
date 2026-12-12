@@ -43,6 +43,9 @@
 //! A recovery folder without touch uses the desktop interval.
 //! `"gridFolders": true` on the first line reads and keeps datum grids in RustGIS's grid folder, as
 //! the desktop app does (Settings › Datum Grids; set `RUSTGIS_APP_DATA_DIR` for a run's own).
+//! `RUSTGIS_UI_HOLD_MS=100` in the environment warns, on the standard error, of each frame or
+//! command that holds the interface thread past that many milliseconds, as a development build of
+//! the desktop app does.
 //! `"memorySecrets": true` on the first line supplies an isolated in-memory credential store for
 //! Remember/Forget screenshots. It never opens the OS keychain or writes credentials to disk.
 //!
@@ -178,6 +181,9 @@ fn main() {
         rustgis_ui_egui::rustgis_engine::data::raster::crs::use_grid_folders();
     }
     let mut app = RustGisApp::with_sample();
+    if std::env::var_os("RUSTGIS_UI_HOLD_MS").is_some() {
+        app.watch_interface_thread();
+    }
     // As the desktop app does: Add Data, Load All, models and scripts run on a thread of their own.
     app.reads_off_frame = lines.first().and_then(|l| l.get("readsOffFrame")).and_then(Value::as_bool).unwrap_or(false);
     let touch = lines.first().and_then(|l| l.get("touch")).and_then(Value::as_bool) == Some(true);

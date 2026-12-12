@@ -958,6 +958,8 @@ fn main() -> eframe::Result {
     app.session.on_run = Some(Box::new(move |run| running::note(&crumbs, run)));
     // Add Data and Load All read on a thread of their own, so a large file doesn't hold the window.
     app.reads_off_frame = true;
+    // A development build warns of whatever still holds the window past 100 ms, naming it.
+    app.watch_interface_thread();
     // Linked local files changed by another program are reported, with Reload Data (#1477).
     app.watch_files = true;
     // Settings › Start-up; `--sample` still opens the sample.
