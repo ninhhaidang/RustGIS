@@ -350,7 +350,12 @@ them. A command's dialog takes no other `file`: `mode` `path` and `contents` are
   exist, whether the tool reads from it or writes into it.
 - `"mode": "save"` shows a **Save As** button. The file needn't exist, but its folder must.
   A run is refused when the file is the open project, one a layer or table is read from or one
-  another parameter hands the tool, and when two `save` parameters name one file.
+  another parameter hands the tool, and when two `save` parameters name one file. Two names
+  that differ only in letter case are refused on every platform, as macOS and Windows take them
+  as one file by default.
+  A hard link is the file it links to on Linux and macOS; on Windows, RustGIS can't tell a hard
+  link from another file, so one to a file RustGIS reads or another file to write isn't refused
+  there.
   `extensions` filters the picker; RustGIS doesn't check a typed path against it. Here
   `default` is only the file name the picker starts with: a run that leaves the parameter empty
   gets no path.
