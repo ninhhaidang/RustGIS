@@ -33,6 +33,9 @@ struct Done {
 /// What a zoom measured ahead, with the layout (its identity) a Zoom Frame was asked for.
 struct Ahead {
     layout: Option<u64>,
+    /// The map a Zoom Frame's frame showed when it was asked, by its identity: its layer is pinned
+    /// by an id, which another map can give another layer.
+    frame_map: Option<u64>,
     done: Vec<Done>,
 }
 
@@ -99,6 +102,17 @@ pub fn measures(s: &Session, command: &str, p: &Value) -> bool {
     COMMANDS.contains(&command) && !needed(s, command, p).is_empty()
 }
 
+/// The layer a Zoom Frame with `p` zooms to (`"to": "layer"`), in its frame's map, which need not
+/// be the active one: that map's identity and the layer's id. The desktop pins a queued zoom's
+/// layer by them, and records its step by that layer's name in that map when it lands.
+pub fn frame_zoom_layer(s: &Session, p: &Value) -> Option<(u64, u32)> {
+    if super::ps(p, "to") != Some("layer") {
+        return None;
+    }
+    let (map, ids) = super::layout::frame_zoom_layers(s, p)?;
+    Some((s.project.maps.get(map)?.instance_id(), *ids.first()?))
+}
+
 /// The read made ahead for `command` with `p`: `None` when none of its layers needs measuring.
 pub(crate) fn ahead(s: &Session, command: &str, p: &Value) -> Option<super::reads::ReadWork> {
     let needed = needed(s, command, p);
@@ -110,7 +124,8 @@ pub(crate) fn ahead(s: &Session, command: &str, p: &Value) -> Option<super::read
     let layout = (command == "layout.frameZoom")
         .then(|| super::layout::frame_zoom_target(s, p).ok().and_then(|(i, _)| s.project.layouts.get(i)).map(|l| l.instance_id()))
         .flatten();
-    Some(super::reads::ahead("Measuring the shown features", KEY.into(), move || Ahead { layout, done: run(needed) }))
+    let frame_map = (command == "layout.frameZoom").then(|| super::layout::frame_zoom_map(s, p)).flatten();
+    Some(super::reads::ahead("Measuring the shown features", KEY.into(), move || Ahead { layout, frame_map, done: run(needed) }))
 }
 
 /// Measures the shown extent of the layers `command` with `p` zooms to that need it, taking what
@@ -135,6 +150,12 @@ pub(crate) fn measure(s: &mut Session, command: &str, p: &Value) -> Result<Optio
         o.insert("layout".into(), serde_json::json!(i));
     }
     let p = &pinned;
+    // Its frame pointed at another map meanwhile: the layer it was asked for isn't there.
+    if let Some(asked) = ahead.as_ref().and_then(|a| a.frame_map)
+        && super::layout::frame_zoom_map(s, p) != Some(asked)
+    {
+        return Err("the map frame this zoom was asked for was set to show another map before its layers were measured".into());
+    }
     // Not measured here on the desktop's window thread, which that would hold (a task or script
     // running the command there).
     #[cfg(not(target_arch = "wasm32"))]

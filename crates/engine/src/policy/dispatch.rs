@@ -241,6 +241,15 @@ impl Session {
             // The layout itself is kept by its identity with what is measured (`cmd::shown`).
             let (_, frame) = crate::cmd::layout::frame_zoom_target(self, &Value::Object(params.clone()))?;
             params.insert("element".into(), json!(frame));
+            // And the layer it zooms to by its id, as the other zooms are: a name is looked up
+            // again when it lands, after layers may have been renamed.
+            let given = Value::Object(params.clone());
+            if crate::cmd::ps(&given, "to") == Some("layer")
+                && let Some((_, ids)) = crate::cmd::layout::frame_zoom_layers(self, &given)
+                && let Some(id) = ids.first()
+            {
+                params.insert("layer".into(), json!(id));
+            }
         }
         // A QGIS project's import runs on a copy that borrows the logins its services need: they
         // are opened here, before its approval and its read record the accounts they are checked

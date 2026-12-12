@@ -1767,8 +1767,12 @@ enum AppDispatch {
     Prepared(Box<rustgis_engine::policy::PreparedCommand>),
     InPlace(u64),
     Download(u64),
-    Read(Box<rustgis_engine::cmd::reads::Read>),
-    ResolvedTiles { template: String, crossed_origin: bool },
+    /// With the map (its identity) its layer is in, when that need not be the active one.
+    Read(Box<rustgis_engine::cmd::reads::Read>, Option<u64>),
+    ResolvedTiles {
+        template: String,
+        crossed_origin: bool,
+    },
 }
 
 /// The resolution of a layout copied to the clipboard.
@@ -4553,8 +4557,10 @@ impl RustGisApp {
     }
 
     /// Lands an admitted read through the same notices, recording and preferences as a command.
-    fn run_read(&mut self, id: &str, params: Value, read: rustgis_engine::cmd::reads::Read) -> Result<Value, String> {
-        self.run_with_prepared(id, params, AppDispatch::Read(Box::new(read)))
+    /// `map` is the map (its identity) its layer is in when that need not be the active one (a Zoom
+    /// Frame's frame map): its recorded step names the layer there.
+    fn run_read(&mut self, id: &str, params: Value, read: rustgis_engine::cmd::reads::Read, map: Option<u64>) -> Result<Value, String> {
+        self.run_with_prepared(id, params, AppDispatch::Read(Box::new(read), map))
     }
 
     /// Keeps direct, prepared and resolved-service dispatch within the same UI lifecycle.
@@ -4566,7 +4572,7 @@ impl RustGisApp {
 
     fn run_with_prepared_inner(&mut self, id: &str, mut params: Value, dispatch: AppDispatch) -> Result<Value, String> {
         if id == "edit.addPoint"
-            && let AppDispatch::Read(read) = &dispatch
+            && let AppDispatch::Read(read, _) = &dispatch
             && read.creates_point_layer()
             && let Some(params) = params.as_object_mut()
         {
@@ -4579,10 +4585,15 @@ impl RustGisApp {
         // Read before the command runs: removing or renaming the active layer changes it.
         let active = match &dispatch {
             _ if self.ws.recording.is_none() => None,
+            // A Zoom Frame's layer is in its frame's map, kept by its identity, which need not be
+            // the active one (nor the open layout's) when it lands.
+            AppDispatch::Read(_, Some(map)) => {
+                self.session.project.maps.iter().find(|m| m.instance_id() == *map).and_then(|m| Self::layer_named_in(m, &params))
+            }
             // A read on a thread bound to its layer's id (`readjob`): the step names the layer, as
             // every step does, so it replays on that layer by name. One given no layer names the
             // layer it acts on, as a command run here does.
-            AppDispatch::Read(_) => self.layer_named(&params).or_else(|| self.layer_acted_on(id, &params)),
+            AppDispatch::Read(_, None) => self.layer_named(&params).or_else(|| self.layer_acted_on(id, &params)),
             _ => self.layer_acted_on(id, &params),
         };
         // A step being edited is known by its place in the task: Undo or Redo of a move or a
@@ -4620,7 +4631,7 @@ impl RustGisApp {
             AppDispatch::Prepared(prepared) => self.session.run_prepared(*prepared),
             AppDispatch::InPlace(id) => self.session.add_in_place_for(id, &params),
             AppDispatch::Download(id) => self.session.complete_download(id, &params),
-            AppDispatch::Read(read) => rustgis_engine::cmd::reads::read_land(&mut self.session, *read),
+            AppDispatch::Read(read, _) => rustgis_engine::cmd::reads::read_land(&mut self.session, *read),
             AppDispatch::ResolvedTiles { template, crossed_origin } => {
                 rustgis_engine::cmd::service::add_resolved_tiles(&mut self.session, &params, &template, crossed_origin)
             }
@@ -4837,7 +4848,11 @@ impl RustGisApp {
 
     /// The name of the layer `params` gives by id, and whether another layer shares it.
     fn layer_named(&self, params: &Value) -> Option<(String, bool)> {
-        let map = self.session.map();
+        Self::layer_named_in(self.session.map(), params)
+    }
+
+    /// The name of the layer `params` gives by id in `map`, and whether another layer shares it.
+    fn layer_named_in(map: &rustgis_engine::map::Map, params: &Value) -> Option<(String, bool)> {
         let id = params.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok())?;
         let name = map.layer(id)?.name.clone();
         let shared = map.layers.iter().filter(|l| l.name.eq_ignore_ascii_case(&name)).count() > 1;

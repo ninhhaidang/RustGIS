@@ -475,6 +475,13 @@ pub(crate) fn frame_zoom_layers(s: &Session, p: &Value) -> Option<(usize, Vec<u3
     Some((s.project.maps.iter().position(|x| std::ptr::eq(x, m))?, ids))
 }
 
+/// The map (its identity) the frame Zoom Frame with `p` zooms shows.
+pub(crate) fn frame_zoom_map(s: &Session, p: &Value) -> Option<u64> {
+    let (li, frame) = frame_zoom_target(s, p).ok()?;
+    let l = s.project.layouts.get(li)?;
+    frame_map(s, l, frame).ok().map(rustgis_map::Map::instance_id)
+}
+
 /// The layout (its index) and the map frame Zoom Frame with `p` zooms, to pin them while it
 /// measures off the window thread.
 pub(crate) fn frame_zoom_target(s: &Session, p: &Value) -> Result<(usize, u32), String> {
