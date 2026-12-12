@@ -1,10 +1,6 @@
-//! A publication's legend that keeps its columns on a veiled map (#3094). It fails when it runs in
-//! one process after certain tests, seen with `--exact --test-threads=1`: here after
-//! `cancelling_at_each_check_leaves_nothing_behind_*`, and in `layout_suite` after
-//! `a_publication_legend_does_not_wait_for_a_layer_it_leaves_out` or
-//! `a_publication_legend_is_sized_while_only_a_layer_it_leaves_out_reads`; its legend is measured
-//! narrower and the map isn't veiled. It stays here, where the parallel run doesn't meet that
-//! order, rather than in `layout_suite`, where it always would.
+//! A publication's legend that keeps its columns on a veiled map (#3094). Its layers are named, not
+//! left to their file's name: that one holds the process and thread ids, so the legend's labels, and
+//! whether the map was veiled, changed with how many threads earlier tests had started (#4322).
 
 use super::*;
 use rustgis_map::layout::{Element, ElementKind};
@@ -35,9 +31,11 @@ fn a_publication_legend_keeps_its_columns_on_a_veiled_map() {
     let fc = json!({"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": ring}}]});
     let path = temp("fill.geojson");
     std::fs::write(&path, fc.to_string()).unwrap();
-    // Thirty layers make a legend too long for the room the map leaves, so the map is veiled.
+    // Thirty layers make a legend too long for the room the map leaves, so the map is veiled. Named
+    // as long as their file's name came to on the runs this test was made on: the file's own name
+    // holds the process and thread ids, whose digits changed the labels' width.
     for _ in 0..30 {
-        s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+        s.run("layer.addData", &json!({"path": path.display().to_string(), "name": "rustgis-3095-12345-ThreadId(2)-fill"})).unwrap();
     }
     let features: Vec<Value> = (0..)
         .map(|i| so + 0.25 * f64::from(i))
