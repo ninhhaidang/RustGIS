@@ -1983,6 +1983,90 @@ fn open_guard_refuses_a_vector_tile_archive_identified_after_its_folder_was_swap
     }
 }
 
+/// An MBTiles archive added as a tile layer by its path (Add Tile Layer), approved for the
+/// assistant, is bound as Add Data's is: a companion linked in since is refused when it is drawn.
+#[test]
+fn open_guard_refuses_an_mbtiles_archive_added_as_tiles_drawn_after_its_companion_was_linked() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_mbtiles_archive_added_as_tiles_drawn_after_its_companion_was_linked")
+    {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("mbtiles-tiles", "red.mbtiles", &red_mbtiles());
+    let call = Call::command("map.addTiles", json!({"url": swap.file, "name": "red", "top": true}));
+    let scope = assistant(AssistantAccess::Full);
+    let Outcome::NeedsApproval(approved) = s.review(&scope, &call) else { panic!("a local archive asks at Full access") };
+    s.run_permitted(scope, approved.allow(), &call).unwrap();
+    let journal = link_into_plugins(&swap, "red.mbtiles-journal");
+    let refusal = format!(
+        "{} is in, or links into, RustGIS's own settings, data or plugin folders; use a file outside them, or {YOURSELF}",
+        journal.display()
+    );
+    let errors = drawn_tiles(&mut s);
+    assert!(errors.iter().any(|e| e.contains(&refusal)), "{errors:?}");
+}
+
+/// Add Tile Layer's admission binds the archive or style file it names (#4005) without asking
+/// otherwise than before: one outside RustGIS's own folders asks as it did, since the files it
+/// reads can't all be listed, and a web address runs as it did. Only a file in, or linking into,
+/// those folders asks for that reason now, naming it.
+#[test]
+fn add_tile_layer_binds_the_file_it_names_and_asks_as_before() {
+    if isolate_process_test("tests::open_guard::add_tile_layer_binds_the_file_it_names_and_asks_as_before") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("add-tiles-admission", "red.mbtiles", &red_mbtiles());
+    let style = swap.folder.join("style.json");
+    std::fs::write(&style, RED_STYLE).unwrap();
+    let full = assistant(AssistantAccess::Full);
+    let add = |url: &Path| Call::command("map.addTiles", json!({"url": url}));
+    for url in [&swap.file, &style] {
+        let error = s.run_scoped(full.clone(), &add(url)).unwrap_err();
+        assert!(error.contains("RustGIS can't list every file it would read or write before it runs"), "{error}");
+    }
+    let web = json!({"url": "https://example.com/{z}/{x}/{y}.png"});
+    assert_eq!(crate::cmd::tiles::added_file(&web), None, "a web address binds no file");
+    // Each file is bound as its reader opens it: SQLite and the PMTiles reader open an archive's
+    // `file://` address as written, the style reader its percent-decoded path.
+    let bound = |url: &str| crate::cmd::tiles::added_file(&json!({ "url": url })).unwrap();
+    assert_eq!(bound("file:///data/a%20b/x.mbtiles"), Path::new("/data/a%20b/x.mbtiles"));
+    assert_eq!(bound("file:///data/a%20b/x.pmtiles"), Path::new("/data/a%20b/x.pmtiles"));
+    assert_eq!(bound("file:///data/a%20b/style.json"), Path::new("/data/a b/style.json"));
+    s.run_scoped(full.clone(), &Call::command("map.addTiles", web)).unwrap();
+    assert_eq!(s.map().tiles.len(), 1);
+    swap.swap();
+    let error = s.run_scoped(full, &add(&swap.file)).unwrap_err();
+    assert!(error.contains(&swap.refusal(YOURSELF)), "{error}");
+}
+
+/// A MapLibre style drawing the map red, with nothing else to read.
+const RED_STYLE: &str =
+    r##"{"version": 8, "sources": {}, "layers": [{"id": "red", "type": "background", "paint": {"background-color": "#ff0000"}}]}"##;
+
+/// A style file on this computer that the user approved for the assistant is read again as the
+/// map is drawn (each minute, and after Reload Web Layers), under the guard its layer kept: its
+/// folder swapped for a link into the plugin folder since, that read is refused.
+#[test]
+fn open_guard_refuses_a_style_file_read_again_after_its_folder_was_swapped_since_the_users_approval() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_style_file_read_again_after_its_folder_was_swapped_since_the_users_approval",
+    ) {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("style-draw", "style.json", RED_STYLE.as_bytes());
+    let call = Call::command("map.addTiles", json!({"url": swap.file, "top": true}));
+    let scope = assistant(AssistantAccess::Full);
+    let Outcome::NeedsApproval(approved) = s.review(&scope, &call) else { panic!("a style file asks at Full access") };
+    s.run_permitted(scope, approved.allow(), &call).unwrap();
+    assert!(drawn_tiles(&mut s).is_empty(), "the style draws before the swap");
+    swap.swap();
+    s.run("map.reloadWebLayers", &json!({})).unwrap();
+    let errors = drawn_tiles(&mut s);
+    assert!(errors.iter().any(|e| e.contains(&swap.refusal(YOURSELF))), "{errors:?}");
+}
+
 /// Unchanged: the user's own MBTiles archive, a file beside it linked anywhere, still draws.
 #[test]
 fn open_guard_leaves_the_users_own_mbtiles_archive_drawn_with_a_linked_companion() {

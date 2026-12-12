@@ -1113,6 +1113,16 @@ impl<'a> Builder<'a> {
             self.charge(&path)?;
             n.file_given = Some(path.into());
         }
+        // The archive or style file Add Tile Layer names is bound as Add Data's file is (#4005).
+        // It still asks, since what it reads can't all be listed; only the file it names is checked.
+        if n.id() == "map.addTiles"
+            && n.wires.is_empty()
+            && n.file_given.is_none()
+            && let Some(path) = crate::cmd::tiles::added_file(params)
+        {
+            self.charge(&path.to_string_lossy())?;
+            n.file_given = Some(path);
+        }
         if n.id() == "locator.find" {
             let path = crate::cmd::sharing::locator_path(self.s, params)?;
             n.display.places.push(path.clone());

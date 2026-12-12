@@ -711,6 +711,9 @@ fn local_path(url: &str) -> Result<String, String> {
 fn read_local_style(path: &str) -> Result<Value, String> {
     let p = local_path(path)?;
     pmtiles::check_local_path(&p, "a style file", &["json"])?;
+    // Read again each minute and after a reload, under the guard of the thread that asks: the
+    // layer's when the map is drawn (#4005).
+    rustgis_data::open_guard::check(std::path::Path::new(&p)).map_err(|e| rustgis_data::io_text(&e))?;
     let too_big = || format!("{p}: a style file is at most {} MB", MAX_LOCAL_STYLE >> 20);
     let len = std::fs::metadata(&p).map_err(|e| format!("{p}: {e}"))?.len();
     if len > MAX_LOCAL_STYLE {

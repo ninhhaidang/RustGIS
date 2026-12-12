@@ -101,6 +101,8 @@ pub(super) fn get(path: &str) -> Result<Option<Arc<Style>>, String> {
     all.insert(path.to_string(), Read { started: Instant::now(), used: Instant::now(), answer: answer.clone() });
     let name = path.to_string();
     let still = cache::current_still();
+    // The file is read under the open guard of the run that asked (#4005).
+    let guard = rustgis_data::open_guard::current();
     let counted = cache::Counted::start();
     drop(all);
     let worker_answer = answer.clone();
@@ -108,13 +110,15 @@ pub(super) fn get(path: &str) -> Result<Option<Arc<Style>>, String> {
     let worker_still = still.clone();
     let spawned = std::thread::Builder::new().name("rustgis-style-file".into()).spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cache::with_optional_still(worker_still, || {
-                cache::check_still(&cache::current_still())?;
-                let doc = super::read_local_style(&name)?;
-                cache::check_still(&cache::current_still())?;
-                let style = Style::parse(&doc)?;
-                cache::check_still(&cache::current_still())?;
-                Ok(Arc::new(style))
+            rustgis_data::open_guard::with_guard(guard, || {
+                cache::with_optional_still(worker_still, || {
+                    cache::check_still(&cache::current_still())?;
+                    let doc = super::read_local_style(&name)?;
+                    cache::check_still(&cache::current_still())?;
+                    let style = Style::parse(&doc)?;
+                    cache::check_still(&cache::current_still())?;
+                    Ok(Arc::new(style))
+                })
             })
         }))
         .unwrap_or_else(|_| Err("the style file reader could not finish".into()));

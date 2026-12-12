@@ -184,6 +184,21 @@ pub(crate) fn add_reach(p: &Value) -> crate::policy::Effects {
     }
 }
 
+/// The file on this computer an Add Tile Layer call names, an archive or a style, which its
+/// admission binds (#4005), as Add Data's binds its file: `None` for a web address or an upload.
+/// It is spelled as its reader opens it: an archive's `file://` address as written, a style's
+/// percent-decoded.
+pub(crate) fn added_file(p: &Value) -> Option<std::path::PathBuf> {
+    let url = ps(p, "url")?.trim();
+    if url.is_empty() || !add_reach(p).contains(crate::policy::Effect::Files) {
+        return None;
+    }
+    match add_kind(p, url) {
+        Ok(TileKind::Style) => rustgis_data::address::local_file_path(url).ok().map(Into::into),
+        _ => Some(url.strip_prefix("file://").unwrap_or(url).into()),
+    }
+}
+
 /// Adds after a caller's header check; a zero wait avoids spending that caller's budget twice.
 pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: web_time::Duration) -> CmdResult {
     let bound = crate::service_logins::request_params(s, p)?;
