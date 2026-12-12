@@ -7172,16 +7172,9 @@ fn render_frame_attempt(
             // project only their retained display vertices, leaving interaction geometry lazy.
             // A layer held in memory in longitude/latitude whose labels are the only
             // thing wanting exact positions has each projected as its label is placed, not all at once.
-            let labels_per_row = globe.is_none()
-                && !complete_source
-                && !display.paused
-                && layer.labels.enabled
-                && layer.labels.obstacle_weight == 0
-                && layer.geometry_type() == GeometryType::Polygon
-                && layer.dataset.coord_crs() == rustgis_data::raster::Crs::LonLat
-                && layer.source.is_none();
+            let keeps_points = globe.is_none() && !complete_source && !display.paused && layer.keeps_label_points();
             let display_only = globe.is_none()
-                && ((!layer.labels.enabled && layer.labels.obstacle_weight == 0) || display.paused || labels_per_row)
+                && ((!layer.labels.enabled && layer.labels.obstacle_weight == 0) || display.paused || keeps_points)
                 && layer.selection.is_empty()
                 && !layer.graphics
                 && layer.aggregation.is_none()
@@ -7190,7 +7183,7 @@ fn render_frame_attempt(
                 && layer.diagram.is_none()
                 && layer.prepare_display(&flat, thin_tol, complete_source);
             // Without a display copy the exact geometry is already what the labels read.
-            let project_per_row = labels_per_row && display_only;
+            let project_per_row = keeps_points && display_only;
             if globe.is_some() {
                 // In longitude/latitude, which the globe draws (none for a layer held there).
                 layer.lonlat_in();
@@ -8446,8 +8439,17 @@ fn render_frame_attempt(
                 // into map units (not the layer's, scaled by its symbol size).
                 let reach_cull = ctx.cull.padded(0.0, offset_reach * ctx.view.pixels_per_point * map_per_px);
                 let skip_far_rows = shown.is_none() && !any_moved && locked_rounds.is_empty();
+                // Whether any class may read a polygon's shape past its label point and extent: another
+                // place inside it, a curve along it, a guide near it. (Read off every class's settings,
+                // whether or not a row uses it.)
+                let shape_needed =
+                    labels.in_order().any(|c| c.other_positions || c.placement == LabelPlacement::Curved || c.guide.is_some());
                 let mut since_look = 0usize;
                 for (row, g) in geoms.iter().enumerate() {
+                    // A frame of kept points looks for a stop as one projecting the rows does.
+                    if project_per_row && row % cancel::EVERY == 0 && row > 0 && cancel::requested() {
+                        return Ok(());
+                    }
                     let Some(g) = g else { continue };
                     if rows.get(row) != Some(&true) && displaced_rows.binary_search(&row).is_err() {
                         continue;
@@ -8459,8 +8461,19 @@ fn render_frame_attempt(
                     if project_per_row && skip_far_rows && extents.get(row).is_some_and(|e| !reach_cull.intersects(e)) {
                         continue;
                     }
+                    // The label point a frame before it worked out from the exact geometry (#4387), when
+                    // nothing reads the polygon's shape past its point and extent: then it isn't projected
+                    // again, and the display copy stands for it (same kind, same extent).
+                    // (A polygon's alone: a layer of mixed shapes has lines and points, placed from their own shape.)
+                    let cached = (project_per_row && !shape_needed && matches!(g, Geometry::Polygon(_)))
+                        .then(|| layer.display_label_point(row)?.get().copied())
+                        .flatten();
                     let exact;
-                    let g = if project_per_row {
+                    // The label point worked out here from the exact geometry, used as it is kept.
+                    let mut fresh = None;
+                    let g = if cached.is_some() {
+                        g
+                    } else if project_per_row {
                         match ds_ptr.features.row(row).and_then(|f| f.geometry()) {
                             Some(raw) => {
                                 // A large layer's projection looks for a stop every few thousand features
@@ -8484,6 +8497,15 @@ fn render_frame_attempt(
                                     });
                                 }
                                 exact = flat.project(raw);
+                                // (Kept only when a later frame may read it.)
+                                let point = exact.label_point();
+                                if let Some(kept) = (!shape_needed && matches!(exact, Geometry::Polygon(_)))
+                                    .then(|| layer.display_label_point(row))
+                                    .flatten()
+                                {
+                                    let _ = kept.set(point);
+                                }
+                                fresh = Some(point);
                                 &exact
                             }
                             None => continue,
@@ -8491,7 +8513,8 @@ fn render_frame_attempt(
                     } else {
                         g
                     };
-                    let Some(c) = g.label_point() else { continue };
+                    // (`cached` and `fresh`: `None` is no point known yet, `Some(None)` a point worked out to be none.)
+                    let Some(c) = cached.or(fresh).unwrap_or_else(|| g.label_point()) else { continue };
                     // Where the label point is on the screen, `None` when it is out of view (or
                     // behind the globe): then only a line labelled along it can be, on its
                     // stretch in view, or a polygon placed inside, in its part in view.
@@ -8539,7 +8562,8 @@ fn render_frame_attempt(
                     // Bigger polygons get priority.
                     let area = match g {
                         Geometry::Polygon(_) => {
-                            let e = g.extent();
+                            // (From the extent table on every frame of the per-row path, so the first frame and the later ones rank alike.)
+                            let e = if project_per_row { extents.get(row).copied().unwrap_or_else(|| g.extent()) } else { g.extent() };
                             // (An extent of no number counts as none.)
                             let a = (e.width() * e.height()).sqrt();
                             if a.is_finite() { a.clamp(0.0, 1e8) } else { 0.0 }
@@ -14080,6 +14104,76 @@ mod tests {
         assert_eq!(projected(false), 6);
         let stopped = projected(true);
         assert!((2..=3).contains(&stopped), "{stopped} polygons projected after a stop");
+    }
+
+    #[test]
+    fn a_later_frame_reads_each_polygons_label_point_it_kept_not_its_geometry() {
+        // Six polygons of 80,000 vertices (a display copy needs 200,000 in the layer): the first frame
+        // projects each to find its label point and keeps it with the display copy; the next frames,
+        // panned too, project none, and place the labels where a frame of their own would (#4387).
+        let disc = |cx: f64| -> Geometry {
+            let n = 80_000;
+            let ring: Vec<Coord> = (0..=n)
+                .map(|k| {
+                    let a = (k % n) as f64 / n as f64 * std::f64::consts::TAU;
+                    Coord::new(cx + 0.1 * a.cos(), 3.0 + 0.1 * a.sin())
+                })
+                .collect();
+            Geometry::Polygon(vec![vec![ring]])
+        };
+        let build = || {
+            let mut d = rustgis_data::Dataset::new(
+                "g",
+                GeometryType::Polygon,
+                vec![rustgis_data::Field::new("name", rustgis_data::FieldType::Text)],
+            );
+            for i in 0..6 {
+                d.push(Some(disc(4.0 + f64::from(i) * 0.4)), vec![rustgis_data::Value::Text(format!("p{i}"))]);
+            }
+            // A line row among them (a GeoJSON of mixed shapes): its label is placed from its own shape,
+            // so it is projected on every frame.
+            d.push(
+                Some(Geometry::Line(vec![vec![Coord::new(4.6, 3.3), Coord::new(5.4, 3.35)]])),
+                vec![rustgis_data::Value::Text("ln".into())],
+            );
+            let mut m = Map::new("t");
+            let id = m.add_dataset(d);
+            let l = m.layer_mut(id).unwrap();
+            l.labels.enabled = true;
+            l.labels.default.field = "name".into();
+            (m, id)
+        };
+        let view_at = |lon: f64| {
+            let camera = rustgis_map::Camera::new(rustgis_geom::lonlat_to_merc(Coord::new(lon, 3.0)), 1200.0);
+            View { width: 1200.0, height: 800.0, pixels_per_point: 1.0, camera, sky: false }
+        };
+        let frame = |m: &mut Map, view: &View| {
+            PROJECTED_ROWS.set(0);
+            let f = render_offscreen(m, view).unwrap();
+            (PROJECTED_ROWS.get(), f.labels.iter().map(|l| (l.text.to_string(), l.x, l.y)).collect::<Vec<_>>())
+        };
+        let (mut m, id) = build();
+        let (first, placed) = frame(&mut m, &view_at(5.0));
+        assert_eq!(first, 7);
+        assert!(placed.len() >= 6);
+        assert_eq!(frame(&mut m, &view_at(5.0)), (1, placed.clone()), "the same view: the line alone is projected");
+        let (kept, panned) = frame(&mut m, &view_at(5.05));
+        assert_eq!(kept, 1, "a panned view projects the line alone");
+        assert_eq!(panned, frame(&mut build().0, &view_at(5.05)).1, "placed as a frame of its own places them");
+        // A class that may read the polygon's shape (other places inside it) projects it, as before.
+        m.layer_mut(id).unwrap().labels.default.other_positions = true;
+        assert_eq!(frame(&mut m, &view_at(5.0)).0, 7);
+        m.layer_mut(id).unwrap().labels.default.other_positions = false;
+        // A geometry changed is projected again, and its label follows it.
+        let l = m.layer_mut(id).unwrap();
+        l.dataset.features.set_geometry(0, Some(disc(5.5)));
+        l.touch_geometry();
+        let (again, moved) = frame(&mut m, &view_at(5.0));
+        assert_eq!(again, 7);
+        assert_ne!(moved.iter().find(|l| l.0 == "p0"), placed.iter().find(|l| l.0 == "p0"));
+        let (later, same) = frame(&mut m, &view_at(5.0));
+        assert!(later <= 1, "{later} projected");
+        assert_eq!(same, moved);
     }
 
     #[test]

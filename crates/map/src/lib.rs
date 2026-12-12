@@ -1809,26 +1809,40 @@ impl Layer {
         let used: usize = self.thinned.iter().filter_map(|(_, c)| c.as_ref()).map(|c| lod::cache_bytes(c)).sum();
         let budget = self.lod_budget().saturating_sub(used);
         self.trim_display_levels(budget);
+        // Room for the label points only where a frame may keep them: the labels of a polygon layer
+        // held in memory in longitude/latitude, each projected as it is placed (#4387).
+        let reads_label_points = self.keeps_label_points() && !whole_layer_eligible;
         if let Some(i) = self.display_levels.iter().position(|d| d.level == level && d.whole_layer_eligible == whole_layer_eligible) {
             let hit = self.display_levels.remove(i);
-            self.display = Some(hit.clone());
-            self.display_levels.insert(0, hit);
-            return true;
+            // A level made before its labels were on has no room counted for their points: made anew.
+            if !reads_label_points || hit.label_room {
+                self.display = Some(hit.clone());
+                self.display_levels.insert(0, hit);
+                return true;
+            }
         }
-        let attempt = lod::Rejected { revision: self.geometry_rev, level, rows: self.dataset.features.len(), budget, whole_layer_eligible };
+        let attempt = lod::Rejected {
+            revision: self.geometry_rev,
+            level,
+            rows: self.dataset.features.len(),
+            budget,
+            whole_layer_eligible,
+            label_room: reads_label_points,
+        };
         if let Some(i) = self.display_rejected.iter().position(|(a, _)| *a == attempt) {
             let hit = self.display_rejected.remove(i);
             self.display_rejected.insert(0, hit);
             return false;
         }
-        let display = match lod::display(&self.dataset.features, rows, self.geometry_rev, level, budget, whole_layer_eligible) {
-            Ok(display) => display,
-            Err(why) => {
-                self.display_rejected.insert(0, (attempt, why));
-                self.display_rejected.truncate(lod::LEVELS_KEPT);
-                return false;
-            }
-        };
+        let display =
+            match lod::display(&self.dataset.features, rows, self.geometry_rev, level, budget, whole_layer_eligible, reads_label_points) {
+                Ok(display) => display,
+                Err(why) => {
+                    self.display_rejected.insert(0, (attempt, why));
+                    self.display_rejected.truncate(lod::LEVELS_KEPT);
+                    return false;
+                }
+            };
         let display = std::sync::Arc::new(display);
         self.display_levels.insert(0, display.clone());
         self.display_levels.truncate(lod::LEVELS_KEPT);
@@ -1899,12 +1913,34 @@ impl Layer {
 
     /// The copy and original extents from a successful `prepare_display`, row for row.
     pub fn display_cache(&self) -> Option<(&[Option<Geometry>], &[Extent])> {
-        self.display
-            .as_ref()
-            .filter(|d| {
-                self.display_geometry_fits() && d.revision == self.geometry_rev && d.geometries.len() == self.dataset.features.len()
-            })
-            .map(|d| (d.geometries.as_slice(), d.extents.as_slice()))
+        self.live_display().map(|d| (d.geometries.as_slice(), d.extents.as_slice()))
+    }
+
+    fn live_display(&self) -> Option<&lod::Display> {
+        self.display.as_deref().filter(|d| {
+            self.display_geometry_fits() && d.revision == self.geometry_rev && d.geometries.len() == self.dataset.features.len()
+        })
+    }
+
+    /// Whether the labels of this layer may be placed projecting each polygon as it is placed, and keep
+    /// its label point with the display copy (#4387): a polygon layer held in memory in
+    /// longitude/latitude, labelled, with no obstacle weight. The frame's own conditions (a globe,
+    /// a paused frame, a streamed chunk) come with it where it is used.
+    pub fn keeps_label_points(&self) -> bool {
+        self.geometry_type() == GeometryType::Polygon
+            && self.labels.enabled
+            && self.labels.obstacle_weight == 0
+            && self.dataset.coord_crs() == Crs::LonLat
+            && self.source.is_none()
+    }
+
+    /// Where `row`'s label point, from its exact geometry on the map, is kept with the display copy
+    /// ([`Layer::display_cache`]): empty until a frame fills it (#4387). Shared by every copy of
+    /// the layer that shares the display copy, and gone with it when the geometry changes. `None`
+    /// without a display copy, or one made without room counted for them.
+    pub fn display_label_point(&self, row: usize) -> Option<&lod::LabelPoint> {
+        let d = self.live_display().filter(|d| d.label_room)?;
+        d.label_points.get_or_init(|| (0..d.geometries.len()).map(|_| lod::LabelPoint::new()).collect()).get(row)
     }
 
     /// The projected geometry (see [`Layer::projected_in`]) as drawn at a tolerance in projection
@@ -5984,6 +6020,44 @@ mod tests {
         assert!(!l.projected.is_empty());
     }
 
+    /// A display copy takes the room for a label point a row only where a frame may keep them: the
+    /// labels of a polygon layer held in longitude/latitude, so any other layer near its budget keeps
+    /// its copy (#4387).
+    #[test]
+    fn a_display_copy_reserves_label_point_room_only_where_labels_may_keep_them() {
+        let n = lod::THIN_ABOVE + 1000;
+        let ring: Vec<Coord> = (0..=n)
+            .map(|k| {
+                let a = (k % n) as f64 / n as f64 * std::f64::consts::TAU;
+                Coord::new(2.0 + 0.1 * a.cos(), 3.0 + 0.1 * a.sin())
+            })
+            .collect();
+        let bytes = |labels: bool, weight: u8| {
+            let mut d = Dataset::new("g", GeometryType::Polygon, vec![]);
+            d.push(Some(Geometry::Polygon(vec![vec![ring.clone()]])), vec![]);
+            let mut l = Layer::new(1, d);
+            l.labels.enabled = labels;
+            l.labels.obstacle_weight = weight;
+            assert!(l.prepare_display(&projection::Flat::Mercator, 1_000.0, false));
+            l.display.as_ref().unwrap().bytes
+        };
+        let with = bytes(true, 0);
+        let room = std::mem::size_of::<lod::LabelPoint>();
+        assert_eq!(with - bytes(false, 0), room, "labels off");
+        assert_eq!(with - bytes(true, 1), room, "labels keeping off the obstacles");
+        // Labels switched on after the copy was made: made anew, with the room counted.
+        let mut d = Dataset::new("g", GeometryType::Polygon, vec![]);
+        d.push(Some(Geometry::Polygon(vec![vec![ring.clone()]])), vec![]);
+        let mut l = Layer::new(1, d);
+        assert!(l.prepare_display(&projection::Flat::Mercator, 1_000.0, false));
+        assert!(l.display_label_point(0).is_none(), "no room counted, none made");
+        l.labels.enabled = true;
+        assert!(l.prepare_display(&projection::Flat::Mercator, 1_000.0, false));
+        assert!(l.display_label_point(0).is_some());
+        assert_eq!(l.display.as_ref().unwrap().bytes, with);
+        assert_eq!(l.display_levels.len(), 1);
+    }
+
     /// A layer held in the system its map is drawn in gets display copies made from its own rows,
     /// simplified as they are, with nothing converted and no full copy of it on the map; a map in
     /// another system makes none (it draws the projected copy, as before), and a projection made
@@ -6054,7 +6128,7 @@ mod tests {
         l.clear_cache();
         assert!(l.display_cache().is_none());
         assert_eq!(l.view_cache_bytes(), original.held_bytes());
-        assert!(lod::display(&original, lod::Rows::LonLat, 0, 12, 1, false).is_err());
+        assert!(lod::display(&original, lod::Rows::LonLat, 0, 12, 1, false, false).is_err());
         assert!(!long_line(100).prepare_display(&flat, 12_000.0, false));
         assert_eq!(l.dataset.features, original);
     }
@@ -6479,7 +6553,7 @@ mod tests {
         let copy = lod::project_budgeted(&l.dataset.features, lod::Rows::LonLat, 20, usize::MAX).unwrap();
         let budget = lod::cache_bytes(&copy);
         assert_eq!(lod::project_budgeted(&l.dataset.features, lod::Rows::LonLat, 20, budget).unwrap(), copy);
-        assert!(lod::display(&l.dataset.features, lod::Rows::LonLat, 0, 20, budget, true).is_err());
+        assert!(lod::display(&l.dataset.features, lod::Rows::LonLat, 0, 20, budget, true, false).is_err());
     }
 
     /// Tilted bands and zoom reversals reuse bounded display levels shared by snapshots.

@@ -61,6 +61,8 @@ pub(crate) struct Rejected {
     pub rows: usize,
     pub budget: usize,
     pub whole_layer_eligible: bool,
+    /// Whether the room for label points was asked: it shrinks the budget the copy must fit.
+    pub label_room: bool,
 }
 
 /// Why [`display`] made no level.
@@ -90,8 +92,18 @@ pub(crate) struct Display {
     pub whole_layer_eligible: bool,
     pub geometries: Vec<Option<Geometry>>,
     pub extents: Vec<rustgis_geom::Extent>,
+    /// Each row's label point from its exact geometry on the map, worked out by the first frame
+    /// that places its label and kept for the next (#4387). Made on first use, and only where
+    /// `label_room` counted their room in `bytes`: a polygon layer held in longitude/latitude with
+    /// labels on, and not whole-layer.
+    pub label_points: std::sync::OnceLock<Box<[LabelPoint]>>,
+    /// Whether the room for `label_points` was counted in `bytes`: only then may they be made.
+    pub label_room: bool,
     pub bytes: usize,
 }
+
+/// One row's label point: unset until a frame works it out; `None` once worked out for a row with none.
+pub type LabelPoint = std::sync::OnceLock<Option<Coord>>;
 
 /// A display copy in `flat`, simplified to `tol` map units. In Web Mercator each line and ring is
 /// projected on its own and then simplified, so the full projected geometry is never built; other
@@ -122,7 +134,8 @@ pub(crate) enum Rows {
 /// Builds a display level without ever constructing the full projected geometry: from rows in
 /// longitude/latitude on a Web Mercator map, or from rows already in the map's coordinates
 /// ([`Rows`]). Original extents are transformed separately so thinning cannot change culling or
-/// splats. Both the geometry and its extent table fit in the optional display-cache budget.
+/// splats. Both the geometry and its extent table fit in the optional display-cache budget, and
+/// with `label_room` (a polygon layer's labels), the room for one label point per row.
 pub(crate) fn display(
     features: &rustgis_data::Features,
     rows: Rows,
@@ -130,6 +143,7 @@ pub(crate) fn display(
     level: i32,
     budget: usize,
     whole_layer_eligible: bool,
+    label_room: bool,
 ) -> Result<Display, Refused> {
     #[cfg(test)]
     DISPLAY_BUILDS.set(DISPLAY_BUILDS.get() + 1);
@@ -137,7 +151,9 @@ pub(crate) fn display(
     if !whole_layer_eligible && eligible <= THIN_ABOVE {
         return Err(Refused::Unfit);
     }
-    let extent_bytes = features.len().checked_mul(std::mem::size_of::<rustgis_geom::Extent>()).ok_or(Refused::Unfit)?;
+    // The extent table, and for a polygon layer the room for the label points a frame may keep (#4387).
+    let row_bytes = std::mem::size_of::<rustgis_geom::Extent>() + if label_room { std::mem::size_of::<LabelPoint>() } else { 0 };
+    let extent_bytes = features.len().checked_mul(row_bytes).ok_or(Refused::Unfit)?;
     let budget = budget.checked_sub(extent_bytes).ok_or(Refused::Unfit)?;
     let geometries = project_budgeted(features, rows, level, budget).ok_or(Refused::Unfit)?;
     let all: usize = features.rows().filter_map(|f| f.geometry()).map(vertices).sum();
@@ -162,7 +178,7 @@ pub(crate) fn display(
         })
         .collect();
     let bytes = cache_bytes(&geometries).checked_add(extent_bytes).ok_or(Refused::Unfit)?;
-    Ok(Display { revision, level, whole_layer_eligible, geometries, extents, bytes })
+    Ok(Display { revision, level, whole_layer_eligible, geometries, extents, label_points: Default::default(), label_room, bytes })
 }
 
 /// Builds only display geometry within `budget`: Mercator from rows in longitude/latitude, the
