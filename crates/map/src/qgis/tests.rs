@@ -326,6 +326,60 @@ fn hostile_files_are_refused_or_bounded() {
     assert!(!few.notes.iter().any(|n| n.text.contains("not listed")), "under the cap, nothing is counted apart");
 }
 
+/// A provisional note said past the cap is withdrawn from its closing note however many other
+/// notes came past the cap before it, and after its report is merged into another (#4378).
+#[test]
+fn a_note_past_many_past_the_cap_can_be_withdrawn() {
+    let closing = |r: &Report| r.notes.iter().find(|n| n.text.ends_with(" more note(s) not listed")).map(|n| (n.text.clone(), n.count));
+    let mut r = Report::default();
+    // The cap, then as many different notes again past it, then the provisional one.
+    for i in 0..(2 * MAX_NOTES) {
+        r.approximated("a", format!("note {i}"));
+    }
+    r.approximated("a", "provisional");
+    assert_eq!(closing(&r), Some((format!("{} more note(s) not listed", MAX_NOTES + 1), MAX_NOTES + 1)));
+    r.forget("a", NoteKind::Approximated, "provisional");
+    assert_eq!(closing(&r), Some((format!("{MAX_NOTES} more note(s) not listed"), MAX_NOTES)));
+    // Withdrawn once, it takes nothing more away.
+    r.forget("a", NoteKind::Approximated, "provisional");
+    assert_eq!(closing(&r).map(|c| c.1), Some(MAX_NOTES));
+    // Merged into another report, the notes past the cap are that layer's and can be withdrawn.
+    let mut other = Report::default();
+    for i in 0..MAX_NOTES {
+        other.skipped("x", format!("note {i}"));
+    }
+    other.skipped("x", "provisional");
+    let mut merged = Report::default();
+    merged.merge_as("print layouts", &other);
+    assert_eq!(closing(&merged).map(|c| c.1), Some(1));
+    merged.forget("x", NoteKind::Skipped, "provisional");
+    assert_eq!(closing(&merged).map(|c| c.1), Some(1), "under its old layer it isn't found");
+    merged.forget("print layouts", NoteKind::Skipped, "provisional");
+    assert_eq!(closing(&merged), None, "the closing note goes with its last note");
+    // A report that never reached the cap has no closing note, and withdrawing changes nothing.
+    let mut few = Report::default();
+    few.approximated("a", "provisional");
+    few.forget("a", NoteKind::Approximated, "never said");
+    assert_eq!((few.notes.len(), closing(&few)), (1, None));
+}
+
+/// Past [`MAX_PAST`] remembered notes, a further one stays counted when withdrawn (more, never
+/// fewer); one remembered before is still withdrawn.
+#[test]
+fn notes_past_the_remembered_ones_stay_counted() {
+    let count = |r: &Report| r.notes.iter().find(|n| n.text.ends_with(" more note(s) not listed")).map(|n| n.count);
+    let mut r = Report::default();
+    for i in 0..(MAX_NOTES + MAX_PAST) {
+        r.approximated("a", format!("note {i}"));
+    }
+    r.approximated("a", "after");
+    assert_eq!(count(&r), Some(MAX_PAST + 1));
+    r.forget("a", NoteKind::Approximated, "after");
+    assert_eq!(count(&r), Some(MAX_PAST + 1), "not remembered, it stays counted");
+    r.forget("a", NoteKind::Approximated, &format!("note {MAX_NOTES}"));
+    assert_eq!(count(&r), Some(MAX_PAST), "a remembered one is withdrawn");
+}
+
 #[test]
 fn paths_on_a_drive_are_told_apart_from_absolute_ones() {
     for p in ["C:roads.gpkg", "d:data\\x.shp", "C:"] {
