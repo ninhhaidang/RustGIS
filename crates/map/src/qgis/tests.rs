@@ -305,6 +305,22 @@ fn hostile_files_are_refused_or_bounded() {
     assert_eq!(closers, 2, "one closing note a kind");
     let approximated = r.notes.iter().find(|n| n.kind == NoteKind::Approximated && n.text.ends_with(" more note(s) not listed"));
     assert_eq!(approximated.map(|n| (n.text.as_str(), n.count)), Some(("503 more note(s) not listed", 503)));
+    // A note withdrawn past the cap comes out of its closing note; with its last one, the closing
+    // note goes (a coded one too).
+    r.forget("a", NoteKind::Approximated, "past the cap again");
+    let approximated = r.notes.iter().find(|n| n.kind == NoteKind::Approximated && n.text.ends_with(" more note(s) not listed"));
+    assert_eq!(approximated.map(|n| (n.text.as_str(), n.count)), Some(("502 more note(s) not listed", 502)));
+    let code = rustgis_data::loss::LossCode::DroppedStyleEffect;
+    r.lost("a", NoteKind::Skipped, code, "a coded one past the cap");
+    assert!(r.notes.iter().any(|n| n.loss == Some(code) && n.text == "1 more note(s) not listed"));
+    r.forget_coded("a", NoteKind::Skipped, Some(code), "a coded one past the cap");
+    assert!(!r.notes.iter().any(|n| n.loss == Some(code)), "{:?}", r.notes.last());
+    // One never said past the cap (or said for another layer) takes nothing away.
+    r.forget("b", NoteKind::Approximated, "past the cap once more");
+    r.forget("a", NoteKind::Approximated, "never said");
+    r.approximated("a", "past the cap once more");
+    let approximated = r.notes.iter().find(|n| n.kind == NoteKind::Approximated && n.text.ends_with(" more note(s) not listed"));
+    assert_eq!(approximated.map(|n| n.count), Some(503), "the closing note is still found");
     let mut few = Report::default();
     few.skipped("a", "one");
     assert!(!few.notes.iter().any(|n| n.text.contains("not listed")), "under the cap, nothing is counted apart");
@@ -733,7 +749,7 @@ fn files_of_qgis_1_and_2_read_by_their_old_names() {
 #[test]
 fn what_rustgis_has_no_place_for_is_noted() {
     let effect = r#"<effect enabled="1" type="effectStack"><effect type="drawSource"><Option type="Map"><Option name="enabled" value="1"/></Option></effect>
-        <effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/></Option></effect></effect>"#;
+        <effect type="innerShadow"><Option type="Map"><Option name="enabled" value="1"/></Option></effect></effect>"#;
     let plain = r#"<effect enabled="1" type="effectStack"><effect type="drawSource"><Option type="Map"><Option name="enabled" value="1"/></Option></effect>
         <effect type="outerGlow"><Option type="Map"><Option name="enabled" value="0"/></Option></effect></effect>"#;
     let qgs = format!(
@@ -800,6 +816,370 @@ fn what_rustgis_has_no_place_for_is_noted() {
     // Its time by a date field is read now, not noted.
     assert!(!said("A", "time settings"), "{:?}", report.notes);
     assert_eq!(p.layers.iter().find(|l| l.name == "A").and_then(|l| l.style.time.as_deref()), Some("day"));
+}
+
+/// A corpus style, read for a layer named "polygons".
+fn corpus_style(file: &str) -> (Style, Report) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/qgis/generated/qml").join(file);
+    let mut report = Report::default();
+    let s = read_style(&std::fs::read_to_string(path).unwrap(), "polygons", &mut report).unwrap();
+    (s, report)
+}
+
+/// QGIS's drop shadow and outer glow carry over as the layer's shadow and glow (#882 piece 9a):
+/// the renderer's as they are, a symbol layer's under the whole layer, noted; sizes in
+/// millimetres as points, QGIS's angle clockwise from up, its blur and glow spread scaled to draw
+/// as QGIS 4.4.0 draws them. The effects RustGIS hasn't are noted,
+/// and a style without any takes the layer's off.
+#[test]
+fn drop_shadows_and_outer_glows_carry_over_as_the_layers() {
+    let texts = |r: &Report| r.notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    // The corpus's drop shadow on its fill layer, alone in its stack: 2 mm at 135°, blurred 2.645 mm.
+    let (s, report) = corpus_style("effect-dropShadow.qml");
+    let sh = s.shadow.flatten().expect("a shadow");
+    let d = 2.0 * 96.0 / 25.4;
+    assert!(near(sh.dx, d * std::f64::consts::FRAC_1_SQRT_2) && near(sh.dy, sh.dx), "{sh:?}");
+    assert!(near(sh.blur, 1.5 * 2.645 * 96.0 / 25.4) && sh.opacity == 1.0 && sh.color == Rgba::rgb(0, 0, 0), "{sh:?}");
+    assert_eq!(s.glow, Some(None));
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("drawn under the whole layer")), "{t:?}");
+    assert!(t.iter().any(|t| t.contains("no Source effect with it")), "{t:?}");
+    assert!(!t.iter().any(|t| t.contains("draw effects")), "{t:?}");
+
+    // The outer glow: white, half opaque, spread 2 mm.
+    let (s, _) = corpus_style("effect-outerGlow.qml");
+    let g = s.glow.flatten().expect("a glow");
+    assert!(near(g.spread, d / 2.0) && g.opacity == 0.5 && g.color == Rgba::rgb(255, 255, 255), "{g:?}");
+    assert_eq!(s.shadow, Some(None));
+
+    // As QGIS's dialog makes them, the source drawn after: the renderer's shadow, 1.5 mm to the
+    // right, 60% opaque, read as it is (only its Multiply said, drawn normally); a symbol layer's
+    // blue glow under the whole layer.
+    let (s, report) = corpus_style("effect-renderer-dropShadow-source.qml");
+    let sh = s.shadow.flatten().expect("a shadow");
+    assert!(near(sh.dx, 1.5 * 96.0 / 25.4) && near(sh.dy, 0.0) && near(sh.opacity, 0.6), "{sh:?}");
+    assert_eq!(texts(&report), ["drop shadows' blending modes, drawn as RustGIS blends them"]);
+    let (s, report) = corpus_style("effect-outerGlow-source.qml");
+    let g = s.glow.flatten().expect("a glow");
+    assert!(near(g.spread, 0.5 * 96.0 / 25.4) && g.color == Rgba::rgb(0, 0, 255), "{g:?}");
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("drawn under the whole layer")) && !t.iter().any(|t| t.contains("no Source")), "{t:?}");
+
+    // An inner glow is noted, and leaves the layer neither shadow nor glow.
+    let (s, report) = corpus_style("effect-innerGlow.qml");
+    assert_eq!((s.shadow, s.glow), (Some(None), Some(None)));
+    assert!(texts(&report).iter().any(|t| t == "draw effects RustGIS hasn't: inner glows"), "{:?}", texts(&report));
+
+    // The renderer's own, drawn with its source as QGIS's dialog makes it, is the layer's as it
+    // is; a symbol layer's glow, which the renderer hasn't, is the layer's glow.
+    let stack = |inner: &str| {
+        format!(
+            r#"<effect enabled="1" type="effectStack">{inner}<effect type="drawSource"><Option type="Map"><Option name="enabled" value="1"/></Option></effect></effect>"#
+        )
+    };
+    let shadow = r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/><Option name="offset_distance" value="4"/><Option name="offset_unit" value="Point"/><Option name="offset_angle" value="90"/><Option name="blur_level" value="0"/><Option name="opacity" value="0.25"/><Option name="color" value="10,20,30,255"/></Option></effect>"#;
+    let glow = r#"<effect type="outerGlow"><Option type="Map"><Option name="enabled" value="1"/><Option name="color_type" value="1"/><Option name="color1" value="0,0,255,255"/><Option name="spread" value="1"/><Option name="spread_unit" value="Pixel"/></Option></effect>"#;
+    let qml = |renderer: &str, layer: &str| {
+        format!(
+            r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol">{renderer}<symbols><symbol type="fill" name="0" alpha="1">
+            <layer class="SimpleFill" enabled="1"><Option type="Map"><Option name="color" value="1,2,3,255"/></Option>{layer}</layer></symbol></symbols></renderer-v2></qgis>"#
+        )
+    };
+    let mut report = Report::default();
+    let s = read_style(&qml(&stack(shadow), &stack(glow)), "polygons", &mut report).unwrap();
+    let sh = s.shadow.flatten().unwrap();
+    assert!(near(sh.dx, 4.0 * 96.0 / 72.0) && near(sh.dy, 0.0) && sh.blur == 0.0 && sh.opacity == 0.25, "{sh:?}");
+    assert_eq!(sh.color, Rgba::rgb(10, 20, 30));
+    assert!(s.glow.flatten().is_some(), "the symbol layer's glow, the renderer having none");
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("under the whole layer")) && !t.iter().any(|t| t.contains("besides the layer's own")), "{t:?}");
+    assert!(!t.iter().any(|t| t.contains("no Source")), "{t:?}");
+    // A glow coloured by a ramp takes its first colour, said.
+    let mut report = Report::default();
+    let s = read_style(&qml(&stack(glow), ""), "polygons", &mut report).unwrap();
+    let g = s.glow.flatten().unwrap();
+    assert_eq!((g.color, g.spread), (Rgba::rgb(0, 0, 255), 0.5));
+    assert!(texts(&report).iter().any(|t| t.contains("ramp, drawn in its first colour")));
+
+    // Applied, they are the layer's; a style without any takes them off.
+    let mut l = polygons_in(rustgis_data::raster::Crs::Epsg(2056));
+    s.apply(&mut l);
+    assert_eq!((l.shadow, l.glow), (None, Some(g)));
+    corpus_style("effect-dropShadow.qml").0.apply(&mut l);
+    assert!(l.shadow.is_some() && l.glow.is_none());
+    corpus_style("effect-drawSource.qml").0.apply(&mut l);
+    assert_eq!((l.shadow, l.glow), (None, None));
+    // A heat map style, which sets no renderer of RustGIS's, takes them off too.
+    let mut p = points_in(rustgis_data::raster::Crs::Epsg(2056));
+    p.shadow = Some(crate::effects::DropShadow::default());
+    let (heat, _) = corpus_style("renderer-heatmapRenderer.qml");
+    assert!(heat.heat.is_some() && heat.renderer.is_none(), "{heat:?}");
+    heat.apply(&mut p);
+    assert_eq!((p.shadow, p.glow), (None, None));
+}
+
+/// A shadow and a glow are each the outermost one QGIS gives: a glow alone on a wrapper renderer
+/// or on the renderer leaves the shadow inside it, or a symbol layer's, the layer's. An
+/// annotation's or a layout item's symbol says its shadow is left out.
+#[test]
+fn a_shadow_and_a_glow_are_each_taken_where_qgis_gives_one() {
+    let texts = |r: &Report| r.notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+    let on = r#"<Option type="Map"><Option name="enabled" value="1"/></Option>"#;
+    let stack = |inner: &str| format!(r#"<effect enabled="1" type="effectStack">{inner}<effect type="drawSource">{on}</effect></effect>"#);
+    let shadow = stack(&format!(r#"<effect type="dropShadow">{on}</effect>"#));
+    let glow = stack(&format!(r#"<effect type="outerGlow">{on}</effect>"#));
+    let symbol = |kind: &str, class: &str, fx: &str| {
+        format!(
+            r#"<symbols><symbol type="{kind}" name="0" alpha="1"><layer class="{class}" enabled="1"><Option type="Map"><Option name="color" value="1,2,3,255"/></Option>{fx}</layer></symbol></symbols>"#
+        )
+    };
+    // A point cluster renderer with a glow, round a single symbol with a shadow.
+    let inner = format!(r#"<renderer-v2 type="singleSymbol">{shadow}{}</renderer-v2>"#, symbol("marker", "SimpleMarker", ""));
+    let qml = format!(r#"<qgis version="4.4.0"><renderer-v2 type="pointCluster" tolerance="3">{glow}{inner}</renderer-v2></qgis>"#);
+    let mut report = Report::default();
+    let s = read_style(&qml, "points", &mut report).unwrap();
+    assert!(s.shadow.flatten().is_some() && s.glow.flatten().is_some(), "{:?} {:?}", s.shadow, s.glow);
+    assert!(!texts(&report).iter().any(|t| t.contains("left out") && t.contains("glow")), "{:?}", texts(&report));
+    // The cluster's own symbol (RustGIS draws its own circle): its shadow is said, coded; one without
+    // effects says nothing.
+    for (fx, said) in [(shadow.as_str(), true), ("", false)] {
+        let centre = format!(
+            r#"<symbol type="marker" name="centerSymbol" alpha="1"><layer class="SimpleMarker" enabled="1"><Option type="Map"/>{fx}</layer></symbol>"#
+        );
+        let qml = format!(r#"<qgis version="4.4.0"><renderer-v2 type="pointCluster" tolerance="3">{inner}{centre}</renderer-v2></qgis>"#);
+        let mut report = Report::default();
+        read_style(&qml, "points", &mut report).unwrap();
+        let coded = report.notes.iter().any(|n| {
+            n.text.contains("point cluster renderer's own symbol") && n.loss == Some(rustgis_data::loss::LossCode::DroppedStyleEffect)
+        });
+        assert_eq!(coded, said, "{:?}", report.notes);
+        // Where the clusters don't go on (a layer that isn't of points), it is taken back.
+        let mut report = Report::default();
+        let s = read_style(&qml, "points", &mut report).unwrap();
+        s.not_grouped("points", &mut report);
+        assert!(!report.notes.iter().any(|n| n.text.contains("renderer's own symbol")), "{:?}", report.notes);
+    }
+    // The renderer's glow and a symbol layer's shadow: both, the shadow under the whole layer.
+    let qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol">{glow}{}</renderer-v2></qgis>"#,
+        symbol("fill", "SimpleFill", &shadow)
+    );
+    let mut report = Report::default();
+    let s = read_style(&qml, "polygons", &mut report).unwrap();
+    assert!(s.shadow.flatten().is_some() && s.glow.flatten().is_some(), "{:?} {:?}", s.shadow, s.glow);
+    let t = texts(&report);
+    assert!(
+        t.iter().any(|t| t.contains("drawn under the whole layer")) && !t.iter().any(|t| t.contains("besides the layer's own")),
+        "{t:?}"
+    );
+    // A shadow in one symbol layer and a glow in another: both, nothing said to differ.
+    let two = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="fill" name="0" alpha="1">
+        <layer class="SimpleFill" enabled="1"><Option type="Map"/>{shadow}</layer><layer class="SimpleFill" enabled="1"><Option type="Map"/>{glow}</layer></symbol></symbols></renderer-v2></qgis>"#
+    );
+    let mut report = Report::default();
+    let s = read_style(&two, "polygons", &mut report).unwrap();
+    assert!(s.shadow.flatten().is_some() && s.glow.flatten().is_some());
+    assert!(!texts(&report).iter().any(|t| t.contains("different shadows")), "{:?}", texts(&report));
+    // The same shadow on both: the symbol layer's is left out, said.
+    let qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol">{shadow}{}</renderer-v2></qgis>"#,
+        symbol("fill", "SimpleFill", &shadow)
+    );
+    let mut report = Report::default();
+    read_style(&qml, "polygons", &mut report).unwrap();
+    assert!(texts(&report).iter().any(|t| t.contains("besides the layer's own")), "{:?}", texts(&report));
+
+    // A renderer's effect saved on its own (no stack, no `enabled` attribute) is read; its blur from
+    // before blurs had a unit is pixels, which QGIS reads as millimetres times 0.2645.
+    let lone = r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/><Option name="blur_level" value="10"/></Option></effect>"#;
+    let qml = format!(
+        r#"<qgis version="2.18.0"><renderer-v2 type="singleSymbol">{lone}{}</renderer-v2></qgis>"#,
+        symbol("fill", "SimpleFill", "")
+    );
+    let mut report = Report::default();
+    let s = read_style(&qml, "polygons", &mut report).unwrap();
+    let sh = s.shadow.flatten().expect("the lone shadow");
+    assert!((sh.blur - 1.5 * 2.645 * 96.0 / 25.4).abs() < 1e-3, "{sh:?}");
+    // A graduated renderer by an expression keeps its first range's symbol: a shadow of a range
+    // left out isn't the layer's.
+    let qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="graduatedSymbol" attr="value * 2"><ranges><range lower="0" upper="1" symbol="0" render="true"/><range lower="1" upper="2" symbol="1" render="true"/></ranges>
+        <symbols><symbol type="fill" name="0" alpha="1"><layer class="SimpleFill" enabled="1"><Option type="Map"/></layer></symbol>
+        <symbol type="fill" name="1" alpha="1"><layer class="SimpleFill" enabled="1"><Option type="Map"/>{shadow}</layer></symbol></symbols></renderer-v2></qgis>"#
+    );
+    let mut report = Report::default();
+    let s = read_style(&qml, "polygons", &mut report).unwrap();
+    assert!(matches!(s.renderer, Some(Renderer::Single(_))), "{:?}", s.renderer);
+    assert_eq!((s.shadow, s.glow), (Some(None), Some(None)));
+
+    // So does a rule-based renderer drawn with its first rule's symbol, its rules too many to
+    // class by: a later rule's shadow isn't the layer's.
+    let mut rules = String::new();
+    for i in 0..202 {
+        let sy = if i == 1 { "1" } else { "0" };
+        rules.push_str(&format!(r#"<rule key="r{i}" symbol="{sy}" filter="&quot;value&quot; &gt; {i}"/>"#));
+    }
+    let qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="RuleRenderer"><rules key="root">{rules}</rules>
+        <symbols><symbol type="fill" name="0" alpha="1"><layer class="SimpleFill" enabled="1"><Option type="Map"/></layer></symbol>
+        <symbol type="fill" name="1" alpha="1"><layer class="SimpleFill" enabled="1"><Option type="Map"/>{shadow}</layer></symbol></symbols></renderer-v2></qgis>"#
+    );
+    let mut report = Report::default();
+    let s = read_style(&qml, "polygons", &mut report).unwrap();
+    assert!(matches!(s.renderer, Some(Renderer::Single(_))), "{:?} {:?}", s.renderer, texts(&report));
+    assert_eq!((s.shadow, s.glow), (Some(None), Some(None)));
+
+    // An SVG fill's own symbol, read for its colour only: a blur, which RustGIS has none of, is
+    // said.
+    let blur = stack(&format!(r#"<effect type="blur">{on}</effect>"#));
+    let svg = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="fill" name="0" alpha="1"><layer class="SVGFill" enabled="1"><Option type="Map"/>
+        <symbol type="line" name="@0@0" alpha="1"><layer class="SimpleLine" enabled="1"><Option type="Map"/>{blur}</layer></symbol></layer></symbol></symbols></renderer-v2></qgis>"#
+    );
+    let mut report = Report::default();
+    read_style(&svg, "polygons", &mut report).unwrap();
+    assert!(texts(&report).iter().any(|t| t.contains("draw effects RustGIS hasn't: blurs")), "{:?}", texts(&report));
+    // Its shadow is said too, a plain one says nothing.
+    for (fx, said) in [(shadow.as_str(), true), ("", false)] {
+        let svg = format!(
+            r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="fill" name="0" alpha="1"><layer class="SVGFill" enabled="1"><Option type="Map"/>
+            <symbol type="line" name="@0@0" alpha="1"><layer class="SimpleLine" enabled="1"><Option type="Map"/>{fx}</layer></symbol></layer></symbol></symbols></renderer-v2></qgis>"#
+        );
+        let mut report = Report::default();
+        read_style(&svg, "polygons", &mut report).unwrap();
+        assert_eq!(texts(&report).iter().any(|t| t.contains("of a pattern fill's lines or markers")), said, "{:?}", texts(&report));
+    }
+
+    // Each draw-effect note carries its loss code; a shadow that only changes the next effect
+    // (QGIS's draw mode 0) is said as left out.
+    let modifier = stack(
+        r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/><Option name="draw_mode" value="0"/></Option></effect>"#,
+    );
+    let qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol">{modifier}{}</renderer-v2></qgis>"#,
+        symbol("fill", "SimpleFill", &glow)
+    );
+    let mut report = Report::default();
+    let s = read_style(&qml, "polygons", &mut report).unwrap();
+    assert!(s.shadow.flatten().is_none() && s.glow.flatten().is_some(), "{:?} {:?}", s.shadow, s.glow);
+    let coded = |code: rustgis_data::loss::LossCode, text: &str| report.notes.iter().any(|n| n.loss == Some(code) && n.text.contains(text));
+    assert!(coded(rustgis_data::loss::LossCode::DroppedStyleEffect, "only change the next effect"), "{:?}", report.notes);
+    assert!(coded(rustgis_data::loss::LossCode::ApproximatedStyleEffect, "drawn under the whole layer"), "{:?}", report.notes);
+    assert!(
+        report
+            .notes
+            .iter()
+            .filter(|n| n.text.contains("shadow") || n.text.contains("glow") || n.text.contains("draw effects"))
+            .all(|n| n.loss.is_some()),
+        "{:?}",
+        report.notes
+    );
+
+    // A shadow's own Multiply is said (RustGIS draws it normally, beneath the layer), Normal isn't;
+    // an offset in map units is said with the effects' code.
+    for (mode, said) in
+        [(r#"<Option name="blend_mode" value="13"/>"#, true), ("", true), (r#"<Option name="blend_mode" value="0"/>"#, false)]
+    {
+        let fx = stack(&format!(
+            r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/>{mode}<Option name="offset_unit" value="MapUnit"/></Option></effect>"#
+        ));
+        let qml = format!(
+            r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol" referencescale="25000">{fx}{}</renderer-v2></qgis>"#,
+            symbol("fill", "SimpleFill", "")
+        );
+        let mut report = Report::default();
+        read_style(&qml, "polygons", &mut report).unwrap();
+        assert_eq!(texts(&report).iter().any(|t| t.contains("blending modes")), said, "{:?}", texts(&report));
+        assert!(
+            report.notes.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedStyleEffect)
+                && n.text.starts_with("a shadow's or glow's sizes in map units")),
+            "{:?}",
+            report.notes
+        );
+    }
+    // A setting that is there but doesn't read is said, drawn at QGIS's default; a switched-off
+    // stack inside the stack is passed over, not said as one RustGIS hasn't.
+    for (bad, said) in
+        [(r#"<Option name="offset_distance" value="x"/>"#, true), (r#"<Option name="color" value="nope"/>"#, true), ("", false)]
+    {
+        let fx = stack(&format!(
+            r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/><Option name="blend_mode" value="0"/>{bad}</Option></effect><effect enabled="0" type="effectStack">{shadow}</effect>"#
+        ));
+        let qml = format!(
+            r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol">{fx}{}</renderer-v2></qgis>"#,
+            symbol("fill", "SimpleFill", "")
+        );
+        let mut report = Report::default();
+        let s = read_style(&qml, "polygons", &mut report).unwrap();
+        assert!(s.shadow.flatten().is_some());
+        let t = texts(&report);
+        assert_eq!(t.iter().any(|t| t.contains("settings that don't read")), said, "{t:?}");
+        assert!(!t.iter().any(|t| t.contains("stacks inside a stack")), "{t:?}");
+    }
+    // An opacity that doesn't read gives way to a transparency, as QGIS reads them; still said.
+    let fx = stack(
+        r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/><Option name="opacity" value="bad"/><Option name="transparency" value="0.75"/></Option></effect>"#,
+    );
+    let qml =
+        format!(r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol">{fx}{}</renderer-v2></qgis>"#, symbol("fill", "SimpleFill", ""));
+    let mut report = Report::default();
+    let s = read_style(&qml, "polygons", &mut report).unwrap();
+    let sh = s.shadow.flatten().expect("a shadow");
+    assert!((sh.opacity - 0.25).abs() < 1e-9, "{sh:?}");
+    assert!(texts(&report).iter().any(|t| t.contains("settings that don't read")), "{:?}", texts(&report));
+    // An opacity outside 0 to 1 is drawn at its nearest, said; one within it isn't.
+    for (value, said) in [("1.5", true), ("-0.2", true), ("0.5", false)] {
+        let fx = stack(&format!(
+            r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/><Option name="blend_mode" value="0"/><Option name="opacity" value="{value}"/></Option></effect>"#
+        ));
+        let qml = format!(
+            r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol">{fx}{}</renderer-v2></qgis>"#,
+            symbol("fill", "SimpleFill", "")
+        );
+        let mut report = Report::default();
+        let s = read_style(&qml, "polygons", &mut report).unwrap();
+        let sh = s.shadow.flatten().expect("a shadow");
+        assert!((0.0..=1.0).contains(&sh.opacity), "{sh:?}");
+        assert_eq!(texts(&report).iter().any(|t| t.contains("opacity outside 0 to 1")), said, "{value}: {:?}", texts(&report));
+    }
+    // The renderer's shadow, and two different ones in its symbol layers: those are left out, not
+    // said to be drawn as the first.
+    let other = stack(
+        r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/><Option name="offset_distance" value="5"/></Option></effect>"#,
+    );
+    let qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol">{shadow}<symbols><symbol type="fill" name="0" alpha="1">
+        <layer class="SimpleFill" enabled="1"><Option type="Map"/>{shadow}</layer><layer class="SimpleFill" enabled="1"><Option type="Map"/>{other}</layer></symbol></symbols></renderer-v2></qgis>"#
+    );
+    let mut report = Report::default();
+    read_style(&qml, "polygons", &mut report).unwrap();
+    let t = texts(&report);
+    assert!(t.iter().any(|t| t.contains("besides the layer's own")) && !t.iter().any(|t| t.contains("all drawn as the first")), "{t:?}");
+    // Without the renderer's, the first is drawn and the difference said.
+    let qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="fill" name="0" alpha="1">
+        <layer class="SimpleFill" enabled="1"><Option type="Map"/>{shadow}</layer><layer class="SimpleFill" enabled="1"><Option type="Map"/>{other}</layer></symbol></symbols></renderer-v2></qgis>"#
+    );
+    let mut report = Report::default();
+    read_style(&qml, "polygons", &mut report).unwrap();
+    assert!(texts(&report).iter().any(|t| t.contains("all drawn as the first")), "{:?}", texts(&report));
+
+    // A symbol of its own, as an annotation's or a layout item's: its shadow is said, a plain one
+    // says nothing.
+    let bare = format!(r#"<effect type="dropShadow">{on}</effect>"#);
+    for (fx, said) in [(shadow.as_str(), true), (bare.as_str(), true), ("", false)] {
+        let xml = format!(
+            r#"<symbol type="fill" name="0" alpha="1"><layer class="SimpleFill" enabled="1"><Option type="Map"/>{fx}</layer></symbol>"#
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let mut report = Report::default();
+        symbol::read_alone(doc.root_element(), "Notes", &mut report);
+        assert_eq!(texts(&report).iter().any(|t| t.contains("drop shadows and outer glows of annotations")), said, "{:?}", texts(&report));
+        // How it would be drawn isn't said of one left out.
+        assert!(!texts(&report).iter().any(|t| t.contains("drawn with them") || t.contains("drawn under them")), "{:?}", texts(&report));
+    }
 }
 
 /// A raster style file with `renderer` as its renderer and `pipe` after it in the pipe.
@@ -1326,7 +1706,7 @@ fn every_corpus_file_reads() {
     };
     // Pin the corpus sizes so a regeneration cannot silently drop fixtures.
     let styles = files("generated/qml", &["qml"]);
-    assert_eq!(styles.len(), 135, "style corpus changed: {styles:?}");
+    assert_eq!(styles.len(), 137, "style corpus changed: {styles:?}");
     // Raster image markers' files are found from the style's folder and the project's.
     let mut read = |source: &str, _: Option<&SvgColours>| {
         use base64::Engine;

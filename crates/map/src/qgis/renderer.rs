@@ -7,9 +7,10 @@
 use std::collections::BTreeMap;
 
 use roxmltree::Node;
+use rustgis_data::loss::LossCode;
 
 use super::symbol::{self, Converted};
-use super::{NoteKind, QGIS_SCALE, Report, Style, child, expr, has_effect, two_places};
+use super::{NoteKind, QGIS_SCALE, Report, Style, child, expr, two_places};
 use crate::color::Ramp;
 use crate::symbol_by::SymbolBy;
 use crate::symbology::{ClassMethod, LineStroke, Renderer, Symbol};
@@ -26,6 +27,12 @@ pub(super) fn reference_scale(r: Node) -> Option<f64> {
 /// scale and symbol levels.
 pub(super) fn read(r: Node, layer: &str, style: &mut Style, report: &mut Report) {
     read_depth(r, layer, style, report, 0);
+    // A renderer read (a heat map's too) sets the layer's shadow and glow, to none where QGIS
+    // draws no effect.
+    if style.renderer.is_some() || style.heat.is_some() {
+        style.shadow.get_or_insert(None);
+        style.glow.get_or_insert(None);
+    }
     // Classes switched off are kept only where they matter: in a point cluster or displacement
     // renderer, which leaves them out of its groups. Elsewhere a switched-off class draws
     // nothing either way, and the project needn't require what an older RustGIS can't read.
@@ -64,8 +71,12 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
             report.approximated(layer, order_by);
         }
     }
-    if has_effect(r) {
-        report.skipped(layer, "draw effects (shadows, glows, blurs and the like)");
+    // The renderer's own effect is the layer's, drawn under all of it as QGIS draws it; a wrapper's
+    // wins over the one inside it, read after.
+    if let Some(fx) = super::effects::read(r, reference, layer, report)
+        && take_effects(style, fx)
+    {
+        super::effects::dropped(report, layer, "a shadow or glow of the renderer inside another renderer that has its own");
     }
     // The symbols the renderer names, by name.
     let symbols: BTreeMap<String, Node> = child(r, "symbols")
@@ -82,8 +93,13 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
     let turned = symbols.values().any(|n| symbol::turns_by_field(*n));
     // Every symbol's data-defined expressions: the first that has any are the layer's.
     let by: std::cell::RefCell<Vec<SymbolBy>> = std::cell::RefCell::new(Vec::new());
+    // Every symbol layer's shadows and glows.
+    let effects: std::cell::RefCell<Vec<super::effects::Effects>> = std::cell::RefCell::new(Vec::new());
     let read = |n: Node, report: &mut Report| {
         let c = symbol::read(n, reference, turned, levels, layer, report);
+        if let Ok(mut all) = effects.try_borrow_mut() {
+            all.extend(c.effects.iter().copied());
+        }
         if let (Some(r), Ok(mut had)) = (&c.rotation, rotation.try_borrow_mut())
             && *had.get_or_insert_with(|| r.clone()) != *r
         {
@@ -129,6 +145,13 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
         "heatmapRenderer" => heatmap(r, layer, style, report),
         other => report.skipped(layer, format!("its {other} renderer")),
     }
+    // Those of the symbols the renderer keeps, where it set them; else every symbol's read.
+    let read_all = effects.try_borrow_mut().map(|mut all| std::mem::take(&mut *all)).unwrap_or_default();
+    let effects = match style.kept_effects.take() {
+        Some(kept) => kept.into_iter().map(|(shadow, glow)| super::effects::Effects { shadow, glow }).collect(),
+        None => read_all,
+    };
+    symbol_effects(&effects, layer, style, report);
     // A renderer read here (not by the one inside a wrapper) says whether its markers turn.
     let wrapper = matches!(kind, "pointCluster" | "pointDisplacement" | "invertedPolygonRenderer" | "mergedFeatureRenderer");
     if style.renderer.is_some() && !wrapper {
@@ -161,11 +184,59 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
             report.lost(
                 layer,
                 NoteKind::Approximated,
-                rustgis_data::loss::LossCode::ApproximatedLevels,
+                LossCode::ApproximatedLevels,
                 format!("polygon outlines at different symbol levels in its classes, all drawn at level {l}"),
             );
         }
         style.fill_outline_level = Some(level);
+    }
+}
+
+/// Gives `style` the shadow and the glow of `fx` it hasn't one of yet: renderers are read outermost
+/// first, so a wrapper's shadow wins over the one inside it. Whether `fx` had one `style` already
+/// had.
+fn take_effects(style: &mut Style, fx: super::effects::Effects) -> bool {
+    let mut lost = false;
+    if let Some(sh) = fx.shadow {
+        match style.shadow {
+            Some(Some(_)) => lost = true,
+            _ => style.shadow = Some(Some(sh)),
+        }
+    }
+    if let Some(g) = fx.glow {
+        match style.glow {
+            Some(Some(_)) => lost = true,
+            _ => style.glow = Some(Some(g)),
+        }
+    }
+    lost
+}
+
+/// Its symbol layers' shadows and glows (`all`) as the layer's, where the renderer gave it none: the
+/// first of each, drawn under the whole layer rather than under each feature's symbol layer in
+/// turn, as QGIS draws it. Different ones, or ones besides the renderer's, are noted.
+fn symbol_effects(all: &[super::effects::Effects], layer: &str, style: &mut Style, report: &mut Report) {
+    if all.is_empty() {
+        return;
+    }
+    let shadow = all.iter().find_map(|f| f.shadow);
+    let glow = all.iter().find_map(|f| f.glow);
+    let had = (style.shadow.flatten().is_some(), style.glow.flatten().is_some());
+    if take_effects(style, super::effects::Effects { shadow, glow }) {
+        super::effects::dropped(report, layer, "its symbol layers' shadows and glows besides the layer's own");
+    }
+    if (shadow.is_some() && !had.0) || (glow.is_some() && !had.1) {
+        super::effects::approximated(
+            report,
+            layer,
+            "a symbol layer's drop shadow or outer glow, drawn under the whole layer, not under each feature in turn",
+        );
+    }
+    // Only a kind taken from them can be drawn as their first; one the renderer had is left out.
+    let differ = (!had.0 && all.iter().any(|f| f.shadow.is_some_and(|sh| Some(sh) != shadow)))
+        || (!had.1 && all.iter().any(|f| f.glow.is_some_and(|g| Some(g) != glow)));
+    if differ {
+        super::effects::approximated(report, layer, "different shadows and glows in its symbol layers or classes, all drawn as the first");
     }
 }
 
@@ -387,8 +458,8 @@ fn grouping(r: Node, kind: &str, layer: &str, style: &mut Style, report: &mut Re
     let mut note = |kind: NoteKind, text: String| notes.push((kind, text));
     // One inside it gives way, its notes with it.
     if style.cluster.is_some() || style.displacement.is_some() {
-        for (k, t) in std::mem::take(&mut style.grouping_notes) {
-            report.forget(layer, k, &t);
+        for (k, loss, t) in std::mem::take(&mut style.grouping_notes) {
+            report.forget_coded(layer, k, loss, &t);
         }
         let inner = if style.cluster.is_some() { "point cluster" } else { "point displacement" };
         note(NoteKind::Skipped, format!("the {inner} renderer inside its {what} renderer (RustGIS draws one of them: the outer)"));
@@ -396,6 +467,24 @@ fn grouping(r: Node, kind: &str, layer: &str, style: &mut Style, report: &mut Re
     }
     let distance = grouping_distance(r, what, &mut note);
     let centre = child(r, "symbol");
+    // RustGIS draws the centre in its own way: the symbol's shadows and glows are left out, said
+    // (coded) with the other grouping notes, so they go where the grouping does.
+    let mut fx = Report::default();
+    if let Some(sym) = centre
+        && !super::symbol::left_out(marker_layers(sym).0.into_iter(), None, layer, &mut fx).is_empty()
+    {
+        super::effects::dropped(&mut fx, layer, format!("drop shadows and outer glows of a {what} renderer's own symbol"));
+    }
+    let mut coded: Vec<(NoteKind, Option<LossCode>, String)> = Vec::new();
+    for n in fx.notes {
+        for _ in 0..n.count.max(1) {
+            match n.loss {
+                Some(code) => report.lost(layer, n.kind, code, n.text.clone()),
+                None => report.note(layer, n.kind, n.text.clone()),
+            }
+            coded.push((n.kind, n.loss, n.text.clone()));
+        }
+    }
     if cluster {
         let mut c = Cluster { distance, ..Cluster::default() };
         match centre {
@@ -462,7 +551,7 @@ fn grouping(r: Node, kind: &str, layer: &str, style: &mut Style, report: &mut Re
     for (kind, text) in &notes {
         report.note(layer, *kind, text.clone());
     }
-    style.grouping_notes.extend(notes);
+    style.grouping_notes.extend(notes.into_iter().map(|(k, t)| (k, None, t)).chain(coded));
 }
 
 /// A point cluster or displacement renderer's distance (`tolerance` in its `toleranceUnit`) in
@@ -933,6 +1022,7 @@ fn switched_off() -> Converted {
         by: Default::default(),
         fills: Vec::new(),
         outline_level: None,
+        effects: Vec::new(),
     }
 }
 
@@ -1095,6 +1185,7 @@ fn graduated(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: 
             style.fill_layers = Some(c.fills.clone());
             style.renderer = Some(Renderer::Single(c.symbol));
             style.outlines.extend(c.outline_level);
+            style.kept_effects = Some(c.effects.iter().map(|f| (f.shadow, f.glow)).collect());
         }
         return;
     };
@@ -1247,7 +1338,10 @@ fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &Sym
         layer,
         format!("its {} rules (filters too long or too many to class by), drawn with the first rule's symbol", drawn.len()),
     );
-    if let Some(c) = drawn.first().and_then(|r| sym(r.node.attribute("symbol"), report)) {
+    // Only that symbol's shadow and glow, not those of the rules read before giving up.
+    let first = drawn.first().and_then(|r| sym(r.node.attribute("symbol"), report));
+    style.kept_effects = Some(first.iter().flat_map(|c| c.effects.iter().map(|f| (f.shadow, f.glow))).collect());
+    if let Some(c) = first {
         single(style, &c);
     }
 }

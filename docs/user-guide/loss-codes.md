@@ -350,6 +350,14 @@ Symbol layers of an imported style past the most a layer holds were left out: a 
 
 **What to do:** Merge symbol layers in the source style so that it has no more than that, or draw the rest as a copy of the layer above it; for outlines, keep one per fill symbol, or draw the others as a line layer of the polygons' outlines.
 
+### `dropped.style-effect` { #dropped.style-effect }
+
+Draw effects of an imported style were left out: the drop shadows and outer glows of annotations', layout items', marker lines' markers, pattern fills', point clusters' and point displacements' own symbols, a group's draw effects where its layers are drawn as one, a second shadow or glow where one is already read (in one effect stack, a renderer inside another, or symbol layers beside the renderer's), shadows and glows that only change the next effect (QGIS's modifier draw mode), and effects RustGIS has none of (inner shadows and glows, blurs, colour effects, transforms, stacks inside a stack and the like).
+
+**Where you see it:** importing a QGIS project or style with draw effects (`.qgs`, `.qgz`, `.qml`).
+
+**What to do:** To draw one, set the layer's Shadow or Glow in RustGIS (its Effects); for an effect RustGIS has none of, change the source style to a drop shadow or an outer glow on its renderer.
+
 ### `dropped.preset-setting` { #dropped.preset-setting }
 
 A relief preset held settings this version doesn't apply from a preset (a newer RustGIS saved them, or a key a preset doesn't take): the light was applied without them, the preset itself keeping them, or the preset was removed with them.
@@ -572,6 +580,14 @@ Symbol levels were drawn less strictly than set: part of a layer was drawn a fea
 **Where you see it:** drawing a map or exporting it with **Draw strokes in levels**, **Draw marks in levels** or **Draw fills in levels** on (`layer.strokeLevels`), for a layer read in place from its file, displaced points with marks, or more features than memory lets wait; and importing a QGIS project or style with symbol levels (`.qgs`, `.qgz`, `.qml`).
 
 **What to do:** Where the overlap matters, filter or clip the layer to fewer features, or draw those features without displacement, or as a layer of their own above the rest; for a symbol's outlines left out, draw them as a line layer of the polygons' outlines.
+
+### `approximated.style-effect` { #approximated.style-effect }
+
+Draw effects of an imported style were drawn otherwise than QGIS draws them: a symbol layer's shadow or glow under the whole layer, different ones in a layer's symbols as the first, one drawn over its symbols under them, one drawn without its symbols (no Source effect) with them, a ramp-coloured glow in its first colour, a blending mode other than normal (a shadow's default multiply too) as RustGIS blends, an offset, spread, blur or opacity past what RustGIS draws at its nearest, one in map units at a fixed scale or in a unit RustGIS doesn't know as millimetres, or a setting that doesn't read at QGIS's default.
+
+**Where you see it:** importing a QGIS project or style with draw effects (`.qgs`, `.qgz`, `.qml`).
+
+**What to do:** Check the layer's Shadow and Glow in RustGIS (its Effects) and adjust them where the drawing matters.
 
 ### `approximated.terrain-tiles` { #approximated.terrain-tiles }
 

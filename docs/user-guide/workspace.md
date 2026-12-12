@@ -435,6 +435,29 @@ Each layer keeps its look:
   and random fills as a tint of their colour). In symbol levels, a fill symbol's layers keep their
   rendering passes as their fills' levels, and its outline's pass as the layer's outline level
   (classes whose outlines are at different passes all drawn at the highest, noted).
+- **Draw effects**: a drop shadow and an outer glow become the layer's
+  [drop shadow and glow](cartography.md#layer-effects): the shadow's offset distance and angle,
+  the glow's spread, the blur, colour and opacity, sizes in any unit as points (a blur saved
+  before blurs had a unit in pixels, converted as QGIS converts it). So that they draw as in QGIS
+  4.4.0, the blur in RustGIS's settings is one and a half times QGIS's, and a glow's spread half
+  of QGIS's (QGIS fades a glow out across its spread; RustGIS widens it whole, then blurs it).
+  The renderer's effect (the whole layer's) is read as it is, an outer renderer's (a point
+  cluster's) before the one inside it, whose shadow or glow is left out, noted, where the outer
+  one has one of that kind. A symbol layer's shadow or glow, where the renderer has none of that
+  kind, draws under the whole layer rather than under each feature in turn, noted; different ones
+  in a layer's symbols take the first, and ones besides the renderer's are left out, each noted.
+  A renderer drawn with its first class or rule's symbol (its ranges or rules by an expression
+  RustGIS can't class by) takes only that symbol's. An annotation's or a layout item's shadow or
+  glow is left out, noted, as are those of a pattern fill's lines and markers and of a point
+  cluster's or displacement's own symbol (RustGIS draws the centre its own way). A glow coloured by
+  a ramp takes its first colour, a shadow or glow over the symbols is drawn under them, one drawn
+  without them (no Source effect with it) is drawn with them, and a blending mode other than
+  normal (a shadow's default multiply too; RustGIS draws both beneath the layer, normally) is
+  drawn as RustGIS blends, and a setting that doesn't read takes QGIS's default, each noted.
+  Inner shadows and glows, blurs, colour effects, transforms, stacks inside a stack, shadows and glows that only change the next effect
+  and effects of other kinds are left out, noted. These notes carry the loss codes
+  [`dropped.style-effect`](loss-codes.md#dropped.style-effect) and
+  [`approximated.style-effect`](loss-codes.md#approximated.style-effect).
 - **Layer settings**: opacity, blending, visibility range, filter (subset string), and the
   reference scale.
 - **Diagrams**: pie charts as pie [diagrams](cartography.md#diagrams), their slices in QGIS's order and
@@ -608,7 +631,7 @@ such as `layerid` that RustGIS doesn't read, groups showing one layer at a time 
 a group layer's opacity applied to each of its layers and its blending mode drawn as Normal, a
 relation on several pairs of fields related by the first, features shown over time from a start date
 alone, events lasting a fixed time shown at their date, a layer accumulating its features over time, features at the very end of a time step) and what was skipped (arrow lines, group layers' draw effects, other data-defined
-settings, draw effects, label callouts, contours and other raster
+settings, draw effects other than drop shadows and outer glows, label callouts, contours and other raster
 renderers RustGIS has no match for, PostGIS and SQL Server tables, WFS and other sources
 RustGIS doesn't read, virtual layers with other queries, histogram, stacked bar and text diagrams, joins, virtual fields, a layer's other styles,
 time from an expression, a fixed range or redrawn as the time changes, a raster's or a service's time, the print layout items above, QGIS 2's print composers, QGIS 3's older annotation balloons, map themes,

@@ -218,6 +218,41 @@ for eff in sorted(QgsApplication.paintEffectRegistry().effects()):
     attempt(f"effect {eff}", one)
 
 
+# Effects as QGIS's Draw Effects dialog makes them, the source drawn after: a drop shadow on the
+# renderer (the whole layer's), an outer glow on the symbol layer, each set off its defaults.
+def effects_with_source():
+    vl = layer("polygons")
+    sym = QgsSymbol.defaultSymbol(vl.geometryType())
+    shadow = QgsApplication.paintEffectRegistry().createEffect("dropShadow")
+    shadow.setOffsetDistance(1.5)
+    shadow.setOffsetAngle(90)
+    shadow.setOpacity(0.6)
+    stack = QgsEffectStack()
+    stack.appendEffect(shadow)
+    stack.appendEffect(QgsApplication.paintEffectRegistry().createEffect("drawSource"))
+    stack.setEnabled(True)
+    renderer = QgsSingleSymbolRenderer(sym)
+    renderer.setPaintEffect(stack)
+    vl.setRenderer(renderer)
+    save_qml(vl, "effect-renderer-dropShadow-source")
+
+    vl = layer("polygons")
+    sym = QgsSymbol.defaultSymbol(vl.geometryType())
+    glow = QgsApplication.paintEffectRegistry().createEffect("outerGlow")
+    glow.setColor(QColor(0, 0, 255))
+    glow.setSpread(1)
+    stack = QgsEffectStack()
+    stack.appendEffect(glow)
+    stack.appendEffect(QgsApplication.paintEffectRegistry().createEffect("drawSource"))
+    stack.setEnabled(True)
+    sym.symbolLayer(0).setPaintEffect(stack)
+    vl.setRenderer(QgsSingleSymbolRenderer(sym))
+    save_qml(vl, "effect-outerGlow-source")
+
+
+attempt("effects with their source", effects_with_source)
+
+
 # ---------------------------------------------------------------------------------------------
 # Renderers
 

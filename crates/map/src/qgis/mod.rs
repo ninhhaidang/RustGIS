@@ -11,6 +11,7 @@
 
 mod annotation;
 mod diagram;
+mod effects;
 mod expr;
 mod labels;
 mod layout;
@@ -84,6 +85,11 @@ pub struct Report {
     /// Where each closing note is in `notes`, kept in step by [`Report::forget`].
     #[serde(skip)]
     closing: HashMap<(NoteKind, Option<LossCode>), usize>,
+    /// The notes counted past the cap, by identity, so only one of them is taken back out of its
+    /// closing note ([`Report::forget`]). At most [`MAX_NOTES`] identities: one past those stays
+    /// counted.
+    #[serde(skip)]
+    past: HashMap<NoteKey, usize>,
     /// Raster image and SVG markers' images by their path (`imageFile`, `name`) and the colours
     /// set in them, read before the symbols showing them (`symbol::read_images`): each kept image,
     /// or why it isn't drawn. Carried here because every symbol reader already takes the report;
@@ -178,6 +184,9 @@ impl Report {
             let (layer, kind, loss, text) = key;
             self.notes.push(Note { layer, kind, text, count: 1, loss });
         } else {
+            if self.past.len() < MAX_NOTES || self.past.contains_key(&key) {
+                *self.past.entry(key).or_default() += 1;
+            }
             self.count_past_cap(kind, loss, 1);
         }
     }
@@ -229,7 +238,18 @@ impl Report {
     /// Found among the notes themselves, not the index, so a note renamed for the layer it went on
     /// (a style read beside a file under the file's name) is found too.
     fn forget(&mut self, layer: &str, kind: NoteKind, text: &str) {
-        let Some(at) = self.notes.iter().position(|n| n.layer == layer && n.kind == kind && n.loss.is_none() && n.text == text) else {
+        self.forget_coded(layer, kind, None, text);
+    }
+
+    /// [`Self::forget`] for a note said with the loss code `loss` (`None`: a plain one).
+    fn forget_coded(&mut self, layer: &str, kind: NoteKind, loss: Option<LossCode>, text: &str) {
+        let Some(at) = self.notes.iter().position(|n| n.layer == layer && n.kind == kind && n.loss == loss && n.text == text) else {
+            // Not listed: if said past the cap, counted in its closing note.
+            let key: NoteKey = (layer.to_string(), kind, loss, text.to_string());
+            if let Some(n) = self.past.get_mut(&key).filter(|n| **n > 0) {
+                *n -= 1;
+                self.uncount_past_cap(kind, loss);
+            }
             return;
         };
         if let Some(note) = self.notes.get_mut(at)
@@ -238,6 +258,31 @@ impl Report {
             note.count -= 1;
             return;
         }
+        self.remove_note(at);
+    }
+
+    /// Takes one note of `kind` and `loss` back out of the closing note it was counted in past the
+    /// cap ([`Self::count_past_cap`]); the closing note goes with its last one.
+    fn uncount_past_cap(&mut self, kind: NoteKind, loss: Option<LossCode>) {
+        let at = (kind, loss);
+        let Some(more) = self.more.get(&at).copied().filter(|&m| m > 0) else {
+            return;
+        };
+        let more = more - 1;
+        self.more.insert(at, more);
+        let Some(i) = self.closing.get(&at).copied() else {
+            return;
+        };
+        if more == 0 {
+            self.remove_note(i);
+        } else if let Some(closing) = self.notes.get_mut(i) {
+            closing.text = format!("{more} more note(s) not listed");
+            closing.count = closing.count.saturating_sub(1);
+        }
+    }
+
+    /// Removes the note at `at`, the index and the closing notes following.
+    fn remove_note(&mut self, at: usize) {
         self.notes.remove(at);
         // The index follows: its entry goes, the ones after it move up (no rebuild).
         self.index.retain(|_, i| *i != at);
@@ -293,6 +338,15 @@ pub struct Style {
     /// What a 2.5D layer left flat draws otherwise than QGIS (its farthest-first order), said
     /// only where it lies flat ([`Style::left_flat`]). Import metadata only.
     pub extrusion_flat_notes: Vec<String>,
+    /// Its drop shadow and glow, from QGIS's draw effects (the renderer's, else a symbol layer's),
+    /// both set when a renderer (a heat map's too) is read: `Some(None)` takes one the layer had
+    /// off.
+    pub shadow: Option<Option<crate::effects::DropShadow>>,
+    pub glow: Option<Option<crate::effects::OuterGlow>>,
+    /// While a renderer is read: the shadows and glows of the symbols it keeps, where it keeps fewer
+    /// than it read (`None`: every symbol read). Taken when its symbols' effects are given to the
+    /// layer, so always `None` once the style is read.
+    pub kept_effects: Option<Vec<(Option<crate::effects::DropShadow>, Option<crate::effects::OuterGlow>)>>,
     /// Its points drawn as a heat map (QGIS's heat map renderer), applied to a point layer.
     pub heat: Option<crate::effects::HeatMap>,
     /// The heat map's radius is in the map's units, made metres by [`Style::check_heat`] where
@@ -312,7 +366,7 @@ pub struct Style {
     /// What the clusters or displacement draw otherwise than QGIS, noted where they were read and
     /// taken back where the layer they go on draws neither ([`Style::not_grouped`]). Import
     /// metadata only.
-    pub grouping_notes: Vec<(NoteKind, String)>,
+    pub grouping_notes: Vec<(NoteKind, Option<LossCode>, String)>,
     /// Its diagram: a pie or bar chart on each feature.
     pub diagram: Option<crate::DiagramSettings>,
     /// The scaled diagram's original classification, for checking once the destination fields
@@ -592,6 +646,12 @@ impl Style {
         }
         if let Some(r) = &self.renderer {
             layer.renderer = r.clone();
+        }
+        if let Some(sh) = self.shadow {
+            layer.shadow = sh;
+        }
+        if let Some(g) = self.glow {
+            layer.glow = g;
         }
         if let Some(s) = &self.line_strokes {
             layer.line_strokes = s.clone();
@@ -940,8 +1000,8 @@ impl Style {
     /// For a layer this style's clusters or displacement didn't go on (a raster, tiles, a layer
     /// that isn't of points, one left out): takes back the notes on how they are drawn.
     pub fn not_grouped(&self, name: &str, report: &mut Report) {
-        for (kind, t) in &self.grouping_notes {
-            report.forget(name, *kind, t);
+        for (kind, loss, t) in &self.grouping_notes {
+            report.forget_coded(name, *kind, *loss, t);
         }
     }
 
@@ -1603,7 +1663,7 @@ fn group_notes(tree: &Tree, blended: &[String], effects: &[String], report: &mut
     }
     if !effects.is_empty() {
         let names: Vec<&str> = effects.iter().map(String::as_str).collect();
-        report.skipped("", format!("the draw effects of groups drawn as one ({})", listed(&names)));
+        effects::dropped(report, "", format!("the draw effects of groups drawn as one ({})", listed(&names)));
     }
     if tree.custom_order {
         report.approximated("", "its layer order (set apart from the layer tree): drawn in the layer tree's order");
@@ -1654,7 +1714,14 @@ fn main_annotations(node: Node, dir: &str, report: &mut Report) -> Option<Projec
 /// like, not only the plain drawing QGIS's effect stack starts with.
 pub(crate) fn has_effect(node: Node) -> bool {
     let Some(top) = node.children().find(|c| c.has_tag_name("effect")) else { return false };
-    if top.attribute("enabled") != Some("1") {
+    // A stack says whether it is on in its `enabled` attribute; an effect saved on its own, in its
+    // `enabled` setting, as each effect in a stack does.
+    let on = if top.attribute("type") == Some("effectStack") {
+        top.attribute("enabled") == Some("1")
+    } else {
+        prop(&props(top), "enabled").is_none_or(|on| on == "1")
+    };
+    if !on {
         return false;
     }
     top.descendants().filter(|e| e.has_tag_name("effect")).any(|e| {

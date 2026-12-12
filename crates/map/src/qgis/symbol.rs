@@ -37,6 +37,8 @@ pub(super) struct Converted {
     /// A fill symbol's outline, drawn in levels; `None` for a symbol with no outline, or not a
     /// fill's.
     pub outline_level: Option<Outline>,
+    /// The shadows and glows its layers' draw effects give, each layer's that has any.
+    pub effects: Vec<super::effects::Effects>,
 }
 
 /// A fill symbol's outline in levels: the pass it is drawn at, and its top fill's (level 0 with no
@@ -70,11 +72,61 @@ pub(super) fn turns_by_field(sym: Node) -> bool {
             .any(|n| active_properties(n).into_iter().any(|(name, p)| name == "angle" && field_angle(p).is_some()))
 }
 
+/// [`read`] for a symbol that isn't a layer's (an annotation's, a layout item's): the shadows and
+/// glows of its layers' draw effects, which RustGIS draws only for a layer, are noted.
+pub(super) fn read_alone(sym: Node, layer: &str, report: &mut Report) -> Converted {
+    let c = convert(sym, None, false, false, false, layer, report);
+    if !c.effects.is_empty() {
+        super::effects::dropped(report, layer, "drop shadows and outer glows of annotations' and layout items' symbols");
+    }
+    c
+}
+
+/// The note for the shadows and glows of a pattern fill's own symbol.
+const INNER_EFFECTS: &str = "drop shadows and outer glows of a pattern fill's lines or markers";
+
+/// The draw effects of symbol layers `layers` that aren't drawn: only the effects RustGIS has
+/// none of are said, not how the shadows and glows would be drawn.
+pub(super) fn left_out<'a>(
+    layers: impl Iterator<Item = Node<'a, 'a>>,
+    reference: Option<f64>,
+    layer: &str,
+    report: &mut Report,
+) -> Vec<super::effects::Effects> {
+    let mut how = Report::default();
+    let effects = layers.filter_map(|l| super::effects::read(l, reference, layer, &mut how)).collect();
+    for n in how.notes.iter().filter(|n| n.kind == NoteKind::Skipped) {
+        for _ in 0..n.count.max(1) {
+            match n.loss {
+                Some(code) => report.lost(layer, n.kind, code, n.text.clone()),
+                None => report.skipped(layer, n.text.clone()),
+            }
+        }
+    }
+    effects
+}
+
+/// [`read`] for the symbol inside a pattern fill (its hatch lines, its markers): the shadows and
+/// glows of its layers' draw effects, which RustGIS draws only under a whole layer, are noted.
+fn read_inner(sym: Node, reference: Option<f64>, layer: &str, report: &mut Report) -> Converted {
+    let c = convert(sym, reference, false, false, false, layer, report);
+    if !c.effects.is_empty() {
+        super::effects::dropped(report, layer, INNER_EFFECTS);
+    }
+    c
+}
+
 /// The symbol `sym` (a `<symbol>` element), its sizes at the reference scale `reference` where
 /// they are in map units. `turned`: the layer's markers turn by a field, so a marker symbol that
 /// doesn't is drawn as a mark that keeps still. `levels`: the renderer draws in symbol levels, so
 /// a marker layer's pass is its mark's level (QGIS ignores passes otherwise).
 pub(super) fn read(sym: Node, reference: Option<f64>, turned: bool, levels: bool, layer: &str, report: &mut Report) -> Converted {
+    convert(sym, reference, turned, levels, true, layer, report)
+}
+
+/// [`read`], its draw effects' shadows and glows drawn (`drawn`) or left out: then how they would
+/// be drawn isn't said, only the effects RustGIS has none of.
+fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn: bool, layer: &str, report: &mut Report) -> Converted {
     // Noted once for the symbol, whichever of its opacities (its own, an image layer's, a marker
     // line's) is see-through.
     let seen = report.noted(layer, NoteKind::Approximated, SEE_THROUGH_IMAGES);
@@ -149,17 +201,18 @@ pub(super) fn read(sym: Node, reference: Option<f64>, turned: bool, levels: bool
     if marks && by.size.is_some() && sized_layers < layers.len() {
         report.approximated(layer, "the layers of a marker sized by expression, all scaled with its size");
     }
-    for (l, _) in &layers {
-        if has_effect(*l) {
-            report.skipped(layer, "draw effects (shadows, glows, blurs and the like)");
-        }
-    }
+    let effects: Vec<_> = if drawn {
+        layers.iter().filter_map(|(l, _)| super::effects::read(*l, reference, layer, report)).collect()
+    } else {
+        left_out(layers.iter().map(|(l, _)| *l), reference, layer, report)
+    };
     let mut out = match sym.attribute("type") {
         Some("fill") => fill(&layers, reference, levels, layer, report),
         Some("line") => line(&layers, reference, levels, layer, report),
         _ => marker(&layers, reference, turned && rotation.is_none(), levels, layer, report),
     };
     out.rotation = rotation;
+    out.effects = effects;
     if sym.attribute("type") == Some("fill") {
         // A fill kept alone for its symbol level, whose colour an expression sets: it takes the
         // symbol's colour, as the plain fill it stands for does.
@@ -482,7 +535,7 @@ fn fill(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
             }
             // Hatch lines: its line's colour and width, its angle and spacing.
             "LinePatternFill" => {
-                let sub = l.children().find(|c| c.has_tag_name("symbol")).map(|s| read(s, reference, false, false, layer, report));
+                let sub = l.children().find(|c| c.has_tag_name("symbol")).map(|s| read_inner(s, reference, layer, report));
                 // QGIS 3 saves it as `angle`, QGIS 2 as `lineangle`.
                 let angle = num(p, "angle").or(num(p, "lineangle")).unwrap_or(45.0);
                 // QGIS's default: 5 mm apart.
@@ -510,7 +563,7 @@ fn fill(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
             }
             // Markers on a grid: its marker, its spacing and shifted rows and columns.
             "PointPatternFill" => {
-                let sub = l.children().find(|c| c.has_tag_name("symbol")).map(|s| read(s, reference, false, false, layer, report));
+                let sub = l.children().find(|c| c.has_tag_name("symbol")).map(|s| read_inner(s, reference, layer, report));
                 let m = sub.as_ref().map_or_else(
                     || Symbol {
                         fill: Rgba::rgb(0, 0, 0),
@@ -547,11 +600,15 @@ fn fill(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
                 fill = Some(tint(if m.fill.a() > 0 { m.fill } else { m.stroke }));
             }
             class @ ("SVGFill" | "RasterFill" | "RandomMarkerFill") => {
-                // The pattern's own symbol's colour, as a tint over what's below.
-                let sub = l
-                    .children()
-                    .find(|c| c.has_tag_name("symbol"))
-                    .map(|s| read(s, reference, false, false, layer, &mut Report::default()));
+                // The pattern's own symbol's colour, as a tint over what's below (its other notes
+                // don't apply: only its colour is taken; its shadows and glows are said).
+                let inner = l.children().find(|c| c.has_tag_name("symbol"));
+                let sub = inner.map(|s| read(s, reference, false, false, layer, &mut Report::default()));
+                let on =
+                    inner.into_iter().flat_map(|s| s.children().filter(|c| c.has_tag_name("layer") && c.attribute("enabled") != Some("0")));
+                if !left_out(on, reference, layer, report).is_empty() {
+                    super::effects::dropped(report, layer, INNER_EFFECTS);
+                }
                 let c = sub.map(|s| if s.symbol.stroke.a() > 0 && s.symbol.fill.a() == 0 { s.symbol.stroke } else { s.symbol.fill });
                 if let Some(c) = c.or_else(|| prop(p, "color").and_then(color)) {
                     fill = Some(tint(c));
@@ -588,7 +645,7 @@ fn fill(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
     let top = stack.iter().enumerate().map(|(i, f)| f.level_at(i)).max().unwrap_or(0);
     // (Whether it shows, an expression's colour or width included, `read` decides.)
     let outline_level = levels.then(|| Outline { pass: outline_pass.unwrap_or(top), top });
-    Converted { symbol, strokes: Vec::new(), rotation: None, by: SymbolBy::default(), fills: stack, outline_level }
+    Converted { symbol, strokes: Vec::new(), rotation: None, by: SymbolBy::default(), fills: stack, outline_level, effects: Vec::new() }
 }
 
 /// A shown polygon outline (at `pass` in levels, its colour and width `now`) over one shown
@@ -844,7 +901,7 @@ fn line(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
         }
         None => hidden(),
     };
-    Converted { symbol, strokes, rotation: None, by: SymbolBy::default(), fills: Vec::new(), outline_level: None }
+    Converted { symbol, strokes, rotation: None, by: SymbolBy::default(), fills: Vec::new(), outline_level: None, effects: Vec::new() }
 }
 
 /// A marker line (`hash` false) or hashed line as strokes of markers or hash marks along the line:
@@ -904,7 +961,7 @@ fn along(
             report.skipped(layer, "data-defined symbol settings (from fields or expressions)");
         }
         if has_effect(sub) {
-            report.skipped(layer, "draw effects (shadows, glows, blurs and the like)");
+            super::effects::dropped(report, layer, "draw effects of the markers along a line");
         }
         let sp = settings(sub, unit);
         let class = sub.attribute("class").unwrap_or_default();
@@ -1142,7 +1199,7 @@ fn marker(layers: &[(Node, Props)], reference: Option<f64>, still: bool, levels:
             .iter()
             .all(|m| m.offset == 0.0 && m.level.unwrap_or(0) == 0 && m.markers.is_some_and(|k| k.offset_along == 0.0 && k.angle == 0.0));
     let strokes = if alone { Vec::new() } else { marks.into_iter().map(LineStroke::clamped).collect() };
-    Converted { symbol, strokes, rotation: None, by: SymbolBy::default(), fills: Vec::new(), outline_level: None }
+    Converted { symbol, strokes, rotation: None, by: SymbolBy::default(), fills: Vec::new(), outline_level: None, effects: Vec::new() }
 }
 
 /// Whether `path` starts from a root (`/…`, `\\…`) or names a drive (`C:\…`, or `C:x`, as `is_relative` counts
