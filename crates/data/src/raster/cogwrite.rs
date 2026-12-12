@@ -819,12 +819,42 @@ pub(super) struct Strips {
 /// for Deflate to find what repeats, small enough to hold one strip at a time.
 const STRIP_BYTES: u64 = 1 << 20;
 
+/// The scratch memory one strip takes at least while it is made: its samples (`per_strip` rows of
+/// `line` bytes), the predictor's copy of a row, and the compressed copy, about the size of the
+/// samples (Deflate's expansion is small).
+fn row_scratch(line: usize, per_strip: usize) -> u64 {
+    let samples = (line as u64).saturating_mul(per_strip as u64);
+    samples.saturating_mul(2).saturating_add(line as u64)
+}
+
+/// Refuses an image whose strip needs more scratch memory ([`row_scratch`]) than `plan` bytes, what
+/// one job may hold now ([`crate::memory::share`]); `None` (the memory isn't known) refuses nothing.
+/// [`in_order`] limits the threads by [`crate::memory::thread_scratch`] but always allows one, and a
+/// strip can't hold part of a row, so a row too wide for the memory is refused here, before the
+/// strip's buffers are allocated ahead of what the capped output sees.
+fn row_scratch_fits(line: usize, per_strip: usize, plan: Option<u64>) -> Result<()> {
+    let need = row_scratch(line, per_strip);
+    match plan {
+        Some(plan) if need > plan => {
+            use crate::io::size_said;
+            Err(strip_err(format!(
+                "one row of this raster is {} of samples and writing a strip of it takes about {} with its copies, more than the {} the write can plan for now; export fewer bands or a smaller raster",
+                size_said(line as u64, true),
+                size_said(need, true),
+                size_said(plan, false)
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Writes an untiled TIFF of one image into `out` (which must be empty: offsets are from its
 /// start): its directory and tags, then its strips, each made by `rows` (which appends the
 /// samples of a range of rows, interleaved and little-endian), run through the predictor and
 /// compressed with Deflate, on several threads on the desktop ([`in_order`]). Classic TIFF when
 /// the file can't pass 4 GiB, BigTIFF otherwise. It counts the strips as its progress, and a
-/// cancelled run stops it within the few strips being made.
+/// cancelled run stops it within the few strips being made. An image whose one row is too wide for
+/// the memory a job may plan for is refused before anything is written ([`row_scratch_fits`]).
 pub(super) fn write_strips<W: Write + Seek>(
     img: Strips,
     out: &mut W,
@@ -838,6 +868,12 @@ pub(super) fn write_strips<W: Write + Seek>(
     let per_strip = (STRIP_BYTES / (line as u64).max(1)).clamp(1, u64::from(img.h.max(1))) as u32;
     let strips = img.h.div_ceil(per_strip) as usize;
     let predictor = predictor_of(img.sample, img.classes);
+    // Before the head goes out, so a refused write leaves `out` as it was. Never below one thread's
+    // scratch, which `in_order` grants anyway: a process holding most of the memory still writes
+    // ordinary strips.
+    let plan = crate::memory::share(crate::memory::physical(), crate::memory::held(), crate::memory::available())
+        .map(|plan| plan.max(crate::memory::thread_scratch() as u64));
+    row_scratch_fits(line, per_strip as usize, plan)?;
 
     // The worst a file can come to: every strip uncompressed (Deflate's expansion is under 0.1%),
     // plus the headers, the strip tables and the other tags.
@@ -2567,6 +2603,32 @@ mod tests {
         // On one thread too (the browser, a one-core machine).
         let e = one_by_one(10, err, || (), panics, |_, _| Ok(()));
         assert!(e.unwrap_err().to_string().contains("couldn't be made"));
+    }
+
+    /// One row of a very wide raster with many bands can't be split, so its scratch is checked against
+    /// what a job may plan for before anything is written; unknown memory refuses nothing.
+    #[test]
+    fn a_row_too_wide_for_the_memory_is_refused() {
+        const MIB: usize = 1 << 20;
+        // 1,048,576 cells of 64 Float32 bands: a row of 256 MiB, one row to a strip.
+        let line = 1_048_576 * 64 * 4;
+        assert_eq!(line, 256 * MIB);
+        assert_eq!(row_scratch(line, 1), 2 * line as u64 + line as u64, "samples, their compressed copy and a predictor row");
+        assert_eq!(row_scratch(4000, 262), 2 * 4000 * 262 + 4000, "a strip of several rows");
+        assert_eq!(row_scratch(usize::MAX, usize::MAX), u64::MAX, "no overflow");
+
+        let need = row_scratch(line, 1);
+        assert!(row_scratch_fits(line, 1, Some(need)).is_ok(), "a row that fits");
+        assert!(row_scratch_fits(line, 1, Some(need + 1)).is_ok());
+        assert!(row_scratch_fits(line, 1, None).is_ok(), "memory not known: nothing is refused");
+        let Err(DataError::Format(said)) = row_scratch_fits(line, 1, Some(need - 1)) else { panic!("a row past the plan is refused") };
+        assert_eq!(
+            said,
+            "GeoTIFF: one row of this raster is 256 MiB of samples and writing a strip of it takes about 768 MiB with its copies, more than the 767 MiB the write can plan for now; export fewer bands or a smaller raster"
+        );
+        assert!(row_scratch_fits(line, 1, Some(0)).is_err(), "nothing to plan for");
+        // An ordinary raster's strip is small beside any plan.
+        assert!(row_scratch_fits(700 * 4, 374, Some(128 * MIB as u64)).is_ok());
     }
 
     /// A cancel that comes while the untiled writer makes its last strip stops the write, rather
