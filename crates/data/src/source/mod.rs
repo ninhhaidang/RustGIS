@@ -630,6 +630,11 @@ pub trait FeatureSource: Send + Sync {
     fn measured_extent(&self) -> Option<Result<Extent>> {
         None
     }
+    /// Whether its ids are the rows' numbers as a read gives them (a table without a key), so a
+    /// read of other rows, as under another definition query, can give a feature another's id.
+    fn numbers_rows(&self) -> bool {
+        false
+    }
     /// Whether the map draws the source by complete traversal ([`FeatureSource::visit_chunks`])
     /// on every render rather than from a sampled view window. Implies
     /// [`FeatureSource::visits_chunks`].

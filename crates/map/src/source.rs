@@ -1367,6 +1367,15 @@ impl SourceLayer {
         }
     }
 
+    /// Queues `note` for [`SourceLayer::take_read_notes`] each time something happens to the
+    /// layer, not once for the opening as [`SourceLayer::saw_read_notes`] does: only the same note
+    /// still waiting to be taken isn't queued again.
+    pub(crate) fn say(&mut self, note: rustgis_data::loss::Note) {
+        if !self.read_notes.iter().any(|n| n.text == note.text && n.loss == note.loss) {
+            self.read_notes.push(note);
+        }
+    }
+
     /// What view reads said they lost or assumed ([`Batch::notes`]) and haven't said yet, each
     /// kind once for the opening ([`SourceLayer::saw_read_notes`]).
     pub fn take_read_notes(&mut self) -> rustgis_data::loss::Notes {
@@ -2828,8 +2837,11 @@ impl SourceLayer {
     }
 
     /// Applies the layer's definition query (`fields` are the layer's) as views are read; a
-    /// different one reads the view again.
-    pub(crate) fn set_query(&mut self, text: Option<&str>, fields: &[rustgis_data::Field], env: &rustgis_data::query::Env) {
+    /// different one reads the view again. True when that read numbers the features anew: a source
+    /// without a key ([`FeatureSource::numbers_rows`]) that applies the query as it reads gives its
+    /// rows other ids for another query, so the ids parked for the next read are let go, as the
+    /// caller must let go of the selection.
+    pub(crate) fn set_query(&mut self, text: Option<&str>, fields: &[rustgis_data::Field], env: &rustgis_data::query::Env) -> bool {
         let text = text.map(str::trim).filter(|t| !t.is_empty());
         let page = env.page.as_ref().filter(|_| text.is_some_and(rustgis_data::query::reads_series_page));
         if self.query.as_ref().map(|q| (q.text.as_str(), q.fields.as_slice(), q.env.page.as_ref())) != text.map(|t| (t, fields, page)) {
@@ -2843,13 +2855,19 @@ impl SourceLayer {
                 |h: &Arc<dyn FeatureSource>| [&new, &self.query].into_iter().flatten().any(|q| window::narrows(h.as_ref(), q).is_some());
             let numbered =
                 [text, self.query.as_ref().map(|q| q.text.as_str())].into_iter().flatten().any(rustgis_data::query::reads_row_number);
+            let renumbered = self.handle.as_ref().is_some_and(|h| h.numbers_rows() && narrowed(h));
             let reread = self.handle.as_ref().is_some_and(|h| h.visits_chunks() || narrowed(h)) || numbered;
             self.query = new;
             // Row numbering also needs a fresh window to verify its order or report a refusal.
             if reread {
                 self.reread();
             }
+            if renumbered {
+                self.saved_selection.clear();
+            }
+            return renumbered;
         }
+        false
     }
 
     /// Drops disposable view rows while retaining decisions about the unchanged full source.

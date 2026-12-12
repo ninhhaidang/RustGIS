@@ -751,7 +751,7 @@ between views.
 
 A definition query on a layer read a view at a time is sent to the server as it is for
 [PostgreSQL](#postgresql-and-postgis), for the same part of it, except a `LIKE` with a backslash.
-Doubles and decimals are compared as the numbers RustGIS reads; a condition on a `FLOAT`,
+Decimals are compared as the numbers RustGIS reads; a condition on a `FLOAT`, `DOUBLE`,
 `BIGINT UNSIGNED`, `YEAR`, `BIT`, `DATE`, `DATETIME` or `TIMESTAMP` column, or a `TINYINT(1)` flag, stays with the layer.
 
 Passwords are never written to the project and last for the session unless you opt in with

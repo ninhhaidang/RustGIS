@@ -70,7 +70,8 @@ pub(crate) enum Dialect {
 
 impl Dialect {
     /// The most values a condition binds or writes: a PostgreSQL statement takes at most 65,535
-    /// parameters, and a read binds its box's four besides; SQL Server's at most 2,100.
+    /// parameters, and a read binds its box's four besides; SQL Server's at most 2,100. MySQL binds
+    /// none (its values are written in): the limit keeps its statement to a size a server takes.
     fn max_params(self) -> usize {
         match self {
             Dialect::Postgres | Dialect::Mysql => 10_000,

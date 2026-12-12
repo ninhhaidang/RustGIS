@@ -1173,15 +1173,15 @@ impl SqlServerSource {
     }
 
     /// The text a read's condition binds as `@P1`… ([`Self::filter`]).
+    /// Only text is bound on SQL Server; numbers are written in ([`pg_where::Where::bound`]).
     fn bound(&self) -> Vec<String> {
         let Some(pushed) = &self.pushed else { return Vec::new() };
         pushed
             .bound()
             .into_iter()
-            .map(|p| match p {
-                pg_where::Param::Text(t) => t.clone(),
-                pg_where::Param::Int(i) => i.to_string(),
-                pg_where::Param::Float(x) => format!("{x:e}"),
+            .filter_map(|p| match p {
+                pg_where::Param::Text(t) => Some(t.clone()),
+                pg_where::Param::Int(_) | pg_where::Param::Float(_) => None,
             })
             .collect()
     }
@@ -1336,6 +1336,10 @@ fn box_text(n: &Extent, geographic: bool) -> Option<String> {
 impl FeatureSource for SqlServerSource {
     fn info(&self) -> &SourceInfo {
         &self.info
+    }
+
+    fn numbers_rows(&self) -> bool {
+        self.projection.numbered
     }
 
     /// The query's AND-terms that the server applies exactly ([`pg_where`]), added to every read's

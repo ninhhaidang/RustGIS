@@ -718,18 +718,18 @@ fn field_cast(data_type: &str, column_type: &str, col: &str) -> Option<(FieldTyp
 /// How a field of a MySQL type, read as `read` ([`field_cast`]), is compared on the server by a
 /// definition query, exactly as the layer compares the value it reads; `None` for one that isn't.
 /// Whole numbers as themselves, but for a `BIGINT UNSIGNED`, whose largest values are read as
-/// floats. Doubles and decimals as the number their text gives, which is what the layer reads
-/// (the text protocol). Not a single-precision `FLOAT`, whose text the server may write otherwise
-/// than it sends it. Text as read.
+/// floats. Decimals as the number their text gives, which is what the layer reads (the text
+/// protocol). Not a `FLOAT` or `DOUBLE`: whether the server writes its text for `CAST` as it sends
+/// it can't be checked here, and a term sent is never checked again. Text as read.
 fn compared(data_type: &str, column_type: &str, read: &str) -> Option<pg_where::Column> {
     let t = data_type.to_ascii_lowercase();
-    let unsigned = column_type.to_ascii_lowercase().contains("unsigned");
+    let column_type = column_type.to_ascii_lowercase();
     let (sql, kind) = match t.as_str() {
-        "tinyint" if column_type.to_ascii_lowercase().starts_with("tinyint(1)") => return None,
+        "tinyint" if column_type.starts_with("tinyint(1)") => return None,
         "tinyint" | "smallint" | "mediumint" | "int" | "integer" => (read.to_string(), Kind::Int),
-        "bigint" if !unsigned => (read.to_string(), Kind::Int),
-        "double" | "decimal" | "numeric" => (format!("(CAST({read} AS CHAR) + 0e0)"), Kind::Float),
-        "bigint" | "float" | "real" | "year" | "bit" | "date" | "datetime" | "timestamp" => return None,
+        "bigint" if !column_type.contains("unsigned") => (read.to_string(), Kind::Int),
+        "decimal" | "numeric" => (format!("(CAST({read} AS CHAR) + 0e0)"), Kind::Float),
+        "bigint" | "float" | "double" | "real" | "year" | "bit" | "date" | "datetime" | "timestamp" => return None,
         _ => (read.to_string(), Kind::Text),
     };
     Some(pg_where::Column { sql, kind })
@@ -1138,6 +1138,10 @@ impl FeatureSource for MysqlSource {
         &self.info
     }
 
+    fn numbers_rows(&self) -> bool {
+        self.numbered
+    }
+
     /// The query's AND-terms that the server applies exactly ([`pg_where`]), added to every read's
     /// condition. A field is matched to its column by name and type.
     fn narrowed(&self, query: &crate::query::Expr, fields: &[Field]) -> Option<Narrowed> {
@@ -1340,9 +1344,9 @@ mod tests {
         assert_eq!(field_cast("point", "point", "`p`"), None);
     }
 
-    /// A definition query compares whole numbers as they are, doubles and decimals as the number
-    /// their text gives (as the layer reads them), and text as read; not a yes/no, a date, a
-    /// `BIGINT UNSIGNED` past what a whole number holds, a single-precision float, a year or a bit.
+    /// A definition query compares whole numbers as they are, decimals as the number their text
+    /// gives (as the layer reads them), and text as read; not a yes/no, a date, a `BIGINT UNSIGNED`
+    /// past what a whole number holds, a float or double, a year or a bit.
     #[test]
     fn fields_compare_on_the_server_as_they_are_read() {
         let column = |ty: &str, column_type: &str| {
@@ -1354,7 +1358,7 @@ mod tests {
         {
             assert_eq!(column(ty, column_type), Some(("`c`".into(), Kind::Int)), "{column_type}");
         }
-        for (ty, column_type) in [("double", "double"), ("decimal", "decimal(10,2)")] {
+        for (ty, column_type) in [("decimal", "decimal(10,2)"), ("numeric", "numeric(12,3)")] {
             assert_eq!(column(ty, column_type), Some(("(CAST(`c` AS CHAR) + 0e0)".into(), Kind::Float)), "{column_type}");
         }
         for (ty, column_type) in [("varchar", "varchar(20)"), ("enum", "enum('a','b')"), ("time", "time")] {
@@ -1364,6 +1368,7 @@ mod tests {
             ("tinyint", "tinyint(1)"),
             ("bigint", "bigint unsigned"),
             ("float", "float"),
+            ("double", "double"),
             ("year", "year"),
             ("bit", "bit(8)"),
             ("date", "date"),

@@ -810,6 +810,59 @@ mod tests {
         settle(&mut map, &extent);
         assert!(map.layers.iter().all(|l| l.is_cached(&map.projection.code())));
     }
+    /// [`Narrowing`] for a table without a key: its ids are the rows' numbers as read.
+    struct Numbered(Narrowing);
+    impl FeatureSource for Numbered {
+        fn info(&self) -> &rustgis_data::source::SourceInfo {
+            self.0.info()
+        }
+        fn read(&self, req: &Request) -> Result<Batch> {
+            self.0.read(req)
+        }
+        fn narrowed(&self, query: &Expr, fields: &[Field]) -> Option<rustgis_data::source::Narrowed> {
+            self.0.narrowed(query, fields)
+        }
+        fn numbers_rows(&self) -> bool {
+            true
+        }
+    }
+
+    /// A new definition query on a source that numbers its rows and applies the query as it reads
+    /// gives its features other ids: the selection is let go, with a notice. One with ids of its own
+    /// keeps it.
+    #[test]
+    fn a_new_query_lets_go_of_a_selection_by_numbered_ids() {
+        let extent = Extent::new(-10.0, -10.0, 10.0, 10.0);
+        for numbered in [true, false] {
+            let narrowing = Narrowing { whole: points(|_| true), applied: Applied::Exactly };
+            let source: Box<dyn FeatureSource> = if numbered { Box::new(Numbered(narrowing)) } else { Box::new(narrowing) };
+            let mut map = crate::Map::new("numbered");
+            let id = map.add_streamed("weeks", super::super::SourceLayer::from_path("weeks.fgb", None, source));
+            settle(&mut map, &extent);
+            let layer = map.layer_mut(id).unwrap();
+            let rows = &layer.dataset.features;
+            let row = (0..rows.len()).find(|&r| rows.value(r, 0) == &Value::Int(1)).unwrap();
+            layer.selection.push(row);
+            layer.definition_query = Some("week = 1".into());
+            settle(&mut map, &extent);
+            let layer = map.layer_mut(id).unwrap();
+            let notes = layer.source.as_mut().unwrap().take_read_notes();
+            let said = notes.iter().any(|n| n.text.contains("the selection was cleared"));
+            assert_eq!((layer.selection.is_empty(), said), (numbered, numbered), "numbered: {numbered}");
+            // A second clearing, after the first notice was taken, is said again.
+            let rows = &layer.dataset.features;
+            if let Some(row) = (0..rows.len()).find(|&r| rows.value(r, 0) == &Value::Int(1)) {
+                layer.selection.push(row);
+            }
+            layer.definition_query = Some("week >= 1".into());
+            settle(&mut map, &extent);
+            let layer = map.layer_mut(id).unwrap();
+            let notes = layer.source.as_mut().unwrap().take_read_notes();
+            let said = notes.iter().any(|n| n.text.contains("the selection was cleared"));
+            assert_eq!((layer.selection.is_empty(), said), (numbered, numbered), "again, numbered: {numbered}");
+        }
+    }
+
     fn settle(map: &mut crate::Map, extent: &Extent) {
         map.sync_sources(extent, 1000.0, false);
         for layer in map.layers.iter_mut().filter(|l| l.visible) {
