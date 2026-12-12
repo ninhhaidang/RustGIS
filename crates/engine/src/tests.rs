@@ -36068,6 +36068,55 @@ fn export_raster_band_all_writes_every_band() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// `"band": "all"` of a layer whose overview is still being read is decided on the raster the wait
+/// returns, not on its preview: a colour preview whose overview landed as three grey bands writes all
+/// three, a one-band preview whose overview has three writes all three, a grey preview whose overview is a
+/// colour raster writes its colour bands only, and a band number is held to the raster that landed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn export_raster_band_all_follows_the_raster_the_overview_wait_returns() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, read_path};
+    let dir = std::env::temp_dir().join(format!("rustgis-export-band-overview-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.25, pixel_height: -0.25 };
+    let make = |bands: usize, color: ColorHint| {
+        let data: Vec<Vec<f32>> = (0..bands).map(|b| (0..16).map(|i| i as f32 + b as f32 * 100.0).collect()).collect();
+        Raster::new("p", 4, 4, data, gt, Crs::LonLat, None, color, "Float32").unwrap()
+    };
+    let rgb = ColorHint::Rgb { alpha: false };
+    // The preview, the raster the overview lands as, and the bands the file holds.
+    for (case, preview, landed, written) in [
+        ("colour_preview_grey_bands", make(3, rgb.clone()), make(3, ColorHint::Gray), 3),
+        ("one_band_preview_three_bands", make(1, ColorHint::Gray), make(3, ColorHint::Gray), 3),
+        // The fourth and fifth bands of a colour raster without alpha are not written.
+        ("grey_preview_colour_raster", make(5, ColorHint::Gray), make(5, rgb.clone()), 3),
+    ] {
+        let mut finish = None;
+        let layer = rustgis_map::RasterLayer::opening_tiled(format!("/nowhere/{case}.tif"), preview, false, |done| finish = Some(done));
+        let mut s = Session::new(Project::default());
+        s.map_mut().add_raster("Scene".to_string(), layer);
+        // The overview lands as a different raster than the preview promised.
+        finish.unwrap()(Ok((landed, false)));
+        let out = dir.join(format!("{case}.tif"));
+        s.run("share.exportRaster", &json!({"layer": "Scene", "path": out.display().to_string(), "band": "all"})).unwrap();
+        assert_eq!(read_path(&out).unwrap().band_count(), written, "{case}");
+    }
+    // Band 3 is on the three-band preview, not on the one-band raster that landed: refused, not written.
+    let mut finish = None;
+    let layer = rustgis_map::RasterLayer::opening_tiled("/nowhere/band_number.tif".into(), make(3, ColorHint::Gray), false, |done| {
+        finish = Some(done)
+    });
+    let mut s = Session::new(Project::default());
+    s.map_mut().add_raster("Scene".to_string(), layer);
+    finish.unwrap()(Ok((make(1, ColorHint::Gray), false)));
+    let out = dir.join("band_number.tif");
+    let why = s.run("share.exportRaster", &json!({"layer": "Scene", "path": out.display().to_string(), "band": 3})).unwrap_err();
+    assert!(why.contains("bands 1–1"), "{why}");
+    assert!(!out.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// An export of every band says when the file marks no-data as NaN where the layer's is a number
 /// (a UInt16 grey-alpha raster whose opaque alpha scaled to 1 would equal its no-data 1), and says
 /// nothing of it where the no-data is kept; a file of every band past the memory the plan allows

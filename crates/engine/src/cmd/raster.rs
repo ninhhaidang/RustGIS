@@ -3353,18 +3353,16 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     if let Some(layer) = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).and_then(|l| l.raster.as_ref())
         && layer.overview_reading()
     {
-        // A preview's grid knows its bands now; a web address's are known once its overview lands.
+        // A preview's grid is checked now, so an obvious refusal comes at once; the band set is taken from the
+        // raster the worker gets, which a failed overview read may leave with other bands than the preview.
         let cog = b(p, "cog") == Some(true);
-        let given = layer.drawing_grid().map(|grid| export_band(p, grid, cog)).transpose()?;
+        layer.drawing_grid().map(|grid| export_band(p, grid, cog)).transpose()?;
         let params = p.clone();
         let download = s.download_room()?;
         let mut layer = layer.clone();
         return Ok(Box::new(move || {
             let raster = layer.wait_for_overview()?;
-            let (bi, every) = match given {
-                Some(picked) => picked,
-                None => export_band(&params, &raster, cog)?,
-            };
+            let (bi, every) = export_band(&params, &raster, cog)?;
             export_pixels(&raster, bi, every, cog, &path, download)
         }));
     }
