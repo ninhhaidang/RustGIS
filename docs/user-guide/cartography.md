@@ -1063,6 +1063,10 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   view doesn't place stays at its feature's label point; a label moved by hand stays where it was
   put. A tilted view can't be converted from unless labels are paused. With labels locked, they
   are locked again where the map places them next, the annotation's with them, so its labels show.
+  In the app the labels are placed on a thread of its own, with progress and **Cancel**, so the window stays
+  usable. If the map changes meanwhile (its view, time slider, label settings or lock, or a layer's rows, name,
+  query, visibility, transparency or scale range, hidden guide layers included), the conversion changes nothing
+  and says so: convert again.
   While labels are paused, and with more features and vertices in the map's vector layers than the
   free memory can draw (about 100,000 simple features are always drawn), no label is placed: each
   one not moved by hand is at its feature's label point, with its class's offset and guide,
