@@ -196,6 +196,9 @@ thread_local! {
     /// Whether a selected feature's highlight is being drawn ([`Highlighting`]): its redraws of a
     /// line already drawn aren't counted again.
     static HIGHLIGHTING: Cell<bool> = const { Cell::new(false) };
+    /// Within one line drawn in several passes ([`OneLine`]): whether a pass has counted it drawn
+    /// solid already. `None` outside one.
+    static ONE_LINE: Cell<Option<bool>> = const { Cell::new(None) };
     /// How many kinds [`SAID`] turned away, full ([`KEPT`]): said when it is taken.
     static TURNED_AWAY: Cell<usize> = const { Cell::new(0) };
 }
@@ -632,7 +635,29 @@ pub(crate) fn dashes_drawn_solid() {
     if HIGHLIGHTING.with(Cell::get) {
         return;
     }
+    // A pass of a line another pass has counted already.
+    if ONE_LINE.with(|o| o.replace(o.get().map(|_| true))) == Some(true) {
+        return;
+    }
     SOLID_DASHES.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Held while one line is drawn in several passes, at scales that may differ: a layout shape's
+/// outline for its soft shadow and for itself (#3458). Drawn solid in any of them, it is counted
+/// once ([`dashes_drawn_solid`]).
+pub(crate) struct OneLine(Option<bool>);
+
+impl OneLine {
+    pub(crate) fn start() -> Self {
+        Self(ONE_LINE.with(|o| o.replace(Some(false))))
+    }
+}
+
+impl Drop for OneLine {
+    fn drop(&mut self) {
+        let was = self.0;
+        ONE_LINE.with(|o| o.set(was));
+    }
 }
 
 /// Held while a selected feature's highlight is drawn (its halo and its strokes again over the

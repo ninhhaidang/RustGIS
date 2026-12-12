@@ -4207,6 +4207,35 @@ fn a_layout_dash_drawn_solid_is_said() {
     assert!(dashes(&said).is_empty(), "{said:?}");
 }
 
+/// A shadowed rectangle or ellipse strokes its outline twice, for its shadow and for itself: a
+/// dash pattern drawn solid in both is still one line in the notice, and two shapes are two
+/// (#3458).
+#[test]
+fn a_shadowed_shapes_dash_drawn_solid_is_one_line() {
+    let dash = rustgis_map::symbology::Dash::new(&[0.1, 0.1]);
+    let (fill, outline) = (Rgba::new(0, 0, 0, 0), Rgba::rgb(0, 0, 0));
+    let rect = ElementKind::Rectangle { fill, outline, width: 2.0, radius: 0.0, dash };
+    let oval = ElementKind::Ellipse { fill, outline, width: 2.0, dash };
+    let solid = |page: &Layout| {
+        let (_, said) = crate::shadows_said(|| render(page, &mut [], 96.0, &PageInfo::default()).unwrap());
+        said.notices.into_iter().filter(|n| n.contains("dashed line(s) drawn solid")).collect::<Vec<_>>()
+    };
+    let shadowed = |kinds: &[ElementKind]| {
+        let mut l = Layout::new("L", 100.0, 50.0);
+        for kind in kinds {
+            let id = l.add("Shape", (10.0, 10.0, 80.0, 30.0), kind.clone());
+            l.element_mut(id).unwrap().shadow = Some(rustgis_map::layout::Shadow::default());
+        }
+        l
+    };
+    for kind in [&rect, &oval] {
+        let said = solid(&shadowed(std::slice::from_ref(kind)));
+        assert!(said.len() == 1 && said[0].contains(": 1 dashed line(s)"), "{kind:?}: {said:?}");
+    }
+    let said = solid(&shadowed(&[rect, oval]));
+    assert!(said.len() == 1 && said[0].contains(": 2 dashed line(s)"), "{said:?}");
+}
+
 /// A dashed box round a turned text, on one page (#1763): the picture has the box's gaps and
 /// the text running down the page inside it; the recorded page (the PDF's) keeps the dashes as
 /// pieces and the text as glyphs; the SVG writes the dash array and the turn.
@@ -11335,6 +11364,46 @@ fn a_rectangles_shadow_is_an_image_before_its_rect_in_an_svg() {
     assert!(x + w > 92.0 && x + w < 96.0 && y + h > 42.0 && y + h < 46.0, "to ({}, {})", x + w, y + h);
 }
 
+/// A circle: a black ellipse 30 mm across about (50, 25) mm on a 100 × 50 mm page, its shadow
+/// `shadow` (#3458).
+fn shadowed_circle(shadow: Option<rustgis_map::layout::Shadow>) -> Layout {
+    let black = Rgba::rgb(0, 0, 0);
+    let mut l = Layout::new("L", 100.0, 50.0);
+    let id = l.add("Badge", (35.0, 10.0, 30.0, 30.0), ElementKind::Ellipse { fill: black, outline: black, width: 0.0, dash: None });
+    l.element_mut(id).unwrap().shadow = shadow;
+    l
+}
+
+/// An ellipse casts the shadow of its round shape, not of its box: moved right and down, it shades
+/// beside and below the circle but not the corner of its box (#3458). In an SVG it is an `<image>`
+/// before the `<ellipse>`.
+#[test]
+fn an_ellipse_casts_a_round_shadow() {
+    use rustgis_map::layout::Shadow;
+    let shadow = Shadow { dx: 3.0, dy: 3.0, blur: 0.0, color: Rgba::rgb(0, 0, 0), opacity: 0.5 };
+    let png = |l: &Layout| render(l, &mut [], 96.0, &PageInfo::default()).unwrap();
+    let px = |mm: f64| (mm * 96.0 / 25.4).round() as u32;
+    let (plain, cast) = (png(&shadowed_circle(None)), png(&shadowed_circle(Some(shadow))));
+    let grey = |pm: &Pixmap, (x, y): (f64, f64)| rgb(pm, px(x), px(y)).0;
+    // Within 15 mm of the moved centre (53, 28) and past the circle itself: shaded.
+    for at in [(67.0, 28.0), (50.0, 42.0)] {
+        assert_eq!(grey(&plain, at), 255, "{at:?} on the plain page");
+        let g = grey(&cast, at);
+        assert!((100..240).contains(&g), "{at:?}: {g}");
+    }
+    // The corner of its moved box, 18 mm from that centre: a rectangle's shadow, not a circle's.
+    assert_eq!(grey(&cast, (66.0, 41.0)), 255);
+    // Above and left of it, none; the circle itself drawn over its shadow.
+    assert_eq!(grey(&cast, (36.0, 12.0)), 255);
+    assert_eq!(grey(&cast, (50.0, 25.0)), 0);
+    let svg = |l: &Layout| crate::svg::layout_svg(l, &mut [], 150.0, &PageInfo::default()).unwrap().0;
+    assert!(!svg(&shadowed_circle(None)).contains("<image"));
+    let cast = svg(&shadowed_circle(Some(shadow)));
+    let group = cast.find("id=\"element-").unwrap();
+    let (image, ellipse) = (cast[group..].find("<image"), cast[group..].find("<ellipse"));
+    assert!(image.zip(ellipse).is_some_and(|(i, e)| i < e), "the shadow first: {cast}");
+}
+
 /// A rectangle far larger than the page casts its shadow from the part round the page only: the
 /// picture is about the page's size, not the rectangle's (#3458).
 #[test]
@@ -11470,5 +11539,21 @@ fn a_shadow_whose_picture_is_past_memory_is_left_out_before_it_is_made() {
         crate::shadow::PICTURE_LIMIT.with(|l| l.set(None));
         assert!(crate::approximations::take().is_empty(), "{unseen:?}");
         assert!(drawn.data() == png(&two_cards(None)).data(), "{unseen:?}");
+    }
+    // So is the shadow of a rectangle that draws nothing: a clear fill, and no outline or a clear one.
+    let clear = Rgba::new(0, 0, 0, 0);
+    for (outline, width) in [(Rgba::rgb(0, 0, 0), 0.0), (clear, 1.0)] {
+        let empty = |shadow: Option<Shadow>| {
+            let mut l = two_cards(shadow);
+            for e in &mut l.elements {
+                e.kind = ElementKind::Rectangle { fill: clear, outline, width, radius: 0.0, dash: None };
+            }
+            l
+        };
+        crate::shadow::PICTURE_LIMIT.with(|l| l.set(Some(1)));
+        let drawn = png(&empty(Some(Shadow::default())));
+        crate::shadow::PICTURE_LIMIT.with(|l| l.set(None));
+        assert!(crate::approximations::take().is_empty(), "{outline:?} {width}");
+        assert!(drawn.data() == png(&empty(None)).data(), "{outline:?} {width}");
     }
 }

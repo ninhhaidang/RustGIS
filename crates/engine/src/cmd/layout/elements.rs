@@ -260,7 +260,7 @@ pub(in crate::cmd::layout) enum ShadowParam {
 }
 
 /// Said when a shadow is given to a kind that doesn't draw one yet.
-pub(in crate::cmd::layout) const NO_SHADOW: &str = "only a rectangle casts a shadow so far";
+pub(in crate::cmd::layout) const NO_SHADOW: &str = "only a rectangle or an ellipse casts a shadow so far";
 
 /// An element's `shadow` from `p` (#3458): `null` for none, else `{"dx"?, "dy"?, "blur"?, "color"?,
 /// "opacity"?}` over `current`, the keys it doesn't give keeping theirs (a new one is 1.5 mm right,

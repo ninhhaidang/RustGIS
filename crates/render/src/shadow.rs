@@ -287,6 +287,12 @@ fn cast_within(drawn: &Pixmap, s: impl Into<Spec>, ppp: f32, pad: Pad, limit: us
         }
     };
     for gy in gy0..=gy1 {
+        // A frame stopped meanwhile is no frame (see `cancel`), looked for a row at a time.
+        if stopped() {
+            return Cast::Nothing;
+        }
+        #[cfg(test)]
+        GRID_ROWS.with(|n| n.set(n.get() + 1));
         let sy = gy as f32 - dy;
         let (iy, fy) = (sy.floor() as i64, sy - sy.floor());
         for gx in gx0..=gx1 {
@@ -297,17 +303,17 @@ fn cast_within(drawn: &Pixmap, s: impl Into<Spec>, ppp: f32, pad: Pad, limit: us
             alpha.push(top * (1.0 - fy) + bottom * fy);
         }
     }
-    // A frame stopped meanwhile is no frame (see `cancel`): the blur isn't worth working out.
-    if crate::cancel::requested() {
+    // Looked for again after the last row: the blur isn't worth working out.
+    if stopped() {
         return Cast::Nothing;
     }
     let widened = spread_px(s.spread, ppp);
-    if widened > 0.0 && !widen(&mut alpha, bw, bh, widened) {
-        return Cast::NoMemory;
-    }
-    // Checked again between the widening and the blur, as before it.
-    if widened > 0.0 && crate::cancel::requested() {
-        return Cast::Nothing;
+    if widened > 0.0 {
+        match widen(&mut alpha, bw, bh, widened) {
+            Widened::Done => {}
+            Widened::NoMemory => return Cast::NoMemory,
+            Widened::Stopped => return Cast::Nothing,
+        }
     }
     if radius > 0 {
         crate::gradient_fill::blur(&mut alpha, bw, bh, radius);
@@ -343,20 +349,23 @@ const SEED: f32 = 0.25;
 /// than it (the blur can then spread a stronger part's glow under it). A fainter part (a fill
 /// under a quarter, a line thinner than a quarter of a pixel) is blurred but not widened, and
 /// within the spread of a stronger part (a faint fill inside an opaque outline) it is raised as
-/// any cell round that part is. False when its distance grid (4 bytes a cell, within what
+/// any cell round that part is. Not done when its distance grid (4 bytes a cell, within what
 /// [`grid_limit`] counted for the picture made after it) or its scratch (four lines as long as
-/// the grid's longer side) can't be reserved. Its passes run whole: a stopped frame is checked
-/// for before it and after it ([`cast_within`]), not within.
-fn widen(alpha: &mut [f32], w: usize, h: usize, r: f32) -> bool {
+/// the grid's longer side) can't be reserved ([`Widened::NoMemory`]). A stopped frame is looked
+/// for a column or a row at a time, and after the last ([`Widened::Stopped`]).
+fn widen(alpha: &mut [f32], w: usize, h: usize, r: f32) -> Widened {
     let mut d: Vec<f32> = Vec::new();
     if d.try_reserve_exact(alpha.len()).is_err() {
-        return false;
+        return Widened::NoMemory;
     }
     d.extend(alpha.iter().map(|&a| if a >= SEED { 0.0 } else { f32::INFINITY }));
     let n = w.max(h);
     let line = || Some(Line { f: zeros(n, 0.0)?, out: zeros(n, 0.0)?, v: zeros(n, 0)?, z: zeros(n.checked_add(1)?, 0.0)? });
-    let Some(mut line) = line() else { return false };
+    let Some(mut line) = line() else { return Widened::NoMemory };
     for x in 0..w {
+        if stopped() {
+            return Widened::Stopped;
+        }
         for (y, f) in line.f.iter_mut().take(h).enumerate() {
             *f = d.get(y * w + x).copied().map_or(f64::INFINITY, f64::from);
         }
@@ -368,6 +377,9 @@ fn widen(alpha: &mut [f32], w: usize, h: usize, r: f32) -> bool {
         }
     }
     for row in d.chunks_exact_mut(w) {
+        if stopped() {
+            return Widened::Stopped;
+        }
         for (f, c) in line.f.iter_mut().zip(row.iter()) {
             *f = f64::from(*c);
         }
@@ -383,7 +395,33 @@ fn widen(alpha: &mut [f32], w: usize, h: usize, r: f32) -> bool {
             *a = a.max((r + 1.0 - d2.sqrt()).clamp(0.0, 1.0));
         }
     }
-    true
+    if stopped() { Widened::Stopped } else { Widened::Done }
+}
+
+/// Whether the frame a shadow is cast for was stopped (see `cancel`). A test counts each look,
+/// and can stop the frame from a given look on ([`STOP_AT_LOOK`]).
+fn stopped() -> bool {
+    #[cfg(test)]
+    {
+        let n = LOOKS.with(|c| {
+            c.set(c.get() + 1);
+            c.get()
+        });
+        if STOP_AT_LOOK.with(std::cell::Cell::get).is_some_and(|at| n >= at) {
+            return true;
+        }
+    }
+    crate::cancel::requested()
+}
+
+/// How [`widen`] ended.
+#[derive(Debug, PartialEq)]
+enum Widened {
+    Done,
+    /// Its distance grid or scratch couldn't be reserved.
+    NoMemory,
+    /// The frame was stopped part-way ([`crate::cancel`]).
+    Stopped,
 }
 
 /// `n` copies of `v`, reserved without aborting.
@@ -487,6 +525,12 @@ thread_local! {
     pub(crate) static PAD_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// The pixels a picture reserved without aborting may hold ([`try_pixmap`]), set for a test.
     pub(crate) static PIXMAP_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The looks for a stopped frame on this test thread ([`stopped`]).
+    pub(crate) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The look from which the frame counts as stopped, set for a test.
+    pub(crate) static STOP_AT_LOOK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The rows of a shadow's grid worked out on this test thread ([`cast_within`]).
+    pub(crate) static GRID_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The pixels a picture a shadow is cast from may hold ([`picture_limit`]), set for a test.
     pub(crate) static PICTURE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
@@ -1518,5 +1562,51 @@ mod tests {
         crate::render_pixmap(&mut map, &view).unwrap();
         let unshadowed = said_with_codes();
         assert!(unshadowed.is_empty(), "tilted without a shadow or glow: {unshadowed:?}");
+    }
+
+    /// A frame stopped while a shadow's grid is worked out stops it before the next row, not
+    /// after the last, and the widening of a glow before its next column or row, changing
+    /// nothing (#3458). Each row, column and pass looks once, so a look left out changes the
+    /// count.
+    #[test]
+    fn a_stopped_frame_stops_a_shadows_grid_and_its_widening_part_way() {
+        // Runs `f` with the frame stopped from look `at` on: what it gives, and its looks.
+        fn looking<T>(at: Option<usize>, f: impl FnOnce() -> T) -> (T, usize) {
+            LOOKS.with(|n| n.set(0));
+            STOP_AT_LOOK.with(|s| s.set(at));
+            let out = f();
+            STOP_AT_LOOK.with(|s| s.set(None));
+            (out, LOOKS.with(std::cell::Cell::get))
+        }
+        let mut drawn = Pixmap::new(64, 64).unwrap();
+        drawn.fill(Color::BLACK);
+        let shadow = DropShadow { dx: 2.0, dy: 2.0, blur: 1.0, opacity: 1.0, ..DropShadow::default() };
+        let grid = |at| {
+            GRID_ROWS.with(|n| n.set(0));
+            looking(at, || matches!(cast_within(&drawn, &shadow, 1.0, Pad::default(), usize::MAX), Cast::Shadow { .. }))
+        };
+        let (shadowed, all) = grid(None);
+        let rows = GRID_ROWS.with(std::cell::Cell::get);
+        assert!(shadowed && rows > 60 && all == rows + 1, "worked out whole, a look a row and one after: {all} looks, {rows} rows");
+        assert_eq!(grid(Some(5)), (false, 5), "stopped at its fifth row");
+        // The flag a stopped frame sets is looked at too.
+        let frame = crate::cancel::install(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        assert_eq!(grid(None), (false, 1), "stopped before its first row");
+        drop(frame);
+        // A cell that seeds the widening in the middle of a grid of nothing.
+        let seeded = || {
+            let mut alpha = vec![0.0f32; 32 * 32];
+            alpha[16 * 32 + 16] = 1.0;
+            alpha
+        };
+        let mut widened = seeded();
+        // A look a column, a look a row, and one after the last.
+        assert_eq!(looking(None, || widen(&mut widened, 32, 32, 3.0)), (Widened::Done, 32 + 32 + 1));
+        assert!(widened[16 * 32 + 18] > 0.0, "it widens");
+        for (at, pass) in [(10, "down a column"), (40, "along a row")] {
+            let mut alpha = seeded();
+            assert_eq!(looking(Some(at), || widen(&mut alpha, 32, 32, 3.0)), (Widened::Stopped, at), "{pass}");
+            assert_eq!(alpha, seeded(), "a widening stopped {pass} changes nothing");
+        }
     }
 }

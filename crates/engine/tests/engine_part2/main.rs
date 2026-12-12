@@ -3174,13 +3174,17 @@ fn layout_element_shadows_from_commands() {
         (rect, json!({"opacity": 2}), "a shadow's opacity is 0 to 1"),
         (rect, json!({"spread": 1}), "shadow takes dx, dy, blur, color and opacity, not 'spread'"),
         (rect, json!(5), "shadow is an object of dx, dy, blur, color and opacity, or null for none"),
-        (line, json!({}), "only a rectangle casts a shadow so far"),
+        (line, json!({}), "only a rectangle or an ellipse casts a shadow so far"),
     ] {
         let depth = s.undo_depth();
         let e = s.run("layout.update", &json!({"element": id, "shadow": bad})).unwrap_err();
         assert!(e.to_string().contains(says), "{bad}: {e}");
         assert_eq!((shadow(&s, rect), shadow(&s, line), s.undo_depth()), (kept, None, depth), "{bad}");
     }
+    // An ellipse casts one too.
+    let ellipse = add(&mut s, "ellipse");
+    s.run("layout.update", &json!({"element": ellipse, "shadow": {}})).unwrap();
+    assert_eq!(shadow(&s, ellipse), Some(Shadow::default()));
     // A duplicate keeps it, and a saved project names it, so an older RustGIS says it can't draw it.
     let copy = s.run("layout.duplicateElement", &json!({"element": rect})).unwrap()["element"].as_u64().unwrap() as u32;
     assert_eq!(shadow(&s, copy), kept);

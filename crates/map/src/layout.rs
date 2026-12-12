@@ -208,7 +208,7 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
     /// The soft shadow it casts on what is under it (#3458); none by default, so a layout saved
-    /// before keeps its look and its bytes. Only a rectangle draws one so far
+    /// before keeps its look and its bytes. Only a rectangle and an ellipse draw one so far
     /// ([`ElementKind::casts_shadow`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,

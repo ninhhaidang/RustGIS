@@ -457,6 +457,16 @@ it was saved with, which the map no longer shows it at (#3925). Saved commands r
 scale bar's halo, and a saved `layout.update` that gives an anchor does too (`null` doesn't), as it
 does for a background.
 
+Projects with a soft shadow on a layout element (`shadow` on a rectangle or an ellipse) require
+`layout-element-shadow`, so an older reader refuses them instead of drawing the layout without
+the shadow and saving it again without (#3458). So does a saved `layout.update` that gives one
+(`null` doesn't), and a saved `layout.import`, `report.existingTemplate` or script step whose
+layout has one on a rectangle or an ellipse. A shadow on another kind needs nothing, as the read
+drops it. One on an ellipse also requires `layout-ellipse-shadow`, in a project and in such an
+import, since a reader whose rectangles alone cast one would drop it. A saved `layout.update`
+doesn't say which kind it changes, and needs no more: that reader refuses the shadow there, saying
+so.
+
 Projects with a layout element other than a text turned (`rotation` on the element) require
 `layout-element-rotation`, so an older reader refuses them instead of drawing it upright and
 saving it again without. Saved commands require it as for a scale bar's halo, and a saved

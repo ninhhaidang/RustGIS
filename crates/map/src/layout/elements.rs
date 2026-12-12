@@ -955,10 +955,10 @@ impl ElementKind {
         !matches!(self, ElementKind::MapFrame { .. })
     }
 
-    /// Whether an element of this kind draws the soft shadow it is given (#3458): a rectangle so
-    /// far, which casts the shadow of its fill and its outline.
+    /// Whether an element of this kind draws the soft shadow it is given (#3458): a rectangle and an
+    /// ellipse so far, which cast the shadow of their fill and outline.
     pub fn casts_shadow(&self) -> bool {
-        matches!(self, ElementKind::Rectangle { .. })
+        matches!(self, ElementKind::Rectangle { .. } | ElementKind::Ellipse { .. })
     }
 
     /// Whether an element of this kind turns about its centre: all but a map frame, which has its

@@ -825,6 +825,8 @@ fn draw_page(
         // Its soft shadow (#3458) just under it and its background, over what is lower, on the
         // whole page only: an element drawn alone is an SVG's picture of it, whose shadow the SVG
         // writes as a picture of its own.
+        // A shape strokes its outline for its shadow and again for itself: one line, said once.
+        let _one_line = (element.is_none() && e.shadow.is_some() && e.kind.casts_shadow()).then(crate::approximations::OneLine::start);
         if element.is_none() {
             draw_shadow(&mut pm, layout, e, k, bounds);
         }
@@ -1298,13 +1300,7 @@ fn draw_page(
                 draw_rectangle(&mut pm, r, (*fill, *outline, *width, *radius, dash.as_ref()), ppp, Transform::identity());
             }
             ElementKind::Ellipse { fill, outline, width, dash } => {
-                if let Some(p) = PathBuilder::from_oval(r) {
-                    pm.fill_path(&p, &paint(*fill, 1.0), FillRule::Winding, Transform::identity(), None);
-                    if *width > 0.0 {
-                        let stroke = dashed(Stroke { width: (*width as f32) * ppp as f32, ..Stroke::default() }, dash.as_ref(), ppp, &p);
-                        pm.stroke_path(&p, &paint(*outline, 1.0), &stroke, Transform::identity(), None);
-                    }
-                }
+                draw_ellipse(&mut pm, r, (*fill, *outline, *width, dash.as_ref()), ppp, Transform::identity());
             }
             ElementKind::Line { color, width, dir, head, dash } => {
                 let [(x0, y0), (x1, y1)] = dir.ends((r.x().into(), r.y().into(), r.width().into(), r.height().into()));
@@ -1389,6 +1385,23 @@ fn draw_rectangle(
     }
 }
 
+/// An ellipse element filling `r`, `ppp` pixels to a point, through `t`: its fill, and its outline
+/// `width` points wide, dashed by `dash`.
+fn draw_ellipse(
+    pm: &mut Canvas,
+    r: Rect,
+    (fill, outline, width, dash): (Rgba, Rgba, f64, Option<&rustgis_map::symbology::Dash>),
+    ppp: f64,
+    t: Transform,
+) {
+    let Some(p) = PathBuilder::from_oval(r) else { return };
+    pm.fill_path(&p, &paint(fill, 1.0), FillRule::Winding, t, None);
+    if width > 0.0 {
+        let stroke = dashed(Stroke { width: (width as f32) * ppp as f32, ..Stroke::default() }, dash, ppp, &p);
+        pm.stroke_path(&p, &paint(outline, 1.0), &stroke, t, None);
+    }
+}
+
 /// The most pixels a millimetre a shadow drawn on a recording (a PDF) is worked out at, 300 dpi:
 /// it is a picture there, scaled up past that to the page's resolution (#3458).
 pub(crate) const SHADOW_RECORDED_K: f64 = 300.0 / 25.4;
@@ -1419,13 +1432,22 @@ fn draw_shadow(pm: &mut Canvas, layout: &Layout, e: &rustgis_map::layout::Elemen
 
 /// The soft shadow element `e` casts (#3458), worked out at `sk` pixels a millimetre on the part
 /// of the page `bounds` covers (`bounds` at `k` pixels a millimetre): its shape as it draws it (a
-/// rectangle's fill and outline), turned with it, moved by the offset, blurred and tinted, cut to
-/// that part of the page. Its place is in `sk` pixels from the corner of `bounds`. Nothing when the
-/// element has no shadow or its kind draws none.
+/// rectangle's or an ellipse's fill and outline), turned with it, moved by the offset, blurred and
+/// tinted, cut to that part of the page. Its place is in `sk` pixels from the corner of `bounds`.
+/// Nothing when the element has no shadow or its kind draws none.
 pub(crate) fn element_shadow(e: &rustgis_map::layout::Element, sk: f64, (bounds, k): (tiny_skia::IntRect, f64)) -> crate::shadow::Cast {
     use crate::shadow::{Cast, Pad};
     let Some(shadow) = e.shadow.filter(|_| e.kind.casts_shadow()) else { return Cast::Nothing };
-    let ElementKind::Rectangle { fill, outline, width, radius, dash } = &e.kind else { return Cast::Nothing };
+    // A rectangle's corner radius; none for an ellipse.
+    let (fill, outline, width, dash, radius) = match &e.kind {
+        ElementKind::Rectangle { fill, outline, width, dash, radius } => (*fill, *outline, *width, dash.as_ref(), Some(*radius)),
+        ElementKind::Ellipse { fill, outline, width, dash } => (*fill, *outline, *width, dash.as_ref(), None),
+        _ => return Cast::Nothing,
+    };
+    // A clear fill and no outline that shows draw nothing to cast from, however large.
+    if fill.0[3] == 0 && (width <= 0.0 || outline.0[3] == 0) {
+        return Cast::Nothing;
+    }
     let ppp = sk / PT_PER_MM;
     let s = shadow.drawn();
     // Unseen, it casts nothing, however large its picture would be.
@@ -1473,7 +1495,10 @@ pub(crate) fn element_shadow(e: &rustgis_map::layout::Element, sk: f64, (bounds,
     let mut c = Canvas::from_pixmap(picture);
     let t = Transform::from_rotate_at(degrees as f32, cx as f32, cy as f32).post_translate(-tx0 as f32, -ty0 as f32);
     let Some(r) = Rect::from_xywh(ex as f32, ey as f32, ew as f32, eh as f32) else { return Cast::Nothing };
-    draw_rectangle(&mut c, r, (*fill, *outline, *width, *radius, dash.as_ref()), ppp, t);
+    match radius {
+        Some(radius) => draw_rectangle(&mut c, r, (fill, outline, width, radius, dash), ppp, t),
+        None => draw_ellipse(&mut c, r, (fill, outline, width, dash), ppp, t),
+    }
     // What of the picture is off the page's part: what is drawn there casts onto it, cut to it.
     let off = |v: f64| v.max(0.0).min(f64::from(u32::MAX)) as u32;
     let pad = Pad { left: off(px0 - tx0), top: off(py0 - ty0), right: off(tx1 - px1), bottom: off(ty1 - py1) };
