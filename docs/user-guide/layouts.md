@@ -547,9 +547,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   a dark N, dark behind a light one) unless picked, and its **Halo width** is how far it reaches
   beyond the letter (0 to 10 points, 1 by default). From a command, `"halo":true`, `"haloColor"`
   and `"haloWidth"`; turned off, the colour and width are kept. PDF and SVG keep the halo as text.
-  To use your own north symbol, give the north arrow an SVG from a command (`"svg"` with its text,
-  or `"path"` with a file on this computer; `"svg":null` brings the arrow back): it replaces the
-  whole box, the N too, which the SVG draws itself as paths, with **Fill** and **Outline** set
+  To use your own north symbol, click **Choose File…** under **SVG** (desktop only) or give the
+  north arrow an SVG from a command (`"svg"` with its text, or `"path"` with a file on this
+  computer). **Remove**, or `"svg":null`, brings the arrow back. While the SVG is drawn, **Style**,
+  **Font** and the halo are dimmed. The SVG replaces the whole box, the N too, which the SVG
+  draws itself as paths, with **Fill** and **Outline** set
   where the SVG has `param(fill)` and `param(outline)`, and turns with the map, N included. It is
   read as a marker's SVG is: one with filters, text, images, links to other files or animation, or
   with more to draw than a marker's may, or over 256 KiB of text, is refused and the layout left
@@ -557,7 +559,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   effect while it has an SVG, and a command that gives them says so. A saved SVG that can't be
   drawn (a file written by another version, or damaged) leaves the built-in arrow, and the view and
   every export say so, naming the arrow, as the loss
-  [`dropped.north-svg`](loss-codes.md#dropped.north-svg); `"svg":null` takes it away. A colour
+  [`dropped.north-svg`](loss-codes.md#dropped.north-svg); **Remove** or `"svg":null` takes it away. A colour
   (`"fill"`, `"outline"`) reaches the SVG only through its `param(fill)` and `param(outline)`, and
   its opacity only through `param(fill-opacity)` and `param(outline-opacity)`; a command that gives
   a colour the SVG takes in none or in part says which part isn't applied. PDF and SVG exports carry it as an
