@@ -482,7 +482,7 @@ fn transient_input(id: &str, p: &Value, map_uses_view: bool) -> Option<Stop> {
         "layout.addFrame" | "layout.publication" => Some(Stop::View),
         "layout.new" if text("template").unwrap_or("map") != "blank" => Some(Stop::View),
         "map.new" if map_uses_view => Some(Stop::View),
-        "layer.paste" => Some(Stop::Clipboard),
+        "layer.paste" | "layer.pasteSymbology" => Some(Stop::Clipboard),
         "edit.paste" | "edit.pasteSpecial" if text("text").is_none_or(|t| t.trim().is_empty()) => Some(Stop::Clipboard),
         _ => None,
     }
@@ -893,6 +893,12 @@ mod tests {
         assert!(checkpoint);
         assert!(replay.step(&mut restored, &bytes).err().unwrap().reason.contains("copied"));
         assert_eq!(restored.map().layers.len(), 2);
+        // A symbology pasted takes the symbology copied at the time, as a layer pasted does.
+        live.run("layer.copySymbology", &json!({"layer":"Text"})).unwrap();
+        live.run("layer.pasteSymbology", &json!({"layer":"Bytes"})).unwrap();
+        let (bytes, checkpoint) = entry();
+        assert!(checkpoint);
+        assert!(replay.step(&mut restored, &bytes).err().unwrap().reason.contains("copied"));
     }
 
     #[test]

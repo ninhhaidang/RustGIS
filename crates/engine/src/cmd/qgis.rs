@@ -3506,9 +3506,7 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
             s.map_mut().apply_time();
         }
         // Last: `l` borrows `s`, so the notice waits until the layer's last use.
-        if let Some(notice) = no_fill_dropped {
-            s.notify(notice, false);
-        }
+        super::layer::notify_no_fill_dropped(s, no_fill_dropped);
     }
     Ok(true)
 }

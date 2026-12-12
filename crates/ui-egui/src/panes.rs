@@ -2674,8 +2674,13 @@ fn layers_menu(app: &mut RustGisApp, ui: &mut Ui, picked: &[u32], reorder: bool)
     }
     extrusion_menu(app, ui, picked);
     ui.separator();
-    for label in ["Attribute Table", "Symbology"] {
+    for label in ["Attribute Table", "Symbology", "Copy Symbology"] {
         ui.add_enabled(false, egui::Button::new(tl!(label))).on_disabled_hover_text(tl!("Pick a single layer."));
+    }
+    // Onto every picked layer at once (#4060); one that can't draw it is named in a notice.
+    if ui.add_enabled(app.session.symbology_clipboard.is_some(), egui::Button::new(tl!("Paste Symbology"))).clicked() {
+        // Named, so a recorded step pastes on these layers, not on the active one alone.
+        act(app, ui, "layer.pasteSymbology", json!({"layer": picked}));
     }
     ui.separator();
     if ui.button(tl!("Remove")).clicked() {
@@ -2834,6 +2839,18 @@ fn layer_menu(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, reorder: bool) {
         let _ = app.run("layer.paste", at);
         ui.close();
     }
+    // How the layer is drawn (#4060), onto this layer, or onto every picked one from their menu. A
+    // submenu: the menu is as tall as the smallest window shows.
+    crate::widgets::submenu(ui, tl!("Copy / Paste Symbology"), |ui| {
+        if ui.button(tl!("Copy Symbology")).clicked() {
+            let _ = app.run("layer.copySymbology", json!({"layer": l.id}));
+            ui.close();
+        }
+        if ui.add_enabled(app.session.symbology_clipboard.is_some(), egui::Button::new(tl!("Paste Symbology"))).clicked() {
+            let _ = app.run("layer.pasteSymbology", json!({"layer": l.id}));
+            ui.close();
+        }
+    });
     ui.separator();
     // F2 too (`keymap::DEFAULTS`).
     if ui.button(tl!("Rename…")).clicked() {

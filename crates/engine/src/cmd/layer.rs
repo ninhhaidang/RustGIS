@@ -1396,17 +1396,27 @@ fn hide_again(l: &mut rustgis_map::Layer) -> Option<usize> {
 /// What turning No Fill off drops, for a notice: the fills and opacities it hid, which Restore
 /// Fill would put back. `None` when it hid none.
 fn dropped_by_no_fill(l: &rustgis_map::Layer) -> Option<String> {
-    let hidden = l.hidden_fills.as_ref()?;
-    let shown_opacities = hidden.alphas.iter().filter(|a| **a > 0).count();
-    let n = hidden.class_fills.len() + usize::from(!hidden.fills.is_empty()) + shown_opacities;
+    let n = hidden_fill_count(l);
     (n > 0).then(|| format!("{}: turning No Fill off drops {n} hidden fill(s) that Restore Fill can't put back", l.name))
+}
+
+/// How many fills No Fill hid on `l` that Restore Fill would put back.
+pub(crate) fn hidden_fill_count(l: &rustgis_map::Layer) -> usize {
+    let Some(hidden) = l.hidden_fills.as_ref() else { return 0 };
+    let shown_opacities = hidden.alphas.iter().filter(|a| **a > 0).count();
+    hidden.class_fills.len() + usize::from(!hidden.fills.is_empty()) + shown_opacities
 }
 
 /// Says what [`dropped_by_no_fill`] found, if anything.
 fn notify_dropped(s: &mut Session, dropped: Option<String>) {
     if let Some(text) = dropped {
-        s.notify(text, false);
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedHiddenFill, text.into());
     }
+}
+
+/// Says the notice [`end_no_fill_for_new_renderer`] gave, a loss, if it gave one.
+pub(crate) fn notify_no_fill_dropped(s: &mut Session, dropped: Option<String>) {
+    notify_dropped(s, dropped);
 }
 
 /// Turns No Fill off for a command that gives the layer a new renderer, whose own fills are drawn:

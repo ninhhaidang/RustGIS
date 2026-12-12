@@ -1215,6 +1215,8 @@ pub struct Session {
     pub clipboard: Option<cmd::clipboard::Clipboard>,
     /// Copied layers (Layers › Copy, #491).
     pub layer_clipboard: Option<cmd::layer_copy::LayerClip>,
+    /// A layer's copied symbology (Layers › Copy Symbology, #4060).
+    pub symbology_clipboard: Option<cmd::symbology_copy::SymbologyClip>,
     /// Each step keeps the layout that was open with its project (`active_layout` is the
     /// session's, so a step that added or moved layouts opens the right one when undone).
     undo: Vec<Step>,
@@ -1786,6 +1788,7 @@ impl Session {
             table_standalone: None,
             clipboard: None,
             layer_clipboard: None,
+            symbology_clipboard: None,
             keep_tool: false,
             active_layout: open_layout,
             policy: Default::default(),

@@ -235,6 +235,7 @@ layer.clearDiagram layer?
 layer.color layer? color
 layer.copy layer? group?
 layer.copyPath layer?
+layer.copySymbology layer?
 layer.credit layer? credit
 layer.defineProjection layer? crs
 layer.definitionQuery layer? where
@@ -267,6 +268,7 @@ layer.orderClasses layer? values? by?
 layer.outdent layer?
 layer.outline layer? color? width?
 layer.paste map? group? to?
+layer.pasteSymbology layer?
 layer.priority layer? value
 layer.ramp layer? ramp
 layer.referenceScale layer? scale

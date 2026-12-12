@@ -380,6 +380,27 @@ layer as it treats the other layer of that name.
 **What to do:** Rename the layer to a name no other layer has, then set the label, class labels or
 hidden classes on the legend again.
 
+### `dropped.label-move` { #dropped.label-move }
+
+A layer's saved label moves were dropped because the label class they belong to isn't in the labels
+put on the layer (a saved style applied, or symbology pasted): the labels are drawn where the
+placement puts them.
+
+**Where you see it:** applying a saved style (`style.apply`) or pasting symbology
+(`layer.pasteSymbology`) onto a layer whose label classes hold moved labels, when the labels put on
+it have no class of the same name. The moves of the labels' own class (Default in Default) are kept.
+
+**What to do:** Move the labels again, or put on labels that have a class of the same name as the one
+the moves belong to.
+
+### `dropped.hidden-fill` { #dropped.hidden-fill }
+
+Fills that No Fill hid on a layer, which Restore Fill would have put back, were dropped: No Fill was turned off by a change that gives the layer new fills or symbols (a new symbology, a style applied, symbology pasted, or the fills edited), so what it hid no longer matches.
+
+**Where you see it:** on a layer under No Fill, pasting a layer's symbology (`layer.pasteSymbology`), applying a style (`style.apply`, or a QGIS style), changing its symbology, colour scheme or subtypes, or editing its fills or strokes.
+
+**What to do:** Undo the change, then Restore Fill on the layer before making it again.
+
 ### `dropped.picture` { #dropped.picture }
 
 A layout picture was drawn as a grey box because it has no image, or its image can't be drawn: it is damaged, or too large to decode.

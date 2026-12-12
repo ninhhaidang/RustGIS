@@ -2585,9 +2585,7 @@ fn subtypes(s: &mut Session, p: &Json) -> CmdResult {
     let n = subs.len();
     let name = l.name.clone();
     l.design.subtypes = Some(Subtypes { field: fname.clone(), subtypes: subs });
-    if let Some(notice) = no_fill_dropped {
-        s.notify(notice, false);
-    }
+    super::layer::notify_no_fill_dropped(s, no_fill_dropped);
     if past.features > 0 {
         let (max, order) = (rustgis_map::symbology::MAX_UNIQUE, if past.by_number { "by number" } else { "in text order" });
         s.notify(
