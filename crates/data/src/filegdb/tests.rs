@@ -49,6 +49,8 @@ enum F {
     Blob(&'static str),
     /// A second geometry field, under its own name.
     Shape2(&'static str),
+    /// A raster field (code 9); `Table::parse` refuses it.
+    Raster(&'static str),
 }
 
 /// One row's stored values (the object ID stores nothing): `None` is null.
@@ -133,6 +135,10 @@ fn table(layer_flags: u32, fields: &[F], rows: &[Vec<V>]) -> (Vec<u8>, Vec<u8>) 
             F::Blob(n) => {
                 name(&mut f, n);
                 f.extend([8, 0, 5]);
+            }
+            F::Raster(n) => {
+                name(&mut f, n);
+                f.push(9);
             }
         }
     }
@@ -1474,4 +1480,89 @@ fn shape_area_and_length_are_left_out_and_said() {
     assert_eq!(fields("Roads"), ["OBJECTID", "Shape_Area"]);
     assert_eq!(layer("Roads").0.features.iter().next().unwrap().attrs, [Value::Int(1), Value::Float(3.5)]);
     assert!(said("Roads").is_some_and(|n| n.starts_with("Roads: Shape_Length was left out")), "{:?}", said("Roads"));
+}
+
+/// A File Geodatabase raster dataset (`X` with `fras_ras_X`/`fras_bnd_X`/`fras_blk_X`) is
+/// reported in `Read::rasters`, not `unread`, and its four `fras_*` storage tables are left out
+/// of both `layers` and `read` (#4251). A user table starting with `fras_` with no matching
+/// dataset stays a table, and a standalone table with a raster field stays in `unread`.
+#[test]
+fn raster_dataset_hides_fras_tables_and_reports_rasters() {
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let write_gdb = |dir: &std::path::Path, files: &[(String, Vec<u8>)]| {
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    };
+    let root = Dir(std::env::temp_dir().join(format!("rustgis-filegdb-raster-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let raster_tbl = || table(0, &[F::Oid, F::Raster("RASTER")], &[]);
+    let blob_tbl = |col: &'static str| table(0, &[F::Oid, F::Blob(col)], &[vec![V::Blob(vec![1, 2, 3])]]);
+    let int_tbl = || table(0, &[F::Oid, F::Int("band_id")], &[vec![V::Int(Some(1))]]);
+
+    // 1. Raster-only geodatabase (`int8` + its four `fras_*` storage tables).
+    let raster_only = root.0.join("int8.gdb");
+    let files = geodatabase(vec![
+        ("int8", raster_tbl()),
+        ("fras_ras_int8", blob_tbl("storage_def")),
+        ("fras_aux_int8", blob_tbl("object")),
+        ("fras_blk_int8", blob_tbl("block_data")),
+        ("fras_bnd_int8", int_tbl()),
+    ]);
+    write_gdb(&raster_only, &files);
+    assert_eq!(layers(&raster_only).unwrap(), ["int8"]);
+    let r = read_dir(&raster_only, None).unwrap();
+    assert!(r.layers.is_empty(), "{:?}", r.layers);
+    assert!(r.unread.is_empty(), "{:?}", r.unread);
+    assert_eq!(r.rasters, ["int8"]);
+    // Asking by raster name or any of its `fras_*` companions does not fail with "no such layer".
+    for picked in ["int8", "INT8", "fras_ras_int8", "FRAS_BLK_INT8", "fras_aux_int8", "fras_bnd_int8"] {
+        let r = read_dir(&raster_only, Some(picked)).unwrap();
+        assert!(r.layers.is_empty() && r.unread.is_empty(), "{picked}: {r:?}");
+        assert_eq!(r.rasters, ["int8"], "{picked}");
+    }
+    assert!(matches!(read_dir(&raster_only, Some("missing")), Err(DataError::Format(m)) if m.contains("no layer 'missing'")));
+
+    // 2. Mixed geodatabase: feature class, two rasters (mixed-case companions and `fras_bnd_` only),
+    //    ordinary `fras_*` user tables with no matching dataset, and a standalone raster-field table.
+    let mixed = root.0.join("mixed.gdb");
+    let files = geodatabase(vec![
+        (
+            "Roads",
+            table(
+                4,
+                &[F::Oid, F::Shape { z: false, wkt: LONLAT }, F::Text("name")],
+                &[vec![V::Blob(polygon(&square(0.0, 0.0, 1.0))), V::Text(Some("Main"))]],
+            ),
+        ),
+        ("int8", raster_tbl()),
+        ("FRAS_RAS_INT8", blob_tbl("storage_def")),
+        ("Fras_Aux_int8", blob_tbl("object")),
+        ("fras_blk_Int8", blob_tbl("block_data")),
+        ("fras_bnd_int8", int_tbl()),
+        ("dem", raster_tbl()),
+        ("fras_bnd_dem", int_tbl()),
+        ("fras_notes", table(0, &[F::Oid, F::Text("note")], &[vec![V::Text(Some("keep"))]])),
+        ("fras_ras_orphan", table(0, &[F::Oid, F::Text("note")], &[vec![V::Text(Some("keep"))]])),
+        ("solo_raster_field", raster_tbl()),
+    ]);
+    write_gdb(&mixed, &files);
+    assert_eq!(layers(&mixed).unwrap(), ["Roads", "int8", "dem", "fras_notes", "fras_ras_orphan", "solo_raster_field"]);
+    let r = read_dir(&mixed, None).unwrap();
+    let names: Vec<&str> = r.layers.iter().map(|(ds, _)| ds.name.as_str()).collect();
+    assert_eq!(names, ["Roads", "fras_notes", "fras_ras_orphan"]);
+    assert_eq!(r.rasters, ["int8", "dem"]);
+    assert_eq!(r.unread.len(), 1, "{:?}", r.unread);
+    assert_eq!(r.unread[0].0, "solo_raster_field");
+    assert!(r.unread[0].1.contains("raster field"), "{:?}", r.unread);
+    // Picking the feature class skips the rasters cleanly.
+    let picked = read_dir(&mixed, Some("Roads")).unwrap();
+    assert_eq!(picked.layers.len(), 1);
+    assert!(picked.rasters.is_empty() && picked.unread.is_empty());
 }

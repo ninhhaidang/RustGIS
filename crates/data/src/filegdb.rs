@@ -11,8 +11,12 @@
 //! the fields `z_min` and `z_max`, and the difference in `height` (an extrusion stands it up by it).
 //! In the browser, where a panic in the union can't be caught, a multipatch is the hull of its
 //! points. Curves are drawn as straight segments between their ends.
-//! Compressed tables, raster fields and the newer sparse row layouts aren't read: they give
-//! [`DataError::Unsupported`], and the caller can read the file through GDAL instead.
+//! Compressed tables, tables with standalone raster fields and the newer sparse row layouts aren't
+//! read: they give [`DataError::Unsupported`], and the caller can read them through GDAL's vector
+//! driver instead. Raster datasets (a catalog entry accompanied by its internal `fras_ras_`,
+//! `fras_aux_`, `fras_blk_` and `fras_bnd_` storage tables) aren't read either — this reader
+//! doesn't decode raster pixel blocks and GDAL's vector route can't read them — so their `fras_*`
+//! storage tables are left out and their dataset names are returned in [`Read::rasters`].
 //!
 //! Files are hostile input: every count and offset is checked, rows that can't be read are skipped
 //! and counted.
@@ -42,12 +46,14 @@ pub fn is_geodatabase(dir: &Path) -> bool {
     crate::source::is_gdb_name(&dir.to_string_lossy()) && dir.join("a00000001.gdbtable").is_file()
 }
 
-/// What a geodatabase gave: its layers, and the tables that couldn't be read (by name, with why),
-/// which GDAL may read instead.
+/// What a geodatabase gave: its layers, the tables that couldn't be read (by name, with why)
+/// which GDAL may read instead, and its raster datasets (by name, in catalog order), which
+/// RustGIS doesn't read.
 #[derive(Debug, Default)]
 pub struct Read {
     pub layers: Vec<(Dataset, ReadReport)>,
     pub unread: Vec<(String, String)>,
+    pub rasters: Vec<String>,
 }
 
 /// Reads the feature classes and tables of a geodatabase folder; `layer` picks one by name
@@ -61,13 +67,15 @@ pub fn read_dir(dir: &Path, layer: Option<&str>) -> Result<Read> {
     Ok(out)
 }
 
-/// The names of a geodatabase folder's feature classes and tables, from its catalog alone.
+/// The names of a geodatabase folder's feature classes, tables and raster datasets, from its
+/// catalog alone (leaving out `GDB_…` bookkeeping and raster datasets' internal `fras_…` storage
+/// tables).
 pub fn layers(dir: &Path) -> Result<Vec<String>> {
     let name = dir.file_stem().and_then(|s| s.to_str()).unwrap_or("geodatabase");
     let read = |file: &str| -> Result<Vec<u8>> {
         read_file(dir, file)?.ok_or_else(|| DataError::Format(format!("{name}: not a File Geodatabase (no {file})")))
     };
-    Ok(own_tables(catalog(name, &read("a00000001.gdbtable")?, &read("a00000001.gdbtablx")?)?).map(|(_, n, _, _)| n).collect())
+    Ok(own_tables(catalog(name, &read("a00000001.gdbtable")?, &read("a00000001.gdbtablx")?)?).into_iter().map(|t| t.name).collect())
 }
 
 /// One file of a geodatabase folder, `None` when it isn't there; one past [`MAX_TABLE_BYTES`] is
@@ -82,11 +90,39 @@ fn read_file(dir: &Path, file: &str) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// A table the catalog lists that holds the geodatabase's data (not its `GDB_…` bookkeeping nor a
+/// raster dataset's internal `fras_…` storage tables).
+struct OwnTable {
+    row: u64,
+    name: String,
+    compressed: bool,
+    raster: bool,
+    name_unreadable: usize,
+}
+
+/// If `name` starts with `prefix` (ASCII case-insensitively), returns the non-empty suffix.
+fn strip_ascii_prefix<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = name.split_at_checked(prefix.len())?;
+    (head.eq_ignore_ascii_case(prefix) && !rest.is_empty()).then_some(rest)
+}
+
+/// The raster dataset name a `fras_ras_`, `fras_bnd_` or `fras_blk_` storage table identifies.
+fn raster_defining_suffix(name: &str) -> Option<&str> {
+    ["fras_ras_", "fras_bnd_", "fras_blk_"].into_iter().find_map(|p| strip_ascii_prefix(name, p))
+}
+
+/// The raster dataset name any of its four `fras_*` storage tables (`ras`, `aux`, `blk`, `bnd`)
+/// belongs to.
+fn raster_companion_suffix(name: &str) -> Option<&str> {
+    ["fras_ras_", "fras_aux_", "fras_blk_", "fras_bnd_"].into_iter().find_map(|p| strip_ascii_prefix(name, p))
+}
+
 /// The tables the catalog lists that hold the geodatabase's data, not its own bookkeeping
-/// (`GDB_…`) nor nothing at all: their number, name and whether they are compressed. What
+/// (`GDB_…`), not a raster dataset's internal `fras_…` storage tables, nor nothing at all: their
+/// number, name, whether they are compressed and whether they are a raster dataset. What
 /// [`layers`] lists and [`read`] reads (or says it can't).
-fn own_tables(listed: Vec<(u64, String, Option<f64>, usize)>) -> impl Iterator<Item = (u64, String, bool, usize)> {
-    listed
+fn own_tables(listed: Vec<(u64, String, Option<f64>, usize)>) -> Vec<OwnTable> {
+    let candidates: Vec<(u64, String, bool, usize)> = listed
         .into_iter()
         .filter(|(_, n, _, _)| !n.starts_with("GDB_"))
         .filter_map(|(row, n, format, bad)| match format {
@@ -94,7 +130,23 @@ fn own_tables(listed: Vec<(u64, String, Option<f64>, usize)>) -> impl Iterator<I
             Some(1.0) => Some((row, n, true, bad)),
             _ => None,
         })
+        .collect();
+    // A catalog entry `X` is a raster dataset when `fras_ras_X`, `fras_bnd_X` or `fras_blk_X`
+    // exists alongside it. Every `fras_{ras,aux,blk,bnd}_X` companion of such a dataset is left
+    // out, while a user table that merely starts with `fras_` and names no dataset stays a table.
+    let defining: std::collections::HashSet<String> =
+        candidates.iter().filter_map(|(_, n, _, _)| raster_defining_suffix(n).map(str::to_ascii_lowercase)).collect();
+    let rasters: std::collections::HashSet<String> =
+        candidates.iter().map(|(_, n, _, _)| n.to_ascii_lowercase()).filter(|lower| defining.contains(lower)).collect();
+    candidates
+        .into_iter()
+        .filter(|(_, n, _, _)| !raster_companion_suffix(n).is_some_and(|s| rasters.contains(&s.to_ascii_lowercase())))
         .take(MAX_TABLES)
+        .map(|(row, name, compressed, name_unreadable)| {
+            let raster = rasters.contains(&name.to_ascii_lowercase());
+            OwnTable { row, name, compressed, raster, name_unreadable }
+        })
+        .collect()
 }
 
 /// Each table the system catalog lists: its number, name, storage (0: a table of its own;
@@ -148,7 +200,16 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
     let mut out = Read::default();
     // The notes each table read may share with others (of its coordinate system).
     let mut shared: Vec<Vec<crate::loss::Note>> = Vec::new();
-    for (row, table_name, compressed, name_unreadable) in own_tables(listed) {
+    for OwnTable { row, name: table_name, compressed, raster, name_unreadable } in own_tables(listed) {
+        if raster {
+            let wanted = layer.is_none_or(|l| {
+                l.eq_ignore_ascii_case(&table_name) || raster_companion_suffix(l).is_some_and(|s| s.eq_ignore_ascii_case(&table_name))
+            });
+            if wanted && !out.rasters.iter().any(|r| r.eq_ignore_ascii_case(&table_name)) {
+                out.rasters.push(table_name);
+            }
+            continue;
+        }
         if layer.is_some_and(|l| !l.eq_ignore_ascii_case(&table_name)) {
             continue;
         }
@@ -202,7 +263,7 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
             Err(e) => out.unread.push((table_name, e.to_string())),
         }
     }
-    if out.layers.is_empty() {
+    if out.layers.is_empty() && out.rasters.is_empty() {
         return Err(match (out.unread.first(), layer) {
             (Some((table, why)), _) => DataError::Unsupported(format!("{name}: {table}: {why}")),
             (None, Some(l)) => DataError::Format(format!("{name}: no layer '{l}'")),
