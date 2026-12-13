@@ -3879,7 +3879,10 @@ fn skills_load_on_demand() {
     use crate::skills;
     let built = skills::built_in();
     let names: Vec<&str> = built.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["thematic-map", "explore-data", "print-layout", "poster-map", "geoprocessing", "add-data", "share-web-map"]);
+    assert_eq!(
+        names,
+        ["thematic-map", "explore-data", "print-layout", "poster-map", "geoprocessing", "raster-analysis", "add-data", "share-web-map"]
+    );
     assert!(built.iter().all(|s| !s.description.is_empty() && s.body.starts_with('#')));
     // Front matter: name and description, then the body.
     let s = skills::parse("---\nname: flood-map\ndescription: \"Map a flood: depth, extent.\"\n---\n\n# Flood map\nDo this.").unwrap();
@@ -4777,6 +4780,43 @@ fn built_in_skills_name_only_real_commands_tools_and_parameters() {
         ["no command \"map.zoomEverywhere\"", "has no parameter \"colour\"", "no doc", "unknown tool or parameter \"rainbowBreaks\""]
     {
         assert!(problems.iter().any(|p| p.contains(expected)), "{expected} not caught: {problems:?}");
+    }
+}
+
+/// The raster-analysis skill names the raster commands in the order of the work, and says what they do
+/// today: only `ci` and `gemi` count the cells they leave without a value (#4461).
+#[test]
+fn raster_analysis_skill_teaches_the_commands_in_order() {
+    let built = crate::skills::built_in();
+    let skill = built.iter().find(|s| s.name == "raster-analysis").expect("the raster-analysis skill is built in");
+    assert!(!skill.description.is_empty() && skill.description.len() < 400, "{}", skill.description.len());
+    assert!(skill.body.starts_with("# Raster analysis"));
+    let mut at = 0;
+    for command in [
+        "stac.search",
+        "stac.addIndex",
+        "raster.mosaic",
+        "raster.project",
+        "raster.index",
+        "raster.change",
+        "raster.function",
+        "gp.zonalStats",
+        "raster.info",
+    ] {
+        let found = skill.body.get(at..).and_then(|rest| rest.find(command));
+        assert!(found.is_some(), "{command} is missing or out of order");
+        at += found.unwrap_or(0);
+    }
+    assert!(skill.body.contains("Only `ci` and `gemi` say how many cells"));
+    assert_eq!(skill_problems(&sample(), skill), Vec::<String>::new());
+}
+
+/// Each built-in skill has its row in the user guide's table.
+#[test]
+fn the_user_guide_lists_every_built_in_skill() {
+    let page = crate::docs::page("user-guide/assistant.md").expect("the assistant page is built in");
+    for skill in crate::skills::built_in() {
+        assert!(page.text.contains(&format!("| `{}` |", skill.name)), "{} has no row in the skills table", skill.name);
     }
 }
 

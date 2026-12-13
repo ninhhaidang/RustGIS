@@ -57,6 +57,7 @@ pub fn built_in() -> Vec<Skill> {
         include_str!("../skills/print-layout/SKILL.md"),
         include_str!("../skills/poster-map/SKILL.md"),
         include_str!("../skills/geoprocessing/SKILL.md"),
+        include_str!("../skills/raster-analysis/SKILL.md"),
         include_str!("../skills/add-data/SKILL.md"),
         include_str!("../skills/share-web-map/SKILL.md"),
     ]

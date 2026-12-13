@@ -431,6 +431,7 @@ complete instructions do not fit. RustGIS comes with these:
 | `print-layout` | A page layout with a map frame, title, legend, north arrow and scale bar, exported to PDF or PNG |
 | `poster-map` | A striking map for a post, slide or wall: an infographic that states a finding with figures and a chart, or a minimal art print |
 | `geoprocessing` | Running and chaining tools: buffer, clip, erase, dissolve, select by location, summarize within |
+| `raster-analysis` | Spectral indices (NDVI, NDWI, NBR), change between two dates, slope and hillshade, and statistics per polygon, on rasters from files or STAC |
 | `add-data` | Adding files, web addresses, DuckDB SQL queries, databases, STAC catalogs and Overture Maps |
 | `share-web-map` | Sharing the map or a layer as files that work without a server: a web map, a web layer, a style, an image |
 
