@@ -1139,8 +1139,8 @@ impl Agent {
             match tools::policy_call(&call) {
                 Ok(Some(engine)) => match s.review(&self.scope(), &engine) {
                     Outcome::Allowed => {}
-                    Outcome::NeedsApproval(pending) => {
-                        let covered = self.always.iter().any(|r| pending.covered_by(r));
+                    Outcome::NeedsApproval(mut pending) => {
+                        let covered = self.always.iter().any(|r| pending.adopt_remembered(r));
                         self.pending_policy = Some(pending);
                         if !covered {
                             return Step::Confirm;

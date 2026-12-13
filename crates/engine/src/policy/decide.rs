@@ -39,8 +39,9 @@ impl DecisionContext {
 }
 
 /// The guard a run of `node` opens its files under (#4005): its files and the protected roots the
-/// decision in `context` checked them against at Full or Project folder access, when none was in,
-/// or linked into, one of them (all of them, or those it could list). Taken from that decision,
+/// decision in `context` checked them against, at an access level or for a relay that reviews each
+/// step (#4128), when none was in, or linked into, one of them (all of them, or those it could
+/// list). Taken from that decision,
 /// not a second look, so a file swapped after it is still guarded. A step the user approved while
 /// that was so keeps the guard its review fixed (`approved`, [`Node::guard_opens`]), with the
 /// roots as they are now when they can be listed. `None` when the decision didn't check them, or
@@ -153,7 +154,14 @@ fn kind<'n>(s: &Session, k: &Kind, node: &'n Node, context: &DecisionContext) ->
             Edits => runs,
             Files | Network | Plugin => match access {
                 AgentAccess::Refuse => denied,
-                AgentAccess::Review => (Ask, Why::Level(e)),
+                AgentAccess::Review => {
+                    // Its files are still checked, so a run the user approves opens them under
+                    // the guard (#4128).
+                    if e == Files {
+                        context.held(node);
+                    }
+                    (Ask, Why::Level(e))
+                }
                 AgentAccess::CliYes if full_access_asks(node.id()) => (Ask, Why::LogOrSql),
                 AgentAccess::CliYes if e == Files => match context.held(node) {
                     Held::No => runs,
@@ -261,6 +269,11 @@ fn at_level<'n>(s: &Session, access: AssistantAccess, node: &'n Node, context: &
             held if full => return (Ask, Why::Files(held)),
             _ => return (Ask, Why::Level(Files)),
         }
+    } else if node.effects.contains(Files) && !node.effects.contains(Unreviewed) {
+        // At Ask access, and at Project folder access with no project folder to use, every file
+        // asks, so its decision doesn't hang on them. They are still checked, so a run the user approves,
+        // or one remembered, opens them under the guard (#4128).
+        context.held(node);
     }
     by_effect
 }

@@ -247,6 +247,17 @@ impl Pending {
     pub fn covered_by(&self, remembered: &Remembered) -> bool {
         self.review.remember && self.plan == remembered.plan
     }
+    /// [`Self::covered_by`], and when it is covered, runs the remembered plan in place of this
+    /// review's: the same plan, with the guards its first review fixed on its files. So a file
+    /// swapped into RustGIS's own folders since that approval is refused as it is opened, where this
+    /// review, seeing it there now, would fix none (#4128).
+    pub fn adopt_remembered(&mut self, remembered: &Remembered) -> bool {
+        let covered = self.covered_by(remembered);
+        if covered {
+            self.plan = remembered.plan.clone();
+        }
+        covered
+    }
 }
 /// Engine-owned authority for an already authorized operation. Never reconstructed from JSON.
 #[derive(Clone)]

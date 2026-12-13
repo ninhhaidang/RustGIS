@@ -5,6 +5,8 @@
 //! are opened later, by path, following links. The engine installs a [`Guard`] for such a run, and
 //! the readers that open by path ([`check`]) check each of those files again just before opening
 //! it, refusing one that is then in, or links into, one of the folders, in the admission's words.
+//! It installs one too for a run the user approved, or remembered, at a level where every file
+//! asks, for the files that were outside those folders then (#4128).
 //! Other files the run opens (RustGIS's own results and unpacked packages) aren't checked.
 
 use std::cell::RefCell;

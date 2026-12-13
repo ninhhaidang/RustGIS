@@ -1,7 +1,8 @@
 //! A file an agent's operation was let through for, at Full or Project folder access, because it
 //! wasn't in RustGIS's own folders, then swapped for a link into one of them before it is opened,
-//! is refused as it is opened, and nothing is added (#4005). One test per caller and level whose
-//! run is now checked again; the user's own reads and an approved protected file are unchanged.
+//! is refused as it is opened, and nothing is added (#4005). So is one the user approved, or
+//! remembered, at a level where every file asks (#4128). One test per caller and level whose run
+//! is now checked again; the user's own reads and an approved protected file are unchanged.
 use super::*;
 use crate::CmdResult;
 use crate::cmd::reads::{read_ahead, read_land};
@@ -315,6 +316,122 @@ fn open_guard_leaves_an_approved_protected_file() {
     swap.swap();
     let (scope, before) = (assistant(AssistantAccess::Full), s.map().layers.len());
     let Outcome::NeedsApproval(approved) = s.review(&scope, &swap.add()) else { panic!("a protected file asks at Full access") };
+    s.run_permitted(scope, approved.allow(), &swap.add()).unwrap();
+    assert_eq!(s.map().layers.len() - before, 1);
+}
+
+/// At Ask access, at Project folder access with no project folder to use, and for a relay that
+/// reviews each step, every file asks, and the user's approval runs it: a folder swapped between
+/// the approval and the run is refused as the file is opened, as at Full access (#4128). One test
+/// per caller and level that asks for a file.
+fn refuses_after_approval(test: &str, scope: Scope) {
+    let mut s = world();
+    let swap = Swap::fresh(test, "roads.geojson", GEOJSON.as_bytes());
+    refused(&swap, approve_then_swap(&mut s, scope, &swap, &swap.add()), YOURSELF);
+}
+
+/// The assistant at Ask access.
+#[test]
+fn open_guard_refuses_a_file_swapped_after_approval_at_ask_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_swapped_after_approval_at_ask_access") {
+        return;
+    }
+    refuses_after_approval("approved-ask", assistant(AssistantAccess::Ask));
+}
+
+/// The assistant at Project folder access before the project is saved, which asks as Ask access does.
+#[test]
+fn open_guard_refuses_a_file_swapped_after_approval_at_project_folder_access_unsaved() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_swapped_after_approval_at_project_folder_access_unsaved") {
+        return;
+    }
+    refuses_after_approval("approved-unsaved", assistant(AssistantAccess::ProjectFolder));
+}
+
+/// An agent connected through the relay at Ask access.
+#[test]
+fn open_guard_refuses_a_file_swapped_after_approval_for_a_connected_agent_at_ask_access() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_swapped_after_approval_for_a_connected_agent_at_ask_access") {
+        return;
+    }
+    let scope = Scope::agent(AgentAccess::Level(AssistantAccess::Ask), true, "relay", Some("relay".into()), Arc::new(Live));
+    refuses_after_approval("approved-relay-ask", scope);
+}
+
+/// An agent connected through the relay with each step reviewed.
+#[test]
+fn open_guard_refuses_a_file_swapped_after_approval_for_a_relay_that_reviews_each_step() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_swapped_after_approval_for_a_relay_that_reviews_each_step") {
+        return;
+    }
+    let scope = Scope::agent(AgentAccess::Review, true, "relay", Some("relay".into()), Arc::new(Live));
+    refuses_after_approval("approved-relay-review", scope);
+}
+
+/// An approval the user remembered at Ask access, as the assistant reuses it: the same call
+/// reviewed again after the folder was swapped is covered by it and runs without asking, on the
+/// plan the first review guarded, so the file is refused as it is opened.
+#[test]
+fn open_guard_refuses_a_file_swapped_before_a_remembered_approval_covers_the_call_again() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_swapped_before_a_remembered_approval_covers_the_call_again") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("remembered", "roads.geojson", GEOJSON.as_bytes());
+    let call = swap.add();
+    let Outcome::NeedsApproval(first) = s.review(&assistant(AssistantAccess::Ask), &call) else { panic!("a file asks at Ask access") };
+    let remembered = first.remember().expect("a file's approval can be remembered at Ask access");
+    swap.swap();
+    let Outcome::NeedsApproval(mut again) = s.review(&assistant(AssistantAccess::Ask), &call) else { panic!("a file asks at Ask access") };
+    assert!(again.adopt_remembered(&remembered), "the remembered approval covers the same call");
+    let before = s.map().layers.len();
+    let ran = s.run_permitted(assistant(AssistantAccess::Ask), again.allow(), &call);
+    refused(&swap, (ran, s.map().layers.len() - before), YOURSELF);
+}
+
+/// The same, run on the remembered approval itself ([`Session::run_remembered`]).
+#[test]
+fn open_guard_refuses_a_file_swapped_before_a_remembered_approval_runs() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_swapped_before_a_remembered_approval_runs") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("remembered-run", "roads.geojson", GEOJSON.as_bytes());
+    let call = swap.add();
+    let Outcome::NeedsApproval(first) = s.review(&assistant(AssistantAccess::Ask), &call) else { panic!("a file asks at Ask access") };
+    let remembered = first.remember().expect("a file's approval can be remembered at Ask access");
+    swap.swap();
+    let before = s.map().layers.len();
+    let ran = s.run_remembered(assistant(AssistantAccess::Ask), &remembered, &call);
+    refused(&swap, (ran, s.map().layers.len() - before), YOURSELF);
+}
+
+/// A guarded run approved at Ask access still adds a file nothing swapped.
+#[test]
+fn open_guard_adds_a_file_left_in_place_after_approval_at_ask_access() {
+    if isolate_process_test("tests::open_guard::open_guard_adds_a_file_left_in_place_after_approval_at_ask_access") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("in-place-ask", "roads.geojson", GEOJSON.as_bytes());
+    let (scope, before) = (assistant(AssistantAccess::Ask), s.map().layers.len());
+    let Outcome::NeedsApproval(approved) = s.review(&scope, &swap.add()) else { panic!("a file asks at Ask access") };
+    s.run_permitted(scope, approved.allow(), &swap.add()).unwrap();
+    assert_eq!(s.map().layers.len() - before, 1);
+}
+
+/// Unchanged: a file in RustGIS's own folders that the user approved at Ask access is read, as at
+/// Full access; only a file outside them when it was approved is checked again.
+#[test]
+fn open_guard_leaves_an_approved_protected_file_at_ask_access() {
+    if isolate_process_test("tests::open_guard::open_guard_leaves_an_approved_protected_file_at_ask_access") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("approved-protected-ask", "roads.geojson", GEOJSON.as_bytes());
+    swap.swap();
+    let (scope, before) = (assistant(AssistantAccess::Ask), s.map().layers.len());
+    let Outcome::NeedsApproval(approved) = s.review(&scope, &swap.add()) else { panic!("a file asks at Ask access") };
     s.run_permitted(scope, approved.allow(), &swap.add()).unwrap();
     assert_eq!(s.map().layers.len() - before, 1);
 }
