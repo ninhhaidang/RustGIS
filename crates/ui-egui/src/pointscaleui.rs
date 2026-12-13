@@ -66,11 +66,12 @@ pub(crate) fn load(app: &mut RustGisApp) {
 /// `ui.pointScale`: sets the scale a lone point is taken to (`scale`, a denominator from 1 to
 /// 1,000,000,000, or `null` for Automatic) and keeps it for the next start; says the setting.
 pub(crate) fn command(app: &mut RustGisApp, p: &Value) -> Result<Value, String> {
+    let wrong = || crate::tl!("scale is a number, such as 1000 for 1:1,000, or null for Automatic").to_string();
     let scale = match p.get("scale") {
-        None => return Err("scale is a number, such as 1000 for 1:1,000, or null for Automatic".into()),
+        None => return Err(wrong()),
         Some(Value::Null) => None,
-        Some(Value::Number(n)) => Some(n.as_f64().ok_or("scale is a number, such as 1000 for 1:1,000, or null for Automatic")?),
-        Some(_) => return Err("scale is a number, such as 1000 for 1:1,000, or null for Automatic".into()),
+        Some(Value::Number(n)) => Some(n.as_f64().ok_or_else(wrong)?),
+        Some(_) => return Err(wrong()),
     };
     app.session.set_point_scale(scale)?;
     if !app.embedded {

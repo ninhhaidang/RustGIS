@@ -519,10 +519,12 @@ fn page_failed(
 }
 
 /// `error` without the reference of the incident it names: a bug that happens again is the same
-/// failure, said once, though each time is another incident.
+/// failure, said once, though each time is another incident. It goes by the reference of an
+/// incident kept, not the words around it, which are translated, so other text that looks like a
+/// reference (a number, a colour) stays; an incident no longer kept is said again.
 fn without_incident(error: &str) -> String {
-    match error.find("(incident ").and_then(|from| error[from..].find(')').map(|len| (from, from + len + 1))) {
-        Some((from, to)) => format!("{}{}", &error[..from], &error[to..]),
+    match rustgis_engine::data::incident::named(error) {
+        Some(incident) => error.replace(&format!("{})", incident.id), ")"),
         None => error.to_string(),
     }
 }

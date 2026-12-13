@@ -245,11 +245,41 @@ fn the_systems_a_page_drawn_on_the_thread_used_reach_the_session() {
 
 #[test]
 fn a_bug_that_happens_again_is_the_same_failure_whatever_its_incident() {
-    use rustgis_engine::data::incident::message;
-    let (first, again) = (message("Layout view", false, "7F3A2C"), message("Layout view", false, "91B0D4"));
+    use super::super::without_incident;
+    use rustgis_engine::data::incident::{caught, message};
+    // Two incidents kept, as two bugs drawing the page leave.
+    let first_bug: Box<dyn std::any::Any + Send> = Box::new("a first bug in drawing the page");
+    let second_bug: Box<dyn std::any::Any + Send> = Box::new("a second bug in drawing the page");
+    let (a, b) = (caught(first_bug.as_ref()).id, caught(second_bug.as_ref()).id);
+    let (first, again) = (message("Layout view", false, &a), message("Layout view", false, &b));
     assert_ne!(first, again);
-    assert_eq!(super::super::without_incident(&first), super::super::without_incident(&again));
-    assert_ne!(super::super::without_incident(&first), super::super::without_incident("another failure"));
+    assert_eq!(without_incident(&first), without_incident(&again));
+    assert_ne!(without_incident(&first), without_incident("another failure"));
+    // The words around the reference may be translated: it goes by the reference alone.
+    let said = |id: &str| format!("La vue de mise en page a échoué (incident n° {id}). Détails dans Messages");
+    assert_eq!(without_incident(&said(&a)), without_incident(&said(&b)));
+    // Other words that look like a reference, of no incident kept, are two failures.
+    let size = |n: &str| format!("A picture of 1000 by {n} pixels (ABCDEF) is too large");
+    assert_ne!(without_incident(&size("123456")), without_incident(&size("654321")));
+    assert_eq!(without_incident(&size("123456")), size("123456"));
+}
+
+#[test]
+fn a_bug_drawing_the_page_is_said_in_the_interface_language() {
+    let payload: Box<dyn std::any::Any + Send> = Box::new("a bug in drawing");
+    let said = crate::bug_raw(crate::tl_raw!("Layout view"), payload.as_ref());
+    assert!(said.starts_with("Layout view failed unexpectedly, a bug in RustGIS (incident "), "{said}");
+    // The page's thread says it in the language the interface had when the drawing started.
+    let fr = crate::i18n::Lang::from_code("fr").unwrap();
+    crate::i18n::set_current(fr);
+    let mut app = app();
+    app.layout.worker.panic = true;
+    let mut h = view(app);
+    settle(&mut h);
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    let notice = h.state().session.notices.iter().find(|n| n.text.contains("(incident ")).map(|n| n.text.clone());
+    let incident = notice.as_deref().and_then(rustgis_engine::data::incident::named);
+    assert!(incident.is_some_and(|i| i.message.ends_with("said in fr")), "{notice:?}");
 }
 
 #[test]
@@ -795,6 +825,23 @@ fn a_bug_in_drawing_a_pan_is_said_once_and_the_page_slides() {
     assert_eq!(said(&h, "couldn't be drawn"), 1);
     assert!(h.state().layout.pan_preview.as_ref().is_some_and(|(_, m)| m.is_none()));
     assert!(h.state().layout.worker.copy.is_none(), "a copy left half drawn gives nothing back");
+}
+
+#[test]
+fn a_bug_drawing_a_pan_is_said_in_the_interface_language() {
+    crate::i18n::set_current(crate::i18n::Lang::from_code("fr").unwrap());
+    let mut h = view(app());
+    settle(&mut h);
+    h.state_mut().layout.worker.pan_panic = true;
+    let li = h.state().session.active_layout.unwrap();
+    let id = h.state().session.project.layouts[li].first_frame().unwrap();
+    h.state_mut().layout.drag = Some(super::super::Drag::PanFrame(id, (0.0, 0.0)));
+    h.step();
+    settle_pan(&mut h);
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    let notice = h.state().session.notices.iter().find(|n| n.text.contains("(incident ")).map(|n| n.text.clone());
+    let incident = notice.as_deref().and_then(rustgis_engine::data::incident::named);
+    assert!(incident.is_some_and(|i| i.message.ends_with("said in fr")), "{notice:?}");
 }
 
 #[test]

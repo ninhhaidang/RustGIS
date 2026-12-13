@@ -1020,7 +1020,7 @@ fn draw_row(ui: &mut Ui, st: &mut Explorer, t: &Tokens, found: &'static Found, h
             let label = if starred { tl!("Remove from Favourites") } else { tl!("Add to Favourites") };
             // Named with the system, so a screen reader tells one star from another, and reporting
             // whether it is on, as a toggle does elsewhere.
-            let name = crate::i18n::fmt("{action}: {code}", &[("action", tl!("Favourite")), ("code", &found.code)]);
+            let name = crate::i18n::fmt("{action}: {code}", &[("action", crate::tl_raw!("Favourite")), ("code", &found.code)]);
             if star_button(ui, starred, t, label, &name, height) {
                 st.toggled = Some(found.code.clone());
             }

@@ -434,6 +434,16 @@ pub(crate) fn bug(what: &str, payload: &(dyn std::any::Any + Send)) -> String {
     )
 }
 
+/// [`bug`] in logical order, for a message that goes into another as one of its values
+/// ([`i18n::fmt`] puts the whole into display form once).
+pub(crate) fn bug_raw(what: &str, payload: &(dyn std::any::Any + Send)) -> String {
+    let incident = rustgis_engine::data::incident::caught(payload);
+    crate::i18n::fmt_raw(
+        "{what} failed unexpectedly, a bug in RustGIS (incident {id}). The details are in Messages; please include them in a bug report",
+        &[("what", what), ("id", &incident.id)],
+    )
+}
+
 /// Runs `work` on a thread of its own named `name`, off the frame. When the system refuses one,
 /// `slot` gets the refusal as its error instead and `work` is dropped unrun, so the job ends with
 /// an error rather than the app (AGENTS.md › Use the threads). In the browser, which has no

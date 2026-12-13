@@ -978,7 +978,9 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   [`gp.threads`](analysis.md#analysis-workflows)). The web app runs on one thread.
   **Whole-Read Memory** beside it sets the memory cap for a streamed feature layer
   [read whole a chunk at a time](data.md#large-files), on desktop and in the web app. A layer
-  read whole in one piece isn't covered by it.
+  read whole in one piece isn't covered by it. It is remembered for the next start
+  (`ui.readBudget={"mib": 1024}`, `null` for Automatic; the same as
+  [`gp.readBudget`](data.md#large-files), which isn't remembered).
 - **Zoom**: **Settings › Zoom › Point Scale** sets the scale the map takes when it goes to one
   point: a search result (a feature that is one point, a layer of one point, or a typed
   coordinate), **Zoom To Selection** and **Zoom To Layer** on a single point (also the attribute
