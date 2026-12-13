@@ -6215,6 +6215,9 @@ fn hostile_junk() -> Vec<Value> {
         // A line label's distance from its line: far out of range, then of the wrong type.
         json!({"layer": "Rivers", "position": "parallel", "lineOffset": -1e308}),
         json!({"layer": "Rivers", "lineOffset": {"above": 4}}),
+        // Its overrun, the same way.
+        json!({"layer": "Rivers", "position": "curved", "overrun": 1e308}),
+        json!({"layer": "Rivers", "overrun": {"far": 1}}),
         // A publication sheet's style, accent and orientation, and a shape's rounded corners.
         // (The profile left out or valid, so the style and accent are reached.)
         json!({"style": 7, "accent": "#XYZ", "kind": "ellipse", "element": 1, "radius": "x"}),

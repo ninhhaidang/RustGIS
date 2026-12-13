@@ -985,6 +985,7 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         if cur.along_line() {
             repeat(app, ui, l, c);
             line_offset(app, ui, l, c);
+            overrun_row(app, ui, l, c);
             // One label a line: other places along it, tried when its own won't do (#1187). Each
             // repeat is already a place of its own.
             if c.it.repeat.is_none() {
@@ -1320,6 +1321,46 @@ fn line_offset(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
             });
         });
         ui.end_row();
+    });
+}
+
+/// Along a line, how far the text may run past its ends (points); off, three quarters of its text size,
+/// which is what ticking the box starts from.
+fn overrun_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
+    use rustgis_engine::map::symbology::{LABEL_OVERRUN, label_overrun};
+    ui.vertical(|ui| {
+        let mut on = c.it.overrun.is_some();
+        let help = tl!("How far the text may run past each end of its line. Off: about three quarters of the text size.");
+        let boxed = ui.checkbox(&mut on, tl!("Set how far past the line's ends")).on_hover_text(help);
+        let toggled = boxed.changed();
+        if toggled {
+            let value = if on { json!(label_overrun(f64::from(c.it.size) / 1.33)) } else { Value::Null };
+            run(app, "labels.placement", c.params(json!({"overrun": value})));
+        }
+        // As the minimum size's row: not in the frame the box changes, written when let go.
+        let Some(cur) = c.it.overrun.filter(|_| !toggled) else { return };
+        ui.horizontal(|ui| {
+            ui.add_space(ui.spacing().icon_width + ui.spacing().item_spacing.x);
+            ui.push_id(("label_overrun", l.instance_id(), c.name), |ui| {
+                let mut v = f64::from(cur);
+                let drag = crate::widgets::Dragged::lend(ui, egui::Id::unique(("label_overrun_drag", l.instance_id(), c.name)), &mut v);
+                let r = ui
+                    .add(
+                        egui::DragValue::new(&mut v)
+                            .update_while_editing(false)
+                            .range(LABEL_OVERRUN)
+                            .speed(0.5)
+                            .max_decimals(1)
+                            .suffix(" pt"),
+                    )
+                    .labelled_by(boxed.id);
+                if drag.settled(ui, &r, &mut v)
+                    && let Some(o) = label_overrun(v).filter(|&o| o != cur)
+                {
+                    run(app, "labels.placement", c.params(json!({"overrun": o})));
+                }
+            });
+        });
     });
 }
 
@@ -2122,6 +2163,31 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!(offset(&h), -2.0, "the side waits for a distance");
+    }
+
+    /// The overrun's box sets the class's text size, and takes it away again.
+    #[test]
+    fn a_line_label_overrun_is_set_in_position() {
+        use egui::accesskit::Role;
+        let mut h = harness(with_cities());
+        h.run();
+        let rivers = layer_id(h.state(), "Rivers");
+        h.state_mut().session.run("layer.select", &json!({"layer": rivers})).unwrap();
+        h.state_mut().session.run("labels.placement", &json!({"layer": rivers, "position": "parallel"})).unwrap();
+        h.run();
+        open_tab(&mut h, "Position");
+        let class = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            let c = &h.state().session.map().layer_by_name("Rivers").unwrap().labels.default;
+            (c.overrun, c.size)
+        };
+        h.get_by_role_and_label(Role::CheckBox, "Set how far past the line's ends").click();
+        h.run();
+        let (overrun, size) = class(&h);
+        // Drawn as unset is: the text's size in pixels, without the points' 1.33.
+        assert_eq!(overrun, Some((f64::from(size) / 1.33) as f32));
+        h.get_by_role_and_label(Role::CheckBox, "Set how far past the line's ends").click();
+        h.run();
+        assert_eq!(class(&h).0, None);
     }
 
     /// A label class's weight (#2803) is shown and set in Position, beside Show all labels.

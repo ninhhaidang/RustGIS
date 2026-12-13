@@ -246,6 +246,8 @@ struct Class {
     #[serde(default)]
     line_offset: Option<serde_json::Value>,
     #[serde(default)]
+    overrun: Option<serde_json::Value>,
+    #[serde(default)]
     show_all: Option<serde_json::Value>,
     #[serde(default)]
     weight: Option<serde_json::Value>,
@@ -275,6 +277,8 @@ struct Labels {
     callout: Option<serde_json::Value>,
     #[serde(default)]
     line_offset: Option<serde_json::Value>,
+    #[serde(default)]
+    overrun: Option<serde_json::Value>,
     #[serde(default)]
     show_all: Option<serde_json::Value>,
     #[serde(default)]
@@ -346,6 +350,12 @@ fn adjusted_callout(value: Option<&serde_json::Value>) -> bool {
 /// range (held to it); null is on the line.
 fn adjusted_line_offset(value: Option<&serde_json::Value>) -> bool {
     value.is_some_and(|v| !v.is_null() && v.as_f64().is_none_or(|n| !rustgis_map::symbology::LABEL_OFFSET.contains(&n)))
+}
+
+/// An overrun that isn't a number (read as unset) or is out of its range (held to it); null is
+/// unset.
+fn adjusted_overrun(value: Option<&serde_json::Value>) -> bool {
+    value.is_some_and(|v| !v.is_null() && v.as_f64().is_none_or(|n| !rustgis_map::symbology::LABEL_OVERRUN.contains(&n)))
 }
 
 /// A label weight (#2803) that isn't a whole number from 0 to 10 (held to it and rounded, or 5
@@ -503,7 +513,7 @@ fn count<'a>(
     let mut classes = ClassLosses::default();
     let (mut moves, mut callouts, mut offsets, mut flags, mut squares, mut stretches) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut guides, mut weights, mut clearances, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
-    let (mut obstacles, mut stacks, mut least) = (0usize, 0usize, 0usize);
+    let (mut obstacles, mut stacks, mut least, mut overruns) = (0usize, 0usize, 0usize, 0usize);
     let mut diagrams = rustgis_map::diagram::DiagramAudit::default();
     for layer in raw {
         diagrams = diagrams.plus(layer.diagram);
@@ -512,6 +522,7 @@ fn count<'a>(
         moves = moves.saturating_add(labels.moved.0);
         callouts = callouts.saturating_add(usize::from(adjusted_callout(labels.callout.as_ref())));
         offsets = offsets.saturating_add(usize::from(adjusted_line_offset(labels.line_offset.as_ref())));
+        overruns = overruns.saturating_add(usize::from(adjusted_overrun(labels.overrun.as_ref())));
         flags = flags.saturating_add(usize::from(damaged_flag(labels.show_all.as_ref())));
         stacks = stacks.saturating_add(usize::from(damaged_flag(labels.stack.as_ref())));
         least = least.saturating_add(usize::from(adjusted_min_size(labels.min_size.as_ref())));
@@ -527,6 +538,7 @@ fn count<'a>(
             moves = moves.saturating_add(class.moved.0);
             callouts = callouts.saturating_add(usize::from(adjusted_callout(class.callout.as_ref())));
             offsets = offsets.saturating_add(usize::from(adjusted_line_offset(class.line_offset.as_ref())));
+            overruns = overruns.saturating_add(usize::from(adjusted_overrun(class.overrun.as_ref())));
             flags = flags.saturating_add(usize::from(damaged_flag(class.show_all.as_ref())));
             stacks = stacks.saturating_add(usize::from(damaged_flag(class.stack.as_ref())));
             least = least.saturating_add(usize::from(adjusted_min_size(class.min_size.as_ref())));
@@ -550,6 +562,9 @@ fn count<'a>(
     if offsets > 0 {
         messages
             .push(format!("{name}: {offsets} label distance(s) from the line out of range or not a number adjusted while opening {what}"));
+    }
+    if overruns > 0 {
+        messages.push(format!("{name}: {overruns} label overrun(s) out of range or not a number adjusted while opening {what}"));
     }
     if flags > 0 {
         messages

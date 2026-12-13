@@ -3242,6 +3242,10 @@ pub struct LabelClass {
     /// positive, below when negative, on it at 0.
     #[serde(default, deserialize_with = "de_line_offset", skip_serializing_if = "is_zero")]
     pub line_offset: f32,
+    /// Along a line, how far the text may run past each of its ends (points, within
+    /// [`LABEL_OVERRUN`]); none is three quarters of the label's text size.
+    #[serde(default, deserialize_with = "de_overrun", skip_serializing_if = "Option::is_none")]
+    pub overrun: Option<f32>,
     /// Every label drawn, over the others where they crowd, rather than some left out.
     #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
     pub show_all: bool,
@@ -3614,6 +3618,18 @@ fn de_label_offset<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 2], D
 /// A label's distance from its line, within [`LABEL_OFFSET`]; one that isn't a number is none.
 pub fn label_line_offset(v: f64) -> f32 {
     if v.is_finite() { v.clamp(*LABEL_OFFSET.start(), *LABEL_OFFSET.end()) as f32 } else { 0.0 }
+}
+
+/// How far a label along a line may run past its ends (points).
+pub const LABEL_OVERRUN: std::ops::RangeInclusive<f64> = 0.0..=200.0;
+
+/// A label's overrun, within [`LABEL_OVERRUN`]; one that isn't a number is none.
+pub fn label_overrun(v: f64) -> Option<f32> {
+    v.is_finite().then(|| v.clamp(*LABEL_OVERRUN.start(), *LABEL_OVERRUN.end()) as f32)
+}
+
+fn de_overrun<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    Ok(lenient::<D, f64>(d)?.and_then(label_overrun))
 }
 
 fn de_line_offset<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
@@ -4137,6 +4153,7 @@ impl LabelClass {
             line_align: crate::layout::TextAlign::Left,
             repeat: None,
             line_offset: 0.0,
+            overrun: None,
             show_all: false,
             weight: DEFAULT_LABEL_WEIGHT,
             clearance: DEFAULT_LABEL_CLEARANCE,
@@ -4577,6 +4594,28 @@ mod tests {
         let junk = read(serde_json::json!({"other_positions": "yes"}));
         assert!(!junk.default.other_positions);
         assert_eq!(junk.default.field, "name");
+    }
+
+    /// Not set, nothing is saved; set, it is held to its range, and one that isn't a number is none.
+    #[test]
+    fn a_label_overrun_is_kept_and_old_labels_save_as_before() {
+        let base = serde_json::json!({"enabled": true, "field": "name", "size": 9.0, "color": [0, 0, 0, 255], "halo": true, "bold": false});
+        let read = |extra: serde_json::Value| {
+            let mut v = base.clone();
+            if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            serde_json::from_value::<Labeling>(v).unwrap()
+        };
+        let old = read(serde_json::json!({}));
+        assert_eq!(old.default.overrun, None);
+        assert!(serde_json::to_value(&old).unwrap().get("overrun").is_none());
+        for (given, kept) in [(0.0, 0.0), (40.0, 40.0), (900.0, 200.0), (-3.0, 0.0)] {
+            let l = read(serde_json::json!({"overrun": given}));
+            assert_eq!(l.default.overrun, Some(kept), "{given}");
+            assert_eq!(serde_json::from_value::<Labeling>(serde_json::to_value(&l).unwrap()).unwrap(), l);
+        }
+        assert_eq!(read(serde_json::json!({"overrun": "far"})).default.overrun, None);
     }
 
     /// A label saved before the distance from a line sits on it and saves as before; a distance

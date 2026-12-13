@@ -8698,13 +8698,14 @@ fn render_frame_attempt(
                             if try_others && saved_anchor.is_none() && lock.as_ref().is_some_and(|k| k.contains_key(&key)) {
                                 continue;
                             }
+                            let overrun = class.overrun.map_or(size, |o| o * 1.33 * label_factor);
                             let (line, locked_at) = if let Some(anchor) = saved_anchor {
                                 let target = match &globe {
                                     Some(globe) => globe.forward(anchor),
                                     None => flat.forward(anchor).map(|p| view.to_screen(p)),
                                 };
                                 let Some((x, y)) = target else { continue };
-                                let Some((line, at)) = line_near_anchor(ctx, parts, (x as f32, y as f32), size) else { continue };
+                                let Some((line, at)) = line_near_anchor(ctx, parts, (x as f32, y as f32), overrun) else { continue };
                                 (std::sync::Arc::new(line), Some(at))
                             } else {
                                 let line = screen_line.get_or_insert_with(|| {
@@ -8713,7 +8714,6 @@ fn render_frame_attempt(
                                 let Some(line) = line.as_ref() else { continue };
                                 (line.clone(), None)
                             };
-                            let overrun = size;
                             // Off the line by its class's distance (#1187): above it as the text
                             // reads, or below; its anchors stay on the line. Trying other places,
                             // each on both sides (`line_labels::both_sides`).
@@ -21881,6 +21881,62 @@ mod tests {
         for (reference, k) in [(scale, 1.0), (scale * 2.0, 2.0), (scale / 2.0, 0.5)] {
             m.layer_mut(id).unwrap().reference_scale = Some(reference);
             assert!((gpu_width(&mut m) - plain * k).abs() < 1e-3, "gpu at reference 1:{reference:.0}");
+        }
+    }
+
+    #[test]
+    fn a_line_label_runs_past_its_ends_no_further_than_its_overrun() {
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+        // Shorter on screen than its name.
+        d.push(Some(Geometry::Line(vec![vec![Coord::new(-0.15, 0.0), Coord::new(0.15, 0.0)]])), vec![Value::Text("Seestrasse".into())]);
+        // A little shorter than its name: within what an unset overrun allows.
+        let half = f64::from(text::measure("Bergstrasse", 12.0, false) - 12.0) / 2.0 * 1500.0 / 111_319.49;
+        d.push(Some(Geometry::Line(vec![vec![Coord::new(-half, 0.5), Coord::new(half, 0.5)]])), vec![Value::Text("Bergstrasse".into())]);
+        let id = m.add_dataset(d);
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1500.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 400.0, height: 400.0, pixels_per_point: 1.0, camera, sky: false };
+        let l = m.layer_mut(id).unwrap();
+        l.labels.enabled = true;
+        l.labels.default.field = "name".into();
+        l.labels.default.size = 12.0;
+        for placement in [rustgis_map::LabelPlacement::Parallel, rustgis_map::LabelPlacement::Curved] {
+            m.layer_mut(id).unwrap().labels.default.placement = placement;
+            for (overrun, seestrasse, bergstrasse) in [(None, false, true), (Some(0.0), false, false), (Some(100.0), true, true)] {
+                m.layer_mut(id).unwrap().labels.default.overrun = overrun;
+                let r = render(&mut m, &view).unwrap();
+                let shown = |name| r.labels.iter().any(|l| l.text == name);
+                assert_eq!((shown("Seestrasse"), shown("Bergstrasse")), (seestrasse, bergstrasse), "{placement:?} {overrun:?}");
+            }
+        }
+    }
+
+    /// Unset, the overrun is the class's size in pixels: three quarters of the text's height,
+    /// which is drawn at 1.33 times it; so a set value of size / 1.33 points draws the same.
+    #[test]
+    fn an_unset_overrun_is_three_quarters_of_the_text_size() {
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+        // Lines shorter than their names by 11 and by 14 pixels past each end.
+        for (name, past, lat) in [("Seestrasse", 11.0, 0.0), ("Bergstrasse", 14.0, 0.5)] {
+            let half = f64::from(text::measure(name, 12.0, false) / 2.0 - past) * 1500.0 / 111_319.49;
+            d.push(Some(Geometry::Line(vec![vec![Coord::new(-half, lat), Coord::new(half, lat)]])), vec![Value::Text(name.into())]);
+        }
+        let id = m.add_dataset(d);
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1500.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 400.0, height: 400.0, pixels_per_point: 1.0, camera, sky: false };
+        let l = m.layer_mut(id).unwrap();
+        l.labels.enabled = true;
+        l.labels.default.field = "name".into();
+        l.labels.default.size = 12.0;
+        l.labels.default.placement = rustgis_map::LabelPlacement::Parallel;
+        for overrun in [None, Some(12.0 / 1.33)] {
+            m.layer_mut(id).unwrap().labels.default.overrun = overrun;
+            let r = render(&mut m, &view).unwrap();
+            let shown = |name| r.labels.iter().any(|l| l.text == name);
+            assert_eq!((shown("Seestrasse"), shown("Bergstrasse")), (true, false), "{overrun:?}");
         }
     }
 

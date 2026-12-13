@@ -277,6 +277,7 @@ fn class(
     let (wrap_char, wrap_length, line_align) =
         child(settings, "text-format").map_or((None, 0, follow_placement(placement)), |f| wrapping(f, placement, layer, report));
     let repeat = child(settings, "placement").and_then(|p| repeat(p, placement, geometry, layer, report));
+    let overrun = child(settings, "placement").and_then(|p| overrun(p, placement, geometry, layer, report));
     unread(settings, geometry, layer, report);
     // Within the settings' own scale range and the rule's (and its parents').
     let rendering = child(settings, "rendering");
@@ -321,6 +322,7 @@ fn class(
         line_align,
         repeat,
         line_offset: 0.0,
+        overrun,
         show_all: false,
         weight: crate::symbology::DEFAULT_LABEL_WEIGHT,
         clearance: crate::symbology::DEFAULT_LABEL_CLEARANCE,
@@ -444,6 +446,37 @@ fn repeat(p: Node, placement: LabelPlacement, geometry: Option<&str>, layer: &st
         _ => "MM",
     });
     crate::symbology::label_repeat(points(d, unit, "label repeat distances", layer, report))
+}
+
+/// How far a label may run past its line's ends, in points: QGIS's overrun distance in its units,
+/// for a label placed along a line. QGIS's 0, its default, is left unset.
+fn overrun(p: Node, placement: LabelPlacement, geometry: Option<&str>, layer: &str, report: &mut Report) -> Option<f32> {
+    let d = p.attribute("overrunDistance").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)?;
+    // QGIS uses it on line layers only (polygons, their outlines too, and points ignore it), and
+    // not for horizontal labels ("4").
+    // (A style file names it in `<layerGeometryType>`, not on its root.)
+    let of_style = || {
+        let kind = p.document().root_element().children().find(|c| c.has_tag_name("layerGeometryType"))?;
+        match kind.text()?.trim() {
+            "0" => Some("Point"),
+            "2" => Some("Polygon"),
+            _ => None,
+        }
+    };
+    if matches!(geometry.or_else(of_style), Some("Polygon" | "Point")) || p.attribute("placement") == Some("4") {
+        return None;
+    }
+    if !placement.along_line() {
+        report.approximated(layer, "label overrun distances off parallel and curved labels, left out");
+        return None;
+    }
+    let unit = p.attribute("overrunDistanceUnit").unwrap_or("MM");
+    let d = points(d, unit, "label overrun distances", layer, report);
+    if d > *crate::symbology::LABEL_OVERRUN.end() {
+        report.approximated(layer, "label overrun distances past 200 points, held to 200");
+    }
+    // (A huge value can overflow to infinity in the conversion, which would read as unset.)
+    crate::symbology::label_overrun(d.min(*crate::symbology::LABEL_OVERRUN.end()))
 }
 
 /// A label's background as RustGIS's rectangle: QGIS's rectangle (its square, ellipse and circle

@@ -208,6 +208,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (labels().any(|c| c.stack), "label-stack"),
         // And smaller sizes (#3898).
         (labels().any(|c| c.min_size.is_some()), "label-shrink"),
+        // And overruns (#4442).
+        (labels().any(|c| c.overrun.is_some()), "label-overrun"),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -565,6 +567,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-duplicates", command_removes_duplicate_labels),
     ("label-stack", command_stacks_labels),
     ("label-shrink", command_shrinks_labels),
+    ("label-overrun", command_overruns_labels),
     ("layer-raster-mask", command_masks_by_raster),
     ("layer-shadow", command_casts_shadow),
     (super::FILL_LEVELS, command_sets_fill_levels),
@@ -918,6 +921,16 @@ fn command_stacks_labels(id: &str, params: &Value) -> bool {
     match id {
         "labels.placement" => params.get("stack").and_then(Value::as_bool) == Some(true),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_stacks_labels)),
+        _ => false,
+    }
+}
+
+/// A saved `labels.placement` that gives a class an overrun (#4442): an older reader runs it without
+/// the key, saying nothing.
+fn command_overruns_labels(id: &str, params: &Value) -> bool {
+    match id {
+        "labels.placement" => params.get("overrun").and_then(crate::cmd::labels::number).is_some(),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_overruns_labels)),
         _ => false,
     }
 }
@@ -2920,6 +2933,11 @@ fn stacks_labels(layer: &Layer) -> bool {
     layer.labels.in_order().any(|c| c.stack)
 }
 
+/// Whether a layer's label classes have an overrun (#4442).
+fn overruns_labels(layer: &Layer) -> bool {
+    layer.labels.in_order().any(|c| c.overrun.is_some())
+}
+
 /// Whether a layer's label classes have a minimum size (#3898): an older reader would drop it, and
 /// place and save the labels at their size only.
 fn shrinks_labels(layer: &Layer) -> bool {
@@ -3071,6 +3089,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (removes_duplicate_labels(layer), "label-duplicates"),
         (stacks_labels(layer), "label-stack"),
         (shrinks_labels(layer), "label-shrink"),
+        (overruns_labels(layer), "label-overrun"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
         (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
@@ -3111,6 +3130,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (false, false, false, false, false, false, false, false);
     let mut obstructing = false;
     let mut shrunk = false;
+    let mut overrunning = false;
     let mut dbf_encoding = false;
     let mut lidar_crs = false;
     let mut parquet_columns = false;
@@ -3139,6 +3159,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         deduped |= map.layers.iter().any(removes_duplicate_labels);
         stacked |= map.layers.iter().any(stacks_labels);
         shrunk |= map.layers.iter().any(shrinks_labels);
+        overrunning |= map.layers.iter().any(overruns_labels);
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
         lidar_crs |= map.layers.iter().any(has_lidar_crs_override);
         parquet_columns |= map.layers.iter().any(has_parquet_columns);
@@ -3253,6 +3274,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (deduped, "label-duplicates"),
         (stacked, "label-stack"),
         (shrunk, "label-shrink"),
+        (overrunning, "label-overrun"),
         (crisp, "tile-resampling"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
@@ -4901,6 +4923,7 @@ mod tests {
             (&["label-duplicates"], "labels.placement", json!({"removeDuplicates": 20})),
             (&["label-stack"], "labels.placement", json!({"stack": true})),
             (&["label-shrink"], "labels.placement", json!({"minSize": 6})),
+            (&["label-overrun"], "labels.placement", json!({"overrun": 0})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
             (&["raster-scaled"], "map.setTiles", json!({"index": 0, "scaled": true})),
             (&["raster-scaled"], "layer.addUrl", json!({"url": "https://x.org/b.tif", "cube": true, "scaled": true})),

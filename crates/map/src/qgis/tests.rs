@@ -719,15 +719,44 @@ fn a_labels_wrapping_and_repeat_carry_over() {
     assert_eq!(c.repeat, Some(30.0));
     let (c, _) = read(r#"<placement placement="2" repeatDistance="30" repeatDistanceUnit="1"/>"#);
     assert!(c.repeat.is_some_and(|r| (r - 30.0 * 72.0 / 25.4).abs() < 1e-3), "{:?}", c.repeat);
+    // An overrun along a line, in its units; 0, QGIS's default, and labels off lines set none.
+    let (c, _) = read(r#"<placement placement="2" overrunDistance="5" overrunDistanceUnit="MM"/>"#);
+    assert!(c.overrun.is_some_and(|o| (o - 5.0 * 72.0 / 25.4).abs() < 1e-3), "{:?}", c.overrun);
+    assert_eq!(read(r#"<placement placement="2" overrunDistance="0"/>"#).0.overrun, None);
+    // Lines labelled otherwise use it in QGIS, not here, and that is said; horizontal ones use
+    // none. Past RustGIS's range it is held, and said.
+    let (c, report) = read(r#"<placement placement="1" overrunDistance="5"/>"#);
+    assert_eq!(c.overrun, None);
+    assert!(report.notes.iter().any(|n| n.text.contains("overrun distances off parallel and curved")), "{:?}", report.notes);
+    // A style file names its geometry apart: a point's (0) uses none, so nothing is said.
+    let qml = r#"<qgis version="4.2.3"><labeling type="simple"><settings><text-style fieldName="name"/>
+        <placement placement="1" overrunDistance="5"/></settings></labeling><layerGeometryType>0</layerGeometryType></qgis>"#;
+    let mut report = Report::default();
+    assert!(read_style(qml, "Towns", &mut report).unwrap().labels.is_some());
+    assert!(!report.notes.iter().any(|n| n.text.contains("overrun")), "{:?}", report.notes);
+    // A distance that overflows when turned into points is held like any other past 200.
+    let (c, report) = read(r#"<placement placement="2" overrunDistance="1e308"/>"#);
+    assert_eq!(c.overrun, Some(200.0));
+    assert!(report.notes.iter().any(|n| n.text.contains("held to 200")), "{:?}", report.notes);
+    let (c, report) = read(r#"<placement placement="4" overrunDistance="5"/>"#);
+    assert_eq!(c.overrun, None);
+    assert!(!report.notes.iter().any(|n| n.text.contains("overrun")), "{:?}", report.notes);
+    let (c, report) = read(r#"<placement placement="2" overrunDistance="100" overrunDistanceUnit="MM"/>"#);
+    assert_eq!(c.overrun, Some(200.0));
+    assert!(report.notes.iter().any(|n| n.text.contains("overrun distances past 200 points")), "{:?}", report.notes);
+    let (_, report) = read(r#"<placement placement="2" overrunDistance="5" overrunDistanceUnit="MM"/>"#);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
     // Round polygons RustGIS labels once, and says so.
     let (c, report) = read(r#"<placement placement="7" repeatDistance="30"/>"#);
     assert_eq!(c.repeat, None);
     assert!(report.notes.iter().any(|n| n.text.contains("repeated round polygons")), "{:?}", report.notes);
     let qgs = r#"<qgis version="4.2.3"><projectlayers><maplayer type="vector" geometry="Polygon" labelsEnabled="1"><id>p</id><datasource>/d/p.shp</datasource><layername>P</layername><provider>ogr</provider>
-        <labeling type="simple"><settings><text-style fieldName="nr"/><placement placement="2" repeatDistance="30"/></settings></labeling></maplayer></projectlayers></qgis>"#;
+        <labeling type="simple"><settings><text-style fieldName="nr"/><placement placement="2" repeatDistance="30" overrunDistance="5"/></settings></labeling></maplayer></projectlayers></qgis>"#;
     let mut report = Report::default();
     let p = read_project(qgs, "", &mut report).unwrap();
     assert_eq!(p.layers[0].style.labels.as_ref().unwrap().default.repeat, None);
+    assert_eq!(p.layers[0].style.labels.as_ref().unwrap().default.overrun, None, "a polygon's outline");
+    assert!(!report.notes.iter().any(|n| n.text.contains("overrun")), "QGIS uses none on a polygon: {:?}", report.notes);
     assert!(report.notes.iter().any(|n| n.text.contains("repeated round polygons")), "{:?}", report.notes);
     // A placement QGIS doesn't repeat (horizontal, inside the polygon) keeps the distance unused:
     // not noted.
