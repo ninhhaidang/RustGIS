@@ -412,6 +412,10 @@ pub struct Layer {
     /// place of a layer held in another system takes long enough not to do it each frame.
     #[serde(skip)]
     extent_cache: ExtentCache,
+    /// Its rings whose area is ambiguous, as last counted ([`Layer::ambiguous_areas`]), so a
+    /// symbology reading `$area` applied again doesn't read every feature again.
+    #[serde(skip)]
+    areas_cache: AreasCache,
     /// A grid of its rows' boxes in its own coordinates, as last made ([`Layer::rows_touching`]).
     #[serde(skip)]
     row_boxes: row_boxes::Cache,
@@ -552,6 +556,7 @@ impl Layer {
             unplaced: _,
             flat_unplaced: _,
             extent_cache: _,
+            areas_cache: _,
             row_boxes: _,
             drawn: _,
             view_memory: _,
@@ -843,6 +848,7 @@ impl Layer {
             unplaced: Unplaced::default(),
             flat_unplaced: Unplaced::default(),
             extent_cache: ExtentCache::default(),
+            areas_cache: AreasCache::default(),
             row_boxes: Default::default(),
             drawn: DrawnBy::default(),
             geometry_rev: 0,
@@ -2223,6 +2229,7 @@ impl Layer {
         std::mem::swap(&mut self.unplaced, &mut live.unplaced);
         std::mem::swap(&mut self.flat_unplaced, &mut live.flat_unplaced);
         std::mem::swap(&mut self.extent_cache, &mut live.extent_cache);
+        std::mem::swap(&mut self.areas_cache, &mut live.areas_cache);
         std::mem::swap(&mut self.row_boxes, &mut live.row_boxes);
         std::mem::swap(&mut self.drawn, &mut live.drawn);
         std::mem::swap(&mut self.view_memory, &mut live.view_memory);
@@ -2485,6 +2492,36 @@ impl Layer {
             (None, Some(s)) => s.info().map(|i| i.extent).filter(|e| !e.is_empty()).unwrap_or_else(|| self.dataset.lonlat_extent()),
             (None, None) => self.extent_cache.get(&self.dataset, self.geometry_rev),
         }
+    }
+
+    /// Its polygon rings whose area is ambiguous ([`source::AmbiguousAreas::from_features_in`]),
+    /// kept until its rows, revision or system change. A ring is ambiguous only through both
+    /// poles, so a layer whose box in longitude/latitude ([`Layer::extent`], kept for a layer in
+    /// another system) doesn't reach both has none, found without reading its rings. Its own rows:
+    /// a streamed layer's counts come from its source. Any layer's: one of mixed shapes can hold
+    /// polygons whatever kind it is declared.
+    pub fn ambiguous_areas(&self) -> source::AmbiguousAreas {
+        let (rev, shapes, len, crs) =
+            (self.geometry_rev, self.dataset.features.geometry_key(), self.dataset.features.len(), self.dataset.coord_crs());
+        let mut kept = self.areas_cache.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = kept.as_ref()
+            && k.shapes.ptr_eq(&shapes)
+            && (k.rev, k.len, k.crs) == (rev, len, crs)
+        {
+            return k.areas;
+        }
+        let extent = match self.source {
+            // Not the source's whole extent: the rows held here are what is counted.
+            Some(_) => self.dataset.lonlat_extent(),
+            None => self.extent_cache.get(&self.dataset, rev),
+        };
+        let areas = if rustgis_geom::extent_reaches_both_poles(&extent) {
+            source::AmbiguousAreas::from_features_in(&self.dataset.features, crs)
+        } else {
+            source::AmbiguousAreas::default()
+        };
+        *kept = Some(AreasKept { rev, shapes, len, crs, areas });
+        areas
     }
 
     /// Extent in longitude/latitude of the features the definition query lets through (the whole
@@ -5009,6 +5046,7 @@ impl Layer {
             unplaced: _,
             flat_unplaced: _,
             extent_cache: _,
+            areas_cache: _,
             row_boxes: _,
             drawn: _,
             view_memory: _,
@@ -5109,6 +5147,27 @@ impl ExtentCache {
         let extent = ds.lonlat_extent();
         *kept = Some(ExtentKept { rev, shapes, len, crs, extent });
         extent
+    }
+}
+
+/// A layer's ambiguous polygon areas for its rows at a geometry revision in a coordinate system
+/// ([`Layer::ambiguous_areas`]), behind a lock, as they are counted through `&self`.
+#[derive(Debug, Default)]
+struct AreasCache(std::sync::Mutex<Option<AreasKept>>);
+
+#[derive(Clone, Debug)]
+struct AreasKept {
+    rev: u64,
+    /// Which geometry was counted, without keeping the rows alive.
+    shapes: std::sync::Weak<()>,
+    len: usize,
+    crs: Crs,
+    areas: source::AmbiguousAreas,
+}
+
+impl Clone for AreasCache {
+    fn clone(&self) -> Self {
+        AreasCache(std::sync::Mutex::new(self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()))
     }
 }
 
@@ -7401,5 +7460,38 @@ mod tests {
         assert_eq!(m.camera.res, view.res);
         assert!(m.fit_lonlat(&Extent::new(-10.0, 80.0, 10.0, 89.0), 800.0, 600.0));
         assert_ne!(m.camera.center, view.center);
+    }
+
+    /// A layer's ambiguous areas are counted once for its rows as they are, kept until they
+    /// change, and none away from a pole (#4381): Apply Style and Paste Symbology don't read
+    /// every feature each time.
+    #[test]
+    fn ambiguous_areas_are_counted_once_for_the_rows_as_they_are() {
+        let ring = |c: &[(f64, f64)]| Geometry::Polygon(vec![vec![c.iter().map(|&(x, y)| Coord::new(x, y)).collect()]]);
+        let polar = ring(&[(-180.0, 90.0), (180.0, 90.0), (-90.0, -90.0), (90.0, -80.0), (-180.0, 90.0)]);
+        let mut ds = Dataset::new("World", GeometryType::Polygon, vec![]);
+        ds.push(Some(polar.clone()), vec![]);
+        let mut l = Layer::new(0, ds);
+        let one = source::AmbiguousAreas { rings: 1, features: 1 };
+        assert_eq!(l.ambiguous_areas(), one);
+        // Asked again, the kept count answers: the rows aren't read.
+        let marked = source::AmbiguousAreas { rings: 7, features: 7 };
+        l.areas_cache.0.lock().unwrap().as_mut().unwrap().areas = marked;
+        assert_eq!(l.ambiguous_areas(), marked);
+        // Rows that change are counted again.
+        l.dataset.push(Some(polar), vec![]);
+        l.touch_geometry();
+        assert_eq!(l.ambiguous_areas(), source::AmbiguousAreas { rings: 2, features: 2 });
+        // A layer that doesn't reach both poles has none, and keeps that.
+        let mut ds = Dataset::new("Land", GeometryType::Polygon, vec![]);
+        ds.push(Some(ring(&[(0.0, -89.0), (10.0, -89.0), (10.0, 90.0), (0.0, -89.0)])), vec![]);
+        let l = Layer::new(0, ds);
+        assert_eq!(l.ambiguous_areas(), source::AmbiguousAreas::default());
+        assert!(l.areas_cache.0.lock().unwrap().is_some());
+        // A layer of mixed shapes declared points still counts its polygons.
+        let mut ds = Dataset::new("Mixed", GeometryType::Point, vec![]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+        ds.push(Some(ring(&[(-180.0, 90.0), (180.0, 90.0), (-90.0, -90.0), (90.0, -80.0), (-180.0, 90.0)])), vec![]);
+        assert_eq!(Layer::new(0, ds).ambiguous_areas(), one);
     }
 }

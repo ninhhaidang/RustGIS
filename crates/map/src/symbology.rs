@@ -4267,9 +4267,23 @@ impl Labeling {
 
     /// Points every class on a field `ds` doesn't have at the Default class's field, or the first
     /// name-like one when Default's is gone too (a field deleted, a style from another layer, a
-    /// service's fields changed). The class is kept, with its clause and text symbol.
-    pub fn repoint_missing_fields(&mut self, ds: &Dataset) {
+    /// service's fields changed). The class is kept, with its clause and text symbol. Returns each
+    /// class moved whose text came from its field (an expression's text doesn't change) as its
+    /// name, the field it was on and the field it is on now, for the caller to say (#4382).
+    pub fn repoint_missing_fields(&mut self, ds: &Dataset) -> Vec<(String, String, String)> {
+        let was: Vec<(usize, String)> = self
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| ds.field_index(&c.field).is_none() && !labels_by_text(c, ds))
+            .map(|(i, c)| (i, c.field.clone()))
+            .collect();
         self.repoint_fields(ds, |_| false);
+        was.into_iter()
+            .filter_map(|(i, named)| self.classes.get(i).map(|c| (c.name.clone(), named, c.field.clone())))
+            // A class on no field (one a layer without fields had) that stays on none moved nowhere.
+            .filter(|(_, named, now)| named != now)
+            .collect()
     }
 
     /// As [`Labeling::repoint_missing_fields`], and also every class on a field name `gone` says
@@ -4285,7 +4299,7 @@ impl Labeling {
         };
         // (A class whose text is an expression that still reads keeps its own, which it doesn't
         // label from, unless it was deleted.)
-        let by_text = |c: &LabelClass| c.by.text.as_deref().is_some_and(|t| rustgis_data::query::parse_fields(t, ds).is_ok());
+        let by_text = |c: &LabelClass| labels_by_text(c, ds);
         let mut moved = Vec::new();
         for c in &mut self.classes {
             // A class on a deleted field labels another field now, even if it's named alike; one
@@ -4306,6 +4320,11 @@ impl Labeling {
     pub fn default_for(ds: &Dataset) -> Labeling {
         Labeling { enabled: false, default: LabelClass::default_for(ds), classes: Vec::new(), obstacle_weight: 0 }
     }
+}
+
+/// Whether `c`'s text is an expression that reads on `ds`, so its field doesn't give its text.
+pub fn labels_by_text(c: &LabelClass, ds: &Dataset) -> bool {
+    c.by.text.as_deref().is_some_and(|t| rustgis_data::query::parse_fields(t, ds).is_ok())
 }
 
 #[cfg(test)]

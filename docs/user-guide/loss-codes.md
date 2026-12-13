@@ -565,6 +565,14 @@ Positions were moved to fit the coordinate system they were written in, for exam
 
 **What to do:** Export in a coordinate system that holds the positions, such as WGS 84.
 
+### `changed.label-field` { #changed.label-field }
+
+A label class of a saved style applied to a layer named a field the layer doesn't have, so it labels another of the layer's fields: the Default class keeps the layer's own label field, and another class takes the Default class's field (or the first field that looks like a name).
+
+**Where you see it:** applying a saved style (`style.apply`) whose labels name a field the layer doesn't have, unless the class labels by an expression the layer can read; refreshing a service layer (`service.refresh`) whose service no longer gives a field a label class labels by. The notice names each class, the field the style gave it and the field it labels now.
+
+**What to do:** Add the field the style names to the layer, or set the label class's field or text in the layer's labels.
+
 ### `changed.stale-sidecar` { #changed.stale-sidecar }
 
 A companion file was left behind and may no longer match the data written.

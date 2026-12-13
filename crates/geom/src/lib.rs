@@ -495,6 +495,13 @@ pub fn wgs84_length_m(pts: &[Coord]) -> f64 {
         .sum()
 }
 
+/// Whether a box in longitude/latitude reaches both poles, as a ring must to be one
+/// [`ring_area_is_ambiguous`] finds: a layer whose box doesn't has no such ring, so its rings
+/// needn't be read for one.
+pub fn extent_reaches_both_poles(e: &Extent) -> bool {
+    !e.is_empty() && at_pole(e.max_y) && e.max_y > 0.0 && at_pole(e.min_y) && e.min_y < 0.0
+}
+
 /// Whether a ring through both poles winds beyond one complete surface.
 ///
 /// Such a ring has no single enclosed region: closing its winding at either pole gives areas a
