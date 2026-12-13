@@ -1,0 +1,393 @@
+{
+ "about": "Independent raster reference answers (Horn 1981 slope/aspect, Burrough & McDonnell 1998 hillshade, Shapely/NumPy zonal statistics); regenerate with `uv run generate.py`.",
+ "cases": [
+  {
+   "expect": {
+    "stats": {
+     "all_nodata": {
+      "count": 0,
+      "max": null,
+      "mean": null,
+      "min": null,
+      "stddev": null,
+      "sum": null
+     },
+     "full_clean": {
+      "count": 25,
+      "max": 483.54,
+      "mean": 260.3968,
+      "min": 35.79,
+      "stddev": 141.4624586,
+      "sum": 6509.92
+     },
+     "multipolygon": {
+      "count": 18,
+      "max": 404.53,
+      "mean": 261.4972222,
+      "min": 26.63,
+      "stddev": 101.5575402,
+      "sum": 4706.95
+     },
+     "outside": {
+      "count": 0,
+      "max": null,
+      "mean": null,
+      "min": null,
+      "stddev": null,
+      "sum": null
+     },
+     "overlap_a": {
+      "count": 16,
+      "max": 488.32,
+      "mean": 223.92125,
+      "min": 26.6,
+      "stddev": 156.3738759,
+      "sum": 3582.74
+     },
+     "overlap_b": {
+      "count": 16,
+      "max": 430.4,
+      "mean": 201.153125,
+      "min": 34.22,
+      "stddev": 106.707912,
+      "sum": 3218.45
+     },
+     "partial_cells": {
+      "count": 18,
+      "max": 483.29,
+      "mean": 296.3266667,
+      "min": 67.25,
+      "stddev": 111.6068699,
+      "sum": 5333.88
+     },
+     "partial_outside": {
+      "count": 12,
+      "max": 481.55,
+      "mean": 208.7475,
+      "min": 17.54,
+      "stddev": 158.929791,
+      "sum": 2504.97
+     },
+     "single_cell": {
+      "count": 1,
+      "max": 28.93,
+      "mean": 28.93,
+      "min": 28.93,
+      "stddev": 0.0,
+      "sum": 28.93
+     },
+     "with_hole": {
+      "count": 40,
+      "max": 496.13,
+      "mean": 199.68175,
+      "min": 13.07,
+      "stddev": 147.3569024,
+      "sum": 7987.27
+     },
+     "with_nodata": {
+      "count": 22,
+      "max": 472.48,
+      "mean": 255.7686364,
+      "min": 32.68,
+      "stddev": 146.9101041,
+      "sum": 5626.91
+     }
+    },
+    "tolerance": 0.0001
+   },
+   "grid": "grids/zonal_geo.asc",
+   "name": "zonal statistics geographic",
+   "params": {
+    "zones": "zones/zones_geo.geojson"
+   },
+   "tool": "zonal_statistics"
+  },
+  {
+   "expect": {
+    "stats": {
+     "utm_clean": {
+      "count": 25,
+      "max": 346.56,
+      "mean": 153.0548,
+      "min": -26.66,
+      "stddev": 108.5764251,
+      "sum": 3826.37
+     },
+     "utm_hole": {
+      "count": 47,
+      "max": 342.41,
+      "mean": 158.0340426,
+      "min": -49.43,
+      "stddev": 114.600774,
+      "sum": 7427.6
+     },
+     "utm_multi": {
+      "count": 25,
+      "max": 334.67,
+      "mean": 188.0512,
+      "min": -0.6,
+      "stddev": 99.29277256,
+      "sum": 4701.28
+     },
+     "utm_nodata": {
+      "count": 23,
+      "max": 340.02,
+      "mean": 181.6665217,
+      "min": -14.53,
+      "stddev": 116.2097988,
+      "sum": 4178.33
+     },
+     "utm_outside": {
+      "count": 0,
+      "max": null,
+      "mean": null,
+      "min": null,
+      "stddev": null,
+      "sum": null
+     }
+    },
+    "tolerance": 0.0001
+   },
+   "grid": "grids/zonal_utm.asc",
+   "name": "zonal statistics projected",
+   "params": {
+    "zones": "zones/zones_utm_lonlat.geojson"
+   },
+   "tool": "zonal_statistics"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_plane_utm.json",
+    "tolerance": 0.0001
+   },
+   "grid": "grids/terrain_plane_utm.asc",
+   "name": "slope plane utm",
+   "params": {
+    "z_factor": 1.0
+   },
+   "tool": "slope"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_percent_plane_utm.json",
+    "tolerance": 0.0001
+   },
+   "grid": "grids/terrain_plane_utm.asc",
+   "name": "slope percent plane utm",
+   "params": {
+    "z_factor": 1.0
+   },
+   "tool": "slope_percent"
+  },
+  {
+   "expect": {
+    "grid": "expected/aspect_plane_utm.json",
+    "tolerance": 0.0001
+   },
+   "grid": "grids/terrain_plane_utm.asc",
+   "name": "aspect plane utm",
+   "params": {},
+   "tool": "aspect"
+  },
+  {
+   "expect": {
+    "grid": "expected/hillshade_plane_utm.json",
+    "tolerance": 0.0
+   },
+   "grid": "grids/terrain_plane_utm.asc",
+   "name": "hillshade plane utm",
+   "params": {
+    "altitude": 45.0,
+    "azimuth": 315.0,
+    "z_factor": 1.0
+   },
+   "tool": "hillshade"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_smooth_utm.json",
+    "tolerance": 0.0001
+   },
+   "grid": "grids/terrain_smooth_utm.asc",
+   "name": "slope smooth utm",
+   "params": {
+    "z_factor": 1.0
+   },
+   "tool": "slope"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_smooth_utm_zf.json",
+    "tolerance": 0.0001
+   },
+   "grid": "grids/terrain_smooth_utm.asc",
+   "name": "slope smooth utm z_factor",
+   "params": {
+    "z_factor": 2.5
+   },
+   "tool": "slope"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_percent_smooth_utm.json",
+    "tolerance": 0.001
+   },
+   "grid": "grids/terrain_smooth_utm.asc",
+   "name": "slope percent smooth utm",
+   "params": {
+    "z_factor": 1.0
+   },
+   "tool": "slope_percent"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_percent_smooth_utm_zf.json",
+    "tolerance": 0.001
+   },
+   "grid": "grids/terrain_smooth_utm.asc",
+   "name": "slope percent smooth utm z_factor",
+   "params": {
+    "z_factor": 0.3048
+   },
+   "tool": "slope_percent"
+  },
+  {
+   "expect": {
+    "grid": "expected/aspect_smooth_utm.json",
+    "tolerance": 0.01
+   },
+   "grid": "grids/terrain_smooth_utm.asc",
+   "name": "aspect smooth utm",
+   "params": {},
+   "tool": "aspect"
+  },
+  {
+   "expect": {
+    "grid": "expected/hillshade_smooth_utm_default.json",
+    "tolerance": 1.0
+   },
+   "grid": "grids/terrain_smooth_utm.asc",
+   "name": "hillshade smooth utm default",
+   "params": {
+    "altitude": 45.0,
+    "azimuth": 315.0,
+    "z_factor": 1.0
+   },
+   "tool": "hillshade"
+  },
+  {
+   "expect": {
+    "grid": "expected/hillshade_smooth_utm_alt.json",
+    "tolerance": 1.0
+   },
+   "grid": "grids/terrain_smooth_utm.asc",
+   "name": "hillshade smooth utm alt sun",
+   "params": {
+    "altitude": 30.0,
+    "azimuth": 135.0,
+    "z_factor": 2.0
+   },
+   "tool": "hillshade"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_flat_nodata_utm.json",
+    "tolerance": 0.0001
+   },
+   "grid": "grids/terrain_flat_nodata_utm.asc",
+   "name": "slope flat and nodata utm",
+   "params": {
+    "z_factor": 1.0
+   },
+   "tool": "slope"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_percent_flat_nodata_utm.json",
+    "tolerance": 0.001
+   },
+   "grid": "grids/terrain_flat_nodata_utm.asc",
+   "name": "slope percent flat and nodata utm",
+   "params": {
+    "z_factor": 1.0
+   },
+   "tool": "slope_percent"
+  },
+  {
+   "expect": {
+    "grid": "expected/aspect_flat_nodata_utm.json",
+    "tolerance": 0.001
+   },
+   "grid": "grids/terrain_flat_nodata_utm.asc",
+   "name": "aspect flat and nodata utm",
+   "params": {},
+   "tool": "aspect"
+  },
+  {
+   "expect": {
+    "grid": "expected/hillshade_flat_nodata_utm.json",
+    "tolerance": 1.0
+   },
+   "grid": "grids/terrain_flat_nodata_utm.asc",
+   "name": "hillshade flat and nodata utm",
+   "params": {
+    "altitude": 45.0,
+    "azimuth": 315.0,
+    "z_factor": 1.0
+   },
+   "tool": "hillshade"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_smooth_geo.json",
+    "tolerance": 0.0001
+   },
+   "grid": "grids/terrain_smooth_geo.asc",
+   "name": "slope smooth geographic",
+   "params": {
+    "z_factor": 1.0
+   },
+   "tool": "slope"
+  },
+  {
+   "expect": {
+    "grid": "expected/slope_percent_smooth_geo.json",
+    "tolerance": 0.001
+   },
+   "grid": "grids/terrain_smooth_geo.asc",
+   "name": "slope percent smooth geographic",
+   "params": {
+    "z_factor": 1.0
+   },
+   "tool": "slope_percent"
+  },
+  {
+   "expect": {
+    "grid": "expected/aspect_smooth_geo.json",
+    "tolerance": 0.01
+   },
+   "grid": "grids/terrain_smooth_geo.asc",
+   "name": "aspect smooth geographic",
+   "params": {},
+   "tool": "aspect"
+  },
+  {
+   "expect": {
+    "grid": "expected/hillshade_smooth_geo.json",
+    "tolerance": 1.0
+   },
+   "grid": "grids/terrain_smooth_geo.asc",
+   "name": "hillshade smooth geographic",
+   "params": {
+    "altitude": 45.0,
+    "azimuth": 315.0,
+    "z_factor": 1.0
+   },
+   "tool": "hillshade"
+  }
+ ],
+ "numpy": "2.5.4",
+ "pyproj": "3.7.2",
+ "seed": 4440,
+ "shapely": "2.1.2"
+}

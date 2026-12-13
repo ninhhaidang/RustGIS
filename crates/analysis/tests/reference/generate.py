@@ -1,6 +1,6 @@
 # /// script
-# requires-python = ">=3.11"
-# dependencies = ["shapely==2.1.2", "pyproj==3.7.2"]
+# requires-python = ">=3.12"
+# dependencies = ["shapely==2.1.2", "pyproj==3.7.2", "numpy==2.5.4"]
 # [tool.uv]
 # exclude-newer = "2026-10-25T00:00:00Z"
 # ///
@@ -18,7 +18,8 @@ between two points, and the nearest point of an edge, the geodesic between its v
 by searching along it (and checked against dense sampling). Areas, perimeters and lengths are
 GeographicLib's too. A buffer is worked out from its definition, every point within the distance
 on WGS 84: discs from GeographicLib's direct problem along each edge's geodesic, joined, and
-checked by measuring from the outline back to the feature.
+checked by measuring from the outline back to the feature. Raster reference grids, zones and
+answers for Zonal Statistics and the terrain functions are written under `raster/` by `raster.py`.
 """
 
 import filecmp
@@ -529,13 +530,20 @@ def main():
         "cases": cases,
     }
     (OUT / "cases.json").write_text(json.dumps(meta, indent=1) + "\n")
-    print(f"{len(cases)} cases")
+    import raster
+
+    raster_count = raster.generate(OUT)
+    print(f"{len(cases)} vector cases, {raster_count} raster cases")
 
 
 def written(root):
     """The generated files under root, relative to it."""
-    return sorted(str(p.relative_to(root)) for p in [root / "cases.json", *root.glob("layers/*"), *root.glob("expected/*")]
-                  if p.is_file())
+    raster_files = list((root / "raster").rglob("*")) if (root / "raster").exists() else []
+    return sorted(
+        str(p.relative_to(root))
+        for p in [root / "cases.json", *root.glob("layers/*"), *root.glob("expected/*"), *raster_files]
+        if p.is_file()
+    )
 
 
 def check():

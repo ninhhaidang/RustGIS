@@ -248,8 +248,6 @@ attributes kept.
 - ISEA3H (DGGAL) and DGGRID grids, next to Generate Tessellation's H3, S2, A5 and hexagons _(open)_.
 - Reverse geocoding; a DEM downloader so
   viewshed works without a loaded elevation raster _(open)_.
-- Reference results for zonal statistics and the terrain tools, beside the existing analysis
-  reference cases _(open)_.
 
 ### Lay out and share
 - Map series at a fixed scale, and the current feature's attributes in the page's text (the

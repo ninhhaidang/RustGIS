@@ -42,3 +42,34 @@ that a polygon touching the zone boundary leaves the correct number of pieces. T
 fixture checks that individually rounded masks leave no gap where their edges meet.
 The sub-grid neck fixture checks Erase and Union where projection leaves a connection narrower
 than one overlay grid step, which rounding collapses to a point.
+
+# Raster reference
+
+The `raster/` directory holds seeded ASCII grids (`.asc` with `.prj` sidecars), GeoJSON zone
+layers and expected answers for Zonal Statistics (`zonal_statistics` / `zonalStats`) and the
+terrain functions (`slope`, `slope_percent`, `aspect` and `hillshade`), checked by
+`crates/analysis/tests/raster_reference.rs`.
+
+The generator (`raster.py`, called from `generate.py`) computes the expected answers
+independently from published formulations with NumPy, Shapely and pyproj:
+
+- **Slope and aspect**: Horn (1981), "Hill Shading and the Reflectance Map" (*Proc. IEEE*
+  69(1), 14–47), 3×3 weighted finite-difference gradient; compass aspect in `[0, 360)` clockwise
+  from north (`-1` for flat cells).
+- **Hillshade**: Burrough & McDonnell (1998), *Principles of Geographical Information Systems*
+  (Oxford University Press), Lambertian illumination scaled to `1..255` (halves away from zero;
+  `0` reserved for NoData when derived to 8-bit).
+- **Boundaries, NoData and CRS**: missing centre cells stay NoData; out-of-bounds neighbours
+  clamp to the nearest edge cell; NoData neighbours substitute the centre elevation; projected
+  rasters use their linear cell size directly (`EPSG:32633`) and geographic rasters (`EPSG:4326`)
+  use RustGIS's documented centre-latitude scaling (`dx × 111,320 × cos(lat)`, `dy × 110,574`).
+- **Zonal statistics**: cell-centre containment via Shapely (zones projected into the raster's
+  CRS when needed), NoData excluded, population standard deviation (`ddof=0`), and count `0` with
+  `null` stats for empty or outside zones.
+
+Regenerate or check both the vector and raster corpora from this directory:
+
+```sh
+uv run generate.py
+uv run generate.py --check
+```
