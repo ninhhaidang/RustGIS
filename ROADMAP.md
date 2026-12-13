@@ -243,8 +243,9 @@ attributes kept.
 - Hot-spot statistics (Getis-Ord Gi\*), and emerging hot spots on the time slider.
 - Kriging with a fitted variogram and leave-one-out cross-validation (the variogram is a default
   estimated from the points and extent today, not fitted; `kriging.rs`).
-- Charts linked to the selection: histogram and box plots of a layer's fields (Infographics draws
-  bar charts by group and scatter plots of two fields today).
+- Charts linked to the selection: histogram, scatter, bar and box plots of a layer's fields
+  (Infographics draws bar charts by group and scatter plots of two fields, over the whole layer
+  or the view, today).
 - ISEA3H (DGGAL) and DGGRID grids, next to Generate Tessellation's H3, S2, A5 and hexagons _(open)_.
 - Reverse geocoding; a DEM downloader so
   viewshed works without a loaded elevation raster _(open)_.
