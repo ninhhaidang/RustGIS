@@ -45481,6 +45481,10 @@ fn database_layers_opening_come_back_with_their_project() {
     t.in_place_wait = false;
     t.run("connection.new", &json!({"kind":"postgres","name":"Production GIS","address":server.dsn()})).unwrap();
     t.run("project.openText", &json!({"text":database_project(&server.dsn(), 2, 0)})).unwrap();
+    // The held server takes the open, so it is in its connect, past the check a replacement
+    // cancels at, when the project is replaced: an open the replacement cancelled is said as
+    // stopped (`a_database_open_stopped_by_a_rolled_back_replacement_waits_for_a_login`), not here.
+    server.wait_accepted(1);
     let other = serde_json::to_string(&Project::default()).unwrap();
     let failed = t.guarded("Replace then fail", true, |s| {
         s.run("project.openText", &json!({"text":other}))?;
