@@ -148,6 +148,71 @@ impl GpkgUpload {
 
 const PAGE_CACHE_KIB: usize = 65_536;
 
+/// How a rollback journal that names a super-journal ends: the name, its length, its checksum,
+/// then these 8 bytes (SQLite's `aJournalMagic`, as its `readSuperJournal` reads them).
+const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+/// Refuses to write the GeoPackage at `path` while the journal beside it names a super-journal
+/// (#4230). Opened to write, SQLite rolls such a journal back: it reads the super-journal it names,
+/// wherever that is, and may delete it. RustGIS never writes a transaction over several databases,
+/// so a journal it left behind never names one; any other journal is left for SQLite to roll back.
+/// SQLite may name the journal after the file a link leads to (on Unix it does), so the journal
+/// beside that file is read too, on every system.
+fn refuse_super_journal(path: &Path) -> Result<()> {
+    for db in std::iter::once(path.to_path_buf()).chain(std::fs::canonicalize(path).ok()) {
+        let mut journal = db.into_os_string();
+        journal.push("-journal");
+        if names_super_journal(&journal) {
+            let name = Path::new(&journal).file_name().unwrap_or_default().to_string_lossy().into_owned();
+            return Err(DataError::Format(format!(
+                "{name} names a super-journal, which RustGIS never writes, so nothing was written: rolling it back, SQLite would read the file it names, and could delete it. If no program that writes several databases at once left it there, move the journal away and write again; if one did, let it recover the GeoPackage first"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the file `journal` ends as SQLite's `readSuperJournal` reads a super-journal's name:
+/// the name, its length (more than none, and no more than the bytes before it), its checksum (the
+/// sum of its bytes, as SQLite's `char` sums them, signed or not) and [`JOURNAL_MAGIC`]. A journal
+/// SQLite would read no name from is left for it to roll back, as is one whose name is empty as
+/// SQLite reads it (its first byte 0). Only a file is rolled back: anything else (a pipe, which
+/// would hold an open) is no journal, nor is one that can't be read to its end. It is opened
+/// without waiting, then looked at, so a pipe put there after all can't hold the write.
+fn names_super_journal(journal: &std::ffi::OsStr) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let Ok(mut f) = options.open(journal) else { return false };
+    let Ok(meta) = f.metadata() else { return false };
+    if !meta.is_file() || meta.len() < 16 {
+        return false;
+    }
+    let mut tail = [0u8; 16];
+    if f.seek(SeekFrom::End(-16)).and_then(|_| f.read_exact(&mut tail)).is_err() {
+        return false;
+    }
+    let [l0, l1, l2, l3, c0, c1, c2, c3, magic @ ..] = tail;
+    let (len, sum) = (u32::from_be_bytes([l0, l1, l2, l3]), u32::from_be_bytes([c0, c1, c2, c3]));
+    // SQLite drops a name longer than its path buffer (512 bytes on Unix), so a name of 513 to
+    // 65,536 bytes is refused on the safe side; a longer one is read as no name, as SQLite reads it.
+    if magic != JOURNAL_MAGIC || len == 0 || len > 65_536 || u64::from(len) > meta.len() - 16 {
+        return false;
+    }
+    let mut name = vec![0u8; len as usize];
+    if f.seek(SeekFrom::End(-16 - i64::from(len))).and_then(|_| f.read_exact(&mut name)).is_err() || name.first() == Some(&0) {
+        return false;
+    }
+    let unsigned = name.iter().fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
+    let signed = name.iter().fold(0u32, |s, &b| s.wrapping_add(i32::from(i8::from_ne_bytes([b])).cast_unsigned()));
+    sum == unsigned || sum == signed
+}
+
 fn open_db(path: &Path) -> Result<Connection> {
     crate::open_guard::check_sqlite(path)?;
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
@@ -2130,6 +2195,126 @@ mod tests {
         {
             use std::os::unix::ffi::OsStrExt;
             assert!(read(Some(OsStr::from_bytes(b"10\xff"))).is_err(), "not Unicode");
+        }
+    }
+
+    /// Plants beside the GeoPackage `db` a hot journal that names a super-journal, and that
+    /// super-journal: named as SQLite names one, and listing `db`'s journal, so rolling the journal
+    /// back would read it and delete it (#4230).
+    fn plant_super_journal(db: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let journal = std::path::PathBuf::from(format!("{}-journal", db.display()));
+        let super_journal = db.with_file_name("planted-mj012345967");
+        std::fs::write(&super_journal, format!("{}\0", journal.display())).unwrap();
+        let name = super_journal.to_str().unwrap().as_bytes();
+        // Summed as this system's `char` sums it, so SQLite reads the name whatever the path holds.
+        let unsigned = name.iter().fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
+        let signed = name.iter().fold(0u32, |s, &b| s.wrapping_add(i32::from(i8::from_ne_bytes([b])).cast_unsigned()));
+        let off = if std::ffi::c_char::MIN == 0 { 0 } else { signed.wrapping_sub(unsigned) };
+        std::fs::write(&journal, super_journal_tail(name, off)).unwrap();
+        (journal, super_journal)
+    }
+
+    /// A journal's end naming the super-journal `name`, its checksum off by `off`.
+    fn super_journal_tail(name: &[u8], off: u32) -> Vec<u8> {
+        let mut bytes = name.to_vec();
+        bytes.extend(u32::try_from(name.len()).unwrap().to_be_bytes());
+        bytes.extend(name.iter().fold(off, |sum, &b| sum.wrapping_add(u32::from(b))).to_be_bytes());
+        bytes.extend([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+        bytes
+    }
+
+    /// A folder for a test's GeoPackage, named as SQLite names it: on Unix by where its links
+    /// lead (macOS's temporary folder is one), so a planted super-journal lists the journal as
+    /// SQLite does.
+    fn real_dir(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        if cfg!(unix) { std::fs::canonicalize(dir.path()).unwrap() } else { dir.path().to_path_buf() }
+    }
+
+    /// Neither a table's edits nor a table added are written into a GeoPackage beside which a
+    /// journal names a super-journal (RustGIS never writes one): SQLite would roll the journal
+    /// back, reading and deleting the super-journal it names. Both are left as they were (#4230).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_write_refuses_a_journal_that_names_a_super_journal() {
+        use crate::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let db = real_dir(&dir).join("points.gpkg");
+        let mut points = Dataset::new("points", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        points.push_next(Some(Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), vec![Value::Int(1)]);
+        super::write(&points, &db).unwrap();
+        let table = super::edit::EditTable::open(&db, "points").unwrap();
+        let read = table.read_editable(super::edit::MAX_EDITABLE).unwrap();
+        let (journal, super_journal) = plant_super_journal(&db);
+        let mut changed = read.features[0].clone();
+        changed.attrs[0] = Value::Int(2);
+        let edits = crate::source::edits::Edits { updates: vec![(changed, read.versions[0].1)], ..Default::default() };
+        let saved = table.save(&edits, &table.info().fields, std::iter::empty(), &read.revision, table.coord_crs());
+        assert!(super_journal.exists(), "SQLite deleted the super-journal the planted journal names");
+        let error = saved.expect_err("the edits are refused").to_string();
+        assert!(error.contains("names a super-journal"), "{error}");
+        let more = crate::io::GpkgTable { mode: crate::io::GpkgMode::AddTable, name: Some("more".into()) };
+        let added = super::write_table_in(&points, &db, crate::raster::Crs::LonLat, &more);
+        assert!(super_journal.exists(), "SQLite deleted the super-journal the planted journal names");
+        let error = added.expect_err("the table is refused").to_string();
+        assert!(error.contains("names a super-journal"), "{error}");
+        assert!(journal.exists(), "the journal is left for the user");
+        // Moved away, the file is as it was: one point, still numbered 1.
+        std::fs::remove_file(&journal).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let rows: (i64, i64) = conn.query_row("SELECT count(*), max(n) FROM points", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(rows, (1, 1));
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'more'", [], |r| r.get(0)).unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    /// A journal that names no super-journal (one too short to, one that doesn't end as one, one
+    /// whose name's checksum doesn't add up, and ones whose name is of no length or empty) is left for SQLite to roll back, and the write
+    /// goes ahead (#4230).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_write_rolls_back_a_journal_that_names_no_super_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("points.gpkg");
+        let mut points = crate::Dataset::new("points", crate::GeometryType::Point, Vec::new());
+        points.push_next(Some(crate::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), Vec::new());
+        super::write(&points, &db).unwrap();
+        let journal = std::path::PathBuf::from(format!("{}-journal", db.display()));
+        // Ending as one names a super-journal, but for a checksum that doesn't add up: SQLite
+        // reads no name from it either.
+        let mut miscounted = vec![1u8; 600];
+        miscounted.extend(super_journal_tail(b"planted-mj012345967", 1));
+        // Ending as one does, with a name of no length.
+        let mut nameless = vec![1u8; 600];
+        nameless.extend(super_journal_tail(b"", 0));
+        // And with a name SQLite reads as empty, its first byte 0.
+        let mut empty = vec![1u8; 600];
+        empty.extend(super_journal_tail(b"\0", 0));
+        for (i, planted) in [vec![1u8; 4], vec![1u8; 600], miscounted, nameless, empty].into_iter().enumerate() {
+            std::fs::write(&journal, planted).unwrap();
+            let more = crate::io::GpkgTable { mode: crate::io::GpkgMode::AddTable, name: Some(format!("more{i}")) };
+            super::write_table_in(&points, &db, crate::raster::Crs::LonLat, &more).unwrap();
+        }
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let tables: i64 = conn.query_row("SELECT count(*) FROM gpkg_contents", [], |r| r.get(0)).unwrap();
+        assert_eq!(tables, 6);
+    }
+
+    /// A super-journal's name is read whether its checksum sums its bytes as signed or unsigned,
+    /// as SQLite's `char` is one or the other by system (#4230).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_journal_names_a_super_journal_however_char_sums() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("points.gpkg-journal");
+        let name = "/données/planted-mj012345967".as_bytes();
+        let unsigned = name.iter().fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
+        let signed = name.iter().fold(0u32, |s, &b| s.wrapping_add(i32::from(i8::from_ne_bytes([b])).cast_unsigned()));
+        assert_ne!(signed, unsigned);
+        for (sum, names) in [(unsigned, true), (signed, true), (unsigned ^ 1, false)] {
+            let mut bytes = vec![1u8; 600];
+            bytes.extend(super_journal_tail(name, sum.wrapping_sub(unsigned)));
+            std::fs::write(&journal, bytes).unwrap();
+            assert_eq!(super::names_super_journal(journal.as_os_str()), names, "{sum}");
         }
     }
 }

@@ -232,6 +232,7 @@ impl EditTable {
         // opened to write (#4005).
         crate::open_guard::check_sqlite(&self.path)?;
         self.src.guard.check_sqlite(&self.path)?;
+        super::refuse_super_journal(&self.path)?;
         let mut conn =
             Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true).map_err(err)?;

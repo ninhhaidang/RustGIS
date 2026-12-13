@@ -192,7 +192,12 @@ are never replaced, nor is a table in a related-tables relation. A replaced tabl
 triggers and column descriptions go with it, and the export names any views or triggers elsewhere
 that use it. The GeoPackage's own triggers don't run while the export writes. A layer read in
 place from the GeoPackage it is exported into is read whole first, rather than a chunk at a
-time, as SQLite can't read and write one file in the same export.
+time, as SQLite can't read and write one file in the same export. Writing into a GeoPackage, as an
+export or as saving a table's edits, is refused while its `-journal` names a super-journal (the
+journal of a transaction over several databases, which RustGIS never writes): SQLite would roll it
+back, reading the file it names and possibly deleting it. If no program that writes several
+databases at once left the journal there, move it away and write again; if one did, let that
+program recover the GeoPackage first.
 From the command line, `share.exportLayer` and `share.exportTable` take `"mode": "addTable"` or
 `"replaceTable"` and an optional `"tableName"` (default: the layer's or table's name). The name is
 written as a GeoPackage allows: control characters are removed, surrounding spaces trimmed, an
