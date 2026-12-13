@@ -35,6 +35,9 @@ pub fn expand(t: &str, layout: &Layout, info: &PageInfo, frame: Option<(&Map, ru
         .replace("{pages}", &info.pages.max(1).to_string())
         .replace("{pageName}", &info.page_name)
         .replace("{layout}", &layout.name);
+    // Printed in UTC when the computer's time zone can't be read, and said (#4362): read after the
+    // names are put in, as a `{date}` in one prints too.
+    crate::approximations::clock_in_utc(&t);
     // A layout that writes its date day first (#3740): put in after the names, so a `{date}` in
     // one reads as the text's own does (the last expansion below would write it year first).
     let t = if layout.day_first_date { t.replace("{date}", &rustgis_map::graphics::day_first_date(now)) } else { t };

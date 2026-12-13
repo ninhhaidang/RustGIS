@@ -7968,6 +7968,8 @@ fn render_frame_attempt(
                     {
                         let base = rustgis_map::graphics::text_color(ds_ptr, row);
                         let color = base.with_alpha((base.a() as f32 * opacity).round() as u8);
+                        // Printed in UTC when the computer's time zone can't be read, and said (#4362).
+                        approximations::clock_in_utc(t);
                         fixed_labels.push(PlacedLabel {
                             text: rustgis_map::graphics::expand(t, &tokens),
                             x: x as f32,

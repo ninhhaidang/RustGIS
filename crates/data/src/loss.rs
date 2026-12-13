@@ -563,6 +563,12 @@ loss_codes! {
         "A layer's definition query could not be read, so RustGIS ignored it and read the layer as if it had no query.",
         "Fix or clear the layer's definition query (Data › Definition Query)."
     ),
+    AssumedTimeZone => (
+        "assumed.time-zone",
+        Assumed,
+        "The computer's time zone could not be read, so {date} and {time} printed the time in UTC.",
+        "Set the computer's time zone (on Linux, a TZ that names a zone the system has, or its time zone data installed), then draw or export again."
+    ),
 }
 
 /// The guide's page of loss codes, which has an entry for each, anchored by its identifier.

@@ -753,3 +753,11 @@ A layer's definition query could not be read, so RustGIS ignored it and read the
 **Where you see it:** a chart in the Infographics pane (Chart a Layer), Table Statistics, geoprocessing tools, Validate Topology, Route, Neighborhood, Simulate Points and the AlphaEarth similarity's reference layer, when a layer's saved query names a field it no longer has or does not parse.
 
 **What to do:** Fix or clear the layer's definition query (Data › Definition Query).
+
+### `assumed.time-zone` { #assumed.time-zone }
+
+The computer's time zone could not be read, so `{date}` and `{time}` printed the time in UTC.
+
+**Where you see it:** a layout's texts and a map's graphics texts that hold `{date}` or `{time}`, when a layout or map is exported (PNG, PDF or SVG) or its page drawn: on Windows when the system can't give the time zone's rules, and on Linux when `TZ` names a zone the system doesn't have and none is set up (`/etc/localtime`), as in a bare container.
+
+**What to do:** Set the computer's time zone (on Linux, a TZ that names a zone the system has, or its time zone data installed), then draw or export again.

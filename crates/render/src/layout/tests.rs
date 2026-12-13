@@ -11559,3 +11559,58 @@ fn a_shadow_whose_picture_is_past_memory_is_left_out_before_it_is_made() {
         assert!(drawn.data() == png(&empty(None)).data(), "{outline:?} {width}");
     }
 }
+
+/// `{date}` and `{time}` print UTC when the computer's time zone can't be read, and say so with
+/// their code, once however many texts hold them: a layout's texts, and a map's graphics text in
+/// its frame (#4362). A zone that is read, or texts without them, say nothing.
+#[test]
+fn a_clock_printed_in_utc_for_want_of_a_time_zone_is_said() {
+    use rustgis_data::Geometry;
+    use rustgis_data::loss::LossCode;
+    let black = Rgba::rgb(0, 0, 0);
+    let page = |texts: &[&str]| {
+        let mut l = Layout::new("L", 100.0, 60.0);
+        for (i, t) in texts.iter().enumerate() {
+            l.add("Text", (5.0, 5.0 + 15.0 * i as f64, 60.0, 10.0), ElementKind::text(*t, 12.0, black, false));
+        }
+        l
+    };
+    let said = |layout: &Layout, maps: &mut [Map], unread: bool| {
+        crate::approximations::ZONE_UNREAD.with(|z| z.set(Some(unread)));
+        let (_, said) = crate::shadows_said(|| render(layout, maps, 96.0, &PageInfo::default()).unwrap());
+        crate::approximations::ZONE_UNREAD.with(|z| z.set(None));
+        said.notices.into_iter().filter(|n| n.loss == Some(LossCode::AssumedTimeZone)).map(|n| n.text).collect::<Vec<_>>()
+    };
+    let clocks = page(&["Printed {date}", "at {time}"]);
+    let utc = said(&clocks, &mut [], true);
+    assert!(utc.len() == 1 && utc[0].contains("UTC") && utc[0].contains("time zone can't be read"), "{utc:?}");
+    assert!(said(&clocks, &mut [], false).is_empty());
+    assert!(said(&page(&["World", "{page} of {pages}"]), &mut [], true).is_empty());
+    // A map's graphics text, drawn in the page's frame.
+    let mut map = Map::new("M");
+    (map.basemap, map.graticule) = (rustgis_map::Basemap::Blank, false);
+    let center = Coord::new(0.0, 0.0);
+    let id = map.add_graphics("Graphics");
+    let text = rustgis_map::graphics::Graphic {
+        kind: "text",
+        geometry: Geometry::Point(center),
+        text: Some("{time}".into()),
+        fill: Some(black),
+        outline: None,
+        width: None,
+        size: None,
+        font_size: Some(12.0),
+        bold: false,
+        italic: false,
+        align: None,
+        letter_spacing: 0.0,
+        image: None,
+    };
+    rustgis_map::graphics::push(&mut map.layer_mut(id).unwrap().dataset, text);
+    let mut framed = Layout::new("L", 100.0, 60.0);
+    let frame = serde_json::json!({"MapFrame":{"map":map.name,"center":center,"scale":1_000_000.0}});
+    framed.add("Map", (0.0, 0.0, 100.0, 60.0), serde_json::from_value(frame).unwrap());
+    let utc = said(&framed, std::slice::from_mut(&mut map), true);
+    assert_eq!(utc.len(), 1, "{utc:?}");
+    assert!(said(&framed, std::slice::from_mut(&mut map), false).is_empty());
+}

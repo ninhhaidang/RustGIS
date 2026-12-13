@@ -29,6 +29,8 @@ const GRID_LABELS_CUT: &str = "\0grid labels cut";
 /// The kind of the one notice of layout elements drawn without their drop shadow
 /// ([`element_shadow_left_out`]).
 const ELEMENT_SHADOWS_LEFT_OUT: &str = "\0element shadows left out";
+/// The key of [`clock_in_utc`]'s loss: no layer's or text's can be it.
+const CLOCK_IN_UTC: &str = "\0clock in UTC";
 /// Starts the kind of the one notice of north arrows drawn from their SVG as a picture, one for
 /// those a PDF or SVG records and one for those a page enlarges ([`north_svg_pictures`]).
 const NORTH_SVG_PICTURES: &str = "\0north svg pictures\0";
@@ -390,6 +392,28 @@ pub(crate) fn element_shadow_left_out(named: String) {
     if !SAID.with(|s| add(&mut s.borrow_mut(), entry)) {
         turn_away(1);
     }
+}
+
+/// Notes `{date}` and `{time}` in `text` as printing UTC when the computer's time zone can't be
+/// read ([`rustgis_map::graphics::zone_unread`]): one loss, however many texts hold them (#4362).
+pub(crate) fn clock_in_utc(text: &str) {
+    if !(text.contains("{date}") || text.contains("{time}")) {
+        return;
+    }
+    #[cfg(test)]
+    let unread = ZONE_UNREAD.with(Cell::get).unwrap_or_else(rustgis_map::graphics::zone_unread);
+    #[cfg(not(test))]
+    let unread = rustgis_map::graphics::zone_unread();
+    if unread {
+        let text = "{date} and {time} print the time in UTC: the computer's time zone can't be read".to_string();
+        note_loss(CLOCK_IN_UTC.to_string(), LossCode::AssumedTimeZone, text);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the computer's time zone can't be read ([`clock_in_utc`]), set for a test.
+    pub(crate) static ZONE_UNREAD: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// Notes the north arrow `named` as drawn from its SVG as a picture, `enlarged` by the page or

@@ -295,11 +295,202 @@ fn local_offset(utc: u64) -> i32 {
 
 /// The computer's offset from UTC at `utc`, in seconds east, daylight saving included. On Windows
 /// chrono's lookup of a moment panics when the system can't give the zone's rules for that year,
-/// so the offset is found from its lookup of wall times, which answers "none" then.
+/// so the offset is found from its lookup of wall times, which answers "none" then: UTC's, 0
+/// ([`zone_unread`] says so).
 #[cfg(windows)]
 fn local_offset(utc: u64) -> i32 {
+    windows_offset(utc).unwrap_or(0)
+}
+
+/// The computer's offset from UTC at `utc` on Windows ([`zone_offset`]): none when the system
+/// can't give the zone's rules.
+#[cfg(windows)]
+fn windows_offset(utc: u64) -> Option<i32> {
     use chrono::TimeZone;
     zone_offset(utc, |wall| chrono::Local.offset_from_local_datetime(wall))
+}
+
+/// Whether `{date}` and `{time}` print UTC, now, because the computer's time zone can't be read
+/// (#4362), for whoever draws them to say so. On Windows, when the system can't give the zone's
+/// rules. On Linux, when chrono, looking for the zone as it does, finds none to read: the zone
+/// `TZ` names (a tz file, or a rule such as `EST5EDT,M3.2.0,M11.1.0`), else `/etc/localtime`,
+/// else the zone the system names, in the tz database. A zone named as UTC is read, as UTC is what
+/// prints. On macOS and the other Unix systems the zone the system names comes from elsewhere
+/// (CoreFoundation, say), and its tz database is the system's own; in the browser, and on Android
+/// and iOS, it is always the zone the system gives.
+///
+/// The answer is kept a second on each thread, as chrono keeps the zone it read, so a draw with
+/// many such texts looks at the system once rather than at each text.
+pub fn zone_unread() -> bool {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        thread_local! {
+            static LAST: std::cell::Cell<Option<(web_time::Instant, bool)>> = const { std::cell::Cell::new(None) };
+        }
+        let now = web_time::Instant::now();
+        if let Some((at, unread)) = LAST.with(std::cell::Cell::get)
+            && now.duration_since(at) < std::time::Duration::from_secs(1)
+        {
+            return unread;
+        }
+        let unread = zone_unread_now();
+        LAST.with(|l| l.set(Some((now, unread))));
+        unread
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// [`zone_unread`], looked up afresh.
+#[cfg(any(windows, target_os = "linux"))]
+fn zone_unread_now() -> bool {
+    #[cfg(windows)]
+    {
+        let utc = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        windows_offset(utc).is_none()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let tz = std::env::var("TZ").ok();
+        // None when the file can't be opened, as chrono then looks on; else whether it is a tz file.
+        let tz_file = |path: &str| {
+            let mut f = std::fs::File::open(path).ok()?;
+            let mut magic = [0u8; 4];
+            Some(std::io::Read::read_exact(&mut f, &mut magic).is_ok() && magic == *b"TZif")
+        };
+        let link = |path: &str| std::fs::read_link(path).ok()?.into_os_string().into_string().ok();
+        let text = |path: &str| std::fs::read_to_string(path).ok();
+        !unix_zone_read(tz.as_deref(), &tz_file, &link, &text)
+    }
+}
+
+/// Where chrono looks for a zone `TZ` names by a relative path.
+#[cfg(any(target_os = "linux", test))]
+const ZONE_DIRECTORIES: [&str; 4] = ["/usr/share/zoneinfo", "/share/zoneinfo", "/etc/zoneinfo", "/usr/share/lib/zoneinfo"];
+
+/// Whether chrono reads a time zone on Linux, `TZ` being `tz`: what [`zone_unread`] asks, through
+/// `tz_file` (none when a path can't be opened, else whether it is a tz file), `link` (where a link points) and `text` (a file's text),
+/// so a test can give them. chrono reads the zone `TZ` names (empty for UTC; `localtime` for
+/// `/etc/localtime`; a path, after a `:` or not, absolute or in [`ZONE_DIRECTORIES`]; else a rule
+/// such as `EST5EDT,M3.2.0,M11.1.0`), or with no `TZ` `/etc/localtime`. Of the folders, chrono
+/// reads the first file it can open, a tz file or not. Failing that, the zone the
+/// system names (where `/etc/localtime` links into the tz database, else `/etc/timezone`), from
+/// the tz database. Failing that, UTC: read too when the zone named is UTC ([`utc_named`]).
+#[cfg(any(target_os = "linux", test))]
+fn unix_zone_read(
+    tz: Option<&str>,
+    tz_file: &dyn Fn(&str) -> Option<bool>,
+    link: &dyn Fn(&str) -> Option<String>,
+    text: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let found = |path: &str| {
+        if path.starts_with('/') {
+            tz_file(path).unwrap_or(false)
+        } else {
+            ZONE_DIRECTORIES.iter().find_map(|d| tz_file(&format!("{d}/{path}"))).unwrap_or(false)
+        }
+    };
+    let tz_file = |path: &str| tz_file(path).unwrap_or(false);
+    let own = match tz {
+        Some("") => true,
+        Some("localtime") => tz_file("/etc/localtime"),
+        Some(tz) => match tz.strip_prefix(':') {
+            Some(path) => found(path) || utc_named(path),
+            None => found(tz) || posix_rule(tz.trim_matches(|c: char| c.is_ascii_whitespace())) || utc_named(tz),
+        },
+        None => tz_file("/etc/localtime"),
+    };
+    own || {
+        const LINKED: [&str; 4] = ["/usr/share/zoneinfo/", "../usr/share/zoneinfo/", "/etc/zoneinfo/", "../etc/zoneinfo/"];
+        let linked = link("/etc/localtime").and_then(|l| LINKED.iter().find_map(|p| l.strip_prefix(p).map(str::to_string)));
+        let named = linked.or_else(|| text("/etc/timezone").map(|t| t.trim_end().to_string()));
+        // Named UTC, it prints as named only when `TZ` named no other zone.
+        named.is_some_and(|n| !n.is_empty() && (tz_file(&format!("/usr/share/zoneinfo/{n}")) || (tz.is_none() && utc_named(&n))))
+    }
+}
+
+/// Whether `zone` names UTC (`UTC`, `Etc/UTC`, `GMT`, `Zulu`, …): unread, it prints UTC all the
+/// same, as asked.
+#[cfg(any(target_os = "linux", test))]
+fn utc_named(zone: &str) -> bool {
+    const UTC: [&str; 10] = ["UTC", "UCT", "GMT", "GMT0", "GMT+0", "GMT-0", "Greenwich", "Universal", "Zulu", "Etc/UTC"];
+    let zone = zone.trim();
+    let zone = zone.strip_prefix("Etc/").filter(|z| !z.is_empty()).unwrap_or(zone);
+    UTC.iter().any(|u| zone.eq_ignore_ascii_case(u))
+}
+
+/// Whether chrono reads `tz` as a POSIX `TZ` rule: a zone's name (3 to 7 letters, or letters,
+/// digits, `+` and `-` in `<…>`) and its offset (hours 0 to 23); then, for a zone with summer time,
+/// its name, an offset or none, and the days it starts and ends (`Jn`, `n` or `Mm.w.d`, each with
+/// a `/time` or none), and nothing after: `EST5`, `<-03>3`, `CET-1CEST,M3.5.0,M10.5.0/3`. chrono
+/// turns away a summer time without its days (`EST5EDT`).
+#[cfg(any(target_os = "linux", test))]
+fn posix_rule(tz: &str) -> bool {
+    fn take<'a>(rest: &mut &'a [u8], f: impl Fn(&u8) -> bool) -> &'a [u8] {
+        let (taken, after) = rest.split_at(rest.iter().take_while(|b| f(b)).count());
+        *rest = after;
+        taken
+    }
+    fn int(rest: &mut &[u8]) -> Option<u32> {
+        std::str::from_utf8(take(rest, u8::is_ascii_digit)).ok()?.parse().ok()
+    }
+    fn tag(rest: &mut &[u8], t: u8) -> bool {
+        let found = rest.first() == Some(&t);
+        if found {
+            *rest = &rest[1..];
+        }
+        found
+    }
+    // A zone's name: 3 to 7 letters, or as many letters, digits, `+` and `-` in `<…>`.
+    fn name(rest: &mut &[u8]) -> bool {
+        if tag(rest, b'<') {
+            let n = take(rest, |b| *b != b'>');
+            tag(rest, b'>') && (3..=7).contains(&n.len()) && n.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'-')
+        } else {
+            (3..=7).contains(&take(rest, u8::is_ascii_alphabetic).len())
+        }
+    }
+    // An offset (signed) or a day's time: hours up to `max`, then :minutes and :seconds or none.
+    fn hhmmss(rest: &mut &[u8], signed: bool, max: u32) -> bool {
+        if signed && !tag(rest, b'+') {
+            tag(rest, b'-');
+        }
+        let mut ok = int(rest).is_some_and(|h| h <= max);
+        for _ in 0..2 {
+            if !tag(rest, b':') {
+                break;
+            }
+            ok &= int(rest).is_some_and(|m| m <= 59);
+        }
+        ok
+    }
+    // The day summer time starts or ends: `Mm.w.d`, `Jn` or `n`, then a `/time` or none.
+    fn day(rest: &mut &[u8]) -> bool {
+        let date = if tag(rest, b'M') {
+            let m = int(rest);
+            let w = if tag(rest, b'.') { int(rest) } else { None };
+            let d = if tag(rest, b'.') { int(rest) } else { None };
+            m.is_some_and(|m| (1..=12).contains(&m)) && w.is_some_and(|w| (1..=5).contains(&w)) && d.is_some_and(|d| d <= 6)
+        } else if tag(rest, b'J') {
+            int(rest).is_some_and(|j| (1..=365).contains(&j))
+        } else {
+            int(rest).is_some_and(|j| j <= 365)
+        };
+        date && (!tag(rest, b'/') || hhmmss(rest, false, 24))
+    }
+    let r = &mut tz.as_bytes();
+    if !(name(r) && hhmmss(r, true, 23)) {
+        return false;
+    }
+    if r.is_empty() {
+        return true;
+    }
+    if !name(r) || (r.first().is_some_and(|b| *b != b',') && !hhmmss(r, true, 23)) {
+        return false;
+    }
+    tag(r, b',') && day(r) && tag(r, b',') && day(r) && r.is_empty()
 }
 
 /// The offset of a zone at `utc` (seconds since 1970), in seconds east, from `zone`, its lookup
@@ -308,16 +499,16 @@ fn local_offset(utc: u64) -> i32 {
 /// the skipped or repeated wall times as either side's, so both offsets read back there, and only
 /// the new one a second later. The offsets tried are the zone's at the wall times `utc` and a day
 /// either side, so both sides of a change are among them. A zone that answers none of them (its
-/// rules can't be read) gives UTC's, 0, said once in the log.
+/// rules can't be read) gives none.
 #[cfg(any(windows, test))]
-fn zone_offset(utc: u64, zone: impl Fn(&chrono::NaiveDateTime) -> chrono::MappedLocalTime<chrono::FixedOffset>) -> i32 {
+fn zone_offset(utc: u64, zone: impl Fn(&chrono::NaiveDateTime) -> chrono::MappedLocalTime<chrono::FixedOffset>) -> Option<i32> {
     use chrono::LocalResult::{Ambiguous, Single};
     let offsets = |wall: Option<chrono::NaiveDateTime>| match wall.map(|w| zone(&w)) {
         Some(Single(o)) => vec![o.local_minus_utc()],
         Some(Ambiguous(a, b)) => vec![a.local_minus_utc(), b.local_minus_utc()],
         _ => Vec::new(),
     };
-    let found = i64::try_from(utc).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).and_then(|t| {
+    i64::try_from(utc).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).and_then(|t| {
         let (t, day) = (t.naive_utc(), chrono::TimeDelta::days(1));
         let reads_back = |o: i32| {
             [0, 1].into_iter().all(|s| {
@@ -326,11 +517,6 @@ fn zone_offset(utc: u64, zone: impl Fn(&chrono::NaiveDateTime) -> chrono::Mapped
             })
         };
         [Some(t), t.checked_sub_signed(day), t.checked_add_signed(day)].into_iter().flat_map(&offsets).find(|&o| reads_back(o))
-    });
-    found.unwrap_or_else(|| {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| log::warn!("the computer's time zone can't be read: {{date}} and {{time}} print UTC"));
-        0
     })
 }
 
@@ -523,27 +709,107 @@ mod tests {
         // 2026-11-01 06:00 UTC (2 am becomes 1 am, which comes twice).
         let changes = vec![(utc(3, 8, 7, 0) as i64, -4 * h), (utc(11, 1, 6, 0) as i64, -5 * h)];
         let new_york = zone(-5 * h, changes);
-        assert_eq!(zone_offset(utc(3, 8, 7, 0) - 1, &new_york), -5 * h);
-        assert_eq!(zone_offset(utc(3, 8, 7, 0), &new_york), -4 * h);
-        assert_eq!(zone_offset(utc(7, 1, 12, 0), &new_york), -4 * h);
+        assert_eq!(zone_offset(utc(3, 8, 7, 0) - 1, &new_york), Some(-5 * h));
+        assert_eq!(zone_offset(utc(3, 8, 7, 0), &new_york), Some(-4 * h));
+        assert_eq!(zone_offset(utc(7, 1, 12, 0), &new_york), Some(-4 * h));
         // 1:30 am twice: first in daylight time, then an hour later in standard time.
-        assert_eq!(zone_offset(utc(11, 1, 5, 30), &new_york), -4 * h);
-        assert_eq!(zone_offset(utc(11, 1, 6, 30), &new_york), -5 * h);
+        assert_eq!(zone_offset(utc(11, 1, 5, 30), &new_york), Some(-4 * h));
+        assert_eq!(zone_offset(utc(11, 1, 6, 30), &new_york), Some(-5 * h));
         // 02:30 UTC read as a wall time falls in the hour New York skips: found a day either side.
-        assert_eq!(zone_offset(utc(3, 8, 2, 30), &new_york), -5 * h);
+        assert_eq!(zone_offset(utc(3, 8, 2, 30), &new_york), Some(-5 * h));
         // Berlin, east of UTC: +1 h, +2 h from 2026-03-29 01:00 UTC, +1 h again from 2026-10-25
         // 01:00 UTC. At the second of each change both offsets read back; the new one is right.
         let changes = vec![(utc(3, 29, 1, 0) as i64, 2 * h), (utc(10, 25, 1, 0) as i64, h)];
         let berlin = zone(h, changes);
-        assert_eq!(zone_offset(utc(3, 29, 1, 0) - 1, &berlin), h);
-        assert_eq!(zone_offset(utc(3, 29, 1, 0), &berlin), 2 * h);
-        assert_eq!(zone_offset(utc(10, 25, 1, 0) - 1, &berlin), 2 * h);
-        assert_eq!(zone_offset(utc(10, 25, 1, 0), &berlin), h);
+        assert_eq!(zone_offset(utc(3, 29, 1, 0) - 1, &berlin), Some(h));
+        assert_eq!(zone_offset(utc(3, 29, 1, 0), &berlin), Some(2 * h));
+        assert_eq!(zone_offset(utc(10, 25, 1, 0) - 1, &berlin), Some(2 * h));
+        assert_eq!(zone_offset(utc(10, 25, 1, 0), &berlin), Some(h));
         // A zone east of UTC, by hours and minutes.
         let kathmandu = zone(5 * h + 45 * m, Vec::new());
-        assert_eq!(zone_offset(utc(12, 10, 13, 36), &kathmandu), 5 * h + 45 * m);
-        // A zone that can't be read: UTC, with no panic.
-        assert_eq!(zone_offset(utc(12, 10, 13, 36), |_: &NaiveDateTime| MappedLocalTime::None), 0);
+        assert_eq!(zone_offset(utc(12, 10, 13, 36), &kathmandu), Some(5 * h + 45 * m));
+        // A zone that can't be read: none, with no panic (UTC is drawn, and said: #4362).
+        assert_eq!(zone_offset(utc(12, 10, 13, 36), |_: &NaiveDateTime| MappedLocalTime::None), None);
+    }
+
+    #[test]
+    fn a_unix_zone_is_read_where_chrono_reads_it_and_unread_where_it_falls_back_to_utc() {
+        // #4362: on Unix chrono answers UTC for a zone it can't read, and says nothing. A machine
+        // whose tz files are `files`, `/etc/localtime` linking to `link`, `/etc/timezone` holding
+        // `named`.
+        let read = |tz: Option<&str>, files: &[&str], link: Option<&str>, named: Option<&str>| {
+            // A file named with a leading `!` opens but isn't a tz file.
+            let tz_file = |path: &str| {
+                files.iter().find_map(|f| match f.strip_prefix('!') {
+                    Some(bad) => (bad == path).then_some(false),
+                    None => (*f == path).then_some(true),
+                })
+            };
+            let link = |path: &str| (path == "/etc/localtime").then(|| link.map(str::to_string)).flatten();
+            let text = |path: &str| (path == "/etc/timezone").then(|| named.map(str::to_string)).flatten();
+            unix_zone_read(tz, &tz_file, &link, &text)
+        };
+        let berlin = "/usr/share/zoneinfo/Europe/Berlin";
+        // No TZ: /etc/localtime, else the zone it links to or /etc/timezone names.
+        assert!(read(None, &["/etc/localtime"], None, None));
+        assert!(read(None, &[berlin], Some("/usr/share/zoneinfo/Europe/Berlin"), None));
+        assert!(read(None, &[berlin], Some("../usr/share/zoneinfo/Europe/Berlin"), None));
+        assert!(read(None, &[berlin], None, Some("Europe/Berlin\n")));
+        // A container with no zone at all, and one naming a zone the tz database hasn't.
+        assert!(!read(None, &[], None, None));
+        assert!(!read(None, &[], None, Some("Europe/Berlin")));
+        assert!(!read(None, &[], Some("/somewhere/else/Berlin"), None));
+        // TZ: empty (UTC asked), a zone by name in any of chrono's folders, a path, a rule.
+        assert!(read(Some(""), &[], None, None));
+        assert!(read(Some("Europe/Berlin"), &[berlin], None, None));
+        assert!(read(Some(":Europe/Berlin"), &["/etc/zoneinfo/Europe/Berlin"], None, None));
+        assert!(read(Some("/opt/tz/Berlin"), &["/opt/tz/Berlin"], None, None));
+        // chrono reads the first of its folders' files it can open: one that isn't a tz file
+        // there hides a good one further on.
+        assert!(!read(Some("Custom"), &["!/usr/share/zoneinfo/Custom", "/etc/zoneinfo/Custom"], None, None));
+        assert!(read(Some("Custom"), &["/etc/zoneinfo/Custom"], None, None));
+        assert!(!read(Some("/opt/tz/Berlin"), &["!/opt/tz/Berlin"], None, None));
+        for rule in ["UTC0", "EST5", "<-03>3", "<+0530>-5:30", "CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT4,J60/2,300", " JST-9 "] {
+            assert!(read(Some(rule), &[], None, None), "{rule}");
+        }
+        // `localtime` is /etc/localtime; a zone named as UTC prints UTC, read or not.
+        assert!(read(Some("localtime"), &["/etc/localtime"], None, None));
+        assert!(!read(Some("localtime"), &[], None, None));
+        for utc in ["UTC", "Etc/UTC", ":UTC", "GMT", "Zulu", "etc/utc"] {
+            assert!(read(Some(utc), &[], None, None), "{utc}");
+        }
+        assert!(read(None, &[], None, Some("Etc/UTC\n")));
+        assert!(read(None, &[], Some("/usr/share/zoneinfo/Etc/UTC"), None));
+        // A zone `TZ` names unread, and the system's named UTC but unread too: UTC, though
+        // another zone was asked.
+        assert!(!read(Some("Europe/Atlantis"), &[], Some("/usr/share/zoneinfo/Etc/UTC"), None));
+        assert!(!read(Some("Europe/Atlantis"), &[], None, Some("Etc/UTC\n")));
+        // TZ naming a zone with no tz file: chrono falls back to the system's, else UTC.
+        assert!(!read(Some("Europe/Atlantis"), &[], None, None));
+        assert!(!read(Some(":Europe/Berlin"), &[], None, None));
+        assert!(read(Some("Europe/Atlantis"), &["/etc/localtime", berlin], Some("/usr/share/zoneinfo/Europe/Berlin"), None));
+        // Not rules chrono reads: a name too short or too long, no offset, an unclosed name, an
+        // hour past 23, summer time without the days it starts and ends, a day out of range,
+        // something after.
+        for not in [
+            "ES5",
+            "EST",
+            "<-03",
+            "5EST",
+            "ABCDEFGH5",
+            "EST24",
+            "EST5EDT",
+            "PST8PDT7",
+            "CET-1CEST,M3.5.0",
+            "CET-1CEST,M13.5.0,M10.5.0",
+            "CET-1CEST,M3.6.0,M10.5.0",
+            "CET-1CEST,J0,300",
+            "CET-1CEST,M3.5.0,M10.5.0/25",
+            "EST5 x",
+            "Etc/UTCX",
+        ] {
+            assert!(!read(Some(not), &[], None, None), "{not}");
+        }
     }
 
     #[test]
