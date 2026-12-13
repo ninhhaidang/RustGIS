@@ -740,6 +740,9 @@ pub struct MysqlSource {
     /// The table's columns a sample numbers and reads (`t.`-qualified): the geometry and the
     /// fields, not every column of every matching row.
     numbered_cols: String,
+    /// What sets the names a read adds (the row number and the count) apart from the table's
+    /// columns ([`internal_tag`]).
+    tag: String,
     reproject: Reproject,
     /// How each field is compared on the server, `None` for one that isn't ([`compared`]).
     columns: Vec<Option<pg_where::Column>>,
@@ -897,7 +900,8 @@ impl MysqlSource {
             notes.push("no single-column integer key: features are numbered as read, so their ids can change from one read to the next");
         }
         let order = pk.as_deref().map(|k| format!("ORDER BY t.{}", ident(k))).unwrap_or_default();
-        let id = pk.map(|k| ident(&k)).unwrap_or_else(|| "`rustgis rn`".into());
+        let tag = internal_tag(&cols.iter().filter_map(|r| text_of(at(r, 0))).collect::<Vec<_>>());
+        let id = pk.map(|k| ident(&k)).unwrap_or_else(|| format!("`rustgis rn{tag}`"));
         let mut select = vec![id, wkb];
         select.extend(casts);
 
@@ -924,6 +928,7 @@ impl MysqlSource {
             numbered,
             order,
             numbered_cols: raw.join(", "),
+            tag,
             reproject,
             columns,
             pushed: None,
@@ -1134,10 +1139,11 @@ impl MysqlSource {
         // A sample keeps every `step`-th row, numbered on the server, so only those are converted
         // (the expressions name the table's columns, which the numbered rows carry) and cross the
         // network.
+        let (rn, total) = (format!("`rustgis rn{}`", self.tag), format!("`rustgis total{}`", self.tag));
         let numbered = |every: &str| {
             format!(
-                "SELECT {}, `rustgis total` FROM (SELECT {}, ROW_NUMBER() OVER ({}) AS `rustgis rn`, {} AS `rustgis total` \
-                 FROM {from} t WHERE {filter}) s WHERE MOD(`rustgis rn` - 1, {every}) = 0 LIMIT {limit}",
+                "SELECT {}, {total} FROM (SELECT {}, ROW_NUMBER() OVER ({}) AS {rn}, {} AS {total} \
+                 FROM {from} t WHERE {filter}) s WHERE MOD({rn} - 1, {every}) = 0 LIMIT {limit}",
                 cols.join(", "),
                 self.numbered_cols,
                 self.order,
@@ -1147,7 +1153,7 @@ impl MysqlSource {
         let (matched, rows) = if window.is_some() {
             // A view: counted and numbered in one pass (counting first would scan the view twice,
             // which doubles its time on MySQL's geographic columns).
-            let sql = numbered(&format!("GREATEST(CEIL(`rustgis total` / {limit}), 1)"));
+            let sql = numbered(&format!("GREATEST(CEIL({total} / {limit}), 1)"));
             let sql = timed(sql);
             let rows: Vec<mysql::Row> = self.conn.with(|c| c.query(sql.as_str()))?;
             let total = rows.first().and_then(|r| int_of(at(r, self.select.len()))).and_then(|n| u64::try_from(n).ok());
@@ -1207,16 +1213,29 @@ impl MysqlSource {
         let cols: Vec<String> = self.select.iter().enumerate().map(|(i, e)| format!("{e} AS c{i}")).collect();
         let sql = if self.numbered {
             format!(
-                "SELECT {} FROM (SELECT {}, ROW_NUMBER() OVER ({}) AS `rustgis rn` FROM {from} t WHERE {filter}) s",
+                "SELECT {} FROM (SELECT {}, ROW_NUMBER() OVER ({}) AS `rustgis rn{}` FROM {from} t WHERE {filter}) s",
                 cols.join(", "),
                 self.numbered_cols,
                 self.order,
+                self.tag,
             )
         } else {
             format!("SELECT {} FROM {from} WHERE {filter}", cols.join(", "))
         };
         self.conn.server.untimed(&sql)
     }
+}
+
+/// What sets the names a read adds beside a table's columns (`rustgis rn`, `rustgis total`)
+/// apart from those columns, `names`: nothing, or the first number that makes neither name one of
+/// them. Compared as MySQL compares column names, case aside, since a derived table can't hold
+/// two columns of one name.
+fn internal_tag(names: &[String]) -> String {
+    let clashes = |tag: &str| {
+        names.iter().any(|n| n.eq_ignore_ascii_case(&format!("rustgis rn{tag}")) || n.eq_ignore_ascii_case(&format!("rustgis total{tag}")))
+    };
+    // Each name clashes with at most one number: one past them all is free.
+    (0..=names.len()).map(|i| if i == 0 { String::new() } else { format!(" {i}") }).find(|tag| !clashes(tag)).unwrap_or_default()
 }
 
 impl FeatureSource for MysqlSource {
@@ -1311,6 +1330,14 @@ impl FeatureSource for MysqlSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_names_keep_clear_of_the_columns() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(internal_tag(&names(&["id", "geom"])), "");
+        assert_eq!(internal_tag(&names(&["Rustgis RN"])), " 1");
+        assert_eq!(internal_tag(&names(&["rustgis total", "rustgis rn 1", "RUSTGIS TOTAL 2"])), " 3");
+    }
 
     #[test]
     fn refused_login_is_not_a_missing_table() {
@@ -1616,7 +1643,8 @@ mod tests {
                  (SELECT a.d * 1000 + b.d * 100 + c.d * 10 + e.d + 1 AS i FROM {digits} a, {digits} b, {digits} c, {digits} e) n \
                  WHERE i <= 5000"
             ),
-            format!("CREATE VIEW {name}_v AS SELECT label, geom FROM {name}"),
+            // Without a key, and with a column of the name a read numbers rows by.
+            format!("CREATE VIEW {name}_v AS SELECT label, geom, id AS `rustgis rn` FROM {name}"),
             // Two million rows with a key, sent as they are read, for a walk cancelled partway.
             format!("CREATE TABLE {name}_big (id INT PRIMARY KEY, label VARCHAR(60), geom POINT NOT NULL)"),
             format!("INSERT INTO {name}_big SELECT (b.id - 1) * 5000 + a.id, a.label, a.geom FROM {name} a JOIN {name} b ON b.id <= 400"),
