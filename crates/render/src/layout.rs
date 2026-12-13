@@ -983,9 +983,9 @@ fn draw_page(
                 {
                     frame_pm.pixels().apply_mask(m);
                 }
-                // Grid labels outside the frame go on the page, past its border (#3847); their
-                // halos are painted there first, under the frame's own drawing, that every grid's
-                // halo goes before any grid's letters, inside the frame or outside it (#4359).
+                // Grid labels outside the frame go on the page, past its border (#3847). Their halos
+                // are painted here, under the frame's picture, so every grid's halo goes before any
+                // grid's letters, inside the frame or outside it (#4359).
                 let mut taken = Taken::default();
                 let push = if border_color.0[3] > 0 { (border_width.max(0.0) * ppp / 2.0) as f32 } else { 0.0 };
                 let mut outside_plans = Vec::new();
