@@ -130,7 +130,7 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             filter_args=(-E "$TEST_FILTER")
           fi
-          cargo nextest run "${pkg_args[@]}" "${filter_args[@]}" --locked --profile ci --no-tests=warn
+          cargo nextest run "${pkg_args[@]}" ${filter_args[@]+"${filter_args[@]}"} --locked --profile ci --no-tests=warn
       - name: Flaky tests
         id: flaky
         if: ${{ !cancelled() && inputs.packages != 'none' }}
@@ -236,7 +236,7 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             filter_args=(-E "$TEST_FILTER")
           fi
-          cargo nextest run "${pkg_args[@]}" "${filter_args[@]}" --locked --profile ci --no-tests=warn
+          cargo nextest run "${pkg_args[@]}" ${filter_args[@]+"${filter_args[@]}"} --locked --profile ci --no-tests=warn
       - name: Flaky tests
         id: flaky
         if: ${{ !cancelled() && steps.tests.outputs.ran == 'true' }}

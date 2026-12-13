@@ -708,6 +708,10 @@ fn a_wrapped_label_keeps_its_text_whole() {
         let text = ds.field_index("TEXT").unwrap();
         let broken = (0..ds.features.len()).any(|row| ds.value(row, text).to_string().contains('\n'));
         assert_eq!(broken, broken_in_text, "{length}");
+        // Every label drawn: which ones the annotation's own placement leaves out where they crowd
+        // varies by platform, and can be all the stacked ones.
+        let id = s.map().layer_by_name("Countries Annotation").unwrap().id;
+        s.map_mut().layer_mut(id).unwrap().labels.default.show_all = true;
         assert!(shown_labels(&s, "Countries Annotation").iter().any(|(t, ..)| t.contains('\n')), "{length}: drawn broken");
     }
 }
