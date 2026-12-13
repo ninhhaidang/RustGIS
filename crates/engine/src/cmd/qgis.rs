@@ -1755,6 +1755,8 @@ struct Series {
     /// left out.
     unlayered: usize,
     in_place: usize,
+    /// Whose coverage layer's source failed to read: left out.
+    unread: usize,
     empty: usize,
     /// Pages named by what isn't a field of the layer: by their numbers.
     names: usize,
@@ -1779,6 +1781,7 @@ impl Series {
         let skipped = [
             (self.unlayered, "atlases whose coverage layer didn't come in as a feature layer"),
             (self.in_place, "atlases whose coverage layer is read in place, which a map series can't step through"),
+            (self.unread, "atlases whose coverage layer couldn't be read in full"),
             (self.empty, "atlases whose coverage layer has no features"),
         ];
         for (n, what) in skipped {
@@ -1832,8 +1835,12 @@ fn land_series(
         left(series, layout);
         return false;
     };
-    if rustgis_map::layout::require_series_index(shown).is_err() {
-        series.in_place += once;
+    if let Err(incomplete) = rustgis_map::layout::require_series_index(shown) {
+        if incomplete.source_error.is_some() {
+            series.unread += once;
+        } else {
+            series.in_place += once;
+        }
         left(series, layout);
         return false;
     }

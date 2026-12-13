@@ -96,6 +96,18 @@ impl Prepared {
                 ),
             );
         }
+        // A read that failed answers `failed` with its error; said too, for callers that read
+        // the notices and not the answer.
+        let failed = values.iter().filter(|v| v["pixelState"] == "failed").filter_map(|v| v["layer"].as_str()).collect::<Vec<_>>();
+        if !failed.is_empty() {
+            s.notify_loss(
+                rustgis_data::loss::LossCode::DroppedValue,
+                NoticeText::format(
+                    "{count} full-resolution pixel read(s) failed at the identified point in {layers}",
+                    [("count", failed.len().to_string().into()), ("layers", failed.join(", ").into())],
+                ),
+            );
+        }
         Ok(self.info)
     }
     fn answer(&mut self, pick: &mut Pick, answer: Result<Option<cog::Point>, String>) {
@@ -359,10 +371,21 @@ pub(crate) mod tests {
     fn full_resolution_identify_failure_never_uses_the_overview() {
         let (mut s, id, file) = fixture().unwrap();
         s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = Some(format!("{}.missing.tif", file.0.display()));
+        let mark = s.notice_mark();
         let answer = s.run("identify", &json!({"lon":10.005,"lat":45.995})).unwrap();
         assert_eq!(answer["pixelState"], "failed");
         assert!(answer["pixelError"].as_str().is_some());
         assert!(answer.get("attributes").is_none());
+        let failed = |s: &Session, mark| s.notices_since(mark).iter().filter(|n| n.text.contains("pixel read(s) failed")).count();
+        assert_eq!(failed(&s, mark), 1, "{:?}", s.notices_since(mark));
+        // A loss, so `--strict`, Python and MCP see it.
+        let codes: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("pixel read(s) failed")).map(|n| n.loss()).collect();
+        assert_eq!(codes, [Some(rustgis_data::loss::LossCode::DroppedValue)]);
+        // A good read: nothing said.
+        let (mut s, _, _file) = fixture().unwrap();
+        let mark = s.notice_mark();
+        assert_eq!(s.run("identify", &json!({"lon":10.025,"lat":45.995})).unwrap()["pixelState"], "value");
+        assert_eq!(failed(&s, mark), 0);
     }
     #[test]
     fn full_resolution_identify_read_ahead_rejects_replaced_sources() {

@@ -260,10 +260,11 @@ mod desktop {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let (stacked, mut notes) = read_and_stack(&name, &wanted, &picked, &hrefs, bbox, cell, anonymous, signs)?;
             let (band, past, left) = rustgis_analysis::rasterops::band_math_guarded(&stacked, &expr, &undefined)?;
-            let undefined_note = super::super::imagery::index_undefined_note(index_id, left);
-            let left_why = undefined_note.as_ref().map(|n| n.text.clone());
-            notes.extend(undefined_note);
-            notes.extend(rustgis_analysis::rasterops::past_f32_note(past).map(|note| Note::loss(LossCode::DroppedValue, note)));
+            // One notice for the cells left without a value, past the range of 32-bit floats or
+            // where the index is undefined; an index with none says why from the same counts.
+            let loss = super::super::imagery::index_value_loss(index_id, past, left);
+            let left_why = loss.as_ref().map(|n| n.text.clone());
+            notes.extend(loss);
             // An index with no value anywhere (every cell 0 / 0, say) is no result: an error, not an empty layer.
             if !rustgis_analysis::rasterops::has_values(&band, stacked.width as usize)? {
                 return Err(no_value_error(&called, own_formula, left_why));
@@ -819,6 +820,23 @@ mod tests {
         assert!(e.contains("4 cells where red is 1 or above") && !e.contains("zero or empty"), "{e}");
         assert!(no_value_error("the ndvi index", false, None).contains("zero or empty"));
         assert!(no_value_error("the formula", true, None).contains("check the formula"));
+        // Every cell past the range of 32-bit floats: said, not blamed on empty bands.
+        let why = crate::cmd::imagery::index_value_loss("ci", 6, 0).map(|n| n.text);
+        let e = no_value_error("the ci index", false, why);
+        assert!(e.contains("past the range of 32-bit floats") && !e.contains("zero or empty"), "{e}");
+    }
+
+    /// The cells an index leaves without a value are one `dropped.value` notice, with both counts.
+    #[test]
+    fn an_index_says_its_cells_without_a_value_in_one_loss() {
+        use rustgis_data::loss::LossCode;
+        let loss = |past, undefined| crate::cmd::imagery::index_value_loss("ci", past, undefined);
+        let both = loss(2, 3).unwrap();
+        assert_eq!(both.loss, Some(LossCode::DroppedValue));
+        assert!(both.text.contains("2 cells past the range") && both.text.contains("3 cells where green"), "{}", both.text);
+        assert!(loss(2, 0).unwrap().text.starts_with("2 cells past"));
+        assert!(loss(0, 3).unwrap().text.starts_with("3 cells where green"));
+        assert!(loss(0, 0).is_none());
     }
 
     #[test]

@@ -166,10 +166,10 @@ pub(in crate::cmd::layout) fn place(p: &Value, l: &Layout, (dx, dy, dw, dh): (f6
     Ok((x, y, w, h))
 }
 
-/// The shortest and the longest `length` (mm) `layout.addElement` gives a line. The shortest is the
-/// least that keeps a diagonal's box above [`MIN_ELEMENT_MM`] a side (0.0972), so no side is raised
-/// and the line is as long as asked.
-const LINE_LENGTH_MM: (f64, f64) = (0.1, 5000.0);
+/// The shortest and the longest `length` (mm) `layout.addElement` and `layout.update` give a line.
+/// The shortest is the least that keeps a diagonal's box above [`MIN_ELEMENT_MM`] a side (0.0972),
+/// so no side is raised and the line is as long as asked.
+pub(in crate::cmd::layout) const LINE_LENGTH_MM: (f64, f64) = (0.1, 5000.0);
 
 /// How much shorter or longer than asked (mm) a line drawn at an angle may come out: half the least
 /// an element can show. `line_at_angle` draws a line whose ends are less than 0.25 mm apart across
@@ -1768,6 +1768,16 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::{Project, Session};
+
+    /// `layout.addElement`'s grid keys are `grid_params`'s and its own, so a grid option added to
+    /// one list and not the other is caught here.
+    #[test]
+    fn a_grid_added_reads_the_options_a_grid_updated_reads() {
+        let own = ["layout", "kind", "frame", "off", "index"];
+        let added: std::collections::BTreeSet<_> = super::ADD_GRID_KEYS.iter().filter(|k| !own.contains(k)).collect();
+        let options: std::collections::BTreeSet<_> = super::GRID_OPTION_KEYS.iter().collect();
+        assert_eq!(added, options);
+    }
 
     #[test]
     fn a_grid_takes_a_step_across_apart_from_its_step() {

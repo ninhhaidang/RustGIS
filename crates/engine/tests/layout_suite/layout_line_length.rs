@@ -113,6 +113,17 @@ fn a_line_given_a_length_says_nothing_and_update_agrees() {
     let u = s.project.layouts[0].elements.iter().find(|e| u64::from(e.id) == id).cloned().unwrap();
     near(u.w, e.w);
     near(u.h, e.h);
+    // A length addElement refuses is refused here too, the line unchanged; one within is taken.
+    let (before, depth) = (s.project.layouts[0].clone(), s.undo_depth());
+    for length in [9000.0, 0.05] {
+        let err = s.run("layout.update", &json!({"element": id, "length": length})).unwrap_err();
+        assert_eq!(err, "length is 0.1 mm or more and up to 5000 mm", "{length}");
+        assert_eq!(s.project.layouts[0], before, "{length} mutated the layout");
+        assert_eq!(s.undo_depth(), depth, "{length} pushed an undo step");
+    }
+    s.run("layout.update", &json!({"element": id, "length": 4000})).unwrap();
+    let u = s.project.layouts[0].elements.iter().find(|e| u64::from(e.id) == id).cloned().unwrap();
+    near(u.w.max(u.h), 4000.0);
 }
 
 #[test]

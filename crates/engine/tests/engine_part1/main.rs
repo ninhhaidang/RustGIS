@@ -5570,6 +5570,9 @@ fn labels_move_takes_a_row_names_the_label_and_says_when_hidden() {
         assert!(s.run("labels.move", &p).is_err(), "{bad}");
     }
     assert_eq!(moved(&s)[0].at, [1.0, 3.0]);
+    // A row of a layer that isn't there: the layer's error, not the row's.
+    let error = s.run("labels.move", &json!({"layer": "No Such Layer", "row": 3, "to": [1, 1]})).unwrap_err();
+    assert!(error.contains("No Such Layer") && !error.contains("loaded rows"), "{error}");
     // Left out by the definition query: moved, and said.
     s.run("layer.definitionQuery", &json!({"layer": id, "where": others})).unwrap();
     let mark = s.notice_mark();

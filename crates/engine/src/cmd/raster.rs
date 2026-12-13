@@ -45,7 +45,7 @@ pub(crate) fn pixels_of(layer: Option<&RasterLayer>, name: &str, missing: impl F
     } else if let Some(error) = &rl.error {
         format!("{name}: {error}")
     } else {
-        format!("{name}: the raster's pixels are not loaded")
+        format!("{name}: the raster's pixels are not loaded. Use Reload Data")
     })
 }
 
@@ -327,6 +327,8 @@ fn bound(p: &Value, k: &str) -> Result<Bound, String> {
 /// pixels the mask hides.
 fn channel_range(rl: &RasterLayer, r: &Raster, i: usize) -> Option<(f64, f64)> {
     let band = *rl.style.renderer.bands().get(i)?;
+    // A band the raster hasn't has no bounds, even where the mask's statistics would give some.
+    r.bands.get(band)?;
     let masked = rl.masked_stats();
     let stats = masked.as_ref().and_then(|m| m.get(i)).or_else(|| r.bands.get(band).map(|b| &b.stats))?;
     let n = Normalizer::drawn(&rl.style, r, i, stats);
@@ -3064,7 +3066,11 @@ fn relief_rock(v: &Value, cur: Option<Rock>) -> Result<Option<Rock>, String> {
     let was = cur.unwrap_or(Rock::DEFAULT);
     let angle = |k: &str, d: f64| match v.get(k).filter(|x| !x.is_null()) {
         None => Ok(d),
-        Some(x) => x.as_f64().filter(|a| a.is_finite()).map(|a| a.clamp(0.0, 90.0)).ok_or_else(|| format!("rock's {k} must be degrees")),
+        // Out of 0 to 90 is refused, not clamped without a word.
+        Some(x) => x
+            .as_f64()
+            .filter(|a| a.is_finite() && (0.0..=90.0).contains(a))
+            .ok_or_else(|| format!("rock's {k} must be from 0 to 90 degrees")),
     };
     let (from, to) = (angle("from", was.from)?, angle("to", was.to)?);
     if from >= to {
@@ -3288,12 +3294,19 @@ fn drawn_bounds(rl: &RasterLayer, r: &Raster) -> Value {
         return json!({"from": "view", "bands": null, "note": "DRA draws between the bounds of the pixels in view, known only as the map draws"});
     }
     let drawn = rl.style.renderer.bands();
+    // A channel whose band the raster hasn't, or has no statistics for, keeps its place with no
+    // bounds, rather than leaving the list one short without a word.
     let bands: Vec<Value> = channels
         .iter()
         .enumerate()
-        .filter_map(|(i, channel)| {
-            let (min, max) = channel_range(rl, r, i)?;
-            Some(json!({"band": drawn.get(i)? + 1, "channel": channel, "min": min, "max": max}))
+        .map(|(i, channel)| {
+            let range = channel_range(rl, r, i);
+            json!({
+                "band": drawn.get(i).map(|b| b + 1),
+                "channel": channel,
+                "min": range.map(|(lo, _)| lo),
+                "max": range.map(|(_, hi)| hi),
+            })
         })
         .collect();
     json!({"from": "layer", "bands": bands})

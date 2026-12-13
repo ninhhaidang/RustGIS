@@ -302,6 +302,32 @@ fn a_tool_reads_a_tiled_file_at_its_full_size() {
     assert_eq!(out.value(0, count), &rustgis_data::Value::Int(1024 * 1024), "every pixel of the file, not of its overview: {names:?}");
 }
 
+/// A tiled layer whose pixels are gone (its read failed) refuses a tool by its name and the read's
+/// error, not in words naming neither.
+#[test]
+fn a_tool_over_a_tiled_layer_without_pixels_says_which_and_why() {
+    let d = dir("tool-gone");
+    let path = checkerboard(&d);
+    let _held = HeldWhole::at(1_000_000);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    let id = s.map().layer_by_name("checks").unwrap().id;
+    let rl = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
+    rl.data = None;
+    rl.error = Some("the disk went away".into());
+    let zone = d.join("zone.geojson");
+    std::fs::write(
+        &zone,
+        r#"{"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"id": 1},
+            "geometry": {"type": "Polygon", "coordinates": [[[9.9, 44.9], [11.1, 44.9], [11.1, 46.1], [9.9, 46.1], [9.9, 44.9]]]}}]}"#,
+    )
+    .unwrap();
+    s.run("layer.addData", &json!({"path": zone.display().to_string(), "name": "zone"})).unwrap();
+    let e =
+        s.run("gp.run", &json!({"tool": "zonalStats", "params": {"raster": "checks", "polygons": "zone", "output": "stats"}})).unwrap_err();
+    assert!(e.contains("checks") && e.contains("the disk went away"), "{e}");
+}
+
 /// A file that fits is held whole. A larger file can read its PAM metadata in place.
 #[test]
 fn a_file_that_fits_is_held_whole_and_a_larger_file_can_use_pam_in_place() {

@@ -482,6 +482,26 @@ fn a_failed_step_counts_unless_its_savepoint_undid_it() {
     }
 }
 
+/// Full Extent over shown layers that draw nothing says why it shows the world; over the sample's
+/// layers it says nothing.
+#[test]
+fn full_extent_says_when_the_shown_layers_have_nothing_to_zoom_to() {
+    let said = |s: &mut Session| {
+        let mark = s.notice_mark();
+        s.run("map.zoomFull", &json!({})).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.text.contains("nothing to zoom to")).count()
+    };
+    let mut s = world();
+    assert_eq!(said(&mut s), 0);
+    let ids: Vec<u32> = s.map().layers.iter().map(|l| l.id).collect();
+    let cities = s.map().layer_by_name("Cities").unwrap().id;
+    for l in ids.into_iter().filter(|l| *l != cities) {
+        s.run("layer.visibility", &json!({"layer": l, "visible": false})).unwrap();
+    }
+    s.run("layer.definitionQuery", &json!({"layer": cities, "where": "1 = 0"})).unwrap();
+    assert_eq!(said(&mut s), 1);
+}
+
 /// A step that doesn't mutate but changes the layers is still an edit (#2645): they are measured
 /// in every build, not inferred from the command's declaration.
 #[test]
@@ -4571,6 +4591,26 @@ fn relief_presets_never_overwrite_what_this_version_passed_over() {
     let e = s.run("raster.saveReliefPreset", &json!({"save": "glowing"})).unwrap_err();
     assert!(e.contains("\"Glowing\"") && e.contains("glow") && e.contains("flats.mode") && e.contains("another name"), "{e}");
     assert_eq!((s.relief_presets.clone(), s.relief_presets_unread.clone()), before);
+    // Nor one holding a known setting with a value of a kind this version can't read: a
+    // `balanced` that isn't true or false is kept, a plain one replaced.
+    s.relief_presets.remove("Glowing");
+    s.relief_presets.insert("Auto".into(), json!({"balanced": "auto"}));
+    let before = (s.relief_presets.clone(), s.relief_presets_unread.clone());
+    let e = s.run("raster.saveReliefPreset", &json!({"save": "Auto"})).unwrap_err();
+    assert!(e.contains("\"Auto\"") && e.contains("balanced") && e.contains("another name"), "{e}");
+    assert_eq!((s.relief_presets.clone(), s.relief_presets_unread.clone()), before);
+    s.relief_presets.insert("Auto".into(), json!({"balanced": true}));
+    s.run("raster.saveReliefPreset", &json!({"save": "Auto"})).unwrap();
+    s.relief_presets.remove("Auto");
+    // Within `rock` and `flats` too: a known key of another kind than its default is kept.
+    s.relief_presets.insert("Rocky".into(), json!({"rock": {"from": "30deg", "to": 60}}));
+    let before = (s.relief_presets.clone(), s.relief_presets_unread.clone());
+    let e = s.run("raster.saveReliefPreset", &json!({"save": "Rocky"})).unwrap_err();
+    assert!(e.contains("\"Rocky\"") && e.contains("rock.from") && !e.contains("rock.to") && e.contains("another name"), "{e}");
+    assert_eq!((s.relief_presets.clone(), s.relief_presets_unread.clone()), before);
+    s.relief_presets.insert("Rocky".into(), json!({"rock": {"from": 30, "to": 60, "color": "#806040"}}));
+    s.run("raster.saveReliefPreset", &json!({"save": "Rocky"})).unwrap();
+    s.relief_presets.remove("Rocky");
     // Saving over one's own kept preset works though an entry passed over has its name too; that
     // entry stays as it was, and the replacement is said, not only answered.
     s.relief_presets.insert("Mine".into(), json!({"altitude": 1}));
@@ -4620,6 +4660,19 @@ fn relief_presets_refuse_lights_that_arent_numbers_and_reach_scripts() {
         let e = s.run("raster.reliefPreset", &json!({"preset": "x", "settings": {"balanced": junk}})).unwrap_err();
         assert!(e.contains("\"balanced\"") && e.contains("true or false"), "{junk}: {e}");
     }
+    // Rock's angles out of 0 to 90 are refused by name, the layer left as it was.
+    let before = s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| r.style.renderer.clone());
+    for rock in [json!({"from": -10, "to": 40}), json!({"from": 10, "to": 120})] {
+        let e = s.run("raster.reliefPreset", &json!({"preset": "x", "settings": {"rock": rock}})).unwrap_err();
+        assert!(e.contains("\"rock.") && e.contains("from 0 to 90"), "{rock}: {e}");
+        assert_eq!(s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| r.style.renderer.clone()), before);
+    }
+    s.run("raster.reliefPreset", &json!({"preset": "x", "settings": {"rock": {"from": 10, "to": 40}}})).unwrap();
+    let rock = s.map().layers.iter().find_map(|l| l.raster.as_ref()).and_then(|r| match &r.style.renderer {
+        rustgis_map::RasterRenderer::ShadedRelief { rock, .. } => rock.as_ref().map(|k| (k.from, k.to)),
+        _ => None,
+    });
+    assert_eq!(rock, Some((10.0, 40.0)));
     s.run("raster.reliefPreset", &json!({"preset": "x", "settings": {"shadow": "0.4"}})).unwrap();
     s.relief_presets.insert("Mine".into(), json!({"altitude": 12}));
     let p = json!({"script": "raster.reliefPreset {\"preset\": \"Mine\"}"});
@@ -5437,6 +5490,13 @@ fn shaded_relief_keeps_its_rock_on_steep_slopes() {
         assert!(s.run("raster.symbology", &json!({"type": "shadedRelief", "rock": bad})).is_err(), "{bad}");
         assert_eq!(rock(&s), Some(want), "{bad}: refused, the rock kept");
     }
+    // Angles out of 0 to 90 are refused by name, not clamped without a word.
+    for bad in [json!({"from": -10, "to": 50}), json!({"from": 25, "to": 120})] {
+        let e = s.run("raster.symbology", &json!({"type": "shadedRelief", "rock": bad})).unwrap_err();
+        assert!(e.contains("rock's") && e.contains("0 to 90 degrees"), "{bad}: {e}");
+        assert!(s.run("raster.symbology", &json!({"type": "shadedRelief", "rock": bad})).is_err(), "{bad}");
+        assert_eq!(rock(&s), Some(want), "{bad}: refused, the rock kept");
+    }
     s.run("raster.symbology", &json!({"type": "shadedRelief", "rock": false})).unwrap();
     assert_eq!(rock(&s), None);
     assert_eq!(rocks_saved(&mut s), before, "not saved once removed");
@@ -5644,6 +5704,18 @@ fn raster_info_reports_the_stretch_the_extent_in_its_system_and_the_file() {
     assert_eq!(info["drawnBounds"]["bands"].as_array().map(Vec::len), Some(1), "{info}");
     assert_eq!(info["drawnBounds"]["bands"][0]["channel"], "gray", "{info}");
     assert_eq!(info["stretchSettings"]["type"], "percentClip", "the default stretch is reported too: {info}");
+    // A channel whose band the raster hasn't keeps its entry, with no bounds.
+    let grey_id = s.map().layer_by_name("grey").unwrap().id;
+    let rl = s.map_mut().layer_mut(grey_id).unwrap().raster.as_mut().unwrap();
+    let was = std::mem::replace(
+        &mut rl.style.renderer,
+        rustgis_map::RasterRenderer::Stretch { band: 5, ramp: Default::default(), invert: false },
+    );
+    let info = s.run("raster.info", &json!({"layer": "grey"})).unwrap();
+    let past = &info["drawnBounds"]["bands"];
+    assert_eq!(past.as_array().map(Vec::len), Some(1), "{info}");
+    assert!(past[0]["min"].is_null() && past[0]["max"].is_null() && past[0]["channel"] == "gray", "{info}");
+    s.map_mut().layer_mut(grey_id).unwrap().raster.as_mut().unwrap().style.renderer = was;
     // Classes draw no stretch.
     s.run("raster.symbology", &json!({"layer": "grey", "type": "classify", "method": "equalInterval", "classes": 3})).unwrap();
     let info = s.run("raster.info", &json!({"layer": "grey"})).unwrap();
@@ -33842,6 +33914,16 @@ fn manual_breaks_on_a_layer_read_in_place_are_open_at_both_ends() {
     s.run("layer.symbology", &manual(json!([5, 20]))).unwrap();
     assert_eq!(classes(&s), (vec![5.0, 20.0, OPEN_ABOVE], OPEN_BELOW, ClassMethod::Manual));
     assert_eq!(labels(&s), ["up to 5", "5 – 20", "more than 20"]);
+    // A number of classes the manual breaks don't make is said; one they make, not.
+    let ignored = |s: &mut Session, classes: u32| {
+        let mut p = manual(json!([5, 20]));
+        p["classes"] = json!(classes);
+        let mark = s.notice_mark();
+        s.run("layer.symbology", &p).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.text.contains("classes ignored, the manual breaks make 3 classes")).count()
+    };
+    assert_eq!(ignored(&mut s, 3), 0);
+    assert_eq!(ignored(&mut s, 7), 1);
     // Manual with no bounds keeps the current classes, with one open class at the top.
     s.run("layer.symbology", &json!({"layer": id, "type": "graduated", "field": "height", "method": "manual"})).unwrap();
     assert_eq!(classes(&s).0, [5.0, 20.0, OPEN_ABOVE]);

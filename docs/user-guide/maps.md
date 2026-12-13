@@ -769,8 +769,9 @@ meanwhile; exports and `rustgis-cli` wait for them. On the globe and in other pr
 tiles are reprojected. From scripts: `map.addTiles`, `map.removeTiles`, `map.setTiles`,
 `map.zoomToTiles` and `map.tiles`. When no tile in view of a web layer loads and tiles fail with
 a server or network error, `map.tiles` reports it in `fetchError` without stopping the layer from
-drawing or retrying, and clears `fetchError` once tiles load again. `map.addTiles` accepts optional
-`"bounds": [west, south, east, north]` in longitude/latitude; `service.add` retains the bounds advertised by map and tile services.
+drawing or retrying, and clears `fetchError` once tiles load again; a layer that doesn't draw now
+(hidden, outside the time slider's window, or with an error of its own) fetches nothing and has
+none. `map.addTiles` accepts optional `"bounds": [west, south, east, north]` in longitude/latitude; `service.add` retains the bounds advertised by map and tile services.
 Explicit bounds must form a finite, ordered geographic rectangle; an invalid value rejects the
 command without adding or replacing a layer. Invalid or malformed bounds in a saved project
 are instead discarded, leaving the project and tile layer usable without that coverage metadata.

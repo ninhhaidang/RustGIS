@@ -64,6 +64,11 @@ fn all_tiles_400_sets_non_blocking_fetch_error_and_clears_on_recovery() {
     assert_eq!(listed[0]["error"], Value::Null);
     let fe = listed[0]["fetchError"].as_str().unwrap_or_default();
     assert!(fe.starts_with("every tile in view failed: http status: 400 ("), "{fe}");
+    // Hidden, it fetches nothing: no stale fetchError; shown again, the failure is there.
+    s.run("map.setTiles", &json!({"index": 0, "visible": false})).unwrap();
+    assert!(s.run("map.tiles", &json!({})).unwrap()[0].get("fetchError").is_none());
+    s.run("map.setTiles", &json!({"index": 0, "visible": true})).unwrap();
+    assert!(s.run("map.tiles", &json!({})).unwrap()[0].get("fetchError").is_some());
 
     // Server recovers; panning to uncached tiles and exporting clears `fetchError` without `cache::clear()`.
     failing.store(false, Ordering::SeqCst);

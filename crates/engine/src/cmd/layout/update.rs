@@ -559,6 +559,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             if p.get("dir").is_some_and(|v| !v.is_null()) {
                 return Err("give a line a dir or an angle and length, not both".into());
             }
+            // A length given is held to what layout.addElement takes, refused outside it rather
+            // than changed by line_at_angle without a word.
+            if length.is_some_and(|n| n < super::elements::LINE_LENGTH_MM.0 || n > super::elements::LINE_LENGTH_MM.1) {
+                return Err("length is 0.1 mm or more and up to 5000 mm".into());
+            }
             let r = (e.x, e.y, e.w, e.h);
             let length = length.unwrap_or_else(|| line_length(r, *dir));
             if length <= 0.0 {
@@ -1457,7 +1462,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     }
     // The element keeps its own notice, which says how far past which edge; its frame's profiles
     // and the elements anchored to it are said in one (#4013).
-    if let Some(own) = if shown { off_page(s, li, id) } else { off_page_changed(s, li, id, off_before.as_ref()) } {
+    // Compared with before even when its ink comes to show: a background already past the edge
+    // isn't told again, and an element hidden before has nothing to compare with.
+    if let Some(own) = off_page_changed(s, li, id, off_before.as_ref()) {
         s.warn(rustgis_render::layout::element_off_page_notice(&own));
     }
     let mut off = Vec::new();

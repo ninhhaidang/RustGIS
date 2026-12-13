@@ -138,6 +138,37 @@ fn an_element_shown_or_outlined_past_the_edge_is_told() {
     assert_eq!(told_of(&s, mark, rect).len(), 1, "{:?}", s.notices);
 }
 
+/// A text whose ink comes to show isn't told again when its background was already past the edge
+/// the same way, nor a profile at each step of a background colour picked for it.
+#[test]
+fn ink_or_a_background_colour_over_one_already_past_the_edge_is_not_told_again() {
+    let mut s = blank();
+    let text = s
+        .run(
+            "layout.addElement",
+            &json!({"kind": "text", "text": "Hi", "x": 110, "y": 10, "w": 30, "h": 10, "color": "#00000000", "background": {"fill": "#ffffff"}}),
+        )
+        .unwrap()["element"]
+        .as_u64()
+        .unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": text, "color": "#000000"})).unwrap();
+    assert!(told_of(&s, mark, text).is_empty(), "{:?}", s.notices);
+    let frame = s.run("layout.addFrame", &json!({"x": 10, "y": 10, "w": 60, "h": 40})).unwrap()["element"].as_u64().unwrap();
+    let l = &mut s.project.layouts[0];
+    let at = l.element(frame as u32).map(|e| (e.x, e.y, e.w, e.h)).unwrap();
+    let p = rustgis_map::layout::Profile::new(frame as u32, "A".into(), "DEM".into(), rustgis_map::layout::ProfileSide::Bottom);
+    let profile = u64::from(l.add("Profile", p.rect(at), rustgis_map::layout::ElementKind::Profile(p)));
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": profile, "thickness": 60})).unwrap();
+    assert_eq!(told_of(&s, mark, profile).len(), 1, "{:?}", s.notices);
+    for color in ["#ff0000", "#00ff00", "#0000ff"] {
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": profile, "background": {"fill": color}})).unwrap();
+        assert!(told_of(&s, mark, profile).is_empty(), "{color}: {:?}", s.notices);
+    }
+}
+
 #[test]
 fn a_frame_and_its_profile_placed_or_moved_past_the_edge_are_told() {
     let mut s = blank();

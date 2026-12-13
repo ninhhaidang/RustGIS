@@ -893,11 +893,14 @@ pub fn commands() -> Vec<C> {
                 (Some(_), Some(_)) => return Err("give feature (a feature's id) or row, not both".into()),
                 (None, None) => return Err("feature is a feature's id, or row a row number (as read_features gives it)".into()),
                 (Some(f), None) => f,
-                (None, Some(r)) => s
-                    .layer_id(p)
-                    .ok()
-                    .and_then(|id| s.map().layer(id)?.dataset.features.row(r).map(|f| f.id()))
-                    .ok_or_else(|| format!("row {r} is not one of the layer's loaded rows"))?,
+                (None, Some(r)) => {
+                    // The layer's own error first: a missing layer isn't a missing row.
+                    let id = s.layer_id(p)?;
+                    s.map()
+                        .layer(id)
+                        .and_then(|l| l.dataset.features.row(r).map(|f| f.id()))
+                        .ok_or_else(|| format!("row {r} is not one of the layer's loaded rows"))?
+                }
             };
             let to = match p.get("to") {
                 None => return Err("to is [x, y] (longitude, latitude), or null to put it back".into()),

@@ -127,18 +127,43 @@ pub fn read_saved(text: &str) -> Option<(Map<String, Value>, Map<String, Value>)
 }
 
 /// The settings of a saved preset this version doesn't apply (a newer RustGIS saved them), top
-/// level or within `flats` and `rock` (`"flats.mode"`).
+/// level or within `flats` and `rock` (`"flats.mode"`): keys it doesn't know, and keys it knows
+/// holding a value of a kind it can't read (`"balanced": "auto"`, `"rock": {"from": "30deg"}`).
 fn foreign_keys(settings: Option<&Value>) -> Vec<String> {
     let Some(m) = settings.and_then(Value::as_object) else { return Vec::new() };
     m.iter()
         .flat_map(|(k, v)| match (object_defaults(k), v) {
-            (Some(d), Value::Object(inner)) => {
-                inner.keys().filter(|ik| !d.iter().any(|(dk, _)| dk == ik)).map(|ik| format!("{k}.{ik}")).collect()
-            }
-            _ if !LIGHT_DEFAULTS.iter().any(|(d, _)| d == k) => vec![k.clone()],
+            (Some(d), Value::Object(inner)) => inner
+                .iter()
+                .filter(|(ik, iv)| match d.iter().find(|(dk, _)| dk == ik) {
+                    // A known key holding a value of another kind than its default's (a number,
+                    // or a colour's text) is one this version can't read either.
+                    Some((_, dv)) => !iv.is_null() && (dv.is_number() != iv.is_number() || dv.is_string() != iv.is_string()),
+                    None => true,
+                })
+                .map(|(ik, _)| format!("{k}.{ik}"))
+                .collect(),
+            _ if !LIGHT_DEFAULTS.iter().any(|(d, _)| d == k) || unreadable_value(k, v) => vec![k.clone()],
             _ => Vec::new(),
         })
         .collect()
+}
+
+/// Whether a known setting `key` holds a value of a kind this version can't apply: a number
+/// setting that isn't a finite number (or one in text), `balanced` that isn't true or false, or
+/// `flats` or `rock` that isn't an object or false. Null is each one's default.
+fn unreadable_value(key: &str, v: &Value) -> bool {
+    if v.is_null() {
+        return false;
+    }
+    if NUMBERS.contains(&key) {
+        return !(v.is_number() || v.as_str().is_some_and(|t| t.trim().parse::<f64>().is_ok_and(f64::is_finite)));
+    }
+    match key {
+        "balanced" => !v.is_boolean(),
+        _ if object_defaults(key).is_some() => !(v.is_object() || *v == Value::Bool(false)),
+        _ => false,
+    }
 }
 
 /// The entries passed over that this version could use and a restart would read into a slot: past
@@ -285,6 +310,17 @@ fn apply(s: &mut Session, p: &Value) -> CmdResult {
         // An object's keys left out or null go to their defaults too, not to the layer's.
         let value = match (value, object_defaults(key)) {
             (Value::Object(mut given), Some(defaults)) => {
+                // Rock's angles `raster.symbology` would clamp without a word: refused by name, as
+                // the lights above are.
+                if *key == "rock" {
+                    for k in ["from", "to"] {
+                        if given.get(k).and_then(Value::as_f64).is_some_and(|a| !(0.0..=90.0).contains(&a)) {
+                            return Err(format!(
+                                "relief preset \"{label}\": \"rock.{k}\" must be from 0 to 90 degrees, or null for its default"
+                            ));
+                        }
+                    }
+                }
                 unknown.extend(given.keys().filter(|k| !defaults.iter().any(|(d, _)| d == k)).map(|k| format!("{key}.{k}")));
                 given.retain(|k, _| defaults.iter().any(|(d, _)| d == k));
                 for (k, d) in defaults {

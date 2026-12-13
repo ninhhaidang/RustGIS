@@ -4809,10 +4809,18 @@ fn add_database(s: &mut Session, p: &Value) -> CmdResult {
 #[cfg(not(target_arch = "wasm32"))]
 type PreparedDatabase = Result<(LiveDb, Listed, Vec<Probed>), String>;
 
-/// The key of `layer.addDatabase`'s read made ahead.
+/// The key of `layer.addDatabase`'s read made ahead. It holds the address with its secrets left
+/// out, and a hash of the address as given, so it needn't hold a password as text, and two
+/// addresses that redact alike still get keys of their own. The hash is salted once per run, so
+/// a key seen anywhere can't be checked against guesses at the password.
 #[cfg(not(target_arch = "wasm32"))]
 fn database_key(p: &Value) -> String {
-    format!("database:{}", json!([ps(p, "database"), ps(p, "layer"), ps(p, "crs")]))
+    use std::hash::BuildHasher;
+    static SALT: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    let address = ps(p, "database");
+    let keyed = SALT.get_or_init(std::collections::hash_map::RandomState::new).hash_one(address);
+    let shown = address.map(crate::sources::redact);
+    format!("database:{}:{keyed:016x}", json!([shown, ps(p, "layer"), ps(p, "crs")]))
 }
 
 /// Whether the app runs `layer.addDatabase` with `p` on its read queue: a PostGIS database is
@@ -10514,6 +10522,9 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     // On a layer read in place, classes worked out from the features of the view read so far
     // (#2497), and what becomes of the values elsewhere in the layer.
     let mut from_view: Option<&str> = None;
+    // Graduated Colors classed by manual bounds, given or kept: they make the classes, so a number
+    // of classes asked for that they don't make is said, as Classify says it of a raster.
+    let mut manual_bounds = false;
     // The file's largest value, when it closes Manual classes.
     let mut closed_at = None;
     let mut r = match kind.as_str() {
@@ -10563,7 +10574,9 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 _ => None,
             };
-            match (method, typed.or(kept)) {
+            let bounds = typed.or(kept);
+            manual_bounds = method == ClassMethod::Manual && bounds.is_some();
+            match (method, bounds) {
                 // A layer read in place holds only the features of the last view read, so its
                 // range is unknown: the classes take every value up to the first bound and past
                 // the last.
@@ -10681,6 +10694,16 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
             ),
             false,
         );
+    }
+    if manual_bounds
+        && let Some(asked) = f(p, "classes")
+        && let Some(made) = s.map().layer(id).and_then(|l| match &l.renderer {
+            Renderer::Graduated { breaks, .. } => Some(breaks.len()),
+            _ => None,
+        })
+        && asked != made as f64
+    {
+        s.notify(format!("{name}: classes ignored, the manual breaks make {made} classes"), false);
     }
     if let Some((n, then)) = from_view {
         s.notify(
@@ -11031,6 +11054,18 @@ pub(crate) fn external_dataset_selector(command: &str) -> bool {
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    /// A read made ahead is keyed without the address's password, and still by its address.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_database_reads_key_holds_no_password() {
+        let key = |d: &str| super::database_key(&json!({"database": d, "layer": "roads"}));
+        let one = key("postgresql://user:hunter2secret@db.example/gis");
+        assert!(!one.contains("hunter2secret"), "{one}");
+        assert!(one.contains("db.example"), "{one}");
+        assert_eq!(one, key("postgresql://user:hunter2secret@db.example/gis"));
+        assert_ne!(one, key("postgresql://user:another@db.example/gis"));
+    }
 
     /// A native raster's files are it and the files of its base name beside it, each once, in any
     /// case; a folder past the limit leaves them unlisted, so the call asks (#3985).

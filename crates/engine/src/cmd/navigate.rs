@@ -342,7 +342,15 @@ fn zoom_full(s: &mut Session, _: &Value) -> CmdResult {
     super::shown::measure(s, "map.zoomFull", &Value::Null)?;
     let ids = s.shown_layer_ids();
     if s.zoom_to_layers(&ids, rustgis_map::ExtentOf::Shown).is_none() {
-        s.zoom_to(&Extent::new(-170.0, -58.0, 180.0, 78.0));
+        // Layers shown that give no extent (a definition query that picks nothing, say): said, so
+        // the world isn't taken for their extent. An empty map has nothing to say.
+        // Said only when the world is shown: a view too small to zoom leaves the camera as it was.
+        if s.zoom_to(&Extent::new(-170.0, -58.0, 180.0, 78.0)) && !ids.is_empty() {
+            s.notify(
+                "Full Extent: the shown layers have nothing to zoom to (no feature or cell they draw), so the map shows the world",
+                false,
+            );
+        }
     }
     Ok(Value::Null)
 }

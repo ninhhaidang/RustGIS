@@ -291,10 +291,7 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
         }
     }
     let reread = ["section", "layer", "band", "side"].iter().any(|k| gives(p, k));
-    let drawn = |s: &Session| {
-        s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| (e.x, e.y, e.w, e.h, e.visible, e.background, e.rotation))
-    };
-    let before = drawn(s);
+    let off_before = off_page(s, li, id);
     let l = s.project.layouts.get_mut(li).ok_or("no layout")?;
     let e = l.element_mut(id).ok_or_else(|| format!("no element {id}"))?;
     e.kind = ElementKind::Profile(new);
@@ -319,9 +316,10 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
         say_profile_drawn(s, li, id);
     }
     // A gap, a thickness or a side can take it past the page's edge, as can showing it or a
-    // background (#3389): said when its drawn box changes.
-    if drawn(s) != before {
-        say_off_page(s, li, id);
+    // background (#3389): said when how it runs off the page changes, not at each step of a
+    // colour picked for a background already past it.
+    if let Some(off) = off_page_changed(s, li, id, off_before.as_ref()) {
+        s.warn(rustgis_render::layout::element_off_page_notice(&off));
     }
     Ok(Value::Null)
 }

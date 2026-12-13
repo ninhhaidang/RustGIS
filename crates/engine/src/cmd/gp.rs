@@ -1878,10 +1878,11 @@ pub(crate) fn tiled_inputs(
         if rl.overview_reading() {
             return Err(format!("{}: {}", l.name, super::raster::OVERVIEW_PENDING));
         }
+        // A layer with no pixels says why (the error its read gave), by name, rather than being
+        // passed over or refused in words that name neither.
         if tiled == Tiled::Overview {
-            if let Some(overview) = rl.data.as_ref()
-                && let Some((fw, fh)) = overview.overview
-            {
+            let overview = super::raster::pixels_of(Some(rl), &l.name, String::new)?;
+            if let Some((fw, fh)) = overview.overview {
                 held_overviews.push(format!(
                     "{} at the {} × {} overview of the {fw} × {fh} raster it holds",
                     l.name, overview.width, overview.height
@@ -1889,7 +1890,8 @@ pub(crate) fn tiled_inputs(
             }
             continue;
         }
-        let displayed = rl.data.as_deref().ok_or("the raster pixels are unavailable. Use Reload Data")?;
+        let pixels = super::raster::pixels_of(Some(rl), &l.name, String::new)?;
+        let displayed = &*pixels;
         // In the units the layer holds.
         let (r, count, lost) = read_tiled(&l.name, path, displayed, &rl.open_guard)?;
         held.push(count);
