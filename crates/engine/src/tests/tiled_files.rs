@@ -1453,5 +1453,8 @@ fn a_resampled_palette_says_its_colours_go() {
         s.run("raster.process", &p).unwrap();
         let notes: Vec<String> = said(&s, mark).into_iter().filter(|n| n.contains("colour table isn't kept")).collect();
         assert_eq!(notes.len(), 1, "in blocks {in_blocks}: {notes:?}");
+        // A loss, with its code, so `--strict`, Python and MCP see it.
+        let coded = s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedColorTable)).count();
+        assert_eq!(coded, 1, "in blocks {in_blocks}");
     }
 }

@@ -335,6 +335,12 @@ loss_codes! {
         "A layout north arrow's own SVG could not be drawn, so the built-in arrow was drawn in its place: the text is not an SVG image, is over 256 KiB, or is one the reader refuses.",
         "Give the north arrow another SVG with layout.update and svg (or path, in the app and on the command line), or take it away with svg set to null (unlock the arrow first if it is locked) to keep the built-in arrow.",
     ),
+    DroppedColorTable => (
+        "dropped.color-table",
+        Dropped,
+        "A raster's colour table was not kept: its colour indexes were resampled as grey values, so the result is drawn in greys, not in the table's colours.",
+        "Draw the result with a colour ramp or classes; where the table's colours must be kept at a coarser size, export the map at a lower resolution instead of resampling the raster.",
+    ),
     ChangedRepaired => (
         "changed.repaired",
         Changed,
@@ -495,7 +501,7 @@ loss_codes! {
         "approximated.resolution",
         Approximated,
         "A page was drawn at a lower resolution than asked, because a page holds at most 12,000 pixels a side and 60 million pixels in all (25 million in the browser).",
-        "Export a smaller page to keep the resolution asked. When the notice gives 36 dpi or more, you can also ask for that dpi; a lower request is raised to 36 dpi, so the notice comes back."
+        "Export a smaller page to keep the resolution asked. You can also ask for the dpi the notice gives when it is at least the lowest the command takes (36 dpi for a layout, 48 for a presentation, 72 for a report); a lower request is raised to that, so the notice comes back."
     ),
     ApproximatedTerrainTiles => (
         "approximated.terrain-tiles",

@@ -300,19 +300,29 @@ fn values_scaled_onto_no_data_in_place_are_said() {
 }
 
 /// A file read in place whose values were rounded as they were read and again as they were scaled
-/// (Int32 values past 2²⁴, scaled by 0.3) says so when a tool reads it, though how many isn't known.
+/// (Int32 values past 2²⁴, scaled by 0.3) says so when a tool reads it, though how many isn't known,
+/// as a loss with its code; a file of values that fit says nothing of rounding.
 #[test]
 fn values_rounded_twice_in_place_are_said_when_a_tool_reads_them() {
     let d = dir("twice");
-    let path = d.0.join("wide.tif");
-    let e = Example { size: 2048, tile: 512, wide: true, scaled: true, scale: Some(0.3), ..Example::default() };
-    std::fs::write(&path, example_with(&e)).unwrap();
+    let rounding = Example { size: 2048, tile: 512, wide: true, scaled: true, scale: Some(0.3), ..Example::default() };
+    let rounded = rounding_said(&d, "wide.tif", &rounding);
+    assert!(rounded.len() == 1 && rounded[0].text.contains("how many isn't known"), "{rounded:?}");
+    let clean = rounding_said(&d, "plain.tif", &Example { size: 2048, tile: 512, ..Example::default() });
+    assert!(clean.is_empty(), "{clean:?}");
+}
+
+/// The notices of values rounded (by their code) a zonal statistics run gives over the file `e`
+/// describes, written as `file` in `d` and read in place.
+fn rounding_said(d: &Dir, file: &str, e: &Example) -> Vec<crate::Notice> {
+    let path = d.0.join(file);
+    std::fs::write(&path, example_with(e)).unwrap();
     let mut s = Session::new(Project::default());
     {
         let _held = HeldWhole::at(1_000_000);
         s.run("layer.addData", &json!({"path": path.display().to_string(), "name": "aeti"})).unwrap();
     }
-    assert!(raster(&s, "aeti").tiled && raster(&s, "aeti").scaled);
+    assert!(raster(&s, "aeti").tiled, "{file} is read in place");
     let zone = d.0.join("zone.geojson");
     std::fs::write(
         &zone,
@@ -323,8 +333,7 @@ fn values_rounded_twice_in_place_are_said_when_a_tool_reads_them() {
     s.run("layer.addData", &json!({"path": zone.display().to_string(), "name": "zone"})).unwrap();
     let mark = s.notice_mark();
     s.run("gp.run", &json!({"tool": "zonalStats", "params": {"raster": "aeti", "polygons": "zone", "output": "stats"}})).unwrap();
-    let notices = s.notices_since(mark);
-    assert!(notices.iter().any(|n| n.text.contains("rounded") && n.text.contains("how many isn't known")), "{notices:?}");
+    s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::ChangedRounded)).cloned().collect()
 }
 
 /// A file of 64-bit samples read in place in physical units (its overview Float32) is still read
@@ -388,7 +397,7 @@ fn values_rounded_twice_in_blocks_are_said() {
     let mark = s.notice_mark();
     s.run("raster.function", &json!({"layer": "aeti", "function": "threshold", "band": 1, "value": 0, "name": "out"})).unwrap();
     let notices = s.notices_since(mark);
-    assert!(notices.iter().any(|n| n.text.contains("rounded") && n.text.contains("how many isn't known")), "{notices:?}");
+    assert!(notices.iter().any(|n| n.loss() == Some(LossCode::ChangedRounded) && n.text.contains("how many isn't known")), "{notices:?}");
 }
 
 /// A file read in place whose scale its `.aux.xml` sidecar gives is in physical units too: its

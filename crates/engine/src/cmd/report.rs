@@ -1352,6 +1352,8 @@ fn report_pages_bytes(
     let mut drawn_layouts = std::collections::BTreeSet::new();
     // The tables its layouts' pages cut, by layout.
     let mut tables = Vec::new();
+    // What the page budget does to its pages' resolution, each said once (#3463).
+    let mut scale_notes = Vec::<String>::new();
     // Counted, and stopped on Cancel, a page at a time.
     rustgis_data::progress::begin(n);
     for k in 0..n {
@@ -1372,6 +1374,12 @@ fn report_pages_bytes(
             }
             drawn_layouts.insert(li);
         }
+        let format = if pdf { "PDF" } else { "PNG" };
+        if let Some(note) = rustgis_render::report::page_scale_notice(doc, pages, k, dpi, &s.project.layouts, &s.project.maps, format)
+            && !scale_notes.contains(&note)
+        {
+            scale_notes.push(note);
+        }
         if !pdf {
             let (drawn, listed) =
                 listing(|| rustgis_render::report::draw_page(doc, pages, k, dpi, &s.project.layouts, &mut s.project.maps));
@@ -1388,6 +1396,7 @@ fn report_pages_bytes(
             say_report_tables(s, tables);
             say_sections_not_drawn(s, pages, 1);
             say_report_pictures(s, pages, 1);
+            say_report_scale(s, scale_notes);
             let png = super::exports::held_to(download, |limit| rustgis_render::png::within(&img, limit))?;
             return Ok((png, pages.len()));
         }
@@ -1431,8 +1440,17 @@ fn report_pages_bytes(
     say_report_tables(s, tables);
     say_sections_not_drawn(s, pages, n);
     say_report_pictures(s, pages, n);
+    say_report_scale(s, scale_notes);
     let pdf = super::exports::held_to(download, |limit| rustgis_render::pdf::write_within(&out, &doc.title, limit))?;
     Ok((pdf, pages.len()))
+}
+
+/// Says that pages past the renderer's budget are drawn at a lower dpi than asked (#3463), as
+/// the approximation it is: one notice, each different page note in it once, whatever the pages.
+fn say_report_scale(s: &mut Session, notes: Vec<String>) {
+    if !notes.is_empty() {
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedResolution, format!("The report: {}", notes.join("; ")).into());
+    }
 }
 
 /// Keeps the tables the layout just drawn, `layout` by its index, cuts at `dpi` (#3416), each

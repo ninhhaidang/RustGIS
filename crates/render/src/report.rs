@@ -364,16 +364,56 @@ pub fn pdf_page(
     pm.into_drawing().map(|d| (crate::pdf::Page::drawing(d, w, h), Vec::new())).ok_or_else(|| "the page is too large to draw".to_string())
 }
 
-/// Flowing page `n` on a canvas `dpi` dots an inch (recording when `record`), and its size in
-/// millimetres; `None` for a layout's page.
-fn flow_canvas(doc: &Doc, pages: &[Page], n: usize, dpi: f64, record: bool) -> Option<(crate::Canvas, f64, f64)> {
-    let Some(Page::Flow(items)) = pages.get(n) else { return None };
-    let (wmm, hmm) = (doc.width.clamp(10.0, 5000.0), doc.height.clamp(10.0, 5000.0));
+/// What drawing page `n` at `dpi` for an export of `format` ("PNG" or "PDF") does to its
+/// resolution (#3463): a layout's page as a layout export says it
+/// ([`crate::layout::page_scale_notice`]), a flowing page when the page budget ([`MAX_PIXELS`])
+/// draws it at a lower dpi than asked. `None` when it is drawn at the resolution asked.
+pub fn page_scale_notice(doc: &Doc, pages: &[Page], n: usize, dpi: f64, layouts: &[Layout], maps: &[Map], format: &str) -> Option<String> {
+    let dpi = if dpi.is_finite() { dpi.clamp(24.0, 600.0) } else { 96.0 };
+    match pages.get(n)? {
+        Page::Layout(li) => crate::layout::page_scale_notice(&crate::layout::anchored_page(layouts.get(*li)?, maps), dpi, format),
+        Page::Flow(_) => {
+            let (wmm, hmm) = flow_size(doc);
+            let k = flow_scale(doc, dpi);
+            let asked = dpi / 25.4;
+            (k < asked * (1.0 - 1e-6)).then(|| {
+                let limits = format!("a page holds at most {:.0} million pixels", MAX_PIXELS / 1e6);
+                let drawn = (k * 25.4).floor();
+                let wanted = dpi.round();
+                if format == "PNG" {
+                    let (w, h) = ((wmm * k).round().max(1.0), (hmm * k).round().max(1.0));
+                    format!("The PNG is drawn at {drawn} dpi, not the {wanted} dpi asked: {limits}, so it is {w} × {h} pixels")
+                } else {
+                    format!("The {format}'s pictures and the detail of its vectors are drawn at {drawn} dpi, not the {wanted} dpi asked: {limits}")
+                }
+            })
+        }
+    }
+}
+
+/// A flowing page's size in millimetres, as it is drawn.
+fn flow_size(doc: &Doc) -> (f64, f64) {
+    (doc.width.clamp(10.0, 5000.0), doc.height.clamp(10.0, 5000.0))
+}
+
+/// The pixels a millimetre a flowing page is drawn at for `dpi`: fewer than asked when the page
+/// would pass [`MAX_PIXELS`].
+fn flow_scale(doc: &Doc, dpi: f64) -> f64 {
+    let (wmm, hmm) = flow_size(doc);
     let mut k = dpi / 25.4; // pixels per millimetre
     let px = wmm * k * hmm * k;
     if px > MAX_PIXELS {
         k *= (MAX_PIXELS / px).sqrt();
     }
+    k
+}
+
+/// Flowing page `n` on a canvas `dpi` dots an inch (recording when `record`), and its size in
+/// millimetres; `None` for a layout's page.
+fn flow_canvas(doc: &Doc, pages: &[Page], n: usize, dpi: f64, record: bool) -> Option<(crate::Canvas, f64, f64)> {
+    let Some(Page::Flow(items)) = pages.get(n) else { return None };
+    let (wmm, hmm) = flow_size(doc);
+    let k = flow_scale(doc, dpi);
     let (pw, ph) = ((wmm * k).round().max(1.0) as u32, (hmm * k).round().max(1.0) as u32);
     let mut pm = if record { crate::Canvas::recording(pw, ph)? } else { crate::Canvas::new(pw, ph)? };
     pm.fill(tiny_skia::Color::WHITE);

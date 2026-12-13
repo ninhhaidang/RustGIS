@@ -169,6 +169,8 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             json!({"table": "ranks", "path": out("ranks.csv"), "sort": [{"field": "score", "descending": true}], "limit": 1}),
         ),
         ("share.exportRaster", json!({"layer": dem, "path": out("dem.tif")})),
+        // Every band in one file, from a raster of several bands that isn't a colour one.
+        ("share.exportRaster", json!({"layer": "bands", "path": out("bands.tif"), "band": "all"})),
         ("share.exportMap", json!({"path": out("map.png"), "width": 64, "height": 48})),
         ("map.exportOrbit", json!({"path": out("orbit.zip"), "frames": 3, "width": 64, "height": 64, "dpi": 48})),
         ("map.exportBlock", json!({"path": out("block.glb"), "texture": 256})),
@@ -204,13 +206,23 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     field.run("layer.addData", &json!({"path": out("towns.shp"), "name": "Streamed towns", "stream": true})).unwrap();
     field.run("offline.package", &json!({"path": out("seed.rgisfield"), "name": "Crew", "extent": [9, 44, 11, 46]})).unwrap();
     field.run("offline.open", &json!({"name": "Crew"})).unwrap();
+    // The raster of several bands an every-band export writes, on a copy so the other exports
+    // don't draw it.
+    let mut bands = session(&s);
+    bands.run("layer.addDataBytes", &json!({"fileName": "bands.tif", "data": tiny_bands()})).unwrap();
     for (command, p) in &exports {
         // A block's model needs a block on the DEM, which the other exports don't draw.
         let block = *command == "map.exportBlock";
         if block {
             s.run("map.terrain", &json!({"layer": dem, "block": {}})).unwrap();
         }
-        let input = if *command == "offline.package" { &field } else { &s };
+        let input = if *command == "offline.package" {
+            &field
+        } else if p["band"] == "all" {
+            &bands
+        } else {
+            &s
+        };
         run_case(input, command, p, Kind::Export);
         if block {
             s.run("map.terrain", &json!({"off": true})).unwrap();
@@ -979,6 +991,17 @@ fn tiny_raster(scene: bool) -> String {
     )
     .unwrap();
     base64::engine::general_purpose::STANDARD.encode(geotiff::write(&raster, 0).unwrap())
+}
+
+/// Three bands of 8 by 8 cells that aren't colours, as a GeoTIFF in base64: an every-band
+/// export writes them all.
+fn tiny_bands() -> String {
+    use base64::Engine;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 45.04, pixel_width: 0.005, pixel_height: -0.005 };
+    let bands = (0..3).map(|b| (0..64).map(|i| (i * 3 + b * 100) as f32).collect()).collect();
+    let raster = Raster::new("bands", 8, 8, bands, gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    base64::engine::general_purpose::STANDARD.encode(geotiff::write_all(&raster).unwrap())
 }
 
 /// A public synchronous command is a transaction even when Cancel arrives after several rows.

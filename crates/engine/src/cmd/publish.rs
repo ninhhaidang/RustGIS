@@ -194,6 +194,8 @@ struct Checked {
     dataset: rustgis_data::Dataset,
     rows: Result<u64, String>,
     changed: Result<Vec<String>, String>,
+    /// Keeps the rows hashed in Undo's memory budget while the check holds them (#4191).
+    _retained: crate::undo_memory::ReadRows,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,10 +219,11 @@ pub(crate) fn sync_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWor
     let id = s.layer_id(p).ok()?;
     let l = s.map().layer(id)?;
     let (synced, path, dataset) = (l.synced.clone()?, l.dataset.source.clone().filter(|p| local_file(p))?, l.dataset.clone());
+    let retained = s.undo_memory.readers().retain(dataset.features.pieces().collect());
     Some(super::reads::ahead("Source File State", ahead_key(id), move || {
         let changed = synced.files.changed(std::path::Path::new(&path)).map_err(|e| e.to_string());
         let rows = synced.digest_of(&dataset).map_err(|e| e.to_string());
-        Checked { synced, path, dataset, rows, changed }
+        Checked { synced, path, dataset, rows, changed, _retained: retained }
     }))
 }
 

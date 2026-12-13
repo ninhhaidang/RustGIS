@@ -1140,6 +1140,8 @@ struct SizeRangeAhead {
     dataset: Dataset,
     field: usize,
     range: Result<Option<(f64, f64)>, String>,
+    /// Keeps the rows scanned in Undo's memory budget while the read holds them (#4191).
+    _retained: crate::undo_memory::ReadRows,
 }
 
 /// Scans one numeric field once, checking Cancel and advancing progress every 1024 rows.
@@ -1179,9 +1181,10 @@ pub(crate) fn size_by_ahead(s: &Session, p: &Value) -> Option<super::reads::Read
         return None;
     }
     let dataset = layer.dataset.clone();
+    let retained = s.undo_memory.readers().retain(dataset.features.pieces().collect());
     Some(super::reads::ahead("Size by Field", format!("layer.sizeBy:{id}"), move || {
         let range = size_range(&dataset, field);
-        SizeRangeAhead { dataset, field, range }
+        SizeRangeAhead { dataset, field, range, _retained: retained }
     }))
 }
 

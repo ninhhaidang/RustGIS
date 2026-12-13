@@ -1905,8 +1905,9 @@ pub(crate) fn tiled_inputs(
             held_overviews.join("; ")
         ));
     }
-    messages.extend(tiled_read_notes(&said, "the tool's"));
-    losses.extend(tiled_read_losses(&said));
+    let (plain, lost) = tiled_read_said(&said, "the tool's");
+    messages.extend(plain);
+    losses.extend(lost);
     Ok(read)
 }
 
@@ -2048,11 +2049,36 @@ pub(crate) fn tiled_read_losses(read: &[ReadNote]) -> Vec<LossMessage> {
     by.into_iter().map(|(code, all)| LossMessage { code, text: format!("as the file was read for the run: {}", all.join("; ")) }).collect()
 }
 
+/// All a run says of the raster files read in place it read again from their file: the plain
+/// notes of [`tiled_read_notes`], and its losses with [`tiled_read_losses`]'s, one per code, so
+/// values rounded as they were read and values scaled to 0 are one [`LossCode::ChangedRounded`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn tiled_read_said(read: &[ReadNote], whose: &str) -> (Vec<String>, Vec<LossMessage>) {
+    let (mut plain, mut losses) = (Vec::new(), Vec::<LossMessage>::new());
+    for note in tiled_read_notes(read, whose) {
+        match note.loss {
+            Some(code) => losses.push(LossMessage { code, text: note.text }),
+            None => plain.push(note.text),
+        }
+    }
+    for lost in tiled_read_losses(read) {
+        match losses.iter_mut().find(|l| l.code == lost.code) {
+            Some(same) => {
+                same.text.push_str("; ");
+                same.text.push_str(&lost.text);
+            }
+            None => losses.push(lost),
+        }
+    }
+    (plain, losses)
+}
+
 /// What a run says of the raster files read in place it read again from their file
 /// ([`read_tiled`]): one notice of each kind, naming each raster. `whose` says whose results are
-/// built on values rounded as they were read.
+/// built on values rounded as they were read; those are a loss ([`LossCode::ChangedRounded`]),
+/// the levels read an ordinary note.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn tiled_read_notes(read: &[ReadNote], whose: &str) -> Vec<String> {
+pub(crate) fn tiled_read_notes(read: &[ReadNote], whose: &str) -> Vec<rustgis_data::loss::Note> {
     let (mut rounded, mut overviews) = (Vec::new(), Vec::new());
     for ReadNote { name, rounded: n, overview, part, at_most, some, .. } in read {
         if *some {
@@ -2072,13 +2098,16 @@ pub(crate) fn tiled_read_notes(read: &[ReadNote], whose: &str) -> Vec<String> {
     }
     let mut notes = Vec::new();
     if !rounded.is_empty() {
-        notes.push(format!(
-            "values rounded to 32-bit floats as the file was read for the run, {whose} results built on them: {}",
-            rounded.join("; ")
+        notes.push(rustgis_data::loss::Note::loss(
+            LossCode::ChangedRounded,
+            format!(
+                "values rounded to 32-bit floats as the file was read for the run, {whose} results built on them: {}",
+                rounded.join("; ")
+            ),
         ));
     }
     if !overviews.is_empty() {
-        notes.push(format!("read at the finest level each can hold: {}", overviews.join("; ")));
+        notes.push(rustgis_data::loss::Note::plain(format!("read at the finest level each can hold: {}", overviews.join("; "))));
     }
     notes
 }
@@ -4757,6 +4786,9 @@ fn apply_with(
     // File outputs reach the message publication below only after the native atomic write.
     // Pending browser downloads return above that point and are retained on delivery instead.
     let wrote_file = matches!(&result.output, Output::File { .. });
+    // The first content a tool adds to an empty map (a generator's) is framed, as an added
+    // layer is ([`super::map_is_empty`]).
+    let empty_before = super::map_is_empty(s);
     let out = match result.output {
         Output::File { file_name, bytes } => {
             #[cfg(test)]
@@ -4922,6 +4954,9 @@ fn apply_with(
         (None, Some(Value::Array(v))) => v.iter().filter_map(Value::as_u64).filter_map(|v| u32::try_from(v).ok()).collect(),
         _ => Vec::new(),
     };
+    if empty_before && !ids.is_empty() {
+        s.zoom_to_layers(&ids, rustgis_map::ExtentOf::All);
+    }
     let outputs = ids.iter().filter_map(|id| s.map().layer(*id).map(|l| l.name.clone())).collect();
     s.push_gp_record(GpRecord { tool: name, id, params, command, at, ok: true, messages: result.messages, millis, outputs });
     if s.project.gp_history.len() > 500 {
@@ -4930,10 +4965,18 @@ fn apply_with(
     Ok((out, messages))
 }
 
-/// Says what reading a plugin tool's inputs lost, each as a loss with its code, under the tool's name.
+/// Says what reading a tool's inputs lost, as losses with their codes under the tool's name: one
+/// notice of each kind, what the inputs said of it joined, whichever input or read gave it.
 fn say_input_losses(s: &mut Session, tool: &str, lost: Vec<LossMessage>) {
+    let mut by: Vec<(LossCode, Vec<String>)> = Vec::new();
     for loss in lost {
-        publish_tool_loss(s, loss.code, &format!("{tool}: {}", loss.text), false);
+        match by.iter_mut().find(|(c, _)| *c == loss.code) {
+            Some((_, all)) => all.push(loss.text),
+            None => by.push((loss.code, vec![loss.text])),
+        }
+    }
+    for (code, all) in by {
+        publish_tool_loss(s, code, &format!("{tool}: {}", all.join("; ")), false);
     }
 }
 
@@ -4949,6 +4992,18 @@ fn publish_tool_loss(s: &mut Session, code: LossCode, text: &str, written: bool)
 #[cfg(test)]
 mod file_tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rounding_on_read_and_scaling_to_zero_are_one_notice() {
+        let scaled = rustgis_data::raster::ScaleCounts { underflowed: 3, ..Default::default() };
+        let read = [ReadNote::rounded("a", 5), ReadNote::rounded("b", 0).losses(scaled)];
+        let (plain, losses) = tiled_read_said(&read, "its");
+        assert!(plain.is_empty(), "{plain:?}");
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert_eq!(losses[0].code, LossCode::ChangedRounded);
+        assert!(losses[0].text.contains("a 5") && losses[0].text.contains("b 3 nonzero"), "{}", losses[0].text);
+    }
 
     #[test]
     fn a_plugin_tools_input_losses_are_said_with_their_codes() {
@@ -4968,6 +5023,24 @@ mod file_tests {
                 (Some(LossCode::DroppedFeature), "Make Points: Sites: 2 rows couldn't be read and were left out".to_string()),
                 (Some(LossCode::DroppedValue), "Make Points: Sites: 1 value isn't a date and was read as empty, in 'day'".to_string()),
             ]
+        );
+        // One kind from two inputs (a streamed one and a raster read in place): one notice.
+        let mark = s.notice_mark();
+        let lost = vec![
+            LossMessage { code: LossCode::ChangedRounded, text: "Sites: 3 values rounded".into() },
+            LossMessage {
+                code: LossCode::ChangedRounded,
+                text: "as the file was read for the run: dem 2 nonzero value(s) scaled to 0".into(),
+            },
+        ];
+        say_input_losses(&mut s, "Zonal", lost);
+        let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.loss(), n.text.clone())).collect();
+        assert_eq!(
+            said,
+            [(
+                Some(LossCode::ChangedRounded),
+                "Zonal: Sites: 3 values rounded; as the file was read for the run: dem 2 nonzero value(s) scaled to 0".to_string()
+            )]
         );
     }
 
