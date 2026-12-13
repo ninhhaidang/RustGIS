@@ -149,11 +149,13 @@ separate from how a delimited-text file's columns are read, below.
 **Numbers written with thousands separators.** A delimited-text column whose values are all
 plain numbers or grouped numbers (`"12,345"`, `"1,234,567.5"`, or `"1.234.567,5"` with `.` as the
 group mark) is read as a numeric field when the whole column fits one convention and at least one
-value only that convention allows (two or more groups, or both marks). A notice says so:
-`'affected': read as numbers, ',' taken as thousands separator (3 values)`. A column of
+value only that convention allows: two or more groups, both marks, or a value the other
+convention can't read (`1.5` beside `1,234` makes the comma the thousands separator). A notice
+says so: `'affected': read as numbers, ',' taken as thousands separator (3 values)`. A column of
 single groups only (`1,234` and `5,678`: 1234 or 1.234) stays text, and so does a column that mixes
-grouped numbers with other text; the notice says why. Columns with no grouped-looking value are
-read as before, without a notice.
+grouped numbers with other text; the notice says why. A column grouped with `.` and holding no
+decimal comma (`100.200.300`, more often a code than a number) stays text without a notice, as do
+columns with no grouped-looking value.
 
 **Use a polygon's published interior point.** To place TIGER interior points, run **XY Table
 To Point** with the polygon layer as **Input Table**. Set **X Field** to `INTPTLON` and **Y Field**

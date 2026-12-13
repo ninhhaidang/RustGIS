@@ -55,6 +55,13 @@ fn bad(m: impl std::fmt::Display) -> DataError {
     DataError::Format(format!("GrADS descriptor: {m}"))
 }
 
+/// A name from a descriptor as an error shows it: its first 64 characters, control characters
+/// escaped, as a descriptor's names have no bound short of its size.
+fn name_said(name: &str) -> String {
+    let more = if name.chars().nth(64).is_some() { "…" } else { "" };
+    format!("{}{more}", crate::loss::shown(&name.chars().take(64).collect::<String>()))
+}
+
 /// How a sample is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sample {
@@ -260,7 +267,8 @@ impl Descriptor {
             || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~'))
         {
             return Err(bad(format!(
-                "its data file name {name} can't be fetched by address: it must start with a letter or digit, and hold only letters, digits and . _ - + ~"
+                "its data file name {} can't be fetched by address: it must start with a letter or digit, and hold only letters, digits and . _ - + ~",
+                name_said(name)
             )));
         }
         let (path, rest) = ctl_url.split_at(ctl_url.find(['?', '#']).unwrap_or(ctl_url.len()));
@@ -373,10 +381,13 @@ impl Descriptor {
                     // The name ends at its first whitespace, as GrADS ends it at a space.
                     let name = t.get(1).copied().unwrap_or_default();
                     let Some(file) = name.strip_prefix('^') else {
-                        return Err(bad(format!("DSET {name}: only a data file named beside the descriptor (DSET ^name) is read")));
+                        return Err(bad(format!(
+                            "DSET {}: only a data file named beside the descriptor (DSET ^name) is read",
+                            name_said(name)
+                        )));
                     };
                     if file.contains('%') {
-                        return Err(bad(format!("DSET {name} is a template (%), which isn't read")));
+                        return Err(bad(format!("DSET {} is a template (%), which isn't read", name_said(name))));
                     }
                     if file.is_empty()
                         || file == "."
@@ -384,7 +395,7 @@ impl Descriptor {
                         || file.contains(['/', '\\', ':'])
                         || file.chars().any(char::is_control)
                     {
-                        return Err(bad(format!("DSET {name}: the data file must be in the descriptor's folder")));
+                        return Err(bad(format!("DSET {}: the data file must be in the descriptor's folder", name_said(name))));
                     }
                     dset = Some(file.to_string());
                 }
@@ -962,6 +973,11 @@ mod tests {
             let e = d.data_file_url("https://x.org/a.ctl").unwrap_err().to_string();
             assert!(e.contains(&format!("its data file name {name} can't be fetched by address")), "{name}: {e}");
         }
+        // A long name is shown cut to its first 64 characters.
+        let long = format!("a?{}.bin", "x".repeat(5000));
+        let d = Descriptor::parse(&RAIN.replace("S11166352_202612060120.bin", &long)).unwrap();
+        let e = d.data_file_url("https://x.org/a.ctl").unwrap_err().to_string();
+        assert!(e.contains(&format!("its data file name {}… can't be fetched by address", &long[..64])), "{}", e.len());
     }
 
     /// A grid the read couldn't hold is refused from the descriptor alone, before any data is asked for.

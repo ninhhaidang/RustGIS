@@ -535,8 +535,20 @@ pub fn rounded_dates_note(fields: &[crate::Field], counts: &[usize]) -> Option<c
 }
 
 /// [`rounded_dates_note`], for a reader whose serial dates may be kept as text (a time without a
-/// day): said as date or time values when a counted field isn't a date-time field.
+/// day): said as date or time values when a counted field isn't a date-time field. A date field
+/// counts only a serial whose time rounds up to the next midnight, so one of date fields alone
+/// says the day moved.
 pub(crate) fn rounded_serials_note(fields: &[crate::Field], counts: &[usize]) -> Option<crate::loss::Note> {
+    let dates_only = fields.iter().zip(counts).all(|(f, n)| *n == 0 || f.ty == crate::FieldType::Date);
+    let total: usize = counts.iter().sum();
+    if dates_only && total > 0 {
+        let what = if total == 1 { "1 date moved".to_string() } else { format!("{total} dates moved") };
+        let text = format!(
+            "{what} to the next day, as the time stored with it was a fraction of a microsecond before midnight and rounds up to it, in {}",
+            crate::io::named_fields(fields, counts)
+        );
+        return Some(crate::loss::Note::loss(crate::loss::LossCode::ChangedRounded, text));
+    }
     let date_times = fields.iter().zip(counts).all(|(f, n)| *n == 0 || f.ty == crate::FieldType::DateTime);
     rounded_note(fields, counts, if date_times { ("date-time", "date-times") } else { ("date or time value", "date or time values") })
 }

@@ -199,8 +199,9 @@ struct Group {
 /// children's, wherever it is).
 type Listed = (ObjectIdentifier, String, Vec<ObjectIdentifier>);
 
-/// The PDF's layers, in the order a reader lists them (the top first), with their names; how many
-/// of the names are cut; and how many characters of their names and labels couldn't be read.
+/// The PDF's layers, in the order a reader lists them (the top first), with their names (empty
+/// past the first [`MAX_LAYERS`], which are never named); how many of the names are cut; and how
+/// many characters of their names and labels couldn't be read.
 fn groups(pdf: &Pdf) -> (Vec<Group>, usize, usize) {
     groups_named(pdf, text_string)
 }
@@ -449,7 +450,7 @@ fn layers_limited(name: &str, bytes: PdfData, page: Option<&str>, place: bool, m
     // The page drawn with only `on` of its layers on, from a copy of the file whose catalog an
     // update at its end rewrites (hayro draws by the catalog's default configuration). The one copy
     // is ours again once the drawing before is dropped; copied again only if it isn't.
-    let mut copy = std::sync::Arc::new(Vec::new());
+    let mut copy = Arc::new(Vec::new());
     let mut draw_with = |on: &[ObjectIdentifier], warned: &Warned| -> Result<Pixmap> {
         crate::progress::check()?;
         let on: Vec<ObjectIdentifier> = on.iter().chain(&rest).copied().collect();
@@ -555,18 +556,18 @@ fn layers_limited(name: &str, bytes: PdfData, page: Option<&str>, place: bool, m
             missing += usize::from(o != n && !layered);
             hidden += usize::from(o == n && layered);
         }
-        let share = |n: usize| match 100.0 * n as f64 / opened.len().max(1) as f64 {
+        let pct = |n: usize| match 100.0 * n as f64 / opened.len().max(1) as f64 {
             p if p < 0.1 => "less than 0.1%".to_string(),
             p => format!("{p:.1}%"),
         };
         if missing > 0 {
-            let missing = share(missing);
+            let missing_pct = pct(missing);
             out.lost.push(format!(
-                "{missing} of the page as the PDF opens is in none of its PDF layers shown (such as content shown only when several are on)"
+                "{missing_pct} of the page as the PDF opens is in none of its PDF layers shown (such as content shown only when several are on)"
             ));
         }
-        let on = share(hidden);
-        let why = "(in a group that is off, where the layer has content outside it too)";
+        let on = pct(hidden);
+        let why = "(for example, in a group that is off, where the layer has content outside it too)";
         if let [one] = showing.as_slice() {
             out.lost.push(format!("its PDF layer {one} shows content the PDF hides as it opens, on {on} of the page {why}"));
         } else if showing.len() > 1 {
@@ -914,10 +915,10 @@ struct FontSearch<'a> {
     fonts: HashSet<(usize, usize)>,
     /// What loading a font's programs told: whether `hayro` rejects them, by what of the font
     /// decides how they are loaded ([`font_inputs`]), so fonts that share all of it reuse it.
-    programs: std::collections::HashMap<String, bool>,
+    programs: HashMap<String, bool>,
     /// What each font program decodes to, by [`span`] (its stored size when it can't be decoded),
     /// found the first time a font loads it and spent again on each later load.
-    program_sizes: std::collections::HashMap<(usize, usize), usize>,
+    program_sizes: HashMap<(usize, usize), usize>,
     /// Cancel, met while loading a font program, which the search then gives back.
     canceled: Option<DataError>,
     streams: usize,
@@ -1358,7 +1359,9 @@ fn program_rejected(font: &Dict<'_>) -> bool {
 }
 
 /// The pixels a point spans when the page is drawn: at [`DPI`], or less where `per_pixel`
-/// samples a pixel wouldn't fit in `max` or within the renderer's limit, and then why.
+/// samples a pixel wouldn't fit in `max` or within the renderer's limit, and then why. `max`
+/// bounds the samples a read keeps; the drawings held only while the layers are made (a few bytes
+/// a pixel each, dropped before the read returns) aren't counted in it.
 fn scale_for(page: &Page<'_>, max: usize, per_pixel: f64) -> Result<(f64, Option<String>)> {
     let (w, h) = page.render_dimensions();
     let (w, h) = (f64::from(w), f64::from(h));
@@ -3449,7 +3452,7 @@ mod tests {
                        /OC /b BDC 0 0 1 rg 60 0 10 10 re f EMC";
         let all = read_layers("m", layered(content, "<< /Order [5 0 R [6 0 R]] /OFF [5 0 R] >>").into(), None, true).unwrap();
         assert_eq!((all.layers[0].name.as_str(), all.layers[0].visible), ("Relevo / Água", true));
-        let hidden = " of the page (in a group that is off, where the layer has content outside it too)";
+        let hidden = " of the page (for example, in a group that is off, where the layer has content outside it too)";
         let layer = said(&all, hidden).unwrap_or_else(|| panic!("{:?}", all.lost));
         assert!(layer.starts_with("its PDF layer 'Relevo / Água' shows content the PDF hides as it opens, on "), "{layer}");
         assert!(said(&all, missing).is_none(), "{:?}", all.lost);

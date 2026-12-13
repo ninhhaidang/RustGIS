@@ -293,6 +293,29 @@ struct Item {
     measures: Option<Vec<String>>,
 }
 
+/// The local name of an XML definition's root element, past its prolog and any comments before
+/// it: `DEFeatureClassInfo` for `<typens:DEFeatureClassInfo …>`. Empty when there is none.
+fn root_name(def: &str) -> &str {
+    let mut rest = def.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
+    loop {
+        let close = if rest.starts_with("<?") {
+            "?>"
+        } else if rest.starts_with("<!--") {
+            "-->"
+        } else if rest.starts_with("<!") {
+            ">"
+        } else {
+            break;
+        };
+        let skipped = rest.find(close).map(|end| end + close.len());
+        let Some(after) = skipped.and_then(|at| rest.get(at..)) else { return "" };
+        rest = after.trim_start();
+    }
+    let Some(tag) = rest.strip_prefix('<') else { return "" };
+    let name = tag.split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
+    name.rsplit(':').next().unwrap_or(name)
+}
+
 /// Each item `GDB_Items` defines.
 fn items(t: &[u8], x: &[u8]) -> Vec<Item> {
     let (Ok(table), Ok(rows)) = (Table::parse(t), row_offsets(x)) else { return Vec::new() };
@@ -310,8 +333,7 @@ fn items(t: &[u8], x: &[u8]) -> Vec<Item> {
             let code = |tag: &str| text(def, tag)?.parse::<u32>().ok();
             // `<AreaFieldName></AreaFieldName>`, `<AreaFieldName/>` or no tag: a class with no such field.
             // ArcGIS writes the root `<DEFeatureClassInfo …>`, GDAL `<typens:DEFeatureClassInfo …>`.
-            let measures = def
-                .contains("DEFeatureClassInfo")
+            let measures = (root_name(def) == "DEFeatureClassInfo")
                 .then(|| ["AreaFieldName", "LengthFieldName"].iter().filter_map(|tag| text(def, tag)).filter(|n| !n.is_empty()).collect());
             Some(Item { name, wkid: code("LatestWKID").or_else(|| code("WKID")), measures })
         })

@@ -1402,7 +1402,8 @@ fn shape_area_and_length_are_left_out_and_said() {
     let domain = |name: &str| format!("<GPCodedValueDomain2><DomainName>{name}</DomainName></GPCodedValueDomain2>");
     let items: Vec<Vec<V>> = [
         ("zones", domain("zones")),
-        ("Roads", domain("Roads")),
+        // One whose text names a feature class definition is still a domain: only the root counts.
+        ("Roads", domain("Roads").replace("</DomainName>", "</DomainName><Description>not a DEFeatureClassInfo</Description>")),
         ("Zones", defined("Shape_Area", "Shape_Length")),
         ("Parcels", defined("Area_Geo", "")),
         ("Lakes", lakes),
@@ -1480,6 +1481,23 @@ fn shape_area_and_length_are_left_out_and_said() {
     assert_eq!(fields("Roads"), ["OBJECTID", "Shape_Area"]);
     assert_eq!(layer("Roads").0.features.iter().next().unwrap().attrs, [Value::Int(1), Value::Float(3.5)]);
     assert!(said("Roads").is_some_and(|n| n.starts_with("Roads: Shape_Length was left out")), "{:?}", said("Roads"));
+}
+
+/// A definition is a feature class's by its root element's name, past a prolog and comments, and
+/// whatever its prefix; a mention of the name below another root doesn't count.
+#[test]
+fn a_definition_is_known_by_its_root_element() {
+    for (def, root) in [
+        ("<DEFeatureClassInfo><A/></DEFeatureClassInfo>", "DEFeatureClassInfo"),
+        ("<?xml version=\"1.0\"?>\n<!-- c --><typens:DEFeatureClassInfo xmlns:typens=\"x\">", "DEFeatureClassInfo"),
+        ("<GPCodedValueDomain2><Description>DEFeatureClassInfo</Description></GPCodedValueDomain2>", "GPCodedValueDomain2"),
+        ("<DEFeatureClassInfo/>", "DEFeatureClassInfo"),
+        ("", ""),
+        ("<?xml", ""),
+        ("text", ""),
+    ] {
+        assert_eq!(super::root_name(def), root, "{def}");
+    }
 }
 
 /// A File Geodatabase raster dataset (`X` with `fras_ras_X`/`fras_bnd_X`/`fras_blk_X`) is

@@ -239,7 +239,9 @@ fn schema_strings<'a>(root: Node<'a, '_>) -> HashSet<(&'a str, &'a str)> {
     let mut strings = HashSet::new();
     for schema in root.descendants().filter(|n| local(n) == "Schema") {
         let Some(id) = schema.attribute("id") else { continue };
-        for field in schema.children().filter(|n| local(n) == "SimpleField" && n.attribute("type") == Some("string")) {
+        // A type written with a prefix (`xs:string`) or spaces is the same type.
+        let string = |n: &Node| n.attribute("type").map(str::trim).and_then(|t| t.rsplit(':').next()) == Some("string");
+        for field in schema.children().filter(|n| local(n) == "SimpleField" && string(n)) {
             if let Some(name) = field.attribute("name") {
                 strings.insert((id, name));
             }
@@ -1611,6 +1613,36 @@ mod tests {
             assert_eq!(back.value(0, index), &Value::Text("Port".into()));
         }
         assert!(layers[0].report.messages.iter().any(|m| m.contains("'name' → 'name_1'")));
+    }
+
+    /// A schema-only `Description`, which can't stand in for the fixed description column, keeps
+    /// its empty column, so an all-empty field the KML writer declares reads back.
+    #[test]
+    fn a_schema_only_description_variant_keeps_its_column() {
+        let doc = r#"<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+            <Schema name="s" id="s"><SimpleField name="Description" type="string"/></Schema>
+            <Placemark><name>Port</name><Point><coordinates>1,2</coordinates></Point></Placemark></Document></kml>"#;
+        let layers = read("places.kml", doc.as_bytes()).unwrap();
+        let names: Vec<&str> = layers[0].dataset.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["name", "description", "folder", "style", "Description_1"]);
+    }
+
+    /// A schema type written with a prefix keeps its column as text, as `string` does.
+    #[test]
+    fn a_prefixed_schema_string_type_keeps_its_column_as_text() {
+        for ty in ["string", "xs:string", " string "] {
+            let doc = format!(
+                r##"<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+                <Schema name="s" id="s"><SimpleField name="code" type="{ty}"/></Schema>
+                <Placemark><ExtendedData><SchemaData schemaUrl="#s"><SimpleData name="code">007</SimpleData></SchemaData></ExtendedData>
+                <Point><coordinates>1,2</coordinates></Point></Placemark></Document></kml>"##
+            );
+            let layers = read("codes.kml", doc.as_bytes()).unwrap();
+            let ds = &layers[0].dataset;
+            let k = ds.fields.iter().position(|f| f.name == "code").unwrap();
+            assert_eq!(ds.fields[k].ty, FieldType::Text, "{ty:?}");
+            assert_eq!(ds.value(0, k), &Value::Text("007".into()), "{ty:?}");
+        }
     }
 
     #[test]

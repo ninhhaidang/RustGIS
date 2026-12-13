@@ -138,7 +138,7 @@ Z (height) or M (measure) values were not kept. RustGIS keeps x and y only.
 
 ### `dropped.unreadable-z` { #dropped.unreadable-z }
 
-A supplied height could not be read and was replaced with zero. This differs from a readable height dropped when keeping only XY coordinates.
+A supplied height on an entity could not be read and was replaced with zero. This differs from a readable height dropped when keeping only XY coordinates. An unreadable block or INSERT placement height is not replaced: the import stops and names the block.
 
 **Where you see it:** reading DXF.
 
@@ -349,6 +349,14 @@ without this code.
 A Shapefile had several spellings of a companion file and was read with just one of them.
 
 **What to do:** Keep only the intended companion file beside the Shapefile before reading it again.
+
+### `dropped.archived-sidecar` { #dropped.archived-sidecar }
+
+A file beside a GeoTIFF in a zip archive was not kept with the layer: its .aux.xml settings apply to this session only, or its world file or external overviews were not read.
+
+**Where you see it:** adding a GeoTIFF member of a zip archive (`layer` naming the member) that has an `.aux.xml`, a world file or an `.ovr` beside it in the archive.
+
+**What to do:** Unzip the archive and add the GeoTIFF by itself, with its .aux.xml or world file beside it (external .ovr overviews aren't read for any GeoTIFF).
 
 ### `dropped.recovery-commands` { #dropped.recovery-commands }
 
@@ -692,7 +700,7 @@ A line of sight read the ground at points more than a cell apart, because it rea
 
 **Where you see it:** a line of sight (`analysis.lineOfSight`, Exploratory 3D Analysis in the Workflows pane) 10,000 cells of its elevation raster long or more, counted along its longer axis on the grid as its points run, or one on a grid whose scale changes so much along it (Web Mercator toward a pole) that its 10,000 points are more than a cell apart where its cells are smallest, or one part of which has no place in the raster's coordinate system (read as hidden, the points along it unmeasured). The notice gives the spacing, or how many points were read.
 
-**What to do:** Check the target with a viewshed from the same observer (`analysis.viewshed`), which reads the ground a cell at a time along each ray. Splitting the line does not help: each part puts its observer on the ground where it starts. Where part of the line has no place in the raster's coordinate system, use an elevation raster whose coordinate system and extent cover the whole line.
+**What to do:** For a target on the ground (`targetHeight` 0), check it with a viewshed from the same observer (`analysis.viewshed`), which reads the ground a cell at a time along each ray; a viewshed sees only the ground, so it can't check a raised target. Splitting the line does not help: each part puts its observer on the ground where it starts. Where part of the line has no place in the raster's coordinate system, use an elevation raster whose coordinate system and extent cover the whole line.
 
 ### `approximated.overlay-share` { #approximated.overlay-share }
 
@@ -808,7 +816,7 @@ The file does not name its text encoding, or names one RustGIS does not read, so
 
 A DXF entity was placed using a fallback extrusion direction because the supplied Z component (group 230) could not be read.
 
-**Where you see it:** importing DXF circles or arcs with an unreadable extrusion Z. The extrusion direction determines how the circle or arc is placed; it is not the entity's elevation.
+**Where you see it:** importing DXF entities placed by their extrusion direction (circles, arcs, ellipses, 2D polylines, hatches, text, solids and block inserts) with an unreadable extrusion Z. The extrusion direction determines how the entity is placed; it is not its elevation.
 
 **What to do:** Correct the extrusion direction in the source drawing and import it again.
 

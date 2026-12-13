@@ -90,7 +90,7 @@ fn an_ovr_and_a_world_file_in_the_zip_are_named_not_read() {
         m.raster
             .lost
             .iter()
-            .filter(|n| n.loss == Some(LossCode::DroppedFeature) && n.text.contains(name))
+            .filter(|n| n.loss == Some(LossCode::DroppedArchivedSidecar) && n.text.contains(name))
             .map(|n| n.text.clone())
             .collect::<Vec<_>>()
     };
@@ -202,7 +202,7 @@ const WGS84: [u16; 12] = [1, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326];
 
 fn session_only(m: &rustgis_data::io::ZipGeoTiff, sidecar: &str) -> bool {
     let said = format!("{sidecar}: its settings apply to this session only; the project keeps the GeoTIFF as it is in the zip");
-    m.raster.lost.iter().any(|n| n.text.contains(&said))
+    m.raster.lost.iter().any(|n| n.text.contains(&said) && n.loss == Some(LossCode::DroppedArchivedSidecar))
 }
 
 #[test]

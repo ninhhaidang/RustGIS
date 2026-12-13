@@ -1043,6 +1043,15 @@ mod tests {
             assert_eq!(ds.fields[0].ty, FieldType::Date, "{serial}");
             assert_eq!(ds.value(0, 0).to_string(), "1954-10-04", "{serial}");
             assert_eq!(report.messages.iter().any(|n| n.loss == Some(crate::loss::LossCode::ChangedRounded)), rounded, "{serial}");
+            // The day changed, which is more than rounding to the microsecond.
+            if rounded {
+                let said: Vec<_> = report.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::ChangedRounded)).collect();
+                assert_eq!(
+                    said[0].as_str(),
+                    "1 date moved to the next day, as the time stored with it was a fraction of a microsecond before midnight and rounds up to it, in 'day'",
+                    "{serial}"
+                );
+            }
         }
     }
 

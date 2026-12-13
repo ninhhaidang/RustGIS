@@ -6222,7 +6222,8 @@ impl GroupedColumn {
 
 /// What a read says of a column [`grouped_column`] looked at, if anything.
 fn grouped_note(column: &str, verdict: &GroupedColumn) -> Option<crate::loss::Note> {
-    let column = crate::loss::shown(column);
+    // Quoted as a note about several columns quotes their names, a long one cut.
+    let column = quoted_value(column);
     let count = |n: usize| if n == 1 { "1 value".to_string() } else { format!("{n} values") };
     let text = match verdict {
         GroupedColumn::NotGrouped => return None,
@@ -6964,7 +6965,7 @@ pub fn read_zip_geotiff(zip_name: &str, bytes: &[u8], want: &str) -> Result<ZipG
         && (!pam.bands.is_empty() || pam.crs.is_some() || pam.transform.is_some())
     {
         raster.lost.push(crate::loss::Note::loss(
-            crate::loss::LossCode::DroppedFeature,
+            crate::loss::LossCode::DroppedArchivedSidecar,
             format!("{sidecar}: its settings apply to this session only; the project keeps the GeoTIFF as it is in the zip"),
         ));
     }
@@ -6974,7 +6975,7 @@ pub fn read_zip_geotiff(zip_name: &str, bytes: &[u8], want: &str) -> Result<ZipG
     if !world.is_empty() {
         let (are, them) = if world.len() == 1 { ("is", "it") } else { ("are", "them") };
         raster.lost.push(crate::loss::Note::loss(
-            crate::loss::LossCode::DroppedFeature,
+            crate::loss::LossCode::DroppedArchivedSidecar,
             format!("{} in the archive {are} not read; unzip it and add the GeoTIFF by itself to use {them}", names_said(&world)),
         ));
     }
@@ -6982,7 +6983,7 @@ pub fn read_zip_geotiff(zip_name: &str, bytes: &[u8], want: &str) -> Result<ZipG
     if !ovr.is_empty() {
         let (are, them) = if ovr.len() == 1 { ("is", "it") } else { ("are", "them") };
         raster.lost.push(crate::loss::Note::loss(
-            crate::loss::LossCode::DroppedFeature,
+            crate::loss::LossCode::DroppedArchivedSidecar,
             format!("{} in the archive {are} not read; external .tif.ovr overviews aren't read for a GeoTIFF added by itself either, so unzipping won't use {them}", names_said(&ovr)),
         ));
     }
