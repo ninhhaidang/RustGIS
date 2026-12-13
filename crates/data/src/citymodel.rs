@@ -1101,23 +1101,34 @@ fn listed(names: &BTreeSet<String>) -> String {
 
 /// One notice per kind, with a count.
 pub(crate) fn messages(c: &Counts) -> Vec<crate::loss::Note> {
+    use crate::loss::{LossCode as L, Note};
     let mut out = Vec::new();
-    let mut say = |n: usize, text: String| {
+    // Each a loss with its code, so --strict, Python and MCP see it; `None` for what isn't one.
+    let mut say = |n: usize, code: Option<L>, text: String| {
         if n > 0 {
-            out.push(text.into());
+            out.push(match code {
+                Some(code) => Note::loss(code, text),
+                None => text.into(),
+            });
         }
     };
-    say(c.skipped, format!("{} city objects couldn't be read and are left out", c.skipped));
+    say(c.skipped, Some(L::DroppedFeature), format!("{} city objects couldn't be read and are left out", c.skipped));
     say(
         c.footprints,
+        Some(L::ApproximatedMultipatch),
         format!(
             "{} 3D city objects are drawn as their footprints, with their lowest and highest Z in z_min and z_max, the difference in height, and in base_height how far their lowest point is above the lowest point of the topmost object they are part of (0 for that object)",
             c.footprints
         ),
     );
-    say(c.wall_hulls, format!("{} city objects with no faces seen from above are drawn as the outline of their points", c.wall_hulls));
+    say(
+        c.wall_hulls,
+        Some(L::ApproximatedMultipatch),
+        format!("{} city objects with no faces seen from above are drawn as the outline of their points", c.wall_hulls),
+    );
     say(
         c.unmerged,
+        Some(L::ApproximatedMultipatch),
         if cfg!(target_arch = "wasm32") {
             format!("{} city objects are drawn as the outline of their points (the desktop app draws their footprints)", c.unmerged)
         } else {
@@ -1126,6 +1137,7 @@ pub(crate) fn messages(c: &Counts) -> Vec<crate::loss::Note> {
     );
     say(
         c.capped,
+        Some(L::ApproximatedMultipatch),
         format!(
             "{} city objects have a geometry of more than {MAX_FACES} faces, past which faces aren't merged: they are drawn as the outline of their points",
             c.capped
@@ -1133,6 +1145,7 @@ pub(crate) fn messages(c: &Counts) -> Vec<crate::loss::Note> {
     );
     say(
         c.no_footprint,
+        Some(L::DroppedGeometry),
         format!(
             "{} city objects have a shape that can't be drawn (a footprint whose points don't outline an area, fewer than three or all on one line, or points whose X or Y isn't a finite number or is too large): the shape is kept without geometry",
             c.no_footprint
@@ -1140,6 +1153,7 @@ pub(crate) fn messages(c: &Counts) -> Vec<crate::loss::Note> {
     );
     say(
         c.unusable_passed,
+        Some(L::DroppedGeometry),
         format!(
             "{} city objects have a geometry whose X or Y can't be drawn (not a finite number, or too large), left out: they are drawn from another of their geometries or levels of detail",
             c.unusable_passed
@@ -1147,37 +1161,50 @@ pub(crate) fn messages(c: &Counts) -> Vec<crate::loss::Note> {
     );
     say(
         c.unusable_lost,
+        Some(L::DroppedGeometry),
         format!(
             "{} city objects have a line whose X or Y can't be drawn (not a finite number, or too large), left out: what is kept of their lines draws nothing",
             c.unusable_lost
         ),
     );
-    say(c.no_geometry, format!("{} city objects have no geometry of their own: they are kept without geometry", c.no_geometry));
+    say(c.no_geometry, None, format!("{} city objects have no geometry of their own: they are kept without geometry", c.no_geometry));
     say(
         c.bad_geometries,
+        Some(L::DroppedGeometry),
         format!("{} geometries of city objects have vertex indexes that can't be read and are left out", c.bad_geometries),
     );
-    say(c.bad_attributes, format!("{} city objects have attributes that aren't names and values, which are left out", c.bad_attributes));
-    say(c.addresses, format!("the addresses of {} city objects are left out", c.addresses));
-    say(c.dropped_rings, format!("{} rings with fewer than three different points are left out", c.dropped_rings));
+    say(
+        c.bad_attributes,
+        Some(L::DroppedValue),
+        format!("{} city objects have attributes that aren't names and values, which are left out", c.bad_attributes),
+    );
+    say(c.addresses, Some(L::DroppedValue), format!("the addresses of {} city objects are left out", c.addresses));
+    say(c.dropped_rings, Some(L::DroppedRing), format!("{} rings with fewer than three different points are left out", c.dropped_rings));
     say(
         c.instances,
+        Some(L::ApproximatedMultipatch),
         format!(
             "{} geometry instances are drawn as a point at their reference point, with no height: their shape isn't placed (its template or prototype is missing, in another file, can't be read or draws nothing; its matrix is missing or can't be read; its placed point isn't a finite number; or placing every instance would cost many times the file)",
             c.instances
         ),
     );
-    say(c.nested_instances, format!("{} implicit geometries inside a prototype aren't placed", c.nested_instances));
-    say(c.tin_reliefs, format!("{} TINRelief objects aren't drawn and are left out", c.tin_reliefs));
+    say(
+        c.nested_instances,
+        Some(L::DroppedGeometry),
+        format!("{} implicit geometries inside a prototype aren't placed", c.nested_instances),
+    );
+    say(c.tin_reliefs, Some(L::DroppedFeature), format!("{} TINRelief objects aren't drawn and are left out", c.tin_reliefs));
     if let Some(note) = c.beyond.clone() {
-        say(1, note);
+        say(1, None, note);
     }
     say(
         c.bad_heights,
+        Some(L::DroppedValue),
         format!("{} city objects have heights that aren't finite numbers, which z_min, z_max and height leave out", c.bad_heights),
     );
     say(
         c.height_overflows,
+        Some(L::DroppedValue),
         format!(
             "{} city objects have Z values too far apart for their difference to be a number: their height or base_height is left empty",
             c.height_overflows
@@ -1185,6 +1212,7 @@ pub(crate) fn messages(c: &Counts) -> Vec<crate::loss::Note> {
     );
     say(
         c.parent_rounds,
+        Some(L::ApproximatedMultipatch),
         format!(
             "parent chains go deeper than {} levels: the heights of some parents don't take in all their descendants'",
             c.parent_rounds
@@ -1192,6 +1220,7 @@ pub(crate) fn messages(c: &Counts) -> Vec<crate::loss::Note> {
     );
     say(
         c.ground_rounds,
+        Some(L::ApproximatedMultipatch),
         format!(
             "parent chains go deeper than {} levels: some parts' base_height is measured from a parent, not from the topmost object they are part of",
             c.ground_rounds
@@ -1199,24 +1228,28 @@ pub(crate) fn messages(c: &Counts) -> Vec<crate::loss::Note> {
     );
     say(
         c.unknown_parents,
+        Some(L::ApproximatedMultipatch),
         format!(
             "{} city objects name a parent that isn't in the file or couldn't be read: their base_height leaves it out",
             c.unknown_parents
         ),
     );
-    // The one coded note: a loss, as the places are kept but don't draw.
+    // A loss, as the places are kept but don't draw.
     out.extend(c.crs.and_then(|crs| crate::io::kept_unplaced_note("city objects", c.unconverted, c.all_unconverted, crs)));
     if !c.unknown.is_empty() {
-        out.push(format!("geometries of unknown types are left out: {}", listed(&c.unknown)).into());
+        out.push(Note::loss(L::DroppedGeometry, format!("geometries of unknown types are left out: {}", listed(&c.unknown))));
     }
     if !c.renamed.is_empty() {
-        out.push(format!("attributes renamed with a number, as these fields are the reader's own: {}", listed(&c.renamed)).into());
+        out.push(Note::loss(
+            L::ChangedFieldName,
+            format!("attributes renamed with a number, as these fields are the reader's own: {}", listed(&c.renamed)),
+        ));
     }
     if !c.cased.is_empty() {
-        out.push(
-            format!("attributes renamed with a number, as another of their layer has the same name in another case: {}", listed(&c.cased))
-                .into(),
-        );
+        out.push(Note::loss(
+            L::ChangedFieldName,
+            format!("attributes renamed with a number, as another of their layer has the same name in another case: {}", listed(&c.cased)),
+        ));
     }
     out
 }

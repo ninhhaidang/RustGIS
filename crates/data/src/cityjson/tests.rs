@@ -892,12 +892,14 @@ fn setting_grounds_is_bounded() {
     let mut cycle = vec![built("a", Some("b"), Some((1.0, 2.0))), built("b", Some("a"), Some((0.0, 1.0)))];
     assert_eq!(set_grounds(&mut cycle, MAX_PARENT_VISITS), None);
     assert_eq!((cycle[0].ground, cycle[1].ground), (Some(0.0), Some(0.0)));
-    let said = |c: &Counts| messages(c).into_iter().filter(|m| m.contains("base_height is measured")).collect::<Vec<_>>();
+    let said = |c: &Counts| messages(c).into_iter().filter(|m| m.text.contains("base_height is measured")).collect::<Vec<_>>();
+    let notes = said(&Counts { ground_rounds: 3, ..Counts::default() });
     assert_eq!(
-        said(&Counts { ground_rounds: 3, ..Counts::default() }),
-        [
-            "parent chains go deeper than 3 levels: some parts' base_height is measured from a parent, not from the topmost object they are part of"
-        ]
+        notes.iter().map(|n| (n.text.as_str(), n.loss)).collect::<Vec<_>>(),
+        [(
+            "parent chains go deeper than 3 levels: some parts' base_height is measured from a parent, not from the topmost object they are part of",
+            Some(crate::loss::LossCode::ApproximatedMultipatch)
+        )]
     );
     assert!(said(&Counts::default()).is_empty(), "grounds that settled say nothing");
 }
@@ -1812,4 +1814,28 @@ fn a_building_of_parts_stands_in_them() {
     );
     let out = read("m.city.json", &installed, None).unwrap();
     assert!(stands_in(&out, "m Building"), "an installation isn't a part");
+}
+
+/// What a read leaves out or draws otherwise is said as a loss with its code, so `--strict`,
+/// Python and MCP see it; a clean model says nothing (`a_flat_model_gives_no_notice`).
+#[test]
+fn the_losses_of_a_read_carry_their_codes() {
+    use crate::loss::LossCode;
+    let bytes = doc(
+        box_vertices(),
+        json!({
+            "b": {"type": "Building", "attributes": {"id": "own"},
+                "geometry": [{"type": "Solid", "lod": "2", "boundaries": [[[[0, 3, 2, 1]], [[4, 5, 6, 7]], [[0, 1, 0]]]]}]},
+            "tree": {"type": "SolitaryVegetationObject", "geometry": [
+                {"type": "GeometryInstance", "template": 0, "boundaries": [4], "transformationMatrix": []}]},
+            "ground": {"type": "TINRelief", "geometry": [{"type": "CompositeSurface", "lod": "1", "boundaries": [[[0, 1, 2]]]}]},
+        }),
+    );
+    let out = read("m.city.json", &bytes, None).unwrap();
+    let coded = |text: &str| out.iter().flat_map(|(_, r)| r.messages.iter()).find(|m| m.text.contains(text)).and_then(|m| m.loss);
+    assert_eq!(coded("rings with fewer than three"), Some(LossCode::DroppedRing), "{:?}", messages_of(&out));
+    assert_eq!(coded("drawn as their footprints"), Some(LossCode::ApproximatedMultipatch));
+    assert_eq!(coded("geometry instances are drawn as a point"), Some(LossCode::ApproximatedMultipatch));
+    assert_eq!(coded("TINRelief objects aren't drawn"), Some(LossCode::DroppedFeature));
+    assert_eq!(coded("attributes renamed with a number"), Some(LossCode::ChangedFieldName));
 }

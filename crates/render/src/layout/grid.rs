@@ -89,6 +89,19 @@ pub(crate) fn measured_lines(
     comma: bool,
     lines: &mut Vec<(Vec<Coord>, String, bool)>,
 ) {
+    measured_lines_saying(g, tr, lonlats, comma, lines, true);
+}
+
+/// [`measured_lines`], saying a step it widens when `say` (a step the code picked itself, as the
+/// map view's, is no step asked).
+pub(crate) fn measured_lines_saying(
+    g: &Grid,
+    tr: &rustgis_data::raster::Transformer,
+    lonlats: &[Coord],
+    comma: bool,
+    lines: &mut Vec<(Vec<Coord>, String, bool)>,
+    say: bool,
+) {
     let mut ext = Extent::EMPTY;
     for c in lonlats.iter().filter_map(|c| tr.from_lonlat(*c)) {
         ext.expand(c);
@@ -108,12 +121,23 @@ pub(crate) fn measured_lines(
     };
     // A step too fine for the frame (a 1 m grid over a country) is widened, not drawn as a blur.
     let widen = |step: f64| if span / step > MAX_MEASURED_LINES { nice_step(span * 8.0 / WIDENED_LINES, step) } else { step };
+    let asked = step;
     let step = widen(step);
     // The northings keep the same step unless a Y step is given.
-    let step_y = match g.step_y.filter(|_| !g.mgrs).map(|y| y.clamp(0.0, rustgis_map::layout::MAX_MEASURED_STEP)) {
+    let asked_y = g.step_y.filter(|_| !g.mgrs).map(|y| y.clamp(0.0, rustgis_map::layout::MAX_MEASURED_STEP));
+    let step_y = match asked_y {
         Some(y) if y > 0.0 => widen(y.max(rustgis_map::layout::MIN_MEASURED_STEP)),
         _ => step,
     };
+    // Said of a step asked for, not of one picked for the frame (`step` 0).
+    if say && given > 0.0 && step > asked {
+        crate::approximations::measured_step_widened(asked, step, MAX_MEASURED_LINES as usize, false);
+    }
+    if let Some(y) = asked_y.filter(|y| say && *y > 0.0).map(|y| y.max(rustgis_map::layout::MIN_MEASURED_STEP))
+        && step_y > y
+    {
+        crate::approximations::measured_step_widened(y, step_y, MAX_MEASURED_LINES as usize, true);
+    }
     let pad = span * 0.02;
     let (x0, x1, y0, y1) = (ext.min_x - pad, ext.max_x + pad, ext.min_y - pad, ext.max_y + pad);
     let back = |x: f64, y: f64| tr.to_lonlat(Coord::new(x, y));

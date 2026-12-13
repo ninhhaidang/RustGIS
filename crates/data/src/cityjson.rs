@@ -241,7 +241,8 @@ fn named_system(metadata: Option<&Json>) -> Option<&str> {
 }
 
 /// What a file's appearance holds, which isn't read: a notice, or nothing for one that holds nothing.
-fn appearance_note(raw: &RawValue) -> Option<String> {
+fn appearance_note(raw: &RawValue) -> Option<crate::loss::Note> {
+    use crate::loss::{LossCode, Note};
     #[derive(Deserialize)]
     struct Appearance {
         #[serde(default)]
@@ -250,11 +251,15 @@ fn appearance_note(raw: &RawValue) -> Option<String> {
         textures: Vec<IgnoredAny>,
     }
     let Ok(held) = serde_json::from_str::<Appearance>(raw.get()) else {
-        return Some("the file's appearance isn't read".to_string());
+        return Some(Note::loss(LossCode::DroppedValue, "the file's appearance isn't read"));
     };
     let (materials, textures) = (held.materials.len(), held.textures.len());
-    (materials + textures > 0)
-        .then(|| format!("the file's appearance isn't read: {materials} materials and {textures} textures are left out"))
+    (materials + textures > 0).then(|| {
+        Note::loss(
+            LossCode::DroppedValue,
+            format!("the file's appearance isn't read: {materials} materials and {textures} textures are left out"),
+        )
+    })
 }
 
 /// The name a layer's type goes by: an extension's as written, but `+GenericCityObject` (1.1) and

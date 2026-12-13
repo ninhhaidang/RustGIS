@@ -398,8 +398,8 @@ loss_codes! {
     ChangedGridStep => (
         "changed.grid-step",
         Changed,
-        "A map frame's graticule was drawn at a wider step than asked, because its step was too fine for the frame: it would have taken more than about 200 lines (400 across, for a step across of its own).",
-        "Give the graticule a larger step, or draw it over a smaller frame, to keep the step asked.",
+        "A map frame's graticule or measured grid was drawn at a wider step than asked, because its step was too fine for the frame: it would have taken more than about 200 lines (400 across, for a graticule's step across of its own), or 100 lines each way for a measured grid.",
+        "Give the grid a larger step, or draw it over a smaller frame, to keep the step asked.",
     ),
     ChangedFrameShape => (
         "changed.frame-shape",

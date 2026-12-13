@@ -129,3 +129,40 @@ fn a_step_that_draws_all_its_lines_is_not_widened() {
     assert!(over(&Grid { step: 1.0, ..Grid::default() }, tall).2.is_some_and(|s| s > 1.0));
     crate::approximations::take();
 }
+
+#[test]
+fn a_measured_step_too_fine_for_its_frame_is_said_as_widened() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_map::layout::GridKind;
+    // About 3 km across Winterthur in UTM 32N: 1 m would take some 3,000 lines each way.
+    let tr = rustgis_data::raster::Crs::parse("EPSG:25832").unwrap().transformer().unwrap();
+    let frame: Vec<Coord> = [(8.71, 47.49), (8.75, 47.49), (8.75, 47.51), (8.71, 47.51)].iter().map(|&(x, y)| Coord::new(x, y)).collect();
+    let utm = Grid { kind: GridKind::Measured, crs: Some("EPSG:25832".into()), ..Grid::default() };
+    let draw = |g: &Grid| measured_lines(g, &tr, &frame, false, &mut Vec::new());
+    crate::approximations::take();
+    // A step that fits, and one picked for the frame, say nothing.
+    draw(&Grid { step: 500.0, ..utm.clone() });
+    draw(&Grid { step: 0.0, ..utm.clone() });
+    draw(&Grid { step: 500.0, step_y: Some(1000.0), ..utm.clone() });
+    assert!(crate::approximations::take().is_empty(), "steps that fit say nothing");
+    // A step too fine is widened and said; so is a step across of its own.
+    for (g, text) in [
+        (Grid { step: 1.0, ..utm.clone() }, "measured grid's step of 1 is too fine"),
+        (Grid { step: 500.0, step_y: Some(1.0), ..utm.clone() }, "measured grid's step across of 1 is too fine"),
+    ] {
+        draw(&g);
+        let said = crate::approximations::take();
+        assert_eq!(said.len(), 1, "{g:?}: {said:?}");
+        assert_eq!(said[0].loss, Some(LossCode::ChangedGridStep));
+        assert!(said[0].text.contains(text), "{}", said[0].text);
+    }
+    // Both ways too fine at once: each is said.
+    draw(&Grid { step: 1.0, step_y: Some(2.0), ..utm.clone() });
+    let said = crate::approximations::take();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().any(|n| n.text.contains("step of 1 is too fine")), "{said:?}");
+    assert!(said.iter().any(|n| n.text.contains("step across of 2 is too fine")), "{said:?}");
+    // The map view's grid picks its own step and says nothing.
+    measured_lines_saying(&Grid { step: 1.0, ..utm }, &tr, &frame, false, &mut Vec::new(), false);
+    assert!(crate::approximations::take().is_empty());
+}

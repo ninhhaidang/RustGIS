@@ -328,8 +328,16 @@ fn finish(out: Dataset, skipped: usize, tool: &str) -> Result<ToolResult, String
     if skipped > 0 && out.features.is_empty() {
         return Err(format!("{tool}: no usable output; skipped {skipped} empty or degenerate features/parts"));
     }
-    let messages = if skipped == 0 { vec![] } else { vec![format!("{tool}: skipped {skipped} empty or degenerate features/parts")] };
-    Ok(ToolResult { losses: Vec::new(), output: Output::Layer(out), messages })
+    // A loss with its code, so --strict, Python and MCP see it.
+    let losses = if skipped == 0 {
+        Vec::new()
+    } else {
+        vec![rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::DroppedGeometry,
+            text: format!("{tool}: skipped {skipped} empty or degenerate features/parts"),
+        }]
+    };
+    Ok(ToolResult { losses, output: Output::Layer(out), messages: Vec::new() })
 }
 
 /// Hashes exact coordinates, normalizing signed zero to match coordinate equality.

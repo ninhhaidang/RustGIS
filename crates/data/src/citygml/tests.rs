@@ -809,6 +809,12 @@ fn what_isnt_read_is_said() {
     ] {
         assert!(says(&out, text), "{text}: {:?}", messages_of(&out));
     }
+    // Each a loss with its code, so --strict, Python and MCP see it.
+    use crate::loss::LossCode;
+    let coded = |text: &str| out.iter().flat_map(|(_, r)| r.messages.iter()).find(|m| m.text.contains(text)).and_then(|m| m.loss);
+    assert_eq!(coded("appearances (textures and materials) aren't read"), Some(LossCode::DroppedValue));
+    assert_eq!(coded("terrain intersection curves"), Some(LossCode::DroppedGeometry));
+    assert_eq!(coded("have coordinates that can't be read"), Some(LossCode::DroppedGeometry));
     let point = layer(&out, "model CityFurniture");
     assert_eq!(point.features[0].geometry, Some(Geometry::Point(crate::Coord::new(1.0, 2.0))));
     assert_eq!(value(point, 0, "z_max"), Value::Null, "an instance's height is its template's");

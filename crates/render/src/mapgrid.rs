@@ -15,7 +15,7 @@ use rustgis_map::graticule::GraticuleType;
 use rustgis_map::layout::{Grid, GridKind};
 
 use crate::View;
-use crate::layout::{measured_crs, measured_lines, nice_step};
+use crate::layout::{measured_crs, measured_lines_saying, nice_step};
 
 /// The latitude bands, south to north (C to X, without I and O).
 const BANDS: &str = "CDEFGHJKLMNPQRSTUVWX";
@@ -134,7 +134,7 @@ fn measured(map: &Map, center: Coord, shown: &[Coord], around: &[Coord]) -> Vec<
     let Some(tr) = measured_crs(&g, map, center).and_then(|c| c.transformer().ok()) else { return Vec::new() };
     let Some(step) = step_over(&tr, shown) else { return Vec::new() };
     let mut lines = Vec::new();
-    measured_lines(&Grid { step, ..g }, &tr, around, false, &mut lines);
+    measured_lines_saying(&Grid { step, ..g }, &tr, around, false, &mut lines, false);
     lines.into_iter().map(|(pts, _, _)| pts).filter(|l| l.len() >= 2).collect()
 }
 
@@ -241,7 +241,7 @@ fn zones(center: Coord, shown: &[Coord], around: &[Coord], mgrs: bool) -> GridLi
         let frame = frame_of(&part);
         let g = Grid { kind: GridKind::Measured, step, labels: false, ..Grid::default() };
         let mut zone_lines = Vec::new();
-        measured_lines(&g, &tr, &frame, false, &mut zone_lines);
+        measured_lines_saying(&g, &tr, &frame, false, &mut zone_lines, false);
         for (pts, _, easting) in zone_lines {
             // An MGRS line at a whole 100 km (its first point's easting or northing) bounds squares.
             let value = pts.first().and_then(|c| tr.from_lonlat(*c)).map(|p| if easting { p.x } else { p.y });

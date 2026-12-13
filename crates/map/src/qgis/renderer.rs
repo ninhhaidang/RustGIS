@@ -1280,6 +1280,8 @@ fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &Sym
     let mut other: Option<Converted> = None;
     let mut other_label: Option<String> = None;
     let mut simple = !drawn.is_empty() && !drawn.iter().any(|l| l.scaled());
+    // Values past the classes kept (one rule can pick many: `"f" IN (…)`), said below.
+    let mut past = 0usize;
     for rule in drawn.iter().filter(|_| simple) {
         let label = rule.node.attribute("label").map(str::to_string);
         if !rule.else_of.is_empty() {
@@ -1300,10 +1302,16 @@ fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &Sym
             Some([(f, values)]) if field.as_ref().is_none_or(|g| g.eq_ignore_ascii_case(f)) => {
                 field = Some(f.clone());
                 // (A rule past the classes kept isn't read: its symbol would count where it draws none.)
-                let Some(c) = (classes.len() < MAX_CLASSES).then(|| sym(rule.node.attribute("symbol"), report)).flatten() else { continue };
+                if classes.len() >= MAX_CLASSES {
+                    past += values.len();
+                    continue;
+                }
+                let Some(c) = sym(rule.node.attribute("symbol"), report) else { continue };
                 for v in values {
                     if classes.len() < MAX_CLASSES {
                         classes.push((v.clone(), c.clone(), label.clone()));
+                    } else {
+                        past += 1;
                     }
                 }
             }
@@ -1314,6 +1322,14 @@ fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &Sym
         }
     }
     if simple && let Some(field) = field {
+        if past > 0 {
+            report.lost(
+                layer,
+                NoteKind::Skipped,
+                LossCode::DroppedOverLimit,
+                format!("{past} rule values past the first {MAX_CLASSES} classes"),
+            );
+        }
         unique(style, field, None, classes, other.as_ref(), other_label);
         return;
     }

@@ -538,11 +538,11 @@ A number or time was rounded to what the format or the field holds.
 
 ### `changed.grid-step` { #changed.grid-step }
 
-A map frame's graticule was drawn at a wider step than asked, because its step was too fine for the frame: it would have taken more than about 200 lines (400 across, for a step across of its own).
+A map frame's graticule or measured grid was drawn at a wider step than asked, because its step was too fine for the frame: it would have taken more than about 200 lines (400 across, for a graticule's step across of its own), or 100 lines each way for a measured grid.
 
-**Where you see it:** drawing or exporting a layout whose map frame has a graticule with a fine **Interval** (`step`, or `stepY`) over a large extent.
+**Where you see it:** drawing or exporting a layout whose map frame has a graticule or measured grid with a fine **Interval** (`step`, or `stepY`) over a large extent.
 
-**What to do:** Give the graticule a larger step, or draw it over a smaller frame, to keep the step asked.
+**What to do:** Give the grid a larger step, or draw it over a smaller frame, to keep the step asked.
 
 ### `changed.frame-shape` { #changed.frame-shape }
 

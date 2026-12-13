@@ -1254,20 +1254,27 @@ impl Said {
     }
 
     /// The notices, and whether the file ends inside a member.
-    fn notes(&self, cut: bool) -> Vec<String> {
+    fn notes(&self, cut: bool) -> Vec<crate::loss::Note> {
+        use crate::loss::{LossCode as L, Note};
         let mut out = Vec::new();
         if cut {
-            out.push(
-                "the file ends before its city model closes, as if cut short: any city object from the cut on is left out".to_string(),
-            );
+            out.push(Note::loss(
+                L::DroppedFeature,
+                "the file ends before its city model closes, as if cut short: any city object from the cut on is left out",
+            ));
         }
-        let mut say = |n: usize, text: String| {
+        // Each loss with its code, so --strict, Python and MCP see it; `None` for what isn't one.
+        let mut say = |n: usize, code: Option<L>, text: String| {
             if n > 0 {
-                out.push(text);
+                out.push(match code {
+                    Some(code) => Note::loss(code, text),
+                    None => text.into(),
+                });
             }
         };
         say(
             self.bad_coordinates,
+            Some(L::DroppedGeometry),
             format!(
                 "{} geometries of city objects have coordinates that can't be read (not numbers, or not as many as their dimension asks for) or lack a part they need, and are left out",
                 self.bad_coordinates
@@ -1275,6 +1282,7 @@ impl Said {
         );
         say(
             self.links,
+            Some(L::DroppedGeometry),
             format!(
                 "{} geometries or objects are given only by a link to another element (xlink:href), which isn't followed: they are left out, and what they point to is drawn only where it is written out",
                 self.links
@@ -1282,6 +1290,7 @@ impl Said {
         );
         say(
             self.not_geometry_links,
+            Some(L::DroppedGeometry),
             format!(
                 "{} links (xlink:href) where a geometry belongs point to an element that isn't a geometry, or to a geometry where nothing is drawn (a terrain intersection, an appearance) or that only an implicit geometry places, and are left out",
                 self.not_geometry_links
@@ -1289,6 +1298,7 @@ impl Said {
         );
         say(
             self.links_past_limit,
+            Some(L::DroppedOverLimit),
             format!(
                 "{} links (xlink:href) to geometries aren't followed, as they would read their city object member, or the file, over many times: what they point to is left out where they stand",
                 self.links_past_limit
@@ -1296,6 +1306,7 @@ impl Said {
         );
         say(
             self.anonymous,
+            None,
             format!(
                 "{} city objects have no gml:id: their parts are kept without a parent, and their heights don't take in their parts'",
                 self.anonymous
@@ -1303,10 +1314,12 @@ impl Said {
         );
         say(
             self.repeated_ids,
+            None,
             format!("{} city objects have a gml:id another object has too: their parts' heights go to only one of them", self.repeated_ids),
         );
         say(
             self.repeated_geometry_ids,
+            None,
             format!(
                 "{} geometries have a gml:id an earlier element of the file has too: a link to that id reads the one in its city object member, or else the first",
                 self.repeated_geometry_ids
@@ -1314,31 +1327,48 @@ impl Said {
         );
         say(
             self.object_links,
+            None,
             format!(
                 "{} links between city objects (consistsOfBuildingPart, buildingPart, bridgePart, tunnelPart, groupMember, a group's parent) name no other city object of the file, or are made by one with no gml:id: the link is kept as an attribute, but no parent is",
                 self.object_links
             ),
         );
-        say(self.group_roles, format!("{} members of groups (groupMember) have a role in their group, which isn't kept", self.group_roles));
+        say(
+            self.group_roles,
+            Some(L::DroppedValue),
+            format!("{} members of groups (groupMember) have a role in their group, which isn't kept", self.group_roles),
+        );
         say(
             self.object_relations,
+            Some(L::DroppedValue),
             format!("{} relations between city objects (CityObjectRelation) aren't read and are left out", self.object_relations),
         );
         say(
             self.versions,
+            Some(L::DroppedFeature),
             format!("the file's versions (versionMember, versionTransitionMember) aren't read: {} are left out", self.versions),
         );
         say(
             self.terrain_intersections,
+            Some(L::DroppedGeometry),
             format!(
                 "{} terrain intersection curves (where objects meet the ground) aren't read and are left out",
                 self.terrain_intersections
             ),
         );
-        say(self.appearances, format!("the file's appearances (textures and materials) aren't read: {} are left out", self.appearances));
-        say(self.curved, format!("{} curves have arcs or splines, read as straight lines through their points", self.curved));
+        say(
+            self.appearances,
+            Some(L::DroppedValue),
+            format!("the file's appearances (textures and materials) aren't read: {} are left out", self.appearances),
+        );
+        say(
+            self.curved,
+            Some(L::ApproximatedCurve),
+            format!("{} curves have arcs or splines, read as straight lines through their points", self.curved),
+        );
         say(
             self.multi_position_points,
+            Some(L::DroppedGeometry),
             format!(
                 "{} gml:Points give more than one position, but a GML Point holds one: only the first is read",
                 self.multi_position_points
@@ -1346,10 +1376,12 @@ impl Said {
         );
         say(
             self.not_objects,
+            Some(L::DroppedFeature),
             format!("{} nested features with no gml:id and no geometry, beside city objects, are left out", self.not_objects),
         );
         say(
             self.code_spaces,
+            Some(L::DroppedValue),
             format!(
                 "{} values name the code list they are taken from (codeSpace), which isn't kept: the code is kept on its own",
                 self.code_spaces
@@ -1357,6 +1389,7 @@ impl Said {
         );
         say(
             self.set_code_spaces,
+            Some(L::DroppedValue),
             format!(
                 "{} sets of generic attributes (genericAttributeSet) name a code list (codeSpace), which isn't kept",
                 self.set_code_spaces
@@ -1364,6 +1397,7 @@ impl Said {
         );
         say(
             self.value_attributes,
+            Some(L::DroppedValue),
             format!(
                 "{} values have attributes other than their unit (uom) or code list (codeSpace), such as a language (xml:lang), which aren't kept: the value is kept on its own",
                 self.value_attributes
@@ -1371,6 +1405,7 @@ impl Said {
         );
         say(
             self.unnamed_generic,
+            Some(L::DroppedValue),
             format!(
                 "{} generic attributes (genericAttribute, or a member of a genericAttributeSet) have no name, and are left out",
                 self.unnamed_generic
@@ -1378,6 +1413,7 @@ impl Said {
         );
         say(
             self.not_features,
+            Some(L::DroppedFeature),
             format!(
                 "{} elements in city object members aren't city objects (a gml:name, a property where a feature belongs), and are left out",
                 self.not_features
@@ -1385,6 +1421,7 @@ impl Said {
         );
         say(
             self.surface_properties,
+            Some(L::DroppedValue),
             format!(
                 "{} thematic surfaces or openings (walls, roofs, windows, doors) have properties of their own (a name, generic attributes), which aren't kept: their faces are kept as their object's",
                 self.surface_properties

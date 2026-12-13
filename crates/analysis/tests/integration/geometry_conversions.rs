@@ -47,7 +47,7 @@ fn polygon_boundaries_keep_holes_parts_attributes_and_close_open_rings() {
     l.ds.zm_dropped = true;
     l.ds.push_next(Some(Geometry::Polygon(vec![vec![outer.clone(), hole.clone()], vec![outer.clone()]])), vec![Value::Text("keep".into())]);
     let r = run("polygonToLine", &l);
-    assert!(r.messages.is_empty());
+    assert!(r.messages.is_empty() && r.losses.is_empty());
     let ds = dataset(r);
     let mut closed = hole;
     closed.push(Coord::new(1., 1.));
@@ -67,7 +67,7 @@ fn split_honors_selection_parts_repeated_vertices_and_original_coordinates() {
     line(&mut l, &[&[2., 3., 3.], &[8., 9.]], "selected");
     l.selected = vec![1, usize::MAX];
     let r = run("splitLineAtVertices", &l);
-    assert!(r.messages.is_empty());
+    assert!(r.messages.is_empty() && r.losses.is_empty());
     let ds = dataset(r);
     assert_eq!(ds.features.len(), 3);
     for (f, xs) in ds.features.iter().zip([[2., 3.], [3., 3.], [8., 9.]]) {
@@ -89,7 +89,7 @@ fn conversions_pad_sparse_attributes_and_reject_values_without_fields() {
             rows[0].attrs.clear();
         });
         let r = run(tool, &l);
-        assert!(r.messages.is_empty());
+        assert!(r.messages.is_empty() && r.losses.is_empty());
         let ds = dataset(r);
         assert!(!ds.features.is_empty());
         assert!(ds.features.iter().all(|f| f.attrs == vec![Value::Null]));
@@ -107,7 +107,7 @@ fn envelopes_bound_all_parts_and_report_zero_area_and_missing_geometries() {
     let mut l = layer(GeometryType::Point);
     l.ds.push_next(Some(Geometry::MultiPoint(vec![Coord::new(-3., 86.), Coord::new(7., 89.)])), vec![]);
     let r = run("featureEnvelopeToPolygon", &l);
-    assert!(r.messages.is_empty());
+    assert!(r.messages.is_empty() && r.losses.is_empty());
     let ds = dataset(r);
     assert_eq!(
         ds.features[0].geometry,
@@ -122,8 +122,10 @@ fn envelopes_bound_all_parts_and_report_zero_area_and_missing_geometries() {
     l.ds.push_next(Some(Geometry::Point(Coord::new(1., 2.))), vec![]);
     l.ds.push_next(None, vec![]);
     let r = run("featureEnvelopeToPolygon", &l);
-    assert_eq!(r.messages.len(), 1);
-    assert!(r.messages[0].contains("skipped 2"));
+    assert!(r.messages.is_empty());
+    assert_eq!(r.losses.len(), 1);
+    assert_eq!(r.losses[0].code, rustgis_data::loss::LossCode::DroppedGeometry);
+    assert!(r.losses[0].text.contains("skipped 2"));
     l.selected = vec![1, 2];
     assert!(rustgis_analysis::run("featureEnvelopeToPolygon", &l, &json!({"input":"input"})).is_err());
 }
@@ -135,7 +137,7 @@ fn unsplit_walks_reversed_out_of_order_chains_and_cycles_once() {
     line(&mut l, &[&[3., 2.]], "road");
     line(&mut l, &[&[10., 11.], &[12., 11.], &[12., 10.]], "loop");
     let r = run("unsplitLine", &l);
-    assert!(r.messages.is_empty());
+    assert!(r.messages.is_empty() && r.losses.is_empty());
     let ds = dataset(r);
     assert_eq!(ds.features.len(), 2);
     assert_eq!(ds.features[0].geometry, Some(Geometry::Line(vec![coords(&[1., 2., 3., 4.])])));
@@ -156,7 +158,7 @@ fn unsplit_joins_sparse_and_explicit_null_attributes_and_keeps_disjoint_text() {
         rows[0].attrs.pop();
     });
     let r = run("unsplitLine", &l);
-    assert!(r.messages.is_empty());
+    assert!(r.messages.is_empty() && r.losses.is_empty());
     let ds = dataset(r);
     assert_eq!(ds.features.len(), 2);
     assert_eq!(ds.features[0].geometry, Some(Geometry::Line(vec![coords(&[0., 1., 2.])])));
@@ -185,8 +187,10 @@ fn empty_parts_are_counted_nonfinite_and_wrong_types_are_errors() {
         line(&mut l, &[&[0., 1.], &[], &[3.]], "keep");
         l.ds.push_next(None, vec![]);
         let r = run(tool, &l);
-        assert_eq!(r.messages.len(), 1);
-        assert!(r.messages[0].contains("skipped 3"));
+        assert!(r.messages.is_empty());
+        assert_eq!(r.losses.len(), 1);
+        assert_eq!(r.losses[0].code, rustgis_data::loss::LossCode::DroppedGeometry);
+        assert!(r.losses[0].text.contains("skipped 3"));
         line(&mut l, &[&[f64::NAN, 1.]], "bad");
         assert!(rustgis_analysis::run(tool, &l, &json!({"input":"input"})).is_err());
     }
@@ -203,11 +207,13 @@ fn polygon_boundary_loss_counts_only_discarded_pieces() {
     l.ds.push_next(Some(Geometry::Polygon(vec![vec![coords(&[0., 1., 0.])]])), vec![]);
     l.ds.push_next(Some(Geometry::Polygon(vec![vec![vec![]]])), vec![]);
     let r = run("polygonToLine", &l);
-    assert_eq!(r.messages.len(), 1);
-    assert!(r.messages[0].contains("skipped 1"));
+    assert!(r.messages.is_empty());
+    assert_eq!(r.losses.len(), 1);
+    assert_eq!(r.losses[0].code, rustgis_data::loss::LossCode::DroppedGeometry);
+    assert!(r.losses[0].text.contains("skipped 1"));
     assert_eq!(dataset(r).features.len(), 1);
     l.ds.push_next(Some(Geometry::Polygon(vec![vec![], vec![coords(&[2., 3., 2.])]])), vec![]);
     let r = run("polygonToLine", &l);
-    assert!(r.messages[0].contains("skipped 2"));
+    assert!(r.losses[0].text.contains("skipped 2"));
     assert_eq!(dataset(r).features.len(), 2);
 }

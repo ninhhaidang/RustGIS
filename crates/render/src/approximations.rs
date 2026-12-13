@@ -833,6 +833,25 @@ pub(crate) fn grid_step_widened(asked: f64, drawn: f64, most: usize, across: boo
     );
 }
 
+/// A measured grid's step (`asked`, in its system's units, metres for UTM and MGRS) was drawn at
+/// `drawn`, being too fine for its frame: more than `most` lines. One notice for each frame and way
+/// (the step `across`, its Y step, has its own), named as the element drawing it.
+pub(crate) fn measured_step_widened(asked: f64, drawn: f64, most: usize, across: bool) {
+    let units = |d: f64| format!("{d:.3}").trim_end_matches('0').trim_end_matches('.').to_string();
+    let frame = ELEMENT.with_borrow(Clone::clone);
+    note_loss(
+        format!("\0measured step{} widened {}", if across { " across" } else { "" }, frame.as_deref().unwrap_or_default()),
+        LossCode::ChangedGridStep,
+        format!(
+            "{}a measured grid's step{} of {} is too fine for its map frame (at that step, the frame's longer side would take more than {most} lines), so it was drawn at {}; a larger step, or a smaller frame, keeps the step asked",
+            frame.map_or_else(String::new, |f| format!("{f}: ")),
+            if across { " across" } else { "" },
+            units(asked),
+            units(drawn)
+        ),
+    );
+}
+
 /// A map frame shaped by a layer's polygons (#3457) was drawn as its rectangle, for `why`. One
 /// notice for each layout frame, named as the element drawing it.
 pub(crate) fn frame_shape_unmet(why: &str) {
