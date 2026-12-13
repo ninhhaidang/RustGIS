@@ -512,6 +512,18 @@ fn export_band(p: &Value, r: &Raster, cog: bool) -> Result<(usize, bool), String
     }
 }
 
+/// Checks `share.exportRaster`'s `band` parameter shape without looking at a raster: absent or
+/// null, `"all"`, or a whole number from 1. Band count and `"all"` with `cog` are decided on the
+/// raster once it lands, by [`export_band`].
+#[cfg(not(target_arch = "wasm32"))]
+fn export_band_shape(p: &Value) -> Result<(), String> {
+    match p.get("band") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(t)) if t.trim().eq_ignore_ascii_case("all") => Ok(()),
+        Some(_) => band_number(p, "band", 1).map(|_| ()),
+    }
+}
+
 /// A 1-based band number given as `k`, or `default` when it isn't given (or is null), for a
 /// command that checks it against the raster itself (a band expression). One that isn't a whole
 /// number from 1 (4.5, -1, a bool) is refused, not read as the default (#4221).
@@ -3439,10 +3451,10 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     if let Some(layer) = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).and_then(|l| l.raster.as_ref())
         && layer.overview_reading()
     {
-        // A preview's grid is checked now, so an obvious refusal comes at once; the band set is taken from the
-        // raster the worker gets, which a failed overview read may leave with other bands than the preview.
+        // Only the parameter's shape is checked now, so a malformed `band` is refused at once; the
+        // band set, band count and `"all"` with `cog` are decided on the raster the wait returns.
+        export_band_shape(p)?;
         let cog = b(p, "cog") == Some(true);
-        layer.drawing_grid().map(|grid| export_band(p, grid, cog)).transpose()?;
         let params = p.clone();
         let download = s.download_room()?;
         let mut layer = layer.clone();
