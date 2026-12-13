@@ -752,7 +752,9 @@ pub(crate) fn take_read_notices(
     let mut notices = Vec::new();
     let lost = layer.lost_unsaid();
     let pixels = layer.pixels_unsaid();
-    if let Some(r) = pixels.as_deref()
+    let has_overview_loss = lost.iter().any(|note| note.loss == Some(LossCode::ApproximatedOverview));
+    if !has_overview_loss
+        && let Some(r) = pixels.as_deref()
         && let Some((fw, fh)) = r.overview.filter(|_| !layer.reads_in_place())
     {
         let overview = NoticeText::format(

@@ -91,13 +91,13 @@ fn unsupported_counts(conn: &Connection) -> Result<Vec<(String, u64)>> {
             "GeoPackage: {invalid} invalid gpkg_contents entry/entries: table_name and data_type must be text"
         )));
     }
-    let registered_filter = if has_geometry_columns(conn)? {
-        "WHERE lower(table_name) NOT IN (SELECT lower(table_name) FROM gpkg_geometry_columns WHERE table_name IS NOT NULL)"
+    let where_clause = if has_geometry_columns(conn)? {
+        "WHERE lower(data_type) NOT IN ('tiles','2d-gridded-coverage') AND lower(table_name) NOT IN (SELECT lower(table_name) FROM gpkg_geometry_columns WHERE table_name IS NOT NULL)"
     } else {
-        ""
+        "WHERE lower(data_type) NOT IN ('tiles','2d-gridded-coverage')"
     };
     let query = format!(
-        "SELECT CASE WHEN data_type COLLATE NOCASE IN ('attributes','features','tiles','2d-gridded-coverage') THEN lower(data_type) ELSE 'other' END AS kind, count(*) FROM gpkg_contents {registered_filter} GROUP BY 1 ORDER BY 1"
+        "SELECT CASE WHEN data_type COLLATE NOCASE IN ('attributes','features') THEN lower(data_type) ELSE 'other' END AS kind, count(*) FROM gpkg_contents {where_clause} GROUP BY 1 ORDER BY 1"
     );
     let mut st = conn.prepare(&query).map_err(not_gpkg)?;
     st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
@@ -134,6 +134,22 @@ impl GpkgUpload {
 
     pub fn unsupported_table_counts(&self) -> Result<Vec<(String, u64)>> {
         unsupported_counts(&self.conn)
+    }
+
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn feature_tables(&self) -> Result<Vec<String>> {
+        feature_tables(&self.conn)
+    }
+
+    pub fn raster_tables(&self) -> Result<Vec<crate::raster::gpkg::RasterTableInfo>> {
+        crate::raster::gpkg::list_tables_conn(&self.conn)
+    }
+
+    pub fn read_raster(&self, table: &str) -> Result<crate::raster::Raster> {
+        crate::raster::gpkg::read_conn(&self.conn, Some(table))
     }
 
     /// Transfers the connection and its private copy to the selected feature source.
@@ -213,7 +229,7 @@ fn names_super_journal(journal: &std::ffi::OsStr) -> bool {
     sum == unsigned || sum == signed
 }
 
-fn open_db(path: &Path) -> Result<Connection> {
+pub(crate) fn open_db(path: &Path) -> Result<Connection> {
     crate::open_guard::check_sqlite(path)?;
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
     crate::provenance::sqlite(path);
@@ -227,11 +243,11 @@ fn open_db(path: &Path) -> Result<Connection> {
 }
 
 /// Attribute-only and tile-only packages need not declare any geometry columns.
-fn has_geometry_columns(conn: &Connection) -> Result<bool> {
+pub(crate) fn has_geometry_columns(conn: &Connection) -> Result<bool> {
     has_table(conn, "gpkg_geometry_columns")
 }
 
-fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+pub(crate) fn has_table(conn: &Connection, name: &str) -> Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1 COLLATE NOCASE AND type IN ('table','view'))",
         [name],
@@ -328,33 +344,7 @@ impl GpkgSource {
         // Its row, read cell by cell as the browser reader reads it: a code stored as a whole REAL
         // (9377.0) is that code, and a column a writer left out (the definition) or a value of
         // another type is that cell missing, never the whole row.
-        let row = conn
-            .query_row("SELECT * FROM gpkg_spatial_ref_sys WHERE srs_id = ?1", [srs_id], |r| {
-                let text = |col: &str| match r.get_ref(col) {
-                    Ok(ValueRef::Text(t)) => Some(String::from_utf8_lossy(t).into_owned()),
-                    _ => None,
-                };
-                let code = match r.get_ref("organization_coordsys_id") {
-                    Ok(ValueRef::Integer(i)) => Some(i),
-                    Ok(ValueRef::Real(x)) if x.fract() == 0.0 && x.abs() < 9e15 => Some(x as i64),
-                    _ => None,
-                };
-                // Any value but null, as it is written: a number, or text or bytes that may not be one.
-                let epoch = match r.get_ref("epoch") {
-                    Ok(ValueRef::Real(x)) => Some(x.to_string()),
-                    Ok(ValueRef::Integer(i)) => Some(i.to_string()),
-                    Ok(ValueRef::Text(t) | ValueRef::Blob(t)) => Some(String::from_utf8_lossy(t).into_owned()),
-                    Ok(ValueRef::Null) | Err(_) => None,
-                };
-                Ok(super::GpkgSrs {
-                    organization: text("organization"),
-                    code,
-                    definition: text("definition"),
-                    definition_12_063: text("definition_12_063"),
-                    epoch,
-                })
-            })
-            .ok();
+        let row = read_srs_row(&conn, srs_id);
         let reproject = super::gpkg_reproject(srs_id, row, &mut notes)?;
 
         // Columns: the primary key, the geometry and the attribute fields.
@@ -2037,8 +2027,38 @@ fn source_date_epoch(raw: Option<&std::ffi::OsStr>) -> Result<Option<i64>> {
     }
 }
 
+/// Reads a `gpkg_spatial_ref_sys` row cell by cell for both vector and raster GeoPackage tables.
+pub(crate) fn read_srs_row(conn: &Connection, srs_id: i64) -> Option<super::GpkgSrs> {
+    conn.query_row("SELECT * FROM gpkg_spatial_ref_sys WHERE srs_id = ?1", [srs_id], |r| {
+        let text = |col: &str| match r.get_ref(col) {
+            Ok(ValueRef::Text(t)) => Some(String::from_utf8_lossy(t).into_owned()),
+            _ => None,
+        };
+        let code = match r.get_ref("organization_coordsys_id") {
+            Ok(ValueRef::Integer(i)) => Some(i),
+            Ok(ValueRef::Real(x)) if x.fract() == 0.0 && x.abs() < 9e15 => Some(x as i64),
+            _ => None,
+        };
+        // Any value but null, as it is written: a number, or text or bytes that may not be one.
+        let epoch = match r.get_ref("epoch") {
+            Ok(ValueRef::Real(x)) => Some(x.to_string()),
+            Ok(ValueRef::Integer(i)) => Some(i.to_string()),
+            Ok(ValueRef::Text(t) | ValueRef::Blob(t)) => Some(String::from_utf8_lossy(t).into_owned()),
+            Ok(ValueRef::Null) | Err(_) => None,
+        };
+        Ok(super::GpkgSrs {
+            organization: text("organization"),
+            code,
+            definition: text("definition"),
+            definition_12_063: text("definition_12_063"),
+            epoch,
+        })
+    })
+    .ok()
+}
+
 /// An SQL identifier, quoted.
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 

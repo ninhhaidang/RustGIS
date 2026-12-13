@@ -98,6 +98,33 @@ pub fn layers(bytes: Shared) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// The raster tables (`tiles` or `2d-gridded-coverage`) of a GeoPackage held in memory, sorted.
+pub fn raster_tables(bytes: Shared) -> Result<Vec<String>> {
+    let db = Db::open(bytes).map_err(err)?;
+    let schema = db.tables().map_err(err)?;
+    let registered: std::collections::HashSet<String> = meta_rows(&db, &schema, "gpkg_geometry_columns")?
+        .iter()
+        .filter_map(|row| text(get(row, "table_name")))
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let mut names: Vec<String> = meta_rows(&db, &schema, "gpkg_contents")?
+        .iter()
+        .filter_map(|row| {
+            let name = text(get(row, "table_name"))?;
+            let kind = text(get(row, "data_type"))?;
+            if (kind.eq_ignore_ascii_case("tiles") || kind.eq_ignore_ascii_case("2d-gridded-coverage"))
+                && !registered.contains(&name.to_ascii_lowercase())
+            {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
 /// Unsupported contents omitted when an uploaded GeoPackage is added as feature layers, by type.
 pub fn unsupported_table_counts(bytes: Shared) -> Result<Vec<(String, u64)>> {
     let db = Db::open(bytes).map_err(err)?;

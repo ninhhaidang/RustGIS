@@ -19396,7 +19396,7 @@ fn geopackage_attribute_tables_are_not_silently_omitted() {
         let notes = skipped(&s);
         assert_eq!(notes.len(), 1, "bytes={bytes}: {notes:?}");
         assert!(notes[0].contains("2 attribute-only table(s)") && notes[0].contains("mixed.gpkg"), "{notes:?}");
-        assert!(s.notices.iter().any(|n| n.text.contains("1 tiles table(s) not added")), "bytes={bytes}: {:?}", s.notices);
+        assert!(s.notices.iter().any(|n| n.text.contains("1 raster table(s) not added: 'imagery'")), "bytes={bytes}: {:?}", s.notices);
     }
     // Selecting one feature table deliberately does not claim to add the whole file.
     let mut selected = Session::new(Project::default());
@@ -19438,6 +19438,263 @@ fn geopackage_attribute_tables_are_not_silently_omitted() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Minimal uncompressed 32-bit float grayscale TIFF for GeoPackage 2D gridded coverage tests.
+#[cfg(not(target_arch = "wasm32"))]
+fn minimal_f32_tiff(w: u32, h: u32, pixels: &[f32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Little-endian TIFF header, IFD at offset 8.
+    out.extend_from_slice(b"II");
+    out.extend_from_slice(&42u16.to_le_bytes());
+    out.extend_from_slice(&8u32.to_le_bytes());
+    let data_bytes = (pixels.len() * 4) as u32;
+    let entries: &[(u16, u16, u32, u32)] = &[
+        (256, 4, 1, w),          // ImageWidth
+        (257, 4, 1, h),          // ImageLength
+        (258, 3, 1, 32),         // BitsPerSample = 32
+        (259, 3, 1, 1),          // Compression = None
+        (262, 3, 1, 1),          // Photometric = MinIsBlack
+        (273, 4, 1, 0),          // StripOffsets (patched below)
+        (277, 3, 1, 1),          // SamplesPerPixel = 1
+        (278, 4, 1, h),          // RowsPerStrip
+        (279, 4, 1, data_bytes), // StripByteCounts
+        (339, 3, 1, 3),          // SampleFormat = IEEEFP (3)
+    ];
+    let strip_offset = 8u32 + 2 + (entries.len() as u32) * 12 + 4;
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for &(tag, ty, count, val) in entries {
+        let val = if tag == 273 { strip_offset } else { val };
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&ty.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&val.to_le_bytes());
+    }
+    out.extend_from_slice(&0u32.to_le_bytes()); // Next IFD = 0
+    for &p in pixels {
+        out.extend_from_slice(&p.to_le_bytes());
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn add_relevo_coverage_table(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS gpkg_spatial_ref_sys (
+            srs_name TEXT NOT NULL,
+            srs_id INTEGER NOT NULL PRIMARY KEY,
+            organization TEXT NOT NULL,
+            organization_coordsys_id INTEGER NOT NULL,
+            definition TEXT NOT NULL,
+            description TEXT
+         );
+         INSERT OR IGNORE INTO gpkg_spatial_ref_sys VALUES
+            ('WGS 84 / Pseudo-Mercator', 3857, 'EPSG', 3857, 'PROJCS[\"WGS 84 / Pseudo-Mercator\"]', NULL);
+         CREATE TABLE IF NOT EXISTS gpkg_contents (
+            table_name TEXT NOT NULL PRIMARY KEY,
+            data_type TEXT NOT NULL,
+            identifier TEXT,
+            description TEXT DEFAULT '',
+            last_change DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            min_x DOUBLE,
+            min_y DOUBLE,
+            max_x DOUBLE,
+            max_y DOUBLE,
+            srs_id INTEGER
+         );
+         CREATE TABLE IF NOT EXISTS gpkg_tile_matrix_set (
+            table_name TEXT NOT NULL PRIMARY KEY,
+            srs_id INTEGER NOT NULL,
+            min_x DOUBLE NOT NULL,
+            min_y DOUBLE NOT NULL,
+            max_x DOUBLE NOT NULL,
+            max_y DOUBLE NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS gpkg_tile_matrix (
+            table_name TEXT NOT NULL,
+            zoom_level INTEGER NOT NULL,
+            matrix_width INTEGER NOT NULL,
+            matrix_height INTEGER NOT NULL,
+            tile_width INTEGER NOT NULL,
+            tile_height INTEGER NOT NULL,
+            pixel_x_size DOUBLE NOT NULL,
+            pixel_y_size DOUBLE NOT NULL,
+            PRIMARY KEY (table_name, zoom_level)
+         );
+         CREATE TABLE IF NOT EXISTS gpkg_2d_gridded_coverage_ancillary (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tile_matrix_set_name TEXT NOT NULL UNIQUE,
+            datatype TEXT NOT NULL DEFAULT 'float',
+            scale REAL NOT NULL DEFAULT 1.0,
+            offset REAL NOT NULL DEFAULT 0.0,
+            precision REAL DEFAULT 1.0,
+            data_null REAL,
+            grid_cell_encoding TEXT DEFAULT 'grid-value-is-center'
+         );
+         INSERT INTO gpkg_contents (table_name, data_type, identifier, min_x, min_y, max_x, max_y, srs_id)
+            VALUES ('relevo', '2d-gridded-coverage', 'relevo', 0.0, 0.0, 40.0, 40.0, 3857);
+         INSERT INTO gpkg_tile_matrix_set VALUES ('relevo', 3857, 0.0, 0.0, 40.0, 40.0);
+         INSERT INTO gpkg_tile_matrix VALUES ('relevo', 0, 1, 1, 4, 4, 10.0, 10.0);
+         INSERT INTO gpkg_2d_gridded_coverage_ancillary (tile_matrix_set_name, datatype, scale, offset, precision, data_null, grid_cell_encoding)
+            VALUES ('relevo', 'float', 1.0, 0.0, 1.0, -9999.0, 'grid-value-is-center');
+         CREATE TABLE relevo (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            zoom_level INTEGER NOT NULL,
+            tile_column INTEGER NOT NULL,
+            tile_row INTEGER NOT NULL,
+            tile_data BLOB NOT NULL
+         );",
+    )
+    .unwrap();
+    let mut pixels = vec![250.5f32; 16];
+    pixels[0] = 512.25;
+    pixels[1] = -9999.0;
+    let blob = minimal_f32_tiff(4, 4, &pixels);
+    conn.execute("INSERT INTO relevo (zoom_level, tile_column, tile_row, tile_data) VALUES (0, 0, 0, ?1)", [blob]).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geopackage_raster_add_list_mixed_raster_only_and_reopen() {
+    let dir = std::env::temp_dir().join(format!("rustgis-gpkg-raster-engine-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Raster-only GeoPackage
+    let raster_only = dir.join("dem.gpkg");
+    {
+        let conn = rusqlite::Connection::open(&raster_only).unwrap();
+        add_relevo_coverage_table(&conn);
+    }
+
+    // info.fileLayers lists the raster table (and link=true succeeds cleanly without failing on raster-only).
+    let mut s = Session::new(Project::default());
+    let listed = s.run("info.fileLayers", &json!({"path": raster_only, "link": true})).unwrap();
+    assert_eq!(listed["count"], json!(1));
+    assert_eq!(listed["layers"], json!(["relevo"]));
+
+    // Selecting "layer": "relevo" adds a raster layer with exact pixels and CRS.
+    let added = s.run("layer.addData", &json!({"path": raster_only, "layer": "relevo", "stream": false, "qgisStyle": false})).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    let layer = s.map().layer(id).unwrap();
+    let rl = layer.raster.as_ref().expect("relevo should open as a raster layer");
+    let r = rl.data.as_ref().unwrap();
+    assert_eq!((r.width, r.height, r.band_count()), (4, 4, 1));
+    assert_eq!(r.value(0, 0, 0), Some(512.25));
+    assert_eq!(r.value(0, 1, 0), None);
+    assert_eq!(rl.subdataset.as_deref(), Some("relevo"));
+
+    // Save project and reopen in a fresh Session: raster layer reloads from the GeoPackage.
+    let saved = serde_json::to_string(&s.project).unwrap();
+    let mut reopened: Project = serde_json::from_str(&saved).unwrap();
+    let reopened_rl = reopened.maps[0].layers[0].raster.as_mut().unwrap();
+    assert!(reopened_rl.data.is_none());
+    reopened_rl.reload().unwrap();
+    let reloaded = reopened_rl.data.as_ref().unwrap();
+    assert_eq!((reloaded.width, reloaded.height), (4, 4));
+    assert_eq!(reloaded.value(0, 0, 0), Some(512.25));
+    assert_eq!(reloaded.value(0, 1, 0), None);
+
+    // Without "layer", a raster-only GeoPackage succeeds (no longer fails with "no feature tables").
+    let mut s_all = Session::new(Project::default());
+    let out = s_all.run("layer.addData", &json!({"path": raster_only, "qgisStyle": false})).unwrap();
+    assert_eq!(out["layers"].as_array().unwrap().len(), 1);
+    assert!(s_all.map().layers[0].raster.is_some());
+
+    // Desktop byte upload (with and without "layer") + embedded reopen.
+    let bytes = std::sync::Arc::new(std::fs::read(&raster_only).unwrap());
+    let mut s_bytes = Session::new(Project::default());
+    crate::cmd::layer::add_source(
+        &mut s_bytes,
+        &json!({"layer": "relevo"}),
+        crate::cmd::layer::Origin::Bytes("dem.gpkg", bytes.clone()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(s_bytes.map().layers.len(), 1);
+    let saved_bytes = serde_json::to_string(&s_bytes.project).unwrap();
+    let mut reopened_bytes: Project = serde_json::from_str(&saved_bytes).unwrap();
+    let emb_rl = reopened_bytes.maps[0].layers[0].raster.as_mut().unwrap();
+    emb_rl.reload().unwrap();
+    assert_eq!(emb_rl.data.as_ref().unwrap().value(0, 0, 0), Some(512.25));
+
+    // 2. Mixed GeoPackage (feature table + raster table)
+    let mixed = dir.join("mixed_raster.gpkg");
+    let mut writer = world();
+    writer.run("share.exportLayer", &json!({"layer": "Cities", "path": mixed, "tableName": "cities"})).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&mixed).unwrap();
+        add_relevo_coverage_table(&conn);
+    }
+    let mut s_mix = Session::new(Project::default());
+    let mix_listed = s_mix.run("info.fileLayers", &json!({"path": mixed})).unwrap();
+    assert_eq!(mix_listed["layers"], json!(["cities", "relevo"]));
+
+    let mix_out = s_mix.run("layer.addData", &json!({"path": mixed, "qgisStyle": false})).unwrap();
+    assert_eq!(mix_out["layers"].as_array().unwrap().len(), 2);
+    assert_eq!(s_mix.map().layers.iter().filter(|l| l.raster.is_some()).count(), 1);
+    assert_eq!(s_mix.map().layers.iter().filter(|l| l.raster.is_none()).count(), 1);
+
+    // Asking for a nonexistent table names both feature and raster tables in the error.
+    let err = s_mix.run("layer.addData", &json!({"path": mixed, "layer": "nope", "qgisStyle": false})).unwrap_err().to_string();
+    assert!(err.contains("cities") && err.contains("relevo"), "error should list both tables: {err}");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geopackage_rasters_are_read_ahead_and_unreadable_ones_said_once() {
+    if isolate_process_test("tests::geopackage_rasters_are_read_ahead_and_unreadable_ones_said_once") {
+        return;
+    }
+    use rustgis_analysis::control::Control;
+    let dir = std::env::temp_dir().join(format!("rustgis-gpkg-raster-ahead-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dem.gpkg");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        add_relevo_coverage_table(&conn);
+        // Two raster tables listed in the catalog with no tiles or tile matrix set to read.
+        conn.execute_batch("INSERT INTO gpkg_contents (table_name, data_type) VALUES ('b1', 'tiles'), ('b2', 'tiles');").unwrap();
+    }
+    let p = json!({"path": path.display().to_string(), "zoom": false, "qgisStyle": false});
+
+    // Whole file: the readable table is added, the two others said in one notice with a count.
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let out = s.run("layer.addData", &p).unwrap();
+    assert_eq!(out["layers"].as_array().map(Vec::len), Some(1), "{out}");
+    let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("raster table(s) not added")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].text.contains("2 raster table(s)") && said[0].loss() == Some(rustgis_data::loss::LossCode::DroppedFeature), "{said:?}");
+
+    // Read ahead on the read thread, and taken by the command (which still looks at the file's
+    // catalog to tell a feature table from a raster table).
+    let mut s = Session::new(Project::default());
+    let selected = json!({"path": path.display().to_string(), "layer": "relevo", "zoom": false, "qgisStyle": false});
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &selected).unwrap();
+    assert!(ahead.reads(), "a GeoPackage's raster table is read ahead");
+    let read = ahead.run(&Control::new()).unwrap();
+    crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert!(s.read_ahead.is_none(), "the read was taken");
+    let r = s.map().layers[0].raster.as_ref().and_then(|rl| rl.data.as_ref()).unwrap();
+    assert_eq!(r.value(0, 0, 0), Some(512.25));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A saved project's GeoPackage raster layer (an upload kept in the project, its table as the
+/// subdataset) reopens through the GeoPackage reader.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geopackage_raster_fixture_reopens() {
+    let mut project = Project::from_json(include_str!("../../../schema/fixtures/geopackage_raster.rgis")).unwrap();
+    let rl = project.maps[0].layers[0].raster.as_mut().unwrap();
+    assert_eq!(rl.subdataset.as_deref(), Some("relevo"));
+    rl.reload().unwrap();
+    let r = rl.data.as_ref().unwrap();
+    assert_eq!((r.width, r.height, r.value(0, 0, 0), r.value(0, 1, 0)), (4, 4, Some(512.25), None));
 }
 
 fn area_review_fixture() -> (Session, u32) {
