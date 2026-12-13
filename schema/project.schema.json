@@ -1392,6 +1392,7 @@
           "displacement-centre-outline",
           "shared-item-remote",
           "raster-class-style",
+          "raster-classify-manual",
           "layout-element-shadow",
           "layout-ellipse-shadow"
         ],
@@ -1597,6 +1598,7 @@
     "displacement-centre-outline",
     "shared-item-remote",
     "raster-class-style",
+    "raster-classify-manual",
     "layout-element-shadow",
     "layout-ellipse-shadow"
   ],

@@ -9,8 +9,8 @@ use rustgis_data::raster::{self, Raster};
 use rustgis_geom::Extent;
 use rustgis_map::curve::{self, Channel, ToneCurve};
 use rustgis_map::raster::{
-    Flats, GENERALIZE_MAX, Normalizer, RasterLayer, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, Stretch, classify_masked,
-    unique_values,
+    Flats, GENERALIZE_MAX, Normalizer, RasterLayer, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, Stretch, classify_manual,
+    classify_masked, unique_values,
 };
 use rustgis_map::{ClassMethod, Ramp, RasterDefaults};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ pub fn commands() -> Vec<C> {
             .read_ahead("Add Data", true, |_, p, _| Ok(add_bytes_ahead(p).into()))
             .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.las|.laz|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "columns"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)", "scaled"?: bool (as layer.addData)}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?, "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "grey"?: bool (shadedRelief without its colour ramp)}"#,
+            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "grey"?: bool (shadedRelief without its colour ramp)}"#,
         ),
         C::new("raster.stretch", "Stretch Type", "Style › Rendering", stretch).inputs(stretch_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
@@ -2175,11 +2175,25 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
         })
         .transpose()?;
     let bnd = band(p, "band", &r)?;
+    // Classify's method, and the bounds typed by hand for a manual one (#4074), read as
+    // `layer.symbology` reads them.
+    let (method, typed) = super::layer::class_method(p, kind == "classify")?;
+    if typed.is_some() && kind != "classify" {
+        return Err("breaks go with Classify (type classify)".into());
+    }
     let was = relief_band(s, id);
     let was_texture = relief_texture(s, id);
+    // Hand-set class labels and colours dropped as the classes, the ramp or the renderer change.
+    let mut dropped = 0usize;
     with(s, p, |rl, r| {
         let cur_band = rl.style.renderer.bands().first().copied().unwrap_or(0);
         let bi = bnd.unwrap_or(cur_band).min(r.band_count().saturating_sub(1));
+        // A Classify's labels and colours set by hand go with it when another renderer type replaces it.
+        if kind != "classify"
+            && let RasterRenderer::Classify { class_labels, class_colors, .. } = &rl.style.renderer
+        {
+            dropped = class_labels.len() + class_colors.len();
+        }
         let cur_ramp = rl.style.renderer.ramp();
         rl.style.renderer = match kind.as_str() {
             "stretch" => {
@@ -2201,27 +2215,54 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
             }
             "classify" => {
                 let classes = f(p, "classes").map(|c| c.clamp(1.0, 32.0) as usize).unwrap_or(5);
-                let method = ps(p, "method").and_then(ClassMethod::from_name).unwrap_or_default();
-                if method == ClassMethod::Manual {
-                    return Err("manual breaks are for Graduated Colors; a raster's classes are worked out".into());
-                }
                 // Left out, a Classify keeps its own ramp, even a qualitative one, so applying it
                 // again on the same breaks keeps the colours set by hand.
                 let keep_ramp = matches!(rl.style.renderer, RasterRenderer::Classify { .. }).then(|| cur_ramp.clone()).flatten();
                 let ramp = ramp.or(keep_ramp).or(cur_ramp.filter(|r| !r.is_qualitative())).unwrap_or(Ramp::Ember);
-                let mut next = classify_masked(r, bi, classes, method, ramp, &rl.style.mask);
+                let mut next = match (method, typed.as_deref()) {
+                    (ClassMethod::Manual, Some(b)) => classify_manual(r, bi, b, ramp)?,
+                    // Manual with no bounds keeps the layer's current ones on the same band, not closed
+                    // again, so switching to it changes nothing (worked-out breaks end at a sample's
+                    // largest value, which may be below the band's). Each is taken at the f32 nearest
+                    // it, as typed ones are; a bound past f32's range (an imported style's) stays.
+                    (ClassMethod::Manual, None) => match &rl.style.renderer {
+                        RasterRenderer::Classify { band, breaks, .. } if *band == bi && !breaks.is_empty() => {
+                            let breaks: Vec<f64> =
+                                breaks.iter().map(|b| if b.abs() <= f64::from(f32::MAX) { f64::from(*b as f32) } else { *b }).collect();
+                            RasterRenderer::Classify {
+                                band: bi,
+                                method: ClassMethod::Manual,
+                                ramp,
+                                classes: breaks.len(),
+                                breaks,
+                                class_labels: Default::default(),
+                                class_colors: Default::default(),
+                            }
+                        }
+                        _ => return Err("manual classes need their breaks: give \"breaks\", the classes' upper bounds".into()),
+                    },
+                    _ => classify_masked(r, bi, classes, method, ramp, &rl.style.mask),
+                };
                 if let (
                     RasterRenderer::Classify {
                         band: ob, breaks: obr, ramp: or, class_labels: old_labels, class_colors: old_colors, ..
                     },
                     RasterRenderer::Classify { band: nb, breaks: nbr, ramp: nr, class_labels, class_colors, .. },
                 ) = (&rl.style.renderer, &mut next)
-                    && ob == nb
-                    && obr == nbr
                 {
-                    *class_labels = old_labels.iter().filter(|&(k, _)| *k < nbr.len()).map(|(&k, v)| (k, v.clone())).collect();
-                    if or == nr {
-                        *class_colors = old_colors.iter().filter(|&(k, _)| *k < nbr.len()).map(|(&k, &v)| (k, v)).collect();
+                    // The classes' labels and colours set by hand stay on the same breaks, and on
+                    // manual bounds moved by hand while there are as many classes; colours stay
+                    // with the ramp too. What is dropped is counted as a loss, colours a new ramp
+                    // replaces included.
+                    if ob == nb && (obr == nbr || (method == ClassMethod::Manual && obr.len() == nbr.len())) {
+                        *class_labels = old_labels.iter().filter(|&(k, _)| *k < nbr.len()).map(|(&k, v)| (k, v.clone())).collect();
+                        if or == nr {
+                            *class_colors = old_colors.iter().filter(|&(k, _)| *k < nbr.len()).map(|(&k, &v)| (k, v)).collect();
+                        } else {
+                            dropped = old_colors.len();
+                        }
+                    } else {
+                        dropped = old_labels.len() + old_colors.len();
                     }
                 }
                 next
@@ -2367,6 +2408,21 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
         }
         Ok(())
     })?;
+    let layer = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
+    say_dropped_class_style(s, &layer, dropped);
+    // Manual bounds set the classes: a number of classes asked for that they don't make is said.
+    if method == ClassMethod::Manual
+        && kind == "classify"
+        && let Some(asked) = f(p, "classes")
+        && let Some(made) = s.map().layer(id).and_then(|l| l.raster.as_ref()).and_then(|rl| match &rl.style.renderer {
+            RasterRenderer::Classify { breaks, .. } => Some(breaks.len()),
+            _ => None,
+        })
+        && asked != made as f64
+    {
+        let layer = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
+        s.notify(format!("{layer}: classes ignored, the manual breaks make {made} classes"), false);
+    }
     if relief_band(s, id) != was {
         relief_notice(s, id, &r);
     }
@@ -2558,6 +2614,20 @@ fn out_of_range_notice(odd: &[(String, NoticeText)]) -> Option<NoticeText> {
         [(layer, values)] => Some(out_of_range_said(layer, values.clone())),
         _ => Some(out_of_range_said_of_many(odd)),
     }
+}
+
+/// Says that `n` class labels or colours set by hand on a Classify layer were dropped, as its
+/// classes, its ramp or its renderer changed: a loss, `dropped.class-style`. Nothing when there were none.
+pub(crate) fn say_dropped_class_style(s: &mut Session, layer: &str, n: usize) {
+    let template = match n {
+        0 => return,
+        1 => "{layer}: 1 class label or colour set by hand dropped, as the classes, the ramp or the renderer changed",
+        _ => "{layer}: {n} class labels or colours set by hand dropped, as the classes, the ramp or the renderer changed",
+    };
+    s.notify_loss(
+        rustgis_data::loss::LossCode::DroppedClassStyle,
+        crate::notice_text::NoticeText::format(template, [("layer", layer.to_string().into()), ("n", n.to_string().into())]),
+    );
 }
 
 /// `raster.symbology`'s `"type"` as the command matches it: lower case, without spaces, `_` or `-`;
@@ -2963,7 +3033,9 @@ fn mask(s: &mut Session, p: &Value) -> CmdResult {
     };
     let (min, max) = (bound("min")?, bound("max")?);
     let (inside, clear) = (b(p, "inside"), b(p, "clear").unwrap_or(false));
-    with(s, p, |rl, r| {
+    // Hand-set class labels and colours dropped as the worked-out breaks change.
+    let mut dropped = 0usize;
+    let out = with(s, p, |rl, r| {
         let mut m = if clear { RasterMask::default() } else { rl.style.mask.clone() };
         if let Some(v) = values {
             m.values = v;
@@ -2984,23 +3056,29 @@ fn mask(s: &mut Session, p: &Value) -> CmdResult {
         }
         // Class breaks worked out from the pixels shown are worked out again; breaks edited by
         // hand are kept.
-        if let RasterRenderer::Classify { band, method, ramp, breaks, classes, class_labels, class_colors } = &rl.style.renderer {
+        if let RasterRenderer::Classify { band, method, ramp, breaks, classes, class_labels, class_colors } = &rl.style.renderer
+            && *method != ClassMethod::Manual
+        {
             let n = if *classes > 0 { *classes } else { breaks.len().max(1) };
             let auto = classify_masked(r, *band, n, *method, ramp.clone(), &rl.style.mask);
             if matches!(&auto, RasterRenderer::Classify { breaks: b, .. } if b == breaks) {
                 let mut next = classify_masked(r, *band, n, *method, ramp.clone(), &m);
-                if let RasterRenderer::Classify { breaks: nb, class_labels: nl, class_colors: nc, .. } = &mut next
-                    && nb == breaks
-                {
-                    *nl = class_labels.clone();
-                    *nc = class_colors.clone();
+                match &mut next {
+                    RasterRenderer::Classify { breaks: nb, class_labels: nl, class_colors: nc, .. } if nb == breaks => {
+                        *nl = class_labels.clone();
+                        *nc = class_colors.clone();
+                    }
+                    _ => dropped = class_labels.len() + class_colors.len(),
                 }
                 rl.style.renderer = next;
             }
         }
         rl.style.mask = m;
         Ok(())
-    })
+    })?;
+    let layer = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).map(|l| l.name.clone()).unwrap_or_default();
+    say_dropped_class_style(s, &layer, dropped);
+    Ok(out)
 }
 
 fn bands(s: &mut Session, p: &Value) -> CmdResult {
@@ -3028,7 +3106,12 @@ fn bands(s: &mut Session, p: &Value) -> CmdResult {
             (band(p, "red", &r)?.unwrap_or(cur.0), band(p, "green", &r)?.unwrap_or(cur.1), band(p, "blue", &r)?.unwrap_or(cur.2))
         }
     };
-    with(s, p, |rl, r| {
+    // A Classify's labels and colours set by hand, which the band combination replaces.
+    let mut dropped = 0usize;
+    let out = with(s, p, |rl, r| {
+        if let RasterRenderer::Classify { class_labels, class_colors, .. } = &rl.style.renderer {
+            dropped = class_labels.len() + class_colors.len();
+        }
         let before = match rl.style.renderer {
             RasterRenderer::Rgb { red, green, blue } => Some([red, green, blue]),
             _ => None,
@@ -3058,7 +3141,10 @@ fn bands(s: &mut Session, p: &Value) -> CmdResult {
             }
         }
         Ok(())
-    })
+    })?;
+    let layer = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).map(|l| l.name.clone()).unwrap_or_default();
+    say_dropped_class_style(s, &layer, dropped);
+    Ok(out)
 }
 
 /// A value to 12 significant digits with trailing zeros dropped: a stored `0.20000000000000107`

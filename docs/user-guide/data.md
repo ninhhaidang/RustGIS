@@ -1934,6 +1934,17 @@ With a raster layer selected in Layers, the **Style** and **Data** tabs show its
 | Style › Enhancement | Brightness, contrast, gamma; a tone **Curve** (in the Symbology pane) |
 | Data | Raster information (size, bands, statistics, coordinate system) and Export Raster (GeoTIFF) |
 
+**Classify** draws one band in classes, worked out by the same methods as Graduated Colors, or
+typed by hand with **Manual** (`raster.symbology` with `"method": "manual", "breaks": [5, 10, 15]`):
+each number is a class's upper bound, the band's largest value closes the last class, and at most
+32 classes are made. Fixed bounds keep the classes the same on two rasters, or on a raster and the
+points it was interpolated from. The first manual class's legend row reads "≤ 5", as the band's
+smallest value may lie on either side of its bound. Manual with no `breaks` keeps the layer's
+current Classify breaks on the same band, and changing the mask keeps manual breaks as they are.
+Moving a manual bound keeps the class labels and colours set by hand while there are as many
+classes; with more or fewer, they are dropped and RustGIS says how many. Another colour scheme
+replaces the colours set by hand, and that is said too.
+
 Stretch and the elevation colours in Shaded Relief sample a colour ramp at each value's
 position on the stretch without rounding that position to a 256-step grid. Continuous ramps
 interpolate between their stops, so closely spaced stops remain distinct even over wide custom bounds.

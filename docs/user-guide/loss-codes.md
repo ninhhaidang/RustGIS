@@ -316,6 +316,23 @@ loss and isn't counted, nor is an extension's curve that repeats the one its cha
 
 **What to do:** Make the curve in RustGIS, or save it from an RGB image in the image editor, so the file holds the composite, red, green and blue curves.
 
+### `dropped.class-style` { #dropped.class-style }
+
+Class labels or colours set by hand on a raster layer drawn by Classify were left out because its classes changed (other breaks, another number of classes or another band), another colour ramp replaced the colours, or another Symbology type or a band combination replaced Classify.
+
+**Where you see it:** applying `raster.symbology` of type `classify` again, from a script or the
+Symbology pane, when the new classes don't match the old ones, or with another colour ramp, which
+replaces the colours set by hand; choosing another colour scheme (`layer.ramp`) does the same, and so
+does a mask (`raster.mask`) that changes the breaks a method works out. Another type of
+`raster.symbology` (Stretch, Unique Values…) or a band combination (`raster.bands`) replaces
+Classify with its labels and colours. Breaks typed by hand (`manual`) keep the labels and colours
+while there are as many classes, any method keeps them on the same breaks, and the same colour
+scheme keeps the colours. Importing a QGIS style onto the layer (`style.importQgis`) or pasting
+another layer's symbology (`layer.pasteSymbology`) replaces its whole style, these included,
+without this code.
+
+**What to do:** Set the labels or colours again on the new classes, or apply the earlier breaks again (Undo brings them back).
+
 ### `dropped.shapefile-companion` { #dropped.shapefile-companion }
 
 A Shapefile had several spellings of a companion file and was read with just one of them.

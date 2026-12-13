@@ -3281,7 +3281,7 @@ impl RasterStyle {
             }
             (RasterRenderer::Colormap { .. }, ClassRef::Index(_)) => Err("Colormap classes are named by their value, not by number".into()),
             (RasterRenderer::Colormap { .. }, ClassRef::Other) => Err("Colormap has no <all other values> class".into()),
-            (RasterRenderer::Classify { band, ramp, breaks, class_labels, class_colors, .. }, ClassRef::Index(i)) => {
+            (RasterRenderer::Classify { band, method, ramp, breaks, class_labels, class_colors, .. }, ClassRef::Index(i)) => {
                 let n = breaks.len();
                 let hi = *breaks.get(*i).ok_or_else(|| format!("no class {i}: this renderer has {n} (0 to {})", n.saturating_sub(1)))?;
                 let lo = if *i == 0 {
@@ -3298,7 +3298,7 @@ impl RasterStyle {
                     }
                 }
                 let current_color = class_colors.get(i).copied().unwrap_or(default_color);
-                let default_label = format!("{} – {}", fmt_num(lo), fmt_num(hi));
+                let default_label = classify_range(*method, *i, lo, hi);
                 match label {
                     Some(t) if t.is_empty() || t == default_label => {
                         class_labels.remove(i);
@@ -3425,6 +3425,38 @@ pub fn classify_masked(r: &Raster, band: usize, classes: usize, method: ClassMet
         class_labels: BTreeMap::new(),
         class_colors: BTreeMap::new(),
     }
+}
+
+/// A Classify renderer on class bounds typed by hand (#4074): the classes' upper bounds, sorted
+/// and each once, closed by the band's largest value when they stop short of it, so every pixel
+/// has a class. At most 32 classes, that one included. Pixels are held as `f32`, so each bound is
+/// taken at the `f32` nearest it: a pixel of 0.1 then falls in the class "≤ 0.1", as the legend
+/// says, and not in the next one. A bound beyond `f32`'s range is refused.
+pub fn classify_manual(r: &Raster, band: usize, breaks: &[f64], ramp: Ramp) -> Result<RasterRenderer, String> {
+    if let Some(far) = breaks.iter().find(|b| b.abs() > f64::from(f32::MAX)) {
+        return Err(format!("manual break {far:e} is beyond a raster's values (at most {:e} either way)", f32::MAX));
+    }
+    let typed: Vec<f64> = breaks.iter().map(|b| f64::from(*b as f32)).collect();
+    // The band's statistics, which a raster read in place may take from an overview: a pixel past
+    // their largest value is drawn in the last class, as with the other methods.
+    let top = r.bands.get(band).map(|b| &b.stats).filter(|s| s.count > 0).map(|s| s.max).filter(|v| v.is_finite());
+    let breaks = crate::symbology::manual_bounds_up_to(&typed, f64::is_finite, top, 32, "Classify")?;
+    Ok(RasterRenderer::Classify {
+        band,
+        method: ClassMethod::Manual,
+        ramp,
+        classes: breaks.len(),
+        breaks,
+        class_labels: BTreeMap::new(),
+        class_colors: BTreeMap::new(),
+    })
+}
+
+/// A Classify class's legend label when it has none of its own: its range, from `lo` (the band's
+/// smallest value for the first class, else the bound before) to its bound `hi`. A manual first
+/// class reads "≤ hi": its bound is typed, so the band's smallest value may lie above it.
+pub fn classify_range(method: ClassMethod, i: usize, lo: f64, hi: f64) -> String {
+    if method == ClassMethod::Manual && i == 0 { format!("≤ {}", fmt_num(hi)) } else { format!("{} – {}", fmt_num(lo), fmt_num(hi)) }
 }
 
 /// A Unique Values renderer over a band's distinct whole numbers (at most [`MAX_UNIQUE_VALUES`]).
@@ -3983,13 +4015,13 @@ impl RasterLayer {
         let stats = |band: usize| masked.as_ref().and_then(|m| m.first()).or_else(|| r.bands.get(band).map(|b| &b.stats));
         let mask = &self.style.mask;
         match &self.style.renderer {
-            RasterRenderer::Classify { ramp, breaks, band, class_labels, class_colors, .. } => {
+            RasterRenderer::Classify { method, ramp, breaks, band, class_labels, class_colors, .. } => {
                 let mut lo = stats(*band).map(|s| s.min).unwrap_or(0.0);
                 let mut rows = Vec::with_capacity(breaks.len().min(limit));
                 let mut unlisted = 0usize;
                 for (i, b) in breaks.iter().enumerate() {
                     if rows.len() < limit {
-                        let range = format!("{} – {}", fmt_num(lo), fmt_num(*b));
+                        let range = classify_range(*method, i, lo, *b);
                         let (label, custom_label) = match class_labels.get(&i) {
                             Some(custom) => (custom.clone(), true),
                             None => (range, false),
@@ -4103,13 +4135,13 @@ impl RasterLayer {
                 RasterLegend::Channel { color: Rgba::rgb(0x43, 0xA0, 0x47), label: band_name(*green) },
                 RasterLegend::Channel { color: Rgba::rgb(0x1E, 0x88, 0xE5), label: band_name(*blue) },
             ],
-            RasterRenderer::Classify { ramp, breaks, band, class_labels, class_colors, .. } => {
+            RasterRenderer::Classify { method, ramp, breaks, band, class_labels, class_colors, .. } => {
                 let mut lo = stats(*band).map(|s| s.min).unwrap_or(0.0);
                 breaks
                     .iter()
                     .enumerate()
                     .map(|(i, b)| {
-                        let range = format!("{} – {}", fmt_num(lo), fmt_num(*b));
+                        let range = classify_range(*method, i, lo, *b);
                         lo = *b;
                         let label = class_labels.get(&i).cloned().unwrap_or(range);
                         let color = class_colors.get(&i).copied().unwrap_or_else(|| ramp.pick(i, breaks.len()));

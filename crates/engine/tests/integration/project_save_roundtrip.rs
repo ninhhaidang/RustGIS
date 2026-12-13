@@ -91,7 +91,7 @@ fn step() -> impl Strategy<Value = (&'static str, Value)> {
         (layer.clone(), prop::sample::select(vec!["name", "flag", "pop", "day", "seen"]))
             .prop_map(|(l, f)| ("layer.symbology", json!({"layer": l, "type": "unique", "field": f}))),
         layer.clone().prop_map(|l| ("layer.symbology", json!({"layer": l, "type": "unique", "expression": "name || '!'"}))),
-        (layer.clone(), 1u32..13, prop::sample::select(vec!["equal", "quantile", "natural", "manual"]))
+        (layer.clone(), 1u32..13, prop::sample::select(vec!["equalInterval", "quantile", "naturalBreaks", "manual"]))
             .prop_map(|(l, n, m)| ("layer.symbology", json!({"layer": l, "type": "graduated", "field": "pop", "classes": n, "method": m}))),
         layer.clone().prop_map(|l| ("layer.symbology", json!({"layer": l, "type": "proportional", "field": "pop"}))),
         (layer.clone(), 0u32..4, color(), name())

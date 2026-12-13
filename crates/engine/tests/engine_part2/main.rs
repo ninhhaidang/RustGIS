@@ -9219,6 +9219,198 @@ fn layer_invert_ramp_reverses_the_class_colors() {
     assert!(s.run("layer.invertRamp", &json!({"layer": "dem"})).is_err(), "a classified raster has no invert option");
 }
 
+/// Classify with bounds typed by hand (#4074), as `layer.symbology` takes them for Graduated
+/// Colors: the classes' upper bounds, closed by the band's largest value and labelled from them.
+#[test]
+fn raster_classify_takes_manual_breaks() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    use rustgis_map::{ClassMethod, RasterRenderer};
+    let mut s = world();
+    // Band 1 runs from 1 to 25, band 2 from 100 to 190.
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let one = vec![1.0, 3.0, 6.0, 8.0, 11.0, 13.0, 16.0, 18.0, 21.0, 25.0];
+    let two = (0..10).map(|i| 100.0 + 10.0 * i as f32).collect();
+    let r = Raster::new("pm25", 5, 2, vec![one, two], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    s.map_mut().add_raster("pm25", rustgis_map::RasterLayer::from_path(r, "pm25.tif"));
+    let classes = |s: &Session| match s.map().layer_by_name("pm25").and_then(|l| l.raster.as_ref()).map(|r| r.style.renderer.clone()) {
+        Some(RasterRenderer::Classify { band, method, breaks, classes, .. }) => (band, method, breaks, classes),
+        r => panic!("{r:?}"),
+    };
+    let labels = |s: &Session| -> Vec<String> {
+        s.map().layer_by_name("pm25").and_then(|l| l.raster.as_ref()).unwrap().class_rows().into_iter().map(|r| r.label).collect()
+    };
+    let manual = |b: Value| json!({"layer": "pm25", "type": "classify", "method": "manual", "breaks": b});
+    // The bounds as typed, the band's largest value closing the last class; the first class's
+    // legend row reads "≤" its bound, the band starting below it.
+    s.run("raster.symbology", &manual(json!([5, 10, 12, 15, 17, 20]))).unwrap();
+    assert_eq!(classes(&s), (0, ClassMethod::Manual, vec![5.0, 10.0, 12.0, 15.0, 17.0, 20.0, 25.0], 7));
+    assert_eq!(labels(&s), ["≤ 5", "5 – 10", "10 – 12", "12 – 15", "15 – 17", "17 – 20", "20 – 25"]);
+    // Out of order or repeated, they come back sorted, once; past the largest value, none is added,
+    // and a first bound below the smallest value still reads "≤", never backwards.
+    s.run("raster.symbology", &manual(json!([30, 0.5, 30]))).unwrap();
+    assert_eq!(classes(&s).2, vec![0.5, 30.0]);
+    assert_eq!(labels(&s), ["≤ 0.50", "0.50 – 30"]);
+    // Pixels are f32: a decimal bound is taken at the f32 nearest it, so a pixel of 0.1 is at most
+    // the bound "≤ 0.10" names, and not in the next class.
+    s.run("raster.symbology", &manual(json!([0.1]))).unwrap();
+    assert_eq!(classes(&s).2, vec![f64::from(0.1f32), 25.0]);
+    // "breaks" alone means manual.
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "breaks": [10]})).unwrap();
+    assert_eq!(classes(&s), (0, ClassMethod::Manual, vec![10.0, 25.0], 2));
+    // A number of classes the bounds don't make is said to go unused; the one they make isn't.
+    for (asked, said) in [(5, vec!["pm25: classes ignored, the manual breaks make 2 classes"]), (2, vec![])] {
+        let mark = s.notice_mark();
+        let mut p = manual(json!([10]));
+        p["classes"] = json!(asked);
+        s.run("raster.symbology", &p).unwrap();
+        assert_eq!(s.notices_since(mark).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), said, "{asked}");
+    }
+    // Manual with no bounds keeps the layer's current ones on the same band, so switching to it
+    // changes nothing; on another band there are none to keep, and it is refused.
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "method": "quantile", "classes": 4})).unwrap();
+    let q = classes(&s).2;
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "method": "manual"})).unwrap();
+    assert_eq!(classes(&s), (0, ClassMethod::Manual, q.clone(), q.len()));
+    assert!(s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "method": "manual", "band": 2})).is_err());
+    // On band 2 the bounds close at its largest value.
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "band": 2, "breaks": [150]})).unwrap();
+    assert_eq!(classes(&s), (1, ClassMethod::Manual, vec![150.0, 190.0], 2));
+    // Refused rather than ignored, and the layer keeps its style: bounds with a method that works
+    // them out or another renderer, not numbers, none, or more than 32 classes.
+    let before = classes(&s);
+    let mut quantile = manual(json!([5]));
+    quantile["method"] = json!("quantile");
+    // (Above band 2's largest value, so none closes them.)
+    let thirty_three = json!((201..=233).map(f64::from).collect::<Vec<_>>());
+    for (bad, said) in [
+        (quantile, "breaks go with the manual method, not Quantile"),
+        (json!({"layer": "pm25", "type": "stretch", "breaks": [5]}), "breaks go with Classify (type classify)"),
+        (manual(json!(["a lot"])), "breaks are numbers"),
+        (manual(json!(5)), "breaks are a list of numbers"),
+        (manual(json!([])), "manual breaks need at least one number"),
+        (manual(thirty_three), "33 classes; Classify takes at most 32"),
+        (manual(json!([5, 1e39])), "manual break 1e39 is beyond a raster's values (at most 3.4028235e38 either way)"),
+    ] {
+        assert_eq!(s.run("raster.symbology", &bad).unwrap_err(), said, "{bad}");
+        assert_eq!(classes(&s), before, "{bad}");
+    }
+    // A mask keeps manual bounds as typed, even ones that equal the equal intervals a worked-out
+    // Classify would take again over the pixels left.
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "band": 1, "breaks": [7, 13, 19]})).unwrap();
+    s.run("raster.mask", &json!({"layer": "pm25", "min": 4})).unwrap();
+    assert_eq!(classes(&s), (0, ClassMethod::Manual, vec![7.0, 13.0, 19.0, 25.0], 4));
+    // Manual with no bounds keeps them as they are, not closed again at the band's largest value:
+    // with the mask hiding the top, Equal Interval ends at the largest pixel shown, 21.
+    s.run("raster.mask", &json!({"layer": "pm25", "max": 22})).unwrap();
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "method": "equalInterval", "classes": 2})).unwrap();
+    let shown = classes(&s).2;
+    assert_eq!(shown.last(), Some(&21.0));
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "method": "manual"})).unwrap();
+    assert_eq!(classes(&s), (0, ClassMethod::Manual, shown.clone(), shown.len()));
+    // Labels and colours set by hand stay while a bound moves and the classes stay as many, with
+    // nothing said; with more or fewer classes, or other breaks worked out, they are dropped and
+    // counted as a loss.
+    let said = |s: &Session, mark: u64| -> Vec<(String, Option<rustgis_data::loss::LossCode>)> {
+        s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect()
+    };
+    let dropped = |n: u32| {
+        let text = match n {
+            1 => "pm25: 1 class label or colour set by hand dropped, as the classes, the ramp or the renderer changed".to_string(),
+            _ => format!("pm25: {n} class labels or colours set by hand dropped, as the classes, the ramp or the renderer changed"),
+        };
+        vec![(text, Some(rustgis_data::loss::LossCode::DroppedClassStyle))]
+    };
+    s.run("raster.symbology", &manual(json!([10]))).unwrap();
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 0, "label": "Good", "color": "#123456"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &manual(json!([12]))).unwrap();
+    assert_eq!(labels(&s), ["Good", "12 – 25"]);
+    assert_eq!(said(&s, mark), []);
+    // Another ramp replaces the colour set by hand, and that is said too; the label stays.
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 1, "color": "#654321"})).unwrap();
+    let mark = s.notice_mark();
+    let mut other_ramp = manual(json!([12]));
+    other_ramp["ramp"] = json!("Viridis");
+    s.run("raster.symbology", &other_ramp).unwrap();
+    assert_eq!(labels(&s), ["Good", "12 – 25"]);
+    assert_eq!(said(&s, mark), dropped(2));
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 0, "color": "#123456"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &manual(json!([12, 20]))).unwrap();
+    assert_eq!(labels(&s), ["≤ 12", "12 – 20", "20 – 25"]);
+    assert_eq!(said(&s, mark), dropped(2));
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 1, "label": "Fair"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "method": "quantile", "classes": 3})).unwrap();
+    assert_eq!(said(&s, mark), dropped(1));
+    // Another band's classes are other classes too.
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 0, "label": "Low"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "band": 2, "method": "quantile", "classes": 3})).unwrap();
+    assert_eq!(said(&s, mark), dropped(1));
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "band": 1, "method": "quantile", "classes": 3})).unwrap();
+    // A method RustGIS doesn't know, or one that isn't text, is refused rather than taken as
+    // another, here as in Graduated Colors; a blank one is the default.
+    for (bad, err) in [
+        (
+            json!("manul"),
+            "unknown method 'manul': use naturalBreaks, equalInterval, quantile, geometricInterval, standardDeviation, arithmeticProgression, headTailBreaks or manual",
+        ),
+        (json!(5), "method is text, such as \"quantile\""),
+    ] {
+        let raster = json!({"layer": "pm25", "type": "classify", "method": bad, "breaks": [5]});
+        assert_eq!(s.run("raster.symbology", &raster).unwrap_err(), err, "{bad}");
+        let vector = json!({"layer": "Countries", "type": "graduated", "field": "pop_est", "method": bad});
+        assert_eq!(s.run("layer.symbology", &vector).unwrap_err(), err, "{bad}");
+    }
+    // A renderer that doesn't class leaves the method alone, as before.
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "stretch", "method": "manul"})).unwrap();
+    s.run("layer.symbology", &json!({"layer": "Countries", "type": "single", "method": 5})).unwrap();
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "method": " ", "classes": 2})).unwrap();
+    assert_eq!(classes(&s).1, ClassMethod::default());
+    // Another Color Scheme replaces the colours set by hand, and a mask that works the breaks out
+    // again drops the labels: both are said as here.
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 0, "label": "Low", "color": "#123456"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.ramp", &json!({"layer": "pm25", "ramp": "Ember"})).unwrap();
+    assert_eq!(labels(&s)[0], "Low");
+    assert_eq!(said(&s, mark), dropped(1));
+    // The scheme it already has keeps them, with nothing said.
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 0, "color": "#123456"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.ramp", &json!({"layer": "pm25", "ramp": "Ember"})).unwrap();
+    let colors = match s.map().layer_by_name("pm25").and_then(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
+        Some(RasterRenderer::Classify { class_colors, .. }) => class_colors.len(),
+        r => panic!("{r:?}"),
+    };
+    assert_eq!((colors, said(&s, mark)), (1, vec![]));
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "classify", "method": "equalInterval", "classes": 2})).unwrap();
+    s.run("raster.mask", &json!({"layer": "pm25", "clear": true})).unwrap();
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 0, "label": "Low"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("raster.mask", &json!({"layer": "pm25", "max": 22})).unwrap();
+    assert_ne!(labels(&s)[0], "Low");
+    assert_eq!(said(&s, mark), dropped(1));
+    // Another renderer replaces Classify with its labels and colours.
+    s.run("layer.classStyle", &json!({"layer": "pm25", "index": 1, "label": "High", "color": "#654321"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &json!({"layer": "pm25", "type": "stretch"})).unwrap();
+    assert_eq!(said(&s, mark), dropped(2));
+    // So does a band combination.
+    let three =
+        Raster::new("rgb3", 1, 1, vec![vec![1.0], vec![2.0], vec![3.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    s.map_mut().add_raster("rgb3", rustgis_map::RasterLayer::from_path(three, "rgb3.tif"));
+    s.run("raster.symbology", &json!({"layer": "rgb3", "type": "classify", "breaks": [0.5]})).unwrap();
+    s.run("layer.classStyle", &json!({"layer": "rgb3", "index": 0, "label": "Low"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("raster.bands", &json!({"layer": "rgb3", "preset": "natural"})).unwrap();
+    let text = "rgb3: 1 class label or colour set by hand dropped, as the classes, the ramp or the renderer changed";
+    assert_eq!(said(&s, mark), [(text.to_string(), Some(rustgis_data::loss::LossCode::DroppedClassStyle))]);
+    // The fixture, a task step with manual breaks, requires them by name.
+    let fixture = Project::from_json(include_str!("../../../../schema/fixtures/raster_classify_manual.rgis")).unwrap();
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["raster-classify-manual"]));
+}
+
 #[test]
 fn layer_invert_ramp_says_when_the_layers_own_stack_hides_the_colors() {
     // #1355: classes without a stack of their own are drawn from the layer's `line_strokes` or

@@ -221,6 +221,7 @@ pub const CAPABILITIES: &[&str] = &[
     DISPLACEMENT_CENTRE_OUTLINE,
     SHARED_ITEM_REMOTE,
     "raster-class-style",
+    "raster-classify-manual",
     "layout-element-shadow",
     "layout-ellipse-shadow",
 ];

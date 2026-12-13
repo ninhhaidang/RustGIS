@@ -170,8 +170,19 @@ pub fn commands() -> Vec<C> {
         C::new("layer.ramp", "Color Scheme", "Style › Drawing", |s, p| {
             let r = s.ramp(s_req(p, "ramp")?)?;
             let mut dropped = None;
+            // A Classify's colours set by hand, which another ramp replaces; its own ramp keeps them.
+            let mut class_colors = 0;
+            let mut name = String::new();
             let out = with(s, p, |l| match &mut l.raster {
-                Some(rl) => rl.style.set_ramp(r),
+                Some(rl) => match &rl.style.renderer {
+                    rustgis_map::RasterRenderer::Classify { ramp: cur, .. } if *cur == r => {}
+                    rustgis_map::RasterRenderer::Classify { class_colors: c, .. } => {
+                        class_colors = c.len();
+                        name.clone_from(&l.name);
+                        rl.style.set_ramp(r);
+                    }
+                    _ => rl.style.set_ramp(r),
+                },
                 None => {
                     let g = l.geometry_type();
                     l.renderer.apply_ramp(r, g);
@@ -183,6 +194,7 @@ pub fn commands() -> Vec<C> {
                 }
             })?;
             notify_dropped(s, dropped);
+            super::raster::say_dropped_class_style(s, &name, class_colors);
             Ok(out)
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?, "ramp": colour ramp name}"#)
         .when(need_layer),
@@ -10172,6 +10184,42 @@ fn move_to_index(m: &mut rustgis_map::Map, id: u32, t: usize) -> Result<(), Stri
     Ok(())
 }
 
+/// The classing method of `layer.symbology` and `raster.symbology`, with the manual bounds as typed
+/// (`breaks`): bounds alone mean manual, and bounds with a method that works them out are refused.
+/// So is a method RustGIS doesn't know, or one that isn't text, when the renderer is `classed`
+/// (Graduated Colors, Classify); another renderer, which doesn't class, takes the names it knows
+/// and leaves any other alone, as before.
+pub(crate) fn class_method(p: &Value, classed: bool) -> Result<(ClassMethod, Option<Vec<f64>>), String> {
+    let typed = match p.get("breaks") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) => Some(a.iter().map(|v| v.as_f64().ok_or("breaks are numbers")).collect::<Result<Vec<f64>, _>>()?),
+        Some(_) => return Err("breaks are a list of numbers".into()),
+    };
+    // A method named is one RustGIS knows, or refused: a misspelt one isn't taken as another.
+    let named = match p.get("method") {
+        None | Some(Value::Null) => None,
+        // As before, a renderer that doesn't class reads only the names it knows.
+        Some(Value::String(name)) if !classed => ClassMethod::from_name(name),
+        Some(_) if !classed => None,
+        Some(Value::String(name)) if name.trim().is_empty() => None,
+        Some(Value::String(name)) => Some(ClassMethod::from_name(name).ok_or_else(|| {
+            format!(
+                "unknown method '{name}': use naturalBreaks, equalInterval, quantile, geometricInterval, standardDeviation, arithmeticProgression, headTailBreaks or manual"
+            )
+        })?),
+        Some(_) => return Err("method is text, such as \"quantile\"".into()),
+    };
+    let method = match named {
+        Some(m) if m != ClassMethod::Manual && typed.is_some() => {
+            return Err(format!("breaks go with the manual method, not {}", m.label()));
+        }
+        Some(m) => m,
+        None if typed.is_some() => ClassMethod::Manual,
+        None => ClassMethod::default(),
+    };
+    Ok((method, typed))
+}
+
 /// `layer.symbology`. It runs on the UI thread: it reads the features already in memory once (the
 /// classes' values, or a graduated field's) and replaces the renderer, with no file read or
 /// download, so it has no background path yet (#1562). That one pass grows with the layer.
@@ -10189,20 +10237,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         Some(n) => Some(s.ramp(n).or_else(|e| current.filter(|r| r.name().eq_ignore_ascii_case(n.trim())).ok_or(e))?),
         None => current,
     };
-    // Manual bounds, as typed; "breaks" alone means manual.
-    let typed = match p.get("breaks") {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(a)) => Some(a.iter().map(|v| v.as_f64().ok_or("breaks are numbers")).collect::<Result<Vec<f64>, _>>()?),
-        Some(_) => return Err("breaks are a list of numbers".into()),
-    };
-    let method = match ps(p, "method").and_then(ClassMethod::from_name) {
-        Some(m) if m != ClassMethod::Manual && typed.is_some() => {
-            return Err(format!("breaks go with the manual method, not {}", m.label()));
-        }
-        Some(m) => m,
-        None if typed.is_some() => ClassMethod::Manual,
-        None => ClassMethod::default(),
-    };
+    let (method, typed) = class_method(p, matches!(kind.as_str(), "graduated" | "graduatedcolors"))?;
     let classes = f(p, "classes").map(|c| c.clamp(1.0, 12.0) as usize).unwrap_or(5);
     // The sizes and the values they stand for, which only Proportional Symbols read.
     let sizes = ProportionalSizes::read(p)?;

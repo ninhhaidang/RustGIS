@@ -2866,6 +2866,18 @@ fn numeric_field(ds: &Dataset, field: &str) -> Result<usize, String> {
 /// Class bounds typed by hand: the numbers `keep` lets through, sorted and each once, closed by
 /// `top` when they stop short of it. At most 12 classes, `top` included.
 fn manual_bounds(typed: &[f64], keep: impl Fn(f64) -> bool, top: Option<f64>) -> Result<Vec<f64>, String> {
+    manual_bounds_up_to(typed, keep, top, 12, "Graduated Colors")
+}
+
+/// [`manual_bounds`] for a renderer that takes at most `most` classes, `top` included, named
+/// `renderer` when it is refused more.
+pub(crate) fn manual_bounds_up_to(
+    typed: &[f64],
+    keep: impl Fn(f64) -> bool,
+    top: Option<f64>,
+    most: usize,
+    renderer: &str,
+) -> Result<Vec<f64>, String> {
     let mut b: Vec<f64> = typed.iter().copied().filter(|v| keep(*v)).collect();
     if b.is_empty() {
         return Err("manual breaks need at least one number".into());
@@ -2877,8 +2889,8 @@ fn manual_bounds(typed: &[f64], keep: impl Fn(f64) -> bool, top: Option<f64>) ->
     {
         b.push(hi);
     }
-    if b.len() > 12 {
-        return Err(format!("{} classes; Graduated Colors takes at most 12", b.len()));
+    if b.len() > most {
+        return Err(format!("{} classes; {renderer} takes at most {most}", b.len()));
     }
     Ok(b)
 }

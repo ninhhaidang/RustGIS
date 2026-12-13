@@ -151,6 +151,10 @@ settings, where 0 and `null` are one light),
 `raster-relief-preset` (a saved `raster.reliefPreset` or `raster.saveReliefPreset` step, which an
 older reader doesn't have; presets themselves are preferences, and a project holds only the values
 applied),
+`raster-classify-manual` (a saved `raster.symbology` step of type `classify` with `"method":
+"manual"` or `"breaks"`, which an older reader refuses, or runs as five Natural Breaks classes with
+at most an "ignores 'breaks'" notice (#4074); a Classify layer saved with manual breaks needs
+nothing, as an older reader draws and keeps it as saved),
 `raster-scaled` (a raster layer whose values are in physical units, a band's scale and offset
 applied, stored as `scaled`, which an older reader would read as stored and save without; or a
 GeoTIFF tile layer's `#scaled=1`, or a saved step that adds or switches one so),
