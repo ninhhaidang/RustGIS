@@ -385,8 +385,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
 
 - **Map frames**: rectangle, circle and ellipse frames, or polygon and lasso frames drawn on the
   page. A frame can also take its shape from the polygons of a layer of its map, so a massif,
-  a basin or an island is drawn alone with its outline as the map's edge (#3457):
-  `layout.addFrame` or `layout.update` with `"shape": {"layer": "Massif", "where": "name =
+  a basin or an island is drawn alone with its outline as the map's edge (#3457): pick
+  **Polygons of** the layer in the frame's **Shape** box in the Format pane, and type a **Filter**
+  to keep some of them (empty: all), or run `layout.addFrame` or `layout.update` with `"shape": {"layer": "Massif", "where": "name =
   'Caparaó'"}` (the `where` is optional; the layer's definition query applies too). The outline
   is worked out each time the frame is drawn, so it follows a pan, a zoom, a new scale or bearing
   and edits to the layer; holes are kept, and polygons that overlap are joined into one map,

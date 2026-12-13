@@ -7,7 +7,7 @@
 use crate::RustGisApp;
 use crate::theme::{Tokens, regular, semibold};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use rustgis_engine::map::layout::{ElementKind, Layout, PT_PER_MM, frame_camera, line_length};
+use rustgis_engine::map::layout::{ElementKind, FrameShape, Layout, PT_PER_MM, frame_camera, line_length};
 use serde_json::json;
 
 mod actions;
@@ -17,6 +17,8 @@ mod anchored;
 #[cfg(test)]
 mod drawn_tests;
 mod format;
+#[cfg(test)]
+mod frame_shape_tests;
 mod handles;
 mod interact;
 #[cfg(test)]
@@ -993,6 +995,9 @@ fn save_fields(app: &mut RustGisApp, keys: Vec<format::DraftKey>) {
             (Field::Own("unitLabel"), ElementKind::ScaleBar { unit_label, .. }) => Some(unit_label.clone().unwrap_or_default()),
             (Field::Label { layer, class }, kind @ ElementKind::Legend { .. }) => Some(format::legend_text(kind, layer, class.as_deref())),
             (_, kind) if place.is_some() => place.and_then(|n| kind.grid_list().nth(n)).map(|g| g.crs.clone().unwrap_or_default()),
+            (Field::Own(format::SHAPE_FILTER), ElementKind::MapFrame { shape: FrameShape::Layer { filter, .. }, .. }) => {
+                Some(filter.clone().unwrap_or_default())
+            }
             (field, ElementKind::MapFrame { sections, .. }) => {
                 format::section_place(field).and_then(|i| sections.get(i)).map(|s| s.name.clone())
             }
@@ -1004,8 +1009,21 @@ fn save_fields(app: &mut RustGisApp, keys: Vec<format::DraftKey>) {
         let Some(text) = app.layout.typing.remove(&key) else { continue };
         // The CRS box sends its text trimmed, so an untouched box sends nothing.
         let text = if place.is_some() { text.trim().to_string() } else { text };
+        // A shape's filter goes with its layer, as the Filter box sends it.
+        let shape_layer = match field {
+            Field::Own(format::SHAPE_FILTER) => {
+                app.session.project.layouts.get(*l).and_then(|x| x.element(*id)).and_then(|e| match &e.kind {
+                    ElementKind::MapFrame { shape: FrameShape::Layer { layer, .. }, .. } => Some(layer.clone()),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
         if let Some(text) = format::send(app, &key, &current, text) {
-            let mut p = format::field_change(&key.2, &current, text);
+            let mut p = match shape_layer {
+                Some(layer) => json!({"shape": {"layer": layer, "where": text}}),
+                None => format::field_change(&key.2, &current, text),
+            };
             p["layout"] = json!(key.0);
             p["element"] = json!(key.1);
             let _ = app.run("layout.update", p);

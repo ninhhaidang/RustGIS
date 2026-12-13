@@ -6,8 +6,8 @@ use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
-    CoordFormat, Element, ElementKind, GRID_LABEL_INK, Grid, GridKind, GridStyle, LabelPosition, Layout, MAX_FRAME_SCALE, MAX_GRID_WIDTH,
-    MAX_GRIDS, MAX_SECTIONS, MAX_TICK_MM, MIN_FRAME_SCALE, Orientation, Section, SectionLine,
+    CoordFormat, Element, ElementKind, FrameShape, GRID_LABEL_INK, Grid, GridKind, GridStyle, LabelPosition, Layout, MAX_FRAME_SCALE,
+    MAX_GRID_WIDTH, MAX_GRIDS, MAX_SECTIONS, MAX_TICK_MM, MIN_FRAME_SCALE, Orientation, Section, SectionLine,
 };
 use serde_json::{Value, json};
 
@@ -416,7 +416,7 @@ fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, (li, id, n): (usize, u32
 
 /// A map frame's rows in the grid.
 pub(super) fn frame_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
-    let ElementKind::MapFrame { map, scale, bearing, pitch, .. } = &e.kind else { return };
+    let ElementKind::MapFrame { map, scale, bearing, pitch, shape, .. } = &e.kind else { return };
     let id = e.id;
     let drag_key = |field: &str| number_key(li, id, field);
     let input_label = ui.label(tl!("Map"));
@@ -433,6 +433,7 @@ pub(super) fn frame_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
         .response
         .labelled_by(input_label.id);
     ui.end_row();
+    frame_shape_rows(app, ui, (li, id), map, shape, update);
     let input_label = ui.label(tl!("Scale 1:"));
     let mut sc = *scale;
     let speed = sc * 0.01;
@@ -462,6 +463,74 @@ pub(super) fn frame_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
             .labelled_by(input_label.id);
         if drag.settled(ui, &r, &mut v) && (v - current).abs() > 1e-6 {
             update(app, json!({key: v}));
+        }
+        ui.end_row();
+    }
+}
+
+/// A map frame's shape (#3457): a rectangle, circle or ellipse, or the polygons of one of its map's
+/// layers, those a filter picks when one is typed. A polygon or lasso is drawn with the layout's
+/// tools, so it is shown here but not offered. The layers offered are those a frame can take its
+/// shape from, as a block diagram takes polygons (`walls_layer`): polygons, held whole, and the only
+/// layer of their name.
+fn frame_shape_rows(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    (li, id): (usize, u32),
+    map: &str,
+    shape: &FrameShape,
+    update: &dyn Fn(&mut RustGisApp, Value),
+) {
+    let input_label = ui.label(tl!("Shape"));
+    let layers: Vec<String> = app
+        .session
+        .project
+        .maps
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(map))
+        .map(|m| {
+            m.layers.iter().filter(|l| rustgis_engine::render::terrain::walls_layer(m, &l.name).is_some()).map(|l| l.name.clone()).collect()
+        })
+        .unwrap_or_default();
+    let current = match shape {
+        FrameShape::Rectangle => tl!("Rectangle").to_string(),
+        FrameShape::Circle => tl!("Circle").to_string(),
+        FrameShape::Ellipse => tl!("Ellipse").to_string(),
+        FrameShape::Polygon(_) => tl!("Polygon").to_string(),
+        FrameShape::Layer { layer, .. } => crate::i18n::fmt("Polygons of {layer}", &[("layer", layer.as_str())]),
+    };
+    egui::ComboBox::from_id_salt(("frame_shape", id))
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for (label, name, own) in [
+                (tl!("Rectangle"), "rectangle", FrameShape::Rectangle),
+                (tl!("Circle"), "circle", FrameShape::Circle),
+                (tl!("Ellipse"), "ellipse", FrameShape::Ellipse),
+            ] {
+                if ui.selectable_label(*shape == own, label).clicked() {
+                    update(app, json!({"shape": name}));
+                }
+            }
+            for layer in &layers {
+                let on = matches!(shape, FrameShape::Layer { layer: l, .. } if l.eq_ignore_ascii_case(layer));
+                let label = crate::i18n::fmt("Polygons of {layer}", &[("layer", layer.as_str())]);
+                // Its own layer picked again keeps its filter.
+                if ui.selectable_label(on, label).clicked() && !on {
+                    update(app, json!({"shape": {"layer": layer}}));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("A polygon layer of the frame's map gives the frame its outline, following the map."));
+    ui.end_row();
+    // Which of its polygons, in the language of queries; empty: all of them.
+    if let FrameShape::Layer { layer, filter } = shape {
+        let input_label = ui.label(tl!("Filter"));
+        let current = filter.clone().unwrap_or_default();
+        let hint = tl!("All its polygons");
+        if let Some(typed) = hinted_text_field(app, ui, (li, id, super::SHAPE_FILTER), &current, false, Some(hint), input_label.id) {
+            update(app, json!({"shape": {"layer": layer, "where": typed}}));
         }
         ui.end_row();
     }

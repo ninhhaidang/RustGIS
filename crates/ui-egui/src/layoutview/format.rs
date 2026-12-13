@@ -91,6 +91,10 @@ pub(super) fn section_place(field: &Field) -> Option<usize> {
     }
 }
 
+/// The Filter box of a map frame shaped by a layer's polygons (#3457): it is sent inside the
+/// frame's `shape`, with its layer.
+pub(super) const SHAPE_FILTER: &str = "shape filter";
+
 /// The coordinate system boxes of a frame's grids, by the grid's place (#4019).
 pub(super) const GRID_CRS: [&str; rustgis_engine::map::layout::MAX_GRIDS] = ["crs", "crs1", "crs2", "crs3"];
 
