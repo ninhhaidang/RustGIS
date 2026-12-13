@@ -3,6 +3,8 @@
 "detached" is true or false	"detached" принимает значение true или false
 "instance" must be a layer's instance number, not {value}	"instance" должен быть номером экземпляра слоя, а не {value}
 "layer" must be a layer's id or name, not {value}	"layer" должен быть id или именем слоя, а не {value}
+"pane" is one of {names}	"pane" — одно из: {names}
+"window" is true or false	"window" — true или false
 '{b}' isn't a bucket name	«{b}» — не имя бакета
 '{date}' isn't a date: write it as YYYY-MM-DD	«{date}» — не дата: запишите её как YYYY-MM-DD
 '{size}' isn't a cell size: give a number	«{size}» — не размер ячейки: укажите число
@@ -15,6 +17,7 @@
 (filtered)	(отфильтрован)
 (linked)	(связан)
 (linked, {note})	(связан, {note})
+(nir - red) / (nir + red)	(nir - red) / (nir + red)
 (none)	(нет)
 ({selected} of {total})	({selected} из {total})
 + Add Stop	+ Добавить остановку
@@ -63,11 +66,6 @@ A colour, hatch lines, markers on a grid, a gradient, or a shapeburst (shaded fr
 A command id is required.	Требуется идентификатор команды.
 A connection has this name: give this one another name to remember its keys.	Подключение с таким именем уже есть: дайте этому другое имя, чтобы запомнить его ключи.
 a Copernicus Data Space sign-in	вход в Copernicus Data Space
-A copy of {name} with unsaved changes was kept a minute ago.	Копия {name} с несохранёнными изменениями сохранена минуту назад.
-A copy of {name} with unsaved changes was kept less than a minute ago.	Копия {name} с несохранёнными изменениями сохранена меньше минуты назад.
-A copy of {name} with unsaved changes was kept {n} days ago.	Копия {name} с несохранёнными изменениями сохранена {n} дн. назад.
-A copy of {name} with unsaved changes was kept {n} hours ago.	Копия {name} с несохранёнными изменениями сохранена {n} ч назад.
-A copy of {name} with unsaved changes was kept {n} minutes ago.	Копия {name} с несохранёнными изменениями сохранена {n} мин назад.
 A country's administrative boundaries from geoBoundaries (CC BY 4.0): the country itself (ADM0), its first-level divisions (ADM1) and finer ones.	Административные границы страны из geoBoundaries (CC BY 4.0): сама страна (ADM0), её деления первого уровня (ADM1) и более мелкие.
 A custom stretch is in this raster's own units: pick another stretch type to save it as the default.	Пользовательская растяжка задана в единицах этого растра: выберите другой тип растяжки, чтобы сохранить его по умолчанию.
 A data cube's trend needs its period: fill in From and To	Для тренда куба данных нужен период: заполните поля «С» и «По»
@@ -112,6 +110,7 @@ a newer RustGIS saved them in a form this version can't read	более нова
 A node cannot connect to itself.	Узел не может соединяться сам с собой.
 A notebook of text and command cells.	Блокнот из текстовых и командных ячеек.
 a number is too large to read ({e})	число слишком велико для чтения ({e})
+A pane goes to a window of its own only in the desktop interface.	Панель можно вынести в отдельное окно только в интерфейсе рабочего стола.
 A password or token in the address was left out of the saved connection definition.	Пароль или токен в адресе не включён в сохранённое определение подключения.
 A pending action from this reply can change the project later. Use Undo History.	Ожидающее действие из этого ответа может изменить проект позже. Используйте «История отмены».
 A picture of the results is left out: {first}	Изображение результатов не включено: {first}
@@ -136,6 +135,8 @@ A service import or refresh is already running.	Импорт или обновл
 A service's layers stay in their service group.	Слои сервиса остаются в группе своего сервиса.
 A sign-in is remembered on this computer: it signs in when a file needs it.	Вход запомнен на этом компьютере: он выполняется, когда он нужен файлу.
 A small chart of several numeric fields, drawn on each feature over its symbol	Небольшая диаграмма нескольких числовых полей, рисуемая на каждом объекте поверх его символа
+A soft glow round the layer's features.	Мягкое свечение вокруг объектов слоя.
+A soft shadow under the layer's features.	Мягкая тень под объектами слоя.
 A step is one reply of the model's that uses tools. By default, runs pause only where the provider bills each request, not on a ChatGPT plan or a model on this computer or its network.	Шагом считается один ответ модели, использующий инструменты. По умолчанию выполнение приостанавливается только там, где поставщик берёт плату за каждый запрос, а не на тарифе ChatGPT и не с моделью на этом компьютере или в его сети.
 A streamed layer needs Load All Features first	Для потокового слоя сначала нужно «Загрузить все объекты»
 a suite shows its surfaces at one size at least	набор показывает свои поверхности хотя бы в одном размере
@@ -170,6 +171,7 @@ Access key ID	Идентификатор ключа доступа
 Accessibility	Специальные возможности
 Accessing the system keychain…	Доступ к системной связке ключей…
 Account	Учётная запись
+Across	По горизонтали
 Activate Map	Активировать карту
 Adapt light to landforms	Приспосабливать свет к формам рельефа
 Add	Добавить
@@ -223,6 +225,7 @@ Add as Time Series	Добавить как временной ряд
 add at least two keyframes	добавьте не менее двух ключевых кадров
 Add Cell	Добавить ячейку
 Add Circle	Добавить круг
+Add class field	Добавить поле классов
 Add Color Ramp File…	Добавить файл цветовых шкал…
 Add Color Ramps	Добавить цветовые шкалы
 Add color ramps to the project from a .rgisramp file, a QGIS style, a GDAL color file or a GMT palette.	Добавить в проект цветовые шкалы из файла .rgisramp, стиля QGIS, файла цветов GDAL или палитры GMT.
@@ -267,7 +270,6 @@ Add Layer File	Добавить файл слоя
 Add Mark	Добавить знак
 Add more with plugins:	Больше можно добавить с помощью модулей:
 Add Open Data	Добавить открытые данные
-Add or create a point or polygon feature layer using Data, then choose it here.	Добавьте или создайте точечный или полигональный слой объектов на вкладке «Данные», затем выберите его здесь.
 Add Output	Добавить выход
 Add Overture Maps Data	Добавить данные Overture Maps
 Add Page After	Добавить страницу после
@@ -308,6 +310,7 @@ Add the item's bands as one image, for the part of the map in view	Добави�
 Add The National Map Service	Добавить сервис The National Map
 Add this asset to the map	Добавить этот ресурс на карту
 Add this GeoTIFF to the map	Добавить этот GeoTIFF на карту
+Add this index for the part of the map in view, and remember the formula	Добавить этот индекс для видимой части карты и запомнить формулу
 Add this MCP server to your agent:	Добавьте этот MCP-сервер в своего агента:
 Add Tile Layer	Добавить слой тайлов
 Add Tile Layer…	Добавить слой тайлов…
@@ -425,6 +428,7 @@ An AWS profile	Профиль AWS
 An image picked for an earlier Image… was dropped: pick it again for that marker	Изображение, выбранное ранее через «Изображение…», отброшено: выберите его снова для этого маркера
 Analysis	Анализ
 Analyze	Анализ
+Analyze for GeoLens	Анализ для GeoLens
 Analyze › AI	Анализ › ИИ
 Analyze › Annotate	Анализ › Аннотации
 Analyze › Geoprocessing	Анализ › Геообработка
@@ -438,6 +442,7 @@ Animated GIF or PNG frames (zip)	Анимированный GIF или кадр�
 Animation	Анимация
 Annotate	Аннотации
 Annotation export uses GeoJSON.	Аннотации экспортируются в GeoJSON.
+Annotations	Аннотации
 another copy of RustGIS kept its preferences busy	другая копия RustGIS удерживала свои настройки
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	Другой перетащенный файл не был открыт: перетащите его снова после ответа о несохранённых изменениях.
 Another layer has a listed layer's name: rename one of them	У другого слоя такое же имя, как у слоя из списка: переименуйте один из них
@@ -478,6 +483,7 @@ Archive	Архив
 Archive History	История архива
 Archiving	Архивирование
 Area	Площадь
+Area (optional)	Область (необязательно)
 Area of use: longitude {w}° to {e}°, latitude {s}° to {n}°	Область применения: долгота от {w}° до {e}°, широта от {s}° до {n}°
 Area of use: the whole world	Область применения: весь мир
 Area of use: within {r}° of the {lon}° meridian	Область применения: в пределах {r}° от меридиана {lon}°
@@ -507,6 +513,7 @@ Asks before opening or writing files until the project is saved.	Спрашив�
 Asset	Ресурс
 Assets	Ресурсы
 Assign Escape	Назначить Escape
+Assistant	Помощник
 Assistant has full access	У помощника полный доступ
 Assistant settings	Настройки помощника
 Assistant: full access	Помощник: полный доступ
@@ -515,6 +522,7 @@ At inner vertices	На внутренних вершинах
 At intervals	С интервалами
 at most	не более
 At most {count} messages wait for the assistant: this one isn't sent.	Ассистента может ожидать не более {count} сообщений: это сообщение не отправлено.
+At most {n} formulas are kept	Сохраняется не более {n} формул
 At the default address: {description}	По адресу по умолчанию: {description}
 At the end	В конце
 At the start	В начале
@@ -542,7 +550,6 @@ Automatic ({n})	Автоматически ({n})
 Automatic chooses columns using the whole file. Open a list to see the preview suggestions or choose columns yourself.	«Автоматически» выбирает столбцы по всему файлу. Откройте список, чтобы увидеть предложения предпросмотра, или выберите столбцы сами.
 Autosave	Автосохранение
 Autosave couldn't keep a recovery copy: {error}	Автосохранению не удалось создать копию для восстановления: {error}
-autosave failed unexpectedly; it goes on with the next copy	автосохранение неожиданно завершилось ошибкой; оно продолжится со следующей копией
 autosave needs the desktop app	для автосохранения нужно настольное приложение
 Availability for {level} couldn't be read ({error}); this level remains offered without unit counts.	Не удалось прочитать доступность для {level} ({error}); этот уровень по-прежнему предлагается без количества единиц.
 Avoid	Избегать
@@ -566,6 +573,7 @@ Band {n}: {name}, {wavelength} nm	Канал {n}: {name}, {wavelength} нм
 Bands	Каналы
 Bands 1–{n}	Каналы 1–{n}
 Bands left out	Исключённые каналы
+Bands this item offers: {names}	Каналы этого элемента: {names}
 Bands: blue green red NIR SWIR	Каналы: синий, зелёный, красный, NIR, SWIR
 Bands: public items only	Каналы: только общедоступные элементы
 Bangladesh	Бангладеш
@@ -580,6 +588,7 @@ Basemap	Базовая карта
 Basemaps	Базовые карты
 Basic authentication	Базовая аутентификация
 Basin from hydrolocation	Бассейн по гидролокации
+Basins	Бассейны
 Batch Run	Пакетный запуск
 Bathymetric	Батиметрическая
 Bearing	Азимут
@@ -633,6 +642,7 @@ Bring this bookmark's map into view to update it	Откройте карту э�
 Bring to Front	На передний план
 Browse	Обзор
 Browse Connection	Просмотреть подключение
+Browse coordinate systems	Обзор систем координат
 Browse it in the Browser	Просмотреть в браузере
 Browse Plugins	Обзор модулей
 Browse this folder below	Просматривать эту папку ниже
@@ -727,7 +737,10 @@ Cells	Ячейки
 Cells of a grid system (H3 hexagons, S2 quadrilaterals, A5 pentagons, or flat hexagons anchored on the map's plane) at a resolution, over the map's extent, a layer or the world, as polygons with their ids.	Ячейки системы сеток (шестиугольники H3, четырёхугольники S2, пятиугольники A5 или плоские шестиугольники, привязанные к плоскости карты) с заданным разрешением в пределах охвата карты, слоя или всего мира в виде полигонов с их идентификаторами.
 Census Bureau's public server	Публичный сервер Census Bureau
 Center	Центр
+Center color	Цвет центра
 Center Map Here	Центрировать карту здесь
+Center outline	Контур центра
+Center size	Размер центра
 Center X	Центр X
 Center Y	Центр Y
 Centered	По центру
@@ -742,7 +755,13 @@ Change the page size and orientation.	Изменить размер и орие�
 Change the project (add layers, edit features, change symbology)	Изменять проект (добавлять слои, редактировать объекты, менять символы)
 Changed on disk: the file may have changed since it was read. Add it again to see the change; Source File State checks it.	Изменён на диске: файл мог измениться после чтения. Добавьте его снова, чтобы увидеть изменение; «Состояние исходного файла» проверяет это.
 Changed rows	Изменённые строки
+Changes before “{step}” are back. Do that step and any after it again.	Изменения до шага «{step}» восстановлены. Выполните этот шаг и все последующие заново.
+Changes from “{step}” onward weren't restored: {reason}.	Изменения начиная с шага «{step}» не восстановлены: {reason}.
+Changes from “{step}” onward weren't restored: {reason}. Changes made after the last autosave weren't restored either.	Изменения начиная с шага «{step}» не восстановлены: {reason}. Изменения, сделанные после последнего автосохранения, тоже не восстановлены.
+Changes made after the last autosave are missing. Do them again.	Изменения, сделанные после последнего автосохранения, отсутствуют. Выполните их заново.
+Changes made after the last autosave weren't restored. Do them again.	Изменения, сделанные после последнего автосохранения, не восстановлены. Выполните их заново.
 Character	Символ шрифта
+Chart a Layer	Диаграмма слоя
 Chart categories	Категории диаграммы
 Chart every band at points on the map, and compare them.	Построить график всех каналов в точках на карте и сравнить их.
 Chart Frame	Фрейм диаграммы
@@ -824,6 +843,8 @@ Choosing a file isn't available here on Android yet.	Выбор файла зд�
 Choosing a file isn't available here on iOS yet.	Выбор файла здесь на iOS пока недоступен.
 Choosing a folder isn't available on Android yet.	Выбор папки на Android пока недоступен.
 Choosing a folder isn't available on iOS yet.	Выбор папки на iOS пока недоступен.
+CIgreen	CIgreen
+CIgreen (chlorophyll)	CIgreen (хлорофилл)
 Circle	Круг
 Circle and rotated box drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	Для рисования кругов и повёрнутых прямоугольников нужны включённое редактирование, загруженный полигональный слой и плоская карта Земли с нулевым наклоном.
 Circle Construction	Построение круга
@@ -930,8 +951,10 @@ Close thread	Закрыть поток
 Close without applying the preview and stop any pending fit. Use Undo after applying a conversion.	Закрыть без применения предпросмотра и остановить ожидающую подгонку. После применения преобразования используйте «Отменить».
 Close {name}	Закрыть {name}
 Closest	Ближайшее
+Clusters	Кластеры
 Coastal plain and escarpment	Прибрежная равнина и уступ
 Coded values, one per line: code=description	Кодированные значения, по одному в строке: код=описание
+Collapse long lines	Сворачивать длинные строки
 Collapse or Expand the Ribbon	Свернуть или развернуть ленту
 Collapse the ribbon	Свернуть ленту
 Collection	Коллекция
@@ -949,6 +972,7 @@ Color Vision Simulator	Симулятор цветового зрения
 Colorbar	Цветовая шкала
 Colormap	Цветовая карта
 Colors from the raster's own color table.	Цвета из собственной цветовой таблицы растра.
+Colour	Цвет
 Colour ramps (RustGIS, QGIS, GDAL, GMT)	Цветовые шкалы (RustGIS, QGIS, GDAL, GMT)
 Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	Раскрашивать до заданной вами плотности, чтобы карты разных мест были сопоставимы. Выключено: до самого плотного места в виде.
 Colours	Цвета
@@ -974,6 +998,7 @@ Compare	Сравнить
 Compare two rasters	Сравнить два растра
 Compass rose	Роза ветров
 Completed	Выполнено
+Concentric rings	Концентрические кольца
 Condition	Условие
 Configure a model	Настроить модель
 Confirm uninstall	Подтвердите удаление
@@ -1007,6 +1032,7 @@ Continue	Продолжить
 Continue and don't pause again	Продолжить и больше не приостанавливать
 Continue or stop the Assistant first.	Сначала продолжите или остановите помощника.
 Continue with ChatGPT	Продолжить с ChatGPT
+Contour	Изолинии
 Contrast	Контраст
 Control Point Fit	Подгонка по контрольным точкам
 Conversion	Преобразование
@@ -1050,6 +1076,7 @@ Copied. The log cut its parameters short or took their secrets out, so it may no
 Copies the (selected) features of a layer to a new layer.	Копирует (выбранные) объекты слоя в новый слой.
 Copy	Копировать
 Copy / Cut / Paste features	Копировать / вырезать / вставить объекты
+Copy / Paste Symbology	Копировать / вставить символы
 Copy a model.run command that runs this model, for the Script pane or Python	Копировать команду model.run, запускающую эту модель, для панели скриптов или Python
 Copy Address	Копировать адрес
 Copy address	Копировать адрес
@@ -1081,6 +1108,7 @@ Copy reply	Копировать ответ
 Copy Run As Code	Копировать запуск как код
 Copy Script	Копировать скрипт
 Copy sign-in link	Скопировать ссылку для входа
+Copy Symbology	Копировать символы
 Copy the diagnostics and open a new bug report on GitHub with the version and system filled in. Paste the diagnostics into it; nothing is posted until you submit it.	Скопировать диагностику и открыть новый отчёт об ошибке на GitHub с заполненными версией и системой. Вставьте в него диагностику; ничего не публикуется, пока вы его не отправите.
 Copy the diagnostics to paste into a bug report	Скопировать диагностику для вставки в отчёт об ошибке
 Copy the filtered history, including technical details	Копировать отфильтрованную историю вместе с техническими сведениями
@@ -1124,6 +1152,7 @@ Create Feature	Создать объект
 Create Hosted\nImagery	Создать размещённые\nизображения
 Create Hosted Imagery	Создать размещённые изображения
 Create Hosted Imagery…	Создать размещённые изображения…
+Create layer…	Создать слой…
 Create Line	Создать линию
 Create options	Параметры создания
 Create Point	Создать точку
@@ -1158,7 +1187,11 @@ Current: {action}	Текущее: {action}
 Curve	Кривая
 Curved	Изогнуто
 Custom	Пользовательский
+Custom cap (MiB)	Свой лимит (MiB)
+Custom formula…	Своя формула…
+Custom index formula	Формула своего индекса
 Custom Min/Max	Свои мин./макс.
+Custom scale	Свой масштаб
 Customize	Настроить
 Customize keyboard shortcuts.	Настроить сочетания клавиш.
 Cut	Вырезать
@@ -1320,6 +1353,7 @@ Disconnect PostGIS	Отключить PostGIS
 Dismiss	Скрыть
 Dismiss All	Скрыть все
 Dismiss Conflicts	Скрыть конфликты
+Displacement	Смещение
 Display	Отображение
 Display Filters	Фильтры отображения
 Display Filters ({n})	Фильтры отображения ({n})
@@ -1332,6 +1366,7 @@ Distance Coefficient P	Коэффициент расстояния P
 Distance Field	Поле расстояния
 Distance Units	Единицы расстояния
 Distance units	Единицы расстояния
+Distance {distance} · elevation {elevation}	Расстояние {distance} · высота {elevation}
 Distances along the surface, heights, areas and volumes.	Расстояния по поверхности, высоты, площади и объёмы.
 DISTINCT	DISTINCT
 Distinct	Уникальные
@@ -1350,6 +1385,8 @@ Dotted	Точечная
 Double	Вещественное
 Double-click	Двойной щелчок
 Double-click to add	Двойной щелчок — добавить
+Down	По вертикали
+down to	до минимум
 Download	Скачать
 Download\nMap	Скачать\nкарту
 Download and Install	Скачать и установить
@@ -1410,6 +1447,7 @@ Drag tools from the palette onto the canvas.	Перетаскивайте инс
 Drag vertices on the map; click an edge to add one	Перетаскивайте вершины на карте; щёлкните ребро, чтобы добавить вершину
 Drape the map over the heights of the active raster layer (a DEM, in metres), and tilt the map to see the relief. Click again to flatten it.	Наложить карту на высоты активного растрового слоя (ЦМР, в метрах) и наклонить карту, чтобы увидеть рельеф. Щёлкните ещё раз, чтобы сделать её плоской.
 Draw	Отрисовка
+Draw a circle at the points' middle.	Нарисовать круг в середине точек.
 Draw a halo around label text.	Рисовать ореол вокруг текста подписей.
 Draw a labelled latitude/longitude grid over the map frame.	Нарисовать подписанную сетку широт и долгот поверх фрейма карты.
 Draw a line across the selected feature's edge · double-click to reshape it	Нарисуйте линию поперёк границы выбранного объекта · двойной щелчок изменяет его форму
@@ -1419,13 +1457,17 @@ Draw a line across the selected polygons; double-click to cut them	Нарису�
 Draw a model: chain tools from input layers to the results to keep	Нарисуйте модель: соедините инструменты в цепочку от входных слоёв к сохраняемым результатам
 Draw a model: chain tools from input layers to the results to keep.	Нарисуйте модель: соедините инструменты в цепочку от входных слоёв к сохраняемым результатам.
 Draw as: {how}	Отрисовка: {how}
+Draw at its place in the stack, the bottom fill first	Рисовать на своём месте в стопке, начиная с нижней заливки
 Draw at its place in the stack, the bottom stroke first	Отрисовывать на своём месте в стеке, начиная с нижней обводки
 Draw boxes; drag the paddle to rotate, corners to resize. Space or middle-drag pans.	Рисуйте прямоугольники; тяните маркер поворота, чтобы повернуть, и углы, чтобы изменить размер. Space или перетаскивание средней кнопкой панорамирует.
 Draw circle features from centre to edge; drag the radius handle to resize. Space or middle-drag pans.	Рисуйте круги-объекты от центра к краю; тяните маркер радиуса, чтобы изменить размер. Space или перетаскивание средней кнопкой панорамирует.
+Draw each outline with its feature's top fill, over it	Рисовать каждый контур вместе с верхней заливкой его объекта, поверх неё
+Draw every feature's fills of one level before the next, so one level's fills and outlines stay over another's where polygons overlap or meet	Рисовать заливки всех объектов одного уровня раньше следующего, чтобы заливки и контуры одного уровня оставались поверх другого там, где полигоны перекрываются или соприкасаются
 Draw every feature's strokes of one level before the next, so casings join under the cores where lines meet	Отрисовывать обводки всех объектов одного уровня перед следующим, чтобы окантовки соединялись под основными линиями в местах пересечения
 Draw every feature.	Отрисовывать все объекты.
 Draw every label, over the others where they crowd, rather than leaving some out.	Рисовать все подписи, поверх других там, где они теснятся, а не пропускать некоторые.
 Draw extent	Нарисовать охват
+Draw fills in levels	Рисовать заливки по уровням
 Draw it over every other element	Отрисовать поверх всех остальных элементов
 Draw it over the element above it	Отрисовать поверх элемента над ним
 Draw it under every other element	Отрисовать под всеми остальными элементами
@@ -1438,7 +1480,7 @@ Draw on top of layers	Рисовать поверх слоёв
 Draw one label of a text where features of this class with the same text lie closer than this.	Рисовать одну подпись с текстом там, где объекты этого класса с одинаковым текстом находятся ближе этого расстояния.
 Draw only polygon outlines, keeping their colors and widths.	Отрисовывать только контуры полигонов, сохраняя их цвета и толщину.
 Draw point	Нарисовать точку
-Draw points as bins coloured by how many fall in each, or as a heat map.	Отображать точки ячейками, окрашенными по их количеству в каждой, или тепловой картой.
+Draw points as bins coloured by how many fall in each, as a heat map, or near points as clusters or displaced apart.	Рисовать точки как ячейки, окрашенные по числу попавших в них точек, как тепловую карту, а близкие точки как кластеры или со смещением друг от друга.
 Draw polygon	Нарисовать полигон
 Draw polygons as outlines only.	Отображать полигоны только контурами.
 Draw single-band rasters added from now on with this color scheme, stretch and resampling.	Отображать добавляемые с этого момента одноканальные растры с этой цветовой схемой, растяжкой и передискретизацией.
@@ -1446,6 +1488,7 @@ Draw strokes in levels	Отрисовывать обводки по уровня
 Draw the grid lines over the map's layers, under the labels; off: under the layers	Рисовать линии сетки поверх слоёв карты, под подписями; выкл.: под слоями
 Draw the layer at every scale.	Отображать слой в любом масштабе.
 Draw the map on the GPU (beta; the globe, view effects and colour-vision simulation stay on the CPU renderer).	Отрисовывать карту на GPU (бета; глобус, эффекты вида и имитация цветового зрения остаются на CPU-рендерере).
+Draw the ring, or a grid's lines, joining the points.	Рисовать кольцо или линии сетки, соединяющие точки.
 Draw the selected layer above others.	Отображать выбранный слой над остальными.
 Draw the selected layer below others.	Отображать выбранный слой под остальными.
 Drawing	Отображение
@@ -1457,6 +1500,8 @@ drawn by the server	отрисовано сервером
 Drawn in upper or lower case once its dynamic text is filled in; the text is kept as typed	Отображается прописными или строчными буквами после заполнения динамического текста; сам текст сохраняется как введён
 Drive	Авто
 Drone and aerial imagery shared on OpenAerialMap, newest first, added as cloud-optimised GeoTIFFs.	Снимки с дронов и аэросъёмка, опубликованные на OpenAerialMap, сначала новые; добавляются как облачно-оптимизированные GeoTIFF.
+Drop Shadow	Тень
+Drop shadow	Тень
 Drop this field	Удалить это поле
 Duplicate	Дублировать
 Duplicate Connection	Дублировать подключение
@@ -1480,6 +1525,7 @@ Dynamical…	Dynamical…
 e.g.  pop_est / 1000000   or   upper(name) || ' ' || round(area, 1)	напр.  pop_est / 1000000   или   upper(name) || ' ' || round(area, 1)
 e.g. 0, 255, -9999	напр. 0, 255, -9999
 e.g. continent = 'Europe'	напр. continent = 'Europe'
+e.g. Green ratio	напр., Зелёное отношение
 e.g. pop_est > 100000000 AND continent = 'Asia'	напр. pop_est > 100000000 AND continent = 'Asia'
 e.g. pop_max > 1000000	например, pop_max > 1000000
 Each 100 km square named with its grid zone designation (32T MT), and the lines by their kilometres' last two digits. The grid is in a WGS 84 UTM zone: the one given, else the map's, else the one at the frame's centre.	Каждый 100-километровый квадрат подписан обозначением зоны сетки (32T MT), а линии — двумя последними цифрами километров. Сетка строится в зоне UTM WGS 84: заданной, иначе зоне карты, иначе зоне в центре фрейма.
@@ -1521,7 +1567,6 @@ Edit Status	Состояние правок
 Edit Steps	Изменить шаги
 Edit Task Step	Изменить шаг задачи
 Edit Text…	Изменить текст…
-Edit the script in a window of its own, with line numbers	Редактировать скрипт в отдельном окне с номерами строк
 Edit the title and instructions	Изменить заголовок и инструкции
 Edit Vertex	Изменить вершину
 Edit Vertices	Изменить вершины
@@ -1546,6 +1591,7 @@ Element	Элемент
 Element Properties	Свойства элемента
 Elevation	Высота
 Elevation model	Модель высот
+Elevation profile	Профиль высот
 Elevation profiles along lines, cross sections and more.	Профили высот вдоль линий, поперечные разрезы и другое.
 Elevation Raster	Растр высот
 Eligible requests in RustGIS use your ChatGPT plan. You can manage usage in ChatGPT settings.	Подходящие запросы в RustGIS используют ваш тариф ChatGPT. Управлять использованием можно в настройках ChatGPT.
@@ -1578,6 +1624,7 @@ Enter a valid query parameter name before testing this connection.	Введит�
 Enter an address instead	Ввести адрес вместо этого
 Enter an API key.	Введите ключ API.
 Enter an EPSG code as a number, such as 32650	Введите код EPSG числом, например 32650
+Enter four comma-separated coordinates for the area.	Введите через запятую четыре координаты области.
 Enter the expiry as a Unix time in milliseconds, or leave it blank.	Введите срок действия как время Unix в миллисекундах или оставьте поле пустым.
 Enter the password or key for this connection. Remember on this computer is optional.	Введите пароль или ключ для этого подключения. «Запомнить на этом компьютере» — по желанию.
 Enter the password to generate a token.	Введите пароль, чтобы создать токен.
@@ -1764,6 +1811,7 @@ Fields are drawn from zoom 9: zoom in to see them.	Поля отображают
 Fields colored by score, drawn from zoom 9	Поля, окрашенные по оценке, отображаются с масштаба 9
 Fields of the World	Fields of the World
 Fields of the World…	Fields of the World…
+Fields to Add	Добавляемые поля
 fields, comma separated	поля через запятую
 Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to every row of the table.	Поля, числа, 'text', + - * / % ^, || для соединения текста, сравнения, CASE и функции, например round(), upper(), if() или scale_linear(). Применяется ко всем строкам таблицы.
 Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to the selected rows, or every row when none is selected.	Поля, числа, 'text', + - * / % ^, || для соединения текста, сравнения, CASE и функции, например round(), upper(), if() или scale_linear(). Применяется к выбранным строкам или ко всем, если ничего не выбрано.
@@ -1779,6 +1827,7 @@ file path	путь к файлу
 Files ({n})	Файлы ({n})
 Fill	Заливка
 Fill Cache	Заполнить кэш
+Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Заливать каждый кластер цветом его точек, если он у них общий, иначе цветом первого символа слоя.
 Fill in: {fields}	Заполните: {fields}
 Fill Layers	Слои заливки
 Fill light	Заполняющий свет
@@ -1837,11 +1886,13 @@ Flat-area size	Размер плоских участков
 FlatGeobuf	FlatGeobuf
 Flip Line	Развернуть линию
 Flowline	Линия стока
+Flowpath Characteristics	Характеристики пути стока
 FocusAtPassStart	FocusAtPassStart
 Fog	Туман
 Folder	Папка
 Folder Connections	Подключения к папкам
 folder connections need the desktop app	для подключения к папкам нужно настольное приложение
+folder path	путь к папке
 Folders	Папки
 Folders reload only when you choose Reload Data; they are not watched.	Папки обновляются только по команде «Обновить данные»; за ними не ведётся наблюдение.
 Folder…	Папка…
@@ -1861,9 +1912,11 @@ Forget Saved Keys	Забыть сохранённые ключи
 Forget Saved Login	Забыть сохранённый вход
 Forget Saved Password	Забыть сохранённый пароль
 Forget this plugin: the app stops trying to load it at start.	Забыть этот модуль: приложение перестанет пытаться загружать его при запуске.
+Forget this saved formula	Забыть эту сохранённую формулу
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	Забывает вход, удаляет вход, запомненный на этом компьютере, и очищает кэш загрузок.
 Format	Формат
 Formatted	Форматированный
+Formula	Формула
 Found: {names}. Agent work is kept in Documents › RustGIS › Agent work.	Найдены: {names}. Работа агентов хранится в папке Документы › RustGIS › Agent work.
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	Найдены: {names}. Агент работает с этой картой через инструменты RustGIS и свои собственные (веб, скрипты, файлы) в отдельной папке, которая сохраняется в Документы › RustGIS › Agent work. Он спрашивает вас перед каждым действием.
 Fr	Пт
@@ -1896,6 +1949,8 @@ Function	Функция
 Function Editor	Редактор функций
 Functions ▾	Функции ▾
 Gamma	Гамма
+Gap	Промежуток
+GEMI (global environment monitoring)	GEMI (глобальный мониторинг окружающей среды)
 Gemini stopped the reply ({reason}).	Gemini остановил ответ ({reason}).
 General	Общие
 Generalise	Генерализовать
@@ -1918,6 +1973,7 @@ Geocoding…	Геокодирование…
 Geodata Service	Сервис геоданных
 Geodatabase on {server}	База геоданных на {server}
 Geodesic circles on a grid that show how the map's projection distorts scale, area and angles.	Геодезические круги на сетке, показывающие, как проекция карты искажает масштаб, площади и углы.
+Geographic	Географическая
 GeoJSON	GeoJSON
 GeoJSON keeps points, polygons and their properties. Circles and rotated boxes reopen as polygons. Right-click a polygon and choose Convert to Shape… to restore constrained editing.	GeoJSON сохраняет точки, полигоны и их свойства. Круги и повёрнутые прямоугольники открываются снова как полигоны. Щёлкните полигон правой кнопкой и выберите «Преобразовать в фигуру…», чтобы вернуть ограниченное редактирование.
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 256 MB; the server must allow requests from web pages (CORS).	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, Shapefile в zip, KML, GPX или GeoTIFF, до 256 МБ; сервер должен разрешать запросы с веб-страниц (CORS).
@@ -1958,6 +2014,7 @@ Give both ends of the period, or neither	Укажите оба конца пер
 Give each action of the assistant's a line of its own, instead of one line for those it takes in a row.	Показывать каждое действие помощника отдельной строкой, а не одной строкой для идущих подряд.
 Give the catalogue's web address	Укажите веб-адрес каталога
 Give the file's web address	Укажите веб-адрес файла
+Give the formula a name	Дайте формуле имя
 Give the service's web address	Укажите веб-адрес сервиса
 give the text's layer and row, or the lon and lat to place one	укажите слой и строку текста или долготу и широту, чтобы разместить его
 given up before it was read: it was cancelled, or its project was closed	отменено до чтения: загрузку отменили или её проект закрыт
@@ -2041,6 +2098,7 @@ Height (points)	Высота (пункты)
 Held in	Хранится в
 Help	Справка
 Help › Help	Справка › Справка
+Here the token reaches NASA's Harmony service (subsets such as a NISAR GeoTIFF of an area). The DAACs' file servers (LP DAAC, ASF, ORNL and others) don't let web pages read their files, so those GeoTIFFs and downloads need the desktop app. Download opens a file in a new tab, where Earthdata Login asks you to sign in.	Здесь токен передаётся сервису NASA Harmony (подмножества, например NISAR GeoTIFF области). Файловые серверы DAAC (LP DAAC, ASF, ORNL и другие) не позволяют веб-страницам читать свои файлы, поэтому такие GeoTIFF и загрузки требуют настольного приложения. «Загрузить» открывает файл в новой вкладке, где Earthdata Login просит войти.
 Hexagons	Шестиугольники
 Hidden columns: {n}	Скрытые столбцы: {n}
 Hide	Скрыть
@@ -2096,6 +2154,10 @@ How many values become classes; the rest are drawn as <all other values>	Ско�
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	Какую часть каждой зоны покрывает каждый класс полигонов; итоги классов распределяются по зонам пропорционально площади.
 How much the model thinks before it answers. More is slower and uses more of your plan.	Сколько модель размышляет перед ответом. Больше значит медленнее и расходует больше вашего тарифа.
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	Насколько доля неба, видимая каждой ячейкой над окружающим рельефом, масштабирует её рассеянный свет, от 0 (никак) до 1
+How near on the page a point must lie to be drawn apart.	Насколько близко на странице должна лежать точка, чтобы быть нарисованной со смещением.
+How near on the page a point must lie to join a cluster.	Насколько близко на странице должна лежать точка, чтобы войти в кластер.
+How near points are drawn apart, and how.	Насколько близкие точки рисуются со смещением и каким образом.
+How near points join, and the clusters' symbol.	Насколько близкие точки объединяются, и символ кластеров.
 How often RustGIS keeps a copy of unsaved work, to offer it back after a crash.	Как часто RustGIS сохраняет копию несохранённой работы, чтобы предложить её после сбоя.
 How soft the edges of the cast shadows are: half the sun's apparent size, from 0.5° (crisp) to 15°	Насколько мягкие края у отбрасываемых теней: половина видимого размера солнца, от 0,5° (чёткие) до 15°
 How the ground between the observer and a cell is read: the cell each point falls in, or between the cells' centres. Between cells is an estimate too, but closer on ground that bulges, a hill seen from its top, where the nearest cell can hide cells just inside the horizon.	Как читается рельеф между наблюдателем и ячейкой: ячейка, в которую попадает каждая точка, или между центрами ячеек. «Между ячейками» — тоже оценка, но более точная на выпуклом рельефе, например на холме, видимом с вершины, где ближайшая ячейка может скрыть ячейки сразу за горизонтом.
@@ -2280,21 +2342,17 @@ Israel	Израиль
 It can't run in a script	Это нельзя запустить в скрипте
 it changed since it was installed: install it again from the Plugin Manager	он изменился после установки: установите его заново через «Менеджер модулей»
 it connects to an address on the internet	подключается к адресу в интернете
-It didn't open: {error}	Не открылось: {error}
 It has no code: nothing in it runs.	В нём нет кода: ничего не запускается.
 It is locked, or one of its surrounds is: unlock it first	Он закреплён или закреплён один из его элементов окружения: сначала открепите его
 It is remembered on this computer.	Запоминается на этом компьютере.
 it is reserved to you (plugins, scripts, tasks, models and the GeoLibre runner)	доступно только вам (модули, скрипты, задачи, модели и средство запуска GeoLibre)
 it needs input: open it from its pane or button, or run it from a script or the assistant	нужны входные данные: откройте его с его панели или кнопки либо запустите из скрипта или помощника
-It opens unsaved. Save to keep it.	Он открывается несохранённым. Сохраните его, чтобы не потерять.
-It opens unsaved; saving replaces {file}.	Открывается несохранённым; при сохранении заменит {file}.
 it reads or writes files on this computer	читает или записывает файлы на этом компьютере
 it replaces the open project	заменяет открытый проект
 it runs a plugin's command	запускает команду модуля
 It runs in a sandbox with no other access to your computer or the network.	Он работает в песочнице без какого-либо другого доступа к вашему компьютеру или сети.
 It runs: {program}	Запускает: {program}
 It stopped without an answer: see the notices.	Работа остановилась без результата: см. уведомления.
-It was never saved: it opens unsaved, and Save asks where to write it.	Он никогда не сохранялся: открывается несохранённым, и «Сохранить» спросит, куда его записать.
 It's in the Symbology pane, open on the step's layer.	Это на панели символов, открытой для слоя этого шага.
 It's installed but turned off: turn it on in the Plugin Manager.	Он установлен, но отключён: включите его в менеджере модулей.
 It's too large to keep in the browser: install it again on your next visit.	Модуль слишком велик для хранения в браузере: установите его заново при следующем посещении.
@@ -2417,6 +2475,7 @@ layer coordinates	координаты слоя
 Layer Extrusion	Выдавливание слоя
 Layer File	Файл слоя
 Layer From\nSelection	Слой из\nвыборки
+Layer name	Имя слоя
 Layer not found	Слой не найден
 Layer order	Порядок слоёв
 Layer Properties	Свойства слоя
@@ -2440,6 +2499,7 @@ Layout after: {name}	Макет после: {name}
 Layout before: {name}	Макет перед: {name}
 Layout File…	Файл макета…
 Layout name	Имя макета
+Layout Window	Окно макета
 Layout Wizard…	Мастер макета…
 Layout: {kind}	Макет: {kind}
 Layouts	Макеты
@@ -2463,6 +2523,7 @@ Let your Agents Control RustGIS	Разрешить вашим агентам у�
 Letter spacing	Межбуквенный интервал
 Levees, terraces and shallow channels on ground flatter than 4°, lit by their height above the ground around them, from 0 (none) to 1	Дамбы, террасы и неглубокие русла на поверхности положе 4°, освещённые по их высоте над окружающей поверхностью, от 0 (нет) до 1
 Level	Уровень
+Levels	Уровни
 Library	Библиотека
 Licence	Лицензия
 Licence…	Лицензия…
@@ -2584,6 +2645,7 @@ Logging is off: commands run now aren't recorded.	Журнал выключен:
 Login	Вход
 Long	Длинное целое
 Long dash	Длинный штрих
+Longest Flowpath	Самый длинный путь стока
 Longitude	Долгота
 Longitude (X)	Долгота (X)
 Look at the versions that lost when an offline area's edits came back.	Просмотреть версии, проигравшие при возврате правок автономной области.
@@ -2606,6 +2668,7 @@ Make a new layer of the selected features.	Создать новый слой и
 Make a publication sheet or figure of the map view, asked step by step.	Создать лист для публикации или иллюстрацию из вида карты, шаг за шагом.
 Make a task of the steps recorded	Создать задачу из записанных шагов
 Make Layer From Selected Features	Создать слой из выбранных объектов
+Make the label smaller when it doesn't fit	Уменьшать подпись, если она не помещается
 Making the search area…	Создание области поиска…
 Manage	Управление
 Manage Bookmarks	Управление закладками
@@ -2673,6 +2736,7 @@ Max Y	Макс. Y
 Maximum	Максимум
 Maximum Zoom	Максимальный масштаб
 Maximum zoom	Максимальный масштаб
+Maximum zoom: its finest tiles, drawn larger when zoomed in past it.	Максимальный масштаб: самые мелкие тайлы, рисуются крупнее при увеличении сверх него.
 MCP Relay	MCP-релей
 MCP relay is already listening on 127.0.0.1:{port}; stop it first to use port {asked}	MCP-релей уже слушает 127.0.0.1:{port}; сначала остановите его, чтобы использовать порт {asked}
 MCP relay listening on 127.0.0.1:{port}	MCP-релей слушает 127.0.0.1:{port}
@@ -2691,13 +2755,15 @@ Measured grid's coordinate system	Система координат измери
 Measurement units	Единицы измерения
 Measurement units must be metric or imperial	Единицы измерения должны быть метрическими или имперскими
 Measurements so far.	Измерения на данный момент.
+Measures the 10-85 segment and, with the basins, the centroidal segment of each longest flowpath: length, upstream and downstream heights and average slope, read from an elevation model.	Измеряет участок 10-85 и, вместе с бассейнами, центроидный участок каждого самого длинного пути стока: длину, высоты выше и ниже по течению и средний уклон по модели высот.
 Measures the cost and length of the cheapest way along a line network from each origin to each destination.	Измеряет стоимость и длину самого дешёвого пути по линейной сети от каждого начала до каждого пункта назначения.
+Memory cap for reading all features from a source that can be read in chunks, given up to three-quarters of the memory less what RustGIS holds.	Лимит памяти для чтения всех объектов из источника, который можно читать частями; не более трёх четвертей памяти за вычетом занятой RustGIS.
 Mensuration	Мензурация
 Mensuration Tools	Инструменты мензурации
 Merge	Слить
 Merge elevation rasters into a surface model and export a 3D mesh.	Объединить растры высот в модель поверхности и экспортировать 3D-сетку.
 Merge Rules	Правила слияния
-Merges polygons that share a field value into one feature per value.	Объединяет полигоны с одинаковым значением поля в один объект для каждого значения.
+Merges polygons or lines that share a field value into one feature per value.	Объединяет полигоны или линии с общим значением поля в один объект на каждое значение.
 Messages	Сообщения
 Messages and failed requests from this session. Oldest entries are discarded when the history is full.	Сообщения и неудачные запросы этого сеанса. Когда история заполнена, самые старые записи удаляются.
 Messages appear here.	Здесь появляются сообщения.
@@ -2715,10 +2781,14 @@ Min %	Мин. %
 Min must be less than Max	Мин. должен быть меньше Макс.
 Min must not be more than Max	Мин. не должен быть больше Макс.
 Min X	Мин. X
+min x, min y, max x, max y	мин. x, мин. y, макс. x, макс. y
 Min Y	Мин. Y
+Minimum	Минимум
 Minimum Bounding Geometry	Минимальная ограничивающая геометрия
 Minimum Maximum	Минимум-максимум
 Minimum Zoom	Минимальный масштаб
+Minimum zoom	Минимальный масштаб
+Minimum zoom: not drawn when zoomed out past it.	Минимальный масштаб: не рисуется при уменьшении сверх него.
 Minus	Minus
 Minutes	Минуты
 minutes ago	минут назад
@@ -2730,6 +2800,7 @@ Mod+	Mod+
 Mod+A	Mod+A
 Mod+C	Mod+C
 Mod+D	Mod+D
+Mod+E	Mod+E
 Mod+Equals	Mod+Equals
 Mod+F1	Mod+F1
 Mod+K	Mod+K
@@ -2764,8 +2835,10 @@ More	Ещё
 More basemaps:	Ещё базовые карты:
 More in the guide	Подробнее в руководстве
 More Quick Access commands	Другие команды быстрого доступа
+More room between the middle and the ring, or between a grid's places.	Больше места между серединой и кольцом или между позициями сетки.
 More than one saved connection could read these buckets. Choose the one that reads each; the project's sources that read it stay closed until you do.	Эти бакеты могут читать несколько сохранённых подключений. Выберите, какое читает каждый; источники проекта, которые его читают, останутся закрытыми, пока вы не выберете.
 more than {bound}	более {bound}
+More unsaved changes will be offered next time RustGIS starts.	При следующем запуске RustGIS будут предложены другие несохранённые изменения.
 Morocco	Марокко
 Mosaic	Мозаика
 Mosaic images into an orthomosaic	Сшить изображения в ортомозаику
@@ -2837,7 +2910,7 @@ NBR (burn ratio)	NBR (индекс гарей)
 NDBI (built-up)	NDBI (застройка)
 NDVI (vegetation)	NDVI (растительность)
 NDVI, MODIS, rain…	NDVI, MODIS, дождь…
-NDVI, NDWI, SAVI, NBR, NDBI, EVI.	NDVI, NDWI, SAVI, NBR, NDBI, EVI.
+NDVI, NDWI, SAVI, NBR, NDBI, EVI, CIgreen, GEMI.	NDVI, NDWI, SAVI, NBR, NDBI, EVI, CIgreen, GEMI.
 NDWI (water)	NDWI (вода)
 Near	Ближайший
 Near Features	Ближайшие объекты
@@ -2981,6 +3054,7 @@ No services match your search.	Нет сервисов, соответствую
 no shape	нет формы
 no spectral layer	нет спектрального слоя
 No standalone tables	Нет отдельных таблиц
+no step took {ms} or more	ни один шаг не занял {ms} или больше
 No styles yet	Стилей пока нет
 no such table	нет такой таблицы
 No such tile layer	Нет такого слоя тайлов
@@ -3070,16 +3144,18 @@ Offset down	Смещение вниз
 Offset right	Смещение вправо
 OGC API	OGC API
 OGC API Features and Tiles	OGC API Features и Tiles
-Older copies waiting: {n}.	Ожидают более старые копии: {n}.
 Oldest first	Сначала старые
 Ollama (local)	Ollama (локально)
 On	Вкл.
+On a grid around their middle, joined by lines.	На сетке вокруг их середины, соединённые линиями.
 On a high-resolution (HiDPI) display, fetch raster tiles and WMS pictures for the display's own pixels, up to twice the detail: text and lines in them come out sharp and smaller. Off, they are fetched for its logical pixels and stretched: softer, with larger text.	На дисплее высокого разрешения (HiDPI) загружать растровые тайлы и изображения WMS для собственных пикселей дисплея, с детализацией до двух раз выше: текст и линии в них получаются чёткими и мельче. Если выключено, они загружаются для логических пикселей и растягиваются: мягче, с более крупным текстом.
 On Hold	Приостановлено
 on hold	приостановлено
 on is required	on обязателен
 On its own tab, {tab}.	На отдельной вкладке {tab}.
 on must be true or false	on должно быть true или false
+On one ring around their middle.	На одном кольце вокруг их середины.
+On rings around the center symbol, each holding as many as fit.	На кольцах вокруг центрального символа, на каждом помещается столько, сколько влезает.
 On the desktop, the key can also come from {vars}.	На компьютере ключ также может браться из {vars}.
 On the map	На карте
 On the Plugins tab.	На вкладке «Модули».
@@ -3093,6 +3169,10 @@ One marker, from the symbol. Add marks to stack markers, or to shift or turn the
 One page per feature of an index layer.	По одной странице на каждый объект индексного слоя.
 One per line: code=name	По одному в строке: код=имя
 One picture of the view: symbols and labels aren't cut at tile edges, and the service is asked once a view. Drawn in tiles on the globe, on a tilted map, or in a projection the service doesn't offer.	Одно изображение вида: символы и подписи не обрезаются по границам тайлов, а сервис запрашивается один раз на вид. На глобусе, наклонной карте или в проекции, которую сервис не предлагает, отрисовывается тайлами.
+One set of unsaved changes is damaged.	Один набор несохранённых изменений повреждён.
+One set of unsaved changes needs a newer version of RustGIS.	Один набор несохранённых изменений требует более новой версии RustGIS.
+One set of unsaved changes needs a newer version of RustGIS. One set of unsaved changes is damaged.	Один набор несохранённых изменений требует более новой версии RustGIS. Один набор несохранённых изменений повреждён.
+One set of unsaved changes needs a newer version of RustGIS. {damaged} sets of unsaved changes are damaged.	Один набор несохранённых изменений требует более новой версии RustGIS. Повреждено наборов несохранённых изменений: {damaged}.
 One stroke, from the symbol. Add strokes for casings, parallel lines and offsets.	Одна обводка из символа. Добавьте обводки для окантовки, параллельных линий и смещений.
 One-time code	Одноразовый код
 Only a tile archive read from a file (PMTiles or MBTiles) can be repaired.	Исправить можно только архив тайлов, прочитанный из файла (PMTiles или MBTiles).
@@ -3102,6 +3182,7 @@ Only the commands run in the project open now	Только команды, за�
 Only the features matching this clause draw. Ctrl+Enter applies it.	Отрисовываются только объекты, удовлетворяющие этому условию. Ctrl+Enter применяет его.
 Only the features whose date falls in the slider's window draw	Отрисовываются только объекты, дата которых попадает в окно ползунка
 Only the first {kept} of the {given} nodes the plugin gave are shown: a tree holds at most {kept}.	Показаны только первые {kept} из {given} узлов, переданных модулем: дерево содержит не более {kept}.
+only the last autosave was restored	восстановлено только последнее автосохранение
 Only the map's area	Только область карты
 Only where the map is	Только в области карты
 Only with two-factor authentication	Только с двухфакторной аутентификацией
@@ -3163,6 +3244,7 @@ OpenFreeMap Fiord	OpenFreeMap Fiord
 OpenFreeMap Liberty	OpenFreeMap Liberty
 OpenFreeMap Positron	OpenFreeMap Positron
 OpenFreeMap © OpenMapTiles Data from OpenStreetMap	OpenFreeMap © OpenMapTiles Данные из OpenStreetMap
+Opening layers…	Открытие слоёв…
 Opening {url}…	Открывается {url}…
 Opens Trend Analysis with this cube, read whole	Открывает анализ тренда с этим кубом, чтение целиком
 Opens Trend Analysis with this cube, where the map is	Открывает анализ тренда с этим кубом в области карты
@@ -3199,9 +3281,9 @@ Original image pixels	Пиксели исходного изображения
 Origins	Начальные точки
 Ortho Mapping	Ортотрансформирование
 Other	Другое
+Other areas	Другие области
 Other bar	Другой столбец
 Other changes or history moves interrupted this reply.	Другие изменения или переходы по истории прервали этот ответ.
-Other copies of unsaved work will be offered at the next start ({n}).	Другие копии несохранённой работы будут предложены при следующем запуске ({n}).
 Other Data	Другие данные
 Out Beyond	Выкл. за пределами
 Out of its group, just below that group	Из его группы, сразу под этой группой
@@ -3209,15 +3291,21 @@ Out of the group it is in, just below that group	Из группы, в кото�
 Outdent	Уменьшить отступ
 Outdent Group	Уменьшить отступ группы
 Outdent Layer	Уменьшить отступ слоя
+Outer Glow	Внешнее свечение
+Outer glow	Внешнее свечение
 Outline	Контур
 Outline another frame's extent in this map frame.	Обвести экстент другого фрейма в этом фрейме карты.
 Outline color	Цвет контура
+Outline level	Уровень контура
+Outline the center circle. A clear center with none draws nothing but keeps its room.	Обвести центральный круг контуром. Прозрачный центр без контура ничего не рисует, но сохраняет своё место.
 Outline width	Толщина контура
 Outlines {frame}	Контуры {frame}
 OUTPUT	ВЫХОД
 Output	Вывод
 output layer name	имя выходного слоя
 Output Name	Имя результата
+Output Type	Тип выходных данных
+outside the timed steps {ms}	вне измеряемых шагов {ms}
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	Более 1000 инструментов для растров, векторов, LiDAR, гидрологии и рельефа, работающих в браузере, после однократной загрузки около 25 МБ.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	Более 1000 инструментов для растров, векторов, LiDAR, гидрологии и рельефа в необязательной загрузке размером около 20 МБ.
 over the limit	превышен предел
@@ -3286,6 +3374,7 @@ Paste Layer	Вставить слой
 Paste Layers	Вставить слои
 Paste Special	Специальная вставка
 Paste Special (as a new layer)	Специальная вставка (как новый слой)
+Paste Symbology	Вставить символы
 Paste token	Вставить токен
 paste your key	вставьте ключ
 pasted picture	вставленное изображение
@@ -3304,6 +3393,7 @@ Performance	Производительность
 Perpendicular	Перпендикулярно
 Phase	Фаза
 Photon	Photon
+Photoshop curves	Кривые Photoshop
 Pick a date	Выберите дату
 Pick a live value, such as the scale or date, then click the map to place it.	Выберите динамическое значение, например масштаб или дату, затем щёлкните по карте, чтобы разместить его.
 Pick a Point	Выбрать точку
@@ -3376,10 +3466,13 @@ PNG frames (zip)	Кадры PNG (zip)
 PNG image or GeoTIFF	Изображение PNG или GeoTIFF
 Point	Точка
 Point by Coordinates…	Точка по координатам…
+Point Scale	Масштаб точки
+point scale	масштаб точки
 Point the selected layer at its file after the file moved or was renamed.	Указать выбранному слою его файл после перемещения или переименования файла.
 Points	Точки
 Points Along Lines	Точки вдоль линий
 points each	точек в каждом
+Points' colour	Цвет точек
 Poland	Польша
 Polar, conformal: Antarctica and the Southern Ocean.	Полярная, равноугольная: Антарктида и Южный океан.
 Polar, conformal: the Arctic and the northern lands.	Полярная, равноугольная: Арктика и северные земли.
@@ -3463,6 +3556,7 @@ Project Properties…	Свойства проекта…
 Project Raster	Проецировать растр
 Project Template	Шаблон проекта
 project's path is required	требуется путь к проекту
+Projected	Проекционная
 Projected system	Проекционная система
 projected system (EPSG:32616), or degrees	проекционная система (EPSG:32616) или градусы
 Projection	Проекция
@@ -3483,11 +3577,14 @@ Public GIS portals of US states and the District of Columbia.	Публичные
 Public layers on ArcGIS Online or another ArcGIS portal: feature, map, image and vector tile services, web maps and GeoJSON files.	Публичные слои в ArcGIS Online или другом портале ArcGIS: сервисы объектов, карт, изображений и векторных тайлов, веб-карты и файлы GeoJSON.
 Publication Layout	Макет для публикации
 Publish	Публикация
+Publish to GeoLens	Опубликовать в GeoLens
 Publish to Source	Опубликовать в источник
 Publish › Output	Публикация › Вывод
 Put the editor back in the side pane	Вернуть редактор на боковую панель
 Put the instance in Server, not in Options	Укажите экземпляр в поле «Сервер», а не в «Параметрах»
 Put the layer back as it was then	Вернуть слой в тогдашнее состояние
+Put the pane back in the side pane	Вернуть панель в боковую панель
+Put the second map back beside the active one	Вернуть вторую карту рядом с активной
 Put this layer's moved labels back where their classes place them.	Вернуть перемещённые подписи этого слоя туда, где их размещают классы.
 Python environment failed: {error}	Ошибка окружения Python: {error}
 Python environment not prepared	Окружение Python не подготовлено
@@ -3532,6 +3629,7 @@ Raster Layer	Растровый слой
 Raster layer	Растровый слой
 Raster tiles (XYZ)	Растровые тайлы (XYZ)
 Raster to PMTiles	Растр в PMTiles
+Raster tool	Растровый инструмент
 Raster · {w} × {h} · {n} bands · {renderer}	Растр · {w} × {h} · каналов: {n} · {renderer}
 Rasters	Растры
 Rasters: {system}, cell size {cells}	Растры: {system}, размер ячейки {cells}
@@ -3555,9 +3653,11 @@ Reading dates…	Чтение дат…
 Reading for {command}…	Чтение для {command}…
 Reading full-resolution spectral point…	Чтение спектральной точки в полном разрешении…
 Reading full-resolution spectral zone…	Чтение спектральной зоны в полном разрешении…
+Reading full-resolution surface elevations…	Чтение высот поверхности в полном разрешении…
 Reading in place…	Чтение на месте…
 Reading JAXA Earth's catalog…	Чтение каталога JAXA Earth…
 Reading original image grid…	Чтение сетки исходного изображения…
+Reading raster overviews…	Чтение обзоров растра…
 Reading the catalog: {n} documents read, {m} items found…	Чтение каталога: прочитано документов: {n}, найдено элементов: {m}…
 Reading the catalog…	Чтение каталога…
 Reading the embeddings…	Чтение эмбеддингов…
@@ -3571,6 +3671,7 @@ Reading {n} of Overture's {ty} files where the map is: {attribution}	Чтени�
 Reading {url}…	Чтение {url}…
 Reading {what}…	Чтение: {what}…
 Reading…	Чтение…
+Reading… {done} / {total} rows	Чтение… {done} / {total} строк
 Reads and writes files	Читает и записывает файлы
 Reads the map	Читает карту
 Reality Mapping	Картографирование реальности
@@ -3582,9 +3683,6 @@ Record Task	Записать задачу
 Recorded Task	Записанная задача
 Recording stopped: another project opened, and its {n} steps were for the previous one.	Запись остановлена: открыт другой проект, а её шаги ({n}) относились к предыдущему.
 Recording: {n} steps	Запись: шагов {n}
-Recover	Восстановить
-Recover unsaved work?	Восстановить несохранённую работу?
-Recovered unsaved work in {name}. Save to keep it.	Несохранённая работа восстановлена в {name}. Сохраните, чтобы её не потерять.
 Rectangle	Прямоугольник
 recursion limit	предел рекурсии
 Red	Красный
@@ -3650,6 +3748,7 @@ Remove Keyframe	Удалить ключевой кадр
 Remove Label Class	Удалить класс подписей
 Remove Preset	Удалить шаблон
 Remove Section	Удалить раздел
+Remove Shared Item	Удалить общий элемент
 Remove shortcut	Удалить сочетание клавиш
 Remove Table	Удалить таблицу
 Remove the clause.	Удалить условие.
@@ -3734,6 +3833,10 @@ Restore	Восстановить
 Restore Fill	Восстановить заливку
 Restore From Archive	Восстановить из архива
 Restore polygon fills hidden by No Fill, keeping their colors and outlines.	Восстановить заливку полигонов, скрытую командой «Без заливки», сохранив их цвета и контуры.
+Restored unsaved changes to {name}. Save to keep them.	Несохранённые изменения в {name} восстановлены. Сохраните, чтобы сохранить их.
+Restoring is already in progress.	Восстановление уже выполняется.
+Restoring stopped unexpectedly.	Восстановление неожиданно прервалось.
+Restoring was cancelled.	Восстановление отменено.
 Result	Результат
 Result name	Имя результата
 Results	Результаты
@@ -3753,6 +3856,9 @@ Right-click a source to add it here	Щёлкните источник право
 Right-click for more	Правый щелчок — другие действия
 Right-click to copy a link address	Щёлкните правой кнопкой, чтобы скопировать адрес ссылки
 Rightarrow	Rightarrow
+Ring	Кольцо
+Ring color	Цвет кольца
+Ring width	Ширина кольца
 Robinson	Робинсон
 Rock on steep slopes	Скалы на крутых склонах
 Rolling hills (humid tropics)	Холмистая местность (влажные тропики)
@@ -3802,10 +3908,10 @@ Russia	Россия
 RustGIS	RustGIS
 RustGIS bookmarks	Закладки RustGIS
 RustGIS could not confirm that any previously saved key was deleted from the system keychain.	RustGIS не удалось подтвердить, что ранее сохранённый ключ удалён из системной связки ключей.
+RustGIS couldn't open {file}, so your changes up to the last autosave will open as a separate copy.	RustGIS не удалось открыть {file}, поэтому ваши изменения до последнего автосохранения откроются как отдельная копия.
 RustGIS couldn't reach the server.	RustGIS не удалось связаться с сервером.
 RustGIS deep learning package	Пакет глубокого обучения RustGIS
 RustGIS didn't close properly last time, so it started with the World Atlas instead of your start-up project. Open the project from the Project menu when you're ready.	В прошлый раз RustGIS завершил работу некорректно, поэтому он открылся с World Atlas вместо вашего стартового проекта. Откройте проект из меню «Проект», когда будете готовы.
-RustGIS didn't close properly last time.	В прошлый раз RustGIS закрылся неправильно.
 RustGIS doesn't have this tool. Install the tools it comes from, or delete the node.	В RustGIS нет этого инструмента. Установите набор инструментов, из которого он взят, или удалите узел.
 RustGIS field package	Полевой пакет RustGIS
 RustGIS is a free and open-source GIS written in pure Rust. It runs on the desktop and in the browser, and every action is a command you can also run from the command line.	RustGIS — свободная ГИС с открытым исходным кодом на чистом Rust. Она работает на компьютере и в браузере, а каждое действие — это команда, которую можно выполнить и из командной строки.
@@ -3824,7 +3930,6 @@ RustGIS ran into an internal error last time. The details are in {path}; please 
 RustGIS report or report template	Отчёт или шаблон отчёта RustGIS
 RustGIS styles	Стили RustGIS
 RustGIS task	Задача RustGIS
-RustGIS was quit last time without saving your changes.	В прошлый раз RustGIS был закрыт без сохранения изменений.
 RustGIS was updated to {version}.	RustGIS обновлён до версии {version}.
 RustGIS {latest} is available.	Доступна версия RustGIS {latest}.
 RustGIS {version} installs when RustGIS closes.	RustGIS {version} установится при закрытии RustGIS.
@@ -3833,6 +3938,8 @@ RustGIS {version} wasn't installed: try again from Help › Check for Updates, o
 RUSTGIS_ASSISTANT_MODEL	RUSTGIS_ASSISTANT_MODEL
 RUSTGIS_ASSISTANT_PROVIDER	RUSTGIS_ASSISTANT_PROVIDER
 RUSTGIS_GPU	RUSTGIS_GPU
+RUSTGIS_UI_HOLD_MS={value} is ignored: it takes a whole number of milliseconds	RUSTGIS_UI_HOLD_MS={value} игнорируется: требуется целое число миллисекунд
+RUSTGIS_UI_HOLD_MS={value} is over the most, {most} ms, which is used	RUSTGIS_UI_HOLD_MS={value} превышает максимум, {most} мс, который и используется
 RUSTGIS_UPDATE_RELEASE	RUSTGIS_UPDATE_RELEASE
 S after the zone is latitude band S; for the southern hemisphere write the zone, then south (33 south 412345 3768000)	S после зоны означает широтный пояс S; для южного полушария укажите зону, затем south (33 south 412345 3768000)
 S3	S3
@@ -3869,6 +3976,7 @@ Save As…	Сохранить как…
 Save changes before testing this connection.	Сохраните изменения перед проверкой этого подключения.
 Save changes to {name}?	Сохранить изменения в {name}?
 Save Color Ramps	Сохранить цветовые шкалы
+Save Curve	Сохранить кривую
 Save Data Source	Сохранить источник данных
 Save Group File…	Сохранить файл группы…
 Save History As Python Script	Сохранить историю как скрипт Python
@@ -3897,6 +4005,7 @@ Save the layout as a layout file.	Сохранить макет как файл 
 Save the model as a file (*.model.json)	Сохранить модель как файл (*.model.json)
 Save the model in the project	Сохранить модель в проекте
 Save the open layout as a layout file.	Сохранить открытый макет как файл макета.
+save the open project first	сначала сохраните открытый проект
 Save the panes you have open, and switch back to them.	Сохранить открытые панели и возвращаться к ним.
 Save the project too: the script opens its saved file, without changes made since.	Сохраните и проект: скрипт открывает его сохранённый файл без изменений, внесённых после сохранения.
 Save the project under a new name.	Сохранить проект под новым именем.
@@ -3921,6 +4030,7 @@ Saved arrangements of publication layouts passed over under a name saved or remo
 Saved as the connection {name}	Сохранено как подключение {name}
 Saved as the default style for new single-band rasters.	Сохранено как стиль по умолчанию для новых одноканальных растров.
 Saved connection	Сохранённое подключение
+Saved formulas can't be read	Сохранённые формулы не читаются
 Saved keys	Сохранённые ключи
 Saved keys are kept unencrypted in the browser's storage.	Сохранённые ключи хранятся в хранилище браузера в незашифрованном виде.
 Saved keys unavailable	Сохранённые ключи недоступны
@@ -3944,6 +4054,7 @@ Saves the layer's edits to its table in one transaction. When a row you changed 
 Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.	Сохраняет правки слоя в его таблицу в файле GeoPackage одной транзакцией. Если строка, которую вы изменили или удалили, была изменена или удалена в файле после загрузки, ничего не сохраняется, а строки выводятся списком. Сохранение проекта хранит правки только в проекте; экспорт записывает новый файл.
 Saves this relief's light under the name, for any map	Сохраняет освещение этого рельефа под этим именем для любой карты
 SAVI (vegetation over soil)	SAVI (растительность с поправкой на почву)
+Saving point… Coordinates kept until the edit finishes.	Сохранение точки… Координаты сохраняются до завершения правки.
 Saving to a file of your choice isn't available here on Android yet.	Сохранение в выбранный вами файл здесь на Android пока недоступно.
 Saving to a file of your choice isn't available here on iOS yet.	Сохранение в выбранный вами файл здесь на iOS пока недоступно.
 Scale	Масштаб
@@ -3952,6 +4063,7 @@ Scale (×)	Масштаб (×)
 scale 0.9996	масштаб 0.9996
 Scale 1:	Масштаб 1:
 Scale and rotate entered distances and directions to the grid.	Масштабировать и поворачивать введённые расстояния и направления к сетке.
+scale is a number, such as 1000 for 1:1,000, or null for Automatic	scale — число, например 1000 для 1:1,000, или null для автоматического
 Scale ×2	Масштаб ×2
 Scale ×½	Масштаб ×½
 Scaled by sum	Масштаб по сумме
@@ -4006,12 +4118,12 @@ Search {name}…	Поиск в {name}…
 Searching all {total} layers…	Поиск по всем слоям ({total})…
 Searching places…	Поиск мест…
 Searching the folders…	Поиск по папкам…
-Searching works here, but NASA's data servers don't let web pages read their files (no CORS), so GeoTIFFs and downloads of protected data need the desktop app. Download opens a file in a new tab, where Earthdata Login asks you to sign in.	Поиск здесь работает, но серверы данных NASA не позволяют веб-страницам читать свои файлы (нет CORS), поэтому для GeoTIFF и загрузки защищённых данных нужно настольное приложение. «Загрузить» открывает файл в новой вкладке, где Earthdata Login попросит вас войти.
 Searching…	Поиск…
 Searching… try again in a moment.	Идёт поиск… попробуйте снова через мгновение.
 Seasonal Mann–Kendall	Сезонный Манн–Кендалл
 Seasons a year	Сезонов в году
 Second color	Второй цвет
+Second Map	Вторая карта
 Second raster	Второй растр
 Second standard parallel	Вторая стандартная параллель
 Seconds	Секунды
@@ -4060,6 +4172,7 @@ Select Layer By Attribute	Выбрать в слое по атрибуту
 Select Layer By Location	Выбрать в слое по расположению
 Select None	Снять выбор
 Select one polygon to convert.	Выберите один полигон для преобразования.
+Select one text on the map to format it. The layout's elements are formatted in its window.	Выберите на карте один текст, чтобы отформатировать его. Элементы макета форматируются в его окне.
 Select one text on the map, or a layout element, to format it.	Выберите один текст на карте или элемент макета, чтобы отформатировать его.
 Select options	Параметры выборки
 Select Related	Выбрать связанные
@@ -4084,7 +4197,7 @@ Selection	Выборка
 Selection outline is outside the supported map surface; draw a smaller area.	Контур выборки выходит за пределы поддерживаемой поверхности карты; нарисуйте меньшую область.
 Selection outline is too complex; draw a simpler area.	Контур выборки слишком сложен; нарисуйте более простую область.
 Selection Type	Тип выборки
-Selects features that intersect features in another layer.	Выбирает объекты, пересекающие объекты другого слоя.
+Selects features by their spatial relationship to features in another layer.	Выбирает объекты по их пространственному отношению к объектам другого слоя.
 Selects features with a SQL where clause, e.g. pop_est > 1000000.	Выбирает объекты с помощью SQL-условия WHERE, напр. pop_est > 1000000.
 Semicolon	Точка с запятой
 Send	Отправить
@@ -4126,6 +4239,7 @@ Set Subtypes	Задать подтипы
 Set the pixels inside a polygon	Задать пиксели внутри полигона
 Set the pixels inside a polygon.	Задать пиксели внутри полигона.
 Settings	Настройки
+Settings are busy. The whole-read memory cap changed for this run. RustGIS will retry saving it.	Настройки заняты. Лимит памяти для полного чтения изменён только для этого запуска. RustGIS повторит попытку сохранения.
 Settings › Customize	Настройки › Настроить
 Settings › Customize › Keyboard Shortcuts	Настройки › Настроить › Сочетания клавиш
 Settings › Datum Grids	Настройки › Сетки датумов
@@ -4183,8 +4297,11 @@ Show a second map beside this one.	Показать вторую карту ря
 Show All Columns	Показать все столбцы
 Show all labels	Показывать все подписи
 Show all values	Показать все значения
+Show center	Показать центр
+Show count	Показать число
 Show details when hovering items in the Browser view.	Показывать сведения при наведении на элементы в виде браузера.
 Show different features at different scales.	Показывать разные объекты при разных масштабах.
+Show each line that doesn't fit one row as its beginning and …, except the one with the cursor	Показывать каждую строку, не помещающуюся в одну, как её начало и …, кроме строки с курсором
 Show every step	Показывать каждый шаг
 Show grid	Показать сетку
 Show Group	Показать группу
@@ -4210,6 +4327,7 @@ Show or hide the group's layers	Показать или скрыть слои г
 Show or hide the layer.	Показать или скрыть слой.
 Show or hide the Layers pane.	Показать или скрыть панель «Слои».
 Show or hide the Tools pane.	Показать или скрыть панель «Инструменты».
+Show ring	Показать кольцо
 Show rulers. Drag from a ruler to add a guide; drag a guide back onto it to remove it.	Показать линейки. Потяните от линейки, чтобы добавить направляющую; перетащите направляющую обратно на линейку, чтобы удалить её.
 Show source layers	Показать исходные слои
 Show the bands picked of every year on the time slider, read in place as the map needs them	Показать выбранные каналы каждого года на ползунке времени, считывая их на месте по мере необходимости карты
@@ -4220,6 +4338,7 @@ Show the Labeling pane for the selected layer.	Показать панель п�
 Show the labels that don't fit, in red.	Показывать неразмещённые подписи красным.
 Show the layer only inside another layer's polygons, or where a raster's values are in a range.	Показывать слой только внутри полигонов другого слоя или там, где значения растра находятся в диапазоне.
 Show the layer only left of a divider, to compare it with what's beneath.	Показывать слой только слева от разделителя, чтобы сравнить его с нижележащим.
+Show the layout in a window of its own, for a second monitor, and the map in the main window.	Показать макет в отдельном окне, для второго монитора, а карту в главном окне.
 Show the map as a 3D globe, or as a flat map again.	Показать карту в виде 3D-глобуса или снова в виде плоской карты.
 Show the next map series page.	Показать следующую страницу серии карт.
 Show the pointer's place on the other map.	Показывать положение указателя на другой карте.
@@ -4230,6 +4349,7 @@ Show the tokens each message uses	Показывать токены, испол�
 Show the whole model	Показать всю модель
 Show these bands and stretch on the AlphaEarth layers on the map	Показать эти каналы и растяжку на слоях AlphaEarth на карте
 Show these tools in English again	Снова показывать эти инструменты на английском
+Show this pane in a window of its own	Показать эту панель в отдельном окне
 Show vertices	Показывать вершины
 Show where this step's command is, to do it yourself	Показать, где находится команда этого шага, чтобы выполнить её самостоятельно
 Show {n} Steps	Показать шаги ({n})
@@ -4290,10 +4410,14 @@ Size by Field	Размер по полю
 Size each point by a number field, keeping its class's colours	Задавать размер каждой точки по числовому полю, сохраняя цвета её класса
 Size, bands, statistics and coordinate system, on the Source tab of the raster's properties.	Размер, каналы, статистика и система координат на вкладке «Источник» свойств растра.
 Sizes	Размеры
+sketch vertex back	sketch vertex back
+sketch vertex undo	sketch vertex undo
 Skill (SKILL.md or .zip)	Навык (SKILL.md или .zip)
 Skills	Навыки
 Skills for the AI Assistant: {names}	Навыки для ИИ-помощника: {names}
 Sky visibility	Видимость неба
+Slide 16:9	Слайд 16:9
+Slide 4:3	Слайд 4:3
 Slideshow, PDF or PNG	Слайд-шоу, PDF или PNG
 slight left	плавно налево
 slight right	плавно направо
@@ -4503,6 +4627,8 @@ Summary Statistics	Сводная статистика
 Supplemental Page	Дополнительная страница
 Supplemental Page After	Дополнительная страница после
 Surface	Поверхность
+Surface edit did not finish; try again.	Правка поверхности не завершилась; повторите попытку.
+Surface edits discarded: another project or map is open.	Правки поверхности отброшены: открыт другой проект или карта.
 Surface: {layer}	Поверхность: {layer}
 SVG	SVG
 Swap	Поменять
@@ -4517,6 +4643,7 @@ Switch to a dark basemap	Переключиться на тёмную базов
 Symbol	Символ
 Symbol by Expression	Символ по выражению
 Symbol Color	Цвет символа
+Symbol size	Размер символа
 Symbology	Символы
 Symbology Pane	Панель символов
 Symbology Pane…	Панель символов…
@@ -4579,6 +4706,8 @@ Th	Чт
 That approval was no longer waiting, so nothing was run or declined.	Это подтверждение больше не ожидалось, поэтому ничего не выполнено и не отклонено.
 That connection would create a loop.	Это соединение создало бы цикл.
 That model is unavailable now.	Эта модель сейчас недоступна.
+That name is a built-in index's	Это имя принадлежит встроенному индексу
+That saved formula has changed since it was listed, so it is kept	Эта сохранённая формула изменилась после появления в списке, поэтому она оставлена
 the 100 km square letters aren't used in this zone	буквы 100-километровых квадратов в этой зоне не используются
 The active project or map changed; reopen Define Projection for the intended layer.	Активный проект или карта изменились; снова откройте «Определить проекцию» для нужного слоя.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	Активный проект или карта изменились; снова откройте диалог GeoPackage для нужного слоя.
@@ -4609,6 +4738,7 @@ The assistant follows a skill's instructions when it uses it. Whatever they say,
 The assistant is busy; stop it or wait for it to finish.	Помощник занят; остановите его или дождитесь завершения.
 The assistant runs files, the internet, scripts and plugins without asking. Click to go back to Ask	Помощник использует файлы, интернет, скрипты и модули без вопросов. Щёлкните, чтобы вернуться к «Спрашивать»
 The assistant wants to run this, and {why}:	Помощник хочет выполнить следующее, но это действие {why}:
+The autosave couldn't be opened.	Не удалось открыть автосохранение.
 The background worker could not start ({error}). Retry the command.	Фоновый процесс не удалось запустить ({error}). Повторите команду.
 The basemap now shows the {view} worldview; the project's Countries layer keeps its borders	Базовая карта теперь показывает версию границ «{view}»; слой «Страны» проекта сохраняет свои границы
 The basemap's grid color	Цвет сетки базовой карты
@@ -4616,11 +4746,13 @@ The Basemaps plugin's tab of public basemaps.	Вкладка модуля «Ба
 The browser didn't give RustGIS the clipboard ({why}): paste with {keys}.	Браузер не предоставил RustGIS буфер обмена ({why}): вставьте с помощью {keys}.
 the browser kept neither a copy of it nor where to download it	браузер не сохранил ни его копию, ни адрес для скачивания
 the browser runs everything on one thread	браузер выполняет всё в одном потоке
+The center symbol's diameter.	Диаметр центрального символа.
 The certificate choice and the options were for the previous server, and were cleared. {next}	Выбор сертификата и параметры относились к предыдущему серверу и были сброшены. {next}
 The certificate option in Options has a value SQL Server doesn't take: delete it from Options, and tick Trust the server's certificate if you want it	Параметр сертификата в «Параметрах» имеет значение, которое SQL Server не принимает: удалите его из «Параметров» и, если нужно, отметьте «Доверять сертификату сервера»
 The ChatGPT sign-in under way was cancelled.	Выполняемый вход через ChatGPT отменён.
 The class these label groups and the Labeling pane edit.	Класс, который редактируют эти группы подписей и панель подписей.
 The clipboard came after you moved on, so nothing was pasted: paste with {keys}.	Буфер обмена поступил после вашего перехода, поэтому ничего не вставлено: вставьте с помощью {keys}.
+The cluster circle's diameter.	Диаметр круга кластера.
 The collection's own licence wasn't read: {why}	Собственную лицензию коллекции прочитать не удалось: {why}
 The connection changed while its token was being generated. Generate it again.	Подключение изменилось, пока создавался его токен. Создайте его снова.
 The connection failed; trying again in {seconds} s.	Не удалось подключиться; повтор через {seconds} с.
@@ -4658,6 +4790,7 @@ The first {n} rows	Первые {n} строк
 The flowtrace didn't answer: the whole flowline nearest the point is shown.	Flowtrace не ответил: показана вся ближайшая к точке линия стока.
 The form can't show this address ({why}): keep using the address.	Форма не может показать этот адрес ({why}): продолжайте использовать адрес.
 The form can't show this address's database name: keep using the address.	Форма не может показать имя базы данных из этого адреса: продолжайте использовать адрес.
+The formula was not forgotten: {why}	Формула не забыта: {why}
 the geodatabase catalog couldn't be read: {why}	не удалось прочитать каталог базы геоданных: {why}
 The grid already has the basemap's color	Сетка уже имеет цвет базовой карты
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	цифр сетки должно быть чётное количество от 0 до 10: половина для восточного смещения и половина для северного
@@ -4669,10 +4802,12 @@ The image changed or was removed. Select it again or reload its grid.	Изобр
 The image changed. Reload its grid before drawing.	Изображение изменилось. Перезагрузите его сетку перед рисованием.
 The image context changed. Select the image again before drawing.	Контекст изображения изменился. Выберите изображение снова перед рисованием.
 the images' projected system, else degrees	проекционная система снимков, иначе градусы
+The index was started, but the formula was not remembered: {why}	Индекс запущен, но формула не запомнена: {why}
 The installed GeoLibre runner lists no tools.	Установленный модуль запуска GeoLibre не содержит инструментов.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	Установщик скачивается и проверяется. RustGIS закрывается, устанавливает обновление и открывается снова.
 The instance after the backslash is empty: name it, or take the backslash out	Экземпляр после обратной косой черты пуст: укажите его или уберите обратную косую черту
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	Цвета, отступы и размеры текста интерфейса: встроенная тема или файл из папки тем.
+The interface thread was held {held}, over {limit}: {steps}	Поток интерфейса был занят {held}, что больше {limit}: {steps}
 The internet, downloads of exported files, scripts and installed plugins run without asking. It still asks before installing plugins, changing connections, sign-ins, saved credentials or app settings, and replacing the project. It lasts until you close or reload this page.	Интернет, скачивание экспортированных файлов, скрипты и установленные модули работают без вопросов. Помощник по-прежнему спрашивает перед установкой модулей, изменением подключений, входов, сохранённых учётных данных или настроек приложения и заменой проекта. Действует, пока вы не закроете или не перезагрузите эту страницу.
 the item's id or collection is too long to check against its document	id или коллекция элемента слишком длинные для сверки с его документом
 The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	Собственный документ элемента не прочитан: {e}. Вместо этого RustGIS прочитал вот что: первые 100 простых свойств, длинный текст обрезан.
@@ -4688,6 +4823,8 @@ The keys saved on this computer were forgotten; a login in this session keeps wo
 The kilometres' last two digits, as topographic maps print them: 43 for 543000.	Последние две цифры километров, как на топографических картах: 43 для 543000.
 The label goes where it fits best inside the polygon; if that is taken, where it goes without this, then elsewhere inside, or round a polygon its text doesn't fit.	Подпись размещается там, где она лучше всего помещается внутри полигона; если это место занято, то там, где она была бы без этого параметра, затем в другом месте внутри или вокруг полигона, в который её текст не помещается.
 The label starts at the point and runs square to the nearest line of the layer chosen below.	Подпись начинается в точке и идёт перпендикулярно ближайшей линии слоя, выбранного ниже.
+The last changes weren't restored: {reason}. Changes made after the last autosave weren't restored either. Do your last changes again.	Последние изменения не восстановлены: {reason}. Изменения, сделанные после последнего автосохранения, тоже не восстановлены. Выполните последние изменения заново.
+The last changes weren't restored: {reason}. Do your last changes again.	Последние изменения не восстановлены: {reason}. Выполните последние изменения заново.
 the latitude band must be a letter from C to X (not I or O)	широтный пояс должен быть буквой от C до X (кроме I и O)
 the layer Export Features was opened on is gone	слой, для которого был открыт «Экспорт объектов», больше не существует
 The layer shows the step the time slider is at, and turns the slider on over the variable's dates.	Слой показывает шаг, на котором стоит ползунок времени, и включает ползунок по датам переменной.
@@ -4695,6 +4832,7 @@ The layer's file couldn't be read: {error}	Не удалось прочитат�
 The layer's fills	Заливки слоя
 the layer's projected system, else degrees	проекционная система слоя, иначе градусы
 The layer's strokes	Обводки слоя
+The level every feature's outline draws at, over that level's fills	Уровень, на котором рисуется контур каждого объекта, поверх заливок этого уровня
 The link doesn't say its STAC API: Find Items searches {api}	Ссылка не указывает свой STAC API: «Найти элементы» ищет в {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Список модулей для просмотра. Оставьте пустым, чтобы использовать каталог модулей RustGIS.
 The log cut it short or took its secrets out: it would run only in part	Журнал сократил это или удалил секреты: выполнится только частично
@@ -4707,7 +4845,6 @@ the map has no layers	на карте нет слоёв
 The map has no line or polygon layer to be square to.	На карте нет линейного или полигонального слоя, к которому можно быть перпендикулярным.
 the map has no PostGIS layer loaded for editing (Home › Add Data › Database…, Load for editing)	на карте нет слоя PostGIS, загруженного для редактирования (Главная › Добавить данные › База данных…, Загрузить для редактирования)
 The map has no tile archive read from a file.	На карте нет архива тайлов, прочитанного из файла.
-The map is drawn in this coordinate system; layers are projected on the fly.	Карта рисуется в этой системе координат; слои проецируются на лету.
 The map is tilted. Circle and box editing requires zero pitch.	Карта наклонена. Для редактирования кругов и прямоугольников нужен нулевой наклон.
 the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was drawn offscreen	карта не на экране в RustGIS (показан макет или каталог), поэтому она отрисована вне экрана
 the map it was asked for isn't open	запрошенная карта не открыта
@@ -4729,6 +4866,7 @@ The model is ready to run.	Модель готова к запуску.
 The model sent an empty reply; ask again, or try another model.	Модель прислала пустой ответ; спросите ещё раз или попробуйте другую модель.
 The most cloud cover is a number from 0 to 100	Максимальная облачность — число от 0 до 100
 The most threads a tool, a raster read or a map drawing uses: fewer keep cores free for other work.	Наибольшее число потоков, которое используют инструмент, чтение растра или отрисовка карты: меньшее число оставляет ядра для другой работы.
+The name is longer than {n} characters	Имя длиннее {n} символов
 The National Map	The National Map
 The National Map…	The National Map…
 The newest {shown} of {count} entries	Последние {shown} из {count} записей
@@ -4738,8 +4876,6 @@ the northing doesn't fall in the latitude band given	северное смеще
 The notes are cut here: the release page has all of them.	Примечания здесь обрезаны: полностью они на странице выпуска.
 The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings.	Прежняя настройка автоматического одобрения для окон агентов упразднена, и окна агентов теперь начинают в режиме «Папка проекта». Чтобы использовать автоматическое одобрение, выберите «Полный доступ» в разделе «Доступ агента» в настройках помощника.
 The one waiting after it was left too	Ожидавшая после него задача тоже отменена
-the open project has unsaved changes: save them before recovering other work	в открытом проекте есть несохранённые изменения: сохраните их перед восстановлением другой работы
-The open project has unsaved changes: save them, then recover this copy.	В открытом проекте есть несохранённые изменения: сохраните их, затем восстановите эту копию.
 The order by {sort} could not be checked: it is the API's own order	Порядок по {sort} проверить не удалось: это собственный порядок API
 The original image grid result could not be displayed.	Не удалось отобразить результат сетки исходного изображения.
 The page in colour, the title in light text and the map in a light card.	Страница в цвете, заголовок светлым текстом и карта на светлой карточке.
@@ -4762,10 +4898,12 @@ The plugin {id} wasn't loaded (open Plugins › Plugin Manager to see it): {reas
 The plugin {id} wasn't loaded. Open Plugins › Plugin Manager to see it.	Модуль {id} не загружен. Откройте «Модули › Менеджер модулей», чтобы увидеть его.
 The plugins installed in this browser can't be read, so this change isn't remembered: fix or remove "plugins_web" in the browser's saved preferences.	Модули, установленные в этом браузере, не читаются, поэтому это изменение не запоминается: исправьте или удалите «plugins_web» в сохранённых настройках браузера.
 The plugins installed in this browser couldn't be read (they aren't a JSON list): none is loaded, and plugins installed or removed now aren't remembered.	Не удалось прочитать модули, установленные в этом браузере (это не список JSON): ни один не загружен, а модули, установленные или удалённые сейчас, не запоминаются.
+The point scale changed for this run. The saved value is kept because this version can't read it.	Масштаб точки изменён только для этого запуска. Сохранённое значение оставлено, так как эта версия не может его прочитать.
 The polygon layer doesn't draw at this scale. Zoom in or out until it draws, then draw.	Полигональный слой не отображается в этом масштабе. Приблизьте или отдалите карту, пока он не появится, затем рисуйте.
 The portal's OAuth app	Приложение OAuth портала
 the preview	предпросмотр
 The preview replaces the boundary; curved grid edges remain straight-edge approximations after projection. Saved/exported results are ordinary polygons.	Предпросмотр заменяет границу; изогнутые края сетки после проецирования остаются приближениями прямыми отрезками. Сохранённые/экспортированные результаты являются обычными полигонами.
+The project changed while restoring. Save it and try again.	Проект изменился во время восстановления. Сохраните его и повторите попытку.
 The project changed while this was open: check the changes, then answer again.	Проект изменился, пока это окно было открыто: проверьте изменения и ответьте снова.
 The project downloads as this file, to the folder your browser saves downloads in.	Проект скачивается как этот файл в папку, куда браузер сохраняет загрузки.
 the project has no standalone tables	в проекте нет отдельных таблиц
@@ -4793,27 +4931,36 @@ The reply stopped before completion; no actions were run.	Ответ прерв�
 The reply stopped early ({reason}).	Ответ прервался раньше времени ({reason}).
 The request failed.	Запрос не удался.
 The result wired into this output is added to the map under this name.	Результат, подключённый к этому выходу, добавляется на карту под этим именем.
+The ring's, or a grid's lines', width.	Ширина кольца или линий сетки.
 The room this class's labels keep free of other labels.	Пространство вокруг подписей этого класса, свободное от других подписей.
 The same ground at every zoom.	Одна и та же площадь на местности при любом масштабе.
 The same size on the screen at every zoom.	Один и тот же размер на экране при любом масштабе.
 The sample tile changes the connection's origin. Use a concrete hostname to test with a saved login.	Пробный тайл меняет источник подключения. Чтобы проверить с сохранённым входом, используйте конкретное имя хоста.
+The saved area coordinates are invalid	Сохранённые координаты области недопустимы
 The saved arrangements of publication layouts can't be read: they are left as they are, and arrangements saved now last only until the app closes.	Сохранённые компоновки макетов публикации не читаются: они оставлены как есть, а компоновки, сохранённые сейчас, действуют только до закрытия приложения.
 The saved favourite arrangement of publication layouts can't be used ({why}), so "classic" is used.	Сохранённую избранную компоновку макетов публикации использовать нельзя ({why}), поэтому используется «classic».
+The saved formulas can't be read (damaged, or from a newer RustGIS), so they are kept as they are	Сохранённые формулы не читаются (повреждены или из более новой версии RustGIS), поэтому оставлены как есть
 The saved login could not be forgotten. The connection was not changed.	Не удалось забыть сохранённый вход. Подключение не изменено.
 The saved login could not be used. Enter it again.	Не удалось использовать сохранённый вход. Введите его снова.
 The saved login is unavailable. Enter it for this session.	Сохранённый вход недоступен. Введите его для этого сеанса.
 The saved login was forgotten; a login in this session keeps working.	Сохранённый вход забыт; вход в этом сеансе продолжает действовать.
 The saved password could not be used. Type a password to try again; check Remember on this computer to replace the saved password.	Не удалось использовать сохранённый пароль. Введите пароль, чтобы попробовать снова; отметьте «Запомнить на этом компьютере», чтобы заменить сохранённый пароль.
+The saved point scale couldn't be read. Using Automatic.	Сохранённый масштаб точки не удалось прочитать. Используется автоматический.
+The saved point scale isn't supported by this version. Using Automatic.	Сохранённый масштаб точки не поддерживается этой версией. Используется автоматический.
 The saved S3 connection no longer matches this source.	Сохранённое подключение S3 больше не соответствует этому источнику.
 The saved sign-in changed. Select your account again.	Сохранённые данные входа изменились. Выберите учётную запись снова.
 The saved thread setting “{value}” isn't a number from 1 to 1024; RustGIS uses the default.	Сохранённая настройка потоков «{value}» — не число от 1 до 1024; RustGIS использует значение по умолчанию.
+The saved whole-read memory cap couldn't be read. Using Automatic.	Сохранённый лимит памяти для полного чтения не удалось прочитать. Используется автоматический.
+The saved whole-read memory cap isn't supported by this version. Using Automatic.	Сохранённый лимит памяти для полного чтения не поддерживается этой версией. Используется автоматический.
 The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one	Сохранённая версия границ «{code}» неизвестна этой версии, поэтому она игнорируется, пока вы не выберете другую
 The saved worldview detail '{code}' isn't one this version knows; simplified borders are used	Сохранённая детализация границ «{code}» неизвестна этой версии; используются упрощённые границы
 The scale the layer's symbol and label sizes are set for. At other scales they grow and shrink with the map, as on paper.	Масштаб, для которого заданы размеры символов и подписей слоя. При других масштабах они увеличиваются и уменьшаются вместе с картой, как на бумаге.
+The scale the map zooms to when it goes to one point: a search result (a feature or a layer that is one point, or a typed coordinate), Zoom To Selection or Zoom To Layer on a single point, Zoom To in a feature's pop-up, or a place with no extent. Automatic shows the point's neighbourhood. Kept for the next start; not saved with a project.	Масштаб, до которого карта приближается при переходе к одной точке: результат поиска (объект или слой из одной точки либо введённая координата), «Приблизить к выбранному» или «Приблизить к слою» для одной точки, «Приблизить» во всплывающем окне объекта или место без протяжённости. Автоматический показывает окрестности точки. Сохраняется для следующего запуска, но не в проекте.
 The script is in a window of its own.	Скрипт открыт в отдельном окне.
 The script, for the Script pane	Скрипт для панели скриптов
 The search area has no point, line or polygon to search with	В области поиска нет точки, линии или полигона для поиска
 The search area is still loading: search when it has finished	Область поиска ещё загружается: выполните поиск, когда загрузка завершится
+The second map goes to a window of its own only in the desktop interface.	Вторую карту можно вынести в отдельное окно только в интерфейсе рабочего стола.
 the selected features	выбранные объекты
 The selected GeoPackage layer is no longer available; choose a layer	Выбранный слой GeoPackage больше недоступен; выберите слой
 The selected layer is read in place. Points will go into a new layer instead.	Выбранный слой читается на месте. Точки будут добавлены в новый слой.
@@ -4834,6 +4981,8 @@ The service test requires a credential-free HTTP or HTTPS address at the connect
 The service test requires a valid web-service connection and login.	Для проверки службы нужны действительное подключение к веб-службе и вход.
 The service's answer isn't UTF-8 text	Ответ сервиса не является текстом UTF-8
 The session login could not be used. Enter it again.	Не удалось использовать вход сеанса. Введите его снова.
+The settings are busy: try again in a moment	Настройки заняты: повторите попытку чуть позже
+The settings could not be saved	Не удалось сохранить настройки
 The Shapefile's files download as one zip.	Файлы Shapefile скачиваются одним zip-архивом.
 The share of each cell covered by fields, for the zoomed-out view	Доля каждой ячейки, покрытая полями, для отдалённого вида
 The share of the colour a slope turned fully from the sun keeps, from 0 to 1	Доля цвета, которую сохраняет склон, полностью отвёрнутый от солнца, от 0 до 1
@@ -4845,6 +4994,7 @@ The sign-in is still kept in the app's settings folder, readable by your user ac
 The significance level is a number, such as 0.05	Уровень значимости — число, например 0.05
 The size of the menu, the panes and the text drawn in them.	Размер меню, панелей и текста в них.
 The slider's span, step and playback are on View › Time.	Диапазон, шаг и воспроизведение ползунка находятся в Вид › Время.
+The smallest size the label shrinks to.	Наименьший размер, до которого уменьшается подпись.
 The source changed. Preview the conversion again.	Источник изменился. Выполните предпросмотр преобразования снова.
 The start-up project {path} didn't open: {error}	Не удалось открыть стартовый проект {path}: {error}
 The start-up project {path} isn't a RustGIS project file.	Стартовый проект {path} не является файлом проекта RustGIS.
@@ -4874,6 +5024,7 @@ The title over the map, the sources and the reference in boxes under it.	Заг�
 The token expired and was forgotten. Paste a new one.	Срок действия токена истёк, и он забыт. Вставьте новый.
 The token expires on {date}.	Срок действия токена истекает {date}.
 The token is added to each request to this address as its token parameter. With no expiry it is used until the server refuses it.	Токен добавляется к каждому запросу по этому адресу как параметр token. Без срока действия он используется, пока сервер его не отклонит.
+The token is kept until this page closes, not in the page's storage nor in the project, and sent only to NASA's Earthdata data servers.	Токен хранится до закрытия этой страницы, не в хранилище страницы и не в проекте, и отправляется только на серверы данных NASA Earthdata.
 The token is renewed until you sign out.	Токен обновляется до вашего выхода.
 The token is renewed until {date}.	Токен обновляется до {date}.
 The token request couldn't be started.	Не удалось начать запрос токена.
@@ -4885,6 +5036,7 @@ The tools run on this project: saved with it, and each can run again	Инстр�
 The trend	Тренд
 The trend couldn't start: {error}	Не удалось запустить анализ тренда: {error}
 The trend finished after another project was opened, so it wasn't added	Анализ тренда завершился после открытия другого проекта, поэтому не был добавлен
+The unsaved changes couldn't be read.	Не удалось прочитать несохранённые изменения.
 the UTM zone must be 1 to 60	зона UTM должна быть от 1 до 60
 The value of 1 feature isn't listed: longer than {max} characters, with a line break or other control character, or too large	Значение 1 объекта не показано в списке: длиннее {max} символов, с переводом строки или другим управляющим символом либо слишком большое
 The values drawn smallest and largest: give two maps the same ones to share a scale	Значения, рисуемые наименьшими и наибольшими: задайте двум картам одинаковые, чтобы у них была общая шкала
@@ -4899,16 +5051,20 @@ the web app	веб-приложения
 The web app always runs the latest release: reload the page to get it.	Веб-приложение всегда работает на последнем выпуске: перезагрузите страницу, чтобы получить его.
 The web app can't link to files on this computer: add the file again with Add Data.	Веб-приложение не может связываться с файлами на этом компьютере: снова добавьте файл через «Добавить данные».
 The whole log, as CSV or JSON Lines (.jsonl): it may name files and addresses, so look at it before sharing it	Весь журнал в формате CSV или JSON Lines (.jsonl): в нём могут упоминаться файлы и адреса, поэтому просмотрите его перед отправкой
+The whole-read memory cap changed for this run. The saved value is kept because this version can't read it.	Лимит памяти для полного чтения изменён только для этого запуска. Сохранённое значение оставлено, так как эта версия не может его прочитать.
 the window's screenshot didn't come back in time, so the map was drawn offscreen	снимок окна не вернулся вовремя, поэтому карта отрисована вне экрана
 the window's screenshot didn't hold the map, so it was drawn offscreen	снимок окна не содержал карту, поэтому она отрисована вне экрана
 The {n} waiting after it were left too	Ожидавшие после него задачи ({n}) тоже отменены
 Theme	Тема
 Theme {name} loaded and kept at {path}	Тема {name} загружена и сохранена в {path}
+there are no unsaved changes to restore	нет несохранённых изменений для восстановления
 There is no expression defined.	Выражение не задано.
 There is no offline area '{name}'.	Автономной области «{name}» нет.
 There is no touch interface to go back to: it is on phones.	Нет сенсорного интерфейса, к которому можно вернуться: он есть на телефонах.
-there is no unsaved work to recover	нет несохранённой работы для восстановления
 Thermal	Тепловая
+These changes can't be restored because {file} can't be opened.	Эти изменения нельзя восстановить, так как {file} не открывается.
+These changes can't be restored because {file} was changed since.	Эти изменения нельзя восстановить, так как {file} с тех пор изменился.
+These changes need a newer version of RustGIS.	Эти изменения требуют более новой версии RustGIS.
 These diagnostics help someone find what went wrong: this RustGIS and computer, the bugs met, the last commands as a script that runs them again, and Messages. Logins and secrets RustGIS recognises are taken out, but not every password can be told from other text, and file paths and layer names stay. Read them first, and delete anything you don't want to share: Copy and Report on GitHub use the text as you leave it.	Эта диагностика помогает понять, что пошло не так: данные об этой версии RustGIS и компьютере, встреченные ошибки, последние команды в виде скрипта, который повторяет их, и сообщения. Распознанные RustGIS логины и секреты удаляются, но не каждый пароль можно отличить от другого текста, а пути к файлам и имена слоёв остаются. Сначала прочитайте её и удалите всё, чем не хотите делиться: «Копировать» и «Сообщить на GitHub» используют текст в том виде, в каком вы его оставите.
 These layers share no numeric field.	У этих слоёв нет общего числового поля.
 Thesis figure, full page (160 × 225 mm)	Рисунок для диссертации, полная страница (160 × 225 мм)
@@ -4956,6 +5112,7 @@ This image is too large for a marker: at most about 1.5 MiB	Это изобра�
 This image is unavailable. Choose another image or No image.	Это изображение недоступно. Выберите другое изображение или «Без изображения».
 This is an ordinary polygon. To edit it as an exact shape, right-click it and choose Convert to Shape…; otherwise use Edit Vertices.	Это обычный полигон. Чтобы редактировать его как точную фигуру, щёлкните его правой кнопкой и выберите «Преобразовать в фигуру…»; иначе используйте «Изменить вершины».
 This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	У этого элемента нет собственного адреса для чтения, поэтому RustGIS прочитал вот что: первые 100 простых свойств, длинный текст обрезан.
+This item has no band {names}	В этом элементе нет канала {names}
 This item is from a local or private network, whose files Bands and Index don't read yet	Этот элемент из локальной или частной сети, файлы которой «Каналы» и «Индекс» пока не читают
 This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Собственный адрес этого элемента слишком длинный для чтения (более 2000 символов), поэтому RustGIS прочитал вот что: первые 100 простых свойств, длинный текст обрезан.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	В этом слое есть правки, которых ещё нет в его файле. «Опубликовать в источник» записывает их в файл.
@@ -4985,6 +5142,8 @@ This service layer isn't recorded: its tile discovery crossed origins, and a tas
 This step	Этот шаг
 This step names no tool to show.	В этом шаге не указан инструмент для показа.
 This value cannot be shown as a list. Edit its JSON below.	Это значение нельзя показать списком. Измените его JSON ниже.
+This version of RustGIS can't check {file} to restore these changes.	Эта версия RustGIS не может проверить {file}, чтобы восстановить эти изменения.
+This version of RustGIS can't check {file}, so your changes up to the last autosave will open as a separate copy.	Эта версия RustGIS не может проверить {file}, поэтому ваши изменения до последнего автосохранения откроются как отдельная копия.
 Threads	Потоки
 Thumbnail	Эскиз
 Tick length	Длина засечек
@@ -4997,6 +5156,7 @@ Tile layer has changed; search again	Слой тайлов изменился; �
 Tile layer not found	Слой тайлов не найден
 Tile Layer Properties	Свойства слоя тайлов
 Tile Layers	Слои тайлов
+tile zoom range	диапазон масштабов тайлов
 Tiles	Тайлы
 Tiles of {size} px	Тайлы размером {size} пикс.
 Tilt Map	Наклонить карту
@@ -5173,6 +5333,7 @@ UNKNOWN TOOL	НЕИЗВЕСТНЫЙ ИНСТРУМЕНТ
 Unload the GeoLibre tools and stop loading them when RustGIS starts.	Выгрузить инструменты GeoLibre и не загружать их при запуске RustGIS.
 Unsaved changes	Несохранённые изменения
 Unsplit Line	Объединить разделённую линию
+Unsplit Lines	Объединить разрезанные линии
 Unsupervised classes (k-means)	Классы без учителя (k-средних)
 Unsupervised classes (k-means).	Классы без учителя (k-средних).
 Unsupported shortcut file version.	Неподдерживаемая версия файла сочетаний клавиш.
@@ -5181,6 +5342,7 @@ Untitled	Без названия
 Untitled model	Модель без имени
 Up	Вверх
 Up a level	На уровень вверх
+Up to 16 surface edits can wait: let one finish or press Cancel.	В очереди может ждать до 16 правок поверхности: дождитесь завершения одной или нажмите «Отмена».
 up to {bound}	до {bound}
 Up to {n} points are compared: the oldest one was taken off.	Сравниваются до {n} точек: самая старая убрана.
 Up to {n} spectral reads can wait: let one finish or press Cancel.	Ожидать могут не более {n} спектральных чтений: дождитесь завершения одного или нажмите «Отмена».
@@ -5218,6 +5380,7 @@ Use image filename	Использовать имя файла изображен
 Use layers instead	Использовать слои
 Use Load All Features to preview the match count.	Используйте «Загрузить все объекты», чтобы заранее увидеть число совпадений.
 Use System	Как в системе
+Use the file's coordinate system. The layer will contain only features whose bounds meet this box.	Использовать систему координат файла. Слой будет содержать только объекты, границы которых пересекают эту рамку.
 Use the File's Credit	Взять автора из файла
 Use the form instead	Использовать форму
 Use the Layer's Strokes	Использовать обводки слоя
@@ -5363,6 +5526,9 @@ When a coordinate system's most accurate datum transformation needs a grid RustG
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use when this is off: to stop using them, delete the datum-grids folder in RustGIS's app data and start RustGIS again (grids installed for PROJ are still used).	Когда для наиболее точного преобразования датума системы координат нужна сетка, которой у RustGIS нет, скачивать её с сервера сеток PROJ (cdn.proj.org). Если выключено, уже скачанные сетки продолжают использоваться: чтобы перестать их использовать, удалите папку datum-grids в данных приложения RustGIS и перезапустите RustGIS (сетки, установленные для PROJ, по-прежнему используются).
 When a file holds several layers, choose the ones to add instead of adding them all.	Если файл содержит несколько слоёв, выбирать нужные, а не добавлять все.
 When its place is taken, the label tries the other places round the point, corners first.	Когда место занято, подпись пробует другие места вокруг точки, начиная с углов.
+When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	Если подпись нигде не помещается в своём размере, она пробует все места снова в трёх меньших размерах, вплоть до этого. Не относится к подписи, перемещённой вручную, или классу, показывающему все подписи, а также к подписи перпендикулярно линии или вдоль направляющей, где она есть.
+When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	Если подпись нигде не помещается в своём размере, она пробует все места снова в трёх меньших размерах, вплоть до этого. Не относится к подписи, перемещённой вручную или повёрнутой выражением угла, или классу, показывающему все подписи, а также к подписи вдоль кривой или направляющей, где она есть.
+When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	Если подпись нигде не помещается в одну строку, она пробует те же места с текстом в две строки, разбитым по пробелу. Не относится к одному слову, тексту, уже разбитому на строки, подписи, перемещённой вручную или повёрнутой выражением угла, классу, показывающему все подписи, а также к подписи вдоль кривой или направляющей, где она есть.
 When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand, or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	Если подпись нигде не помещается в одну строку, она пробует те же места с текстом в две строки, разбитым по пробелу. Не применяется к одному слову, к тексту, уже разбитому на строки, к подписи, перемещённой вручную, или к классу, показывающему все подписи; а также к подписи, перпендикулярной линии или идущей вдоль направляющей, если та найдена.
 WHERE	WHERE
 Where	Где
@@ -5391,6 +5557,8 @@ Whitebox and GeoLibre tools	Инструменты Whitebox и GeoLibre
 Who the data is from, shown in the map's credits	Чьи это данные, указывается в авторах карты
 Whole map	Вся карта
 Whole shape	Вся форма
+whole-read cap	лимит полного чтения
+Whole-Read Memory	Память полного чтения
 Whose borders the sample countries and the basemap outline show.	Чьи границы показывают примеры стран и контуры базовой карты.
 Wide (±1 step)	Широкое (±1 шаг)
 Widen each line by a number field, such as a stream's order, keeping its colours	Задавать толщину каждой линии числовым полем, например порядком водотока, сохраняя её цвета
@@ -5410,6 +5578,7 @@ With a plan you have	С вашим тарифом
 With an API key, billed by use	С ключом API, оплата за использование
 With no period, a cube is added over its last full calendar year.	Без периода куб добавляется за последний полный календарный год.
 With the field	По полю
+With the fills	Вместе с заливками
 With the line	По линии
 Withdrawn	Отозван
 WKT column	Столбец WKT
@@ -5446,17 +5615,19 @@ Worldview	Границы
 Wrap at	Перенос по
 Wrap length	Длина переноса
 Wrap to the box	Переносить по рамке
+Write a formula over band names, for example (nir - red) / (nir + red). Use + - * / ( ) and numbers.	Напишите формулу над именами каналов, например (nir - red) / (nir + red). Допустимы + - * / ( ) и числа.
 Write a plugin	Написать модуль
 Write a turn of the view about its centre as an animated GIF or PNG frames.	Записать поворот вида вокруг центра как анимированный GIF или кадры PNG.
 Write no file	Не записывать файл
 Write the mosaic to a GeoTIFF too	Также записать мозаику в GeoTIFF
+Write the number of points on each cluster.	Писать число точек на каждом кластере.
 Writes a separate two-vertex line for each consecutive vertex pair of a line layer.	Записывает отдельную линию из двух вершин для каждой пары последовательных вершин линейного слоя.
 Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	Записывает каждый объект с геометрией, исправленной, где это возможно: кольца замыкаются, повторяющиеся вершины и вырожденные части удаляются, самопересечения, перекрывающиеся части и дыры вне своей оболочки разрешаются по выбранному правилу (Shells Minus Holes объединяет перекрывающиеся части; Even-Odd оставляет то, что лежит внутри нечётного числа колец). Объекты с отсутствующей или нечисловой координатой где угодно, даже в дыре, а также оставшиеся без пригодных точек или, для полигонов, без площади после исправления, записываются без геометрии. Другие объекты, слишком сложные для проверки или исправление которых не удалось, записываются без изменений. Сообщает, что исправлено в каждом.
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	Записывает по одному ограничивающему прямоугольнику, выровненному по осям, на каждый объект в собственных координатах слоя, если он хранится в проецированной системе, отличной от Web Mercator и других мировых проекций (Робинсон, Plate Carrée и т. п.), иначе в долготе/широте. Охваты нулевой площади пропускаются.
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	Записывает наклон Сена, Z и p-значение теста, а также наклон там, где тренд значим.
+Writes the contour lines of a raster band, or contour polygons: the bands between two levels, with the lower and upper value of each. Lines and bands come from the same marching squares on the cell centres, so a band's edges are the lines. Squares with a cell with no value are left out.	Записывает изолинии канала растра или полигоны изолиний: полосы между двумя уровнями с нижним и верхним значением каждой. Линии и полосы получаются одним и тем же методом марширующих квадратов по центрам ячеек, поэтому границы полосы совпадают с линиями. Квадраты с ячейкой без значения пропускаются.
 Writes the features with invalid geometry, such as self-intersecting or unclosed rings, holes outside their shell or overlapping parts, and says what is wrong with each.	Записывает объекты с недопустимой геометрией, например самопересекающимися или незамкнутыми кольцами, дырками вне внешней границы или перекрывающимися частями, и сообщает, что не так с каждым.
 Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.	Записывает текстуру модели высот (текстурная отмывка Леланда Брауна, дробный лапласиан): хребты светлые, долины тёмные на всех масштабах, без направления освещения, с растяжкой до 0–1.
-writing the copy failed unexpectedly	запись копии неожиданно завершилась ошибкой
 X (mm)	X (мм)
 X / Longitude	X / Долгота
 X column	Столбец X
@@ -5477,11 +5648,13 @@ You're using your ChatGPT plan	Вы используете свой тариф C
 Your account's email address	Адрес электронной почты вашей учётной записи
 Your browser may reserve some shortcuts.	Ваш браузер может резервировать некоторые сочетания клавиш.
 Your changes will be lost if you don't save them.	Если не сохранить изменения, они будут потеряны.
+Your last changes are missing. Do them again.	Ваши последние изменения отсутствуют. Выполните их заново.
 Your own server, or another address	Ваш собственный сервер или другой адрес
 Your skills are kept in the skills folder of the app's settings folder. Shared skills (~/.agents/skills) are off until you turn them on.	Ваши навыки хранятся в папке skills в папке настроек приложения. Общие навыки (~/.agents/skills) выключены, пока вы их не включите.
 Yours	Ваши
 YYYY-MM-DD	ГГГГ-ММ-ДД
 YYYY-MM-DD, for time layers	ГГГГ-ММ-ДД, для временных слоёв
+Z Factor	Z-фактор
 Z factor	Z-фактор
 Zarr	Zarr
 Zarr URL is required	требуется URL Zarr
@@ -5505,6 +5678,7 @@ Zoom in · finish a sketch	Приблизить · завершить эскиз
 Zoom Out	Отдалить
 Zoom out	Отдалить
 Zoom out from the centre of the map.	Отдалить от центра карты.
+Zoom range	Диапазон масштабов
 Zoom To	Приблизить к
 Zoom To\nLayer	Приблизить\nк слою
 Zoom to a box (Explore)	Приблизить к рамке (обзор)

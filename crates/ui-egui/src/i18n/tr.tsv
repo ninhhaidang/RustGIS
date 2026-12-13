@@ -3,6 +3,8 @@
 "detached" is true or false	"detached" true veya false olur
 "instance" must be a layer's instance number, not {value}	"instance", {value} değil, bir katmanın örnek numarası olmalıdır
 "layer" must be a layer's id or name, not {value}	"layer", {value} değil, bir katmanın kimliği veya adı olmalıdır
+"pane" is one of {names}	"pane", {names} değerlerinden biridir
+"window" is true or false	"window" true veya false olmalıdır
 '{b}' isn't a bucket name	'{b}' bir bucket adı değil
 '{date}' isn't a date: write it as YYYY-MM-DD	“{date}” bir tarih değil: YYYY-MM-DD biçiminde yazın
 '{size}' isn't a cell size: give a number	“{size}” bir hücre boyutu değil: bir sayı girin
@@ -15,6 +17,7 @@
 (filtered)	(filtrelenmiş)
 (linked)	(bağlı)
 (linked, {note})	(bağlı, {note})
+(nir - red) / (nir + red)	(nir - red) / (nir + red)
 (none)	(yok)
 ({selected} of {total})	({selected} / {total})
 + Add Stop	+ Durak Ekle
@@ -63,11 +66,6 @@ A colour, hatch lines, markers on a grid, a gradient, or a shapeburst (shaded fr
 A command id is required.	Bir komut kimliği gerekli.
 A connection has this name: give this one another name to remember its keys.	Bu adda bir bağlantı var: anahtarlarını hatırlamak için buna başka bir ad verin.
 a Copernicus Data Space sign-in	bir Copernicus Data Space oturumu
-A copy of {name} with unsaved changes was kept a minute ago.	{name} için kaydedilmemiş değişiklikleri içeren bir kopya bir dakika önce saklandı.
-A copy of {name} with unsaved changes was kept less than a minute ago.	{name} için kaydedilmemiş değişiklikleri içeren bir kopya bir dakikadan kısa süre önce saklandı.
-A copy of {name} with unsaved changes was kept {n} days ago.	{name} için kaydedilmemiş değişiklikleri içeren bir kopya {n} gün önce saklandı.
-A copy of {name} with unsaved changes was kept {n} hours ago.	{name} için kaydedilmemiş değişiklikleri içeren bir kopya {n} saat önce saklandı.
-A copy of {name} with unsaved changes was kept {n} minutes ago.	{name} için kaydedilmemiş değişiklikleri içeren bir kopya {n} dakika önce saklandı.
 A country's administrative boundaries from geoBoundaries (CC BY 4.0): the country itself (ADM0), its first-level divisions (ADM1) and finer ones.	Bir ülkenin geoBoundaries'ten (CC BY 4.0) idari sınırları: ülkenin kendisi (ADM0), birinci düzey bölümleri (ADM1) ve daha ayrıntılı olanlar.
 A custom stretch is in this raster's own units: pick another stretch type to save it as the default.	Özel germe bu rasterin kendi birimlerindedir: varsayılan olarak kaydetmek için başka bir germe türü seçin.
 A data cube's trend needs its period: fill in From and To	Bir veri küpünün eğilimi için dönem gerekir: Başlangıç ve Bitiş'i doldurun
@@ -112,6 +110,7 @@ a newer RustGIS saved them in a form this version can't read	daha yeni bir RustG
 A node cannot connect to itself.	Bir düğüm kendisine bağlanamaz.
 A notebook of text and command cells.	Metin ve komut hücrelerinden oluşan bir not defteri.
 a number is too large to read ({e})	bir sayı okunamayacak kadar büyük ({e})
+A pane goes to a window of its own only in the desktop interface.	Bir bölme yalnızca masaüstü arayüzünde kendi penceresine geçer.
 A password or token in the address was left out of the saved connection definition.	Adresteki parola veya belirteç kaydedilen bağlantı tanımına eklenmedi.
 A pending action from this reply can change the project later. Use Undo History.	Bu yanıttan bekleyen bir işlem projeyi daha sonra değiştirebilir. Geri Alma Geçmişi'ni kullanın.
 A picture of the results is left out: {first}	Sonuçların bir resmi dışarıda bırakıldı: {first}
@@ -136,6 +135,8 @@ A service import or refresh is already running.	Bir servis içe aktarma veya yen
 A service's layers stay in their service group.	Bir servisin katmanları kendi servis grubunda kalır.
 A sign-in is remembered on this computer: it signs in when a file needs it.	Bu bilgisayarda bir oturum hatırlanıyor: bir dosya gerektirdiğinde oturum açar.
 A small chart of several numeric fields, drawn on each feature over its symbol	Her detayın üzerine, sembolünün üstüne çizilen, birkaç sayısal alanın küçük bir grafiği
+A soft glow round the layer's features.	Katmanın detaylarının çevresinde yumuşak bir parıltı.
+A soft shadow under the layer's features.	Katmanın detaylarının altında yumuşak bir gölge.
 A step is one reply of the model's that uses tools. By default, runs pause only where the provider bills each request, not on a ChatGPT plan or a model on this computer or its network.	Bir adım, modelin araç kullanan bir yanıtıdır. Varsayılan olarak çalışmalar yalnızca sağlayıcının her isteği ücretlendirdiği yerde duraklar; ChatGPT planında veya bu bilgisayardaki ya da ağındaki bir modelde duraklamaz.
 A streamed layer needs Load All Features first	Akışla okunan bir katman için önce Tüm detayları yükle gerekir
 a suite shows its surfaces at one size at least	bir paket yüzeylerini en az bir boyutta gösterir
@@ -170,6 +171,7 @@ Access key ID	Erişim anahtarı kimliği
 Accessibility	Erişilebilirlik
 Accessing the system keychain…	Sistem anahtarlığına erişiliyor…
 Account	Hesap
+Across	Yatay
 Activate Map	Haritayı Etkinleştir
 Adapt light to landforms	Işığı yer şekillerine uyarla
 Add	Ekle
@@ -223,6 +225,7 @@ Add as Time Series	Zaman Serisi Olarak Ekle
 add at least two keyframes	en az iki anahtar kare ekleyin
 Add Cell	Hücre Ekle
 Add Circle	Daire Ekle
+Add class field	Sınıf alanı ekle
 Add Color Ramp File…	Renk Rampası Dosyası Ekle…
 Add Color Ramps	Renk Rampaları Ekle
 Add color ramps to the project from a .rgisramp file, a QGIS style, a GDAL color file or a GMT palette.	Projeye bir .rgisramp dosyasından, bir QGIS stilinden, bir GDAL renk dosyasından veya bir GMT paletinden renk rampaları ekle.
@@ -267,7 +270,6 @@ Add Layer File	Katman Dosyası Ekle
 Add Mark	İşaret Ekle
 Add more with plugins:	Eklentilerle daha fazlasını ekleyin:
 Add Open Data	Açık Veri Ekle
-Add or create a point or polygon feature layer using Data, then choose it here.	Veri ile bir nokta veya poligon detay katmanı ekleyin ya da oluşturun, ardından burada seçin.
 Add Output	Çıktı Ekle
 Add Overture Maps Data	Overture Maps Verisi Ekle
 Add Page After	Sonrasına Sayfa Ekle
@@ -308,6 +310,7 @@ Add the item's bands as one image, for the part of the map in view	Öğenin bant
 Add The National Map Service	The National Map Servisi Ekle
 Add this asset to the map	Bu varlığı haritaya ekle
 Add this GeoTIFF to the map	Bu GeoTIFF'i haritaya ekle
+Add this index for the part of the map in view, and remember the formula	Bu indeksi görünen harita bölümüne ekle ve formülü hatırla
 Add this MCP server to your agent:	Bu MCP sunucusunu ajanınıza ekleyin:
 Add Tile Layer	Karo Katmanı Ekle
 Add Tile Layer…	Karo Katmanı Ekle…
@@ -425,6 +428,7 @@ An AWS profile	Bir AWS profili
 An image picked for an earlier Image… was dropped: pick it again for that marker	Önceki bir Resim… için seçilen resim bırakıldı: o işaretçi için yeniden seçin
 Analysis	Analiz
 Analyze	Analiz
+Analyze for GeoLens	GeoLens için analiz et
 Analyze › AI	Analiz › YZ
 Analyze › Annotate	Analiz › Not Ekle
 Analyze › Geoprocessing	Analiz › Coğrafi İşleme
@@ -438,6 +442,7 @@ Animated GIF or PNG frames (zip)	Hareketli GIF veya PNG kareleri (zip)
 Animation	Animasyon
 Annotate	Not Ekle
 Annotation export uses GeoJSON.	Not dışa aktarımı GeoJSON kullanır.
+Annotations	Ek Açıklamalar
 another copy of RustGIS kept its preferences busy	başka bir RustGIS kopyası tercihlerini meşgul tutuyordu
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	Bırakılan başka bir dosya açılmadı: kaydedilmemiş değişiklikler sorusunu yanıtladıktan sonra yeniden bırakın.
 Another layer has a listed layer's name: rename one of them	Başka bir katman, listedeki bir katmanın adını taşıyor: birini yeniden adlandırın
@@ -478,6 +483,7 @@ Archive	Arşiv
 Archive History	Arşiv Geçmişi
 Archiving	Arşivleme
 Area	Alan
+Area (optional)	Bölge (isteğe bağlı)
 Area of use: longitude {w}° to {e}°, latitude {s}° to {n}°	Kullanım alanı: boylam {w}° ile {e}°, enlem {s}° ile {n}° arası
 Area of use: the whole world	Kullanım alanı: tüm dünya
 Area of use: within {r}° of the {lon}° meridian	Kullanım alanı: {lon}° meridyeninin {r}° yakını
@@ -507,6 +513,7 @@ Asks before opening or writing files until the project is saved.	Proje kaydedile
 Asset	Varlık
 Assets	Varlıklar
 Assign Escape	Escape Ata
+Assistant	Asistan
 Assistant has full access	Asistan tam erişime sahip
 Assistant settings	Asistan ayarları
 Assistant: full access	Asistan: tam erişim
@@ -515,6 +522,7 @@ At inner vertices	İç köşelerde
 At intervals	Aralıklarla
 at most	en fazla
 At most {count} messages wait for the assistant: this one isn't sent.	Asistanı en fazla {count} mesaj bekleyebilir: bu mesaj gönderilmedi.
+At most {n} formulas are kept	En fazla {n} formül saklanır
 At the default address: {description}	Varsayılan adreste: {description}
 At the end	Sonda
 At the start	Başta
@@ -542,7 +550,6 @@ Automatic ({n})	Otomatik ({n})
 Automatic chooses columns using the whole file. Open a list to see the preview suggestions or choose columns yourself.	Otomatik, sütunları dosyanın tamamını kullanarak seçer. Önizleme önerilerini görmek veya sütunları kendiniz seçmek için bir liste açın.
 Autosave	Otomatik Kaydetme
 Autosave couldn't keep a recovery copy: {error}	Otomatik kaydetme kurtarma kopyası saklayamadı: {error}
-autosave failed unexpectedly; it goes on with the next copy	otomatik kaydetme beklenmedik şekilde başarısız oldu; sonraki kopyayla devam eder
 autosave needs the desktop app	otomatik kaydetme masaüstü uygulamasını gerektirir
 Availability for {level} couldn't be read ({error}); this level remains offered without unit counts.	{level} için kullanılabilirlik okunamadı ({error}); bu düzey birim sayıları olmadan sunulmaya devam ediyor.
 Avoid	Kaçın
@@ -566,6 +573,7 @@ Band {n}: {name}, {wavelength} nm	Bant {n}: {name}, {wavelength} nm
 Bands	Bantlar
 Bands 1–{n}	Bant 1–{n}
 Bands left out	Dışarıda bırakılan bantlar
+Bands this item offers: {names}	Bu öğenin sunduğu bantlar: {names}
 Bands: blue green red NIR SWIR	Bantlar: mavi yeşil kırmızı NIR SWIR
 Bands: public items only	Bantlar: yalnızca herkese açık öğeler
 Bangladesh	Bangladeş
@@ -580,6 +588,7 @@ Basemap	Altlık Harita
 Basemaps	Altlık Haritalar
 Basic authentication	Temel kimlik doğrulama
 Basin from hydrolocation	Hidro-konumdan havza
+Basins	Havzalar
 Batch Run	Toplu Çalıştır
 Bathymetric	Batimetrik
 Bearing	Yön
@@ -633,6 +642,7 @@ Bring this bookmark's map into view to update it	Güncellemek için bu yer imini
 Bring to Front	En Öne Getir
 Browse	Göz at
 Browse Connection	Bağlantıya Göz At
+Browse coordinate systems	Koordinat sistemlerine göz at
 Browse it in the Browser	Tarayıcı'da göz at
 Browse Plugins	Eklentilere Göz At
 Browse this folder below	Bu klasöre aşağıda göz at
@@ -727,7 +737,10 @@ Cells	Hücreler
 Cells of a grid system (H3 hexagons, S2 quadrilaterals, A5 pentagons, or flat hexagons anchored on the map's plane) at a resolution, over the map's extent, a layer or the world, as polygons with their ids.	Bir ızgara sisteminin (H3 altıgenleri, S2 dörtgenleri, A5 beşgenleri veya haritanın düzlemine sabitlenmiş düz altıgenler) bir çözünürlükteki hücreleri; haritanın kapsamı, bir katman veya tüm dünya üzerinde, kimlikleriyle birlikte poligonlar olarak.
 Census Bureau's public server	Nüfus Sayım Bürosu'nun genel sunucusu
 Center	Merkez
+Center color	Merkez rengi
 Center Map Here	Haritayı Buraya Ortala
+Center outline	Merkez dış çizgisi
+Center size	Merkez boyutu
 Center X	Merkez X
 Center Y	Merkez Y
 Centered	Ortalanmış
@@ -742,7 +755,13 @@ Change the page size and orientation.	Sayfa boyutunu ve yönünü değiştir.
 Change the project (add layers, edit features, change symbology)	Projeyi değiştirme (katman ekleme, detayları düzenleme, sembolojiyi değiştirme)
 Changed on disk: the file may have changed since it was read. Add it again to see the change; Source File State checks it.	Diskte değişti: dosya okunduğundan beri değişmiş olabilir. Değişikliği görmek için yeniden ekleyin; Kaynak Dosya Durumu bunu denetler.
 Changed rows	Değişen satırlar
+Changes before “{step}” are back. Do that step and any after it again.	“{step}” öncesindeki değişiklikler geri geldi. Bu adımı ve sonrakileri yeniden yapın.
+Changes from “{step}” onward weren't restored: {reason}.	“{step}” adımından itibaren değişiklikler geri yüklenmedi: {reason}.
+Changes from “{step}” onward weren't restored: {reason}. Changes made after the last autosave weren't restored either.	“{step}” adımından itibaren değişiklikler geri yüklenmedi: {reason}. Son otomatik kaydetmeden sonra yapılan değişiklikler de geri yüklenmedi.
+Changes made after the last autosave are missing. Do them again.	Son otomatik kaydetmeden sonra yapılan değişiklikler eksik. Bunları yeniden yapın.
+Changes made after the last autosave weren't restored. Do them again.	Son otomatik kaydetmeden sonra yapılan değişiklikler geri yüklenmedi. Bunları yeniden yapın.
 Character	Yazı Tipi Karakteri
+Chart a Layer	Katmanı Grafikle
 Chart categories	Grafik kategorileri
 Chart every band at points on the map, and compare them.	Haritadaki noktalarda her bandı grafikle gösterin ve karşılaştırın.
 Chart Frame	Grafik Çerçevesi
@@ -824,6 +843,8 @@ Choosing a file isn't available here on Android yet.	Android'de dosya seçme bur
 Choosing a file isn't available here on iOS yet.	iOS'ta dosya seçme burada henüz kullanılamıyor.
 Choosing a folder isn't available on Android yet.	Android'de klasör seçme henüz kullanılamıyor.
 Choosing a folder isn't available on iOS yet.	iOS'ta klasör seçme henüz kullanılamıyor.
+CIgreen	CIgreen
+CIgreen (chlorophyll)	CIgreen (klorofil)
 Circle	Daire
 Circle and rotated box drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	Daire ve döndürülmüş kutu çizimi için düzenlemenin etkin olması, yüklenmiş bir poligon katmanı ve eğimi sıfır olan düz bir Dünya haritası gerekir.
 Circle Construction	Daire Oluşturma
@@ -930,8 +951,10 @@ Close thread	İş parçacığını kapat
 Close without applying the preview and stop any pending fit. Use Undo after applying a conversion.	Önizlemeyi uygulamadan kapat ve bekleyen uydurmayı durdur. Bir dönüştürmeyi uyguladıktan sonra Geri Al'ı kullanın.
 Close {name}	Kapat: {name}
 Closest	En Yakın
+Clusters	Kümeler
 Coastal plain and escarpment	Kıyı ovası ve dik yamaç
 Coded values, one per line: code=description	Kodlu değerler, her satıra bir tane: kod=açıklama
+Collapse long lines	Uzun satırları daralt
 Collapse or Expand the Ribbon	Şeridi Daralt veya Genişlet
 Collapse the ribbon	Şeridi daralt
 Collection	Koleksiyon
@@ -949,6 +972,7 @@ Color Vision Simulator	Renk Görme Simülatörü
 Colorbar	Renk Çubuğu
 Colormap	Renk haritası
 Colors from the raster's own color table.	Rasterin kendi renk tablosundaki renkler.
+Colour	Renk
 Colour ramps (RustGIS, QGIS, GDAL, GMT)	Renk rampaları (RustGIS, QGIS, GDAL, GMT)
 Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	Birkaç yerin haritalarının karşılaştırılabilmesi için kendi seçtiğiniz bir yoğunluğa kadar renklendir. Kapalı: görünümdeki en yoğun yere kadar.
 Colours	Renkler
@@ -974,6 +998,7 @@ Compare	Karşılaştır
 Compare two rasters	İki rasteri karşılaştır
 Compass rose	Pusula gülü
 Completed	Tamamlandı
+Concentric rings	Eş merkezli halkalar
 Condition	Koşul
 Configure a model	Bir model yapılandır
 Confirm uninstall	Kaldırmayı onayla
@@ -1007,6 +1032,7 @@ Continue	Devam
 Continue and don't pause again	Devam et ve bir daha duraklama
 Continue or stop the Assistant first.	Önce Asistan'ı devam ettirin veya durdurun.
 Continue with ChatGPT	ChatGPT ile devam et
+Contour	Eş Yükselti
 Contrast	Kontrast
 Control Point Fit	Kontrol Noktası Uyumu
 Conversion	Dönüştürme
@@ -1050,6 +1076,7 @@ Copied. The log cut its parameters short or took their secrets out, so it may no
 Copies the (selected) features of a layer to a new layer.	Bir katmanın (seçili) detaylarını yeni bir katmana kopyalar.
 Copy	Kopyala
 Copy / Cut / Paste features	Detayları Kopyala / Kes / Yapıştır
+Copy / Paste Symbology	Sembolojiyi Kopyala / Yapıştır
 Copy a model.run command that runs this model, for the Script pane or Python	Bu modeli çalıştıran bir model.run komutunu Betik bölmesi veya Python için kopyala
 Copy Address	Adresi Kopyala
 Copy address	Adresi kopyala
@@ -1081,6 +1108,7 @@ Copy reply	Yanıtı kopyala
 Copy Run As Code	Çalıştırmayı Kod Olarak Kopyala
 Copy Script	Betiği Kopyala
 Copy sign-in link	Oturum açma bağlantısını kopyala
+Copy Symbology	Sembolojiyi Kopyala
 Copy the diagnostics and open a new bug report on GitHub with the version and system filled in. Paste the diagnostics into it; nothing is posted until you submit it.	Tanılama bilgilerini kopyala ve sürüm ile sistem bilgisi doldurulmuş yeni bir hata raporunu GitHub'da aç. Tanılama bilgilerini rapora yapıştırın; siz gönderene kadar hiçbir şey yayınlanmaz.
 Copy the diagnostics to paste into a bug report	Bir hata raporuna yapıştırmak için tanılama bilgilerini kopyala
 Copy the filtered history, including technical details	Süzülmüş geçmişi teknik ayrıntılarla birlikte kopyala
@@ -1124,6 +1152,7 @@ Create Feature	Detay Oluştur
 Create Hosted\nImagery	Barındırılan\nGörüntü Oluştur
 Create Hosted Imagery	Barındırılan Görüntü Oluştur
 Create Hosted Imagery…	Barındırılan Görüntü Oluştur…
+Create layer…	Katman oluştur…
 Create Line	Çizgi Oluştur
 Create options	Oluşturma seçenekleri
 Create Point	Nokta Oluştur
@@ -1158,7 +1187,11 @@ Current: {action}	Geçerli: {action}
 Curve	Eğri
 Curved	Eğri
 Custom	Özel
+Custom cap (MiB)	Özel sınır (MiB)
+Custom formula…	Özel formül…
+Custom index formula	Özel indeks formülü
 Custom Min/Max	Özel Min/Maks
+Custom scale	Özel ölçek
 Customize	Özelleştir
 Customize keyboard shortcuts.	Klavye kısayollarını özelleştir.
 Cut	Kes
@@ -1320,6 +1353,7 @@ Disconnect PostGIS	PostGIS Bağlantısını Kes
 Dismiss	Kapat
 Dismiss All	Tümünü Kapat
 Dismiss Conflicts	Çakışmaları Kapat
+Displacement	Kaydırma
 Display	Görüntüleme
 Display Filters	Görüntüleme Filtreleri
 Display Filters ({n})	Görüntüleme Filtreleri ({n})
@@ -1332,6 +1366,7 @@ Distance Coefficient P	Uzaklık Katsayısı P
 Distance Field	Mesafe Alanı
 Distance Units	Mesafe Birimleri
 Distance units	Mesafe birimleri
+Distance {distance} · elevation {elevation}	Mesafe {distance} · yükseklik {elevation}
 Distances along the surface, heights, areas and volumes.	Yüzey boyunca mesafeler, yükseklikler, alanlar ve hacimler.
 DISTINCT	DISTINCT
 Distinct	Benzersiz
@@ -1350,6 +1385,8 @@ Dotted	Noktalı
 Double	Ondalık (Double)
 Double-click	Çift tıklama
 Double-click to add	Eklemek için çift tıklayın
+Down	Dikey
+down to	şuna kadar
 Download	İndir
 Download\nMap	Haritayı\nİndir
 Download and Install	İndir ve Yükle
@@ -1410,6 +1447,7 @@ Drag tools from the palette onto the canvas.	Araçları paletten tuvale sürükl
 Drag vertices on the map; click an edge to add one	Haritada köşeleri sürükleyin; köşe eklemek için bir kenara tıklayın
 Drape the map over the heights of the active raster layer (a DEM, in metres), and tilt the map to see the relief. Click again to flatten it.	Haritayı etkin raster katmanının yüksekliklerine (metre cinsinden bir SYM) giydir ve rölyefi görmek için haritayı eğ. Düzleştirmek için yeniden tıklayın.
 Draw	Çiz
+Draw a circle at the points' middle.	Noktaların ortasına bir daire çiz.
 Draw a halo around label text.	Etiket metninin çevresine hale çiz.
 Draw a labelled latitude/longitude grid over the map frame.	Harita çerçevesi üzerine etiketli bir enlem/boylam ızgarası çiz.
 Draw a line across the selected feature's edge · double-click to reshape it	Seçili detayın kenarını kesen bir çizgi çizin · yeniden şekillendirmek için çift tıklayın
@@ -1419,13 +1457,17 @@ Draw a line across the selected polygons; double-click to cut them	Seçili polig
 Draw a model: chain tools from input layers to the results to keep	Bir model çizin: araçları girdi katmanlarından saklanacak sonuçlara zincirleyin
 Draw a model: chain tools from input layers to the results to keep.	Bir model çizin: araçları girdi katmanlarından saklanacak sonuçlara zincirleyin.
 Draw as: {how}	Çizim biçimi: {how}
+Draw at its place in the stack, the bottom fill first	Yığındaki yerinde çiz, önce alttaki dolgu
 Draw at its place in the stack, the bottom stroke first	Yığındaki yerinde çiz, önce en alttaki kontur
 Draw boxes; drag the paddle to rotate, corners to resize. Space or middle-drag pans.	Kutu çizin; döndürmek için kolu, boyutlandırmak için köşeleri sürükleyin. Space veya orta tuşla sürükleme kaydırır.
 Draw circle features from centre to edge; drag the radius handle to resize. Space or middle-drag pans.	Merkezden kenara daire detayları çizin; boyutlandırmak için yarıçap tutamacını sürükleyin. Space veya orta tuşla sürükleme kaydırır.
+Draw each outline with its feature's top fill, over it	Her dış çizgiyi detayın üst dolgusuyla, onun üzerine çiz
+Draw every feature's fills of one level before the next, so one level's fills and outlines stay over another's where polygons overlap or meet	Üst üste binen veya birleşen çokgenlerde bir düzeyin dolgularının ve dış çizgilerinin diğerinin üstünde kalması için, sonraki düzeye geçmeden önce her detayın o düzeydeki dolgularını çiz
 Draw every feature's strokes of one level before the next, so casings join under the cores where lines meet	Her detayın bir düzeydeki konturlarını bir sonrakinden önce çiz; böylece çizgiler buluştuğunda kaplamalar çekirdeklerin altında birleşir
 Draw every feature.	Her detayı çiz.
 Draw every label, over the others where they crowd, rather than leaving some out.	Bazılarını dışarıda bırakmak yerine, sıkıştıkları yerde diğerlerinin üzerine de olsa her etiketi çiz.
 Draw extent	Kapsam çiz
+Draw fills in levels	Dolguları düzeylere göre çiz
 Draw it over every other element	Diğer tüm öğelerin üzerine çiz
 Draw it over the element above it	Üstündeki öğenin üzerine çiz
 Draw it under every other element	Diğer tüm öğelerin altına çiz
@@ -1438,7 +1480,7 @@ Draw on top of layers	Katmanların üstüne çiz
 Draw one label of a text where features of this class with the same text lie closer than this.	Bu sınıfın aynı metne sahip detayları bundan daha yakın olduğunda metnin tek bir etiketini çiz.
 Draw only polygon outlines, keeping their colors and widths.	Renklerini ve kalınlıklarını koruyarak yalnızca poligon dış çizgilerini çiz.
 Draw point	Nokta çiz
-Draw points as bins coloured by how many fall in each, or as a heat map.	Noktaları, her birine düşen sayıya göre renklendirilen kutucuklar ya da ısı haritası olarak çiz.
+Draw points as bins coloured by how many fall in each, as a heat map, or near points as clusters or displaced apart.	Noktaları, her birine düşen sayıya göre renklendirilmiş kutular olarak, ısı haritası olarak, yakın noktaları ise kümeler olarak veya birbirinden ayrılmış biçimde çiz.
 Draw polygon	Poligon çiz
 Draw polygons as outlines only.	Poligonları yalnızca dış çizgi olarak çiz.
 Draw single-band rasters added from now on with this color scheme, stretch and resampling.	Bundan sonra eklenen tek bantlı rasterları bu renk şeması, germe ve yeniden örnekleme ile çiz.
@@ -1446,6 +1488,7 @@ Draw strokes in levels	Konturları düzeyler halinde çiz
 Draw the grid lines over the map's layers, under the labels; off: under the layers	Izgara çizgilerini haritanın katmanlarının üstüne, etiketlerin altına çiz; kapalıysa: katmanların altına
 Draw the layer at every scale.	Katmanı her ölçekte çiz.
 Draw the map on the GPU (beta; the globe, view effects and colour-vision simulation stay on the CPU renderer).	Haritayı GPU'da çiz (beta; küre, görünüm efektleri ve renk görme simülasyonu CPU çizicisinde kalır).
+Draw the ring, or a grid's lines, joining the points.	Noktaları birleştiren halkayı veya ızgara çizgilerini çiz.
 Draw the selected layer above others.	Seçili katmanı diğerlerinin üstünde çiz.
 Draw the selected layer below others.	Seçili katmanı diğerlerinin altında çiz.
 Drawing	Çizim
@@ -1457,6 +1500,8 @@ drawn by the server	sunucu tarafından çizilir
 Drawn in upper or lower case once its dynamic text is filled in; the text is kept as typed	Dinamik metni doldurulduktan sonra büyük veya küçük harfle çizilir; metin yazıldığı gibi tutulur
 Drive	Araç
 Drone and aerial imagery shared on OpenAerialMap, newest first, added as cloud-optimised GeoTIFFs.	OpenAerialMap'te paylaşılan drone ve hava görüntüleri, en yeniler önce, bulut için optimize edilmiş GeoTIFF olarak eklenir.
+Drop Shadow	Gölge
+Drop shadow	Gölge
 Drop this field	Bu alanı çıkar
 Duplicate	Çoğalt
 Duplicate Connection	Bağlantıyı Çoğalt
@@ -1480,6 +1525,7 @@ Dynamical…	Dynamical…
 e.g.  pop_est / 1000000   or   upper(name) || ' ' || round(area, 1)	örn.  pop_est / 1000000   veya   upper(name) || ' ' || round(area, 1)
 e.g. 0, 255, -9999	ör. 0, 255, -9999
 e.g. continent = 'Europe'	örn. continent = 'Europe'
+e.g. Green ratio	örn. Yeşil oranı
 e.g. pop_est > 100000000 AND continent = 'Asia'	örn. pop_est > 100000000 AND continent = 'Asia'
 e.g. pop_max > 1000000	örn. pop_max > 1000000
 Each 100 km square named with its grid zone designation (32T MT), and the lines by their kilometres' last two digits. The grid is in a WGS 84 UTM zone: the one given, else the map's, else the one at the frame's centre.	Her 100 km'lik kare ızgara dilimi tanımıyla (32T MT), çizgiler ise kilometrelerinin son iki basamağıyla adlandırılır. Izgara bir WGS 84 UTM dilimindedir: verilen dilim, yoksa haritanınki, yoksa çerçevenin merkezindeki.
@@ -1521,7 +1567,6 @@ Edit Status	Düzenleme Durumu
 Edit Steps	Adımları Düzenle
 Edit Task Step	Görev Adımını Düzenle
 Edit Text…	Metni Düzenle…
-Edit the script in a window of its own, with line numbers	Betiği satır numaralarıyla kendi penceresinde düzenle
 Edit the title and instructions	Başlığı ve talimatları düzenle
 Edit Vertex	Köşeyi Düzenle
 Edit Vertices	Köşeleri Düzenle
@@ -1546,6 +1591,7 @@ Element	Öğe
 Element Properties	Öğe Özellikleri
 Elevation	Yükseklik
 Elevation model	Yükseklik modeli
+Elevation profile	Yükseklik profili
 Elevation profiles along lines, cross sections and more.	Çizgiler boyunca yükseklik profilleri, enine kesitler ve daha fazlası.
 Elevation Raster	Yükseklik Rasterı
 Eligible requests in RustGIS use your ChatGPT plan. You can manage usage in ChatGPT settings.	RustGIS'teki uygun istekler ChatGPT planınızı kullanır. Kullanımı ChatGPT ayarlarından yönetebilirsiniz.
@@ -1578,6 +1624,7 @@ Enter a valid query parameter name before testing this connection.	Bu bağlantı
 Enter an address instead	Bunun yerine bir adres girin
 Enter an API key.	Bir API anahtarı girin.
 Enter an EPSG code as a number, such as 32650	Bir EPSG kodunu 32650 gibi bir sayı olarak girin
+Enter four comma-separated coordinates for the area.	Alan için virgülle ayrılmış dört koordinat girin.
 Enter the expiry as a Unix time in milliseconds, or leave it blank.	Son kullanma zamanını milisaniye cinsinden bir Unix zamanı olarak girin veya boş bırakın.
 Enter the password or key for this connection. Remember on this computer is optional.	Bu bağlantının parolasını veya anahtarını girin. Bu bilgisayarda hatırla isteğe bağlıdır.
 Enter the password to generate a token.	Belirteç oluşturmak için parolayı girin.
@@ -1764,6 +1811,7 @@ Fields are drawn from zoom 9: zoom in to see them.	Tarlalar yakınlaştırma 9'd
 Fields colored by score, drawn from zoom 9	Puana göre renklendirilmiş tarlalar, yakınlaştırma 9'dan itibaren çizilir
 Fields of the World	Fields of the World
 Fields of the World…	Fields of the World…
+Fields to Add	Eklenecek Alanlar
 fields, comma separated	alanlar, virgülle ayrılmış
 Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to every row of the table.	Alanlar, sayılar, 'metin', + - * / % ^, metin birleştirmek için ||, karşılaştırmalar, CASE ve round(), upper(), if() veya scale_linear() gibi fonksiyonlar. Tablonun her satırına uygulanır.
 Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to the selected rows, or every row when none is selected.	Alanlar, sayılar, 'text', + - * / % ^, metin birleştirmek için ||, karşılaştırmalar, CASE ve round(), upper(), if() veya scale_linear() gibi fonksiyonlar. Seçili satırlara, hiçbiri seçili değilse her satıra uygulanır.
@@ -1779,6 +1827,7 @@ file path	dosya yolu
 Files ({n})	Dosyalar ({n})
 Fill	Dolgu
 Fill Cache	Önbelleği Doldur
+Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Her kümeyi, noktalarının ortak rengiyle doldur; ortak renk yoksa katmanın ilk sembolününki kullanılır.
 Fill in: {fields}	Doldurun: {fields}
 Fill Layers	Dolgu Katmanları
 Fill light	Dolgu ışığı
@@ -1837,11 +1886,13 @@ Flat-area size	Düz alan boyutu
 FlatGeobuf	FlatGeobuf
 Flip Line	Çizgiyi Ters Çevir
 Flowline	Akış çizgisi
+Flowpath Characteristics	Akış Yolu Özellikleri
 FocusAtPassStart	FocusAtPassStart
 Fog	Sis
 Folder	Klasör
 Folder Connections	Klasör Bağlantıları
 folder connections need the desktop app	klasör bağlantıları masaüstü uygulamasını gerektirir
+folder path	klasör yolu
 Folders	Klasörler
 Folders reload only when you choose Reload Data; they are not watched.	Klasörler yalnızca Verileri Yeniden Yükle’yi seçtiğinizde yeniden yüklenir; izlenmezler.
 Folder…	Klasör…
@@ -1861,9 +1912,11 @@ Forget Saved Keys	Kayıtlı Anahtarları Unut
 Forget Saved Login	Kayıtlı Girişi Unut
 Forget Saved Password	Kayıtlı Parolayı Unut
 Forget this plugin: the app stops trying to load it at start.	Bu eklentiyi unut: uygulama başlangıçta onu yüklemeyi denemeyi bırakır.
+Forget this saved formula	Bu kayıtlı formülü unut
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	Oturumu unutur, bu bilgisayarda hatırlananı siler ve indirme önbelleğini boşaltır.
 Format	Biçim
 Formatted	Biçimlendirilmiş
+Formula	Formül
 Found: {names}. Agent work is kept in Documents › RustGIS › Agent work.	Bulunanlar: {names}. Ajan çalışmaları Belgeler › RustGIS › Agent work içinde tutulur.
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	Bulunanlar: {names}. Bir ajan bu harita üzerinde RustGIS'in araçlarıyla ve kendi araçlarıyla (web, betikler, dosyalar), Belgeler › RustGIS › Agent work altında saklanan kendi klasöründe çalışır. Her işlemden önce size sorar.
 Fr	Cum
@@ -1896,6 +1949,8 @@ Function	Fonksiyon
 Function Editor	Fonksiyon Düzenleyici
 Functions ▾	Fonksiyonlar ▾
 Gamma	Gama
+Gap	Aralık
+GEMI (global environment monitoring)	GEMI (küresel çevre izleme)
 Gemini stopped the reply ({reason}).	Gemini yanıtı durdurdu ({reason}).
 General	Genel
 Generalise	Genelleştir
@@ -1918,6 +1973,7 @@ Geocoding…	Coğrafi kodlanıyor…
 Geodata Service	Coğrafi Veri Servisi
 Geodatabase on {server}	{server} üzerindeki coğrafi veritabanı
 Geodesic circles on a grid that show how the map's projection distorts scale, area and angles.	Harita projeksiyonunun ölçeği, alanı ve açıları nasıl bozduğunu gösteren, bir ızgara üzerindeki jeodezik daireler.
+Geographic	Coğrafi
 GeoJSON	GeoJSON
 GeoJSON keeps points, polygons and their properties. Circles and rotated boxes reopen as polygons. Right-click a polygon and choose Convert to Shape… to restore constrained editing.	GeoJSON noktaları, poligonları ve özniteliklerini korur. Daireler ve döndürülmüş kutular poligon olarak yeniden açılır. Kısıtlı düzenlemeyi geri getirmek için bir poligona sağ tıklayıp Şekle Dönüştür… seçeneğini seçin.
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 256 MB; the server must allow requests from web pages (CORS).	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, sıkıştırılmış (zip) Shapefile'lar, KML, GPX veya GeoTIFF, en fazla 256 MB; sunucu web sayfalarından gelen isteklere izin vermelidir (CORS).
@@ -1958,6 +2014,7 @@ Give both ends of the period, or neither	Dönemin her iki ucunu da girin veya hi
 Give each action of the assistant's a line of its own, instead of one line for those it takes in a row.	Asistanın arka arkaya yaptığı işlemler için tek satır yerine her işleme kendi satırını ver.
 Give the catalogue's web address	Kataloğun web adresini verin
 Give the file's web address	Dosyanın web adresini verin
+Give the formula a name	Formüle bir ad verin
 Give the service's web address	Servisin web adresini verin
 give the text's layer and row, or the lon and lat to place one	metnin katmanını ve satırını ya da bir metin yerleştirmek için boylam ve enlemi verin
 given up before it was read: it was cancelled, or its project was closed	okunmadan önce vazgeçildi: iptal edildi veya projesi kapatıldı
@@ -2041,6 +2098,7 @@ Height (points)	Yükseklik (punto)
 Held in	Saklandığı yer
 Help	Yardım
 Help › Help	Yardım › Yardım
+Here the token reaches NASA's Harmony service (subsets such as a NISAR GeoTIFF of an area). The DAACs' file servers (LP DAAC, ASF, ORNL and others) don't let web pages read their files, so those GeoTIFFs and downloads need the desktop app. Download opens a file in a new tab, where Earthdata Login asks you to sign in.	Burada belirteç, NASA'nın Harmony hizmetine ulaşır (bir alanın NISAR GeoTIFF'i gibi alt kümeler). DAAC'lerin dosya sunucuları (LP DAAC, ASF, ORNL ve diğerleri) web sayfalarının dosyalarını okumasına izin vermez; bu nedenle bu GeoTIFF'ler ve indirmeler için masaüstü uygulaması gerekir. İndir, dosyayı yeni bir sekmede açar; orada Earthdata Login oturum açmanızı ister.
 Hexagons	Altıgenler
 Hidden columns: {n}	Gizli sütunlar: {n}
 Hide	Gizle
@@ -2096,6 +2154,10 @@ How many values become classes; the rest are drawn as <all other values>	Kaç de
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	Her poligon sınıfının her bölgenin ne kadarını kapladığı; sınıfların toplamları bölgelere alana göre paylaştırılır.
 How much the model thinks before it answers. More is slower and uses more of your plan.	Modelin yanıt vermeden önce ne kadar düşündüğü. Daha fazlası daha yavaştır ve planınızdan daha çok kullanır.
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	Her hücrenin çevresindeki arazi üzerinden ne kadar gökyüzü gördüğü, ortam ışığını ölçekler; 0 (hiç) ile 1 arasında
+How near on the page a point must lie to be drawn apart.	Bir noktanın ayrı çizilmesi için sayfada ne kadar yakın olması gerektiği.
+How near on the page a point must lie to join a cluster.	Bir noktanın kümeye katılması için sayfada ne kadar yakın olması gerektiği.
+How near points are drawn apart, and how.	Noktaların ne kadar yakınken ayrı çizileceği ve nasıl çizileceği.
+How near points join, and the clusters' symbol.	Noktaların ne kadar yakınken birleşeceği ve kümelerin sembolü.
 How often RustGIS keeps a copy of unsaved work, to offer it back after a crash.	RustGIS'in bir çökmeden sonra geri sunmak için kaydedilmemiş çalışmanın kopyasını ne sıklıkla sakladığı.
 How soft the edges of the cast shadows are: half the sun's apparent size, from 0.5° (crisp) to 15°	Düşen gölgelerin kenarlarının ne kadar yumuşak olduğu: güneşin görünür boyutunun yarısı, 0.5° (keskin) ile 15° arasında
 How the ground between the observer and a cell is read: the cell each point falls in, or between the cells' centres. Between cells is an estimate too, but closer on ground that bulges, a hill seen from its top, where the nearest cell can hide cells just inside the horizon.	Gözlemci ile bir hücre arasındaki zeminin nasıl okunduğu: her noktanın düştüğü hücre veya hücre merkezlerinin arası. Hücreler arası da bir tahmindir, ancak şişkin zeminde daha yakındır; örneğin tepesinden görülen bir tepede en yakın hücre ufkun hemen içindeki hücreleri gizleyebilir.
@@ -2280,21 +2342,17 @@ Israel	İsrail
 It can't run in a script	Bir betikte çalıştırılamaz
 it changed since it was installed: install it again from the Plugin Manager	yüklendikten sonra değişti: Eklenti Yöneticisi'nden yeniden yükleyin
 it connects to an address on the internet	internetteki bir adrese bağlanır
-It didn't open: {error}	Açılmadı: {error}
 It has no code: nothing in it runs.	Kod içermez: içindeki hiçbir şey çalışmaz.
 It is locked, or one of its surrounds is: unlock it first	Kendisi veya öğelerinden biri kilitli: önce kilidini açın
 It is remembered on this computer.	Bu bilgisayarda hatırlanır.
 it is reserved to you (plugins, scripts, tasks, models and the GeoLibre runner)	yalnızca size ayrılmıştır (eklentiler, betikler, görevler, modeller ve GeoLibre çalıştırıcısı)
 it needs input: open it from its pane or button, or run it from a script or the assistant	girdi gerektiriyor: bölmesinden veya düğmesinden açın ya da bir betikten veya asistandan çalıştırın
-It opens unsaved. Save to keep it.	Kaydedilmemiş olarak açılır. Saklamak için kaydedin.
-It opens unsaved; saving replaces {file}.	Kaydedilmemiş olarak açılır; kaydetmek {file} dosyasının yerine yazar.
 it reads or writes files on this computer	bu bilgisayardaki dosyaları okur veya yazar
 it replaces the open project	açık projeyi değiştirir
 it runs a plugin's command	bir eklentinin komutunu çalıştırır
 It runs in a sandbox with no other access to your computer or the network.	Bilgisayarınıza veya ağa başka hiçbir erişimi olmayan bir korumalı alanda çalışır.
 It runs: {program}	Çalıştırdığı: {program}
 It stopped without an answer: see the notices.	Yanıt vermeden durdu: bildirimlere bakın.
-It was never saved: it opens unsaved, and Save asks where to write it.	Hiç kaydedilmedi: kaydedilmemiş olarak açılır ve Kaydet nereye yazılacağını sorar.
 It's in the Symbology pane, open on the step's layer.	Adımın katmanında açık olan Semboloji panelinde.
 It's installed but turned off: turn it on in the Plugin Manager.	Yüklü ama kapalı: Eklenti Yöneticisi'nden açın.
 It's too large to keep in the browser: install it again on your next visit.	Tarayıcıda saklanamayacak kadar büyük: Bir sonraki ziyaretinizde yeniden yükleyin.
@@ -2417,6 +2475,7 @@ layer coordinates	katman koordinatları
 Layer Extrusion	Katman Yükseltme
 Layer File	Katman Dosyası
 Layer From\nSelection	Seçimden\nKatman
+Layer name	Katman adı
 Layer not found	Katman bulunamadı
 Layer order	Katman sırası
 Layer Properties	Katman Özellikleri
@@ -2440,6 +2499,7 @@ Layout after: {name}	Sonraki sayfa düzeni: {name}
 Layout before: {name}	Önceki sayfa düzeni: {name}
 Layout File…	Sayfa Düzeni Dosyası…
 Layout name	Sayfa düzeni adı
+Layout Window	Sayfa Düzeni Penceresi
 Layout Wizard…	Sayfa Düzeni Sihirbazı…
 Layout: {kind}	Sayfa düzeni: {kind}
 Layouts	Sayfa Düzenleri
@@ -2463,6 +2523,7 @@ Let your Agents Control RustGIS	Ajanlarınızın RustGIS'i yönetmesine izin ver
 Letter spacing	Harf aralığı
 Levees, terraces and shallow channels on ground flatter than 4°, lit by their height above the ground around them, from 0 (none) to 1	4°'den daha düz arazideki setler, teraslar ve sığ kanallar, çevrelerindeki zeminden yükseklikleriyle aydınlatılır, 0 (yok) ile 1 arasında
 Level	Düzey
+Levels	Düzeyler
 Library	Kitaplık
 Licence	Lisans
 Licence…	Lisans…
@@ -2584,6 +2645,7 @@ Logging is off: commands run now aren't recorded.	Günlük kaydı kapalı: şimd
 Login	Oturum Açma
 Long	Tamsayı (Long)
 Long dash	Uzun kesik
+Longest Flowpath	En Uzun Akış Yolu
 Longitude	Boylam
 Longitude (X)	Boylam (X)
 Look at the versions that lost when an offline area's edits came back.	Çevrimdışı bir alanın düzenlemeleri geri geldiğinde kaybeden sürümlere bakın.
@@ -2606,6 +2668,7 @@ Make a new layer of the selected features.	Seçili detaylardan yeni bir katman o
 Make a publication sheet or figure of the map view, asked step by step.	Harita görünümünden adım adım sorularla bir yayın sayfası veya şekil oluşturun.
 Make a task of the steps recorded	Kaydedilen adımlardan bir görev oluştur
 Make Layer From Selected Features	Seçili Detaylardan Katman Oluştur
+Make the label smaller when it doesn't fit	Sığmadığında etiketi küçült
 Making the search area…	Arama alanı oluşturuluyor…
 Manage	Yönet
 Manage Bookmarks	Yer İmlerini Yönet
@@ -2673,6 +2736,7 @@ Max Y	Maks Y
 Maximum	Maksimum
 Maximum Zoom	En Büyük Yakınlaştırma
 Maximum zoom	En büyük yakınlaştırma
+Maximum zoom: its finest tiles, drawn larger when zoomed in past it.	En yüksek yakınlaştırma: en ince döşemeleri; bunun ötesinde yakınlaştırıldığında daha büyük çizilir.
 MCP Relay	MCP rölesi
 MCP relay is already listening on 127.0.0.1:{port}; stop it first to use port {asked}	MCP rölesi zaten 127.0.0.1:{port} adresinde dinliyor; {asked} portunu kullanmak için önce durdurun
 MCP relay listening on 127.0.0.1:{port}	MCP rölesi 127.0.0.1:{port} adresinde dinliyor
@@ -2691,13 +2755,15 @@ Measured grid's coordinate system	Ölçülü ızgaranın koordinat sistemi
 Measurement units	Ölçü birimleri
 Measurement units must be metric or imperial	Ölçü birimleri metrik veya İngiliz olmalıdır
 Measurements so far.	Şimdiye kadarki ölçümler.
+Measures the 10-85 segment and, with the basins, the centroidal segment of each longest flowpath: length, upstream and downstream heights and average slope, read from an elevation model.	Her en uzun akış yolunun 10-85 kesimini ve havzalarla birlikte ağırlık merkezi kesimini ölçer: uzunluk, yukarı ve aşağı akım yükseklikleri ve ortalama eğim; bir yükseklik modelinden okunur.
 Measures the cost and length of the cheapest way along a line network from each origin to each destination.	Bir çizgi ağı boyunca her başlangıç noktasından her varış noktasına en ucuz yolun maliyetini ve uzunluğunu ölçer.
+Memory cap for reading all features from a source that can be read in chunks, given up to three-quarters of the memory less what RustGIS holds.	Parçalar halinde okunabilen bir kaynaktaki tüm detayları okumak için bellek sınırı; RustGIS'in tuttuğu bellek düşüldükten sonra belleğin dörtte üçüne kadar verilir.
 Mensuration	Ölçümleme
 Mensuration Tools	Ölçümleme Araçları
 Merge	Birleştir
 Merge elevation rasters into a surface model and export a 3D mesh.	Yükseklik rasterlarını bir yüzey modelinde birleştir ve 3B ağ olarak dışa aktar.
 Merge Rules	Birleştirme Kuralları
-Merges polygons that share a field value into one feature per value.	Aynı alan değerini paylaşan poligonları her değer için tek bir detayda birleştirir.
+Merges polygons or lines that share a field value into one feature per value.	Bir alan değerini paylaşan çokgenleri veya çizgileri değer başına tek bir detayda birleştirir.
 Messages	Mesajlar
 Messages and failed requests from this session. Oldest entries are discarded when the history is full.	Bu oturumdaki iletiler ve başarısız istekler. Geçmiş dolduğunda en eski kayıtlar atılır.
 Messages appear here.	Mesajlar burada görünür.
@@ -2715,10 +2781,14 @@ Min %	Min %
 Min must be less than Max	Min, Maks'tan küçük olmalı
 Min must not be more than Max	Min, Maks'tan büyük olmamalı
 Min X	Min X
+min x, min y, max x, max y	min x, min y, max x, max y
 Min Y	Min Y
+Minimum	En az
 Minimum Bounding Geometry	En Küçük Sınırlayıcı Geometri
 Minimum Maximum	Minimum Maksimum
 Minimum Zoom	En Küçük Yakınlaştırma
+Minimum zoom	En düşük yakınlaştırma
+Minimum zoom: not drawn when zoomed out past it.	En düşük yakınlaştırma: bunun ötesinde uzaklaştırıldığında çizilmez.
 Minus	Minus
 Minutes	Dakika
 minutes ago	dakika önce
@@ -2730,6 +2800,7 @@ Mod+	Mod+
 Mod+A	Mod+A
 Mod+C	Mod+C
 Mod+D	Mod+D
+Mod+E	Mod+E
 Mod+Equals	Mod+Equals
 Mod+F1	Mod+F1
 Mod+K	Mod+K
@@ -2764,8 +2835,10 @@ More	Diğer
 More basemaps:	Daha fazla altlık harita:
 More in the guide	Kılavuzda daha fazlası
 More Quick Access commands	Diğer Hızlı Erişim komutları
+More room between the middle and the ring, or between a grid's places.	Orta ile halka arasında veya ızgaranın yerleri arasında daha fazla boşluk.
 More than one saved connection could read these buckets. Choose the one that reads each; the project's sources that read it stay closed until you do.	Bu bucket'ları birden fazla kayıtlı bağlantı okuyabilir. Her birini hangisinin okuyacağını seçin; projenin onu okuyan kaynakları siz seçene kadar kapalı kalır.
 more than {bound}	{bound} değerinden fazla
+More unsaved changes will be offered next time RustGIS starts.	Daha fazla kaydedilmemiş değişiklik, RustGIS'in bir sonraki başlatılışında sunulacak.
 Morocco	Fas
 Mosaic	Mozaik
 Mosaic images into an orthomosaic	Görüntüleri bir ortomozaikte birleştir
@@ -2837,7 +2910,7 @@ NBR (burn ratio)	NBR (yanık oranı)
 NDBI (built-up)	NDBI (yapılaşma)
 NDVI (vegetation)	NDVI (bitki örtüsü)
 NDVI, MODIS, rain…	NDVI, MODIS, yağmur…
-NDVI, NDWI, SAVI, NBR, NDBI, EVI.	NDVI, NDWI, SAVI, NBR, NDBI, EVI.
+NDVI, NDWI, SAVI, NBR, NDBI, EVI, CIgreen, GEMI.	NDVI, NDWI, SAVI, NBR, NDBI, EVI, CIgreen, GEMI.
 NDWI (water)	NDWI (su)
 Near	En Yakın
 Near Features	En Yakın Detaylar
@@ -2981,6 +3054,7 @@ No services match your search.	Aramanızla eşleşen servis yok.
 no shape	şekil yok
 no spectral layer	spektral katman yok
 No standalone tables	Bağımsız tablo yok
+no step took {ms} or more	hiçbir adım {ms} veya daha uzun sürmedi
 No styles yet	Henüz stil yok
 no such table	böyle bir tablo yok
 No such tile layer	Böyle bir karo katmanı yok
@@ -3070,16 +3144,18 @@ Offset down	Aşağı öteleme
 Offset right	Sağa öteleme
 OGC API	OGC API
 OGC API Features and Tiles	OGC API Features ve Tiles
-Older copies waiting: {n}.	Bekleyen eski kopyalar: {n}.
 Oldest first	En eski önce
 Ollama (local)	Ollama (yerel)
 On	Açık
+On a grid around their middle, joined by lines.	Ortalarının çevresinde, çizgilerle birleştirilmiş bir ızgarada.
 On a high-resolution (HiDPI) display, fetch raster tiles and WMS pictures for the display's own pixels, up to twice the detail: text and lines in them come out sharp and smaller. Off, they are fetched for its logical pixels and stretched: softer, with larger text.	Yüksek çözünürlüklü (HiDPI) bir ekranda raster karoları ve WMS resimlerini ekranın kendi piksellerine göre, iki kata kadar ayrıntıyla getir: içlerindeki metin ve çizgiler keskin ve daha küçük çıkar. Kapalıysa mantıksal piksellerine göre getirilip gerilir: daha yumuşak, daha büyük metinle.
 On Hold	Beklemede
 on hold	beklemede
 on is required	on gereklidir
 On its own tab, {tab}.	Kendi sekmesinde, {tab}.
 on must be true or false	on true veya false olmalıdır
+On one ring around their middle.	Ortalarının çevresinde tek bir halkada.
+On rings around the center symbol, each holding as many as fit.	Merkez sembolünün çevresinde, her biri sığabildiği kadar noktayı tutan halkalarda.
 On the desktop, the key can also come from {vars}.	Masaüstünde anahtar {vars} değişkenlerinden de alınabilir.
 On the map	Haritada
 On the Plugins tab.	Eklentiler sekmesinde.
@@ -3093,6 +3169,10 @@ One marker, from the symbol. Add marks to stack markers, or to shift or turn the
 One page per feature of an index layer.	Bir indeks katmanının her detayı için bir sayfa.
 One per line: code=name	Her satıra bir tane: kod=ad
 One picture of the view: symbols and labels aren't cut at tile edges, and the service is asked once a view. Drawn in tiles on the globe, on a tilted map, or in a projection the service doesn't offer.	Görünümün tek resmi: semboller ve etiketler karo kenarlarında kesilmez ve servis görünüm başına bir kez sorgulanır. Kürede, eğik haritada veya servisin sunmadığı bir projeksiyonda karolarla çizilir.
+One set of unsaved changes is damaged.	Bir kaydedilmemiş değişiklik kümesi hasarlı.
+One set of unsaved changes needs a newer version of RustGIS.	Bir kaydedilmemiş değişiklik kümesi RustGIS'in daha yeni bir sürümünü gerektiriyor.
+One set of unsaved changes needs a newer version of RustGIS. One set of unsaved changes is damaged.	Bir kaydedilmemiş değişiklik kümesi RustGIS'in daha yeni bir sürümünü gerektiriyor. Bir kaydedilmemiş değişiklik kümesi hasarlı.
+One set of unsaved changes needs a newer version of RustGIS. {damaged} sets of unsaved changes are damaged.	Bir kaydedilmemiş değişiklik kümesi RustGIS'in daha yeni bir sürümünü gerektiriyor. {damaged} kaydedilmemiş değişiklik kümesi hasarlı.
 One stroke, from the symbol. Add strokes for casings, parallel lines and offsets.	Sembolden tek kontur. Kaplamalar, paralel çizgiler ve ötelemeler için kontur ekleyin.
 One-time code	Tek kullanımlık kod
 Only a tile archive read from a file (PMTiles or MBTiles) can be repaired.	Yalnızca dosyadan okunan bir karo arşivi (PMTiles veya MBTiles) onarılabilir.
@@ -3102,6 +3182,7 @@ Only the commands run in the project open now	Yalnızca şu anda açık olan pro
 Only the features matching this clause draw. Ctrl+Enter applies it.	Yalnızca bu koşula uyan detaylar çizilir. Ctrl+Enter uygular.
 Only the features whose date falls in the slider's window draw	Yalnızca tarihi kaydırıcının penceresine düşen detaylar çizilir
 Only the first {kept} of the {given} nodes the plugin gave are shown: a tree holds at most {kept}.	Eklentinin verdiği {given} düğümün yalnızca ilk {kept} tanesi gösteriliyor: bir ağaç en çok {kept} düğüm tutar.
+only the last autosave was restored	yalnızca son otomatik kayıt geri yüklendi
 Only the map's area	Yalnızca haritanın alanı
 Only where the map is	Yalnızca haritanın olduğu yerde
 Only with two-factor authentication	Yalnızca iki faktörlü kimlik doğrulamayla
@@ -3163,6 +3244,7 @@ OpenFreeMap Fiord	OpenFreeMap Fiord
 OpenFreeMap Liberty	OpenFreeMap Liberty
 OpenFreeMap Positron	OpenFreeMap Positron
 OpenFreeMap © OpenMapTiles Data from OpenStreetMap	OpenFreeMap © OpenMapTiles Veriler: OpenStreetMap
+Opening layers…	Katmanlar açılıyor…
 Opening {url}…	{url} açılıyor…
 Opens Trend Analysis with this cube, read whole	Bu küple Eğilim Analizi'ni açar, tamamı okunur
 Opens Trend Analysis with this cube, where the map is	Bu küple Eğilim Analizi'ni haritanın olduğu yerde açar
@@ -3199,9 +3281,9 @@ Original image pixels	Özgün görüntü pikselleri
 Origins	Başlangıç noktaları
 Ortho Mapping	Orto Haritalama
 Other	Diğer
+Other areas	Diğer bölgeler
 Other bar	Diğer çubuk
 Other changes or history moves interrupted this reply.	Başka değişiklikler veya geçmişte gezinmeler bu yanıtı yarıda kesti.
-Other copies of unsaved work will be offered at the next start ({n}).	Kaydedilmemiş çalışmanın diğer kopyaları sonraki başlangıçta sunulacak ({n}).
 Other Data	Diğer Veriler
 Out Beyond	Ötesinde Kapalı
 Out of its group, just below that group	Grubundan çıkar, o grubun hemen altına
@@ -3209,15 +3291,21 @@ Out of the group it is in, just below that group	İçinde bulunduğu gruptan ç�
 Outdent	Girintiyi Azalt
 Outdent Group	Grubun Girintisini Azalt
 Outdent Layer	Katmanın Girintisini Azalt
+Outer Glow	Dış Parıltı
+Outer glow	Dış parıltı
 Outline	Dış Çizgi
 Outline another frame's extent in this map frame.	Bu harita çerçevesinde başka bir çerçevenin kapsamını çiz.
 Outline color	Dış çizgi rengi
+Outline level	Dış çizgi düzeyi
+Outline the center circle. A clear center with none draws nothing but keeps its room.	Merkez dairesinin dış çizgisini çiz. Hiçbiri seçilmezse merkez boş kalır ama yerini korur.
 Outline width	Dış çizgi kalınlığı
 Outlines {frame}	{frame} çerçevesini çevreler
 OUTPUT	ÇIKTI
 Output	Çıktı
 output layer name	çıktı katmanı adı
 Output Name	Çıktı Adı
+Output Type	Çıktı Türü
+outside the timed steps {ms}	zamanlanan adımların dışında {ms}
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	Yaklaşık 25 MB'lık tek seferlik bir indirmeyle tarayıcıda çalışan 1.000'den fazla raster, vektör, LiDAR, hidroloji ve arazi aracı.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	Yaklaşık 20 MB'lık isteğe bağlı bir indirmeyle 1.000'den fazla raster, vektör, LiDAR, hidroloji ve arazi aracı.
 over the limit	sınırın üzerinde
@@ -3286,6 +3374,7 @@ Paste Layer	Katmanı Yapıştır
 Paste Layers	Katmanları Yapıştır
 Paste Special	Özel Yapıştır
 Paste Special (as a new layer)	Özel Yapıştır (yeni katman olarak)
+Paste Symbology	Sembolojiyi Yapıştır
 Paste token	Belirteci yapıştır
 paste your key	anahtarınızı yapıştırın
 pasted picture	yapıştırılan resim
@@ -3304,6 +3393,7 @@ Performance	Performans
 Perpendicular	Dik
 Phase	Evre
 Photon	Photon
+Photoshop curves	Photoshop eğrileri
 Pick a date	Tarih seçin
 Pick a live value, such as the scale or date, then click the map to place it.	Ölçek veya tarih gibi canlı bir değer seçin, ardından yerleştirmek için haritaya tıklayın.
 Pick a Point	Bir Nokta Seç
@@ -3376,10 +3466,13 @@ PNG frames (zip)	PNG kareleri (zip)
 PNG image or GeoTIFF	PNG görüntüsü veya GeoTIFF
 Point	Nokta
 Point by Coordinates…	Koordinatlarla Nokta…
+Point Scale	Nokta Ölçeği
+point scale	nokta ölçeği
 Point the selected layer at its file after the file moved or was renamed.	Dosya taşındıktan veya yeniden adlandırıldıktan sonra seçili katmanı dosyasına yönlendir.
 Points	Noktalar
 Points Along Lines	Çizgiler Boyunca Noktalar
 points each	nokta (her biri)
+Points' colour	Noktaların rengi
 Poland	Polonya
 Polar, conformal: Antarctica and the Southern Ocean.	Kutupsal, konform: Antarktika ve Güney Okyanusu.
 Polar, conformal: the Arctic and the northern lands.	Kutupsal, konform: Arktik ve kuzey toprakları.
@@ -3463,6 +3556,7 @@ Project Properties…	Proje Özellikleri…
 Project Raster	Rasteri Projelendir
 Project Template	Proje Şablonu
 project's path is required	projenin yolu gerekli
+Projected	Projeksiyonlu
 Projected system	Projeksiyonlu sistem
 projected system (EPSG:32616), or degrees	projeksiyonlu sistem (EPSG:32616) veya derece
 Projection	Projeksiyon
@@ -3483,11 +3577,14 @@ Public GIS portals of US states and the District of Columbia.	ABD eyaletlerinin 
 Public layers on ArcGIS Online or another ArcGIS portal: feature, map, image and vector tile services, web maps and GeoJSON files.	ArcGIS Online veya başka bir ArcGIS portalındaki herkese açık katmanlar: detay, harita, görüntü ve vektör karo servisleri, web haritaları ve GeoJSON dosyaları.
 Publication Layout	Yayın Sayfa Düzeni
 Publish	Yayımla
+Publish to GeoLens	GeoLens'e yayımla
 Publish to Source	Kaynağa Yayımla
 Publish › Output	Yayımla › Çıktı
 Put the editor back in the side pane	Düzenleyiciyi yan bölmeye geri koy
 Put the instance in Server, not in Options	Örneği Seçenekler'e değil, Sunucu'ya yazın
 Put the layer back as it was then	Katmanı o zamanki haline geri getir
+Put the pane back in the side pane	Bölmeyi yan bölmeye geri koy
+Put the second map back beside the active one	İkinci haritayı etkin haritanın yanına geri koy
 Put this layer's moved labels back where their classes place them.	Bu katmanın taşınmış etiketlerini sınıflarının yerleştirdiği yere geri koy.
 Python environment failed: {error}	Python ortamı başarısız oldu: {error}
 Python environment not prepared	Python ortamı hazırlanmadı
@@ -3532,6 +3629,7 @@ Raster Layer	Raster Katmanı
 Raster layer	Raster katmanı
 Raster tiles (XYZ)	Raster karolar (XYZ)
 Raster to PMTiles	Rasterden PMTiles'a
+Raster tool	Raster aracı
 Raster · {w} × {h} · {n} bands · {renderer}	Raster · {w} × {h} · {n} bant · {renderer}
 Rasters	Rasterlar
 Rasters: {system}, cell size {cells}	Rasterler: {system}, hücre boyutu {cells}
@@ -3555,9 +3653,11 @@ Reading dates…	Tarihler okunuyor…
 Reading for {command}…	{command} için okunuyor…
 Reading full-resolution spectral point…	Tam çözünürlüklü spektral nokta okunuyor…
 Reading full-resolution spectral zone…	Tam çözünürlüklü spektral bölge okunuyor…
+Reading full-resolution surface elevations…	Tam çözünürlüklü yüzey yükseklikleri okunuyor…
 Reading in place…	Yerinde okunuyor…
 Reading JAXA Earth's catalog…	JAXA Earth kataloğu okunuyor…
 Reading original image grid…	Özgün görüntü ızgarası okunuyor…
+Reading raster overviews…	Raster genel görünümleri okunuyor…
 Reading the catalog: {n} documents read, {m} items found…	Katalog okunuyor: {n} belge okundu, {m} öğe bulundu…
 Reading the catalog…	Katalog okunuyor…
 Reading the embeddings…	Gömmeler okunuyor…
@@ -3571,6 +3671,7 @@ Reading {n} of Overture's {ty} files where the map is: {attribution}	Haritanın 
 Reading {url}…	{url} okunuyor…
 Reading {what}…	{what} okunuyor…
 Reading…	Okunuyor…
+Reading… {done} / {total} rows	Okunuyor… {done} / {total} satır
 Reads and writes files	Dosyaları okur ve yazar
 Reads the map	Haritayı okur
 Reality Mapping	Gerçeklik Haritalama
@@ -3582,9 +3683,6 @@ Record Task	Görev Kaydet
 Recorded Task	Kaydedilen Görev
 Recording stopped: another project opened, and its {n} steps were for the previous one.	Kayıt durduruldu: başka bir proje açıldı ve kaydın {n} adımı önceki projeye aitti.
 Recording: {n} steps	Kaydediliyor: {n} adım
-Recover	Kurtar
-Recover unsaved work?	Kaydedilmemiş çalışma kurtarılsın mı?
-Recovered unsaved work in {name}. Save to keep it.	{name} içindeki kaydedilmemiş çalışma kurtarıldı. Saklamak için kaydedin.
 Rectangle	Dikdörtgen
 recursion limit	özyineleme sınırı
 Red	Kırmızı
@@ -3650,6 +3748,7 @@ Remove Keyframe	Anahtar Kareyi Kaldır
 Remove Label Class	Etiket Sınıfını Kaldır
 Remove Preset	Hazır Ayarı Kaldır
 Remove Section	Bölümü Kaldır
+Remove Shared Item	Paylaşılan Öğeyi Kaldır
 Remove shortcut	Kısayolu kaldır
 Remove Table	Tabloyu Kaldır
 Remove the clause.	Yan tümceyi kaldır.
@@ -3734,6 +3833,10 @@ Restore	Geri Yükle
 Restore Fill	Dolguyu Geri Yükle
 Restore From Archive	Arşivden Geri Yükle
 Restore polygon fills hidden by No Fill, keeping their colors and outlines.	Dolgu Yok ile gizlenen çokgen dolgularını renkleri ve kenar çizgileriyle birlikte geri yükler.
+Restored unsaved changes to {name}. Save to keep them.	{name} için kaydedilmemiş değişiklikler geri yüklendi. Korumak için kaydedin.
+Restoring is already in progress.	Geri yükleme zaten sürüyor.
+Restoring stopped unexpectedly.	Geri yükleme beklenmedik şekilde durdu.
+Restoring was cancelled.	Geri yükleme iptal edildi.
 Result	Sonuç
 Result name	Sonuç adı
 Results	Sonuçlar
@@ -3753,6 +3856,9 @@ Right-click a source to add it here	Buraya eklemek için bir kaynağa sağ tıkl
 Right-click for more	Daha fazlası için sağ tıklayın
 Right-click to copy a link address	Bir bağlantı adresini kopyalamak için sağ tıklayın
 Rightarrow	Rightarrow
+Ring	Halka
+Ring color	Halka rengi
+Ring width	Halka genişliği
 Robinson	Robinson
 Rock on steep slopes	Dik yamaçlarda kaya
 Rolling hills (humid tropics)	Dalgalı tepeler (nemli tropikler)
@@ -3802,10 +3908,10 @@ Russia	Rusya
 RustGIS	RustGIS
 RustGIS bookmarks	RustGIS yer imleri
 RustGIS could not confirm that any previously saved key was deleted from the system keychain.	RustGIS, daha önce kaydedilmiş bir anahtarın sistem anahtarlığından silindiğini doğrulayamadı.
+RustGIS couldn't open {file}, so your changes up to the last autosave will open as a separate copy.	RustGIS {file} dosyasını açamadı, bu yüzden son otomatik kayda kadarki değişiklikleriniz ayrı bir kopya olarak açılacak.
 RustGIS couldn't reach the server.	RustGIS sunucuya ulaşamadı.
 RustGIS deep learning package	RustGIS derin öğrenme paketi
 RustGIS didn't close properly last time, so it started with the World Atlas instead of your start-up project. Open the project from the Project menu when you're ready.	RustGIS geçen sefer düzgün kapanmadı, bu yüzden başlangıç projeniz yerine World Atlas ile açıldı. Hazır olduğunuzda projeyi Proje menüsünden açın.
-RustGIS didn't close properly last time.	RustGIS geçen sefer düzgün kapanmadı.
 RustGIS doesn't have this tool. Install the tools it comes from, or delete the node.	RustGIS'te bu araç yok. Geldiği araçları yükleyin veya düğümü silin.
 RustGIS field package	RustGIS saha paketi
 RustGIS is a free and open-source GIS written in pure Rust. It runs on the desktop and in the browser, and every action is a command you can also run from the command line.	RustGIS, saf Rust ile yazılmış özgür ve açık kaynaklı bir CBS'dir. Masaüstünde ve tarayıcıda çalışır ve her işlem komut satırından da çalıştırabileceğiniz bir komuttur.
@@ -3824,7 +3930,6 @@ RustGIS ran into an internal error last time. The details are in {path}; please 
 RustGIS report or report template	RustGIS raporu veya rapor şablonu
 RustGIS styles	RustGIS stilleri
 RustGIS task	RustGIS görevi
-RustGIS was quit last time without saving your changes.	RustGIS geçen sefer değişiklikleriniz kaydedilmeden kapatıldı.
 RustGIS was updated to {version}.	RustGIS {version} sürümüne güncellendi.
 RustGIS {latest} is available.	RustGIS {latest} kullanılabilir.
 RustGIS {version} installs when RustGIS closes.	RustGIS {version}, RustGIS kapandığında yüklenir.
@@ -3833,6 +3938,8 @@ RustGIS {version} wasn't installed: try again from Help › Check for Updates, o
 RUSTGIS_ASSISTANT_MODEL	RUSTGIS_ASSISTANT_MODEL
 RUSTGIS_ASSISTANT_PROVIDER	RUSTGIS_ASSISTANT_PROVIDER
 RUSTGIS_GPU	RUSTGIS_GPU
+RUSTGIS_UI_HOLD_MS={value} is ignored: it takes a whole number of milliseconds	RUSTGIS_UI_HOLD_MS={value} yok sayıldı: tam sayıda milisaniye alır
+RUSTGIS_UI_HOLD_MS={value} is over the most, {most} ms, which is used	RUSTGIS_UI_HOLD_MS={value} üst sınır olan {most} ms değerini aşıyor, bu sınır kullanılır
 RUSTGIS_UPDATE_RELEASE	RUSTGIS_UPDATE_RELEASE
 S after the zone is latitude band S; for the southern hemisphere write the zone, then south (33 south 412345 3768000)	Dilimden sonraki S, S enlem kuşağıdır; güney yarımküre için dilimi, ardından south yazın (33 south 412345 3768000)
 S3	S3
@@ -3869,6 +3976,7 @@ Save As…	Farklı Kaydet…
 Save changes before testing this connection.	Bu bağlantıyı test etmeden önce değişiklikleri kaydedin.
 Save changes to {name}?	{name} değişiklikleri kaydedilsin mi?
 Save Color Ramps	Renk Rampalarını Kaydet
+Save Curve	Eğriyi Kaydet
 Save Data Source	Veri Kaynağını Kaydet
 Save Group File…	Grup Dosyasını Kaydet…
 Save History As Python Script	Geçmişi Python Betiği Olarak Kaydet
@@ -3897,6 +4005,7 @@ Save the layout as a layout file.	Sayfa düzenini sayfa düzeni dosyası olarak 
 Save the model as a file (*.model.json)	Modeli dosya olarak kaydet (*.model.json)
 Save the model in the project	Modeli projeye kaydet
 Save the open layout as a layout file.	Açık sayfa düzenini sayfa düzeni dosyası olarak kaydet.
+save the open project first	önce açık projeyi kaydedin
 Save the panes you have open, and switch back to them.	Açık panelleri kaydet ve onlara geri dön.
 Save the project too: the script opens its saved file, without changes made since.	Projeyi de kaydedin: betik, projenin kaydedilmiş dosyasını, sonradan yapılan değişiklikler olmadan açar.
 Save the project under a new name.	Projeyi yeni bir adla kaydet.
@@ -3921,6 +4030,7 @@ Saved arrangements of publication layouts passed over under a name saved or remo
 Saved as the connection {name}	{name} bağlantısı olarak kaydedildi
 Saved as the default style for new single-band rasters.	Yeni tek bantlı rasterlar için varsayılan stil olarak kaydedildi.
 Saved connection	Kayıtlı bağlantı
+Saved formulas can't be read	Kayıtlı formüller okunamıyor
 Saved keys	Kayıtlı anahtarlar
 Saved keys are kept unencrypted in the browser's storage.	Kayıtlı anahtarlar tarayıcının deposunda şifrelenmeden saklanır.
 Saved keys unavailable	Kayıtlı anahtarlar kullanılamıyor
@@ -3944,6 +4054,7 @@ Saves the layer's edits to its table in one transaction. When a row you changed 
 Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.	Katmanın düzenlemelerini GeoPackage dosyasındaki tablosuna tek işlemde kaydeder. Değiştirdiğiniz veya sildiğiniz bir satır yüklendikten sonra dosyada değiştirilmiş ya da silinmişse hiçbir şey kaydedilmez ve satırlar listelenir. Projeyi kaydetmek düzenlemeleri yalnızca projede tutar; dışa aktarma yeni bir dosya yazar.
 Saves this relief's light under the name, for any map	Bu rölyefin ışığını, her harita için bu adla kaydeder
 SAVI (vegetation over soil)	SAVI (toprak üzerindeki bitki örtüsü)
+Saving point… Coordinates kept until the edit finishes.	Nokta kaydediliyor… Düzenleme bitene kadar koordinatlar korunur.
 Saving to a file of your choice isn't available here on Android yet.	Seçtiğiniz bir dosyaya kaydetme burada Android'de henüz kullanılamıyor.
 Saving to a file of your choice isn't available here on iOS yet.	Seçtiğiniz bir dosyaya kaydetme burada iOS'ta henüz kullanılamıyor.
 Scale	Ölçek
@@ -3952,6 +4063,7 @@ Scale (×)	Ölçek (×)
 scale 0.9996	ölçek 0.9996
 Scale 1:	Ölçek 1:
 Scale and rotate entered distances and directions to the grid.	Girilen mesafeleri ve yönleri ızgaraya göre ölçekle ve döndür.
+scale is a number, such as 1000 for 1:1,000, or null for Automatic	scale bir sayıdır, örneğin 1:1,000 için 1000, veya Otomatik için null
 Scale ×2	Ölçek ×2
 Scale ×½	Ölçek ×½
 Scaled by sum	Toplama göre ölçekli
@@ -4006,12 +4118,12 @@ Search {name}…	{name} içinde ara…
 Searching all {total} layers…	Tüm {total} katman aranıyor…
 Searching places…	Yerler aranıyor…
 Searching the folders…	Klasörlerde aranıyor…
-Searching works here, but NASA's data servers don't let web pages read their files (no CORS), so GeoTIFFs and downloads of protected data need the desktop app. Download opens a file in a new tab, where Earthdata Login asks you to sign in.	Arama burada çalışır, ancak NASA'nın veri sunucuları web sayfalarının dosyalarını okumasına izin vermez (CORS yok); bu nedenle korumalı verilerin GeoTIFF'leri ve indirmeleri için masaüstü uygulaması gerekir. İndir, dosyayı yeni bir sekmede açar; orada Earthdata Login oturum açmanızı ister.
 Searching…	Aranıyor…
 Searching… try again in a moment.	Aranıyor… birazdan yeniden deneyin.
 Seasonal Mann–Kendall	Mevsimsel Mann–Kendall
 Seasons a year	Yıllık mevsim sayısı
 Second color	İkinci renk
+Second Map	İkinci Harita
 Second raster	İkinci raster
 Second standard parallel	İkinci standart paralel
 Seconds	Saniye
@@ -4060,6 +4172,7 @@ Select Layer By Attribute	Katmanı Özniteliğe Göre Seç
 Select Layer By Location	Katmanı Konuma Göre Seç
 Select None	Hiçbirini Seçme
 Select one polygon to convert.	Dönüştürülecek bir poligon seçin.
+Select one text on the map to format it. The layout's elements are formatted in its window.	Biçimlendirmek için haritadaki bir metni seçin. Sayfa düzeninin öğeleri kendi penceresinde biçimlendirilir.
 Select one text on the map, or a layout element, to format it.	Biçimlendirmek için haritada bir metin veya bir sayfa düzeni öğesi seçin.
 Select options	Seçim seçenekleri
 Select Related	İlişkilileri Seç
@@ -4084,7 +4197,7 @@ Selection	Seçim
 Selection outline is outside the supported map surface; draw a smaller area.	Seçim sınırı desteklenen harita yüzeyinin dışında; daha küçük bir alan çizin.
 Selection outline is too complex; draw a simpler area.	Seçim sınırı çok karmaşık; daha basit bir alan çizin.
 Selection Type	Seçim Türü
-Selects features that intersect features in another layer.	Başka bir katmandaki detaylarla kesişen detayları seçer.
+Selects features by their spatial relationship to features in another layer.	Detayları, başka bir katmandaki detaylarla mekânsal ilişkilerine göre seçer.
 Selects features with a SQL where clause, e.g. pop_est > 1000000.	Detayları bir SQL where yan tümcesiyle seçer, örn. pop_est > 1000000.
 Semicolon	Noktalı virgül
 Send	Gönder
@@ -4126,6 +4239,7 @@ Set Subtypes	Alt Türleri Ayarla
 Set the pixels inside a polygon	Bir poligonun içindeki pikselleri ayarla
 Set the pixels inside a polygon.	Bir poligonun içindeki pikselleri ayarla.
 Settings	Ayarlar
+Settings are busy. The whole-read memory cap changed for this run. RustGIS will retry saving it.	Ayarlar meşgul. Tam okuma bellek sınırı bu çalıştırma için değişti. RustGIS kaydetmeyi yeniden deneyecek.
 Settings › Customize	Ayarlar › Özelleştir
 Settings › Customize › Keyboard Shortcuts	Ayarlar › Özelleştir › Klavye Kısayolları
 Settings › Datum Grids	Ayarlar › Datum Izgaraları
@@ -4183,8 +4297,11 @@ Show a second map beside this one.	Bunun yanında ikinci bir harita göster.
 Show All Columns	Tüm Sütunları Göster
 Show all labels	Tüm etiketleri göster
 Show all values	Tüm değerleri göster
+Show center	Merkezi göster
+Show count	Sayıyı göster
 Show details when hovering items in the Browser view.	Tarayıcı görünümünde öğelerin üzerine gelindiğinde ayrıntıları göster.
 Show different features at different scales.	Farklı ölçeklerde farklı detaylar göster.
+Show each line that doesn't fit one row as its beginning and …, except the one with the cursor	Bir satıra sığmayan her satırı başlangıcı ve … olarak göster; imlecin bulunduğu satır hariç
 Show every step	Her adımı göster
 Show grid	Izgarayı göster
 Show Group	Grubu Göster
@@ -4210,6 +4327,7 @@ Show or hide the group's layers	Grubun katmanlarını göster veya gizle
 Show or hide the layer.	Katmanı göster veya gizle.
 Show or hide the Layers pane.	Katmanlar panelini göster veya gizle.
 Show or hide the Tools pane.	Araçlar panelini göster veya gizle.
+Show ring	Halkayı göster
 Show rulers. Drag from a ruler to add a guide; drag a guide back onto it to remove it.	Cetvelleri göster. Kılavuz eklemek için bir cetvelden sürükleyin; kaldırmak için kılavuzu cetvele geri sürükleyin.
 Show source layers	Kaynak katmanları göster
 Show the bands picked of every year on the time slider, read in place as the map needs them	Zaman kaydırıcısında her yılın seçili bantlarını, haritanın ihtiyacına göre yerinde okunarak göster
@@ -4220,6 +4338,7 @@ Show the Labeling pane for the selected layer.	Seçili katman için Etiketleme b
 Show the labels that don't fit, in red.	Sığmayan etiketleri kırmızıyla göster.
 Show the layer only inside another layer's polygons, or where a raster's values are in a range.	Katmanı yalnızca başka bir katmanın poligonları içinde veya bir rasterın değerlerinin bir aralıkta olduğu yerlerde göster.
 Show the layer only left of a divider, to compare it with what's beneath.	Katmanı altındakiyle karşılaştırmak için yalnızca bir ayırıcının solunda göster.
+Show the layout in a window of its own, for a second monitor, and the map in the main window.	Sayfa düzenini ikinci bir monitör için kendi penceresinde, haritayı ise ana pencerede göster.
 Show the map as a 3D globe, or as a flat map again.	Haritayı 3B küre olarak veya yeniden düz harita olarak göster.
 Show the next map series page.	Sonraki harita serisi sayfasını göster.
 Show the pointer's place on the other map.	İşaretçinin diğer haritadaki yerini göster.
@@ -4230,6 +4349,7 @@ Show the tokens each message uses	Her mesajın kullandığı tokenleri göster
 Show the whole model	Modelin tamamını göster
 Show these bands and stretch on the AlphaEarth layers on the map	Bu bantları ve germeyi haritadaki AlphaEarth katmanlarında göster
 Show these tools in English again	Bu araçları yeniden İngilizce göster
+Show this pane in a window of its own	Bu bölmeyi kendi penceresinde göster
 Show vertices	Köşeleri göster
 Show where this step's command is, to do it yourself	Kendiniz yapabilmeniz için bu adımın komutunun nerede olduğunu göster
 Show {n} Steps	{n} Adımı Göster
@@ -4290,10 +4410,14 @@ Size by Field	Alana Göre Boyutlandır
 Size each point by a number field, keeping its class's colours	Her noktayı, sınıfının renklerini koruyarak sayısal bir alana göre boyutlandır
 Size, bands, statistics and coordinate system, on the Source tab of the raster's properties.	Boyut, bantlar, istatistikler ve koordinat sistemi, rasterın özelliklerinin Kaynak sekmesinde.
 Sizes	Boyutlar
+sketch vertex back	sketch vertex back
+sketch vertex undo	sketch vertex undo
 Skill (SKILL.md or .zip)	Beceri (SKILL.md veya .zip)
 Skills	Beceriler
 Skills for the AI Assistant: {names}	YZ Asistanı için beceriler: {names}
 Sky visibility	Gökyüzü görünürlüğü
+Slide 16:9	Slayt 16:9
+Slide 4:3	Slayt 4:3
 Slideshow, PDF or PNG	Slayt gösterisi, PDF veya PNG
 slight left	hafif sola dönün
 slight right	hafif sağa dönün
@@ -4503,6 +4627,8 @@ Summary Statistics	Özet İstatistikler
 Supplemental Page	Ek Sayfa
 Supplemental Page After	Sonrasına Ek Sayfa
 Surface	Yüzey
+Surface edit did not finish; try again.	Yüzey düzenlemesi tamamlanmadı; tekrar deneyin.
+Surface edits discarded: another project or map is open.	Yüzey düzenlemeleri atıldı: başka bir proje veya harita açık.
 Surface: {layer}	Yüzey: {layer}
 SVG	SVG
 Swap	Değiştir
@@ -4517,6 +4643,7 @@ Switch to a dark basemap	Koyu bir altlık haritaya geç
 Symbol	Sembol
 Symbol by Expression	İfadeyle Sembol
 Symbol Color	Sembol Rengi
+Symbol size	Sembol boyutu
 Symbology	Semboloji
 Symbology Pane	Semboloji Paneli
 Symbology Pane…	Semboloji Paneli…
@@ -4579,6 +4706,8 @@ Th	Per
 That approval was no longer waiting, so nothing was run or declined.	Bu onay artık beklemiyordu, bu yüzden hiçbir şey çalıştırılmadı veya reddedilmedi.
 That connection would create a loop.	Bu bağlantı bir döngü oluşturur.
 That model is unavailable now.	Bu model şu anda kullanılamıyor.
+That name is a built-in index's	Bu ad yerleşik bir indekse ait
+That saved formula has changed since it was listed, so it is kept	Bu kayıtlı formül listelendikten sonra değişti, bu yüzden korunuyor
 the 100 km square letters aren't used in this zone	100 km kare harfleri bu dilimde kullanılmaz
 The active project or map changed; reopen Define Projection for the intended layer.	Etkin proje veya harita değişti; istenen katman için Projeksiyon Tanımla'yı yeniden açın.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	Etkin proje veya harita değişti; istenen katman için GeoPackage iletişim kutusunu yeniden açın.
@@ -4609,6 +4738,7 @@ The assistant follows a skill's instructions when it uses it. Whatever they say,
 The assistant is busy; stop it or wait for it to finish.	Asistan meşgul; durdurun veya bitirmesini bekleyin.
 The assistant runs files, the internet, scripts and plugins without asking. Click to go back to Ask	Asistan dosyaları, interneti, betikleri ve eklentileri sormadan çalıştırır. Sor'a dönmek için tıklayın
 The assistant wants to run this, and {why}:	Asistan şunu çalıştırmak istiyor; bu işlem {why}:
+The autosave couldn't be opened.	Otomatik kayıt açılamadı.
 The background worker could not start ({error}). Retry the command.	Arka plan çalışanı başlatılamadı ({error}). Komutu yeniden deneyin.
 The basemap now shows the {view} worldview; the project's Countries layer keeps its borders	Altlık harita artık {view} dünya görüşünü gösteriyor; projenin Ülkeler katmanı kendi sınırlarını koruyor
 The basemap's grid color	Altlık haritanın ızgara rengi
@@ -4616,11 +4746,13 @@ The Basemaps plugin's tab of public basemaps.	Altlık Haritalar eklentisinin her
 The browser didn't give RustGIS the clipboard ({why}): paste with {keys}.	Tarayıcı RustGIS'e panoyu vermedi ({why}): {keys} ile yapıştırın.
 the browser kept neither a copy of it nor where to download it	tarayıcı ne bir kopyasını ne de nereden indirileceğini sakladı
 the browser runs everything on one thread	tarayıcı her şeyi tek bir iş parçacığında çalıştırır
+The center symbol's diameter.	Merkez sembolünün çapı.
 The certificate choice and the options were for the previous server, and were cleared. {next}	Sertifika seçimi ve seçenekler önceki sunucu içindi ve temizlendi. {next}
 The certificate option in Options has a value SQL Server doesn't take: delete it from Options, and tick Trust the server's certificate if you want it	Seçenekler'deki sertifika seçeneğinin SQL Server'ın kabul etmediği bir değeri var: onu Seçenekler'den silin ve isterseniz Sunucunun sertifikasına güven'i işaretleyin
 The ChatGPT sign-in under way was cancelled.	Süren ChatGPT oturum açma işlemi iptal edildi.
 The class these label groups and the Labeling pane edit.	Bu etiket gruplarının ve Etiketleme panelinin düzenlediği sınıf.
 The clipboard came after you moved on, so nothing was pasted: paste with {keys}.	Pano siz ilerledikten sonra geldi, bu yüzden hiçbir şey yapıştırılmadı: {keys} ile yapıştırın.
+The cluster circle's diameter.	Küme dairesinin çapı.
 The collection's own licence wasn't read: {why}	Koleksiyonun kendi lisansı okunamadı: {why}
 The connection changed while its token was being generated. Generate it again.	Belirteci oluşturulurken bağlantı değişti. Yeniden oluşturun.
 The connection failed; trying again in {seconds} s.	Bağlantı başarısız oldu; {seconds} sn sonra yeniden denenecek.
@@ -4658,6 +4790,7 @@ The first {n} rows	İlk {n} satır
 The flowtrace didn't answer: the whole flowline nearest the point is shown.	Akış izleme yanıt vermedi: noktaya en yakın akış çizgisinin tamamı gösteriliyor.
 The form can't show this address ({why}): keep using the address.	Form bu adresi gösteremiyor ({why}): adresi kullanmaya devam edin.
 The form can't show this address's database name: keep using the address.	Form bu adresin veritabanı adını gösteremiyor: adresi kullanmaya devam edin.
+The formula was not forgotten: {why}	Formül unutulmadı: {why}
 the geodatabase catalog couldn't be read: {why}	coğrafi veritabanı kataloğu okunamadı: {why}
 The grid already has the basemap's color	Izgara zaten altlık haritanın rengine sahip
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	ızgara rakamları 0 ile 10 arasında çift sayıda olmalı; yarısı doğu, yarısı kuzey değeri için
@@ -4669,10 +4802,12 @@ The image changed or was removed. Select it again or reload its grid.	Görüntü
 The image changed. Reload its grid before drawing.	Görüntü değişti. Çizmeden önce ızgarasını yeniden yükleyin.
 The image context changed. Select the image again before drawing.	Görüntü bağlamı değişti. Çizmeden önce görüntüyü yeniden seçin.
 the images' projected system, else degrees	görüntülerin projeksiyonlu sistemi, değilse derece
+The index was started, but the formula was not remembered: {why}	İndeks başlatıldı ama formül hatırlanmadı: {why}
 The installed GeoLibre runner lists no tools.	Yüklü GeoLibre çalıştırıcısı hiçbir araç listelemiyor.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	Yükleyici indirilir ve denetlenir. RustGIS kapanır, güncellemeyi yükler ve yeniden açılır.
 The instance after the backslash is empty: name it, or take the backslash out	Ters eğik çizgiden sonraki örnek boş: adını yazın veya ters eğik çizgiyi kaldırın
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	Arayüz renkleri, boşlukları ve metin boyutları: yerleşik bir tema veya temalar klasöründen bir dosya.
+The interface thread was held {held}, over {limit}: {steps}	Arayüz iş parçacığı {held} bekletildi, sınır {limit}: {steps}
 The internet, downloads of exported files, scripts and installed plugins run without asking. It still asks before installing plugins, changing connections, sign-ins, saved credentials or app settings, and replacing the project. It lasts until you close or reload this page.	İnternet, dışa aktarılan dosyaların indirilmesi, betikler ve yüklü eklentiler sormadan çalışır. Eklenti kurmadan, bağlantıları, oturum açmaları, kayıtlı kimlik bilgilerini veya uygulama ayarlarını değiştirmeden ve projeyi değiştirmeden önce yine sorar. Bu sayfayı kapatana veya yeniden yükleyene kadar sürer.
 the item's id or collection is too long to check against its document	öğenin kimliği veya koleksiyonu, belgesiyle karşılaştırılamayacak kadar uzun
 The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	Öğenin kendi belgesi okunamadı: {e}. RustGIS'in onun yerine okuduğu bu: ilk 100 düz özellik, uzun metinler kısaltılmış.
@@ -4688,6 +4823,8 @@ The keys saved on this computer were forgotten; a login in this session keeps wo
 The kilometres' last two digits, as topographic maps print them: 43 for 543000.	Topografik haritalardaki gibi kilometrelerin son iki rakamı: 543000 için 43.
 The label goes where it fits best inside the polygon; if that is taken, where it goes without this, then elsewhere inside, or round a polygon its text doesn't fit.	Etiket poligonun içinde en iyi sığdığı yere gider; orası doluysa, bu seçenek olmadan gideceği yere, sonra içeride başka bir yere ya da metninin sığmadığı bir poligonun çevresine.
 The label starts at the point and runs square to the nearest line of the layer chosen below.	Etiket noktadan başlar ve aşağıda seçilen katmanın en yakın çizgisine dik olarak uzanır.
+The last changes weren't restored: {reason}. Changes made after the last autosave weren't restored either. Do your last changes again.	Son değişiklikler geri yüklenmedi: {reason}. Son otomatik kaydetmeden sonra yapılan değişiklikler de geri yüklenmedi. Son değişikliklerinizi yeniden yapın.
+The last changes weren't restored: {reason}. Do your last changes again.	Son değişiklikler geri yüklenmedi: {reason}. Son değişikliklerinizi yeniden yapın.
 the latitude band must be a letter from C to X (not I or O)	enlem kuşağı C ile X arasında bir harf olmalıdır (I ve O hariç)
 the layer Export Features was opened on is gone	Detayları Dışa Aktar'ın açıldığı katman artık yok
 The layer shows the step the time slider is at, and turns the slider on over the variable's dates.	Katman, zaman kaydırıcısının bulunduğu adımı gösterir ve kaydırıcıyı değişkenin tarihleri üzerinde açar.
@@ -4695,6 +4832,7 @@ The layer's file couldn't be read: {error}	Katmanın dosyası okunamadı: {error
 The layer's fills	Katmanın dolguları
 the layer's projected system, else degrees	katmanın projeksiyonlu sistemi, değilse derece
 The layer's strokes	Katmanın konturları
+The level every feature's outline draws at, over that level's fills	Her detayın dış çizgisinin, o düzeyin dolgularının üzerinde çizildiği düzey
 The link doesn't say its STAC API: Find Items searches {api}	Bağlantı STAC API'sini belirtmiyor: Öğeleri Bul {api} üzerinde arar
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Göz atılacak eklenti listesi. RustGIS eklenti kayıt defteri için boş bırakın.
 The log cut it short or took its secrets out: it would run only in part	Günlük bunu kısalttı veya gizli bilgilerini çıkardı: yalnızca kısmen çalışır
@@ -4707,7 +4845,6 @@ the map has no layers	haritada katman yok
 The map has no line or polygon layer to be square to.	Haritada dik olunacak bir çizgi veya poligon katmanı yok.
 the map has no PostGIS layer loaded for editing (Home › Add Data › Database…, Load for editing)	haritada düzenleme için yüklenmiş PostGIS katmanı yok (Giriş › Veri Ekle › Veritabanı…, Düzenleme için yükle)
 The map has no tile archive read from a file.	Haritada dosyadan okunan karo arşivi yok.
-The map is drawn in this coordinate system; layers are projected on the fly.	Harita bu koordinat sisteminde çizilir; katmanlar anında projekte edilir.
 The map is tilted. Circle and box editing requires zero pitch.	Harita eğik. Daire ve kutu düzenleme sıfır eğim gerektirir.
 the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was drawn offscreen	harita RustGIS'te ekranda değil (bir sayfa düzeni veya katalog gösteriliyor), bu yüzden ekran dışında çizildi
 the map it was asked for isn't open	istenen harita açık değil
@@ -4729,6 +4866,7 @@ The model is ready to run.	Model çalıştırılmaya hazır.
 The model sent an empty reply; ask again, or try another model.	Model boş bir yanıt gönderdi; yeniden sorun veya başka bir model deneyin.
 The most cloud cover is a number from 0 to 100	En fazla bulut örtüsü 0 ile 100 arasında bir sayıdır
 The most threads a tool, a raster read or a map drawing uses: fewer keep cores free for other work.	Bir aracın, raster okumanın veya harita çiziminin kullandığı en fazla iş parçacığı sayısı: daha azı çekirdekleri diğer işler için boş bırakır.
+The name is longer than {n} characters	Ad {n} karakterden uzun
 The National Map	The National Map
 The National Map…	The National Map…
 The newest {shown} of {count} entries	{count} kaydın en yeni {shown} tanesi
@@ -4738,8 +4876,6 @@ the northing doesn't fall in the latitude band given	kuzey değeri verilen enlem
 The notes are cut here: the release page has all of them.	Notlar burada kesildi: tamamı sürüm sayfasında.
 The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings.	Ajan pencereleri için eski otomatik onay ayarı kaldırıldı ve ajan pencereleri artık Proje klasörü ile başlar. Otomatik onay kullanmak için Asistan ayarlarında Ajan erişimi altından Tam erişim'i seçin.
 The one waiting after it was left too	Ondan sonra bekleyen de bırakıldı
-the open project has unsaved changes: save them before recovering other work	açık projede kaydedilmemiş değişiklikler var: başka bir çalışmayı kurtarmadan önce kaydedin
-The open project has unsaved changes: save them, then recover this copy.	Açık projede kaydedilmemiş değişiklikler var: kaydedin, sonra bu kopyayı kurtarın.
 The order by {sort} could not be checked: it is the API's own order	{sort} ölçütüne göre sıralama denetlenemedi: API'nin kendi sırasıdır
 The original image grid result could not be displayed.	Özgün görüntü ızgarası sonucu görüntülenemedi.
 The page in colour, the title in light text and the map in a light card.	Sayfa renkli, başlık açık renk metinle ve harita açık bir kartta.
@@ -4762,10 +4898,12 @@ The plugin {id} wasn't loaded (open Plugins › Plugin Manager to see it): {reas
 The plugin {id} wasn't loaded. Open Plugins › Plugin Manager to see it.	{id} eklentisi yüklenmedi. Görmek için Eklentiler › Eklenti Yöneticisi'ni açın.
 The plugins installed in this browser can't be read, so this change isn't remembered: fix or remove "plugins_web" in the browser's saved preferences.	Bu tarayıcıda yüklü eklentiler okunamıyor, bu yüzden bu değişiklik hatırlanmıyor: tarayıcının kayıtlı tercihlerindeki "plugins_web" öğesini düzeltin veya kaldırın.
 The plugins installed in this browser couldn't be read (they aren't a JSON list): none is loaded, and plugins installed or removed now aren't remembered.	Bu tarayıcıda yüklü eklentiler okunamadı (bir JSON listesi değiller): hiçbiri yüklenmedi ve şimdi yüklenen veya kaldırılan eklentiler hatırlanmaz.
+The point scale changed for this run. The saved value is kept because this version can't read it.	Nokta ölçeği bu çalıştırma için değişti. Bu sürüm okuyamadığı için kayıtlı değer korunuyor.
 The polygon layer doesn't draw at this scale. Zoom in or out until it draws, then draw.	Poligon katmanı bu ölçekte çizilmiyor. Çizilene kadar yakınlaştırın veya uzaklaştırın, ardından çizin.
 The portal's OAuth app	Portalın OAuth uygulaması
 the preview	önizleme
 The preview replaces the boundary; curved grid edges remain straight-edge approximations after projection. Saved/exported results are ordinary polygons.	Önizleme sınırı değiştirir; eğri ızgara kenarları, projeksiyondan sonra düz kenarlı yaklaşımlar olarak kalır. Kaydedilen/dışa aktarılan sonuçlar sıradan poligonlardır.
+The project changed while restoring. Save it and try again.	Proje geri yükleme sırasında değişti. Kaydedin ve tekrar deneyin.
 The project changed while this was open: check the changes, then answer again.	Bu açıkken proje değişti: değişiklikleri denetleyin, sonra yeniden yanıtlayın.
 The project downloads as this file, to the folder your browser saves downloads in.	Proje, tarayıcınızın indirmeleri kaydettiği klasöre bu dosya olarak indirilir.
 the project has no standalone tables	projede bağımsız tablo yok
@@ -4793,27 +4931,36 @@ The reply stopped before completion; no actions were run.	Yanıt tamamlanmadan d
 The reply stopped early ({reason}).	Yanıt erken durdu ({reason}).
 The request failed.	İstek başarısız oldu.
 The result wired into this output is added to the map under this name.	Bu çıktıya bağlanan sonuç haritaya bu adla eklenir.
+The ring's, or a grid's lines', width.	Halkanın veya ızgara çizgilerinin genişliği.
 The room this class's labels keep free of other labels.	Bu sınıfın etiketlerinin diğer etiketlerden boş tuttuğu alan.
 The same ground at every zoom.	Her yakınlaştırmada aynı arazi.
 The same size on the screen at every zoom.	Her yakınlaştırmada ekranda aynı boyut.
 The sample tile changes the connection's origin. Use a concrete hostname to test with a saved login.	Örnek karo, bağlantının kaynağını değiştiriyor. Kayıtlı bir girişle test etmek için somut bir ana makine adı kullanın.
+The saved area coordinates are invalid	Kayıtlı bölge koordinatları geçersiz
 The saved arrangements of publication layouts can't be read: they are left as they are, and arrangements saved now last only until the app closes.	Kayıtlı yayın sayfa düzeni yerleşimleri okunamıyor: oldukları gibi bırakıldılar ve şimdi kaydedilen yerleşimler yalnızca uygulama kapanana kadar sürer.
 The saved favourite arrangement of publication layouts can't be used ({why}), so "classic" is used.	Yayın sayfa düzenlerinin kayıtlı sık kullanılan düzeni kullanılamıyor ({why}), bu yüzden “classic” kullanılıyor.
+The saved formulas can't be read (damaged, or from a newer RustGIS), so they are kept as they are	Kayıtlı formüller okunamıyor (hasarlı veya daha yeni bir RustGIS'ten), bu yüzden olduğu gibi korunuyor
 The saved login could not be forgotten. The connection was not changed.	Kayıtlı giriş unutulamadı. Bağlantı değiştirilmedi.
 The saved login could not be used. Enter it again.	Kayıtlı giriş kullanılamadı. Yeniden girin.
 The saved login is unavailable. Enter it for this session.	Kayıtlı giriş kullanılamıyor. Bu oturum için girin.
 The saved login was forgotten; a login in this session keeps working.	Kayıtlı giriş unutuldu; bu oturumdaki giriş çalışmaya devam ediyor.
 The saved password could not be used. Type a password to try again; check Remember on this computer to replace the saved password.	Kayıtlı parola kullanılamadı. Yeniden denemek için bir parola yazın; kayıtlı parolayı değiştirmek için Bu bilgisayarda hatırla'yı işaretleyin.
+The saved point scale couldn't be read. Using Automatic.	Kayıtlı nokta ölçeği okunamadı. Otomatik kullanılıyor.
+The saved point scale isn't supported by this version. Using Automatic.	Kayıtlı nokta ölçeği bu sürümde desteklenmiyor. Otomatik kullanılıyor.
 The saved S3 connection no longer matches this source.	Kayıtlı S3 bağlantısı artık bu kaynakla eşleşmiyor.
 The saved sign-in changed. Select your account again.	Kayıtlı oturum değişti. Hesabınızı yeniden seçin.
 The saved thread setting “{value}” isn't a number from 1 to 1024; RustGIS uses the default.	Kaydedilen iş parçacığı ayarı “{value}” 1 ile 1024 arasında bir sayı değil; RustGIS varsayılanı kullanıyor.
+The saved whole-read memory cap couldn't be read. Using Automatic.	Kayıtlı tam okuma bellek sınırı okunamadı. Otomatik kullanılıyor.
+The saved whole-read memory cap isn't supported by this version. Using Automatic.	Kayıtlı tam okuma bellek sınırı bu sürümde desteklenmiyor. Otomatik kullanılıyor.
 The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one	Kaydedilen “{code}” dünya görüşü bu sürümün bildiği bir görüş değil, bu yüzden siz birini seçene kadar yok sayılır
 The saved worldview detail '{code}' isn't one this version knows; simplified borders are used	Kaydedilen “{code}” dünya görüşü ayrıntısı bu sürümün bildiği bir ayrıntı değil; basitleştirilmiş sınırlar kullanılır
 The scale the layer's symbol and label sizes are set for. At other scales they grow and shrink with the map, as on paper.	Katmanın sembol ve etiket boyutlarının ayarlandığı ölçek. Diğer ölçeklerde, kâğıttaki gibi haritayla birlikte büyüyüp küçülürler.
+The scale the map zooms to when it goes to one point: a search result (a feature or a layer that is one point, or a typed coordinate), Zoom To Selection or Zoom To Layer on a single point, Zoom To in a feature's pop-up, or a place with no extent. Automatic shows the point's neighbourhood. Kept for the next start; not saved with a project.	Harita tek bir noktaya giderken yakınlaştığı ölçek: bir arama sonucu (tek noktadan oluşan bir detay veya katman ya da yazılan bir koordinat), tek noktadaki Seçime Yakınlaştır veya Katmana Yakınlaştır, bir detayın açılır penceresindeki Yakınlaştır, ya da kapsamı olmayan bir yer. Otomatik, noktanın çevresini gösterir. Sonraki açılış için saklanır; projeyle kaydedilmez.
 The script is in a window of its own.	Betik kendi penceresinde.
 The script, for the Script pane	Betik bölmesi için betik
 The search area has no point, line or polygon to search with	Arama alanında aramak için nokta, çizgi veya poligon yok
 The search area is still loading: search when it has finished	Arama alanı hâlâ yükleniyor: bittiğinde arayın
+The second map goes to a window of its own only in the desktop interface.	İkinci harita yalnızca masaüstü arayüzünde kendi penceresine geçer.
 the selected features	seçili detaylar
 The selected GeoPackage layer is no longer available; choose a layer	Seçili GeoPackage katmanı artık kullanılamıyor; bir katman seçin
 The selected layer is read in place. Points will go into a new layer instead.	Seçili katman yerinde okunuyor. Noktalar bunun yerine yeni bir katmana eklenecek.
@@ -4834,6 +4981,8 @@ The service test requires a credential-free HTTP or HTTPS address at the connect
 The service test requires a valid web-service connection and login.	Hizmet testi, geçerli bir web hizmeti bağlantısı ve oturum açma gerektirir.
 The service's answer isn't UTF-8 text	Servisin yanıtı UTF-8 metni değil
 The session login could not be used. Enter it again.	Oturum açma bilgisi kullanılamadı. Yeniden girin.
+The settings are busy: try again in a moment	Ayarlar meşgul: birazdan tekrar deneyin
+The settings could not be saved	Ayarlar kaydedilemedi
 The Shapefile's files download as one zip.	Shapefile dosyaları tek bir zip olarak indirilir.
 The share of each cell covered by fields, for the zoomed-out view	Uzaklaştırılmış görünüm için her hücrenin tarlalarla kaplı oranı
 The share of the colour a slope turned fully from the sun keeps, from 0 to 1	Güneşten tamamen dönük bir eğimin koruduğu renk payı, 0 ile 1 arasında
@@ -4845,6 +4994,7 @@ The sign-in is still kept in the app's settings folder, readable by your user ac
 The significance level is a number, such as 0.05	Anlamlılık düzeyi 0.05 gibi bir sayıdır
 The size of the menu, the panes and the text drawn in them.	Menünün, bölmelerin ve içlerinde çizilen metnin boyutu.
 The slider's span, step and playback are on View › Time.	Kaydırıcının aralığı, adımı ve oynatma ayarları Görünüm › Zaman'dadır.
+The smallest size the label shrinks to.	Etiketin küçüleceği en küçük boyut.
 The source changed. Preview the conversion again.	Kaynak değişti. Dönüştürmeyi yeniden önizleyin.
 The start-up project {path} didn't open: {error}	Başlangıç projesi {path} açılamadı: {error}
 The start-up project {path} isn't a RustGIS project file.	Başlangıç projesi {path} bir RustGIS proje dosyası değil.
@@ -4874,6 +5024,7 @@ The title over the map, the sources and the reference in boxes under it.	Başlı
 The token expired and was forgotten. Paste a new one.	Belirtecin süresi doldu ve unutuldu. Yenisini yapıştırın.
 The token expires on {date}.	Belirtecin süresi {date} tarihinde doluyor.
 The token is added to each request to this address as its token parameter. With no expiry it is used until the server refuses it.	Belirteç, bu adrese yapılan her isteğe token parametresi olarak eklenir. Son kullanma süresi yoksa sunucu reddedene kadar kullanılır.
+The token is kept until this page closes, not in the page's storage nor in the project, and sent only to NASA's Earthdata data servers.	Belirteç bu sayfa kapanana kadar saklanır; sayfanın depolama alanında veya projede değil; yalnızca NASA'nın Earthdata veri sunucularına gönderilir.
 The token is renewed until you sign out.	Belirteç, oturumu kapatana kadar yenilenir.
 The token is renewed until {date}.	Belirteç {date} tarihine kadar yenilenir.
 The token request couldn't be started.	Belirteç isteği başlatılamadı.
@@ -4885,6 +5036,7 @@ The tools run on this project: saved with it, and each can run again	Bu projede 
 The trend	Eğilim
 The trend couldn't start: {error}	Eğilim analizi başlatılamadı: {error}
 The trend finished after another project was opened, so it wasn't added	Eğilim analizi, başka bir proje açıldıktan sonra tamamlandığı için eklenmedi
+The unsaved changes couldn't be read.	Kaydedilmemiş değişiklikler okunamadı.
 the UTM zone must be 1 to 60	UTM dilimi 1 ile 60 arasında olmalıdır
 The value of 1 feature isn't listed: longer than {max} characters, with a line break or other control character, or too large	1 detayın değeri listelenmedi: {max} karakterden uzun, satır sonu veya başka bir denetim karakteri içeriyor ya da çok büyük
 The values drawn smallest and largest: give two maps the same ones to share a scale	En küçük ve en büyük çizilen değerler: iki haritanın aynı ölçeği paylaşması için ikisine de aynılarını verin
@@ -4899,16 +5051,20 @@ the web app	web uygulaması
 The web app always runs the latest release: reload the page to get it.	Web uygulaması her zaman en son sürümü çalıştırır: almak için sayfayı yeniden yükleyin.
 The web app can't link to files on this computer: add the file again with Add Data.	Web uygulaması bu bilgisayardaki dosyalara bağlanamaz: dosyayı Veri Ekle ile yeniden ekleyin.
 The whole log, as CSV or JSON Lines (.jsonl): it may name files and addresses, so look at it before sharing it	Günlüğün tamamı, CSV veya JSON Lines (.jsonl) olarak: dosya ve adres adları içerebilir, paylaşmadan önce göz atın
+The whole-read memory cap changed for this run. The saved value is kept because this version can't read it.	Tam okuma bellek sınırı bu çalıştırma için değişti. Bu sürüm okuyamadığı için kayıtlı değer korunuyor.
 the window's screenshot didn't come back in time, so the map was drawn offscreen	pencerenin ekran görüntüsü zamanında gelmedi, bu yüzden harita ekran dışında çizildi
 the window's screenshot didn't hold the map, so it was drawn offscreen	pencerenin ekran görüntüsü haritayı içermiyordu, bu yüzden harita ekran dışında çizildi
 The {n} waiting after it were left too	Ondan sonra bekleyen {n} iş de bırakıldı
 Theme	Tema
 Theme {name} loaded and kept at {path}	{name} teması yüklendi ve {path} konumunda saklandı
+there are no unsaved changes to restore	geri yüklenecek kaydedilmemiş değişiklik yok
 There is no expression defined.	Tanımlı bir ifade yok.
 There is no offline area '{name}'.	“{name}” adlı çevrimdışı alan yok.
 There is no touch interface to go back to: it is on phones.	Geri dönülecek dokunmatik arayüz yok: o telefonlarda bulunur.
-there is no unsaved work to recover	kurtarılacak kaydedilmemiş çalışma yok
 Thermal	Termal
+These changes can't be restored because {file} can't be opened.	Bu değişiklikler geri yüklenemez çünkü {file} açılamıyor.
+These changes can't be restored because {file} was changed since.	Bu değişiklikler geri yüklenemez çünkü {file} sonradan değiştirildi.
+These changes need a newer version of RustGIS.	Bu değişiklikler RustGIS'in daha yeni bir sürümünü gerektiriyor.
 These diagnostics help someone find what went wrong: this RustGIS and computer, the bugs met, the last commands as a script that runs them again, and Messages. Logins and secrets RustGIS recognises are taken out, but not every password can be told from other text, and file paths and layer names stay. Read them first, and delete anything you don't want to share: Copy and Report on GitHub use the text as you leave it.	Bu tanılama bilgileri birinin neyin yanlış gittiğini bulmasına yardımcı olur: bu RustGIS ve bilgisayar, karşılaşılan hatalar, son komutları yeniden çalıştıran bir betik ve Mesajlar. RustGIS'in tanıdığı oturum bilgileri ve gizli anahtarlar çıkarılır, ancak her parola diğer metinden ayırt edilemez; dosya yolları ve katman adları da kalır. Önce okuyun ve paylaşmak istemediğiniz her şeyi silin: Kopyala ve GitHub'da Bildir metni bıraktığınız haliyle kullanır.
 These layers share no numeric field.	Bu katmanların ortak sayısal alanı yok.
 Thesis figure, full page (160 × 225 mm)	Tez şekli, tam sayfa (160 × 225 mm)
@@ -4956,6 +5112,7 @@ This image is too large for a marker: at most about 1.5 MiB	Bu resim bir işaret
 This image is unavailable. Choose another image or No image.	Bu resim kullanılamıyor. Başka bir resim veya Resim yok seçin.
 This is an ordinary polygon. To edit it as an exact shape, right-click it and choose Convert to Shape…; otherwise use Edit Vertices.	Bu sıradan bir poligondur. Tam bir şekil olarak düzenlemek için sağ tıklayıp Şekle Dönüştür… seçeneğini seçin; aksi halde Köşeleri Düzenle'yi kullanın.
 This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Bu öğenin okunacak kendi adresi yok, bu yüzden RustGIS'in ondan okuduğu bu: ilk 100 düz özellik, uzun metinler kısaltılmış.
+This item has no band {names}	Bu öğede {names} bandı yok
 This item is from a local or private network, whose files Bands and Index don't read yet	Bu öğe yerel veya özel bir ağdan; Bantlar ve İndeks henüz onun dosyalarını okumuyor
 This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Bu öğenin kendi adresi okunamayacak kadar uzun (2.000 karakterden fazla), bu yüzden RustGIS'in ondan okuduğu bu: ilk 100 düz özellik, uzun metinler kısaltılmış.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	Bu katmanda dosyasında henüz bulunmayan düzenlemeler var. Kaynağa Yayımla bunları dosyaya yazar.
@@ -4985,6 +5142,8 @@ This service layer isn't recorded: its tile discovery crossed origins, and a tas
 This step	Bu adım
 This step names no tool to show.	Bu adım gösterilecek bir araç belirtmiyor.
 This value cannot be shown as a list. Edit its JSON below.	Bu değer liste olarak gösterilemiyor. JSON'unu aşağıda düzenleyin.
+This version of RustGIS can't check {file} to restore these changes.	RustGIS'in bu sürümü bu değişiklikleri geri yüklemek için {file} dosyasını denetleyemiyor.
+This version of RustGIS can't check {file}, so your changes up to the last autosave will open as a separate copy.	RustGIS'in bu sürümü {file} dosyasını denetleyemiyor, bu yüzden son otomatik kayda kadarki değişiklikleriniz ayrı bir kopya olarak açılacak.
 Threads	İş Parçacıkları
 Thumbnail	Küçük Resim
 Tick length	İşaret uzunluğu
@@ -4997,6 +5156,7 @@ Tile layer has changed; search again	Karo katmanı değişti; yeniden arayın
 Tile layer not found	Karo katmanı bulunamadı
 Tile Layer Properties	Karo Katmanı Özellikleri
 Tile Layers	Karo Katmanları
+tile zoom range	döşeme yakınlaştırma aralığı
 Tiles	Karolar
 Tiles of {size} px	{size} piksellik karolar
 Tilt Map	Haritayı Eğ
@@ -5173,6 +5333,7 @@ UNKNOWN TOOL	BİLİNMEYEN ARAÇ
 Unload the GeoLibre tools and stop loading them when RustGIS starts.	GeoLibre araçlarını kaldır ve RustGIS başlarken yüklenmelerini durdur.
 Unsaved changes	Kaydedilmemiş değişiklikler
 Unsplit Line	Çizgi Bölmesini Geri Al
+Unsplit Lines	Çizgileri Birleştir
 Unsupervised classes (k-means)	Denetimsiz sınıflar (k-ortalama)
 Unsupervised classes (k-means).	Denetimsiz sınıflar (k-ortalama).
 Unsupported shortcut file version.	Desteklenmeyen kısayol dosyası sürümü.
@@ -5181,6 +5342,7 @@ Untitled	Adsız
 Untitled model	Adsız model
 Up	Yukarı
 Up a level	Bir düzey yukarı
+Up to 16 surface edits can wait: let one finish or press Cancel.	En fazla 16 yüzey düzenlemesi bekleyebilir: birinin bitmesini bekleyin veya İptal'e basın.
 up to {bound}	en fazla {bound}
 Up to {n} points are compared: the oldest one was taken off.	En çok {n} nokta karşılaştırılır: en eskisi kaldırıldı.
 Up to {n} spectral reads can wait: let one finish or press Cancel.	En fazla {n} spektral okuma bekleyebilir: birinin bitmesini bekleyin veya İptal'e basın.
@@ -5218,6 +5380,7 @@ Use image filename	Görüntü dosya adını kullan
 Use layers instead	Bunun yerine katmanları kullan
 Use Load All Features to preview the match count.	Eşleşme sayısını önizlemek için Tüm detayları yükle'yi kullanın.
 Use System	Sistemi Kullan
+Use the file's coordinate system. The layer will contain only features whose bounds meet this box.	Dosyanın koordinat sistemini kullanın. Katman yalnızca sınırları bu kutuyla kesişen detayları içerecek.
 Use the File's Credit	Dosyanın Katkısını Kullan
 Use the form instead	Bunun yerine formu kullanın
 Use the Layer's Strokes	Katmanın Konturlarını Kullan
@@ -5363,6 +5526,9 @@ When a coordinate system's most accurate datum transformation needs a grid RustG
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use when this is off: to stop using them, delete the datum-grids folder in RustGIS's app data and start RustGIS again (grids installed for PROJ are still used).	Bir koordinat sisteminin en doğru datum dönüşümü RustGIS'te olmayan bir ızgara gerektirdiğinde, onu PROJ'un ızgara sunucusundan (cdn.proj.org) indir. Bu kapalıyken önceden indirilmiş ızgaralar kullanılmaya devam eder: kullanmayı bırakmak için RustGIS'in uygulama verilerindeki datum-grids klasörünü silin ve RustGIS'i yeniden başlatın (PROJ için kurulmuş ızgaralar yine kullanılır).
 When a file holds several layers, choose the ones to add instead of adding them all.	Bir dosya birkaç katman içerdiğinde, tümünü eklemek yerine eklenecekleri seçin.
 When its place is taken, the label tries the other places round the point, corners first.	Yeri doluysa etiket, köşelerden başlayarak noktanın çevresindeki diğer yerleri dener.
+When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	Etiket boyutunda hiçbir yere sığmazsa, her yeri en fazla üç daha küçük boyutla, bu boyuta kadar yeniden dener. Elle taşınmış etiketler, tüm etiketleri gösteren sınıflar, bir çizgiye dik duran veya bulunduğunda bir kılavuz boyunca giden etiketler için geçerli değildir.
+When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	Etiket boyutunda hiçbir yere sığmazsa, her yeri en fazla üç daha küçük boyutla, bu boyuta kadar yeniden dener. Elle taşınmış veya açı ifadesiyle döndürülmüş etiketler, tüm etiketleri gösteren sınıflar, bulunduğunda bir eğri veya kılavuz boyunca giden etiketler için geçerli değildir.
+When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	Etiket tek satıra hiçbir yerde sığmazsa, aynı yerleri metnini bir boşlukta bölerek iki satırda dener. Tek sözcük, zaten satırlara bölünmüş metin, elle taşınmış veya açı ifadesiyle döndürülmüş etiket ya da tüm etiketleri gösteren sınıf için geçerli değildir; bulunduğunda bir eğri veya kılavuz boyunca giden etiketler için de değildir.
 When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand, or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	Etiket hiçbir yerde tek satıra sığmadığında, aynı yerleri metni bir boşluktan bölünmüş iki satır halinde dener. Tek kelime, zaten satırlara bölünmüş metin, elle taşınmış bir etiket veya tüm etiketleri gösteren bir sınıf için değil; bir çizgiye dik bir etiket ya da bulduğu yerde bir kılavuz boyunca bir etiket için de değil.
 WHERE	WHERE
 Where	Koşul
@@ -5391,6 +5557,8 @@ Whitebox and GeoLibre tools	Whitebox ve GeoLibre araçları
 Who the data is from, shown in the map's credits	Verinin kimden geldiği; haritanın katkılar bölümünde gösterilir
 Whole map	Tüm harita
 Whole shape	Tüm şekil
+whole-read cap	tam okuma sınırı
+Whole-Read Memory	Tam Okuma Belleği
 Whose borders the sample countries and the basemap outline show.	Örnek ülkelerin ve altlık harita dış çizgisinin kimin sınırlarını gösterdiği.
 Wide (±1 step)	Geniş (±1 adım)
 Widen each line by a number field, such as a stream's order, keeping its colours	Her çizgiyi, renklerini koruyarak bir akarsuyun derecesi gibi sayısal bir alana göre kalınlaştır
@@ -5410,6 +5578,7 @@ With a plan you have	Sahip olduğunuz bir planla
 With an API key, billed by use	API anahtarıyla, kullanıma göre ücretlendirilir
 With no period, a cube is added over its last full calendar year.	Dönem yoksa küp son tam takvim yılı için eklenir.
 With the field	Alanla
+With the fills	Dolgularla birlikte
 With the line	Çizgiyle
 Withdrawn	Geri çekildi
 WKT column	WKT sütunu
@@ -5446,17 +5615,19 @@ Worldview	Sınırlar
 Wrap at	Sarma yeri
 Wrap length	Sarma uzunluğu
 Wrap to the box	Kutuya sığdır
+Write a formula over band names, for example (nir - red) / (nir + red). Use + - * / ( ) and numbers.	Bant adları üzerinden bir formül yazın, örneğin (nir - red) / (nir + red). + - * / ( ) ve sayıları kullanın.
 Write a plugin	Eklenti yaz
 Write a turn of the view about its centre as an animated GIF or PNG frames.	Görünümün merkezi etrafında bir dönüşünü hareketli GIF veya PNG kareleri olarak yaz.
 Write no file	Dosya yazma
 Write the mosaic to a GeoTIFF too	Mozaiği bir GeoTIFF'e de yaz
+Write the number of points on each cluster.	Her kümenin üzerine nokta sayısını yaz.
 Writes a separate two-vertex line for each consecutive vertex pair of a line layer.	Bir çizgi katmanının ardışık her köşe çifti için ayrı bir iki köşeli çizgi yazar.
 Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	Her detayı geometrisi mümkün olduğunca geçerli hâle getirilmiş olarak yazar: halkalar kapatılır, yinelenen köşeler ve bozuk parçalar atılır, kendisiyle kesişmeler, örtüşen parçalar ve dış sınırının dışındaki delikler seçilen kurala göre giderilir (Shells Minus Holes örtüşen parçaları birleştirir; Even-Odd tek sayıda halkanın içinde kalanı korur). Herhangi bir yerinde, bir delikte bile, eksik veya sonlu olmayan bir koordinatı olan ya da onarımdan sonra kullanılabilir noktası veya çokgenler için alanı kalmayan detaylar geometrisiz yazılır. Denetlenemeyecek kadar karmaşık olan veya onarımı başarısız olan diğer detaylar değiştirilmeden yazılır. Her birinde neyin onarıldığını bildirir.
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	Her detay için eksenlere hizalı bir sınırlayıcı dikdörtgen yazar: katman, Web Mercator ve diğer dünya projeksiyonları (Robinson, Plate Carrée ve benzerleri) dışında projeksiyonlu bir sistemde tutuluyorsa katmanın kendi koordinatlarında, aksi halde boylam/enlemde. Alanı sıfır olan zarflar atlanır.
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	Sen eğimini, testin Z ve p değerini ve eğilimin anlamlı olduğu yerlerdeki eğimi yazar.
+Writes the contour lines of a raster band, or contour polygons: the bands between two levels, with the lower and upper value of each. Lines and bands come from the same marching squares on the cell centres, so a band's edges are the lines. Squares with a cell with no value are left out.	Bir raster bandının eş yükselti çizgilerini veya eş yükselti çokgenlerini yazar: iki düzey arasındaki aralıklar, her birinin alt ve üst değeriyle. Çizgiler ve aralıklar hücre merkezleri üzerinde aynı marching squares yöntemiyle elde edilir, bu yüzden bir aralığın kenarları çizgilerdir. Değeri olmayan hücre içeren kareler dışarıda bırakılır.
 Writes the features with invalid geometry, such as self-intersecting or unclosed rings, holes outside their shell or overlapping parts, and says what is wrong with each.	Kendisiyle kesişen veya kapanmamış halkalar, dış sınırının dışındaki delikler ya da örtüşen parçalar gibi geçersiz geometriye sahip detayları yazar ve her birinde neyin yanlış olduğunu bildirir.
 Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.	Bir yükseklik modelinin dokusunu yazar (Leland Brown'ın doku gölgelendirmesi, kesirli bir Laplace operatörü): her ölçekte sırtlar açık ve vadiler koyu, ışık yönü olmadan, 0–1 aralığına gerdirilmiş.
-writing the copy failed unexpectedly	kopya yazılırken beklenmedik bir hata oluştu
 X (mm)	X (mm)
 X / Longitude	X / Boylam
 X column	X sütunu
@@ -5477,11 +5648,13 @@ You're using your ChatGPT plan	ChatGPT planınızı kullanıyorsunuz
 Your account's email address	Hesabınızın e-posta adresi
 Your browser may reserve some shortcuts.	Tarayıcınız bazı kısayolları ayırmış olabilir.
 Your changes will be lost if you don't save them.	Kaydetmezseniz değişiklikleriniz kaybolacak.
+Your last changes are missing. Do them again.	Son değişiklikleriniz eksik. Bunları yeniden yapın.
 Your own server, or another address	Kendi sunucunuz veya başka bir adres
 Your skills are kept in the skills folder of the app's settings folder. Shared skills (~/.agents/skills) are off until you turn them on.	Becerileriniz uygulamanın ayarlar klasöründeki skills klasöründe tutulur. Paylaşılan beceriler (~/.agents/skills) siz açana kadar kapalıdır.
 Yours	Sizin
 YYYY-MM-DD	YYYY-MM-DD
 YYYY-MM-DD, for time layers	YYYY-MM-DD, zaman katmanları için
+Z Factor	Z Faktörü
 Z factor	Z faktörü
 Zarr	Zarr
 Zarr URL is required	Zarr URL'si gerekli
@@ -5505,6 +5678,7 @@ Zoom in · finish a sketch	Yakınlaştır · çizimi bitir
 Zoom Out	Uzaklaştır
 Zoom out	Uzaklaştır
 Zoom out from the centre of the map.	Haritanın merkezinden uzaklaştır.
+Zoom range	Yakınlaştırma aralığı
 Zoom To	Yakınlaştır
 Zoom To\nLayer	Katmana\nYakınlaştır
 Zoom to a box (Explore)	Kutuya yakınlaştır (Keşfet)

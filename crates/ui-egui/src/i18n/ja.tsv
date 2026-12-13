@@ -3,6 +3,8 @@
 "detached" is true or false	"detached" は true または false です
 "instance" must be a layer's instance number, not {value}	"instance" にはレイヤーのインスタンス番号を指定してください ({value} ではなく)
 "layer" must be a layer's id or name, not {value}	"layer" にはレイヤーの ID または名前を指定してください ({value} ではなく)
+"pane" is one of {names}	"pane" は {names} のいずれかです
+"window" is true or false	"window" は true または false です
 '{b}' isn't a bucket name	「{b}」はバケット名ではありません
 '{date}' isn't a date: write it as YYYY-MM-DD	「{date}」は日付ではありません: YYYY-MM-DD の形式で入力してください
 '{size}' isn't a cell size: give a number	「{size}」はセル サイズではありません: 数値を指定してください
@@ -15,6 +17,7 @@
 (filtered)	(フィルター適用)
 (linked)	(リンク)
 (linked, {note})	(リンク、{note})
+(nir - red) / (nir + red)	(nir - red) / (nir + red)
 (none)	(なし)
 ({selected} of {total})	({total} 件中 {selected} 件)
 + Add Stop	+ 経由地を追加
@@ -63,11 +66,6 @@ A colour, hatch lines, markers on a grid, a gradient, or a shapeburst (shaded fr
 A command id is required.	コマンド ID が必要です。
 A connection has this name: give this one another name to remember its keys.	この名前の接続がすでにあります。キーを保存するには別の名前を付けてください。
 a Copernicus Data Space sign-in	Copernicus Data Space のサインイン
-A copy of {name} with unsaved changes was kept a minute ago.	未保存の変更を含む {name} のコピーが 1 分前に保持されました。
-A copy of {name} with unsaved changes was kept less than a minute ago.	未保存の変更を含む {name} のコピーが 1 分以内に保持されました。
-A copy of {name} with unsaved changes was kept {n} days ago.	未保存の変更を含む {name} のコピーが {n} 日前に保持されました。
-A copy of {name} with unsaved changes was kept {n} hours ago.	未保存の変更を含む {name} のコピーが {n} 時間前に保持されました。
-A copy of {name} with unsaved changes was kept {n} minutes ago.	未保存の変更を含む {name} のコピーが {n} 分前に保持されました。
 A country's administrative boundaries from geoBoundaries (CC BY 4.0): the country itself (ADM0), its first-level divisions (ADM1) and finer ones.	geoBoundaries (CC BY 4.0) による国の行政界: 国そのもの (ADM0)、第 1 レベルの区画 (ADM1)、さらに細かい区画。
 A custom stretch is in this raster's own units: pick another stretch type to save it as the default.	カスタム ストレッチはこのラスター固有の単位で指定されています。既定値として保存するには、別のストレッチ タイプを選択してください。
 A data cube's trend needs its period: fill in From and To	データ キューブのトレンドには期間が必要です: 開始と終了を入力してください
@@ -112,6 +110,7 @@ a newer RustGIS saved them in a form this version can't read	新しい RustGIS �
 A node cannot connect to itself.	ノードを自分自身に接続することはできません。
 A notebook of text and command cells.	テキスト セルとコマンド セルからなるノートブック。
 a number is too large to read ({e})	数値が大きすぎて読み込めません ({e})
+A pane goes to a window of its own only in the desktop interface.	ペインを独立したウィンドウに移すのはデスクトップ版のみです。
 A password or token in the address was left out of the saved connection definition.	アドレス内のパスワードまたはトークンは、保存された接続定義から除外されました。
 A pending action from this reply can change the project later. Use Undo History.	この返信の保留中の操作により、後でプロジェクトが変更される可能性があります。「元に戻す履歴」を使用してください。
 A picture of the results is left out: {first}	結果の画像は含まれていません: {first}
@@ -136,6 +135,8 @@ A service import or refresh is already running.	サービスのインポート�
 A service's layers stay in their service group.	サービスのレイヤーはそのサービス グループ内に留まります。
 A sign-in is remembered on this computer: it signs in when a file needs it.	サインインはこのコンピューターに保存されます: ファイルで必要になるとサインインします。
 A small chart of several numeric fields, drawn on each feature over its symbol	複数の数値フィールドの小さなグラフを、各フィーチャのシンボルの上に描画します
+A soft glow round the layer's features.	レイヤーのフィーチャの周囲にぼんやりと光を加えます。
+A soft shadow under the layer's features.	レイヤーのフィーチャの下にぼんやりと影を落とします。
 A step is one reply of the model's that uses tools. By default, runs pause only where the provider bills each request, not on a ChatGPT plan or a model on this computer or its network.	1 ステップは、ツールを使うモデルの返信 1 回分です。既定では、リクエストごとに課金されるプロバイダーでのみ一時停止し、ChatGPT プランや、このコンピューターまたはそのネットワーク上のモデルでは停止しません。
 A streamed layer needs Load All Features first	ストリーム レイヤーでは、先に「すべてのフィーチャを読み込む」が必要です
 a suite shows its surfaces at one size at least	スイートはサーフェスを少なくとも 1 つのサイズで表示します
@@ -170,6 +171,7 @@ Access key ID	アクセス キー ID
 Accessibility	アクセシビリティ
 Accessing the system keychain…	システム キーチェーンにアクセスしています…
 Account	アカウント
+Across	横
 Activate Map	マップをアクティブ化
 Adapt light to landforms	光を地形に合わせる
 Add	追加
@@ -223,6 +225,7 @@ Add as Time Series	時系列として追加
 add at least two keyframes	キーフレームを 2 つ以上追加してください
 Add Cell	セルの追加
 Add Circle	円の追加
+Add class field	クラスフィールドを追加
 Add Color Ramp File…	カラー ランプ ファイルの追加…
 Add Color Ramps	カラー ランプの追加
 Add color ramps to the project from a .rgisramp file, a QGIS style, a GDAL color file or a GMT palette.	.rgisramp ファイル、QGIS スタイル、GDAL カラー ファイル、または GMT パレットからカラー ランプをプロジェクトに追加します。
@@ -267,7 +270,6 @@ Add Layer File	レイヤー ファイルの追加
 Add Mark	マークの追加
 Add more with plugins:	プラグインでさらに追加:
 Add Open Data	オープン データの追加
-Add or create a point or polygon feature layer using Data, then choose it here.	「データ」でポイントまたはポリゴン フィーチャ レイヤーを追加または作成してから、ここで選択してください。
 Add Output	出力の追加
 Add Overture Maps Data	Overture Maps データの追加
 Add Page After	後にページを追加
@@ -308,6 +310,7 @@ Add the item's bands as one image, for the part of the map in view	アイテム�
 Add The National Map Service	The National Map サービスの追加
 Add this asset to the map	このアセットをマップに追加
 Add this GeoTIFF to the map	この GeoTIFF をマップに追加
+Add this index for the part of the map in view, and remember the formula	表示範囲の地図にこの指数を追加し、数式を記憶する
 Add this MCP server to your agent:	この MCP サーバーをエージェントに追加してください:
 Add Tile Layer	タイル レイヤーの追加
 Add Tile Layer…	タイル レイヤーの追加…
@@ -425,6 +428,7 @@ An AWS profile	AWS プロファイル
 An image picked for an earlier Image… was dropped: pick it again for that marker	以前の [画像…] で選択した画像は破棄されました: そのマーカー用に再度選択してください
 Analysis	解析
 Analyze	解析
+Analyze for GeoLens	GeoLens 用に解析
 Analyze › AI	解析 › AI
 Analyze › Annotate	解析 › 注記
 Analyze › Geoprocessing	解析 › ジオプロセシング
@@ -438,6 +442,7 @@ Animated GIF or PNG frames (zip)	アニメーション GIF または PNG フレ�
 Animation	アニメーション
 Annotate	注記
 Annotation export uses GeoJSON.	注記のエクスポートには GeoJSON を使用します。
+Annotations	注記
 another copy of RustGIS kept its preferences busy	別の RustGIS が設定を使用中でした
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	ドロップされた別のファイルは開かれませんでした: 未保存の変更に回答してから、もう一度ドロップしてください。
 Another layer has a listed layer's name: rename one of them	別のレイヤーが一覧のレイヤーと同じ名前です: どちらかの名前を変更してください
@@ -478,6 +483,7 @@ Archive	アーカイブ
 Archive History	アーカイブ履歴
 Archiving	アーカイブ
 Area	面積
+Area (optional)	面積 (任意)
 Area of use: longitude {w}° to {e}°, latitude {s}° to {n}°	使用範囲: 経度 {w}° から {e}°、緯度 {s}° から {n}°
 Area of use: the whole world	使用範囲: 全世界
 Area of use: within {r}° of the {lon}° meridian	使用範囲: {lon}° の経線から {r}° 以内
@@ -507,6 +513,7 @@ Asks before opening or writing files until the project is saved.	プロジェク
 Asset	アセット
 Assets	アセット
 Assign Escape	Escape を割り当て
+Assistant	アシスタント
 Assistant has full access	アシスタントにフル アクセス権があります
 Assistant settings	アシスタントの設定
 Assistant: full access	アシスタント: フル アクセス
@@ -515,6 +522,7 @@ At inner vertices	内側の頂点
 At intervals	一定間隔
 at most	最大
 At most {count} messages wait for the assistant: this one isn't sent.	アシスタントを待てるメッセージは最大 {count} 件です: このメッセージは送信されません。
+At most {n} formulas are kept	数式は最大 {n} 件まで保存されます
 At the default address: {description}	既定のアドレス: {description}
 At the end	終点
 At the start	始点
@@ -542,7 +550,6 @@ Automatic ({n})	自動 ({n})
 Automatic chooses columns using the whole file. Open a list to see the preview suggestions or choose columns yourself.	[自動] はファイル全体を使って列を選択します。リストを開くとプレビューの候補を確認したり、列を自分で選択したりできます。
 Autosave	自動保存
 Autosave couldn't keep a recovery copy: {error}	自動保存で復旧用コピーを保持できませんでした: {error}
-autosave failed unexpectedly; it goes on with the next copy	自動保存が予期せず失敗しました。次のコピーから続行します
 autosave needs the desktop app	自動保存にはデスクトップ アプリが必要です
 Availability for {level} couldn't be read ({error}); this level remains offered without unit counts.	{level} の利用可否を読み取れませんでした ({error})。このレベルは単位数なしで引き続き表示されます。
 Avoid	回避
@@ -566,6 +573,7 @@ Band {n}: {name}, {wavelength} nm	バンド {n}: {name}、{wavelength} nm
 Bands	バンド
 Bands 1–{n}	バンド 1–{n}
 Bands left out	除外したバンド
+Bands this item offers: {names}	このアイテムが提供するバンド: {names}
 Bands: blue green red NIR SWIR	バンド: 青 緑 赤 NIR SWIR
 Bands: public items only	バンド: 公開アイテムのみ
 Bangladesh	バングラデシュ
@@ -580,6 +588,7 @@ Basemap	ベースマップ
 Basemaps	ベースマップ
 Basic authentication	Basic 認証
 Basin from hydrolocation	水文地点からの流域
+Basins	流域
 Batch Run	バッチ実行
 Bathymetric	水深
 Bearing	方位
@@ -633,6 +642,7 @@ Bring this bookmark's map into view to update it	更新するには、このブ�
 Bring to Front	最前面へ移動
 Browse	参照
 Browse Connection	接続の参照
+Browse coordinate systems	座標系を参照
 Browse it in the Browser	ブラウザーで参照
 Browse Plugins	プラグインの参照
 Browse this folder below	このフォルダーを下で参照
@@ -727,7 +737,10 @@ Cells	セル
 Cells of a grid system (H3 hexagons, S2 quadrilaterals, A5 pentagons, or flat hexagons anchored on the map's plane) at a resolution, over the map's extent, a layer or the world, as polygons with their ids.	グリッド システム (H3 の六角形、S2 の四辺形、A5 の五角形、またはマップの平面に固定した平面六角形) のセルを、指定した解像度で、マップの範囲、レイヤーまたは全世界にわたって、ID 付きのポリゴンとして作成します。
 Census Bureau's public server	米国国勢調査局の公開サーバー
 Center	中心
+Center color	中心の色
 Center Map Here	ここをマップの中心にする
+Center outline	中心のアウトライン
+Center size	中心のサイズ
 Center X	中心 X
 Center Y	中心 Y
 Centered	中央
@@ -742,7 +755,13 @@ Change the page size and orientation.	ページのサイズと向きを変更し
 Change the project (add layers, edit features, change symbology)	プロジェクトの変更 (レイヤーの追加、フィーチャの編集、シンボルの変更)
 Changed on disk: the file may have changed since it was read. Add it again to see the change; Source File State checks it.	ディスク上で変更済み: 読み込み後にファイルが変更された可能性があります。変更を確認するにはもう一度追加してください。[ソース ファイルの状態] で確認できます。
 Changed rows	変更された行
+Changes before “{step}” are back. Do that step and any after it again.	「{step}」より前の変更は元に戻りました。そのステップとそれ以降の操作をやり直してください。
+Changes from “{step}” onward weren't restored: {reason}.	「{step}」以降の変更は復元されませんでした: {reason}。
+Changes from “{step}” onward weren't restored: {reason}. Changes made after the last autosave weren't restored either.	「{step}」以降の変更は復元されませんでした: {reason}。最後の自動保存以降の変更も復元されませんでした。
+Changes made after the last autosave are missing. Do them again.	最後の自動保存以降の変更が失われています。やり直してください。
+Changes made after the last autosave weren't restored. Do them again.	最後の自動保存以降の変更は復元されませんでした。やり直してください。
 Character	文字
+Chart a Layer	レイヤーのグラフ化
 Chart categories	グラフのカテゴリ
 Chart every band at points on the map, and compare them.	マップ上の地点ごとに全バンドをグラフ化して比較します。
 Chart Frame	グラフ フレーム
@@ -824,6 +843,8 @@ Choosing a file isn't available here on Android yet.	Android では、ここで�
 Choosing a file isn't available here on iOS yet.	iOS では、ここでのファイルの選択にまだ対応していません。
 Choosing a folder isn't available on Android yet.	Android ではフォルダーの選択にまだ対応していません。
 Choosing a folder isn't available on iOS yet.	iOS ではフォルダーの選択にまだ対応していません。
+CIgreen	CIgreen
+CIgreen (chlorophyll)	CIgreen (クロロフィル)
 Circle	円
 Circle and rotated box drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	円と回転ボックスを描画するには、編集が有効で、ポリゴン レイヤーが読み込まれ、傾きがゼロの平面地球マップである必要があります。
 Circle Construction	円の作成
@@ -930,8 +951,10 @@ Close thread	スレッドを閉じる
 Close without applying the preview and stop any pending fit. Use Undo after applying a conversion.	プレビューを適用せずに閉じ、保留中のフィッティングを停止します。変換を適用した後は [元に戻す] を使用してください。
 Close {name}	{name} を閉じる
 Closest	最近距離
+Clusters	クラスター
 Coastal plain and escarpment	海岸平野と崖
 Coded values, one per line: code=description	コード値 (1 行に 1 つ): コード=説明
+Collapse long lines	長い行を折りたたむ
 Collapse or Expand the Ribbon	リボンの折りたたみ/展開
 Collapse the ribbon	リボンを折りたたむ
 Collection	コレクション
@@ -949,6 +972,7 @@ Color Vision Simulator	色覚シミュレーター
 Colorbar	カラーバー
 Colormap	カラーマップ
 Colors from the raster's own color table.	ラスター自身のカラー テーブルの色。
+Colour	色
 Colour ramps (RustGIS, QGIS, GDAL, GMT)	カラー ランプ (RustGIS、QGIS、GDAL、GMT)
 Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	独自の密度を上限として色付けし、複数の場所のマップを比較できるようにします。オフ: 表示範囲内で最も密な場所を上限とします。
 Colours	色
@@ -974,6 +998,7 @@ Compare	比較
 Compare two rasters	2 つのラスターを比較
 Compass rose	コンパス ローズ
 Completed	完了
+Concentric rings	同心円のリング
 Condition	条件
 Configure a model	モデルを設定
 Confirm uninstall	アンインストールの確認
@@ -1007,6 +1032,7 @@ Continue	続行
 Continue and don't pause again	続行し、今後は一時停止しない
 Continue or stop the Assistant first.	先にアシスタントを続行するか停止してください。
 Continue with ChatGPT	ChatGPT で続ける
+Contour	等高線
 Contrast	コントラスト
 Control Point Fit	コントロール ポイントでフィット
 Conversion	変換
@@ -1050,6 +1076,7 @@ Copied. The log cut its parameters short or took their secrets out, so it may no
 Copies the (selected) features of a layer to a new layer.	レイヤーの（選択された）フィーチャを新しいレイヤーにコピーします。
 Copy	コピー
 Copy / Cut / Paste features	フィーチャのコピー/切り取り/貼り付け
+Copy / Paste Symbology	シンボルのコピー / 貼り付け
 Copy a model.run command that runs this model, for the Script pane or Python	このモデルを実行する model.run コマンドをコピーします (スクリプト ウィンドウまたは Python 用)
 Copy Address	アドレスのコピー
 Copy address	アドレスをコピー
@@ -1081,6 +1108,7 @@ Copy reply	返信をコピー
 Copy Run As Code	実行をコードとしてコピー
 Copy Script	スクリプトのコピー
 Copy sign-in link	サインインリンクをコピー
+Copy Symbology	シンボルをコピー
 Copy the diagnostics and open a new bug report on GitHub with the version and system filled in. Paste the diagnostics into it; nothing is posted until you submit it.	診断情報をコピーし、バージョンとシステムが記入された新しいバグ報告を GitHub で開きます。そこに診断情報を貼り付けてください。送信するまで何も投稿されません。
 Copy the diagnostics to paste into a bug report	バグ報告に貼り付ける診断情報をコピー
 Copy the filtered history, including technical details	絞り込んだ履歴を技術的な詳細を含めてコピー
@@ -1124,6 +1152,7 @@ Create Feature	フィーチャの作成
 Create Hosted\nImagery	ホスト イメージ\nの作成
 Create Hosted Imagery	ホスト イメージの作成
 Create Hosted Imagery…	ホスト イメージの作成…
+Create layer…	レイヤーを作成…
 Create Line	ラインの作成
 Create options	作成オプション
 Create Point	ポイントの作成
@@ -1158,7 +1187,11 @@ Current: {action}	現在: {action}
 Curve	曲線
 Curved	曲線
 Custom	カスタム
+Custom cap (MiB)	カスタム上限 (MiB)
+Custom formula…	カスタム数式…
+Custom index formula	カスタム指数の数式
 Custom Min/Max	カスタム最小/最大
+Custom scale	カスタム縮尺
 Customize	カスタマイズ
 Customize keyboard shortcuts.	キーボード ショートカットをカスタマイズします。
 Cut	切り取り
@@ -1320,6 +1353,7 @@ Disconnect PostGIS	PostGIS を切断
 Dismiss	閉じる
 Dismiss All	すべて閉じる
 Dismiss Conflicts	競合を閉じる
+Displacement	変位
 Display	表示
 Display Filters	表示フィルター
 Display Filters ({n})	表示フィルター ({n})
@@ -1332,6 +1366,7 @@ Distance Coefficient P	距離係数 P
 Distance Field	距離フィールド
 Distance Units	距離の単位
 Distance units	距離の単位
+Distance {distance} · elevation {elevation}	距離 {distance} · 標高 {elevation}
 Distances along the surface, heights, areas and volumes.	地表面に沿った距離、高さ、面積、体積。
 DISTINCT	DISTINCT
 Distinct	重複なし
@@ -1350,6 +1385,8 @@ Dotted	点線
 Double	倍精度
 Double-click	ダブルクリック
 Double-click to add	ダブルクリックで追加
+Down	縦
+down to	最小
 Download	ダウンロード
 Download\nMap	マップの\nダウンロード
 Download and Install	ダウンロードしてインストール
@@ -1410,6 +1447,7 @@ Drag tools from the palette onto the canvas.	パレットからキャンバス�
 Drag vertices on the map; click an edge to add one	マップ上で頂点をドラッグ。エッジをクリックで頂点を追加
 Drape the map over the heights of the active raster layer (a DEM, in metres), and tilt the map to see the relief. Click again to flatten it.	アクティブなラスター レイヤー (DEM、単位はメートル) の高さにマップを重ね、マップを傾けて起伏を表示します。もう一度クリックすると平らに戻ります。
 Draw	描画
+Draw a circle at the points' middle.	点の中心に円を描きます。
 Draw a halo around label text.	ラベル テキストの周囲にハローを描画します。
 Draw a labelled latitude/longitude grid over the map frame.	マップ フレーム上にラベル付きの経緯線グリッドを描画します。
 Draw a line across the selected feature's edge · double-click to reshape it	選択したフィーチャのエッジを横切るようにラインを描画 · ダブルクリックで形状を変更
@@ -1419,13 +1457,17 @@ Draw a line across the selected polygons; double-click to cut them	選択した�
 Draw a model: chain tools from input layers to the results to keep	モデルを作成: 入力レイヤーから残す結果までツールをつなげます
 Draw a model: chain tools from input layers to the results to keep.	モデルを作成: 入力レイヤーから残す結果までツールをつなげます。
 Draw as: {how}	描画方法: {how}
+Draw at its place in the stack, the bottom fill first	スタック内の位置に描画し、一番下の塗りつぶしを先に描く
 Draw at its place in the stack, the bottom stroke first	重なり順の位置で、下のストロークから描画します
 Draw boxes; drag the paddle to rotate, corners to resize. Space or middle-drag pans.	ボックスを描画します。回転ハンドルをドラッグして回転、角をドラッグしてサイズを変更します。Space または中ボタン ドラッグで画面を移動します。
 Draw circle features from centre to edge; drag the radius handle to resize. Space or middle-drag pans.	中心から端へ円フィーチャを描画します。半径ハンドルをドラッグしてサイズを変更します。Space または中ボタン ドラッグで画面を移動します。
+Draw each outline with its feature's top fill, over it	各アウトラインを、そのフィーチャの最上位の塗りつぶしの上に描画する
+Draw every feature's fills of one level before the next, so one level's fills and outlines stay over another's where polygons overlap or meet	ポリゴンが重なったり接したりする場所で、あるレベルの塗りつぶしとアウトラインが別のレベルより上に残るよう、各フィーチャの塗りつぶしをレベルごとに順に描画する
 Draw every feature's strokes of one level before the next, so casings join under the cores where lines meet	すべてのフィーチャのストロークをレベルごとに描画し、ラインが交わる箇所でケーシングが中心線の下でつながるようにします
 Draw every feature.	すべてのフィーチャを描画します。
 Draw every label, over the others where they crowd, rather than leaving some out.	一部のラベルを省略せず、混み合う場所では重ねてでもすべてのラベルを描画します。
 Draw extent	範囲を描画
+Draw fills in levels	塗りつぶしをレベルで描画
 Draw it over every other element	他のすべてのエレメントの上に描画します
 Draw it over the element above it	上のエレメントの上に描画します
 Draw it under every other element	他のすべてのエレメントの下に描画します
@@ -1438,7 +1480,7 @@ Draw on top of layers	レイヤーの上に描画
 Draw one label of a text where features of this class with the same text lie closer than this.	このクラスで同じテキストを持つフィーチャがこの距離より近くにある場合、そのテキストのラベルを 1 つだけ描画します。
 Draw only polygon outlines, keeping their colors and widths.	色と幅を保ったまま、ポリゴンのアウトラインのみを描画します。
 Draw point	ポイントを描画
-Draw points as bins coloured by how many fall in each, or as a heat map.	ポイントを、各ビンに含まれる数で色分けしたビンとして、またはヒートマップとして描画します。
+Draw points as bins coloured by how many fall in each, as a heat map, or near points as clusters or displaced apart.	点をビン (含まれる点の数で色分け)、ヒートマップ、または近接する点のクラスターか、ずらして離した点として描画します。
 Draw polygon	ポリゴンを描画
 Draw polygons as outlines only.	ポリゴンをアウトラインのみで描画します。
 Draw single-band rasters added from now on with this color scheme, stretch and resampling.	今後追加する単バンド ラスターを、この配色、ストレッチ、リサンプリングで描画します。
@@ -1446,6 +1488,7 @@ Draw strokes in levels	ストロークをレベル順に描画
 Draw the grid lines over the map's layers, under the labels; off: under the layers	グリッド線をマップのレイヤーの上、ラベルの下に描画します。オフ: レイヤーの下
 Draw the layer at every scale.	すべての縮尺でレイヤーを描画します。
 Draw the map on the GPU (beta; the globe, view effects and colour-vision simulation stay on the CPU renderer).	マップを GPU で描画します (ベータ版。地球儀、表示エフェクト、色覚シミュレーションは CPU レンダラーのままです)。
+Draw the ring, or a grid's lines, joining the points.	点を結ぶリングまたはグリッドの線を描画します。
 Draw the selected layer above others.	選択したレイヤーを他のレイヤーの上に描画します。
 Draw the selected layer below others.	選択したレイヤーを他のレイヤーの下に描画します。
 Drawing	描画
@@ -1457,6 +1500,8 @@ drawn by the server	サーバーで描画
 Drawn in upper or lower case once its dynamic text is filled in; the text is kept as typed	動的テキストが埋め込まれた後、大文字または小文字で描画されます。テキストは入力したとおりに保持されます
 Drive	車
 Drone and aerial imagery shared on OpenAerialMap, newest first, added as cloud-optimised GeoTIFFs.	OpenAerialMap で共有されたドローン画像と航空写真 (新しい順)。クラウド最適化 GeoTIFF として追加されます。
+Drop Shadow	ドロップ シャドウ
+Drop shadow	ドロップ シャドウ
 Drop this field	このフィールドを削除
 Duplicate	複製
 Duplicate Connection	接続の複製
@@ -1480,6 +1525,7 @@ Dynamical…	Dynamical…
 e.g.  pop_est / 1000000   or   upper(name) || ' ' || round(area, 1)	例:  pop_est / 1000000   または   upper(name) || ' ' || round(area, 1)
 e.g. 0, 255, -9999	例: 0, 255, -9999
 e.g. continent = 'Europe'	例: continent = 'Europe'
+e.g. Green ratio	例: グリーン比
 e.g. pop_est > 100000000 AND continent = 'Asia'	例: pop_est > 100000000 AND continent = 'Asia'
 e.g. pop_max > 1000000	例: pop_max > 1000000
 Each 100 km square named with its grid zone designation (32T MT), and the lines by their kilometres' last two digits. The grid is in a WGS 84 UTM zone: the one given, else the map's, else the one at the frame's centre.	各 100 km 方眼はグリッド ゾーン指定子 (32T MT) で、線はキロメートル値の下 2 桁で名前が付きます。グリッドは WGS 84 UTM ゾーンで、指定されたゾーン、なければマップのゾーン、それもなければフレーム中心のゾーンです。
@@ -1521,7 +1567,6 @@ Edit Status	編集状態
 Edit Steps	ステップの編集
 Edit Task Step	タスク ステップの編集
 Edit Text…	テキストの編集…
-Edit the script in a window of its own, with line numbers	スクリプトを行番号付きの専用ウィンドウで編集
 Edit the title and instructions	タイトルと説明の編集
 Edit Vertex	頂点の編集
 Edit Vertices	頂点の編集
@@ -1546,6 +1591,7 @@ Element	エレメント
 Element Properties	エレメントのプロパティ
 Elevation	標高
 Elevation model	標高モデル
+Elevation profile	標高プロファイル
 Elevation profiles along lines, cross sections and more.	ラインに沿った標高プロファイル、断面など。
 Elevation Raster	標高ラスター
 Eligible requests in RustGIS use your ChatGPT plan. You can manage usage in ChatGPT settings.	RustGIS の対象となるリクエストには ChatGPT プランが使われます。使用量は ChatGPT の設定で管理できます。
@@ -1578,6 +1624,7 @@ Enter a valid query parameter name before testing this connection.	この接続�
 Enter an address instead	代わりにアドレスを入力
 Enter an API key.	API キーを入力してください。
 Enter an EPSG code as a number, such as 32650	EPSG コードを数値で入力してください (例: 32650)
+Enter four comma-separated coordinates for the area.	エリアの座標をカンマ区切りで 4 つ入力してください。
 Enter the expiry as a Unix time in milliseconds, or leave it blank.	有効期限を Unix 時間 (ミリ秒) で入力するか、空欄のままにしてください。
 Enter the password or key for this connection. Remember on this computer is optional.	この接続のパスワードまたはキーを入力してください。[このコンピューターに保存する] は任意です。
 Enter the password to generate a token.	トークンを生成するにはパスワードを入力してください。
@@ -1764,6 +1811,7 @@ Fields are drawn from zoom 9: zoom in to see them.	圃場はズーム 9 から�
 Fields colored by score, drawn from zoom 9	スコアで色分けされた圃場 (ズーム 9 から描画)
 Fields of the World	Fields of the World
 Fields of the World…	Fields of the World…
+Fields to Add	追加するフィールド
 fields, comma separated	フィールド (カンマ区切り)
 Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to every row of the table.	フィールド、数値、'テキスト'、+ - * / % ^、テキストを連結する ||、比較、CASE、round()、upper()、if()、scale_linear() などの関数。テーブルのすべての行に適用されます。
 Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to the selected rows, or every row when none is selected.	フィールド、数値、'text'、+ - * / % ^、テキスト結合の ||、比較、CASE、および round()、upper()、if()、scale_linear() などの関数。選択した行に適用され、選択がない場合はすべての行に適用されます。
@@ -1779,6 +1827,7 @@ file path	ファイルパス
 Files ({n})	ファイル ({n})
 Fill	塗りつぶし
 Fill Cache	キャッシュの作成
+Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	各クラスターを、点の色が共通ならその色で、そうでなければレイヤーの最初のシンボルの色で塗りつぶします。
 Fill in: {fields}	入力してください: {fields}
 Fill Layers	塗りつぶしレイヤー
 Fill light	フィル ライト
@@ -1837,11 +1886,13 @@ Flat-area size	平坦地のサイズ
 FlatGeobuf	FlatGeobuf
 Flip Line	ラインの反転
 Flowline	流路線
+Flowpath Characteristics	流路の特性
 FocusAtPassStart	FocusAtPassStart
 Fog	霧
 Folder	フォルダー
 Folder Connections	フォルダー接続
 folder connections need the desktop app	フォルダー接続にはデスクトップ アプリが必要です
+folder path	フォルダー パス
 Folders	フォルダー
 Folders reload only when you choose Reload Data; they are not watched.	フォルダーは、再読み込みを選んだときだけ再読み込みされます。監視はされません。
 Folder…	フォルダー…
@@ -1861,9 +1912,11 @@ Forget Saved Keys	保存したキーを削除
 Forget Saved Login	保存済みのログイン情報を削除
 Forget Saved Password	保存したパスワードを削除
 Forget this plugin: the app stops trying to load it at start.	このプラグインを登録解除します: 起動時に読み込みを試みなくなります。
+Forget this saved formula	保存したこの数式を削除
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	サインインを解除し、このコンピューターに保存されたサインインを削除して、ダウンロード キャッシュを空にします。
 Format	形式
 Formatted	整形
+Formula	数式
 Found: {names}. Agent work is kept in Documents › RustGIS › Agent work.	見つかりました: {names}。エージェントの作業は Documents › RustGIS › Agent work に保存されます。
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	見つかったエージェント: {names}。エージェントは RustGIS のツールと自身のツール (Web、スクリプト、ファイル) を使ってこの地図を操作し、専用フォルダー (ドキュメント › RustGIS › Agent work に保存) で作業します。操作のたびに確認を求めます。
 Fr	金
@@ -1896,6 +1949,8 @@ Function	関数
 Function Editor	関数エディター
 Functions ▾	関数 ▾
 Gamma	ガンマ
+Gap	間隔
+GEMI (global environment monitoring)	GEMI (地球環境モニタリング)
 Gemini stopped the reply ({reason}).	Gemini が回答を停止しました（{reason}）。
 General	全般
 Generalise	ジェネラライズ
@@ -1918,6 +1973,7 @@ Geocoding…	ジオコーディングしています…
 Geodata Service	ジオデータ サービス
 Geodatabase on {server}	{server} 上のジオデータベース
 Geodesic circles on a grid that show how the map's projection distorts scale, area and angles.	マップの投影法が縮尺、面積、角度をどのように歪めるかを示す、グリッド上の測地円。
+Geographic	地理座標系
 GeoJSON	GeoJSON
 GeoJSON keeps points, polygons and their properties. Circles and rotated boxes reopen as polygons. Right-click a polygon and choose Convert to Shape… to restore constrained editing.	GeoJSON はポイント、ポリゴンとそのプロパティを保持します。円と回転ボックスはポリゴンとして再度開かれます。ポリゴンを右クリックして「図形に変換…」を選択すると、制約付きの編集に戻せます。
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 256 MB; the server must allow requests from web pages (CORS).	GeoJSON、CSV、GeoParquet、FlatGeobuf、GeoPackage、zip 圧縮した Shapefile、KML、GPX、GeoTIFF (最大 256 MB)。サーバーが Web ページからのリクエストを許可している (CORS) 必要があります。
@@ -1958,6 +2014,7 @@ Give both ends of the period, or neither	期間の両端を指定するか、ど
 Give each action of the assistant's a line of its own, instead of one line for those it takes in a row.	アシスタントの操作を、連続した操作をまとめた 1 行ではなく、操作ごとに 1 行で表示します。
 Give the catalogue's web address	カタログの Web アドレスを指定してください
 Give the file's web address	ファイルの Web アドレスを指定してください
+Give the formula a name	数式に名前を付けてください
 Give the service's web address	サービスの Web アドレスを指定してください
 give the text's layer and row, or the lon and lat to place one	テキストのレイヤーと行、または配置する経度と緯度を指定してください
 given up before it was read: it was cancelled, or its project was closed	読み込まれる前に中止されました: キャンセルされたか、プロジェクトが閉じられました
@@ -2041,6 +2098,7 @@ Height (points)	高さ (ポイント)
 Held in	保持先
 Help	ヘルプ
 Help › Help	ヘルプ › ヘルプ
+Here the token reaches NASA's Harmony service (subsets such as a NISAR GeoTIFF of an area). The DAACs' file servers (LP DAAC, ASF, ORNL and others) don't let web pages read their files, so those GeoTIFFs and downloads need the desktop app. Download opens a file in a new tab, where Earthdata Login asks you to sign in.	ここでトークンは NASA の Harmony サービス (NISAR GeoTIFF の特定エリアなどのサブセット) に送られます。DAAC のファイル サーバー (LP DAAC、ASF、ORNL など) は Web ページからのファイル読み取りを許可していないため、それらの GeoTIFF とダウンロードにはデスクトップ アプリが必要です。ダウンロードではファイルが新しいタブで開き、Earthdata Login でサインインを求められます。
 Hexagons	六角形
 Hidden columns: {n}	非表示の列: {n}
 Hide	非表示
@@ -2096,6 +2154,10 @@ How many values become classes; the rest are drawn as <all other values>	クラ�
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	各クラスのポリゴンが各ゾーンをどれだけ覆うか。クラスの合計値は面積に応じてゾーンに配分されます。
 How much the model thinks before it answers. More is slower and uses more of your plan.	モデルが回答する前にどれだけ考えるか。多いほど時間がかかり、プランの使用量も増えます。
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	各セルが周囲の地形越しに見える空の量で環境光を調整する度合いです。0 (まったくしない) から 1 まで
+How near on the page a point must lie to be drawn apart.	点を離して描画するために、ページ上でどれだけ近接している必要があるか。
+How near on the page a point must lie to join a cluster.	点がクラスターに加わるために、ページ上でどれだけ近接している必要があるか。
+How near points are drawn apart, and how.	点をどれだけ近接で離して描画するか、およびその方法。
+How near points join, and the clusters' symbol.	点がどれだけ近接でまとまるか、およびクラスターのシンボル。
 How often RustGIS keeps a copy of unsaved work, to offer it back after a crash.	RustGIS が未保存の作業のコピーを保持する頻度です。クラッシュ後に復元を提案します。
 How soft the edges of the cast shadows are: half the sun's apparent size, from 0.5° (crisp) to 15°	投影する影の輪郭の柔らかさ: 太陽の視直径の半分で、0.5° (くっきり) ～ 15°
 How the ground between the observer and a cell is read: the cell each point falls in, or between the cells' centres. Between cells is an estimate too, but closer on ground that bulges, a hill seen from its top, where the nearest cell can hide cells just inside the horizon.	観測点とセルの間の地面をどう読み取るか: 各点が含まれるセルを使うか、セルの中心の間で補間します。[セル間] も推定値ですが、山頂から山を見るときのように地面が盛り上がっている場所ではより正確です。そのような場所では、最寄りのセルが地平線のすぐ内側のセルを隠すことがあります。
@@ -2280,21 +2342,17 @@ Israel	イスラエル
 It can't run in a script	スクリプトでは実行できません
 it changed since it was installed: install it again from the Plugin Manager	インストール後に変更されています: プラグイン マネージャーから再インストールしてください
 it connects to an address on the internet	インターネット上のアドレスに接続する
-It didn't open: {error}	開けませんでした: {error}
 It has no code: nothing in it runs.	コードは含まれていません。実行されるものはありません。
 It is locked, or one of its surrounds is: unlock it first	このエレメントまたはその整飾のいずれかがロックされています: 先にロックを解除してください
 It is remembered on this computer.	このコンピューターに保存されます。
 it is reserved to you (plugins, scripts, tasks, models and the GeoLibre runner)	ユーザー本人専用の操作（プラグイン、スクリプト、タスク、モデル、GeoLibre ランナー）である
 it needs input: open it from its pane or button, or run it from a script or the assistant	入力が必要です: ウィンドウまたはボタンから開くか、スクリプトまたはアシスタントから実行してください
-It opens unsaved. Save to keep it.	未保存の状態で開きます。保持するには保存してください。
-It opens unsaved; saving replaces {file}.	未保存の状態で開きます。保存すると {file} が置き換えられます。
 it reads or writes files on this computer	このコンピューター上のファイルを読み書きする
 it replaces the open project	開いているプロジェクトを置き換える
 it runs a plugin's command	プラグインのコマンドを実行する
 It runs in a sandbox with no other access to your computer or the network.	サンドボックス内で実行され、コンピューターやネットワークへのその他のアクセスはできません。
 It runs: {program}	実行するもの: {program}
 It stopped without an answer: see the notices.	答えが出ないまま停止しました: 通知を確認してください。
-It was never saved: it opens unsaved, and Save asks where to write it.	一度も保存されていません: 未保存の状態で開き、保存時に書き込み先を確認します。
 It's in the Symbology pane, open on the step's layer.	この操作は [シンボル] ウィンドウにあり、ステップのレイヤーで開いています。
 It's installed but turned off: turn it on in the Plugin Manager.	インストール済みですが無効になっています: プラグイン マネージャーで有効にしてください。
 It's too large to keep in the browser: install it again on your next visit.	ブラウザーに保存するには大きすぎます。次回のアクセス時に再インストールしてください。
@@ -2417,6 +2475,7 @@ layer coordinates	レイヤー座標
 Layer Extrusion	レイヤーの押し出し
 Layer File	レイヤー ファイル
 Layer From\nSelection	選択から\nレイヤー作成
+Layer name	レイヤー名
 Layer not found	レイヤーが見つかりません
 Layer order	レイヤー順
 Layer Properties	レイヤー プロパティ
@@ -2440,6 +2499,7 @@ Layout after: {name}	後のレイアウト: {name}
 Layout before: {name}	前のレイアウト: {name}
 Layout File…	レイアウト ファイル…
 Layout name	レイアウト名
+Layout Window	レイアウト ウィンドウ
 Layout Wizard…	レイアウト ウィザード…
 Layout: {kind}	レイアウト: {kind}
 Layouts	レイアウト
@@ -2463,6 +2523,7 @@ Let your Agents Control RustGIS	エージェントに RustGIS を操作させる
 Letter spacing	文字間隔
 Levees, terraces and shallow channels on ground flatter than 4°, lit by their height above the ground around them, from 0 (none) to 1	傾斜 4° 未満の地面にある堤防、段丘、浅い水路を、周囲の地面からの高さで照らします。0 (なし) ～ 1
 Level	レベル
+Levels	レベル
 Library	ライブラリ
 Licence	ライセンス
 Licence…	ライセンス…
@@ -2584,6 +2645,7 @@ Logging is off: commands run now aren't recorded.	ログ記録はオフです: �
 Login	ログイン
 Long	長整数
 Long dash	長破線
+Longest Flowpath	最長流路
 Longitude	経度
 Longitude (X)	経度（X）
 Look at the versions that lost when an offline area's edits came back.	オフライン エリアの編集が戻ったときに採用されなかったバージョンを確認します。
@@ -2606,6 +2668,7 @@ Make a new layer of the selected features.	選択したフィーチャから新�
 Make a publication sheet or figure of the map view, asked step by step.	マップ ビューの出版用シートまたは図を、手順に沿って作成します。
 Make a task of the steps recorded	記録したステップからタスクを作成
 Make Layer From Selected Features	選択したフィーチャからレイヤーを作成
+Make the label smaller when it doesn't fit	収まらないときにラベルを小さくする
 Making the search area…	検索範囲を作成しています…
 Manage	管理
 Manage Bookmarks	ブックマークの管理
@@ -2673,6 +2736,7 @@ Max Y	最大 Y
 Maximum	最大値
 Maximum Zoom	最大ズーム
 Maximum zoom	最大ズーム
+Maximum zoom: its finest tiles, drawn larger when zoomed in past it.	最大ズーム: 最も細かいタイルで、これを超えて拡大すると拡大表示されます。
 MCP Relay	MCPリレー
 MCP relay is already listening on 127.0.0.1:{port}; stop it first to use port {asked}	MCPリレーは既に127.0.0.1:{port}で待機中です。ポート{asked}を使うには先に停止してください
 MCP relay listening on 127.0.0.1:{port}	MCPリレーが127.0.0.1:{port}で待機中
@@ -2691,13 +2755,15 @@ Measured grid's coordinate system	計測グリッドの座標系
 Measurement units	計測単位
 Measurement units must be metric or imperial	計測単位は metric または imperial である必要があります
 Measurements so far.	これまでの計測値。
+Measures the 10-85 segment and, with the basins, the centroidal segment of each longest flowpath: length, upstream and downstream heights and average slope, read from an elevation model.	10-85 セグメントと、流域を使って各最長流路の重心セグメントを計測します。長さ、上流側と下流側の標高、平均勾配を標高モデルから読み取ります。
 Measures the cost and length of the cheapest way along a line network from each origin to each destination.	ライン ネットワークに沿って、各出発地から各目的地までの最小コスト経路のコストと長さを計測します。
+Memory cap for reading all features from a source that can be read in chunks, given up to three-quarters of the memory less what RustGIS holds.	チャンクで読み取れるソースからすべてのフィーチャを読み取る際のメモリ上限です。搭載メモリから RustGIS が保持する分を除いた最大 4 分の 3 まで使えます。
 Mensuration	計測
 Mensuration Tools	計測ツール
 Merge	マージ
 Merge elevation rasters into a surface model and export a 3D mesh.	標高ラスターを地表面モデルにマージし、3D メッシュをエクスポートします。
 Merge Rules	マージ ルール
-Merges polygons that share a field value into one feature per value.	フィールド値が共通するポリゴンを、値ごとに 1 つのフィーチャに結合します。
+Merges polygons or lines that share a field value into one feature per value.	フィールド値が同じポリゴンまたはラインを、値ごとに 1 つのフィーチャに統合します。
 Messages	メッセージ
 Messages and failed requests from this session. Oldest entries are discarded when the history is full.	このセッションのメッセージと失敗したリクエスト。履歴がいっぱいになると古いエントリから破棄されます。
 Messages appear here.	ここにメッセージが表示されます。
@@ -2715,10 +2781,14 @@ Min %	最小 %
 Min must be less than Max	最小は最大より小さくする必要があります
 Min must not be more than Max	最小は最大以下にする必要があります
 Min X	最小 X
+min x, min y, max x, max y	最小 X、最小 Y、最大 X、最大 Y
 Min Y	最小 Y
+Minimum	最小
 Minimum Bounding Geometry	最小境界ジオメトリ
 Minimum Maximum	最小-最大
 Minimum Zoom	最小ズーム
+Minimum zoom	最小ズーム
+Minimum zoom: not drawn when zoomed out past it.	最小ズーム: これより縮小すると描画されません。
 Minus	Minus
 Minutes	分
 minutes ago	分前
@@ -2730,6 +2800,7 @@ Mod+	Mod+
 Mod+A	Mod+A
 Mod+C	Mod+C
 Mod+D	Mod+D
+Mod+E	Mod+E
 Mod+Equals	Mod+Equals
 Mod+F1	Mod+F1
 Mod+K	Mod+K
@@ -2764,8 +2835,10 @@ More	その他
 More basemaps:	その他のベースマップ:
 More in the guide	ガイドで詳しく
 More Quick Access commands	その他のクイック アクセス コマンド
+More room between the middle and the ring, or between a grid's places.	中心とリングの間、またはグリッドの各位置の間隔を広げます。
 More than one saved connection could read these buckets. Choose the one that reads each; the project's sources that read it stay closed until you do.	これらのバケットを読み取れる保存済み接続が複数あります。それぞれを読み取る接続を選択してください。選択するまで、それを読み取るプロジェクトのソースは閉じたままです。
 more than {bound}	{bound} より大きい
+More unsaved changes will be offered next time RustGIS starts.	未保存の変更がさらにある場合は、次回 RustGIS を起動したときに復元を案内します。
 Morocco	モロッコ
 Mosaic	モザイク
 Mosaic images into an orthomosaic	画像をモザイクしてオルソモザイクを作成
@@ -2837,7 +2910,7 @@ NBR (burn ratio)	NBR (焼損比)
 NDBI (built-up)	NDBI (市街地)
 NDVI (vegetation)	NDVI (植生)
 NDVI, MODIS, rain…	NDVI、MODIS、雨…
-NDVI, NDWI, SAVI, NBR, NDBI, EVI.	NDVI、NDWI、SAVI、NBR、NDBI、EVI。
+NDVI, NDWI, SAVI, NBR, NDBI, EVI, CIgreen, GEMI.	NDVI、NDWI、SAVI、NBR、NDBI、EVI、CIgreen、GEMI。
 NDWI (water)	NDWI (水域)
 Near	近接
 Near Features	近接フィーチャ
@@ -2981,6 +3054,7 @@ No services match your search.	検索に一致するサービスがありませ�
 no shape	形状なし
 no spectral layer	スペクトル レイヤーがありません
 No standalone tables	スタンドアロン テーブルはありません
+no step took {ms} or more	{ms} 以上かかったステップはありません
 No styles yet	スタイルはまだありません
 no such table	そのようなテーブルはありません
 No such tile layer	そのタイル レイヤーはありません
@@ -3070,16 +3144,18 @@ Offset down	下へのオフセット
 Offset right	右へのオフセット
 OGC API	OGC API
 OGC API Features and Tiles	OGC API Features と Tiles
-Older copies waiting: {n}.	待機中の古いコピー: {n}。
 Oldest first	古い順
 Ollama (local)	Ollama（ローカル）
 On	オン
+On a grid around their middle, joined by lines.	中心を囲むグリッド上に配置し、線で結びます。
 On a high-resolution (HiDPI) display, fetch raster tiles and WMS pictures for the display's own pixels, up to twice the detail: text and lines in them come out sharp and smaller. Off, they are fetched for its logical pixels and stretched: softer, with larger text.	高解像度 (HiDPI) ディスプレイで、ラスター タイルと WMS 画像をディスプレイ本来のピクセルに合わせて最大 2 倍の詳細度で取得します: その中のテキストやラインは鮮明かつ小さくなります。オフにすると、論理ピクセルで取得して引き伸ばすため、ぼやけてテキストが大きくなります。
 On Hold	保留中
 on hold	保留中
 on is required	on is required
 On its own tab, {tab}.	専用のタブ、{tab} にあります。
 on must be true or false	on は true または false でなければなりません
+On one ring around their middle.	中心を囲む 1 つのリング上に配置します。
+On rings around the center symbol, each holding as many as fit.	中心シンボルを囲むリング上に、収まる数だけ配置します。
 On the desktop, the key can also come from {vars}.	デスクトップ版では、キーを {vars} から取得することもできます。
 On the map	マップ上
 On the Plugins tab.	プラグイン タブにあります。
@@ -3093,6 +3169,10 @@ One marker, from the symbol. Add marks to stack markers, or to shift or turn the
 One page per feature of an index layer.	インデックス レイヤーのフィーチャごとに 1 ページ。
 One per line: code=name	1 行に 1 つ: コード=名前
 One picture of the view: symbols and labels aren't cut at tile edges, and the service is asked once a view. Drawn in tiles on the globe, on a tilted map, or in a projection the service doesn't offer.	ビューを 1 枚の画像で取得: シンボルとラベルがタイルの端で切れず、サービスへの要求はビューごとに 1 回です。地球儀、傾けたマップ、サービスが提供しない投影法ではタイルで描画されます。
+One set of unsaved changes is damaged.	未保存の変更の 1 セットが破損しています。
+One set of unsaved changes needs a newer version of RustGIS.	未保存の変更の 1 セットには、新しいバージョンの RustGIS が必要です。
+One set of unsaved changes needs a newer version of RustGIS. One set of unsaved changes is damaged.	未保存の変更の 1 セットには、新しいバージョンの RustGIS が必要です。未保存の変更の 1 セットが破損しています。
+One set of unsaved changes needs a newer version of RustGIS. {damaged} sets of unsaved changes are damaged.	未保存の変更の 1 セットには、新しいバージョンの RustGIS が必要です。未保存の変更の {damaged} セットが破損しています。
 One stroke, from the symbol. Add strokes for casings, parallel lines and offsets.	シンボルからの 1 本のストローク。ケーシング、平行線、オフセットにはストロークを追加してください。
 One-time code	ワンタイム コード
 Only a tile archive read from a file (PMTiles or MBTiles) can be repaired.	修復できるのは、ファイルから読み込んだタイル アーカイブ (PMTiles または MBTiles) のみです。
@@ -3102,6 +3182,7 @@ Only the commands run in the project open now	現在開いているプロジェ�
 Only the features matching this clause draw. Ctrl+Enter applies it.	この句に一致するフィーチャのみを描画します。Ctrl+Enter で適用します。
 Only the features whose date falls in the slider's window draw	日付がスライダーの期間内にあるフィーチャのみを描画します
 Only the first {kept} of the {given} nodes the plugin gave are shown: a tree holds at most {kept}.	プラグインが渡したノードのうち、最初の {kept} 個 (全 {given} 個) のみ表示されます: ツリーに保持できるのは最大 {kept} 個です。
+only the last autosave was restored	最後の自動保存のみ復元されました
 Only the map's area	マップの範囲のみ
 Only where the map is	マップの表示範囲のみ
 Only with two-factor authentication	2 要素認証の場合のみ
@@ -3163,6 +3244,7 @@ OpenFreeMap Fiord	OpenFreeMap Fiord
 OpenFreeMap Liberty	OpenFreeMap Liberty
 OpenFreeMap Positron	OpenFreeMap Positron
 OpenFreeMap © OpenMapTiles Data from OpenStreetMap	OpenFreeMap © OpenMapTiles データ: OpenStreetMap
+Opening layers…	レイヤーを開いています…
 Opening {url}…	{url} を開いています…
 Opens Trend Analysis with this cube, read whole	このキューブの全体を読み込んでトレンド分析を開きます
 Opens Trend Analysis with this cube, where the map is	マップの表示範囲のこのキューブでトレンド分析を開きます
@@ -3199,9 +3281,9 @@ Original image pixels	元画像のピクセル
 Origins	出発地
 Ortho Mapping	オルソ マッピング
 Other	その他
+Other areas	その他のエリア
 Other bar	その他の棒
 Other changes or history moves interrupted this reply.	他の変更または履歴の移動により、この返信が中断されました。
-Other copies of unsaved work will be offered at the next start ({n}).	未保存の作業の他のコピーは次回の起動時に提案されます ({n})。
 Other Data	その他のデータ
 Out Beyond	縮小の限界
 Out of its group, just below that group	グループの外へ、そのグループのすぐ下へ
@@ -3209,15 +3291,21 @@ Out of the group it is in, just below that group	現在のグループの外へ�
 Outdent	アウトデント
 Outdent Group	グループのアウトデント
 Outdent Layer	レイヤーのアウトデント
+Outer Glow	アウター グロー
+Outer glow	アウター グロー
 Outline	アウトライン
 Outline another frame's extent in this map frame.	このマップ フレームに別のフレームの範囲の輪郭を表示します。
 Outline color	アウトラインの色
+Outline level	アウトラインのレベル
+Outline the center circle. A clear center with none draws nothing but keeps its room.	中心の円のアウトラインを描画します。中心を透明にして指定しない場合は何も描画されませんが、領域は確保されます。
 Outline width	アウトラインの幅
 Outlines {frame}	アウトライン {frame}
 OUTPUT	出力
 Output	出力
 output layer name	出力レイヤー名
 Output Name	出力名
+Output Type	出力タイプ
+outside the timed steps {ms}	計測対象外のステップ {ms}
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	ブラウザーで動く、ラスター、ベクター、LiDAR、水文、地形の 1,000 以上のツール (初回のみ約 25 MB をダウンロード)。
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	ラスター、ベクター、LiDAR、水文、地形の 1,000 以上のツール (約 20 MB のオプションのダウンロード)。
 over the limit	上限を超えています
@@ -3286,6 +3374,7 @@ Paste Layer	レイヤーの貼り付け
 Paste Layers	レイヤーの貼り付け
 Paste Special	形式を選択して貼り付け
 Paste Special (as a new layer)	形式を選択して貼り付け（新しいレイヤーとして）
+Paste Symbology	シンボルを貼り付け
 Paste token	トークンを貼り付け
 paste your key	キーを貼り付け
 pasted picture	貼り付けた画像
@@ -3304,6 +3393,7 @@ Performance	パフォーマンス
 Perpendicular	垂直
 Phase	フェーズ
 Photon	Photon
+Photoshop curves	Photoshop カーブ
 Pick a date	日付を選択
 Pick a live value, such as the scale or date, then click the map to place it.	縮尺や日付などの動的な値を選び、マップをクリックして配置します。
 Pick a Point	ポイントを選択
@@ -3376,10 +3466,13 @@ PNG frames (zip)	PNG フレーム (zip)
 PNG image or GeoTIFF	PNG 画像または GeoTIFF
 Point	ポイント
 Point by Coordinates…	座標によるポイント…
+Point Scale	ポイント縮尺
+point scale	ポイント縮尺
 Point the selected layer at its file after the file moved or was renamed.	ファイルの移動または名前変更の後に、選択したレイヤーをそのファイルに関連付け直します。
 Points	ポイント
 Points Along Lines	ラインに沿ったポイント
 points each	ポイント数 (各)
+Points' colour	点の色
 Poland	ポーランド
 Polar, conformal: Antarctica and the Southern Ocean.	極域、正角: 南極大陸と南極海。
 Polar, conformal: the Arctic and the northern lands.	極域、正角: 北極圏と北方の陸地。
@@ -3463,6 +3556,7 @@ Project Properties…	プロジェクト プロパティ…
 Project Raster	ラスターの投影変換
 Project Template	プロジェクト テンプレート
 project's path is required	プロジェクトのパスが必要です
+Projected	投影座標系
 Projected system	投影座標系
 projected system (EPSG:32616), or degrees	投影座標系 (EPSG:32616) または度
 Projection	投影法
@@ -3483,11 +3577,14 @@ Public GIS portals of US states and the District of Columbia.	米国の州とコ
 Public layers on ArcGIS Online or another ArcGIS portal: feature, map, image and vector tile services, web maps and GeoJSON files.	ArcGIS Online または他の ArcGIS ポータル上の公開レイヤー: フィーチャ、マップ、イメージ、ベクター タイル サービス、Web マップ、GeoJSON ファイル。
 Publication Layout	出版用レイアウト
 Publish	公開
+Publish to GeoLens	GeoLens に公開
 Publish to Source	ソースに公開
 Publish › Output	公開 › 出力
 Put the editor back in the side pane	エディターをサイド ペインに戻す
 Put the instance in Server, not in Options	インスタンスは [オプション] ではなく [サーバー] に入力してください
 Put the layer back as it was then	レイヤーをその時点の状態に戻す
+Put the pane back in the side pane	ペインをサイド ペインに戻す
+Put the second map back beside the active one	2 つ目のマップをアクティブなマップの横に戻す
 Put this layer's moved labels back where their classes place them.	このレイヤーの移動したラベルを、クラスが配置する位置に戻します。
 Python environment failed: {error}	Python 環境の準備に失敗しました: {error}
 Python environment not prepared	Python 環境が準備されていません
@@ -3532,6 +3629,7 @@ Raster Layer	ラスター レイヤー
 Raster layer	ラスター レイヤー
 Raster tiles (XYZ)	ラスター タイル (XYZ)
 Raster to PMTiles	ラスター → PMTiles
+Raster tool	ラスター ツール
 Raster · {w} × {h} · {n} bands · {renderer}	ラスター · {w} × {h} · {n} バンド · {renderer}
 Rasters	ラスター
 Rasters: {system}, cell size {cells}	ラスター: {system}、セル サイズ {cells}
@@ -3555,9 +3653,11 @@ Reading dates…	日付を読み込んでいます…
 Reading for {command}…	{command} のために読み込んでいます…
 Reading full-resolution spectral point…	フル解像度のスペクトル ポイントを読み取っています…
 Reading full-resolution spectral zone…	フル解像度のスペクトル ゾーンを読み取っています…
+Reading full-resolution surface elevations…	全解像度の表面標高を読み取っています…
 Reading in place…	インプレースで読み込み中…
 Reading JAXA Earth's catalog…	JAXA Earth のカタログを読み取っています…
 Reading original image grid…	元画像のグリッドを読み込んでいます…
+Reading raster overviews…	ラスター オーバービューを読み取っています…
 Reading the catalog: {n} documents read, {m} items found…	カタログを読み込んでいます: {n} 件のドキュメントを読み込み、{m} 件のアイテムが見つかりました…
 Reading the catalog…	カタログを読み込んでいます…
 Reading the embeddings…	埋め込みを読み込んでいます…
@@ -3571,6 +3671,7 @@ Reading {n} of Overture's {ty} files where the map is: {attribution}	マップ�
 Reading {url}…	{url} を読み込んでいます…
 Reading {what}…	{what} を読み込んでいます…
 Reading…	読み取り中…
+Reading… {done} / {total} rows	読み取り中… {done} / {total} 行
 Reads and writes files	ファイルの読み書き
 Reads the map	マップの読み取り
 Reality Mapping	リアリティ マッピング
@@ -3582,9 +3683,6 @@ Record Task	タスクの記録
 Recorded Task	記録したタスク
 Recording stopped: another project opened, and its {n} steps were for the previous one.	記録を停止しました: 別のプロジェクトが開かれましたが、{n} 個のステップは以前のプロジェクトのものです。
 Recording: {n} steps	記録中: {n} ステップ
-Recover	復元
-Recover unsaved work?	未保存の作業を復元しますか?
-Recovered unsaved work in {name}. Save to keep it.	{name} の未保存の作業を復元しました。保持するには保存してください。
 Rectangle	四角形
 recursion limit	再帰の上限に達しました
 Red	赤
@@ -3650,6 +3748,7 @@ Remove Keyframe	キーフレームの削除
 Remove Label Class	ラベル クラスの削除
 Remove Preset	プリセットを削除
 Remove Section	セクションの削除
+Remove Shared Item	共有アイテムを削除
 Remove shortcut	ショートカットの削除
 Remove Table	テーブルの削除
 Remove the clause.	句を削除します。
@@ -3734,6 +3833,10 @@ Restore	復元
 Restore Fill	塗りつぶしを復元
 Restore From Archive	アーカイブから復元
 Restore polygon fills hidden by No Fill, keeping their colors and outlines.	「塗りつぶしなし」で非表示にした面の塗りつぶしを、色と枠線を保ったまま復元します。
+Restored unsaved changes to {name}. Save to keep them.	{name} の未保存の変更を復元しました。保持するには保存してください。
+Restoring is already in progress.	復元はすでに実行中です。
+Restoring stopped unexpectedly.	復元が予期せず停止しました。
+Restoring was cancelled.	復元はキャンセルされました。
 Result	結果
 Result name	結果の名前
 Results	結果
@@ -3753,6 +3856,9 @@ Right-click a source to add it here	ソースを右クリックしてここに�
 Right-click for more	右クリックでその他の操作
 Right-click to copy a link address	右クリックでリンク アドレスをコピー
 Rightarrow	Rightarrow
+Ring	リング
+Ring color	リングの色
+Ring width	リングの幅
 Robinson	ロビンソン図法
 Rock on steep slopes	急斜面の岩
 Rolling hills (humid tropics)	なだらかな丘陵 (湿潤熱帯)
@@ -3802,10 +3908,10 @@ Russia	ロシア
 RustGIS	RustGIS
 RustGIS bookmarks	RustGIS ブックマーク
 RustGIS could not confirm that any previously saved key was deleted from the system keychain.	RustGIS は、以前に保存したキーがシステム キーチェーンから削除されたことを確認できませんでした。
+RustGIS couldn't open {file}, so your changes up to the last autosave will open as a separate copy.	RustGIS で {file} を開けなかったため、最後の自動保存までの変更は別のコピーとして開きます。
 RustGIS couldn't reach the server.	RustGIS はサーバーに接続できませんでした。
 RustGIS deep learning package	RustGIS ディープ ラーニング パッケージ
 RustGIS didn't close properly last time, so it started with the World Atlas instead of your start-up project. Open the project from the Project menu when you're ready.	前回 RustGIS が正しく終了しなかったため、起動時のプロジェクトの代わりに World Atlas で起動しました。準備ができたら、プロジェクト メニューからプロジェクトを開いてください。
-RustGIS didn't close properly last time.	RustGIS は前回正常に終了しませんでした。
 RustGIS doesn't have this tool. Install the tools it comes from, or delete the node.	RustGIS にはこのツールがありません。提供元のツールをインストールするか、ノードを削除してください。
 RustGIS field package	RustGIS フィールド パッケージ
 RustGIS is a free and open-source GIS written in pure Rust. It runs on the desktop and in the browser, and every action is a command you can also run from the command line.	RustGIS は純粋な Rust で書かれた無料のオープンソース GIS です。デスクトップとブラウザーで動作し、すべての操作はコマンドであり、コマンド ラインからも実行できます。
@@ -3824,7 +3930,6 @@ RustGIS ran into an internal error last time. The details are in {path}; please 
 RustGIS report or report template	RustGIS レポートまたはレポート テンプレート
 RustGIS styles	RustGIS スタイル
 RustGIS task	RustGIS タスク
-RustGIS was quit last time without saving your changes.	RustGIS は前回、変更を保存せずに終了しました。
 RustGIS was updated to {version}.	RustGIS を {version} に更新しました。
 RustGIS {latest} is available.	RustGIS {latest} が利用できます。
 RustGIS {version} installs when RustGIS closes.	RustGIS {version} は RustGIS の終了時にインストールされます。
@@ -3833,6 +3938,8 @@ RustGIS {version} wasn't installed: try again from Help › Check for Updates, o
 RUSTGIS_ASSISTANT_MODEL	RUSTGIS_ASSISTANT_MODEL
 RUSTGIS_ASSISTANT_PROVIDER	RUSTGIS_ASSISTANT_PROVIDER
 RUSTGIS_GPU	RUSTGIS_GPU
+RUSTGIS_UI_HOLD_MS={value} is ignored: it takes a whole number of milliseconds	RUSTGIS_UI_HOLD_MS={value} は無視されます: ミリ秒を整数で指定してください
+RUSTGIS_UI_HOLD_MS={value} is over the most, {most} ms, which is used	RUSTGIS_UI_HOLD_MS={value} は上限の {most} ミリ秒を超えているため、上限値が使われます
 RUSTGIS_UPDATE_RELEASE	RUSTGIS_UPDATE_RELEASE
 S after the zone is latitude band S; for the southern hemisphere write the zone, then south (33 south 412345 3768000)	ゾーンの後の S は緯度帯 S です。南半球の場合はゾーンの後に south と書いてください (33 south 412345 3768000)
 S3	S3
@@ -3869,6 +3976,7 @@ Save As…	名前を付けて保存…
 Save changes before testing this connection.	この接続をテストする前に変更を保存してください。
 Save changes to {name}?	{name} への変更を保存しますか?
 Save Color Ramps	カラー ランプの保存
+Save Curve	カーブを保存
 Save Data Source	データ ソースの保存
 Save Group File…	グループ ファイルの保存…
 Save History As Python Script	履歴を Python スクリプトとして保存
@@ -3897,6 +4005,7 @@ Save the layout as a layout file.	レイアウトをレイアウト ファイル
 Save the model as a file (*.model.json)	モデルをファイル (*.model.json) として保存
 Save the model in the project	モデルをプロジェクトに保存
 Save the open layout as a layout file.	開いているレイアウトをレイアウト ファイルとして保存します。
+save the open project first	先に開いているプロジェクトを保存してください
 Save the panes you have open, and switch back to them.	開いているウィンドウを保存し、後でその状態に戻ります。
 Save the project too: the script opens its saved file, without changes made since.	プロジェクトも保存してください: スクリプトは保存済みのファイルを開くため、保存後の変更は含まれません。
 Save the project under a new name.	プロジェクトを新しい名前で保存します。
@@ -3921,6 +4030,7 @@ Saved arrangements of publication layouts passed over under a name saved or remo
 Saved as the connection {name}	接続 {name} として保存しました
 Saved as the default style for new single-band rasters.	新しい単バンド ラスターの既定のスタイルとして保存しました。
 Saved connection	保存済みの接続
+Saved formulas can't be read	保存した数式を読み取れません
 Saved keys	保存したキー
 Saved keys are kept unencrypted in the browser's storage.	保存したキーはブラウザーのストレージに暗号化されずに保持されます。
 Saved keys unavailable	保存したキーを使用できません
@@ -3944,6 +4054,7 @@ Saves the layer's edits to its table in one transaction. When a row you changed 
 Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.	レイヤーの編集を 1 つのトランザクションで GeoPackage ファイル内のテーブルに保存します。変更または削除した行が読み込み後にファイル内で変更または削除された場合は、何も保存されず、該当する行が一覧表示されます。プロジェクトの保存では編集はプロジェクト内にのみ保持され、エクスポートでは新しいファイルが書き出されます。
 Saves this relief's light under the name, for any map	この起伏の光の設定をその名前で保存し、どのマップでも使えるようにします
 SAVI (vegetation over soil)	SAVI (土壌調整植生)
+Saving point… Coordinates kept until the edit finishes.	保存中の点… 編集が終わるまで座標は保持されます。
 Saving to a file of your choice isn't available here on Android yet.	Android では、ここで任意のファイルへの保存にまだ対応していません。
 Saving to a file of your choice isn't available here on iOS yet.	iOS では、ここで任意のファイルへの保存にまだ対応していません。
 Scale	縮尺
@@ -3952,6 +4063,7 @@ Scale (×)	拡大縮小 (×)
 scale 0.9996	縮尺係数 0.9996
 Scale 1:	縮尺 1:
 Scale and rotate entered distances and directions to the grid.	入力した距離と方向をグリッドに合わせて拡大縮小、回転します。
+scale is a number, such as 1000 for 1:1,000, or null for Automatic	縮尺は 1:1,000 なら 1000 のような数値、自動なら null で指定します
 Scale ×2	拡大縮小 ×2
 Scale ×½	拡大縮小 ×½
 Scaled by sum	合計に比例
@@ -4006,12 +4118,12 @@ Search {name}…	{name} を検索…
 Searching all {total} layers…	全 {total} レイヤーを検索しています…
 Searching places…	場所を検索しています…
 Searching the folders…	フォルダーを検索しています…
-Searching works here, but NASA's data servers don't let web pages read their files (no CORS), so GeoTIFFs and downloads of protected data need the desktop app. Download opens a file in a new tab, where Earthdata Login asks you to sign in.	ここでも検索はできますが、NASA のデータ サーバーは Web ページからのファイル読み込みを許可していない (CORS なし) ため、GeoTIFF や保護されたデータのダウンロードにはデスクトップ アプリが必要です。ダウンロードすると新しいタブでファイルが開き、Earthdata Login がサインインを求めます。
 Searching…	検索しています…
 Searching… try again in a moment.	検索しています… しばらくしてからもう一度お試しください。
 Seasonal Mann–Kendall	季節 Mann–Kendall
 Seasons a year	1 年あたりの季節数
 Second color	2 つ目の色
+Second Map	2 つ目のマップ
 Second raster	2 つ目のラスター
 Second standard parallel	第 2 標準緯線
 Seconds	秒
@@ -4060,6 +4172,7 @@ Select Layer By Attribute	属性検索によるレイヤーの選択
 Select Layer By Location	空間検索によるレイヤーの選択
 Select None	選択なし
 Select one polygon to convert.	変換するポリゴンを 1 つ選択してください。
+Select one text on the map to format it. The layout's elements are formatted in its window.	マップ上のテキストを 1 つ選択して書式を設定します。レイアウトの要素は、そのウィンドウで書式を設定します。
 Select one text on the map, or a layout element, to format it.	書式を設定するには、マップ上のテキストまたはレイアウト エレメントを 1 つ選択してください。
 Select options	選択オプション
 Select Related	関連レコードの選択
@@ -4084,7 +4197,7 @@ Selection	選択
 Selection outline is outside the supported map surface; draw a smaller area.	選択範囲の輪郭がサポートされるマップ領域の外にあります。より小さな領域を描画してください。
 Selection outline is too complex; draw a simpler area.	選択範囲の輪郭が複雑すぎます。より単純な領域を描画してください。
 Selection Type	選択タイプ
-Selects features that intersect features in another layer.	別のレイヤーのフィーチャと交差するフィーチャを選択します。
+Selects features by their spatial relationship to features in another layer.	別のレイヤーのフィーチャとの空間的な関係でフィーチャを選択します。
 Selects features with a SQL where clause, e.g. pop_est > 1000000.	SQL の WHERE 句でフィーチャを選択します。例: pop_est > 1000000。
 Semicolon	セミコロン
 Send	送信
@@ -4126,6 +4239,7 @@ Set Subtypes	サブタイプの設定
 Set the pixels inside a polygon	ポリゴン内のピクセルを設定
 Set the pixels inside a polygon.	ポリゴン内のピクセルを設定します。
 Settings	設定
+Settings are busy. The whole-read memory cap changed for this run. RustGIS will retry saving it.	設定は使用中です。全読み取りメモリ上限はこの実行中のみ変更されました。RustGIS は保存を再試行します。
 Settings › Customize	設定 › カスタマイズ
 Settings › Customize › Keyboard Shortcuts	設定 › カスタマイズ › キーボード ショートカット
 Settings › Datum Grids	設定 › 測地系変換グリッド
@@ -4183,8 +4297,11 @@ Show a second map beside this one.	このマップの横に 2 つ目のマップ
 Show All Columns	すべての列を表示
 Show all labels	すべてのラベルを表示
 Show all values	すべての値を表示
+Show center	中心を表示
+Show count	件数を表示
 Show details when hovering items in the Browser view.	ブラウザー ビューでアイテムにポインターを合わせたときに詳細を表示します。
 Show different features at different scales.	縮尺ごとに異なるフィーチャを表示します。
+Show each line that doesn't fit one row as its beginning and …, except the one with the cursor	1 行に収まらない各行を、先頭部分と … で表示します (カーソルのある行を除く)
 Show every step	すべてのステップを表示
 Show grid	グリッドを表示
 Show Group	グループを表示
@@ -4210,6 +4327,7 @@ Show or hide the group's layers	グループのレイヤーの表示/非表示
 Show or hide the layer.	レイヤーの表示/非表示を切り替えます。
 Show or hide the Layers pane.	レイヤー ウィンドウの表示/非表示を切り替えます。
 Show or hide the Tools pane.	ツール ウィンドウの表示/非表示を切り替えます。
+Show ring	リングを表示
 Show rulers. Drag from a ruler to add a guide; drag a guide back onto it to remove it.	ルーラーを表示します。ルーラーからドラッグしてガイドを追加し、ガイドをルーラーへドラッグして戻すと削除します。
 Show source layers	ソース レイヤーを表示
 Show the bands picked of every year on the time slider, read in place as the map needs them	選んだバンドを、マップが必要とするたびにその場で読み取り、すべての年についてタイム スライダーに表示します
@@ -4220,6 +4338,7 @@ Show the Labeling pane for the selected layer.	選択したレイヤーのラベ
 Show the labels that don't fit, in red.	配置できないラベルを赤で表示します。
 Show the layer only inside another layer's polygons, or where a raster's values are in a range.	レイヤーを、別のレイヤーのポリゴンの内側、またはラスターの値が範囲内にある場所だけに表示します。
 Show the layer only left of a divider, to compare it with what's beneath.	区切り線の左側にのみレイヤーを表示し、下にあるものと比較します。
+Show the layout in a window of its own, for a second monitor, and the map in the main window.	レイアウトを別のウィンドウに表示します (2 台目のモニター用)。マップはメイン ウィンドウに表示します。
 Show the map as a 3D globe, or as a flat map again.	マップを 3D の地球儀として表示するか、平面のマップに戻します。
 Show the next map series page.	次のマップ シリーズ ページを表示します。
 Show the pointer's place on the other map.	もう一方のマップにポインターの位置を表示します。
@@ -4230,6 +4349,7 @@ Show the tokens each message uses	各メッセージで使用したトークン�
 Show the whole model	モデル全体を表示
 Show these bands and stretch on the AlphaEarth layers on the map	これらのバンドとストレッチをマップ上の AlphaEarth レイヤーに表示します
 Show these tools in English again	これらのツールを再び英語で表示
+Show this pane in a window of its own	このペインを独立したウィンドウに表示
 Show vertices	頂点を表示
 Show where this step's command is, to do it yourself	このステップのコマンドの場所を表示して、自分で実行する
 Show {n} Steps	{n} 個のステップを表示
@@ -4290,10 +4410,14 @@ Size by Field	フィールドでサイズ設定
 Size each point by a number field, keeping its class's colours	各ポイントのサイズを数値フィールドで設定し、クラスの色は保持します
 Size, bands, statistics and coordinate system, on the Source tab of the raster's properties.	サイズ、バンド、統計、座標系 (ラスターのプロパティの [ソース] タブ)。
 Sizes	サイズ
+sketch vertex back	sketch vertex back
+sketch vertex undo	sketch vertex undo
 Skill (SKILL.md or .zip)	スキル (SKILL.md または .zip)
 Skills	スキル
 Skills for the AI Assistant: {names}	AI アシスタント用スキル: {names}
 Sky visibility	天空の可視度
+Slide 16:9	スライド 16:9
+Slide 4:3	スライド 4:3
 Slideshow, PDF or PNG	スライドショー、PDF、PNG
 slight left	斜め左方向
 slight right	斜め右方向
@@ -4503,6 +4627,8 @@ Summary Statistics	要約統計量
 Supplemental Page	補足ページ
 Supplemental Page After	後に補足ページ
 Surface	サーフェス
+Surface edit did not finish; try again.	サーフェスの編集が完了しませんでした。もう一度お試しください。
+Surface edits discarded: another project or map is open.	サーフェスの編集を破棄しました: 別のプロジェクトまたはマップが開かれています。
 Surface: {layer}	サーフェス: {layer}
 SVG	SVG
 Swap	入れ替え
@@ -4517,6 +4643,7 @@ Switch to a dark basemap	暗いベースマップに切り替える
 Symbol	シンボル
 Symbol by Expression	式によるシンボル
 Symbol Color	シンボルの色
+Symbol size	シンボルのサイズ
 Symbology	シンボル
 Symbology Pane	シンボル ウィンドウ
 Symbology Pane…	シンボル ウィンドウ…
@@ -4579,6 +4706,8 @@ Th	木
 That approval was no longer waiting, so nothing was run or declined.	その承認はもう待機中ではなかったため、何も実行も拒否もされませんでした。
 That connection would create a loop.	その接続はループを作ります。
 That model is unavailable now.	そのモデルは現在利用できません。
+That name is a built-in index's	その名前は組み込みの指数に使われています
+That saved formula has changed since it was listed, so it is kept	保存した数式が一覧表示後に変更されたため、そのまま保持されます
 the 100 km square letters aren't used in this zone	このゾーンでは 100 km 区画の文字は使用されません
 The active project or map changed; reopen Define Projection for the intended layer.	アクティブなプロジェクトまたはマップが変更されました。対象のレイヤーで「投影法を定義」を開き直してください。
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	アクティブなプロジェクトまたはマップが変更されました。対象のレイヤーで GeoPackage ダイアログを開き直してください。
@@ -4609,6 +4738,7 @@ The assistant follows a skill's instructions when it uses it. Whatever they say,
 The assistant is busy; stop it or wait for it to finish.	アシスタントは処理中です。停止するか、完了するまでお待ちください。
 The assistant runs files, the internet, scripts and plugins without asking. Click to go back to Ask	アシスタントは確認なしでファイル、インターネット、スクリプト、プラグインを実行します。クリックすると「確認」に戻ります
 The assistant wants to run this, and {why}:	アシスタントが次の操作を実行しようとしています（{why}ため、確認が必要です）:
+The autosave couldn't be opened.	自動保存を開けませんでした。
 The background worker could not start ({error}). Retry the command.	バックグラウンド ワーカーを開始できませんでした ({error})。コマンドを再試行してください。
 The basemap now shows the {view} worldview; the project's Countries layer keeps its borders	ベースマップに {view} の国境を表示しています。プロジェクトの国レイヤーは元の国境のままです
 The basemap's grid color	ベースマップのグリッドの色
@@ -4616,11 +4746,13 @@ The Basemaps plugin's tab of public basemaps.	ベースマップ プラグイン
 The browser didn't give RustGIS the clipboard ({why}): paste with {keys}.	ブラウザーが RustGIS にクリップボードを渡しませんでした ({why}): {keys} で貼り付けてください。
 the browser kept neither a copy of it nor where to download it	ブラウザーにはそのコピーもダウンロード元も保存されていません
 the browser runs everything on one thread	ブラウザーはすべてを 1 つのスレッドで実行します
+The center symbol's diameter.	中心シンボルの直径。
 The certificate choice and the options were for the previous server, and were cleared. {next}	証明書の選択とオプションは前のサーバー用だったため、クリアされました。{next}
 The certificate option in Options has a value SQL Server doesn't take: delete it from Options, and tick Trust the server's certificate if you want it	「オプション」の証明書オプションに SQL Server が受け付けない値があります: 「オプション」から削除し、必要であれば「サーバーの証明書を信頼する」をオンにしてください
 The ChatGPT sign-in under way was cancelled.	進行中の ChatGPT サインインはキャンセルされました。
 The class these label groups and the Labeling pane edit.	これらのラベル グループとラベリング ウィンドウで編集するクラス。
 The clipboard came after you moved on, so nothing was pasted: paste with {keys}.	移動後にクリップボードが届いたため、貼り付けられませんでした: {keys} で貼り付けてください。
+The cluster circle's diameter.	クラスターの円の直径。
 The collection's own licence wasn't read: {why}	コレクション自体のライセンスを読み取れませんでした: {why}
 The connection changed while its token was being generated. Generate it again.	トークンの生成中に接続が変更されました。再度生成してください。
 The connection failed; trying again in {seconds} s.	接続に失敗しました。{seconds} 秒後に再試行します。
@@ -4658,6 +4790,7 @@ The first {n} rows	最初の {n} 行
 The flowtrace didn't answer: the whole flowline nearest the point is shown.	フロートレースが応答しませんでした: ポイントに最も近い流路線全体を表示しています。
 The form can't show this address ({why}): keep using the address.	このアドレスはフォームに表示できません ({why}): アドレスをそのまま使用してください。
 The form can't show this address's database name: keep using the address.	このアドレスのデータベース名はフォームに表示できません: アドレスをそのまま使用してください。
+The formula was not forgotten: {why}	数式は削除されませんでした: {why}
 the geodatabase catalog couldn't be read: {why}	ジオデータベースのカタログを読み取れませんでした: {why}
 The grid already has the basemap's color	グリッドはすでにベースマップの色です
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	グリッドの数字は 0 から 10 の偶数桁で、半分が東距、半分が北距です
@@ -4669,10 +4802,12 @@ The image changed or was removed. Select it again or reload its grid.	画像が�
 The image changed. Reload its grid before drawing.	画像が変更されました。描画する前にグリッドを再読み込みしてください。
 The image context changed. Select the image again before drawing.	画像のコンテキストが変更されました。描画する前に画像を再度選択してください。
 the images' projected system, else degrees	画像の投影座標系。それ以外は度
+The index was started, but the formula was not remembered: {why}	指数は開始されましたが、数式は記憶されませんでした: {why}
 The installed GeoLibre runner lists no tools.	インストール済みの GeoLibre ランナーにツールがありません。
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	インストーラーをダウンロードして検証しました。RustGIS が終了して更新をインストールし、再度起動します。
 The instance after the backslash is empty: name it, or take the backslash out	円記号 (バックスラッシュ) の後のインスタンスが空です: 名前を入力するか、円記号を削除してください
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	インターフェイスの色、間隔、文字サイズ: 組み込みテーマまたは themes フォルダーのファイル。
+The interface thread was held {held}, over {limit}: {steps}	インターフェイス スレッドが {held} 停止しました (上限 {limit}): {steps}
 The internet, downloads of exported files, scripts and installed plugins run without asking. It still asks before installing plugins, changing connections, sign-ins, saved credentials or app settings, and replacing the project. It lasts until you close or reload this page.	インターネット、エクスポートしたファイルのダウンロード、スクリプト、インストール済みプラグインは確認なしで実行されます。プラグインのインストール、接続の変更、サインイン、保存された資格情報、アプリ設定の変更、プロジェクトの置き換えについては引き続き確認を求めます。このページを閉じるか再読み込みするまで有効です。
 the item's id or collection is too long to check against its document	アイテムの id またはコレクションが長すぎて、ドキュメントと照合できません
 The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	アイテム自身のドキュメントは読み込まれませんでした: {e}。代わりに RustGIS が読み込んだ内容です: 最初の 100 個の通常のプロパティ (長いテキストは切り詰め)。
@@ -4688,6 +4823,8 @@ The keys saved on this computer were forgotten; a login in this session keeps wo
 The kilometres' last two digits, as topographic maps print them: 43 for 543000.	キロメートルの下 2 桁。地形図の表記と同様です: 543000 は 43。
 The label goes where it fits best inside the polygon; if that is taken, where it goes without this, then elsewhere inside, or round a polygon its text doesn't fit.	ラベルはポリゴン内の最も適した場所に配置されます。そこが埋まっている場合は、この設定がない場合の場所、次にポリゴン内の別の場所、またはテキストが収まらないポリゴンの周囲に配置されます。
 The label starts at the point and runs square to the nearest line of the layer chosen below.	ラベルはポイントから始まり、下で選択したレイヤーの最も近いラインに垂直に伸びます。
+The last changes weren't restored: {reason}. Changes made after the last autosave weren't restored either. Do your last changes again.	最後の変更は復元されませんでした: {reason}。最後の自動保存以降の変更も復元されませんでした。最後の変更をやり直してください。
+The last changes weren't restored: {reason}. Do your last changes again.	最後の変更は復元されませんでした: {reason}。最後の変更をやり直してください。
 the latitude band must be a letter from C to X (not I or O)	緯度帯は C から X までの文字 (I と O を除く) である必要があります
 the layer Export Features was opened on is gone	「フィーチャのエクスポート」を開いたレイヤーがなくなりました
 The layer shows the step the time slider is at, and turns the slider on over the variable's dates.	レイヤーにはタイム スライダーの現在のステップが表示され、変数の日付範囲でスライダーがオンになります。
@@ -4695,6 +4832,7 @@ The layer's file couldn't be read: {error}	レイヤーのファイルを読み�
 The layer's fills	レイヤーの塗りつぶし
 the layer's projected system, else degrees	レイヤーの投影座標系。それ以外は度
 The layer's strokes	レイヤーのストローク
+The level every feature's outline draws at, over that level's fills	すべてのフィーチャのアウトラインを描画するレベル。そのレベルの塗りつぶしの上に描画されます
 The link doesn't say its STAC API: Find Items searches {api}	リンクに STAC API が示されていません: [アイテムを検索] は {api} を検索します
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	参照するプラグインの一覧です。空欄にすると RustGIS プラグイン レジストリを使用します。
 The log cut it short or took its secrets out: it would run only in part	ログで省略されたかシークレットが取り除かれています: 一部しか実行されません
@@ -4707,7 +4845,6 @@ the map has no layers	マップにレイヤーがありません
 The map has no line or polygon layer to be square to.	マップに、垂直にする対象のラインまたはポリゴン レイヤーがありません。
 the map has no PostGIS layer loaded for editing (Home › Add Data › Database…, Load for editing)	マップに編集用に読み込まれた PostGIS レイヤーがありません (ホーム › データの追加 › データベース…、編集用に読み込む)
 The map has no tile archive read from a file.	マップにファイルから読み込んだタイル アーカイブがありません。
-The map is drawn in this coordinate system; layers are projected on the fly.	マップはこの座標系で描画され、レイヤーはその場で投影されます。
 The map is tilted. Circle and box editing requires zero pitch.	マップが傾いています。円とボックスの編集には傾きがゼロである必要があります。
 the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was drawn offscreen	RustGIS でマップが画面に表示されていない (レイアウトまたはカタログが表示されている) ため、オフスクリーンで描画しました
 the map it was asked for isn't open	要求されたマップが開いていません
@@ -4729,6 +4866,7 @@ The model is ready to run.	モデルを実行する準備ができました。
 The model sent an empty reply; ask again, or try another model.	モデルから空の応答が返されました。もう一度質問するか、別のモデルをお試しください。
 The most cloud cover is a number from 0 to 100	最大雲量は 0 から 100 までの数値です
 The most threads a tool, a raster read or a map drawing uses: fewer keep cores free for other work.	ツール、ラスターの読み取り、マップ描画が使うスレッド数の上限です。少ないほど、他の作業にコアを残せます。
+The name is longer than {n} characters	名前が {n} 文字を超えています
 The National Map	The National Map
 The National Map…	The National Map…
 The newest {shown} of {count} entries	{count} 件中、新しい {shown} 件
@@ -4738,8 +4876,6 @@ the northing doesn't fall in the latitude band given	北距が指定された緯
 The notes are cut here: the release page has all of them.	リリース ノートはここで省略されています: すべての内容はリリース ページにあります。
 The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings.	エージェント ウィンドウの以前の自動承認設定は廃止され、エージェント ウィンドウは「プロジェクト フォルダー」で開始するようになりました。自動承認を使うには、アシスタントの設定の「エージェントのアクセス」で「フル アクセス」を選びます。
 The one waiting after it was left too	その後に待機していた 1 件も中止されました
-the open project has unsaved changes: save them before recovering other work	開いているプロジェクトに未保存の変更があります: 他の作業を復元する前に保存してください
-The open project has unsaved changes: save them, then recover this copy.	開いているプロジェクトに未保存の変更があります: 保存してから、このコピーを復元してください。
 The order by {sort} could not be checked: it is the API's own order	{sort} による順序を確認できませんでした: API 独自の順序です
 The original image grid result could not be displayed.	元画像のグリッドの結果を表示できませんでした。
 The page in colour, the title in light text and the map in a light card.	ページは色付き、タイトルは明るいテキスト、マップは明るいカード内に配置します。
@@ -4762,10 +4898,12 @@ The plugin {id} wasn't loaded (open Plugins › Plugin Manager to see it): {reas
 The plugin {id} wasn't loaded. Open Plugins › Plugin Manager to see it.	プラグイン {id} は読み込まれませんでした。「プラグイン › プラグイン マネージャー」を開いて確認してください。
 The plugins installed in this browser can't be read, so this change isn't remembered: fix or remove "plugins_web" in the browser's saved preferences.	このブラウザーにインストールされたプラグインを読み取れないため、この変更は保存されません: ブラウザーの保存済み設定の「plugins_web」を修正または削除してください。
 The plugins installed in this browser couldn't be read (they aren't a JSON list): none is loaded, and plugins installed or removed now aren't remembered.	このブラウザーにインストールされたプラグインを読み取れませんでした (JSON のリストではありません): どれも読み込まれず、今インストールまたは削除したプラグインも保存されません。
+The point scale changed for this run. The saved value is kept because this version can't read it.	ポイント縮尺はこの実行中のみ変更されました。このバージョンでは読み取れないため、保存済みの値は保持されます。
 The polygon layer doesn't draw at this scale. Zoom in or out until it draws, then draw.	このスケールではポリゴン レイヤーが描画されません。描画されるまでズームイン/ズームアウトしてから描画してください。
 The portal's OAuth app	ポータルの OAuth アプリ
 the preview	プレビュー
 The preview replaces the boundary; curved grid edges remain straight-edge approximations after projection. Saved/exported results are ordinary polygons.	プレビューは境界を置き換えます。曲がったグリッドの辺は、投影後も直線による近似のままです。保存またはエクスポートした結果は通常のポリゴンです。
+The project changed while restoring. Save it and try again.	復元中にプロジェクトが変更されました。保存してからもう一度お試しください。
 The project changed while this was open: check the changes, then answer again.	開いている間にプロジェクトが変更されました: 変更を確認してから、もう一度回答してください。
 The project downloads as this file, to the folder your browser saves downloads in.	プロジェクトはこのファイル名で、ブラウザーのダウンロード フォルダーにダウンロードされます。
 the project has no standalone tables	プロジェクトにスタンドアロン テーブルがありません
@@ -4793,27 +4931,36 @@ The reply stopped before completion; no actions were run.	応答が完了前に�
 The reply stopped early ({reason}).	回答が途中で停止しました（{reason}）。
 The request failed.	リクエストに失敗しました。
 The result wired into this output is added to the map under this name.	この出力に接続された結果は、この名前でマップに追加されます。
+The ring's, or a grid's lines', width.	リング、またはグリッドの線の幅。
 The room this class's labels keep free of other labels.	このクラスのラベルが他のラベルから空けておく余白。
 The same ground at every zoom.	どのズームでも地上の同じ範囲。
 The same size on the screen at every zoom.	どのズームでも画面上で同じサイズ。
 The sample tile changes the connection's origin. Use a concrete hostname to test with a saved login.	サンプル タイルにより接続のオリジンが変わります。保存されたログインでテストするには具体的なホスト名を使用してください。
+The saved area coordinates are invalid	保存されたエリアの座標が無効です
 The saved arrangements of publication layouts can't be read: they are left as they are, and arrangements saved now last only until the app closes.	出版用レイアウトの保存済み配置を読み取れません: そのまま残し、今保存した配置はアプリを閉じるまでしか保持されません。
 The saved favourite arrangement of publication layouts can't be used ({why}), so "classic" is used.	保存された出版用レイアウトのお気に入りの配置は使用できないため ({why})、「classic」を使用します。
+The saved formulas can't be read (damaged, or from a newer RustGIS), so they are kept as they are	保存した数式を読み取れない (破損しているか、新しいバージョンの RustGIS のもの) ため、そのまま保持されます
 The saved login could not be forgotten. The connection was not changed.	保存済みのログイン情報を削除できませんでした。接続は変更されていません。
 The saved login could not be used. Enter it again.	保存済みのログイン情報を使用できませんでした。もう一度入力してください。
 The saved login is unavailable. Enter it for this session.	保存済みのログイン情報を利用できません。このセッション用に入力してください。
 The saved login was forgotten; a login in this session keeps working.	保存済みのログイン情報を削除しました。このセッションでのログインは引き続き有効です。
 The saved password could not be used. Type a password to try again; check Remember on this computer to replace the saved password.	保存したパスワードを使用できませんでした。パスワードを入力して再試行してください。保存したパスワードを置き換えるには「このコンピューターに保存する」をオンにしてください。
+The saved point scale couldn't be read. Using Automatic.	保存したポイント縮尺を読み取れませんでした。自動を使用します。
+The saved point scale isn't supported by this version. Using Automatic.	保存したポイント縮尺はこのバージョンでは未対応です。自動を使用します。
 The saved S3 connection no longer matches this source.	保存された S3 接続はこのソースと一致しなくなりました。
 The saved sign-in changed. Select your account again.	保存されたサインイン情報が変更されました。アカウントを再度選択してください。
 The saved thread setting “{value}” isn't a number from 1 to 1024; RustGIS uses the default.	保存されたスレッド設定「{value}」は 1 から 1024 の数値ではないため、RustGIS は既定値を使用します。
+The saved whole-read memory cap couldn't be read. Using Automatic.	保存した全読み取りメモリ上限を読み取れませんでした。自動を使用します。
+The saved whole-read memory cap isn't supported by this version. Using Automatic.	保存した全読み取りメモリ上限はこのバージョンでは未対応です。自動を使用します。
 The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one	保存された国境設定 '{code}' はこのバージョンでは不明なため、新しく選ぶまで無視されます
 The saved worldview detail '{code}' isn't one this version knows; simplified borders are used	保存された国境の詳細度 '{code}' はこのバージョンでは不明なため、簡略化した国境を使用します
 The scale the layer's symbol and label sizes are set for. At other scales they grow and shrink with the map, as on paper.	レイヤーのシンボルとラベルのサイズの基準となる縮尺です。ほかの縮尺では、紙の地図と同じようにマップに合わせて拡大・縮小します。
+The scale the map zooms to when it goes to one point: a search result (a feature or a layer that is one point, or a typed coordinate), Zoom To Selection or Zoom To Layer on a single point, Zoom To in a feature's pop-up, or a place with no extent. Automatic shows the point's neighbourhood. Kept for the next start; not saved with a project.	マップが 1 点に移動するときのズーム縮尺です。対象は、検索結果 (1 点のフィーチャまたはレイヤー、入力した座標)、1 点に対する [選択範囲にズーム] や [レイヤーにズーム]、フィーチャのポップアップの [ズーム]、範囲を持たない場所です。自動では点の周辺が表示されます。次回の起動まで保持され、プロジェクトには保存されません。
 The script is in a window of its own.	スクリプトは専用ウィンドウにあります。
 The script, for the Script pane	スクリプト ウィンドウ用のスクリプト
 The search area has no point, line or polygon to search with	検索範囲に検索に使えるポイント、ライン、ポリゴンがありません
 The search area is still loading: search when it has finished	検索範囲はまだ読み込み中です: 完了してから検索してください
+The second map goes to a window of its own only in the desktop interface.	2 つ目のマップを独立したウィンドウに移すのはデスクトップ版のみです。
 the selected features	選択したフィーチャ
 The selected GeoPackage layer is no longer available; choose a layer	選択した GeoPackage レイヤーは利用できなくなりました。レイヤーを選択してください
 The selected layer is read in place. Points will go into a new layer instead.	選択したレイヤーはその場で読み込まれています。ポイントは代わりに新しいレイヤーに追加されます。
@@ -4834,6 +4981,8 @@ The service test requires a credential-free HTTP or HTTPS address at the connect
 The service test requires a valid web-service connection and login.	サービス テストには、有効な Web サービス接続とログインが必要です。
 The service's answer isn't UTF-8 text	サービスの応答は UTF-8 テキストではありません
 The session login could not be used. Enter it again.	セッションのログインを使用できませんでした。もう一度入力してください。
+The settings are busy: try again in a moment	設定は使用中です。しばらくしてからもう一度お試しください
+The settings could not be saved	設定を保存できませんでした
 The Shapefile's files download as one zip.	Shapefile のファイルは 1 つの zip としてダウンロードされます。
 The share of each cell covered by fields, for the zoomed-out view	縮小表示用の、各セルのうち圃場が占める割合
 The share of the colour a slope turned fully from the sun keeps, from 0 to 1	太陽から完全に背を向けた斜面が保つ色の割合 (0 から 1)
@@ -4845,6 +4994,7 @@ The sign-in is still kept in the app's settings folder, readable by your user ac
 The significance level is a number, such as 0.05	有意水準は数値で指定します (例: 0.05)
 The size of the menu, the panes and the text drawn in them.	メニュー、ペイン、およびそれらに描画される文字のサイズ。
 The slider's span, step and playback are on View › Time.	スライダーの期間、ステップ、再生は [表示] › [時間] にあります。
+The smallest size the label shrinks to.	ラベルが縮小する最小サイズ。
 The source changed. Preview the conversion again.	ソースが変更されました。変換を再度プレビューしてください。
 The start-up project {path} didn't open: {error}	起動時のプロジェクト {path} を開けませんでした: {error}
 The start-up project {path} isn't a RustGIS project file.	起動時のプロジェクト {path} は RustGIS のプロジェクト ファイルではありません。
@@ -4874,6 +5024,7 @@ The title over the map, the sources and the reference in boxes under it.	タイ�
 The token expired and was forgotten. Paste a new one.	トークンの有効期限が切れたため、削除しました。新しいトークンを貼り付けてください。
 The token expires on {date}.	トークンの有効期限は {date} です。
 The token is added to each request to this address as its token parameter. With no expiry it is used until the server refuses it.	トークンは、このアドレスへの各リクエストに token パラメーターとして追加されます。有効期限がない場合は、サーバーが拒否するまで使用されます。
+The token is kept until this page closes, not in the page's storage nor in the project, and sent only to NASA's Earthdata data servers.	トークンはこのページを閉じるまで保持され、ページのストレージにもプロジェクトにも保存されず、NASA の Earthdata データ サーバーにのみ送信されます。
 The token is renewed until you sign out.	トークンはサインアウトするまで更新されます。
 The token is renewed until {date}.	トークンは {date} まで更新されます。
 The token request couldn't be started.	トークン要求を開始できませんでした。
@@ -4885,6 +5036,7 @@ The tools run on this project: saved with it, and each can run again	このプ�
 The trend	トレンド
 The trend couldn't start: {error}	トレンド分析を開始できませんでした: {error}
 The trend finished after another project was opened, so it wasn't added	別のプロジェクトを開いた後にトレンド分析が完了したため、追加されませんでした
+The unsaved changes couldn't be read.	未保存の変更を読み取れませんでした。
 the UTM zone must be 1 to 60	UTM ゾーンは 1 から 60 である必要があります
 The value of 1 feature isn't listed: longer than {max} characters, with a line break or other control character, or too large	1 個のフィーチャの値は一覧に表示されません: {max} 文字より長い、改行などの制御文字を含む、または大きすぎます
 The values drawn smallest and largest: give two maps the same ones to share a scale	最小と最大で描画される値: 2 つのマップに同じ値を指定すると、スケールを共有できます
@@ -4899,16 +5051,20 @@ the web app	Web アプリ
 The web app always runs the latest release: reload the page to get it.	Web アプリは常に最新リリースで動作します。ページを再読み込みすると取得できます。
 The web app can't link to files on this computer: add the file again with Add Data.	Web アプリはこのコンピューター上のファイルにリンクできません: データの追加でファイルをもう一度追加してください。
 The whole log, as CSV or JSON Lines (.jsonl): it may name files and addresses, so look at it before sharing it	ログ全体 (CSV または JSON Lines (.jsonl)): ファイルやアドレスが含まれる場合があるため、共有する前に確認してください
+The whole-read memory cap changed for this run. The saved value is kept because this version can't read it.	全読み取りメモリ上限はこの実行中のみ変更されました。このバージョンでは読み取れないため、保存済みの値は保持されます。
 the window's screenshot didn't come back in time, so the map was drawn offscreen	ウィンドウのスクリーンショットが時間内に返されなかったため、オフスクリーンでマップを描画しました
 the window's screenshot didn't hold the map, so it was drawn offscreen	ウィンドウのスクリーンショットにマップが含まれていなかったため、オフスクリーンで描画しました
 The {n} waiting after it were left too	その後に待機していた {n} 件も中止されました
 Theme	テーマ
 Theme {name} loaded and kept at {path}	テーマ {name} を読み込み、{path} に保存しました
+there are no unsaved changes to restore	復元する未保存の変更はありません
 There is no expression defined.	式が定義されていません。
 There is no offline area '{name}'.	オフライン エリア「{name}」はありません。
 There is no touch interface to go back to: it is on phones.	戻る先のタッチ インターフェイスはありません: スマートフォン用です。
-there is no unsaved work to recover	復元する未保存の作業はありません
 Thermal	サーマル
+These changes can't be restored because {file} can't be opened.	{file} を開けないため、これらの変更を復元できません。
+These changes can't be restored because {file} was changed since.	{file} がその後変更されたため、これらの変更を復元できません。
+These changes need a newer version of RustGIS.	これらの変更には、新しいバージョンの RustGIS が必要です。
 These diagnostics help someone find what went wrong: this RustGIS and computer, the bugs met, the last commands as a script that runs them again, and Messages. Logins and secrets RustGIS recognises are taken out, but not every password can be told from other text, and file paths and layer names stay. Read them first, and delete anything you don't want to share: Copy and Report on GitHub use the text as you leave it.	この診断情報は、問題の原因を突き止める手がかりになります: この RustGIS とコンピューター、発生したバグ、直近のコマンド (再実行できるスクリプトとして)、メッセージ。RustGIS が認識したログイン情報やシークレットは除去されますが、すべてのパスワードを他のテキストと区別できるわけではなく、ファイル パスとレイヤー名は残ります。先に内容を確認し、共有したくないものは削除してください: [コピー] と [GitHub で報告] は、残したとおりのテキストを使用します。
 These layers share no numeric field.	これらのレイヤーには共通の数値フィールドがありません。
 Thesis figure, full page (160 × 225 mm)	学位論文の図、1 ページ (160 × 225 mm)
@@ -4956,6 +5112,7 @@ This image is too large for a marker: at most about 1.5 MiB	この画像はマ�
 This image is unavailable. Choose another image or No image.	この画像は使用できません。別の画像または [画像なし] を選択してください。
 This is an ordinary polygon. To edit it as an exact shape, right-click it and choose Convert to Shape…; otherwise use Edit Vertices.	これは通常のポリゴンです。正確な図形として編集するには、右クリックして「図形に変換…」を選択してください。それ以外の場合は「頂点の編集」を使用してください。
 This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	このアイテムには読み込むための自身のアドレスがないため、RustGIS が読み込んだ内容を表示しています: 最初の 100 個の通常のプロパティ (長いテキストは切り詰め)。
+This item has no band {names}	この項目にはバンド {names} がありません
 This item is from a local or private network, whose files Bands and Index don't read yet	このアイテムはローカルまたはプライベート ネットワークのもので、そのファイルはまだ [バンド] と [指数] で読み込めません
 This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	このアイテム自身のアドレスが長すぎて読み込めないため (2,000 文字超)、RustGIS が読み込んだ内容を表示しています: 最初の 100 個の通常のプロパティ (長いテキストは切り詰め)。
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	このレイヤーには、ファイルにまだない編集があります。[ソースに公開] でファイルに書き込みます。
@@ -4985,6 +5142,8 @@ This service layer isn't recorded: its tile discovery crossed origins, and a tas
 This step	このステップ
 This step names no tool to show.	このステップには表示するツールが指定されていません。
 This value cannot be shown as a list. Edit its JSON below.	この値は一覧として表示できません。下の JSON を編集してください。
+This version of RustGIS can't check {file} to restore these changes.	このバージョンの RustGIS では {file} を確認できないため、これらの変更を復元できません。
+This version of RustGIS can't check {file}, so your changes up to the last autosave will open as a separate copy.	このバージョンの RustGIS では {file} を確認できないため、最後の自動保存までの変更は別のコピーとして開きます。
 Threads	スレッド
 Thumbnail	サムネイル
 Tick length	目盛りの長さ
@@ -4997,6 +5156,7 @@ Tile layer has changed; search again	タイル レイヤーが変更されまし
 Tile layer not found	タイル レイヤーが見つかりません
 Tile Layer Properties	タイル レイヤーのプロパティ
 Tile Layers	タイル レイヤー
+tile zoom range	タイルのズーム範囲
 Tiles	タイル
 Tiles of {size} px	{size} px のタイル
 Tilt Map	マップの傾斜
@@ -5173,6 +5333,7 @@ UNKNOWN TOOL	不明なツール
 Unload the GeoLibre tools and stop loading them when RustGIS starts.	GeoLibre ツールをアンロードし、RustGIS の起動時に読み込まないようにします。
 Unsaved changes	未保存の変更
 Unsplit Line	ラインの分割を解除
+Unsplit Lines	ラインの分割解除
 Unsupervised classes (k-means)	教師なし分類 (k-means)
 Unsupervised classes (k-means).	教師なし分類 (k-means)。
 Unsupported shortcut file version.	サポートされていないショートカット ファイルのバージョンです。
@@ -5181,6 +5342,7 @@ Untitled	無題
 Untitled model	無題のモデル
 Up	上へ
 Up a level	1 つ上の階層へ
+Up to 16 surface edits can wait: let one finish or press Cancel.	サーフェスの編集は最大 16 件まで待機できます。1 件が完了するのを待つか、[キャンセル] を押してください。
 up to {bound}	{bound} まで
 Up to {n} points are compared: the oldest one was taken off.	最大 {n} 地点まで比較されます: 最も古い地点を外しました。
 Up to {n} spectral reads can wait: let one finish or press Cancel.	待機できるスペクトルの読み取りは最大 {n} 件です: いずれかが終わるのを待つか、「キャンセル」を押してください。
@@ -5218,6 +5380,7 @@ Use image filename	画像のファイル名を使用
 Use layers instead	代わりにレイヤーを使用
 Use Load All Features to preview the match count.	一致件数をプレビューするには「すべてのフィーチャを読み込む」を使用してください。
 Use System	システム設定を使用
+Use the file's coordinate system. The layer will contain only features whose bounds meet this box.	ファイルの座標系を使用します。レイヤーには、範囲がこのボックスと交わるフィーチャのみが含まれます。
 Use the File's Credit	ファイルのクレジットを使用
 Use the form instead	代わりにフォームを使用
 Use the Layer's Strokes	レイヤーのストロークを使用
@@ -5363,6 +5526,9 @@ When a coordinate system's most accurate datum transformation needs a grid RustG
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use when this is off: to stop using them, delete the datum-grids folder in RustGIS's app data and start RustGIS again (grids installed for PROJ are still used).	座標系の最も高精度な測地系変換に RustGIS にないグリッドが必要な場合、PROJ のグリッド サーバー (cdn.proj.org) からダウンロードします。オフにしても、ダウンロード済みのグリッドは引き続き使用されます: 使用をやめるには、RustGIS のアプリ データ内の datum-grids フォルダーを削除して RustGIS を再起動してください (PROJ 用にインストールされたグリッドは引き続き使用されます)。
 When a file holds several layers, choose the ones to add instead of adding them all.	ファイルに複数のレイヤーがある場合、すべて追加せず、追加するレイヤーを選択します。
 When its place is taken, the label tries the other places round the point, corners first.	その場所が使われている場合、ラベルはポイントの周囲の他の場所を角から順に試します。
+When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	ラベルが元のサイズでどこにも収まらないときは、最大 3 段階小さいサイズで、この値まで、すべての位置を試し直します。手動で移動したラベル、すべてのラベルを表示するクラス、線に直角なラベル、ガイドがある場合のガイドに沿ったラベルには適用されません。
+When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	ラベルが元のサイズでどこにも収まらないときは、最大 3 段階小さいサイズで、この値まで、すべての位置を試し直します。手動で移動したラベル、角度式で回転したラベル、すべてのラベルを表示するクラス、曲線またはガイドがある場合のガイドに沿ったラベルには適用されません。
+When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	ラベルが 1 行ではどこにも収まらないときは、同じ位置で、スペースで区切って 2 行にして試します。1 語のラベル、すでに改行されたテキスト、手動で移動したラベル、角度式で回転したラベル、すべてのラベルを表示するクラス、曲線またはガイドがある場合のガイドに沿ったラベルには適用されません。
 When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand, or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	ラベルが 1 行ではどこにも収まらないとき、スペースで区切った 2 行のテキストで同じ位置を試します。1 単語、すでに改行されたテキスト、手動で移動したラベル、すべてのラベルを表示するクラスには適用されません。線に直角なラベルや、ガイドが見つかりそれに沿って配置するラベルにも適用されません。
 WHERE	WHERE
 Where	条件
@@ -5391,6 +5557,8 @@ Whitebox and GeoLibre tools	Whitebox と GeoLibre のツール
 Who the data is from, shown in the map's credits	データの提供元。マップのクレジットに表示されます
 Whole map	マップ全体
 Whole shape	形状全体
+whole-read cap	全読み取り上限
+Whole-Read Memory	全読み取りメモリ
 Whose borders the sample countries and the basemap outline show.	サンプルの国データとベースマップの輪郭線にどの国の見解による国境を表示するか。
 Wide (±1 step)	広い (±1 ステップ)
 Widen each line by a number field, such as a stream's order, keeping its colours	河川の次数などの数値フィールドに応じて各ラインの幅を広げ、色はそのまま保ちます
@@ -5410,6 +5578,7 @@ With a plan you have	ご利用中のプランで
 With an API key, billed by use	API キーで (従量課金)
 With no period, a cube is added over its last full calendar year.	期間を指定しない場合、キューブは直近の完全な暦年分が追加されます。
 With the field	フィールドに合わせる
+With the fills	塗りつぶしと同時に
 With the line	ラインに合わせる
 Withdrawn	取り下げ済み
 WKT column	WKT 列
@@ -5446,17 +5615,19 @@ Worldview	国境
 Wrap at	折り返し文字
 Wrap length	折り返しの長さ
 Wrap to the box	ボックスに合わせて折り返す
+Write a formula over band names, for example (nir - red) / (nir + red). Use + - * / ( ) and numbers.	バンド名を使った数式を記述します。例: (nir - red) / (nir + red)。+ - * / ( ) と数値が使えます。
 Write a plugin	プラグインを作成
 Write a turn of the view about its centre as an animated GIF or PNG frames.	ビューの中心周りの回転をアニメーション GIF または PNG フレームとして書き出します。
 Write no file	ファイルを書き出さない
 Write the mosaic to a GeoTIFF too	モザイクを GeoTIFF にも書き出す
+Write the number of points on each cluster.	各クラスターの点の数を書き込みます。
 Writes a separate two-vertex line for each consecutive vertex pair of a line layer.	ライン レイヤーの連続する頂点のペアごとに、2 頂点の個別のラインを書き出します。
 Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	各フィーチャを、可能な範囲でジオメトリを有効にして書き込みます: リングを閉じ、重複する頂点や縮退した部分を削除し、自己交差、重なり合うパート、シェルの外側にあるホールを選択したルールで解決します ([Shells Minus Holes] は重なり合うパートを結合し、[Even-Odd] は奇数個のリングの内側にある部分を残します)。ホールも含めどこかに欠落した座標や有限でない座標があるフィーチャ、または修復後に使用可能なポイントが残らない、ポリゴンでは面積が残らないフィーチャは、ジオメトリなしで書き込まれます。チェックするには複雑すぎるその他のフィーチャや修復に失敗したフィーチャは、変更せずに書き込まれます。各フィーチャで修復した内容を報告します。
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	レイヤーが Web Mercator やその他の世界図法 (Robinson、Plate Carrée など) 以外の投影座標系で保持されている場合はレイヤー自身の座標で、それ以外は経度/緯度で、フィーチャごとに軸に平行な外接矩形を 1 つ書き出します。面積がゼロのエンベロープはスキップされます。
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	Sen の傾き、検定の Z 値と p 値、およびトレンドが有意な箇所の傾きを出力します。
+Writes the contour lines of a raster band, or contour polygons: the bands between two levels, with the lower and upper value of each. Lines and bands come from the same marching squares on the cell centres, so a band's edges are the lines. Squares with a cell with no value are left out.	ラスター バンドの等高線、または等高線ポリゴン (2 つのレベルの間のバンドと、各バンドの下限値と上限値) を書き出します。ラインとバンドは、セルの中心に対する同じマーチング スクエア法から得られるため、バンドの端はラインと一致します。値のないセルを含む正方形は除外されます。
 Writes the features with invalid geometry, such as self-intersecting or unclosed rings, holes outside their shell or overlapping parts, and says what is wrong with each.	自己交差するリングや閉じていないリング、外殻の外にある穴、重なる部分など、無効なジオメトリを持つフィーチャを書き出し、それぞれの問題点を報告します。
 Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.	標高モデルのテクスチャ (Leland Brown のテクスチャ シェーディング、分数ラプラシアン) を書き出します: あらゆるスケールで尾根を明るく谷を暗くし、光源の方向はなく、0–1 に引き伸ばします。
-writing the copy failed unexpectedly	コピーの書き込みが予期せず失敗しました
 X (mm)	X (mm)
 X / Longitude	X / 経度
 X column	X 列
@@ -5477,11 +5648,13 @@ You're using your ChatGPT plan	ChatGPT プランを使用しています
 Your account's email address	アカウントのメール アドレス
 Your browser may reserve some shortcuts.	ブラウザーが一部のショートカットを予約している場合があります。
 Your changes will be lost if you don't save them.	保存しないと変更は失われます。
+Your last changes are missing. Do them again.	最後の変更が失われています。やり直してください。
 Your own server, or another address	独自のサーバー、または別のアドレス
 Your skills are kept in the skills folder of the app's settings folder. Shared skills (~/.agents/skills) are off until you turn them on.	ユーザーのスキルはアプリの設定フォルダー内の skills フォルダーに保存されます。共有スキル (~/.agents/skills) はオンにするまでオフです。
 Yours	ユーザー
 YYYY-MM-DD	YYYY-MM-DD
 YYYY-MM-DD, for time layers	YYYY-MM-DD (時系列レイヤー用)
+Z Factor	Z 係数
 Z factor	Z 係数
 Zarr	Zarr
 Zarr URL is required	Zarr URL は必須です
@@ -5505,6 +5678,7 @@ Zoom in · finish a sketch	ズームイン · スケッチを終了
 Zoom Out	ズームアウト
 Zoom out	ズームアウト
 Zoom out from the centre of the map.	マップの中心からズームアウトします。
+Zoom range	ズーム範囲
 Zoom To	ズーム
 Zoom To\nLayer	レイヤーに\nズーム
 Zoom to a box (Explore)	ボックスにズーム（マップ操作）
