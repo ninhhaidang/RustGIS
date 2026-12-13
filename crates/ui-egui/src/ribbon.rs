@@ -4221,6 +4221,7 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
         worldview_menu(app, ui);
     });
     group(ui, "Start-up", |ui| start_project_menu(app, ui));
+    group(ui, "Zoom", |ui| point_scale_menu(app, ui));
     group(ui, "Datum Grids", |ui| {
         col(ui, |ui| {
             let mut on = app.ui.download_grids;
@@ -4312,6 +4313,54 @@ fn threads_menu(app: &mut RustGisApp, ui: &mut Ui) {
                 ui.close();
             }
         }
+    });
+}
+
+/// The scale the map goes to when it goes to one point (#2894).
+fn point_scale_menu(app: &mut RustGisApp, ui: &mut Ui) {
+    let setting = app.session.point_scale();
+    let label = format!("{}\n{}", tl!("Point Scale"), setting.map_or_else(|| tl!("Automatic").to_string(), |s| scale_label(Some(s))));
+    let tip = "The scale the map zooms to when it goes to one point: a search result (a feature or a layer that is one point, or a typed coordinate), Zoom To Selection or Zoom To Layer on a single point, Zoom To in a feature's pop-up, or a place with no extent. Automatic shows the point's neighbourhood. Kept for the next start; not saved with a project.";
+    big_form_menu(ui, app, "settings", &label, tip, move |ui, app| {
+        let draft = ui.scope_id().with("point scale");
+        // Sets the scale (`null`: Automatic); an answer that is an error is said, and the menu stays.
+        let set = |ui: &mut Ui, app: &mut RustGisApp, scale: Value| match app.run("ui.pointScale", json!({"scale": scale})) {
+            Ok(_) => {
+                ui.data_mut(|data| data.remove::<String>(draft));
+                ui.close();
+                true
+            }
+            Err(e) => {
+                app.session.notify(e, true);
+                false
+            }
+        };
+        if ui.add(egui::Button::selectable(setting.is_none(), tl!("Automatic"))).clicked() && set(ui, app, Value::Null) {
+            return;
+        }
+        for s in [500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0] {
+            if ui.add(egui::Button::selectable(setting == Some(s), scale_label(Some(s)))).clicked() && set(ui, app, json!(s)) {
+                return;
+            }
+        }
+        let mut text = ui.data(|data| data.get_temp::<String>(draft)).unwrap_or_default();
+        let mut enter = false;
+        ui.horizontal(|ui| {
+            let label = ui.label(tl!("Custom scale"));
+            let edit = ui.add(egui::TextEdit::singleline(&mut text).hint_text("1:1,000").desired_width(90.0)).labelled_by(label.id);
+            enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+        if ui.button(tl!("Apply")).clicked() || enter {
+            match crate::chrome::parse_scale(&text) {
+                Some(s) => {
+                    if set(ui, app, json!(s)) {
+                        return;
+                    }
+                }
+                None => app.session.notify(crate::i18n::fmt("'{text}' isn't a scale: type one such as 1:12,345", &[("text", &text)]), true),
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(draft, text));
     });
 }
 

@@ -986,7 +986,7 @@ fn sep(ui: &mut Ui, t: &Tokens) {
 /// `2.5m`, or larger than life as `2:1` (#902). None unless it's a plain number of at least 1: no
 /// exponents, and commas or apostrophes only between groups of three digits (`1:2,5m` is a typo,
 /// not 25 million).
-fn parse_scale(text: &str) -> Option<f64> {
+pub(crate) fn parse_scale(text: &str) -> Option<f64> {
     let t: String = text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
     if let Some(up) = t.strip_suffix(":1").or_else(|| t.strip_suffix("/1")).filter(|u| !u.contains([':', '/'])) {
         // Times life size, as the status bar writes it: a dot is a decimal point (`1.5:1`), commas

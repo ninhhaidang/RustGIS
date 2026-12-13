@@ -96,6 +96,7 @@ mod plugindialog;
 mod pluginpanel;
 mod pluginstart;
 mod pluginsui;
+mod pointscaleui;
 mod popupmedia;
 mod portalsui;
 mod problemreport;
@@ -2401,6 +2402,7 @@ impl RustGisApp {
         // After the language, so a notice about the saved value is in it.
         threadsui::load(&mut self);
         readbudgetui::load(&mut self, readbudgetui::OnMissing::Keep);
+        pointscaleui::load(&mut self);
         // A stored value that is neither `auto` nor a known worldview means `auto`; `china`, as
         // earlier versions saved it, is China's view. One this version doesn't know (from a newer
         // RustGIS) is said, and stays saved until another is chosen.
@@ -3779,6 +3781,7 @@ impl RustGisApp {
                     self.datum_grids_changed();
                 }
                 rustgis_engine::READ_BUDGET_KEY => readbudgetui::load(self, readbudgetui::OnMissing::Reset),
+                pointscaleui::PREF => pointscaleui::load(self),
                 "sharp_tiles" => {
                     self.ui.sharp_tiles = load(self, key).is_none_or(|v| v != "off");
                     self.sharp_tiles_changed();
@@ -5489,6 +5492,7 @@ impl RustGisApp {
             "ui.autosave" => return autosave::command(self, p),
             "ui.threads" => return threadsui::command(self, p),
             "ui.readBudget" => return readbudgetui::command(self, p),
+            "ui.pointScale" => return pointscaleui::command(self, p),
             // Adds a file as a drop or Add Data does: one holding several layers asks which (#934).
             "ui.addFile" => {
                 let path = p.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).ok_or("path is required")?;

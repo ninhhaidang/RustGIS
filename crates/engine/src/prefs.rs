@@ -3,6 +3,15 @@
 //! `--use-saved-secrets` / `use_saved_secrets`.
 
 use crate::{READ_BUDGET_KEY, READ_BUDGET_VERSION};
+
+/// Settings › Zoom › Point Scale: `v1:auto` or `v1:` and a scale's denominator.
+pub const POINT_SCALE_KEY: &str = "point_zoom_scale";
+/// The form of [`POINT_SCALE_KEY`] this version writes; another is a newer RustGIS's.
+pub const POINT_SCALE_VERSION: &str = "v1:";
+
+/// Keys whose text starts with their version: a write finding another version's stored, with the
+/// file locked, leaves it as it is.
+const VERSIONED: &[(&str, &str)] = &[(READ_BUDGET_KEY, READ_BUDGET_VERSION), (POINT_SCALE_KEY, POINT_SCALE_VERSION)];
 use rustgis_data::secrets::{Reporting, SecretStore};
 use serde_json::{Map, Value};
 use std::io::{Read, Write};
@@ -163,6 +172,7 @@ pub const DROPPED_WHEN_OVERTAKEN: &[&str] = &[
     "ask_file_layers",
     "download_datum_grids",
     "sharp_tiles",
+    POINT_SCALE_KEY,
     READ_BUDGET_KEY,
 ];
 
@@ -515,9 +525,13 @@ fn update_file_raw(
         path,
         key,
         |held| {
-            // Every desktop write checks the cap's version with the file still locked.
+            // Every desktop write checks a versioned key's version with the file still locked.
             let stored = held.flatten().and_then(Value::as_str);
-            if key == READ_BUDGET_KEY && stored.is_some_and(|text| !text.starts_with(READ_BUDGET_VERSION)) {
+            let version = VERSIONED.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+            if let (Some(version), Some(text)) = (version, stored)
+                // The point scale's reader takes its value with spaces around it, so this does too.
+                && !(if key == POINT_SCALE_KEY { text.trim_start() } else { text }).starts_with(version)
+            {
                 return Err(Updated::Newer);
             }
             let next = value(held);
@@ -1409,6 +1423,28 @@ mod tests {
         let (results, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
         assert!(!left && matches!(results.as_slice(), [Retried::Failed(e)] if e.contains("newer RustGIS")), "{results:?}");
         assert_eq!(read_at(&path).unwrap()[READ_BUDGET_KEY], "v2:adaptive");
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A point scale a newer RustGIS saved is never written over, checked with the file locked;
+    /// this version's is replaced.
+    #[test]
+    fn a_newer_point_scale_is_kept() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-point-scale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        std::fs::write(&path, r#"{"point_zoom_scale":"v1:1000"}"#).unwrap();
+        assert_eq!(write_in(&path, POINT_SCALE_KEY, "v1:500").unwrap(), Updated::Saved(None));
+        assert_eq!(read_at(&path).unwrap()[POINT_SCALE_KEY], "v1:500");
+        // Spaces around this version's value (edited by hand), which the setting reads: replaced.
+        std::fs::write(&path, r#"{"point_zoom_scale":" v1:2500 "}"#).unwrap();
+        assert_eq!(write_in(&path, POINT_SCALE_KEY, "v1:500").unwrap(), Updated::Saved(None));
+        assert_eq!(read_at(&path).unwrap()[POINT_SCALE_KEY], "v1:500");
+        let newer = r#"{"point_zoom_scale":"v2:1000;snap"}"#;
+        std::fs::write(&path, newer).unwrap();
+        assert_eq!(write_in(&path, POINT_SCALE_KEY, "v1:500").unwrap(), Updated::Newer);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
         forget_values(&path);
         std::fs::remove_dir_all(dir).unwrap();
     }

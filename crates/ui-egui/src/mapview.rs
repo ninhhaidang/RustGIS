@@ -5385,7 +5385,12 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         let extent =
             app.session.map().layer(id).and_then(|l| l.dataset.features.rows().position(|f| f.id() == fid).map(|row| l.rows_extent([row])));
         if let Some(e) = extent.filter(|e| !e.is_empty()) {
-            app.session.zoom_to(&e);
+            // One point goes to the point scale, as Zoom To Selection takes it.
+            if e.width() == 0.0 && e.height() == 0.0 {
+                app.session.zoom_to_point(e.center(), &e);
+            } else {
+                app.session.zoom_to(&e);
+            }
         }
     }
     if let (true, Some(id)) = (profile, spectral) {

@@ -180,6 +180,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::new("ui.pane.workflows"),
     UiCommand::new("ui.paneSet"),
     UiCommand::new("ui.pluginForm"),
+    UiCommand::new("ui.pointScale"),
     UiCommand::new("ui.presentationPicture"),
     UiCommand::new("ui.presentationVideo"),
     UiCommand::new("ui.previewShapeConversion"),

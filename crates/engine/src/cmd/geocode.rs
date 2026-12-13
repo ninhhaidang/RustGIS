@@ -31,12 +31,20 @@ pub fn place_json(p: &Place) -> Value {
 
 /// Zooms to a place: its extent, or around its point.
 pub fn go_to_place(s: &mut Session, p: &Place) {
-    let e = match p.bbox {
+    match p.bbox {
         // A city's extent, not a country's whole territory with its islands: no wider than 40°.
-        Some([w, south, e, n]) if e > w && n > south && e - w < 40.0 && n - south < 40.0 => Extent::new(w, south, e, n),
-        _ => Extent::new(p.lon - 0.01, p.lat - 0.01, p.lon + 0.01, p.lat + 0.01),
-    };
-    s.zoom_to(&e);
+        Some([w, south, e, n]) if e > w && n > south && e - w < 40.0 && n - south < 40.0 => {
+            s.zoom_to(&Extent::new(w, south, e, n));
+        }
+        // No extent: a point, at the point scale when there is one.
+        None => {
+            s.zoom_to_point(Coord::new(p.lon, p.lat), &Extent::new(p.lon - 0.01, p.lat - 0.01, p.lon + 0.01, p.lat + 0.01));
+        }
+        // An extent too wide (or not one): around its point, as before; it isn't a point.
+        Some(_) => {
+            s.zoom_to(&Extent::new(p.lon - 0.01, p.lat - 0.01, p.lon + 0.01, p.lat + 0.01));
+        }
+    }
 }
 
 fn find_place(s: &mut Session, p: &Value) -> CmdResult {

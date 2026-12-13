@@ -71,7 +71,7 @@ pub fn commands() -> Vec<C> {
         .when(need_layer),
         C::new("select.zoomTo", "Zoom To Selection", "Home › Selection", |s, _| {
             let ids: Vec<u32> = s.map().layers.iter().filter(|l| !l.selection.is_empty()).map(|l| l.id).collect();
-            if s.zoom_to_layers(&ids, rustgis_map::ExtentOf::Selected).is_none() {
+            if s.zoom_to_layers_at_point_scale(&ids, rustgis_map::ExtentOf::Selected).is_none() {
                 return Err("nothing with a shape is selected".into());
             }
             Ok(Value::Null)
