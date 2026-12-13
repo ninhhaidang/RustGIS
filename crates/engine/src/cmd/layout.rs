@@ -15,8 +15,8 @@ use rustgis_map::layout::{
     MAX_LINE_SPACING, MAX_SCALE_BEFORE_ZERO, MAX_SCALE_DECIMALS, MAX_SCALE_DIVISION_VALUE, MAX_SCALE_DIVISIONS, MAX_SCALE_SUBDIVISIONS,
     MAX_SECTIONS, MAX_TICK_MM, MAX_UNIT_LABEL_CHARS, MIN_ELEMENT_MM, MIN_LINE_SPACING, MIN_SCALE_DIVISION_VALUE, MapSeries, Orientation,
     PAGES, SCALE_BAR_TEXT_PT, ScaleBarFit, ScaleBarStyle, ScaleLabelPosition, ScaleUnits, Section, SectionLine, Shadow, TABLE_TEXT_PT,
-    TEXT_HALO_PT, TEXT_OUTLINE_PT, TEXT_OUTLINE_WIDTH, TextAlign, TextCase, TextFill, TextHalo, TextOutline, TextVAlign, TickSide,
-    UnitLabelPosition, fit_scale, line_angle, line_at_angle, line_length,
+    TEXT_HALO_PT, TEXT_HATCH_SPACING, TEXT_HATCH_WIDTH, TEXT_OUTLINE_PT, TEXT_OUTLINE_WIDTH, TextAlign, TextCase, TextFill, TextHalo,
+    TextHatch, TextOutline, TextVAlign, TickSide, UnitLabelPosition, fit_scale, line_angle, line_at_angle, line_length,
 };
 use rustgis_map::report::StatKind;
 use rustgis_map::symbology::{Dash, MAX_DASH_STEP, MAX_DASH_STEPS};
@@ -257,7 +257,7 @@ pub fn commands() -> Vec<C> {
                 r##""ticks"?: 2..21 (colorbar: labelled values, ends included), "##,
                 r##""tickSide"?: "below"|"above"|"right"|"left" (colorbar), "##,
                 r##""reverse"?: bool (colorbar: high values first), "##,
-                r##""fill"?: "#RRGGBBAA" (rectangle, ellipse, circle, northArrow; text, dynamicText: "solid" (its color, the default) | "none" (its outline alone, which it then needs) | null (solid); scaleBar: the alternating bar's light divisions, default white; profile: under its curve, default #D8C8A8, null for none; extentIndicator: inside its outline, null for none; refused for other kinds), "##,
+                r##""fill"?: "#RRGGBBAA" (rectangle, ellipse, circle, northArrow; text, dynamicText: "solid" (its color, the default) | "none" (its outline alone, which it then needs) | {"hatch": {"angle"?: degrees counter-clockwise from the baseline, default 0, "spacing"?: 0.1–20 pt, "width"?: 0.05–5 pt}} (lines in its color inside the letters, spacing and width 0.9 and 0.35 pt at 30 pt and in step with its size until set, each kept when left out and null for its default; a spacing under the width is refused) | "hatch" (a level one) | null (solid); scaleBar: the alternating bar's light divisions, default white; profile: under its curve, default #D8C8A8, null for none; extentIndicator: inside its outline, null for none; refused for other kinds), "##,
                 r##""width"?: outline width in points of 1/96 inch (rectangle, ellipse, circle; 0 for none) or line width in those points (line, grid; section, 0.1 to 20, default 1.5), "##,
                 r##""radius"?: mm, 0 to 50 (rectangle: rounded corners), "##,
                 r##""dash"?: [points, …] (line, arrow, section, and a rectangle's, ellipse's or circle's outline: dash, gap, … in turn, as layer.lineStrokes takes it, at most 8, each 0 to 500; an arrow's heads stay solid; [] or null for solid; refused, null too, for other kinds), "##,
@@ -395,7 +395,7 @@ pub fn commands() -> Vec<C> {
                 r##""reverse"?: (colorbar), "##,
                 r##""style"?: (northArrow, scaleBar), "##,
                 r##""fill"?, "##,
-                r##""outline"? (northArrow, rectangle, ellipse, and a scaleBar's fill; a text's as in layout.addElement, an outline's keys not given keeping theirs and null taking it away, "fill": null making it solid; refused for other elements; for a rectangle or ellipse, color sets it when outline is not given; a scaleBar's fill is the alternating bar's light divisions), "##,
+                r##""outline"? (northArrow, rectangle, ellipse, and a scaleBar's fill; a text's as in layout.addElement, an outline's keys not given keeping theirs and null taking it away, "fill": null making it solid, a hatch's keys not given keeping a hatched text's own; refused for other elements; for a rectangle or ellipse, color sets it when outline is not given; a scaleBar's fill is the alternating bar's light divisions), "##,
                 r##""radius"?: mm (rectangle: rounded corners), "##,
                 r##""width"?: points (1/96 inch; rectangle, ellipse, line), "##,
                 r##""dash"?: [points, …]|[]|null (line, rectangle, ellipse, as in layout.addElement; [] or null makes it solid; refused, null too, for other elements), "##,

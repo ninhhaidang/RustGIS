@@ -623,7 +623,12 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     // A text's outline and fill, checked before anything changes; a new outline takes the
     // text's colour, the new one when it is given too.
     let new_outline_fill = match kind_now {
-        Some(ElementKind::Text { outline, fill, color, .. }) => Some(text_outline_fill(p, (*outline, *fill), col.unwrap_or(*color))?),
+        Some(ElementKind::Text { outline, fill, color, size, .. }) => {
+            // At the size it will have: a hatch's lines are checked against their spacing there.
+            let fonts = rustgis_map::graphics::FONT_SIZE;
+            let size = f(p, "size").map_or(*size, |v| v.clamp(*fonts.start(), *fonts.end()));
+            Some(text_outline_fill(p, (*outline, *fill), (col.unwrap_or(*color), size))?)
+        }
         _ => None,
     };
     // A legend's font, checked before anything changes.
@@ -931,6 +936,13 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             !rustgis_map::layout::text_shows(*color, *fill, *outline) && rustgis_map::layout::text_shows(col.unwrap_or(*color), f, o)
         }
         ElementKind::ScaleBar { color, .. } => col.is_some_and(|c| c.a() > 0) && color.a() == 0,
+        _ => false,
+    };
+    // A text's outline reaching further past its letters can take their ink off the page (#3459):
+    // measured then, not on a colour alone, which the pane gives at each step of a pick.
+    let reach = |o: Option<rustgis_map::layout::TextOutline>| o.filter(|o| o.color.a() > 0).map_or(0.0, |o| o.in_range().width);
+    let outline_reaches = match (&e.kind, new_outline_fill) {
+        (ElementKind::Text { outline, .. }, Some((o, _))) => reach(o) > reach(*outline),
         _ => false,
     };
     let num = |k: &str, lo: f64, hi: f64| f(p, k).map(|v| v.clamp(lo, hi));
@@ -1398,7 +1410,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         || (is_legend && ["titleBold", "titleColor", "titleSizeFactor"].iter().any(|k| p.get(*k).is_some()))
     {
         say_text_fit(s, li, id, true);
-    } else if given(&["x", "y", "rotation", "valign", "outline"]) || p.get("anchor").is_some() {
+    } else if given(&["x", "y", "rotation", "valign"]) || p.get("anchor").is_some() || outline_reaches {
         // A move, a turn or a block alignment changes no line a text breaks into, but can take its
         // ink past the page's edge (#2703); a scale bar's labels move with it (#2581). An anchor,
         // given or taken away with `null`, moves where the page draws it (#3925). A text's wider

@@ -231,9 +231,33 @@ fn elements(
                     s.push_str("</g>\n");
                 }
                 // Its outline (#3459): the text's own stroke, over its fill or alone, as a PDF writes
-                // it, its width in points as the size is.
-                let mut painted =
-                    if fill.kept() == TextFill::Solid || outline.is_none() { paint("fill", *color) } else { r#" fill="none""#.to_string() };
+                // it, its width in points as the size is. Hatched letters are filled with a
+                // pattern of lines in the text's colour, at its angle, spacing and width.
+                let mut painted = match fill.kept() {
+                    TextFill::Hatch(hatch) => {
+                        let (spacing, width) = hatch.drawn(*size);
+                        let mm = |pt: f64| pt * 1.33 / PT_PER_MM;
+                        let (spacing, width) = (mm(spacing), mm(width));
+                        // A band `width` tall in each tile `spacing` tall, turned to the angle
+                        // (counter-clockwise, as SVG's `rotate` turns clockwise on a page whose y runs
+                        // down).
+                        let _ = writeln!(
+                            s,
+                            r#"<defs><pattern id="hatch-{}" patternUnits="userSpaceOnUse" width="{}" height="{}" patternTransform="rotate({})"><rect y="{}" width="{}" height="{}"{}/></pattern></defs>"#,
+                            e.id,
+                            num(spacing),
+                            num(spacing),
+                            num(-hatch.angle),
+                            num((spacing - width) / 2.0),
+                            num(spacing),
+                            num(width),
+                            paint("fill", *color)
+                        );
+                        format!(r#" fill="url(#hatch-{})""#, e.id)
+                    }
+                    TextFill::None if outline.is_some() => r#" fill="none""#.to_string(),
+                    _ => paint("fill", *color),
+                };
                 if let Some(o) = outline.map(|o| o.in_range()) {
                     let _ = write!(
                         painted,

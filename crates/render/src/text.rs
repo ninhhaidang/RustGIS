@@ -1408,15 +1408,31 @@ fn glyph_runs(
             halo: None,
             decorative: false,
             outline: None,
+            hatch: None,
         });
     }
     runs
 }
 
-/// Draws `text` as [`styled_at`] does, its letters filled in `color` unless `fill` is false, with
-/// `outline` (its colour, and its width in pixels) along their edges, centred on them and
-/// round-joined (#3459). On a recording it is kept as the text's one run, the outline its stroke.
-/// An outline of no width, or one that isn't a number, is none: the text is drawn filled.
+/// How a text's letters are filled (#3459): in its colour, not at all, or with lines in its
+/// colour (their angle, spacing and width in pixels; the slant the glyphs' own).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LetterFill {
+    Solid,
+    None,
+    Hatch(crate::vector::GlyphHatch),
+}
+
+/// Draws `text` as [`styled_at`] does, its letters filled in `color` as `fill` says (#3459): in
+/// it, not at all, or hatched with lines in it inside them; with `outline` (its colour, and its
+/// width in pixels) along their edges, centred on them and round-joined. On a recording it is kept
+/// as the text's one run, the outline its stroke and the hatch its lines. An outline of no width,
+/// or one that isn't a number, is none, as is a hatch that isn't drawn
+/// ([`crate::vector::GlyphRun::drawn_hatch`]): the text is then drawn filled.
+///
+/// Without an outline the letters are filled even when `fill` is none, so they never vanish
+/// unsaid. No layout reaches that: the commands refuse `"fill": "none"` without an outline, and
+/// [`rustgis_map::layout::Layout::clamp`] fills such letters again as a file is read.
 #[expect(clippy::too_many_arguments, reason = "the text's place, size, face and spacing, and its paint")]
 pub fn styled_outlined_at(
     pm: &mut Canvas,
@@ -1424,21 +1440,38 @@ pub fn styled_outlined_at(
     left: f32,
     cy: f32,
     px: f32,
-    (color, fill): (Rgba, bool),
+    (color, fill): (Rgba, LetterFill),
     face: Face,
     spacing: f32,
     outline: Option<(Rgba, f32)>,
 ) {
-    let Some((ink, width)) = outline.filter(|(_, w)| w.is_finite() && *w > 0.0) else {
+    let outline = outline.filter(|(_, w)| w.is_finite() && *w > 0.0);
+    let hatch = match fill {
+        LetterFill::Hatch(h) if [h.angle, h.spacing, h.width].iter().all(|v| v.is_finite()) && h.spacing > 0.0 && h.width > 0.0 => Some(h),
+        _ => None,
+    };
+    if outline.is_none() && hatch.is_none() {
         styled_at(pm, text, left, cy, px, color, face, spacing);
         return;
-    };
+    }
+    // Filled unless hatched, or without a fill round an outline.
+    let solid = hatch.is_none() && (fill != LetterFill::None || outline.is_none());
     if pm.is_recording() {
-        let line = tiny_skia::Color::from_rgba8(ink.r(), ink.g(), ink.b(), ink.a());
-        pm.outlined(crate::vector::GlyphOutline { color: line, width, fill }, |c| styled_at(c, text, left, cy, px, color, face, spacing));
+        let draw = |c: &mut Canvas| styled_at(c, text, left, cy, px, color, face, spacing);
+        let hatched = |c: &mut Canvas| match hatch {
+            Some(h) => c.hatched(h, draw),
+            None => draw(c),
+        };
+        match outline {
+            Some((ink, width)) => {
+                let line = tiny_skia::Color::from_rgba8(ink.r(), ink.g(), ink.b(), ink.a());
+                pm.outlined(crate::vector::GlyphOutline { color: line, width, fill: solid }, hatched);
+            }
+            None => hatched(pm),
+        }
         return;
     }
-    if fill {
+    if solid {
         styled_at(pm, text, left, cy, px, color, face, spacing);
     }
     if !(left.is_finite() && cy.is_finite() && px.is_finite() && spacing.is_finite()) || px <= 0.0 {
@@ -1448,22 +1481,35 @@ pub fn styled_outlined_at(
     let sf = f.as_scaled(em(f, px));
     let base = cy + (sf.ascent() + sf.descent()) / 2.0;
     let (glyphs, _, missing) = shape(text, px, f, sans_beside(f, face));
-    if !fill {
+    if !solid {
         // Said once: `styled_at` says it for filled letters.
         crate::approximations::missing_glyphs(missing);
     }
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(ink.r(), ink.g(), ink.b(), ink.a());
-    paint.anti_alias = true;
-    let stroke = tiny_skia::Stroke {
-        width,
-        line_join: tiny_skia::LineJoin::Round,
-        line_cap: tiny_skia::LineCap::Round,
-        ..tiny_skia::Stroke::default()
+    let paint_of = |c: Rgba| {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
+        paint.anti_alias = true;
+        paint
     };
     for run in glyph_runs(&glyphs, (left, base), px, spacing, color, |gf| leans(face, f, slanted, gf)) {
-        if let Some(path) = run.outline() {
-            pm.stroke_path(&path, &paint, &stroke, run.transform, None);
+        let Some(path) = run.outline() else { continue };
+        // The lines level however the run leans, as a recording keeps them.
+        let size = (pm.width(), pm.height());
+        let lean = |h| crate::vector::GlyphHatch { slant: run.transform.kx, ..h };
+        match hatch.map(|h| crate::vector::hatch_pixels(&path, lean(h), &paint_of(color), run.transform, size)) {
+            Some(Some((x, y, pic))) => pm.draw_pixmap(x, y, pic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None),
+            // Lines that can't be drawn: the letters filled, never left blank.
+            Some(None) => pm.fill_path(&path, &paint_of(color), tiny_skia::FillRule::Winding, run.transform, None),
+            None => {}
+        }
+        if let Some((ink, width)) = outline {
+            let stroke = tiny_skia::Stroke {
+                width,
+                line_join: tiny_skia::LineJoin::Round,
+                line_cap: tiny_skia::LineCap::Round,
+                ..tiny_skia::Stroke::default()
+            };
+            pm.stroke_path(&path, &paint_of(ink), &stroke, run.transform, None);
         }
     }
 }

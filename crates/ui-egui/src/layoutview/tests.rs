@@ -2334,7 +2334,8 @@ fn a_text_takes_an_outline_in_the_format_pane() {
         _ => panic!("a text"),
     };
     let ink = look(&h).2;
-    assert!(h.query_by_label("Outline width").is_none() && h.query_by_label("Fill").is_none());
+    // Without an outline its Fill is still offered, for a hatch (#3459).
+    assert!(h.query_by_label("Outline width").is_none() && h.query_by_label("Fill").is_some());
     h.get_by_label("Outline").click();
     h.run_steps(3);
     assert_eq!(look(&h).0, Some(TextOutline::new(ink, 0.5)));
@@ -2350,6 +2351,59 @@ fn a_text_takes_an_outline_in_the_format_pane() {
     assert_eq!((look(&h).0, look(&h).1), (None, TextFill::Solid));
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(look(&h).1, TextFill::None);
+}
+
+/// A text's letters are hatched from the Format pane (#3459), without an outline: its angle,
+/// spacing and width rows show once it is, and taking an outline away keeps the hatch.
+#[test]
+fn a_text_takes_a_hatch_in_the_format_pane() {
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, TextFill, TextHatch};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Text", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let text = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Text { .. })).unwrap().id;
+    app.layout.selected = Some(text);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let fill = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(text).unwrap().kind {
+        ElementKind::Text { fill, .. } => *fill,
+        _ => panic!("a text"),
+    };
+    assert!(h.query_by_label("Hatch spacing").is_none());
+    h.get_by_label("Fill").click();
+    h.run_steps(3);
+    // Letters with neither a fill nor an outline wouldn't show: None isn't offered.
+    assert!(h.query_by_label("None").is_none());
+    h.get_by_label("Hatch").click();
+    h.run_steps(3);
+    assert_eq!(fill(&h), TextFill::Hatch(TextHatch::default()));
+    for row in ["Hatch angle", "Hatch spacing", "Hatch width"] {
+        assert!(h.query_by_label(row).is_some(), "{row}");
+    }
+    // An outline on and off again leaves the letters hatched.
+    h.get_by_label("Outline").click();
+    h.run_steps(3);
+    h.get_by_label("Outline").click();
+    h.run_steps(3);
+    assert_eq!(fill(&h), TextFill::Hatch(TextHatch::default()));
+    // An angle past the row's range, as a command may set it, isn't rewritten by showing it.
+    h.state_mut().run("layout.update", json!({"element": text, "fill": {"hatch": {"angle": 179.95}}})).unwrap();
+    let steps = h.state().session.undo_depth();
+    h.run_steps(5);
+    assert_eq!(fill(&h), TextFill::Hatch(TextHatch { angle: 179.95, ..TextHatch::default() }));
+    assert_eq!(h.state().session.undo_depth(), steps);
 }
 
 /// A scale bar's details are set in the Format pane through layout.update, each one undo step.

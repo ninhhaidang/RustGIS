@@ -146,9 +146,12 @@ fn a_bad_outline_or_fill_is_refused() {
         (json!({"outline": {"width": 5.5}}), "a text's outline width is 0.1 to 5 points"),
         (json!({"outline": {"width": "thin"}}), "a text's outline width is 0.1 to 5 points"),
         (json!({"outline": {"dash": [1, 2]}}), "a text's outline takes a color and a width, not \"dash\""),
-        (json!({"fill": "hatch"}), "a text's fill is \"solid\" or \"none\""),
-        (json!({"fill": "#ff0000"}), "a text's fill is \"solid\" or \"none\""),
-        (json!({"fill": false}), "a text's fill is \"solid\" or \"none\""),
+        (
+            json!({"fill": "crosshatch"}),
+            "a text's fill is \"solid\", \"none\", \"hatch\" or {\"hatch\": {\"angle\", \"spacing\", \"width\"}}",
+        ),
+        (json!({"fill": "#ff0000"}), "a text's fill is \"solid\", \"none\", \"hatch\" or {\"hatch\": {\"angle\", \"spacing\", \"width\"}}"),
+        (json!({"fill": false}), "a text's fill is \"solid\", \"none\", \"hatch\" or {\"hatch\": {\"angle\", \"spacing\", \"width\"}}"),
     ] {
         let mut add = bad.clone();
         add["kind"] = json!("text");
@@ -285,6 +288,17 @@ fn a_wide_outline_past_the_page_is_said() {
     assert_eq!(n, 0, "the letters alone stay on the page");
     let id = out["element"].as_u64().unwrap();
     assert_eq!(said(&mut s, "layout.update", json!({"element": id, "outline": {"color": "#000000", "width": 5}})).1, 1);
+    // Already off: another colour, as the pane gives at each step of a pick, or a narrower outline,
+    // reaches no further and says nothing again; a clear one shown again does.
+    for (outline, n) in [
+        (json!({"color": "#B91C1C"}), 0),
+        (json!({"width": 4}), 0),
+        (json!({"color": "#B91C1C00"}), 0),
+        (json!({"color": "#B91C1C"}), 1),
+        (json!({"width": 5}), 1),
+    ] {
+        assert_eq!(said(&mut s, "layout.update", json!({"element": id, "outline": outline})).1, n, "{outline}");
+    }
     let mut outlined = edge;
     outlined["outline"] = json!({"color": "#000000", "width": 5});
     assert_eq!(said(&mut s, "layout.addElement", outlined).1, 1);

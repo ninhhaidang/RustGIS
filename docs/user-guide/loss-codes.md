@@ -724,6 +724,21 @@ built-in arrow is vectors, so it never says it.
 
 **What to do:** Where a sharp arrow matters, use the built-in arrow, or, in a PNG, make the arrow's box smaller so its picture isn't enlarged.
 
+### `approximated.text-hatch` { #approximated.text-hatch }
+
+Letters hatched with lines were drawn filled instead, as a line of text would take more than 50 000 lines at the hatch's spacing.
+
+**Where you see it:** a PNG or PDF export, or the layout view, of a layout text whose fill is a
+hatch (`"fill": {"hatch": ...}`), when one line of it is so long and large, at so close a spacing,
+that its lines would pass 50 000; for example eighty 100-point capitals hatched upright 0.1 points
+apart. One notice is given for each drawing or export, however many texts it fills. The letters
+are filled in the text's colour, so they don't vanish. A layout's SVG export fills the text with a
+pattern of lines, drawn at any spacing, so it never says it. A PDF's hatched texts count toward the
+size of the page's drawing, so a page too large to write as vectors is drawn as a picture, as other
+such pages are.
+
+**What to do:** Hatch the text with a wider spacing, make its letters smaller, or break it into shorter lines.
+
 ## Assumed
 
 Assumed means RustGIS had to guess something the data did not say, so the result may be wrong if the guess is.

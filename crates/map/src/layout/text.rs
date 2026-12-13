@@ -487,6 +487,68 @@ pub(super) fn de_text_outline<'de, D: serde::Deserializer<'de>>(d: D) -> Result<
     Ok(Some(TextOutline { color: color.unwrap_or(Rgba::rgb(0, 0, 0)), width, color_unread: color.is_none() }))
 }
 
+/// The spacings a layout text's hatch may have between its lines' centres, in points (#3459).
+pub const TEXT_HATCH_SPACING: std::ops::RangeInclusive<f64> = 0.1..=20.0;
+
+/// The widths a layout text's hatch lines may have, in points (#3459).
+pub const TEXT_HATCH_WIDTH: std::ops::RangeInclusive<f64> = 0.05..=5.0;
+
+/// Parallel lines in a layout text's colour inside each of its letters (#3459), as a copper plate
+/// shades engraved capitals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct TextHatch {
+    /// Degrees from the baseline, counter-clockwise: 0 is level, 45 rises to the right. Kept in
+    /// 0 to 180, the lines being the same either way round.
+    pub angle: f64,
+    /// Points between the lines' centres; unset, 0.9 at 30 points and in step with the text's size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<f64>,
+    /// The lines' width in points; unset, 0.35 at 30 points and in step with the text's size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+}
+
+impl TextHatch {
+    /// The spacing and width drawn at `size` points, each the set one or the one in step with the
+    /// size, in range; the spacing never under the width, which would fill the letters.
+    pub fn drawn(self, size: f64) -> (f64, f64) {
+        let pick = |set: Option<f64>, at30: f64, range: &std::ops::RangeInclusive<f64>| {
+            set.filter(|v| v.is_finite()).unwrap_or(at30 * size / 30.0).clamp(*range.start(), *range.end())
+        };
+        let width = pick(self.width, 0.35, &TEXT_HATCH_WIDTH);
+        (pick(self.spacing, 0.9, &TEXT_HATCH_SPACING).max(width), width)
+    }
+
+    /// This hatch as a file may give it, made good for a text of `size` points: an angle that
+    /// isn't a number level, any other turned into 0 to 180; a spacing or width that isn't a
+    /// number unset, any other brought into range; and a spacing under the width raised to it.
+    pub fn in_range(self, size: f64) -> TextHatch {
+        let angle = if self.angle.is_finite() { TextHatch::turned(self.angle) } else { 0.0 };
+        let kept = |v: Option<f64>, range: &std::ops::RangeInclusive<f64>| {
+            v.filter(|v| v.is_finite()).map(|v| v.clamp(*range.start(), *range.end()))
+        };
+        let hatch = TextHatch { angle, spacing: kept(self.spacing, &TEXT_HATCH_SPACING), width: kept(self.width, &TEXT_HATCH_WIDTH) };
+        let (spacing, width) = hatch.drawn(size);
+        // `drawn` raised a spacing under the width: kept so, as it is drawn.
+        let under = hatch.spacing.unwrap_or(0.9 * size / 30.0).clamp(*TEXT_HATCH_SPACING.start(), *TEXT_HATCH_SPACING.end()) < width;
+        TextHatch { spacing: if under { Some(spacing) } else { hatch.spacing }, ..hatch }
+    }
+
+    /// The angle `degrees` (a number) any way round, turned into 0 to 180: 180 itself, as a tiny
+    /// negative one rounds to, is 0.
+    pub fn turned(degrees: f64) -> f64 {
+        let a = degrees.rem_euclid(180.0);
+        if a >= 180.0 { 0.0 } else { a }
+    }
+
+    /// A hatch as a file holds it: what can't be read is marked so [`Layout::clamp`] repairs and
+    /// counts it (an angle that isn't a number as NaN, a spacing or width as `Some(NaN)`).
+    fn read(values: &serde_json::Map<String, serde_json::Value>) -> TextHatch {
+        let number = |k: &str| values.get(k).filter(|v| !v.is_null()).map(|v| v.as_f64().unwrap_or(f64::NAN));
+        TextHatch { angle: number("angle").unwrap_or(0.0), spacing: number("spacing"), width: number("width") }
+    }
+}
+
 /// Whether a layout text of `color`, filled as `fill`, with `outline` puts anything on the page:
 /// its letters' ink when they are filled, or an outline round them that shows.
 pub fn text_shows(color: Rgba, fill: TextFill, outline: Option<TextOutline>) -> bool {
@@ -498,25 +560,28 @@ pub fn text_shows(color: Rgba, fill: TextFill, outline: Option<TextOutline>) -> 
 /// `Invalid` is what a file's unknown name or wrong kind of value is read as; it is never kept:
 /// [`Layout::clamp`] sends it to the default and counts the element, and a save writes the
 /// default's name for it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TextFill {
     /// The text's colour.
     #[default]
     Solid,
     /// Nothing: only the outline shows.
     None,
+    /// Lines in the text's colour inside the letters.
+    Hatch(TextHatch),
     /// A value read from a file that is not a name; repaired to the default on load.
     #[doc(hidden)]
     Invalid,
 }
 
 impl TextFill {
-    pub const ALL: [TextFill; 2] = [TextFill::Solid, TextFill::None];
+    pub const ALL: [TextFill; 3] = [TextFill::Solid, TextFill::None, TextFill::Hatch(TextHatch { angle: 0.0, spacing: None, width: None })];
 
     pub fn code(self) -> &'static str {
         match self {
             TextFill::Solid | TextFill::Invalid => "solid",
             TextFill::None => "none",
+            TextFill::Hatch(_) => "hatch",
         }
     }
 
@@ -524,10 +589,12 @@ impl TextFill {
         match self {
             TextFill::Solid | TextFill::Invalid => "Solid",
             TextFill::None => "None",
+            TextFill::Hatch(_) => "Hatch",
         }
     }
 
-    /// `solid` or `none` in any case, trimmed.
+    /// `solid`, `none` or `hatch` (a level hatch in step with the text's size) in any case,
+    /// trimmed.
     pub fn from_name(s: &str) -> Option<TextFill> {
         let s = s.trim();
         TextFill::ALL.into_iter().find(|v| v.code().eq_ignore_ascii_case(s))
@@ -540,19 +607,37 @@ impl TextFill {
 }
 
 impl Serialize for TextFill {
+    /// A name, or a hatch as `{"hatch": {"angle", "spacing", "width"}}`.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.kept().code())
+        match self {
+            TextFill::Hatch(h) => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("hatch", h)?;
+                map.end()
+            }
+            f => serializer.serialize_str(f.kept().code()),
+        }
     }
 }
 
 impl<'de> Deserialize<'de> for TextFill {
-    /// A name as [`TextFill::from_name`] reads it; null as the default; anything else as
-    /// `Invalid`, so the read never fails and `Layout::clamp` repairs and counts it.
+    /// A name as [`TextFill::from_name`] reads it; null as the default; `{"hatch": {...}}` as a
+    /// hatch, read as far as it can be; anything else as `Invalid`, so the read never fails and
+    /// `Layout::clamp` repairs and counts it.
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<TextFill, D::Error> {
         let v: Option<serde_json::Value> = Deserialize::deserialize(d)?;
         Ok(match v {
             None | Some(serde_json::Value::Null) => TextFill::default(),
             Some(serde_json::Value::String(s)) => TextFill::from_name(&s).unwrap_or(TextFill::Invalid),
+            Some(serde_json::Value::Object(o)) => match (o.len(), o.get("hatch")) {
+                // A key a hatch doesn't have makes it `Invalid`, repaired and counted, not dropped unsaid.
+                (1, Some(serde_json::Value::Object(h))) if h.keys().all(|k| matches!(k.as_str(), "angle" | "spacing" | "width")) => {
+                    TextFill::Hatch(TextHatch::read(h))
+                }
+                (1, Some(serde_json::Value::Null)) => TextFill::Hatch(TextHatch::default()),
+                _ => TextFill::Invalid,
+            },
             Some(_) => TextFill::Invalid,
         })
     }

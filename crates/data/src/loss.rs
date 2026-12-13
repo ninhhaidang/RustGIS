@@ -425,6 +425,12 @@ loss_codes! {
         "A layout north arrow's own SVG was drawn as a picture of 256 to 700 pixels on its longer side, not as vectors: a PDF or SVG export records the picture, and a page that enlarges it, such as a large arrow in a high-resolution PNG, draws it softer than the built-in vector arrow.",
         "Where a sharp arrow matters, use the built-in arrow, or, in a PNG, make the arrow's box smaller so its picture isn't enlarged.",
     ),
+    ApproximatedTextHatch => (
+        "approximated.text-hatch",
+        Approximated,
+        "Letters hatched with lines were drawn filled instead, as a line of text would take more than 50 000 lines at the hatch's spacing.",
+        "Hatch the text with a wider spacing, make its letters smaller, or break it into shorter lines.",
+    ),
     ApproximatedDatum => (
         "approximated.datum",
         Approximated,

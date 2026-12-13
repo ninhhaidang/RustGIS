@@ -1125,6 +1125,20 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   the text's own stroke, so they stay text too. In a PDF set in outlines, letters without a fill are
   only that path. SVG keeps the outline as the `<text>`'s stroke. A
   project with an outlined or unfilled text needs this release or a later one to open.
+  **Fill** can also be **Hatch**, with or without an outline: fine parallel lines in the text's
+  colour inside each letter, as old maps engraved their titles. **Hatch angle** turns the lines
+  counter-clockwise from the baseline (0, level, to start with), **Hatch spacing** sets the
+  points between them and **Hatch width** their width: 0.9 and 0.35 points at 30 points to start
+  with, in step with the text's size until you set them. A spacing under the width would fill the
+  letters, so it is refused, naming the smallest spacing. From a command,
+  `"fill": {"hatch": {"angle": 45, "spacing": 0.9, "width": 0.35}}` (each key kept when left out,
+  `null` for its default) or `"fill": "hatch"`. A PDF keeps the letters as text, invisible, made
+  the clip the lines are drawn in, so they can still be searched and copied; in a PDF set in
+  outlines the lines are clipped to the letters' outlines, which aren't text. SVG fills the `<text>`
+  with a `<pattern>` of the lines. In a PNG or PDF, a line of text that would take more than 50 000
+  lines (very large letters at the closest spacing) is drawn filled instead, and said as the loss
+  [`approximated.text-hatch`](loss-codes.md#approximated.text-hatch). A project with a hatched text
+  needs this release or a later one to open.
   **Vertical alignment** puts a text's block of lines at the **Top** of its box (the default, as
   texts always were), in its **Middle**, or at its **Bottom**, its last line on the box's lower
   edge: a caption under a picture, a note at a panel's foot. A block taller than its box is drawn

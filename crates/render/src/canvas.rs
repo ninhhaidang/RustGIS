@@ -47,6 +47,8 @@ struct Recording {
     halo: Option<f32>,
     /// The glyphs kept are outlined so ([`Canvas::outlined`]).
     outline: Option<vector::GlyphOutline>,
+    /// The glyphs kept are hatched so ([`Canvas::hatched`]).
+    hatch: Option<vector::GlyphHatch>,
     decorative: bool,
     /// How far past the canvas a picture kept of one thing is cut ([`Canvas::keep_past`]).
     past: Pad,
@@ -136,6 +138,7 @@ impl Canvas {
                 layer: false,
                 halo: None,
                 outline: None,
+                hatch: None,
                 decorative: false,
                 past: Pad::default(),
             })),
@@ -443,10 +446,13 @@ impl Canvas {
     /// records.
     pub fn glyphs(&mut self, mut run: GlyphRun) {
         self.keep(|r| {
+            // Level however the run leans: its own shear, before this canvas places it.
+            let lean = run.transform.kx;
             run.transform = r.ts.pre_concat(run.transform);
             run.halo = run.halo.or(r.halo);
             // A halo's copy keeps none: see `GlyphRun::drawn_outline`.
             run.outline = run.outline.or(r.outline);
+            run.hatch = run.hatch.or(r.hatch.map(|h| vector::GlyphHatch { slant: lean, ..h }));
             run.decorative |= r.decorative;
             r.drawing.glyphs(run);
         });
@@ -502,6 +508,17 @@ impl Canvas {
         f(self);
         if let (Some(r), Some(old)) = (&mut self.rec, old) {
             r.outline = old;
+        }
+    }
+
+    /// Draws with `f`, the glyphs it keeps hatched as `hatch` says (#3459), so a PDF writes the
+    /// lines clipped to the text. Only a recording keeps hatches so; a canvas that draws pixels
+    /// runs `f`, and its caller draws the lines itself.
+    pub fn hatched(&mut self, hatch: vector::GlyphHatch, f: impl FnOnce(&mut Canvas)) {
+        let old = self.rec.as_mut().map(|r| r.hatch.replace(hatch));
+        f(self);
+        if let (Some(r), Some(old)) = (&mut self.rec, old) {
+            r.hatch = old;
         }
     }
 
@@ -841,6 +858,7 @@ mod tests {
             halo: None,
             decorative: false,
             outline: None,
+            hatch: None,
         };
         for width in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             let mut c = Canvas::recording(40, 20).unwrap();

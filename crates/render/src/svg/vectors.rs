@@ -245,7 +245,24 @@ fn glyphs(out: &mut String, defs: &mut Defs, run: &GlyphRun) {
         ),
         None => stroke,
     };
-    let fill = if run.filled() { paint("fill", run.color) } else { r#" fill="none""#.to_string() };
+    // A hatch (#3459): its lines in the run's colour, clipped to the glyphs' outlines, under the
+    // glyphs (unfilled, so their outline and label stay); not read, the glyphs being. One whose
+    // lines can't be made is a fill, so the letters never vanish.
+    let hatch = run.drawn_hatch().and_then(|h| run.outline().and_then(|p| GlyphRun::hatch_lines(&p, h).map(|l| (h, p, l))));
+    let filled = run.filled() || (run.drawn_hatch().is_some() && hatch.is_none());
+    let fill = if filled { paint("fill", run.color) } else { r#" fill="none""#.to_string() };
+    if let Some((h, path, lines)) = hatch {
+        let id = defs.id("hatch");
+        let _ = writeln!(
+            out,
+            r#"<g aria-hidden="true"{}><clipPath id="{id}"><path d="{}"/></clipPath><path d="{}" fill="none"{} stroke-width="{}" clip-path="url(#{id})"/></g>"#,
+            transform_attr(run.transform),
+            path_data(&path),
+            path_data(&lines),
+            paint("stroke", run.color),
+            trimmed(h.stroke_width(), 4)
+        );
+    }
     // The halo's copy is decoration: hidden from screen readers, which read the label once (as a
     // PDF marks it an artifact).
     let label = if run.halo.is_some() || run.decorative {
@@ -465,6 +482,7 @@ mod tests {
             halo: None,
             decorative: false,
             outline: None,
+            hatch: None,
         });
         let mut pic = tiny_skia::Pixmap::new(2, 2).unwrap();
         pic.fill(Color::from_rgba8(0, 128, 0, 255));
@@ -520,6 +538,7 @@ mod tests {
             halo,
             decorative: false,
             outline: None,
+            hatch: None,
         };
         d.glyphs(run(Color::WHITE, Some(2.0)));
         d.glyphs(run(Color::BLACK, None));
@@ -553,6 +572,7 @@ mod tests {
             halo: None,
             decorative: false,
             outline: Some(crate::vector::GlyphOutline { color: Color::from_rgba8(255, 0, 0, 255), width: 1.5, fill }),
+            hatch: None,
         };
         let width = format!(r#"stroke-width="{}""#, trimmed(1.5 / (10.0 / upm), 4));
         for (fill, painted) in [(true, r##"fill="#000000""##), (false, r#"fill="none""#)] {
@@ -568,6 +588,40 @@ mod tests {
                 "{group}"
             );
         }
+    }
+
+    /// A hatched run (#3459) is its lines in its colour, clipped to its glyphs' outlines and hidden
+    /// from a reader, then its glyphs unfilled, keeping their label.
+    #[test]
+    fn a_hatched_run_is_lines_clipped_to_its_glyphs() {
+        let font = crate::text::label_font().unwrap();
+        let svg_of = |spacing: f32| {
+            let mut d = Drawing::new(40.0, 40.0);
+            d.glyphs(GlyphRun {
+                font,
+                size: 20.0,
+                color: Color::from_rgba8(0, 0, 255, 255),
+                transform: Transform::from_translate(5.0, 30.0),
+                glyphs: vec![Glyph { id: ab_glyph::Font::glyph_id(font, 'H'), x: 0.0, ch: 'H' }],
+                halo: None,
+                decorative: false,
+                outline: None,
+                hatch: Some(crate::vector::GlyphHatch { angle: 0.0, spacing, width: 0.5, slant: 0.0 }),
+            });
+            let (_, _, list) = d.finish();
+            let (mut svg, mut defs) = (String::new(), Defs::default());
+            items(&mut svg, &mut defs, &list).unwrap();
+            svg
+        };
+        let svg = svg_of(2.0);
+        let groups: Vec<&str> = svg.lines().filter(|l| l.starts_with("<g ")).collect();
+        let [lines, glyphs] = groups.as_slice() else { panic!("{svg}") };
+        assert!(lines.starts_with(r#"<g aria-hidden="true" transform="matrix(1 0 0 1 5 30)"><clipPath id="hatch1">"#), "{lines}");
+        assert!(lines.contains(r##"stroke="#0000ff" stroke-width="0.5" clip-path="url(#hatch1)""##), "{lines}");
+        assert!(glyphs.starts_with(r#"<g aria-label="H""#) && glyphs.contains(r#"fill="none""#), "{glyphs}");
+        // Lines too close to make: the glyphs filled instead, never left blank.
+        let close = svg_of(1e-4);
+        assert!(!close.contains("<clipPath") && close.contains(r##"fill="#0000ff""##) && !close.contains(r#"fill="none""#), "{close}");
     }
 
     /// A blended map layer over another, each in a layer (#1815), blends with the one beneath in

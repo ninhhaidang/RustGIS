@@ -799,7 +799,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let wrap = text_wrap(p)?.unwrap_or(false);
             let (valign, line_spacing, case) = text_block_settings(p, (TextVAlign::Top, LINE_SPACING, TextCase::None))?;
             let ink = color(p, "color", Rgba::rgb(0x1F, 0x29, 0x37))?;
-            let (outline, fill) = text_outline_fill(p, (None, TextFill::Solid), ink)?;
+            let (outline, fill) = text_outline_fill(p, (None, TextFill::Solid), (ink, size))?;
             let k = ElementKind::Text {
                 text,
                 size,

@@ -457,8 +457,15 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     if !pdf {
         return png.ok_or_else(|| "nothing to draw".to_string());
     }
-    let (bytes, outlined) =
-        crate::cmd::exports::held_to(download, |limit| rustgis_render::pdf::write_with_within(&pages, &saved.name, options, limit))?;
+    // What the writer itself draws otherwise (a hatch too close to draw, filled): said as the
+    // pages' drawing says it.
+    let (written, said) = rustgis_render::shadows_said(|| {
+        crate::cmd::exports::held_to(download, |limit| rustgis_render::pdf::write_with_within(&pages, &saved.name, options, limit))
+    });
+    let (bytes, outlined) = written?;
+    for w in crate::cmd::share::shadow_warnings("The layout", said) {
+        s.say_warning(w);
+    }
     outlined_notice(s, &outlined);
     Ok(bytes)
 }

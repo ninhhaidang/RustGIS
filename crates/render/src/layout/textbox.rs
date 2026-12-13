@@ -218,6 +218,7 @@ pub(super) fn draw_turned_box(pm: &mut Canvas, r: Rect, degrees: f32, area: Rect
 ///
 /// A halo that shows ([`TextHalo::drawn`]) is drawn behind every line before any line's text,
 /// so none covers the line above it. Each line's outline is drawn with its letters (#3459).
+/// Letters without a fill are filled when there is no outline ([`text::styled_outlined_at`]).
 #[expect(clippy::too_many_arguments, reason = "the box, the words and their look, and the page's scale")]
 pub(super) fn text_block(pm: &mut Canvas, r: Rect, s: &str, size: f32, color: Rgba, look: TextLook, style: TextStyle, ppp: f64) {
     let px = size.clamp(2.0, 400.0) * 1.33 * ppp as f32;
@@ -251,7 +252,21 @@ pub(super) fn text_block(pm: &mut Canvas, r: Rect, s: &str, size: f32, color: Rg
     }
     // The outline's width is in points, as the size is.
     let outline = look.outline.map(|o| (o.color, look.outline_width() * 1.33 * ppp as f32));
-    let fill = look.fill.kept() == TextFill::Solid;
+    // A hatch's angle in radians, its spacing and width in pixels: points, as the size is.
+    let fill = match look.fill.kept() {
+        TextFill::Solid | TextFill::Invalid => text::LetterFill::Solid,
+        TextFill::None => text::LetterFill::None,
+        TextFill::Hatch(h) => {
+            let (spacing, width) = h.drawn(f64::from(size));
+            let pixels = |v: f64| (v * 1.33 * ppp) as f32;
+            text::LetterFill::Hatch(crate::vector::GlyphHatch {
+                angle: h.angle.to_radians() as f32,
+                spacing: pixels(spacing),
+                width: pixels(width),
+                slant: 0.0,
+            })
+        }
+    };
     for (line, left, y) in placed {
         text::styled_outlined_at(pm, line, left, y, px, (color, fill), style.face, spacing, outline);
     }

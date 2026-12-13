@@ -1130,10 +1130,15 @@ impl Layout {
                     let ink = *color;
                     *outline = outline
                         .map(|o| TextOutline { color: if o.color_unread { ink } else { o.color }, color_unread: false, ..o }.in_range());
-                    // Letters with neither a fill nor an outline wouldn't show: filled again.
-                    *fill = if outline.is_some() { fill.kept() } else { TextFill::Solid };
                     *line_spacing = line_spacing_in_range(*line_spacing);
                     *size = finite_or(*size, 12.0).clamp(*crate::graphics::FONT_SIZE.start(), *crate::graphics::FONT_SIZE.end());
+                    // Letters with neither a fill nor an outline wouldn't show: filled again. A
+                    // hatch made good for the size (#3459).
+                    *fill = match fill.kept() {
+                        TextFill::None if outline.is_none() => TextFill::Solid,
+                        TextFill::Hatch(h) => TextFill::Hatch(h.in_range(*size)),
+                        f => f,
+                    };
                     *letter_spacing = finite_or(*letter_spacing, 0.0).clamp(MIN_LETTER_SPACING, MAX_LETTER_SPACING);
                     let end = text.char_indices().nth(MAX_TEXT_CHARS).map_or(text.len(), |(i, _)| i);
                     cut |= end < text.len();

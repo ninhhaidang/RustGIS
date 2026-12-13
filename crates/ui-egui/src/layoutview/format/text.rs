@@ -3,20 +3,22 @@
 use super::*;
 use crate::RustGisApp;
 use egui::Ui;
-use rustgis_engine::map::layout::{Element, ElementKind, Layout, TEXT_OUTLINE_WIDTH, TextFill, TextOutline};
+use rustgis_engine::map::layout::{
+    Element, ElementKind, Layout, TEXT_HATCH_SPACING, TEXT_HATCH_WIDTH, TEXT_OUTLINE_WIDTH, TextFill, TextOutline,
+};
 use serde_json::{Value, json};
 
 /// A text's own rows in the grid: its halo, its outline and its fill.
 pub(super) fn text_rows(app: &mut RustGisApp, ui: &mut Ui, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
-    let ElementKind::Text { halo, color, outline, fill, .. } = &e.kind else { return };
+    let ElementKind::Text { halo, color, outline, fill, size, .. } = &e.kind else { return };
     // Its text, size, colour and boldness are the shared form, below the grid.
     crate::textform::halo_rows(app, ui, egui::Id::unique(("text_halo", e.id)), halo, *color, update);
-    outline_rows(app, ui, egui::Id::unique(("text_outline", e.id)), *outline, *fill, update);
+    let id = egui::Id::unique(("text_outline", e.id));
+    outline_rows(app, ui, id, *outline, *fill, update);
+    fill_rows(app, ui, id, (outline.is_some(), *fill, *size), update);
 }
 
-/// A text's Outline row (#3459), and once it has one, its colour, its width and the Fill row: the
-/// letters filled in the text's colour or left empty. A fill is offered only with an outline, as
-/// letters with neither wouldn't show.
+/// A text's Outline row (#3459), and once it has one, its colour and its width.
 fn outline_rows(
     app: &mut RustGisApp,
     ui: &mut Ui,
@@ -28,8 +30,9 @@ fn outline_rows(
     let input_label = ui.label(tl!("Outline"));
     let mut on = outline.is_some();
     if ui.checkbox(&mut on, "").labelled_by(input_label.id).on_hover_text(tl!("A line along the edge of each letter")).changed() {
-        // Taken away, the letters are filled again.
-        update(app, if on { json!({"outline": {}}) } else { json!({"outline": null, "fill": null}) });
+        // Taken away, letters without a fill are filled again.
+        let off = if fill.kept() == TextFill::None { json!({"outline": null, "fill": null}) } else { json!({"outline": null}) };
+        update(app, if on { json!({"outline": {}}) } else { off });
     }
     ui.end_row();
     let Some(o) = outline else { return };
@@ -51,23 +54,71 @@ fn outline_rows(
         update(app, json!({"outline": {"width": width}}));
     }
     ui.end_row();
+}
+
+/// A text's Fill row (#3459): its letters filled in its colour, hatched with lines in it, or,
+/// with an outline, left empty (letters with neither wouldn't show); hatched, the lines' angle,
+/// spacing and width, as drawn at the text's `size`.
+fn fill_rows(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    id: egui::Id,
+    (outlined, fill, size): (bool, TextFill, f64),
+    update: &dyn Fn(&mut RustGisApp, Value),
+) {
     let input_label = ui.label(tl!("Fill"));
     let now = fill.kept();
-    let mut chosen = now;
+    let mut chosen = None;
     egui::ComboBox::from_id_salt(id.with("fill"))
         .selected_text(tl!(now.label()))
         .show_ui(ui, |ui| {
-            for v in TextFill::ALL {
-                if ui.selectable_label(now == v, tl!(v.label())).clicked() {
-                    chosen = v;
+            for v in TextFill::ALL.into_iter().filter(|v| outlined || *v != TextFill::None) {
+                if ui.selectable_label(now.code() == v.code(), tl!(v.label())).clicked() && now.code() != v.code() {
+                    chosen = Some(v);
                 }
             }
         })
         .response
         .labelled_by(input_label.id)
-        .on_hover_text(tl!("Solid fills the letters in the text's color; None leaves only their outline"));
-    if chosen != now {
-        update(app, json!({"fill": chosen.code()}));
+        .on_hover_text(tl!(
+            "Solid fills the letters in the text's color; Hatch fills them with lines in it; None, with an outline, leaves only the outline"
+        ));
+    if let Some(v) = chosen {
+        update(app, json!({"fill": v.code()}));
+    }
+    ui.end_row();
+    let TextFill::Hatch(h) = now else { return };
+    let (spacing, width) = h.drawn(size);
+    hatch_row(app, ui, (id.with("hatch angle"), tl!("Hatch angle")), (h.angle, 0.0..=179.9, 1.0, "°"), "angle", update);
+    let spacings = spacing_floor(width)..=*TEXT_HATCH_SPACING.end();
+    hatch_row(app, ui, (id.with("hatch spacing"), tl!("Hatch spacing")), (spacing, spacings, 0.05, " pt"), "spacing", update);
+    let widths = *TEXT_HATCH_WIDTH.start()..=spacing.min(*TEXT_HATCH_WIDTH.end());
+    hatch_row(app, ui, (id.with("hatch width"), tl!("Hatch width")), (width, widths, 0.01, " pt"), "width", update);
+}
+
+/// The least spacing a hatch of lines `width` wide may have: its lines' own width, and never
+/// under the least spacing at all.
+fn spacing_floor(width: f64) -> f64 {
+    width.max(*TEXT_HATCH_SPACING.start())
+}
+
+/// One of a hatch's rows: `value` dragged within `range`, given as its `key` once settled.
+fn hatch_row(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    (id, label): (egui::Id, &str),
+    (value, range, speed, suffix): (f64, std::ops::RangeInclusive<f64>, f64, &str),
+    key: &str,
+    update: &dyn Fn(&mut RustGisApp, Value),
+) {
+    let input_label = ui.label(label);
+    let mut v = value;
+    let drag = crate::widgets::Dragged::lend(ui, id, &mut v);
+    // Not clamped as shown: an angle of 179.95 from a command isn't rewritten by opening the pane.
+    let value_drag = egui::DragValue::new(&mut v).update_while_editing(false).range(range).clamp_existing_to_range(false);
+    let r = ui.add(value_drag.speed(speed).suffix(suffix)).labelled_by(input_label.id);
+    if drag.settled(ui, &r, &mut v) && (v - value).abs() > 1e-6 {
+        update(app, json!({"fill": {"hatch": {key: v}}}));
     }
     ui.end_row();
 }

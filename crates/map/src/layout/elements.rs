@@ -1139,10 +1139,16 @@ impl ElementKind {
         matches!(self, ElementKind::Text { halo, .. } if halo.on)
     }
 
-    /// Whether this is a text with an outline or a fill that isn't solid (#3459): an older reader
-    /// would draw it solid and save it again so.
+    /// Whether this is a text with an outline or without a fill (#3459): an older reader would
+    /// draw it solid and save it again so.
     pub fn text_uses_outline(&self) -> bool {
-        matches!(self, ElementKind::Text { outline, fill, .. } if outline.is_some() || fill.kept() != TextFill::Solid)
+        matches!(self, ElementKind::Text { outline, fill, .. } if outline.is_some() || *fill == TextFill::None)
+    }
+
+    /// Whether this is a text whose letters are hatched (#3459): an older reader would draw them
+    /// solid and save them again so.
+    pub fn text_uses_hatch(&self) -> bool {
+        matches!(self, ElementKind::Text { fill: TextFill::Hatch(_), .. })
     }
 
     /// Its halo to change, when it is of a kind that takes one.

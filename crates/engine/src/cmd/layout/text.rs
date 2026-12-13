@@ -509,14 +509,16 @@ pub(in crate::cmd::layout) fn text_halo(p: &Value, current: TextHalo) -> Result<
 pub(in crate::cmd::layout) const NO_FILL_NEEDS_OUTLINE: &str =
     "a text with \"fill\": \"none\" needs an \"outline\", or its letters wouldn't show";
 
-/// A text's outline and fill (#3459) from `"outline"` and `"fill"` in `p` over `current`. An
-/// outline is an object of a `color` ("#RRGGBB" or "#RRGGBBAA") and a `width` (points, 0.1 to 5),
-/// each kept when left out or null: a new one's are the text's `ink` and 0.5 points; null takes
-/// it away. The fill is "solid" or "none"; null is solid. Letters with neither are refused.
+/// A text's outline and fill (#3459) from `"outline"` and `"fill"` in `p` over `current`, for a
+/// text of `ink` and `size` points. An outline is an object of a `color` ("#RRGGBB" or
+/// "#RRGGBBAA") and a `width` (points, 0.1 to 5), each kept when left out or null: a new one's
+/// are the text's `ink` and 0.5 points; null takes it away. The fill is "solid", "none", "hatch"
+/// or `{"hatch": {"angle", "spacing", "width"}}` ([`text_hatch`]); null is solid. Letters with
+/// neither a fill nor an outline are refused, and so are hatch lines wider than their spacing.
 pub(in crate::cmd::layout) fn text_outline_fill(
     p: &Value,
     (outline, fill): (Option<TextOutline>, TextFill),
-    ink: Rgba,
+    (ink, size): (Rgba, f64),
 ) -> Result<(Option<TextOutline>, TextFill), String> {
     let outline = match p.get("outline") {
         None => outline,
@@ -545,12 +547,83 @@ pub(in crate::cmd::layout) fn text_outline_fill(
     let fill = match p.get("fill") {
         None => fill.kept(),
         Some(Value::Null) => TextFill::Solid,
-        Some(v) => v.as_str().and_then(TextFill::from_name).ok_or("a text's fill is \"solid\" or \"none\"")?,
+        Some(Value::Object(given)) => TextFill::Hatch(text_hatch(given, fill)?),
+        Some(v) => v.as_str().and_then(TextFill::from_name).ok_or(TEXT_FILL_IS)?,
     };
     if fill == TextFill::None && outline.is_none() {
         return Err(NO_FILL_NEEDS_OUTLINE.into());
     }
+    // Lines wider than their spacing would fill the letters: refused, naming the least spacing.
+    if let TextFill::Hatch(h) = fill {
+        let width = h.drawn(size).1;
+        let spacing = h.spacing.unwrap_or(0.9 * size / 30.0).clamp(*TEXT_HATCH_SPACING.start(), *TEXT_HATCH_SPACING.end());
+        if spacing < width {
+            return Err(format!(
+                "a text's hatch spacing of {} points is less than its {}-point lines, which would fill the letters: the smallest spacing is {} points",
+                round2(spacing),
+                round2(width),
+                least_spacing(width)
+            ));
+        }
+    }
     Ok((outline, fill))
+}
+
+/// What a fill that is none of a text's is told (#3459).
+const TEXT_FILL_IS: &str = "a text's fill is \"solid\", \"none\", \"hatch\" or {\"hatch\": {\"angle\", \"spacing\", \"width\"}}";
+
+/// A text's hatch (#3459) from `{"hatch": {"angle", "spacing", "width"}}` over its `current` fill:
+/// each kept from a hatch it has when left out, and null brings back its default (level, and a
+/// spacing and width in step with the text's size); `{"hatch": null}` is the default hatch. The
+/// angle is degrees from the baseline, counter-clockwise, kept in 0 to 180; the spacing 0.1 to 20
+/// points, the width 0.05 to 5.
+fn text_hatch(given: &serde_json::Map<String, Value>, current: TextFill) -> Result<TextHatch, String> {
+    let given = match (given.len(), given.get("hatch")) {
+        (1, Some(Value::Object(h))) => h.clone(),
+        (1, Some(Value::Null)) => return Ok(TextHatch::default()),
+        _ => return Err(TEXT_FILL_IS.into()),
+    };
+    if let Some(key) = given.keys().find(|k| !matches!(k.as_str(), "angle" | "spacing" | "width")) {
+        let shown: String = key.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
+        return Err(format!("a text's hatch takes an angle, a spacing and a width, not \"{shown}\""));
+    }
+    let base = match current {
+        TextFill::Hatch(h) => h,
+        _ => TextHatch::default(),
+    };
+    let points = |key: &str, range: &std::ops::RangeInclusive<f64>, set: Option<f64>| match given.get(key) {
+        None => Ok(set),
+        Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().filter(|v| range.contains(v)).map(Some).ok_or_else(|| {
+            format!("a text's hatch {key} is {} to {} points, or null for one in step with its size", range.start(), range.end())
+        }),
+    };
+    let angle = match given.get("angle") {
+        None => base.angle,
+        Some(Value::Null) => 0.0,
+        Some(v) => TextHatch::turned(v.as_f64().filter(|a| a.is_finite()).ok_or("a text's hatch angle is a number of degrees")?),
+    };
+    Ok(TextHatch {
+        angle,
+        spacing: points("spacing", &TEXT_HATCH_SPACING, base.spacing)?,
+        width: points("width", &TEXT_HATCH_WIDTH, base.width)?,
+    })
+}
+
+/// `v` to two decimals, as a refusal names it.
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// The least spacing in hundredths of a point that isn't under lines `width` wide: what a refused
+/// spacing is told, so the figure given is one the command takes.
+fn least_spacing(width: f64) -> f64 {
+    let near = round2(width);
+    if near >= width {
+        return near;
+    }
+    let up = (width * 100.0).ceil() / 100.0;
+    if up >= width { up } else { up + 0.01 }
 }
 
 /// What a `font` given for an element that draws no text of a chosen family is told.

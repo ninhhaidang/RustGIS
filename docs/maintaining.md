@@ -450,6 +450,12 @@ for a text or dynamic text that give an outline or `"fill": "none"` require it, 
 layouts as for a text's halo; a saved `layout.update` doesn't, for the reason given for a north
 arrow's font.
 
+Projects with a layout text whose letters are hatched (`fill` `{"hatch": {...}}` on a text) require
+`layout-text-hatch`, so an older reader refuses them instead of drawing the letters solid and
+saving them again so (#3459). Saved `layout.addElement` commands for a text or dynamic text that
+give a hatch (`{"hatch": ...}` or `"hatch"`) require it, and imported layouts as for a text's
+outline; a saved `layout.update` doesn't, for the reason given for a north arrow's font.
+
 Projects with a layout legend whose halo is on (`halo.on` on a legend) require
 `layout-legend-halo`, so an older reader refuses them instead of drawing its texts bare and
 saving it again without (#3722). Saved commands require it as for a scale bar's halo, and a saved
