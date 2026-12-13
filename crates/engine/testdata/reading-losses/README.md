@@ -131,8 +131,9 @@ text `note=Null` and both field names/types, through `sheets::read` and `layer.a
 Native checks require zero skipped rows, the expected height flag and exactly one
 Z/M message for the height variant (none otherwise). Valid lossy fixtures must import.
 Dates, error cells, other sheets and broader type/encoding fidelity are not certified.
-Known XLSB losses beyond the short-cell refusal are cached formula errors (`BrtFmlaError`)
-and rich inline strings (`BrtCellRString`), which the workbook reader currently skips silently.
+Rich inline strings (`BrtCellRString`) are refused too, as the reader would skip them, and a
+cached formula error (`BrtFmlaError`) is counted as an error cell read as empty. Both are
+checked by unit tests in `crates/data/src/sheets/xlsb.rs`, not by fixture files.
 
 ## Feature-service PBF
 

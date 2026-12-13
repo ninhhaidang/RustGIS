@@ -171,6 +171,13 @@ fn check_sheet(mut data: &[u8]) -> Result<()> {
         } else if kind == 0x92 {
             return Ok(());
         }
+        // calamine skips a BrtCellRString (MS-XLSB 2.4.31, a cell holding an inline string with
+        // formatting runs) without yielding its value, so the cell would vanish unsaid.
+        if in_data && kind == 0x3e {
+            return Err(DataError::Unsupported(
+                "unsupported XLSB rich-text cell records; no data was imported. Save the workbook as XLSX and open that copy".into(),
+            ));
+        }
         // calamine 0.38 skips these short-cell encodings without yielding their values.
         // Refuse this unsupported layout even when the workbook itself is valid.
         if (0x0c..=0x12).contains(&kind) {
@@ -436,5 +443,45 @@ mod tests {
         for bytes in [&[0x81][..], &[0x81, 0x80], &[6, 0x80], &[6, 2, 0], &[6, 0xff, 0xff, 0xff, 0xff]] {
             assert!(check_sheet(bytes).unwrap_err().to_string().contains("cut short"));
         }
+    }
+
+    /// The clean fixture's sheet with one more record, a cell in column C (`note`) of row 2, put
+    /// after the last cell and before the end of the sheet's data (`BrtEndSheetData`).
+    fn with_note_cell(cell: &[u8]) -> Vec<u8> {
+        let mut entries = crate::zip::read(include_bytes!("../../../engine/testdata/reading-losses/book-clean.xlsb")).unwrap();
+        let sheet = &mut entries.iter_mut().find(|(name, _)| name == "xl/worksheets/sheet1.bin").unwrap().1;
+        // Walk the record boundaries, as `check_sheet` does: the same bytes inside a payload don't count.
+        let (mut rest, mut end) = (sheet.as_slice(), None);
+        while let Some((kind, _)) = record(&mut rest).unwrap() {
+            if kind == 0x92 {
+                // `rest` now starts after the record: its header is the three bytes before.
+                end = Some(sheet.len() - rest.len() - 3);
+                break;
+            }
+        }
+        let end = end.unwrap();
+        assert_eq!(sheet[end..end + 3], [0x92, 0x01, 0x00]);
+        sheet.splice(end..end, cell.iter().copied());
+        crate::zip::write(&entries).unwrap()
+    }
+
+    /// A cached formula error (BrtFmlaError, #N/A) reads as empty and says so, as an error cell does.
+    #[test]
+    fn a_cached_formula_error_is_counted() {
+        // type 0x0b, 11 bytes: column 2, style 0, error code 0x2a (#N/A), flags.
+        let bytes = with_note_cell(&[0x0b, 0x0b, 2, 0, 0, 0, 0, 0, 0, 0, 0x2a, 0, 0]);
+        let (ds, report) = crate::sheets::read(&bytes, "a", None, &Default::default()).unwrap();
+        assert_eq!(ds.features[0].attrs, [crate::Value::Int(7), crate::Value::Null]);
+        assert_eq!(report.messages.texts().collect::<Vec<_>>(), ["1 spreadsheet error cell was read as empty, in 'note'"]);
+        assert_eq!(report.messages[0].loss, Some(crate::loss::LossCode::DroppedValue));
+    }
+
+    /// An inline rich-text cell (BrtCellRString) is refused rather than dropped without a word.
+    #[test]
+    fn an_inline_rich_text_cell_is_refused() {
+        // type 0x3e, 21 bytes: column 2, style 0, flags 0, "hi" (2 UTF-16 units), no runs.
+        let record = [0x3e, 0x15, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, b'h', 0, b'i', 0, 0, 0, 0, 0];
+        let error = crate::sheets::read(&with_note_cell(&record), "a", None, &Default::default()).unwrap_err().to_string();
+        assert!(error.contains("unsupported XLSB rich-text cell records"), "{error}");
     }
 }
