@@ -42,6 +42,8 @@ pub struct AssistantState {
     pub input: String,
     /// The pictures attached to the message being written.
     pub(crate) pictures: crate::assistantpictures::Pictures,
+    /// The providers whose saved pause this version can't read, said this session.
+    pause_unread_said: std::collections::HashSet<String>,
     /// The input box's height, set by dragging the grip above it (0 until dragged: two lines).
     pub(crate) input_height: f32,
     /// The message being written ([`AssistantState::input`]) is sent once the key and the pictures
@@ -499,7 +501,7 @@ fn pause_pref(provider: &str) -> String {
 }
 
 /// A provider's settings: its defaults and the environment, then what the user saved.
-fn load_config(app: &mut RustGisApp, provider: &str, ctx: &egui::Context) -> Config {
+pub(crate) fn load_config(app: &mut RustGisApp, provider: &str, ctx: &egui::Context) -> Config {
     let mut c = Config::from_env(provider);
     if let Some(m) = pref(app, &format!("assistant_model_{provider}")) {
         c.model = m;
@@ -549,6 +551,7 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
         .or_else(|| provider::first_keyed(Config::from_env).map(str::to_string))
         .unwrap_or_else(|| "anthropic".into());
     let mut cfg = load_config(app, &provider, ctx);
+    say_unread_pause(app, &provider);
     #[cfg(not(target_arch = "wasm32"))]
     migrate_keys(app, ctx);
     if let Ok(m) = std::env::var("RUSTGIS_ASSISTANT_MODEL")
@@ -613,6 +616,25 @@ fn init_settings(app: &mut RustGisApp, cfg: &Config) {
     let missing = cfg.missing().is_some();
     app.assistant.settings = missing;
     app.assistant.provider_closed = !missing && pref(app, "assistant_provider_closed").as_deref() == Some("on");
+}
+
+/// Says a saved pause for `provider` this version doesn't read (a newer one's), once a session for
+/// each provider: the default is used, and the saved value stays until another is chosen
+/// (`save_config`).
+fn say_unread_pause(app: &mut RustGisApp, provider: &str) {
+    let Some(stored) = pref(app, &pause_pref(provider)).filter(|v| !v.trim().is_empty() && !provider::Pause::understood(v)) else {
+        return;
+    };
+    if !app.assistant.pause_unread_said.insert(provider.to_string()) {
+        return;
+    }
+    app.session.notify(
+        crate::i18n::fmt(
+            "The saved pause for {provider}, {value}, isn't one this version reads: the default is used, and the saved value is kept until you choose another.",
+            &[("provider", provider), ("value", &stored)],
+        ),
+        false,
+    );
 }
 
 /// An explicit settings choice takes precedence over startup's pending key read.
@@ -1948,6 +1970,7 @@ pub fn choose_provider(app: &mut RustGisApp, cfg: &mut Config, id: &str, ctx: &e
         save_config(app, cfg, ctx);
     }
     *cfg = load_config(app, id, ctx);
+    say_unread_pause(app, id);
     app.assistant.models_slot = None;
     app.assistant.models.clear();
     app.assistant.catalog.clear();

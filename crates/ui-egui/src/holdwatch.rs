@@ -96,7 +96,9 @@ impl HoldWatch {
     /// run between frames (a command a script or start-up ran) is judged by itself: the warning
     /// to give, as [`HoldWatch::end_frame`] gives one.
     pub(crate) fn finish<N: Display>(&mut self, started: Option<Started>, name: impl FnOnce() -> N) -> Option<String> {
-        self.finish_at(started, name, Instant::now())
+        // Off, `started` is `None`: the clock isn't read.
+        let started = started?;
+        self.finish_at(Some(started), name, Instant::now())
     }
 
     fn finish_at<N: Display>(&mut self, started: Option<Started>, name: impl FnOnce() -> N, now: Instant) -> Option<String> {
@@ -169,7 +171,10 @@ impl HoldWatch {
         );
         let unsaid = std::mem::take(&mut self.unsaid);
         if unsaid > 0 {
-            text.push_str(&crate::i18n::fmt_raw(" ({n} more slow frames since the last warning)", &[("n", &unsaid.to_string())]));
+            text.push_str(&crate::i18n::fmt_raw(
+                " ({n} more slow frames or commands since the last warning)",
+                &[("n", &unsaid.to_string())],
+            ));
         }
         Some(text)
     }
@@ -181,19 +186,25 @@ fn ms(d: Duration) -> String {
 
 /// The limit `RUSTGIS_UI_HOLD_MS` sets (`value`), in a development build or not, and what to say
 /// when the value can't be read (the default is kept then) or is over ten minutes (that is used).
+/// A blank value is taken as unset.
 pub(crate) fn limit_from(value: Option<&str>, development: bool) -> (Option<Duration>, Option<String>) {
     let default = development.then_some(DEVELOPMENT_LIMIT);
-    let Some(value) = value.map(str::trim) else { return (default, None) };
-    match value.parse::<u64>() {
-        Ok(0) => (None, None),
-        Ok(n) if n > MOST_MS => (
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else { return (default, None) };
+    let over_the_most = || {
+        (
             Some(Duration::from_millis(MOST_MS)),
             Some(crate::i18n::fmt(
                 "RUSTGIS_UI_HOLD_MS={value} is over the most, {most} ms, which is used",
                 &[("value", value), ("most", &MOST_MS.to_string())],
             )),
-        ),
+        )
+    };
+    match value.parse::<u64>() {
+        Ok(0) => (None, None),
+        Ok(n) if n > MOST_MS => over_the_most(),
         Ok(n) => (Some(Duration::from_millis(n)), None),
+        // Digits past what a u64 holds are over the most too.
+        Err(_) if value.bytes().all(|b| b.is_ascii_digit()) => over_the_most(),
         Err(_) => (
             default,
             Some(crate::i18n::fmt("RUSTGIS_UI_HOLD_MS={value} is ignored: it takes a whole number of milliseconds", &[("value", value)])),
@@ -279,7 +290,7 @@ mod tests {
         let later = at + GAP;
         w.begin_frame(later);
         let text = w.end_frame(later + millis(200)).unwrap_or_default();
-        assert!(text.contains("2 more slow frames"), "{text}");
+        assert!(text.contains("2 more slow frames or commands since the last warning"), "{text}");
     }
 
     /// A command run between frames is judged by itself; one run in a frame waits for its end.
@@ -289,8 +300,25 @@ mod tests {
         let at = Instant::now();
         let said = w.finish_at(Some(Started { at }), || "command layer.addData", at + millis(300)).unwrap_or_default();
         assert!(said.contains("command layer.addData 300 ms"), "{said}");
+        // A fresh watch, so the warning above doesn't hold back the frame's.
+        let mut w = watching(100);
         w.begin_frame(at);
         assert_eq!(w.finish_at(Some(Started { at }), || "command layer.addData", at + millis(300)), None);
+        let said = w.end_frame(at + millis(310)).unwrap_or_default();
+        assert!(said.contains("310 ms") && said.contains("command layer.addData 300 ms"), "{said}");
+    }
+
+    /// A blank `RUSTGIS_UI_HOLD_MS` is unset; one past what a number holds is over the most.
+    #[test]
+    fn a_blank_limit_is_unset_and_an_overflowing_one_is_capped() {
+        assert_eq!(limit_from(Some("  "), true), (Some(DEVELOPMENT_LIMIT), None));
+        assert_eq!(limit_from(Some(""), false), (None, None));
+        let (limit, said) = limit_from(Some("123456789012345678901234567890"), false);
+        assert_eq!(limit, Some(Duration::from_millis(MOST_MS)));
+        assert!(said.is_some_and(|s| s.contains("is over the most")));
+        let (limit, said) = limit_from(Some("12x"), true);
+        assert_eq!(limit, Some(DEVELOPMENT_LIMIT));
+        assert!(said.is_some_and(|s| s.contains("is ignored")));
     }
 
     /// Many short steps count as timed: only what no step timed is said as outside them.

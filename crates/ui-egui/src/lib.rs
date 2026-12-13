@@ -1526,6 +1526,9 @@ pub struct UiState {
     pub layout_arrangements_unreadable: bool,
     /// The relief presets as last kept with the preferences (#3150).
     pub relief_presets_saved: serde_json::Map<String, Value>,
+    /// The entries passed over as last kept with them: a removal can promote one, leaving the
+    /// kept presets as they were, and the preference must still be written again.
+    pub relief_presets_unread_saved: serde_json::Map<String, Value>,
     /// The saved relief presets couldn't be read: never saved over this session.
     pub relief_presets_unreadable: bool,
     /// Home › Add › Add Data › Zarr…: its store, choices and fetches.
@@ -1738,6 +1741,7 @@ impl Default for UiState {
             layout_arrangements_unread: Default::default(),
             layout_arrangements_unreadable: false,
             relief_presets_saved: Default::default(),
+            relief_presets_unread_saved: Default::default(),
             relief_presets_unreadable: false,
             zarr: Default::default(),
             geolibre_zarr: Vec::new(),
@@ -2267,6 +2271,7 @@ impl RustGisApp {
             layout_favourite_saved: s.layout_favourite.clone(),
             layout_arrangements_saved: s.layout_arrangements.clone(),
             relief_presets_saved: s.relief_presets.clone(),
+            relief_presets_unread_saved: s.relief_presets_unread.clone(),
             // The project open now: reads registered before the first frame are for it.
             reads_opened: s.opened,
             ..UiState::default()
@@ -2536,6 +2541,7 @@ impl RustGisApp {
             }
         }
         self.ui.relief_presets_saved = self.session.relief_presets.clone();
+        self.ui.relief_presets_unread_saved = self.session.relief_presets_unread.clone();
         // The favourite arrangement of publication layouts; one no longer valid is passed over,
         // said, and classic used.
         if let Some(text) = self.services.load_pref.as_ref().and_then(|load| load(LAYOUT_FAVOURITE_PREF)) {
@@ -5188,13 +5194,16 @@ impl RustGisApp {
     /// changed them (#3150), with the entries this version passed over as they were. Not for an
     /// embedded session, which leaves the host's preferences alone.
     fn save_relief_presets(&mut self) {
-        if self.session.relief_presets == self.ui.relief_presets_saved {
+        if self.session.relief_presets == self.ui.relief_presets_saved
+            && self.session.relief_presets_unread == self.ui.relief_presets_unread_saved
+        {
             return;
         }
         // The preference couldn't be read, so it is never written over: a preset saved or removed
         // now lasts until the app closes, and that is said as it happens, not only at launch.
         if self.ui.relief_presets_unreadable {
             self.ui.relief_presets_saved = self.session.relief_presets.clone();
+            self.ui.relief_presets_unread_saved = self.session.relief_presets_unread.clone();
             self.session.notify(
                 tl!("The saved relief presets couldn't be read when the app started, so this change isn't kept with the preferences: it lasts until the app closes.").to_string(),
                 false,
@@ -5204,6 +5213,7 @@ impl RustGisApp {
         // Entries passed over are written back as they were: `raster.saveReliefPreset` refuses a
         // name one holds and a save past the limit, so none is replaced or dropped here.
         self.ui.relief_presets_saved = self.session.relief_presets.clone();
+        self.ui.relief_presets_unread_saved = self.session.relief_presets_unread.clone();
         let text = rustgis_engine::cmd::relief_presets::to_saved(&self.session);
         self.save_pref(RELIEF_PRESETS_PREF, &text);
     }
@@ -10564,6 +10574,49 @@ mod record_tests {
         assert_eq!(prefs.lock().ok().and_then(|p| p.get(crate::RELIEF_PRESETS_PREF).cloned()), Some("[1]".to_string()), "left as it was");
     }
 
+    /// A removal that promotes a preset passed over at the limit changes only the entries passed
+    /// over once the kept presets are back as they were: the preference is written again all the
+    /// same, so a preset removed doesn't return at the next start.
+    #[test]
+    fn relief_presets_passed_over_alone_changed_are_saved() {
+        use std::sync::{Arc, Mutex};
+        let mut saved: serde_json::Map<String, serde_json::Value> =
+            (0..50).map(|i| (format!("p{i:02}"), json!({"altitude": 30 + i}))).collect();
+        saved.insert("zOver".into(), json!({"altitude": 20, "glow": 1}));
+        let prefs = Arc::new(Mutex::new(std::collections::BTreeMap::from([(
+            crate::RELIEF_PRESETS_PREF.to_string(),
+            serde_json::Value::Object(saved).to_string(),
+        )])));
+        let (read, write) = (prefs.clone(), prefs.clone());
+        let services = crate::Services {
+            load_pref: Some(Box::new(move |key| read.lock().ok().and_then(|p| p.get(key).cloned()))),
+            save_pref: Some(Box::new(move |key, value| {
+                if let Ok(mut p) = write.lock() {
+                    p.insert(key.into(), value.into());
+                }
+            })),
+            ..crate::Services::default()
+        };
+        let mut app = RustGisApp::with_sample().with_services(services);
+        let written = || prefs.lock().ok().and_then(|p| p.get(crate::RELIEF_PRESETS_PREF).cloned()).unwrap_or_default();
+        // Nothing changed: nothing written.
+        if let Ok(mut p) = prefs.lock() {
+            p.insert(crate::RELIEF_PRESETS_PREF.to_string(), "untouched".into());
+        }
+        app.save_relief_presets();
+        assert_eq!(written(), "untouched");
+        let first = app.session.relief_presets.get("p00").cloned().unwrap_or_default();
+        // Run as one script would: the window saves once, after them all.
+        app.session.run("raster.saveReliefPreset", &json!({"remove": "p00"})).unwrap();
+        assert!(app.session.relief_presets.contains_key("zOver"), "the one past the limit takes the room");
+        app.session.run("raster.saveReliefPreset", &json!({"remove": "zOver"})).unwrap();
+        app.session.relief_presets.insert("p00".into(), first);
+        assert_eq!(app.session.relief_presets, app.ui.relief_presets_saved, "the kept presets are as they were");
+        app.save_relief_presets();
+        let text = written();
+        assert!(text.contains("p00") && !text.contains("zOver"), "{text}");
+    }
+
     /// A relief preset is recorded with the settings it applied (#3150), so a replay doesn't
     /// depend on the presets saved where it runs; a step that holds them already is kept.
     #[test]
@@ -14222,6 +14275,23 @@ mod look_tests {
         app.services.save_pref =
             Some(Box::new(move |key: &str, value: &str| sink.lock().expect("the log").push((key.to_string(), value.to_string()))));
         log
+    }
+
+    /// Recent Projects is kept with the preferences, except in an embedded app, which writes no
+    /// preference of the host's.
+    #[test]
+    fn recent_projects_are_saved_except_when_embedded() {
+        let mut app = RustGisApp::with_sample();
+        let log = saved_by(&mut app);
+        app.ui.recent_projects = vec!["a.rgis".into(), "b.rgis".into()];
+        app.save_recent_projects();
+        let recent = |log: &std::sync::Mutex<Vec<(String, String)>>| {
+            log.lock().expect("the log").iter().filter(|(k, _)| k == crate::backstage::RECENT_PREF).count()
+        };
+        assert_eq!(recent(&log), 1);
+        app.embedded = true;
+        app.save_recent_projects();
+        assert_eq!(recent(&log), 1, "an embedded app saved Recent Projects");
     }
 
     #[test]
