@@ -942,7 +942,11 @@ pub fn info_landed(url: &str) -> Option<Arc<Info>> {
     crate::logins::check(url).ok()?;
     let (url, look) = split(url);
     match infos().lock().unwrap_or_else(|e| e.into_inner()).get(url) {
-        Some(State::Ready(info, reach)) if *reach <= crate::cache::ceiling_for(url) => {
+        // Not one whose last probe was refused by the address policy: `info` gives that refusal.
+        Some(State::Ready(info, reach))
+            if *reach <= crate::cache::ceiling_for(url)
+                && info.remote.validation.lock().unwrap_or_else(|e| e.into_inner()).refusal.is_none() =>
+        {
             info.remote.check().ok().and_then(|()| drawn(info.clone(), look.cube).ok())
         }
         _ => None,
@@ -1316,7 +1320,11 @@ fn read(url: &str, at: u64, len: u64, ceiling: crate::address::Reach, remote: Ar
                     } else {
                         // A replacement header may still be loading. Keep that load, but exclude
                         // this old version's rendered completions as soon as its change is known.
-                        matches!(all.get(&file), Some(State::Loading(_, _, Some(i)) | State::Failed(_, _, _, Some(i)) | State::Retry(i)) if i.remote.shares_version(&remote))
+                        let retired = match all.get(&file) {
+                            Some(State::Loading(_, _, Some(i)) | State::Failed(_, _, _, Some(i)) | State::Retry(i)) => Some(i),
+                            _ => None,
+                        };
+                        retired.is_some_and(|i| i.remote.shares_version(&remote))
                     }
                 });
             }
@@ -3386,10 +3394,10 @@ fn read_strips(
 /// Makes the requests of a window of a file in strips while fewer than [`STRIP_RUNS_AT_ONCE`] are
 /// under way, and ends the read once all have answered. An answer that comes at once (from the
 /// cache, or a test's fetcher) is taken in place, and this goes on making them.
-fn make_strip_requests(read: &Arc<StripRead>) {
-    let stopped = |read: &StripRead| message_with_address(&read.url, STOPPED);
+fn make_strip_requests(strip_read: &Arc<StripRead>) {
+    let stopped = |strip_read: &StripRead| message_with_address(&strip_read.url, STOPPED);
     {
-        let mut state = read.state();
+        let mut state = strip_read.state();
         if state.making || state.done.is_none() {
             return;
         }
@@ -3397,7 +3405,7 @@ fn make_strip_requests(read: &Arc<StripRead>) {
     }
     loop {
         let k = {
-            let mut state = read.state();
+            let mut state = strip_read.state();
             if state.done.is_none() {
                 return;
             }
@@ -3410,7 +3418,7 @@ fn make_strip_requests(read: &Arc<StripRead>) {
                 None
             } else if let Some(k) = state.again.pop() {
                 Some(k)
-            } else if state.next < read.runs.len() {
+            } else if state.next < strip_read.runs.len() {
                 state.next += 1;
                 Some(state.next - 1)
             } else {
@@ -3423,7 +3431,7 @@ fn make_strip_requests(read: &Arc<StripRead>) {
                 }
                 None => {
                     state.making = false;
-                    let finished = state.in_flight == 0 && state.again.is_empty() && state.next >= read.runs.len();
+                    let finished = state.in_flight == 0 && state.again.is_empty() && state.next >= strip_read.runs.len();
                     // The values and the read's end are taken together: another answer that
                     // finds nothing under way then finds the read ended, not its values gone.
                     let ended = if finished { state.done.take().map(|done| (done, std::mem::take(&mut state.outs))) } else { None };
@@ -3436,22 +3444,22 @@ fn make_strip_requests(read: &Arc<StripRead>) {
             }
         };
         let checked = (|| -> Result<(), String> {
-            read.info.remote.check()?;
-            if read.stop.load(Ordering::Relaxed) {
-                return Err(stopped(read));
+            strip_read.info.remote.check()?;
+            if strip_read.stop.load(Ordering::Relaxed) {
+                return Err(stopped(strip_read));
             }
-            crate::cache::check_still(&read.still)?;
-            crate::logins::check(&read.url).map_err(str::to_string)?;
-            if read.ceiling > crate::cache::ceiling_for(&read.url) {
+            crate::cache::check_still(&strip_read.still)?;
+            crate::logins::check(&strip_read.url).map_err(str::to_string)?;
+            if strip_read.ceiling > crate::cache::ceiling_for(&strip_read.url) {
                 return Err(REACH_CHANGED.into());
             }
             Ok(())
         })();
-        let (run, at, until) = read.span(k);
+        let (run, at, until) = strip_read.span(k);
         let checked = checked.and_then(|()| {
             // Bytes at offset 0 would be the file's header: a broken index, said.
             if at == 0 {
-                Err(format!("strip {} of level {} has bytes but no offset", run.first().copied().unwrap_or(0), read.level))
+                Err(format!("strip {} of level {} has bytes but no offset", run.first().copied().unwrap_or(0), strip_read.level))
             } else {
                 Ok(())
             }
@@ -3459,7 +3467,7 @@ fn make_strip_requests(read: &Arc<StripRead>) {
         if let Err(e) = checked {
             // Never asked for: not under way. The read ends once those that are have answered.
             let ended = {
-                let mut state = read.state();
+                let mut state = strip_read.state();
                 state.making = false;
                 state.in_flight = state.in_flight.saturating_sub(1);
                 state.fail(e)
@@ -3469,14 +3477,14 @@ fn make_strip_requests(read: &Arc<StripRead>) {
             }
             return;
         }
-        let answered = read.clone();
-        crate::cache::with_optional_still(read.still.clone(), || {
-            self::read(
-                &read.url,
+        let answered = strip_read.clone();
+        crate::cache::with_optional_still(strip_read.still.clone(), || {
+            read(
+                &strip_read.url,
                 at,
                 until - at,
-                read.ceiling,
-                read.info.remote.clone(),
+                strip_read.ceiling,
+                strip_read.info.remote.clone(),
                 Box::new(move |r| strip_request_answered(&answered, k, r)),
             );
         });
@@ -3485,8 +3493,8 @@ fn make_strip_requests(read: &Arc<StripRead>) {
 
 /// Request `k` of a window of a file in strips has answered: its strips are decoded and copied
 /// out, a dropped one asked for again, and the next requests made.
-fn strip_request_answered(read: &Arc<StripRead>, k: usize, r: Result<Vec<u8>, String>) {
-    let mut state = read.state();
+fn strip_request_answered(strip_read: &Arc<StripRead>, k: usize, r: Result<Vec<u8>, String>) {
+    let mut state = strip_read.state();
     if state.done.is_none() {
         return;
     }
@@ -3497,7 +3505,7 @@ fn strip_request_answered(read: &Arc<StripRead>, k: usize, r: Result<Vec<u8>, St
             return Err(e.clone());
         }
         // The address may reach less than when its strips were asked for: not used (#2592).
-        if read.ceiling > crate::cache::ceiling_for(&read.url) {
+        if strip_read.ceiling > crate::cache::ceiling_for(&strip_read.url) {
             return Err(REACH_CHANGED.into());
         }
         let bytes = match r {
@@ -3505,7 +3513,7 @@ fn strip_request_answered(read: &Arc<StripRead>, k: usize, r: Result<Vec<u8>, St
             // the drops pass `drops_allowed`.
             Err(e) if e == crate::cache::DROPPED => {
                 state.dropped += 1;
-                if state.dropped > drops_allowed(read.runs.len()) {
+                if state.dropped > drops_allowed(strip_read.runs.len()) {
                     return Err(format!("the fetch queue dropped its strips {} times (other reads filled it): busy", state.dropped));
                 }
                 state.again.push(k);
@@ -3514,22 +3522,23 @@ fn strip_request_answered(read: &Arc<StripRead>, k: usize, r: Result<Vec<u8>, St
             Err(e) => return Err(e),
             Ok(b) => b,
         };
-        let l = read.info.layout.levels.get(read.level).ok_or("no such overview")?;
+        let l = strip_read.info.layout.levels.get(strip_read.level).ok_or("no such overview")?;
         let th = l.tile_height.max(1);
-        let (run, start, _) = read.span(k);
+        let (run, start, _) = strip_read.span(k);
         for &c in run {
-            if read.stop.load(Ordering::Relaxed) {
-                return Err(message_with_address(&read.url, STOPPED));
+            if strip_read.stop.load(Ordering::Relaxed) {
+                return Err(message_with_address(&strip_read.url, STOPPED));
             }
             let (at, len) = (l.offsets.get(c as usize).copied().unwrap_or(0), l.counts.get(c as usize).copied().unwrap_or(0));
             let at = (at - start) as usize;
-            let own =
-                bytes.get(at..at.saturating_add(len as usize)).ok_or_else(|| format!("strip {c} of level {} cut short", read.level))?;
-            let tile = read.info.decode_chunk(read.level, c, own.to_vec())?;
+            let own = bytes
+                .get(at..at.saturating_add(len as usize))
+                .ok_or_else(|| format!("strip {c} of level {} cut short", strip_read.level))?;
+            let tile = strip_read.info.decode_chunk(strip_read.level, c, own.to_vec())?;
             let strip = c % l.tiles().max(1);
-            for &(i, b) in read.wanted.get(&c).into_iter().flatten() {
+            for &(i, b) in strip_read.wanted.get(&c).into_iter().flatten() {
                 if let Some(out) = state.outs.get_mut(i) {
-                    read.window.copy(&tile, b, (0, strip.saturating_mul(th), l.tile_width.max(1), th), out);
+                    strip_read.window.copy(&tile, b, (0, strip.saturating_mul(th), l.tile_width.max(1), th), out);
                 }
             }
         }
@@ -3538,7 +3547,7 @@ fn strip_request_answered(read: &Arc<StripRead>, k: usize, r: Result<Vec<u8>, St
     match taken {
         Ok(()) => {
             drop(state);
-            make_strip_requests(read);
+            make_strip_requests(strip_read);
         }
         // Failed under the lock that counted this answer: another that answers after it finds the
         // read failed, and can't end it as read with this request's cells left empty. It ends
@@ -3603,6 +3612,8 @@ mod tests {
             crate::cache::held_to_public(true, || info(url)).is_err_and(|e| crate::address::is_refusal(&e)),
             "draws also retain the refusal"
         );
+        // What has landed doesn't hand the refused header out either.
+        assert!(crate::cache::held_to_public(true, || info_landed(url)).is_none(), "a refused header hasn't landed");
         forget_file(url);
     }
 
@@ -3879,7 +3890,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn review_replacement_during_header_is_retried() {
+    fn a_replacement_during_the_header_read_is_retried() {
         let _turn = crate::cache::turn();
         let file = cog::example(64, 16);
         let calls = Arc::new(AtomicU64::new(0));
@@ -3901,7 +3912,7 @@ mod tests {
     }
 
     #[test]
-    fn review_cached_header_validation_is_shared_and_fresh() {
+    fn cached_header_validation_is_shared_and_kept_fresh() {
         let _turn = crate::cache::turn();
         let file = cog::example(32, 16);
         crate::cache::set_fetcher_with_origin(move |address, ceiling, done, _| {

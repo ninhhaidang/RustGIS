@@ -2419,4 +2419,56 @@ pub(crate) mod tests {
         assert_eq!(crate::status::fetch_error(&spec).as_deref(), Some("every tile in view failed: http status: 400 (1 tile)"));
         cache::clear();
     }
+
+    /// A render of something other than the map's view (an Assistant picture of another region, a
+    /// layout's map frames) draws through `draw` under [`crate::status::off_view`], which leaves
+    /// the map's status as it is, failing or clearing, until the guard is dropped.
+    #[test]
+    fn draws_off_the_view_leave_shared_status_unchanged() {
+        let _turn = cache::turn();
+        cache::clear();
+        let png = tiny_png();
+        cache::set_fetcher(move |url, done| {
+            if url.ends_with("/1/0/0.png") {
+                done(Err("http status: 400".into()));
+            } else {
+                done(Ok(png.clone()));
+            }
+        });
+        let spec = test_spec(crate::source::Kind::Raster, "https://off-view-status.example/{z}/{x}/{y}.png");
+        let half = crate::template::HALF_WORLD;
+        let nw = TileId { z: 1, x: 0, y: 0 }.extent();
+        let ne = TileId { z: 1, x: 1, y: 0 }.extent();
+        let fail_frame =
+            Frame { left: nw.min_x + nw.width() * 0.25, top: nw.max_y - nw.height() * 0.25, m_per_px: 2.0 * half / 512.0, ppp: 1.0 };
+        let ok_frame =
+            Frame { left: ne.min_x + ne.width() * 0.25, top: ne.max_y - ne.height() * 0.25, m_per_px: 2.0 * half / 512.0, ppp: 1.0 };
+        let mut pm = Pixmap::new(64, 64).unwrap();
+        let failed = Some("every tile in view failed: http status: 400 (1 tile)");
+
+        {
+            let _off = crate::status::off_view();
+            draw(&mut pm, &spec, 1.0, &fail_frame, false);
+            cache::wait(std::time::Duration::from_secs(5));
+            draw(&mut pm, &spec, 1.0, &fail_frame, false);
+        }
+        assert_eq!(crate::status::fetch_error(&spec), None, "a failing region off the view isn't the map's failure");
+
+        draw(&mut pm, &spec, 1.0, &fail_frame, false);
+        assert_eq!(crate::status::fetch_error(&spec).as_deref(), failed);
+
+        {
+            let _off = crate::status::off_view();
+            let _nested = crate::status::off_view();
+            draw(&mut pm, &spec, 1.0, &ok_frame, false);
+            cache::wait(std::time::Duration::from_secs(5));
+            draw(&mut pm, &spec, 1.0, &ok_frame, false);
+        }
+        assert_eq!(crate::status::fetch_error(&spec).as_deref(), failed, "a region loading off the view doesn't clear it");
+
+        // With the guards dropped, the map's own draw records again.
+        draw(&mut pm, &spec, 1.0, &ok_frame, false);
+        assert_eq!(crate::status::fetch_error(&spec), None);
+        cache::clear();
+    }
 }

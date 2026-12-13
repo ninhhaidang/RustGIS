@@ -39,6 +39,35 @@ fn table() -> &'static Mutex<Table> {
     T.get_or_init(Mutex::default)
 }
 
+thread_local! {
+    /// How many [`OffView`] guards this thread holds.
+    static OFF_VIEW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// While held, draws on this thread leave the shared fetch status as it is: for renders of
+/// something other than the map's own view (an Assistant picture of another region, a layout's
+/// map frames), whose tiles failing or loading says nothing of what the map shows. Taken with
+/// [`off_view`]; nests, and ends when dropped.
+#[must_use = "the status is left alone only while the guard is held"]
+pub struct OffView(());
+
+/// Leaves the shared fetch status alone for this thread's draws until the guard is dropped.
+pub fn off_view() -> OffView {
+    OFF_VIEW.with(|n| n.set(n.get().saturating_add(1)));
+    OffView(())
+}
+
+impl Drop for OffView {
+    fn drop(&mut self) {
+        OFF_VIEW.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+/// Whether this thread's draws record the fetch status (no [`OffView`] held).
+fn recording() -> bool {
+    OFF_VIEW.with(|n| n.get() == 0)
+}
+
 /// State of a single visible tile evaluated for fetch status (#4086).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TileState {
@@ -163,7 +192,7 @@ pub fn fetch_error(spec: &Spec) -> Option<String> {
 
 /// Clears any recorded fetch error for `spec` once a tile (or source with no tiles) loads.
 pub fn record_ready(spec: &Spec) {
-    if !HAS_ERRORS.load(Ordering::Acquire) {
+    if !HAS_ERRORS.load(Ordering::Acquire) || !recording() {
         return;
     }
     let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
@@ -209,6 +238,9 @@ pub fn record_outcome(spec: &Spec, outcome: &FetchOutcome) {
 }
 
 fn put(spec: &Spec, message: String) {
+    if !recording() {
+        return;
+    }
     let key = spec.status_key();
     let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
     let order = t.next_order;

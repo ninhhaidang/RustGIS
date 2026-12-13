@@ -1252,7 +1252,7 @@ mod tests {
     }
 
     #[test]
-    fn review_replacement_is_not_a_tile_failure() {
+    fn a_replaced_header_is_not_a_tile_failure() {
         let _turn = crate::cache::turn();
         let _alarm = crate::cache::alarm_turn();
         let key = ("https://retired-window.example/a.tif".into(), 0, 0, 0);

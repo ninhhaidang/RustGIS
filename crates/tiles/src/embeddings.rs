@@ -21,10 +21,8 @@
 
 use std::collections::BTreeMap;
 
-#[cfg(test)]
-use rustgis_data::Feature;
 use rustgis_data::source::{Batch, Request, parquet::Vectors};
-use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, RowRef, Value};
+use rustgis_data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, RowRef, Value};
 use rustgis_geom::{Coord, Extent};
 use serde_json::{Value as Json, json};
 
@@ -299,7 +297,7 @@ fn aef_year(v: &Value) -> Option<i32> {
 /// What a search takes of a row of the index (its `datetime` in column `date`, its address in
 /// `href`): its year, its file's web address and its footprint. `None` when one can't be read.
 fn row_parts(f: RowRef<'_>, date: Option<usize>, href: Option<usize>) -> Option<(i32, String, &Geometry)> {
-    let at = |c: Option<usize>| f.values().nth(c?);
+    let at = |c: Option<usize>| f.get(c?);
     let url = https(&at(href)?.to_string());
     Some((aef_year(at(date)?)?, url.starts_with("https://").then_some(url)?, f.geometry()?))
 }
@@ -342,12 +340,12 @@ pub fn aef_tiles(fields: &[Field], batch: &Batch, year: i32, bbox: [f64; 4]) -> 
 fn aef_rows(fields: &[Field], batch: &Batch, bbox: [f64; 4], keep: impl Fn(i32) -> bool) -> Vec<(f64, Tile)> {
     let col = |n: &str| fields.iter().position(|f| f.name == n);
     let (href, epsg, date, id) = (col(AEF_HREF), col("proj:epsg"), col("datetime"), col("id"));
-    let text = |f: RowRef<'_>, c: Option<usize>| c.and_then(|c| f.values().nth(c)).map(|v| v.to_string()).unwrap_or_default();
+    let text = |f: RowRef<'_>, c: Option<usize>| c.and_then(|c| f.get(c)).map(|v| v.to_string()).unwrap_or_default();
     let (cx, cy) = ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0);
     let mut out: Vec<(f64, Tile)> = batch
         .features
         .iter()
-        .map(rustgis_data::Feature::as_row)
+        .map(Feature::as_row)
         .filter_map(|f| {
             let (year, url, g) = row_parts(f, date, href).filter(|(year, ..)| keep(*year))?;
             let e = g.extent();

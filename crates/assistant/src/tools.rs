@@ -413,6 +413,9 @@ fn draw_map(s: &mut Session, region: Option<[f64; 4]>, asked: (Option<f64>, Opti
         }
     };
     let (camera, view_size) = (s.map().camera, s.view_size);
+    // A region isn't the map's view: its tiles failing or loading leave the status `map.tiles`
+    // gives for the view as it was (#4201).
+    let _off_view = fitted.is_some().then(rustgis_engine::render::rustgis_tiles::status::off_view);
     let drawn = draw_within(asked_w, asked_h, max, |w, h| {
         if let Some(e) = &fitted {
             // Fitted at the picture's own size, which the image then keeps.

@@ -2794,6 +2794,16 @@ mod native {
     use crate::address::{Origin, Reach};
     use crate::failure::{Failure, Reason};
 
+    /// A login-carrying redirect's refusal (`error`) without the destination, which may echo the
+    /// login: the refusal's own words are kept, so a probe still reads it as a policy refusal
+    /// ([`crate::address::is_refusal`]) rather than a passing network failure.
+    pub(super) fn redirect_refused(error: &str) -> String {
+        match crate::address::refusal_words(error) {
+            Some(words) => format!("redirect destination is not allowed: {words}"),
+            None => "redirect destination is not allowed".into(),
+        }
+    }
+
     /// Runs `work` on a thread of its own, handing it `done`. When the system refuses a thread,
     /// `done` hears `refused` (given why) instead, so the caller is answered either way.
     fn answer_on_own_thread<T: 'static>(
@@ -4447,7 +4457,7 @@ mod native {
                 // a login in its chosen destination, even after revocation.
                 Origin { url: at.clone(), reach: ceiling }
                     .check(&next)
-                    .map_err(|e| if carried_login { "redirect destination is not allowed".to_string() } else { e })?;
+                    .map_err(|e| if carried_login { redirect_refused(&e) } else { e })?;
                 // Never from HTTPS down to plain HTTP, however either scheme is written.
                 if crate::address::is_https(&at) && !crate::address::is_https(&next) {
                     return Err(if carried_login {
@@ -4677,7 +4687,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn review_replacement_blocks_old_rendered_completion() {
+    fn late_old_completion_cannot_overwrite_new_header_tiles() {
         let _turn = turn();
         for same_version_reload in [false, true] {
             let url = "https://rendered-replacement.example/image.tif";
@@ -5671,7 +5681,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn review_native_etag_keeps_opaque_octets() {
+    fn native_etag_keeps_opaque_octets() {
         let _turn = turn();
         let response = b"HTTP/1.1 200 OK\r\nETag: \"\x80\xff\"\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntile".to_vec();
         let fetched = download_blocking_with_origin(&serve_bytes(vec![response])).unwrap();
@@ -6072,6 +6082,25 @@ mod tests {
         let f = got.expect_err("a refusal");
         assert_eq!(f.text(), "http status: 400");
         assert!(f.excerpt().is_none() && f.header("x-request-id").is_none(), "{f:?}");
+    }
+
+    /// A login-carrying redirect refused for where it leads drops the destination and stays a
+    /// policy refusal, so a header probe doesn't fall back to its cached snapshot (#3825).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_sanitized_redirect_refusal_is_still_a_refusal() {
+        let destination = "http://192.168.1.9/data.tif?token=secret";
+        let refused = crate::address::Origin { url: "https://public.example/a.tif".into(), reach: crate::address::Reach::Public }
+            .check(destination)
+            .unwrap_err();
+        assert!(crate::address::is_refusal(&refused), "{refused}");
+        let said = native::redirect_refused(&refused);
+        assert!(crate::address::is_refusal(&said), "{said}");
+        assert!(!said.contains("192.168") && !said.contains("secret"), "{said}");
+        // Another reason the destination isn't followed stays a plain failure.
+        let other = native::redirect_refused("a document cannot select another service login");
+        assert_eq!(other, "redirect destination is not allowed");
+        assert!(!crate::address::is_refusal(&other));
     }
 
     /// What tells errors apart reads them without a refusing server's words (#3938).

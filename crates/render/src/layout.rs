@@ -749,6 +749,9 @@ fn draw_page(
     (pending, wait_legends): (&mut PagePending, bool),
     source_error: &mut Option<String>,
 ) -> Option<Canvas> {
+    // Map frames show their own extents, not the map's view: what their tiles do says nothing of
+    // the layer's status in `map.tiles` (#4201).
+    let _off_view = rustgis_tiles::status::off_view();
     let ppp = k / PT_PER_MM;
     let mut pm =
         if record.is_some() { Canvas::recording(bounds.width(), bounds.height())? } else { Canvas::new(bounds.width(), bounds.height())? };

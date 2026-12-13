@@ -312,14 +312,21 @@ pub fn check_reach(url: &str, ceiling: Reach) -> Result<(), String> {
 /// Whether a fetch's error is a refusal for where its address reaches ([`check_reach`], or where
 /// the address resolved when it was fetched), not a failure of the service.
 pub fn is_refusal(error: &str) -> bool {
+    refusal_words(error).is_some()
+}
+
+/// The words of `error` that make it a refusal ([`is_refusal`]), which name no address: what a
+/// message that must leave the address out keeps, so it is still read as a refusal.
+pub(crate) fn refusal_words(error: &str) -> Option<&'static str> {
+    let own = crate::cache::own_words(error);
     [
         "can't point into the local network",
         rustgis_data::diagnostics::fetch_reason::FORBIDDEN_ADDRESS,
         "that peer address is never fetched",
         "resolves to this computer or the local network",
     ]
-    .iter()
-    .any(|m| crate::cache::own_words(error).contains(m))
+    .into_iter()
+    .find(|m| own.contains(m))
 }
 
 #[cfg(test)]
