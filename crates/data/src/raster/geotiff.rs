@@ -1576,9 +1576,10 @@ impl Chunks {
     }
 
     /// Sets the pixels of chunk `c` of `plane` that [`Chunks::place`] would copy to each band's
-    /// fill (see [`Chunks::fill_value`]): a chunk the file leaves out (a sparse file's: no bytes,
-    /// and no offset where it is uncompressed, see [`super::lerc::Table::absent`]) holds the file's no-data value or 0, as GDAL writes a sparse file without the
-    /// blocks all that value and reads them back as it. Nothing the size of the chunk is held.
+    /// fill (see [`Chunks::fill_value`]). A chunk the file leaves out (a sparse file's: no bytes,
+    /// and no offset where it is uncompressed, see [`super::lerc::Table::absent`]) holds the
+    /// file's no-data value or 0: GDAL writes a sparse file without the blocks that hold only that
+    /// value, and reads them back as it. Nothing the size of the chunk is held.
     fn fill(&self, bands: &mut [Vec<f32>], fill: &[f32], plane: usize, c: u32, k: u32, span: Span) {
         let c = c % self.per_plane.max(1);
         let ow = span.width();
@@ -2935,7 +2936,8 @@ fn put_cells<T: Sync, const N: usize>(
 /// [`write`] (or with `every`, [`write_all`]). Whether a single 8-bit band's cells are all bytes
 /// is one look over the band, on several threads, with no look at Cancel inside it: Cancel is
 /// checked after it. The writing thread checks Cancel at each strip, including when workers
-/// prepare the strips in parallel.
+/// prepare the strips in parallel: interleaving every band of a strip is one step, which for a
+/// row wider than 1,048,576 pixels (a strip holds at least one row) runs that row with no look.
 fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write + std::io::Seek)) -> Result<()> {
     use super::cogwrite::{Sample, Strips, few_classes, geo_entries};
     // A scan's place is only where it was laid on the view: not coordinates to write into a file.
@@ -3134,10 +3136,10 @@ fn colour_byte_holes(r: &Raster, band: usize) -> Result<bool> {
 /// The default untiled pixel type for `written` bands of `r` when `noData` is given without
 /// `dataType`, as [`encode`] decides it: `UInt8` when the raster is `UInt8` (or a byte-valued RGB
 /// raster) whose valid cells are all whole numbers in 0–255 and whose empty cells its own no-data
-/// value marks, else `Float32`.
-fn default_plain_type(r: &Raster, band: usize, written: &[usize], rgb: bool, every: bool) -> Result<super::PixelType> {
-    // Colour bands: bytes as [`encode`]'s colour branch decides.
-    if rgb && !every {
+/// value marks, else `Float32`. `all_bands` is whether `encode` takes its every-band branch.
+fn default_plain_type(r: &Raster, band: usize, written: &[usize], rgb: bool, all_bands: bool) -> Result<super::PixelType> {
+    // Colour bands: bytes as [`encode`]'s colour branch decides (not its every-band branch).
+    if rgb && !all_bands {
         let bytes = (!written.contains(&3) || fits_bytes(r, 3)) && (0..3).all(|b| fits_bytes(r, b)) && !colour_byte_holes(r, band)?;
         return Ok(if bytes { super::PixelType::UInt8 } else { super::PixelType::Float32 });
     }
@@ -6972,10 +6974,12 @@ mod tests {
 
     /// A few hundred bytes claiming an 11,862,272 × 8 compressed GeoTIFF whose single strip has a
     /// byte count of 0 (the fuzzer's `timeout-1572084b…`, #3703): the missing strip is filled by
-    /// slice rather than pixel by pixel, and the uniform band skips the histogram pass. Also checks
-    /// `Chunks::fill` across partial spans, tiles, planar bands and decimation steps.
+    /// slice rather than pixel by pixel, and the uniform band's statistics come out right (the
+    /// time limit is what shows the histogram pass is skipped). Also checks `Chunks::fill` across
+    /// partial spans, tiles, planar bands and decimation steps. Holds one band of 94,898,176
+    /// samples (about 380 MB) while it runs.
     #[test]
-    fn a_wide_sparse_strip_is_filled_by_slice_and_measured_once() {
+    fn a_wide_sparse_strip_is_filled_with_its_fill_value_and_measured() {
         for planar in [false, true] {
             let chunks = Chunks {
                 w: 13,

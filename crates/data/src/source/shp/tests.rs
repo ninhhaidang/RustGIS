@@ -1030,8 +1030,10 @@ fn a_shapefile_says_whether_it_is_as_it_was_opened() {
         {
             let give_up = std::time::Instant::now() + std::time::Duration::from_secs(2); // test-wait: the change time moves with the system's clock tick, which no signal announces; two seconds cover a file system that keeps whole seconds.
             while changed_at(&dbf) == opened_at && std::time::Instant::now() < give_up {
+                std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: a pause between writes, so the file isn't written thousands of times a tick.
                 rewrite();
             }
+            assert!(changed_at(&dbf) != opened_at, "the change time did not move within two seconds");
         }
         #[cfg(unix)]
         assert!(!s.same_as_opened().unwrap(), "written again at the same size and time");

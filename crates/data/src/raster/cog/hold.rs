@@ -71,6 +71,7 @@ impl HeldLevel {
 /// chunks, and the live file revision is checked again before returning pixels. The
 /// chunk count is the pixel-read step of the read-ahead's progress.
 pub fn hold_local_level(path: &Path, revision: &FileRevision, header: &Sparse, layout: &Layout, level: usize) -> Result<HeldLevel> {
+    // A phone holds no more than the browser does: it takes the browser's 32 million samples.
     let ceiling = if crate::memory::on_phone() { super::super::BROWSER_SAMPLES } else { DESKTOP_SAMPLES };
     hold(path, revision, header, layout, level, crate::threads::max(), |l, bands| {
         crate::memory::Holding::plan(UNKNOWN_MEMORY_SAMPLES, ceiling, 4, |budget| grid(l, bands, budget))

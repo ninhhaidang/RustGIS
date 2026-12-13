@@ -166,7 +166,11 @@ pub fn caught_in(text: &str) -> Option<String> {
     if let Some(i) = named(text) {
         return Some(format!("{} at {}", i.message, i.location.as_deref().unwrap_or("an unknown place")));
     }
-    named_in(text).map(|id| format!("a panic (incident {id}) whose details were no longer kept"))
+    // An evicted incident is told by the words every [`message`] keeps, so a refusal that only
+    // echoes a parameter holding `(incident …)` isn't taken for one.
+    named_in(text)
+        .filter(|_| text.contains("failed unexpectedly"))
+        .map(|id| format!("a panic (incident {id}) whose details were no longer kept"))
 }
 
 /// The reference a message from [`message`] names, if it names one.
@@ -182,6 +186,14 @@ mod tests {
 
     fn find_by_message(message: &str) -> Option<Incident> {
         lock(&RECENT).iter().rev().find(|i| i.message == message).cloned()
+    }
+
+    /// An incident no longer kept is told from a refusal that only echoes `(incident …)`.
+    #[test]
+    fn an_evicted_incident_is_told_from_an_echo_of_its_reference() {
+        let evicted = message("Buffer", false, "0BADF0");
+        assert_eq!(caught_in(&evicted).as_deref(), Some("a panic (incident 0BADF0) whose details were no longer kept"));
+        assert_eq!(caught_in("no layer named 'x (incident 0BADF0)'"), None);
     }
 
     #[test]

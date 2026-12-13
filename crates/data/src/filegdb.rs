@@ -451,11 +451,7 @@ pub(crate) fn arcgis_codes(reference: &serde_json::Value) -> impl Iterator<Item 
     [code("latestWkid"), code("wkid")].into_iter().flatten()
 }
 
-/// One table as a dataset: `None` for a table with no rows and no fields worth showing. `wkid` is
-/// its coordinate system's code, when the item definitions give one; `measures` the fields its
-/// definition names for its shapes' areas and lengths (none when it names none), or `None` when
-/// the table has no feature class definition.
-/// Reads a table and its row index, keeping typed attributes and reporting invalid or rounded dates.
+/// Test helper: [`read_table_sharing`] without the notes it shares, for a table read on its own.
 #[cfg(test)]
 fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>, measures: Option<&[String]>) -> Result<Option<(Dataset, ReadReport)>> {
     Ok(read_table_sharing(name, t, x, wkid, measures)?.map(|(ds, report, _)| (ds, report)))
@@ -464,7 +460,9 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>, measures: Optio
 /// One table as a dataset, as [`read`] reads each (`None` for a table with no rows and no fields
 /// worth showing), and the notes of its report it may share with other tables: what reading its
 /// coordinate system says, and how multipatches are drawn. Every other note is the table's own,
-/// said by its name.
+/// said by its name. `wkid` is its coordinate system's code, when the item definitions give one;
+/// `measures` the fields its definition names for its shapes' areas and lengths (none when it
+/// names none), or `None` when the table has no feature class definition.
 fn read_table_sharing(
     name: &str,
     t: &[u8],

@@ -526,7 +526,8 @@ impl std::ops::Deref for Features {
 /// Storage helpers for tests only (`row-slice`).
 #[cfg(any(test, feature = "row-slice"))]
 impl Features {
-    /// Maximum rows in a storage part, for fixtures that cross part boundaries.
+    /// Maximum rows in a storage part, for fixtures that cross part boundaries. Not a stable
+    /// limit: the part size may change between versions, so only tests should use it.
     #[doc(hidden)]
     pub const ROWS_PER_PART: usize = columns::PART;
 
@@ -2147,6 +2148,17 @@ mod tests {
         let ((), fired) = before_rows_copy_past(budget, Box::new(|| {}), || features.add_column(Value::Null));
         assert!(!fired);
         let ((), fired) = before_rows_copy(Box::new(|| panic!("no existing column was copied")), || features.add_column(Value::Null));
+        assert!(!fired);
+    }
+
+    /// Columns cancelled before their first row charge nothing: a room too small for them doesn't
+    /// call the hook, which may let go of what it set aside.
+    #[test]
+    fn columns_cancelled_before_their_first_row_charge_nothing() {
+        let mut features = Features::from(vec![Feature::new(1, None, vec![])]);
+        let (result, fired) =
+            before_rows_copy_past(0, Box::new(|| panic!("nothing was charged")), || features.try_add_columns(1, Value::Null, || Err(())));
+        assert_eq!(result, Err(()));
         assert!(!fired);
     }
 

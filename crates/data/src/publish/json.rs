@@ -192,7 +192,10 @@ impl serde::Serialize for EachInFieldOrder<'_> {
     }
 }
 
-/// A feature's properties, those the fields name in their order, then any other.
+/// A feature's properties, those the fields name in their order, then any other. The fields'
+/// names are unique, as a GeoJSON read gives them and a layer published back to its own file keeps
+/// them: two fields of one name would write that key twice (the writer's `unique_names` rule isn't
+/// applied here).
 struct PropertiesInFieldOrder<'a> {
     properties: &'a serde_json::Map<String, Json>,
     fields: &'a [crate::Field],

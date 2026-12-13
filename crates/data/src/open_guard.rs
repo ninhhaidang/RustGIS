@@ -102,16 +102,25 @@ fn check_for(path: &Path, named: &Path) -> std::io::Result<()> {
 /// link to a file elsewhere has them beside that file, under its name, and those are checked as
 /// the database's own.
 pub fn check_sqlite(path: &Path) -> std::io::Result<()> {
+    // With no guard in place (a user's own read, each tile of a layer) nothing is refused: no
+    // companion path is built.
+    if GUARD.with(|g| g.borrow().is_none()) {
+        return Ok(());
+    }
     check(path)?;
-    let guarded = GUARD.with(|g| g.borrow().is_some());
-    let real = if cfg!(unix) && guarded { std::fs::canonicalize(path).ok() } else { None };
+    // The resolved name's companions, where a link or a resolved folder spells it otherwise; the
+    // same spelling's were checked by name.
+    let real = if cfg!(unix) { std::fs::canonicalize(path).ok().filter(|real| real.as_path() != path) } else { None };
     let companion = |of: &Path, suffix: &str| {
         let mut companion = of.as_os_str().to_owned();
         companion.push(suffix);
         PathBuf::from(companion)
     };
     for suffix in SQLITE_COMPANIONS {
+        // By its own name, and as the database's: a database with no extension (`archive`)
+        // doesn't bind `archive-wal` by name.
         check(&companion(path, suffix))?;
+        check_for(&companion(path, suffix), path)?;
         if let Some(real) = &real {
             check_for(&companion(real, suffix), path)?;
         }
@@ -856,6 +865,27 @@ mod tests {
             |path, (), guard| with_guard(guard(), || open(path).err().map(|e| e.to_string())),
         )
         .unwrap();
+    }
+
+    /// A database with no extension has its companions checked as its own: `archive-wal`, which
+    /// isn't named after `archive` with a dot, linked into a protected folder is refused.
+    #[test]
+    fn an_extensionless_databases_companions_are_checked_as_its_own() {
+        let (_dir, protected, ordinary) = folders("sqlite-bare").unwrap();
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let folder = ordinary.join(suffix.trim_start_matches('-'));
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join("archive");
+            std::fs::write(&path, b"").unwrap();
+            let guard = || Some(Guard::new(vec![protected.clone()], std::slice::from_ref(&path), YOURSELF));
+            assert!(with_guard(guard(), || check_sqlite(&path)).is_ok(), "{suffix}: nothing linked yet");
+            let mut companion = path.clone().into_os_string();
+            companion.push(suffix);
+            let companion = PathBuf::from(companion);
+            link_into(&protected, &companion).unwrap();
+            let error = with_guard(guard(), || check_sqlite(&path)).err().map(|e| e.to_string());
+            assert!(error.as_deref().is_some_and(|e| e.contains(&protected_text(&companion))), "{suffix}: {error:?}");
+        }
     }
 
     /// A GeoPackage that is a link to a file elsewhere has its companions beside that file, under

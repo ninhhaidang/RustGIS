@@ -426,7 +426,8 @@ impl BandStats {
             return BandStats { no_value, ..BandStats::default() };
         }
         let (own_min, own_max) = (min, max);
-        let mut mean = sum / n as f64;
+        let raw_mean = sum / n as f64;
+        let mut mean = raw_mean;
         let mut std_dev = (sum2 / n as f64 - mean * mean).max(0.0).sqrt();
         if let Some(s) = stored {
             (min, max) = (min.min(s.min), max.max(s.max));
@@ -438,7 +439,9 @@ impl BandStats {
         // a small set that gives up past 256 values.
         let small_ints = whole && min >= 0.0 && max <= 65_535.0;
         let k = (HISTOGRAM_BINS as f64 - 1.0) / if span > 0.0 { span } else { 1.0 };
-        if own_min == own_max && (sum / n as f64).is_finite() {
+        // A uniform band needs no pass over its values: every one falls in the same bin, and is
+        // its only category. Its own mean (not a stored one) says whether the values summed.
+        if own_min == own_max && raw_mean.is_finite() {
             let mut histogram = vec![0u64; HISTOGRAM_BINS];
             let bin = round_positive((own_min - min) * k) as usize;
             if let Some(h) = histogram.get_mut(bin.min(HISTOGRAM_BINS - 1)) {

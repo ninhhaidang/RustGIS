@@ -5,7 +5,8 @@
 //! same server read side by side, up to the pool's size, instead of waiting in line behind the
 //! slowest one. A client is only made when none is free and the pool has room. When the server
 //! refuses one beyond those open (its connection limit, a moment's failure), the reads wait for
-//! the clients there are, and no other is tried for [`HOLD_BACK`].
+//! the clients there are, and no other is tried for [`HOLD_BACK`] while one of them is out (once
+//! every client has come back and none is free, the next read connects again).
 
 use crate::Result;
 use std::sync::{Condvar, Mutex, MutexGuard, TryLockError};
@@ -280,7 +281,7 @@ mod tests {
         // Held back: a read while the one client is out waits for it instead of connecting again,
         // and stops waiting at Cancel.
         let _a = pool.take(|| server.connect()).unwrap();
-        assert!(pool.lock().held_back.is_some());
+        assert!(pool.lock().held_back.is_some_and(|until| Instant::now() < until));
         let tries = AtomicUsize::new(0);
         let probe = Arc::new(crate::progress::tests::Counted { cancel: AtomicBool::new(true), ..Default::default() });
         let waited = {

@@ -932,7 +932,7 @@ fn unused_cst_advises_without_changing_decoding() {
             // Presence needs no read permission and never observes CST as an input.
             let capture = rustgis_data::provenance::Capture::start();
             io::read_path(&path).unwrap();
-            assert!(!capture.inputs().iter().any(|i| i.path.ends_with("CsT")));
+            assert!(!capture.inputs().iter().any(|i| i.path.to_ascii_lowercase().ends_with(".cst")));
         }
     }
 }

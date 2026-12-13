@@ -55,7 +55,7 @@ fn padded_cells_within(pixels: usize) -> usize {
 /// factors: `None` when a side or their product is past `limit`. A side past the limit on its own
 /// is refused before it is padded, so the sum can't overflow.
 fn padded_size(w: usize, h: usize, limit: usize) -> Option<(usize, usize)> {
-    let side = |n: usize| (n <= limit).then(|| smooth(n + 2 * PAD));
+    let side = |n: usize| if n <= limit { padded_side(n) } else { None };
     let (pw, ph) = (side(w)?, side(h)?);
     (pw <= limit && ph <= limit && pw.saturating_mul(ph) <= limit).then_some((pw, ph))
 }
@@ -64,8 +64,13 @@ fn padded_size(w: usize, h: usize, limit: usize) -> Option<(usize, usize)> {
 /// and grown to small factors), whatever the plan: `None` past `usize`. Two complex grids of these
 /// (16 bytes a padded cell) are its peak.
 pub fn padded_cells(w: usize, h: usize) -> Option<usize> {
-    let side = |n: usize| n.checked_add(2 * PAD).map(smooth);
-    side(w)?.checked_mul(side(h)?)
+    padded_side(w)?.checked_mul(padded_side(h)?)
+}
+
+/// One side of a model padded as [`padded_size`] and [`padded_cells`] both pad it: mirrored
+/// [`PAD`] cells out on each end and grown to small factors. `None` past `usize`.
+fn padded_side(n: usize) -> Option<usize> {
+    n.checked_add(2 * PAD).map(smooth)
 }
 
 /// The fractional Laplacian of band `b` of `r` with exponent `alpha`: positive on ridges, negative

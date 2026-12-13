@@ -3613,6 +3613,35 @@ impl<'de: 'a, 'a> Deserialize<'de> for CutMembers<'a> {
     }
 }
 
+/// The `exceededTransferLimit` of a feature answer's `properties` object, by its last value when
+/// repeated, as [`CutMembers`] keeps the top-level one; its other members are skipped, not built,
+/// and anything but an object holds no flag.
+struct RecordLimit(Option<serde_json::Value>);
+
+impl<'de> Deserialize<'de> for RecordLimit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Members;
+        impl<'de> serde::de::Visitor<'de> for Members {
+            type Value = RecordLimit;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<RecordLimit, A::Error> {
+                let mut exceeded = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "exceededTransferLimit" {
+                        exceeded = map.next_value()?;
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(RecordLimit(exceeded))
+            }
+        }
+        d.deserialize_map(Members)
+    }
+}
+
 /// How many items an array holds, none of them kept.
 struct Count(usize);
 
@@ -3651,9 +3680,9 @@ fn cut_note(url: &str, bytes: &[u8], totals: bool) -> Option<(String, bool)> {
         return gml_cut(url, bytes).map(|note| (note, false));
     }
     let answer: CutMembers = serde_json::from_slice(bytes).ok()?;
-    let properties = answer.properties.and_then(|p| serde_json::from_str::<serde_json::Value>(p.get()).ok());
+    let in_properties = answer.properties.and_then(|p| serde_json::from_str::<RecordLimit>(p.get()).ok()).and_then(|p| p.0);
     let flagged = |v: Option<&serde_json::Value>| v.and_then(serde_json::Value::as_bool) == Some(true);
-    if flagged(answer.exceeded.as_ref()) || flagged(properties.as_ref().and_then(|p| p.get("exceededTransferLimit"))) {
+    if flagged(answer.exceeded.as_ref()) || flagged(in_properties.as_ref()) {
         return Some((RECORD_LIMIT.into(), true));
     }
     let followed = answer.links.as_ref().is_some_and(|links| next_page(url, &serde_json::json!({ "links": links })).is_some());
@@ -7422,6 +7451,11 @@ mod tests {
         // A repeated member counts by its last value, as the reader that adds the features keeps it.
         let repeated = br#"{"numberMatched":1,"features":[],"numberMatched":25,"numberReturned":1,"features":[{"id":1}]}"#;
         assert!(said(repeated).is_some_and(|n| n.contains("1 of its 25")), "{:?}", said(repeated));
+        // So does a repeated flag in `properties`, in either order; an array there holds none.
+        let flag = |props: &str| said(format!(r#"{{"type":"FeatureCollection","features":[],"properties":{props}}}"#).as_bytes());
+        assert!(flag(r#"{"exceededTransferLimit":false,"exceededTransferLimit":true}"#).is_some_and(|n| n.contains("record limit")));
+        assert_eq!(flag(r#"{"exceededTransferLimit":true,"exceededTransferLimit":false}"#), None);
+        assert_eq!(flag("[true]"), None);
         // Joined pages keep the first page's `totalFeatures`: their reader says a shortfall itself.
         let wfs = "https://x.org/wfs?SERVICE=WFS&REQUEST=GetFeature&VERSION=1.1.0&TYPENAME=a&MAXFEATURES=1";
         assert_eq!(answer_cut(wfs, br#"{"totalFeatures":3,"features":[{"id":1}]}"#), None);

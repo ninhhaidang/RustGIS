@@ -2023,7 +2023,10 @@ impl FeatureSource for PostgisSource {
         self.held
     }
 
-    /// Refuses an unbounded view before it reaches the server.
+    /// Refuses an unbounded view before it reaches the server. The read is one plain statement,
+    /// in no transaction of its own: it is read-only because the source's connection is (a reader
+    /// connection sets `default_transaction_read_only`), so it is for a source opened to read,
+    /// never one from `connect_writable`.
     fn read(&self, req: &Request) -> Result<Batch> {
         let limit = clamp_limit(req.limit);
         let mut out = Batch::default();
@@ -2276,12 +2279,12 @@ mod tests {
     const SCRATCH: &str = "rustgis_scratch_";
 
     /// Drops the role a test made to read `table`, when there is one: its grant on the schema
-    /// first, which would keep it (dropping the table takes the table's grants), and the test
-    /// login's membership, which `SET ROLE` needs (dropping the role would take it too).
+    /// first, which would keep it (dropping the table takes the table's grants). Dropping the role
+    /// takes the test login's membership in it too.
     fn drop_reader(table: &str) -> String {
         format!(
             "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{table}_reader') THEN \
-             REVOKE ALL ON SCHEMA public FROM {table}_reader; REVOKE {table}_reader FROM CURRENT_USER; DROP ROLE {table}_reader; \
+             REVOKE ALL ON SCHEMA public FROM {table}_reader; DROP ROLE {table}_reader; \
              END IF; END $$;"
         )
     }

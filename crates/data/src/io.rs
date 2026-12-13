@@ -2757,12 +2757,12 @@ impl<'a> RootInput<'a> {
     }
 
     /// Measures the raw-capture stack and bounds the foreign member's depth using
-    /// the typed decoder's limit. Scanning one foreign member does not check
+    /// the typed decoder's limit ([`RAW_DEPTH_LIMIT`]). Scanning one foreign member does not check
     /// Cancel. The visitor checks between members.
     fn raw_depth(&self) -> Result<usize> {
         let bytes = self.text.as_bytes().get(self.next..).unwrap_or_default();
         // Serde is already inside the root object.
-        json_container_depth(bytes, 127, false).map_err(|error| {
+        json_container_depth(bytes, RAW_DEPTH_LIMIT, false).map_err(|error| {
             let JsonDepthError::Limit(offset) = error else { return DataError::Cancelled };
             let before = self.text.get(..self.next + offset).unwrap_or_default();
             let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
@@ -2776,6 +2776,10 @@ enum JsonDepthError {
     Limit(usize),
     Cancelled,
 }
+
+/// How deep a foreign member's containers may nest: serde_json's limit of 128 levels, less the
+/// root object the scan starts inside, which serde has already entered.
+const RAW_DEPTH_LIMIT: usize = 127;
 
 /// Gives the deepest open container, or the position reaching the depth limit.
 /// A features array checks Cancel between elements. A foreign member runs to completion.
@@ -2963,14 +2967,19 @@ impl<'de> serde::de::Visitor<'de> for Streamed<'_> {
                     let suffix = self.root.text.get(self.root.next..).unwrap_or_default().trim_start_matches([' ', '\t', '\r', '\n']);
                     if suffix.starts_with(',') {
                         // A valid raw feature uses at most one enclosing frame per
-                        // bracket pair. Plain keys leave the scratch capacity
-                        // alone, and later foreign captures are depth-limited.
-                        let (upper, _) = json_raw_scratch(key_scratch, (longest / 2).max(127));
+                        // bracket pair. This records a bound on the scratch a later raw
+                        // capture could grow it to; taken from the longest feature, it can
+                        // overstate the real scratch. Later foreign captures are
+                        // depth-limited to RAW_DEPTH_LIMIT.
+                        let (upper, _) = json_raw_scratch(key_scratch, (longest / 2).max(RAW_DEPTH_LIMIT));
                         // Include overlap if a later raw capture grows the scratch.
                         let tail = root_bytes
                             .saturating_add(allocation_block(upper).saturating_mul(2))
                             .saturating_add(json_decode_workspace_bound(suffix.len()));
-                        if self.sink.root_workspace_fits(tail) && !suffix.contains('\\') && !suffix.contains("\"features\"") {
+                        // A later `features` member is looked for first: it is found where it
+                        // starts, while a search for a backslash runs to the end of the text,
+                        // which for every one of many repeated members would be quadratic.
+                        if self.sink.root_workspace_fits(tail) && !suffix.contains("\"features\"") && !suffix.contains('\\') {
                             key_scratch = upper;
                         } else {
                             // Measure exact capacity before it can affect a refusal,
@@ -11437,7 +11446,7 @@ mod tests {
     }
 
     #[test]
-    fn geojson_fallback_uses_the_last_features_member() {
+    fn geojson_repeated_features_member_keeps_the_last() {
         let text = r#"{"type":"FeatureCollection","features":[{"properties":{"discard":1},"geometry":null}],"features":null,"features":[{"properties":{"keep":2},"geometry":null}],"foreign":[1,2,3]}"#;
         let (layer, report) = read_geojson_with_limit(text, "fallback", 16 << 10).unwrap();
         assert!(

@@ -2138,6 +2138,7 @@ mod tests {
         assert!(matches!(cancelled, Err(DataError::Cancelled)), "{cancelled:?}");
         let read = probe.done.load(std::sync::atomic::Ordering::Relaxed);
         assert!(read <= 1001 && handed <= 1001, "read {read} rows, handed on {handed}");
+        assert!(handed > 0, "no chunk was handed on before Cancel");
         assert!(ended(&mut writer, walker), "session {walker} still runs the cancelled walk");
         // How soon the walk stopped: timed, which a busy machine varies.
         eprintln!("cancelled in {stopped:?}, whole in {whole:?}");

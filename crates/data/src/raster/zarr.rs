@@ -40,6 +40,12 @@ pub const MAX_CHUNK_FILE: u64 = MAX_CHUNK_BYTES;
 /// Most bytes of chunk files one read takes from a folder.
 pub const MAX_READ: u64 = 4 << 30;
 
+/// `path` and a colon to begin a message about the array there; nothing for the root array,
+/// whose path is empty.
+fn path_said(path: &str) -> String {
+    if path.is_empty() { String::new() } else { format!("{path}: ") }
+}
+
 fn bad(m: impl Into<String>) -> DataError {
     DataError::Format(m.into())
 }
@@ -48,8 +54,8 @@ fn bad(m: impl Into<String>) -> DataError {
 fn read_error(path: &str, error: DataError) -> DataError {
     match error {
         DataError::Cancelled => DataError::Cancelled,
-        DataError::Format(message) => bad(format!("{path}: {message}")),
-        error => bad(format!("{path}: {error}")),
+        DataError::Format(message) => bad(format!("{}{message}", path_said(path))),
+        error => bad(format!("{}{error}", path_said(path))),
     }
 }
 
@@ -804,7 +810,11 @@ fn array_v2(path: &str, z: &Value, attrs: Option<&Value>) -> Option<Array> {
     let dtype = match dtype {
         Some(d) => d,
         None => {
-            codecs.push(Codec::Unsupported(format!("{path}: its data type {} isn't read", z.get("dtype").unwrap_or(&Value::Null))));
+            codecs.push(Codec::Unsupported(format!(
+                "{}its data type {} isn't read",
+                path_said(path),
+                z.get("dtype").unwrap_or(&Value::Null)
+            )));
             DType { kind: Kind::UInt, size: 1, little: true }
         }
     };
@@ -840,15 +850,15 @@ fn codecs_v3(path: &str, list: Option<&Value>, chunks: &[u64], outer: bool) -> V
             "blosc" => Codec::Blosc,
             "crc32c" => Codec::Crc32c,
             "sharding_indexed" if outer => sharding(path, c, chunks),
-            "sharding_indexed" => Codec::Unsupported(format!("{path}: shards inside shards aren't read")),
-            "transpose" => Codec::Unsupported(format!("{path}: transposed chunks aren't read")),
-            other => Codec::Unsupported(format!("{path}: the {other} codec isn't read")),
+            "sharding_indexed" => Codec::Unsupported(format!("{}shards inside shards aren't read", path_said(path))),
+            "transpose" => Codec::Unsupported(format!("{}transposed chunks aren't read", path_said(path))),
+            other => Codec::Unsupported(format!("{}the {other} codec isn't read", path_said(path))),
         });
     }
     // Sharding turns the values into bytes, so only it can come first; anything after it would
     // encode the whole shard, which isn't read.
     if codecs.len() > 1 && codecs.iter().any(|c| matches!(c, Codec::Sharding { .. })) {
-        codecs.push(Codec::Unsupported(format!("{path}: only shards with nothing encoded after them are read")));
+        codecs.push(Codec::Unsupported(format!("{}only shards with nothing encoded after them are read", path_said(path))));
     }
     codecs
 }
@@ -859,13 +869,13 @@ fn sharding(path: &str, c: &Value, shard: &[u64]) -> Codec {
     let inner = u64s(cfg.and_then(|c| c.get("chunk_shape"))).unwrap_or_default();
     // The inner chunks tile the shard exactly.
     if inner.len() != shard.len() || inner.iter().zip(shard).any(|(&i, &s)| i == 0 || !s.is_multiple_of(i)) {
-        return Codec::Unsupported(format!("{path}: its shards' chunks don't tile its shards"));
+        return Codec::Unsupported(format!("{}its shards' chunks don't tile its shards", path_said(path)));
     }
     let codecs = codecs_v3(path, cfg.and_then(|c| c.get("codecs")), &inner, false);
     let index = codecs_v3(path, cfg.and_then(|c| c.get("index_codecs")), &[], false);
     // The index's size is known only when it is stored as it is (with a checksum, or not).
     if !index.iter().all(|c| matches!(c, Codec::Bytes { .. } | Codec::Crc32c)) {
-        return Codec::Unsupported(format!("{path}: its shards' index is encoded in a way that isn't read"));
+        return Codec::Unsupported(format!("{}its shards' index is encoded in a way that isn't read", path_said(path)));
     }
     let index_at_end = cfg.and_then(|c| c.get("index_location")).and_then(Value::as_str) != Some("start");
     Codec::Sharding { inner, codecs, index, index_at_end }
@@ -884,7 +894,7 @@ fn numcodec(path: &str, c: &Value, dtype: Option<DType>, first: bool) -> Codec {
             Codec::Shuffle(c.get("elementsize").and_then(Value::as_u64).and_then(|e| usize::try_from(e).ok()).unwrap_or(4).clamp(1, 16))
         }
         "fixedscaleoffset" => fixed_scale_offset(path, c, dtype, first),
-        other => Codec::Unsupported(format!("{path}: the {other} codec isn't read")),
+        other => Codec::Unsupported(format!("{}the {other} codec isn't read", path_said(path))),
     }
 }
 
@@ -894,7 +904,7 @@ fn numcodec(path: &str, c: &Value, dtype: Option<DType>, first: bool) -> Codec {
 /// a later one decodes to the bytes the one before it stored, whatever its `dtype` says. `astype`
 /// defaults to `dtype`, as in numcodecs. Booleans aren't scaled.
 fn fixed_scale_offset(path: &str, c: &Value, dtype: Option<DType>, first: bool) -> Codec {
-    let why = |m: String| Codec::Unsupported(format!("{path}: its fixedscaleoffset filter {m}"));
+    let why = |m: String| Codec::Unsupported(format!("{}its fixedscaleoffset filter {m}", path_said(path)));
     let text = |k: &str| c.get(k).unwrap_or(&Value::Null).to_string();
     let Some(scale) = c.get("scale").and_then(Value::as_f64).filter(|s| s.is_finite() && *s != 0.0) else {
         return why(format!("has a scale of {}, not a finite number other than 0", text("scale")));
@@ -910,7 +920,7 @@ fn fixed_scale_offset(path: &str, c: &Value, dtype: Option<DType>, first: bool) 
             Some(d) if d.kind != Kind::Bool => d,
             // The array's own type unread is said apart (`array_v2`).
             Some(_) => return why("decodes to booleans, which aren't read".to_string()),
-            None => return Codec::Unsupported(format!("{path}: its data type isn't read")),
+            None => return Codec::Unsupported(format!("{}its data type isn't read", path_said(path))),
         },
         (None, false) => return why("doesn't say the data type it decodes to".to_string()),
     };
@@ -1050,12 +1060,16 @@ fn array_v3(path: &str, z: &Value) -> Option<Array> {
     let dtype = match z.get("data_type").and_then(Value::as_str).and_then(DType::parse_v3) {
         Some(d) => d,
         None => {
-            codecs.push(Codec::Unsupported(format!("{path}: its data type {} isn't read", z.get("data_type").unwrap_or(&Value::Null))));
+            codecs.push(Codec::Unsupported(format!(
+                "{}its data type {} isn't read",
+                path_said(path),
+                z.get("data_type").unwrap_or(&Value::Null)
+            )));
             DType { kind: Kind::UInt, size: 1, little: true }
         }
     };
     if z.pointer("/chunk_grid/name").and_then(Value::as_str) != Some("regular") {
-        codecs.push(Codec::Unsupported(format!("{path}: only regular chunk grids are read")));
+        codecs.push(Codec::Unsupported(format!("{}only regular chunk grids are read", path_said(path))));
     }
     codecs.extend(codecs_v3(path, z.get("codecs"), &chunks, true));
     let encoding = z.pointer("/chunk_key_encoding/name").and_then(Value::as_str).unwrap_or("default");
@@ -3630,6 +3644,15 @@ mod tests {
         let (store, chunks) = filtered_store("<f2", filters, 2, &stored);
         let a = store.arrays.iter().find(|a| a.path == "v").unwrap();
         assert_eq!(a.decode(&chunks["v/0.0"]).unwrap(), [f16(0x34cd), 0.5, 0.0, -f16(0x34cd)]);
+    }
+
+    /// A message about the root array, whose path is empty, doesn't begin with an empty name.
+    #[test]
+    fn a_root_arrays_messages_begin_with_no_empty_name() {
+        for (path, said) in [("", "chunk damaged"), ("v", "v: chunk damaged")] {
+            let DataError::Format(e) = read_error(path, DataError::Format("chunk damaged".into())) else { panic!("{path}") };
+            assert_eq!(e, said);
+        }
     }
 
     /// A filter that can't be undone, or isn't read, says why and names its array.
