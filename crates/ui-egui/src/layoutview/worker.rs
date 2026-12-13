@@ -1,10 +1,11 @@
-//! The page drawn on a thread of its own, on a copy of the maps (#3253), so a large page doesn't
+//! The page, and a panned frame's map, drawn on a thread of its own, on a copy of the maps (#3253), so a large page doesn't
 //! hold the window. Only where reads run off the frame (the desktop and mobile apps).
 
-use super::{PageKey, landings, page_failed, show_page};
+use super::{PageKey, landings, page_failed, pan_pixmap, pan_texture, show_page};
 use crate::RustGisApp;
 use rustgis_engine::cmd::layout::{PageMaps, ViewFailed, ViewPage, draw_view_page};
 use rustgis_engine::map::layout::Layout;
+use rustgis_engine::render::Pixmap;
 use rustgis_engine::render::layout::PageInfo;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -31,6 +32,50 @@ struct Job {
     /// stopped.
     #[cfg(test)]
     hold: Option<Held>,
+}
+
+/// Work for the thread: a page, or the map of a frame being panned.
+enum Work {
+    Page(Job),
+    Pan(PanJob),
+}
+
+/// The map of a frame being panned ([`super::pan_pixmap`]), drawn on a copy of the maps like a page.
+struct PanJob {
+    layout: Arc<Layout>,
+    copy: PageMaps,
+    id: u32,
+    size: (f64, f64, f64),
+    diagnostics: rustgis_engine::data::diagnostics::Capture,
+    ctx: egui::Context,
+    reply: mpsc::Sender<PanDone>,
+    stop: Arc<AtomicBool>,
+    /// A test's drawing that panics.
+    #[cfg(test)]
+    panic: bool,
+    #[cfg(test)]
+    hold: Option<Held>,
+}
+
+struct PanDone {
+    pixmap: Option<Pixmap>,
+    /// Why it couldn't be drawn, after a bug.
+    error: Option<String>,
+    /// None after a bug.
+    copy: Option<PageMaps>,
+    crs_used: Vec<(String, String)>,
+}
+
+/// The pan's drawing under way.
+struct PanFlight {
+    id: u32,
+    /// The layout it is of ([`Layout::instance_id`]) and its name, to say a failure by.
+    pictured: u64,
+    name: String,
+    opened: u64,
+    /// Set when the pan ends: its map isn't wanted.
+    stop: Arc<AtomicBool>,
+    done: mpsc::Receiver<PanDone>,
 }
 
 #[cfg(test)]
@@ -68,8 +113,9 @@ struct Flight {
 #[derive(Default)]
 pub(super) struct Worker {
     /// `None` asks the thread to forget the pictures it has decoded.
-    jobs: Option<mpsc::Sender<Option<Job>>>,
+    jobs: Option<mpsc::Sender<Option<Work>>>,
     flight: Option<Flight>,
+    pan: Option<PanFlight>,
     /// The last drawing's copy, drawn on again while the project hasn't changed, so a zoom or a
     /// resize copies nothing anew. None with a layer read in place ([`PageMaps::reads_in_place`]):
     /// its rows are held only while a page is drawn.
@@ -86,6 +132,8 @@ pub(super) struct Worker {
     #[cfg(test)]
     pub(super) panic: bool,
     #[cfg(test)]
+    pub(super) pan_panic: bool,
+    #[cfg(test)]
     pub(super) hold: Option<Held>,
 }
 
@@ -101,6 +149,14 @@ impl Worker {
         if let Some(f) = &mut self.flight {
             f.again = true;
         }
+        self.stop_pan();
+    }
+
+    /// Stops the pan's drawing: the copy it drew on isn't kept, nor its map shown.
+    pub(super) fn stop_pan(&self) {
+        if let Some(p) = &self.pan {
+            p.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Low memory: the copy holds the caches of hidden layers the session has just cleared, so it
@@ -110,6 +166,7 @@ impl Worker {
         if let Some(f) = &mut self.flight {
             f.trimmed = true;
         }
+        self.stop_pan();
         // The pictures the thread decoded are its own: the session's release doesn't reach them.
         self.let_pictures_go();
     }
@@ -118,6 +175,9 @@ impl Worker {
     /// what it draws.
     pub(super) fn forget(&mut self) {
         self.copy = None;
+        // A pan still drawing holds a copy of the maps too: it is stopped, and its handle kept until
+        // it lands ([`release`] takes it), so no page is drawn beside its copy.
+        self.stop_pan();
         self.let_pictures_go();
     }
 
@@ -132,13 +192,13 @@ impl Worker {
     }
 
     /// The thread, started on first use.
-    fn thread(&mut self) -> std::io::Result<&mpsc::Sender<Option<Job>>> {
+    fn thread(&mut self) -> std::io::Result<&mpsc::Sender<Option<Work>>> {
         #[cfg(test)]
         if self.refuse {
             return Err(std::io::Error::other("refused"));
         }
         if self.jobs.is_none() {
-            let (tx, rx) = mpsc::channel::<Option<Job>>();
+            let (tx, rx) = mpsc::channel::<Option<Work>>();
             std::thread::Builder::new()
                 .name("Layout page".into())
                 .spawn(move || rustgis_engine::data::raster::crs::on_worker(|| run(rx)))?;
@@ -152,8 +212,16 @@ impl Worker {
 /// project's) is stopped ([`stop_stale`]): the renderer and the reads it waits for look at its flag,
 /// and what it drew is thrown away. A step with no look (a picture, one feature's path) runs to
 /// its end first, so the next drawing starts only then.
-fn run(jobs: mpsc::Receiver<Option<Job>>) {
-    for job in jobs {
+fn run(jobs: mpsc::Receiver<Option<Work>>) {
+    for work in jobs {
+        let job = match work {
+            Some(Work::Page(job)) => Some(job),
+            Some(Work::Pan(job)) => {
+                pan(job);
+                continue;
+            }
+            None => None,
+        };
         let Some(Job {
             layout,
             mut copy,
@@ -209,6 +277,156 @@ fn run(jobs: mpsc::Receiver<Option<Job>>) {
     }
 }
 
+/// Draws a pan's map on the thread's copy.
+fn pan(job: PanJob) {
+    let PanJob {
+        layout,
+        mut copy,
+        id,
+        size,
+        diagnostics,
+        ctx,
+        reply,
+        stop,
+        #[cfg(test)]
+        panic,
+        #[cfg(test)]
+        hold,
+    } = job;
+    let _diagnostics = diagnostics.enter();
+    let _frames = rustgis_engine::render::cancel::install(stop.clone());
+    let _reads = rustgis_engine::data::progress::also_stop_when(stop);
+    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        {
+            if let Some((hold, _)) = hold {
+                let _ = hold.recv();
+            }
+            assert!(!panic, "a bug in drawing a pan");
+        }
+        pan_pixmap(&layout, copy.maps_mut(), id, size)
+    }));
+    let crs_used = rustgis_engine::data::raster::crs::take_used();
+    let _ = rustgis_engine::data::raster::crs::take_converted();
+    let done = match drawn {
+        Ok(pixmap) => PanDone { pixmap, error: None, copy: Some(copy), crs_used },
+        Err(payload) => {
+            // The page slides instead, and the bug is said with its incident, as a page's is.
+            let incident = rustgis_engine::data::incident::caught(payload.as_ref());
+            let error = rustgis_engine::data::incident::message("Layout view", false, &incident.id);
+            PanDone { pixmap: None, error: Some(error), copy: None, crs_used }
+        }
+    };
+    let _ = reply.send(done);
+    ctx.request_repaint();
+}
+
+/// Starts drawing the map of frame `id` for a pan on the thread, from a copy of the maps. False
+/// when there is no thread, as for a page ([`start`]): the caller draws it itself.
+pub(super) fn start_pan(app: &mut RustGisApp, ctx: &egui::Context, layout: &Arc<Layout>, id: u32, size: (f64, f64, f64)) -> bool {
+    if !app.reads_off_frame || cfg!(target_arch = "wasm32") || app.layout.worker.refused {
+        return false;
+    }
+    let Some(jobs) = thread_or_refuse(app) else { return false };
+    let kept = app.layout.worker.copy.take().filter(|c| app.session.page_maps_current(c));
+    let copy = kept.unwrap_or_else(|| app.session.page_maps());
+    let (reply, done) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let job = PanJob {
+        layout: layout.clone(),
+        copy,
+        id,
+        size,
+        diagnostics: app.session.diagnostics.capture(),
+        ctx: ctx.clone(),
+        reply,
+        stop: stop.clone(),
+        #[cfg(test)]
+        panic: app.layout.worker.pan_panic,
+        #[cfg(test)]
+        hold: app.layout.worker.hold.take(),
+    };
+    if jobs.send(Some(Work::Pan(job))).is_err() {
+        app.layout.worker.jobs = None;
+        return false;
+    }
+    app.layout.worker.pictures_held = true;
+    app.layout.worker.pan =
+        Some(PanFlight { id, pictured: layout.instance_id(), name: layout.name.clone(), opened: app.session.opened, stop, done });
+    true
+}
+
+/// Takes the pan's map once the thread has drawn it: what it noted goes to the live layers, and
+/// the map is shown if its pan is still on. One of a pan that ended is thrown away.
+pub(super) fn land_pan(app: &mut RustGisApp, ctx: &egui::Context) {
+    let Some(flight) = &app.layout.worker.pan else { return };
+    let done = match flight.done.try_recv() {
+        Ok(done) => done,
+        Err(mpsc::TryRecvError::Empty) => return,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            app.layout.worker.jobs = None;
+            let Some(flight) = app.layout.worker.pan.take() else { return };
+            say_not_drawn(app, (flight.pictured, &flight.name), tl!("its drawing thread ended unexpectedly"));
+            return;
+        }
+    };
+    let Some(flight) = app.layout.worker.pan.take() else { return };
+    app.session.crs_used_elsewhere.extend(done.crs_used);
+    if let Some(error) = &done.error {
+        say_not_drawn(app, (flight.pictured, &flight.name), error);
+    }
+    // Not wanted once its pan has ended, even in the frame the drag ends in: no texture is made.
+    let shown = app.session.active_layout.and_then(|li| app.session.project.layouts.get(li)).map(Layout::instance_id);
+    let panning = shown == Some(flight.pictured) && matches!(app.layout.drag, Some(super::Drag::PanFrame(id, _)) if id == flight.id);
+    let stopped = flight.stop.load(Ordering::Relaxed) || flight.opened != app.session.opened || !panning;
+    // Stopped under a pan still on (a redraw, low memory): the preview is asked for again.
+    if stopped && panning {
+        app.layout.pan_preview = None;
+    }
+    let mut copy = done.copy;
+    if !stopped && let Some(copy) = &mut copy {
+        app.session.land_noted(copy);
+    }
+    if !stopped
+        && let Some(pm) = &done.pixmap
+        && let Some((id, map @ None)) = &mut app.layout.pan_preview
+        && *id == flight.id
+    {
+        *map = Some(pan_texture(ctx, pm));
+    }
+    // Kept for the next drawing, as a page's is, while it is still of the project as it is.
+    if app.layout.worker.copy.is_none() {
+        app.layout.worker.copy = copy.filter(|c| !stopped && !c.reads_in_place() && app.session.page_maps_current(c));
+    }
+}
+
+/// The thread, or none when the system refuses it: said once, and pages are drawn on the
+/// interface's from then on.
+fn thread_or_refuse(app: &mut RustGisApp) -> Option<mpsc::Sender<Option<Work>>> {
+    match app.layout.worker.thread() {
+        Ok(jobs) => Some(jobs.clone()),
+        Err(error) => {
+            app.layout.worker.refused = true;
+            app.session.warn(crate::i18n::fmt(
+                "Layout pages are drawn on the interface's thread, which holds the window: no thread could be started ({error}).",
+                &[("error", &error.to_string())],
+            ));
+            None
+        }
+    }
+}
+
+/// Whether a pan's preview can start: not while a page is being drawn, nor a pan's (one that ended
+/// included, which lands first), as each holds a copy of the maps and none is made beside it.
+pub(super) fn pan_can_start(app: &RustGisApp) -> bool {
+    !app.layout.worker.drawing() && app.layout.worker.pan.is_none()
+}
+
+/// A pan's map is being drawn: its copy of the maps is in use.
+pub(super) fn pan_drawing(app: &RustGisApp) -> bool {
+    app.layout.worker.pan.is_some()
+}
+
 /// Starts drawing the page for `key`. False when there is no thread to draw it on, which is said
 /// once: the caller draws it on its own. A page refused its thread is drawn on the interface's
 /// (holding the window, as `main` does) rather than ended with an error as other jobs are
@@ -227,17 +445,7 @@ pub(super) fn start(
     }
     // Read before the job is sent: what lands while it draws is a reason to draw again.
     let landed = landings();
-    let jobs = match app.layout.worker.thread() {
-        Ok(jobs) => jobs.clone(),
-        Err(error) => {
-            app.layout.worker.refused = true;
-            app.session.warn(crate::i18n::fmt(
-                "Layout pages are drawn on the interface's thread, which holds the window: no thread could be started ({error}).",
-                &[("error", &error.to_string())],
-            ));
-            return false;
-        }
-    };
+    let Some(jobs) = thread_or_refuse(app) else { return false };
     let kept = app.layout.worker.copy.take().filter(|c| app.session.page_maps_current(c));
     let copy = kept.unwrap_or_else(|| app.session.page_maps());
     let (reply, done) = mpsc::channel();
@@ -257,7 +465,7 @@ pub(super) fn start(
         #[cfg(test)]
         hold: app.layout.worker.hold.take(),
     };
-    if jobs.send(Some(job)).is_err() {
+    if jobs.send(Some(Work::Page(job))).is_err() {
         // The thread ended: another is started next time.
         app.layout.worker.jobs = None;
         return false;
@@ -374,6 +582,12 @@ fn drawn_as(key: PageKey) -> (usize, [usize; 2], i64, i64, i64) {
 /// picture before ([`land`]), so a page that changes faster than it draws still advances. It ends
 /// at its next look at the flag; none starts before, as one drawing runs at a time.
 pub(super) fn stop_stale(app: &mut RustGisApp, wanted: Option<(u64, PageKey)>) {
+    // A pan of another project is out of date too.
+    if let Some(p) = &app.layout.worker.pan
+        && p.opened != app.session.opened
+    {
+        p.stop.store(true, Ordering::Relaxed);
+    }
     if let Some(f) = &app.layout.worker.flight
         && (f.opened != app.session.opened || wanted.is_none_or(|(id, key)| (id, drawn_as(key)) != (f.pictured, drawn_as(f.key))))
     {
@@ -406,6 +620,7 @@ pub(crate) fn release(app: &mut RustGisApp, ctx: &egui::Context) {
     // Project backstage hides the page too: a drawing that ends then is taken, not left unread.
     if app.ui.backstage && app.session.active_layout.is_some() {
         land(app, ctx, None);
+        land_pan(app, ctx);
     }
     if app.session.active_layout.is_none() || (app.mb.shown() && !super::detached(app)) {
         // Nothing shows the page now, so `show` never stops its drawing: stopped here, its picture
@@ -414,6 +629,7 @@ pub(crate) fn release(app: &mut RustGisApp, ctx: &egui::Context) {
         stop_stale(app, None);
         land(app, ctx, None);
         app.layout.worker.forget();
+        land_pan(app, ctx);
     }
 }
 

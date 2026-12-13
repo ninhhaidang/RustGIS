@@ -335,25 +335,19 @@ pub(crate) fn follow_project(app: &mut RustGisApp) {
 
 /// How much map a pan's preview draws past each side of the frame, in frame widths and heights.
 const PAN_OVERSCAN: f64 = 1.0;
-/// Most pixels a pan's preview is drawn with: it's drawn on the spot as the pan starts.
+/// Most pixels a pan's preview is drawn with: a larger one takes the page's thread longer to draw.
 const PAN_PREVIEW_PIXELS: f64 = 6_000_000.0;
 /// Longest side, in pixels, a pan's preview is drawn with, within what the GPU takes.
 const PAN_PREVIEW_SIDE: f64 = 8192.0;
 
-/// A map frame's map with [`PAN_OVERSCAN`] past each side, at the screen's resolution (or less,
-/// within [`PAN_PREVIEW_PIXELS`] and [`PAN_PREVIEW_SIDE`]), for a pan's preview. It doesn't wait
-/// for tiles still on their way, as it's drawn while the pointer moves.
-fn pan_preview(app: &mut RustGisApp, ctx: &egui::Context, layout: &Layout, id: u32, s: f32) -> Option<egui::TextureHandle> {
+/// The size a pan's preview of map frame `id` is drawn at: its width and height in points, with
+/// [`PAN_OVERSCAN`] past each side, and its pixels per point, at the screen's resolution (or less,
+/// within [`PAN_PREVIEW_PIXELS`] and [`PAN_PREVIEW_SIDE`]). None for a frame that has no preview.
+fn pan_size(ctx: &egui::Context, layout: &Layout, id: u32, s: f32) -> Option<(f64, f64, f64)> {
     let e = layout.element(id)?;
-    let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = &e.kind else { return None };
     // A tilted view's perspective follows the drawing's height, so a taller drawing wouldn't match
     // the frame: a pitched frame slides the page as before.
-    if *pitch != 0.0 {
-        return None;
-    }
-    let env = rustgis_engine::render::layout::series_env(layout, &app.session.project.maps).ok()?;
-    let m = app.session.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(map))?;
-    let cam = frame_camera(m, *center, *scale, *bearing, *pitch);
+    let ElementKind::MapFrame { pitch: 0.0, .. } = &e.kind else { return None };
     let k = 1.0 + 2.0 * PAN_OVERSCAN;
     let (w, h) = (e.w * PT_PER_MM * k, e.h * PT_PER_MM * k);
     let screen = f64::from(s) / PT_PER_MM * f64::from(ctx.pixels_per_point());
@@ -361,9 +355,34 @@ fn pan_preview(app: &mut RustGisApp, ctx: &egui::Context, layout: &Layout, id: u
     // thin frame could pass the first and not the second).
     let side = (ctx.input(|i| i.max_texture_side) as f64).min(PAN_PREVIEW_SIDE);
     let ppp = screen.min((PAN_PREVIEW_PIXELS / (w * h).max(1.0)).sqrt()).min(side / w.max(h).max(1.0)).max(0.01);
-    let pm = rustgis_engine::render::layout::frame_map_preview_with(m, cam, w, h, ppp, &env)?;
+    Some((w, h, ppp))
+}
+
+/// Whether the map of frame `id` is in the project: a frame of a missing map has no preview, and
+/// none is worth a copy of the maps.
+fn pan_map_exists(app: &RustGisApp, layout: &Layout, id: u32) -> bool {
+    matches!(layout.element(id).map(|e| &e.kind), Some(ElementKind::MapFrame { map, .. }) if app.session.project.maps.iter().any(|m| m.name.eq_ignore_ascii_case(map)))
+}
+
+/// A map frame's map for a pan's preview, at `size` ([`pan_size`]). It doesn't wait for tiles still
+/// on their way, as it's drawn while the pointer moves. Drawn on `maps`: the thread's copy, or
+/// the session's where there is no thread ([`worker::start_pan`]).
+fn pan_pixmap(
+    layout: &Layout,
+    maps: &mut [rustgis_engine::map::Map],
+    id: u32,
+    (w, h, ppp): (f64, f64, f64),
+) -> Option<rustgis_engine::render::Pixmap> {
+    let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = &layout.element(id)?.kind else { return None };
+    let env = rustgis_engine::render::layout::series_env(layout, maps).ok()?;
+    let m = maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(map))?;
+    let cam = frame_camera(m, *center, *scale, *bearing, *pitch);
+    rustgis_engine::render::layout::frame_map_preview_with(m, cam, w, h, ppp, &env)
+}
+
+fn pan_texture(ctx: &egui::Context, pm: &rustgis_engine::render::Pixmap) -> egui::TextureHandle {
     let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
-    Some(ctx.load_texture("layout_pan_preview", img, egui::TextureOptions::LINEAR))
+    ctx.load_texture("layout_pan_preview", img, egui::TextureOptions::LINEAR)
 }
 
 /// Seconds after the wheel stops before a map frame's zoom is applied.
@@ -654,8 +673,10 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     }
     worker::land(app, ui.ctx(), blocked.is_none().then(|| layout.instance_id()));
     worker::stop_stale(app, blocked.is_none().then(|| (layout.instance_id(), key)));
+    // Before a page is started: a pan's map lands first, with the copy of the maps it drew on.
+    worker::land_pan(app, ui.ctx());
     // One drawing at a time; and under a drag, with a picture to show, none starts on the thread.
-    let drawing = app.layout.worker.drawing() || (app.reads_off_frame && busy && app.layout.texture.is_some());
+    let drawing = app.layout.worker.drawing() || worker::pan_drawing(app) || (app.reads_off_frame && busy && app.layout.texture.is_some());
     if blocked.is_none() && !drawing && (app.layout.key != Some(key) || due) && size[0] > 2 && size[1] > 2 {
         let info = page_info(app, li);
         let pictures = app.layout.pictures_checked != Some((li, key.0));
@@ -672,15 +693,24 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     if app.layout.page_wait.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
-    // A pan's preview is drawn as the pan starts, and let go when it ends.
+    // A pan's preview is drawn as the pan starts, and let go when it ends. On the page's thread it
+    // comes when it is drawn, and the page slides until then.
+    let ctx = ui.ctx().clone();
     match app.layout.drag {
-        Some(Drag::PanFrame(id, _)) if app.layout.pan_preview.as_ref().is_none_or(|(p, _)| *p != id) => {
-            let ctx = ui.ctx().clone();
-            let map = pan_preview(app, &ctx, &layout, id, s);
+        Some(Drag::PanFrame(id, _)) if app.layout.pan_preview.as_ref().is_none_or(|(p, _)| *p != id) && worker::pan_can_start(app) => {
+            let map = pan_size(&ctx, &layout, id, s).filter(|_| pan_map_exists(app, &layout, id)).and_then(|size| {
+                if worker::start_pan(app, &ctx, &layout, id, size) {
+                    return None;
+                }
+                pan_pixmap(&layout, &mut app.session.project.maps, id, size).map(|pm| pan_texture(&ctx, &pm))
+            });
             app.layout.pan_preview = Some((id, map));
         }
         Some(Drag::PanFrame(..)) => {}
-        _ => app.layout.pan_preview = None,
+        _ => {
+            app.layout.pan_preview = None;
+            app.layout.worker.stop_pan();
+        }
     }
     // Shadow, page, elements.
     painter.rect_filled(page.translate(vec2(3.0, 4.0)), 2.0, Color32::from_black_alpha(50));
