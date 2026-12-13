@@ -1260,7 +1260,11 @@ pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Opti
         return None;
     }
     let name = super::layer::url_file_name(url, bytes).ok().filter(|n| {
-        (raster::PDF_PAGES && raster::is_pdf_name(n)) || raster::grib::is_grib_name(n) || raster::is_ascii_name(n) || reads_rows(n)
+        (raster::PDF_PAGES && raster::is_pdf_name(n))
+            || raster::grib::is_grib_name(n)
+            || raster::is_ascii_name(n)
+            || reads_rows(n)
+            || (raster::grads::is_descriptor_name(n) && raster::grads::is_pack(bytes))
     })?;
     let page = pdf_page(&name, p).ok()?;
     let scan = wants_scan(p, &name).ok()?;
@@ -1273,6 +1277,9 @@ pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Opti
 /// ([`read_download_rows`], #3539), `None` for a GeoParquet read in place.
 pub enum DownloadRead {
     Page(Raster),
+    /// A GrADS descriptor's grid with the GeoTIFF written of it, both made off the frame, so the
+    /// frame only adds them ([`add_grads_pack`]).
+    Written(Raster, Vec<u8>),
     Layers(raster::PdfLayers),
     Rows(Option<Box<rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>>>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -1315,7 +1322,59 @@ pub fn read_download_shared_page(
     if layers {
         return read_shared_pdf(name, bytes, page);
     }
+    // A GrADS descriptor and its data file, fetched by address and held as one.
+    if raster::grads::is_descriptor_name(name) {
+        return read_grads_pack(name, &bytes).and_then(|r| written_grads(name, r)).map(|(r, tiff)| DownloadRead::Written(r, tiff));
+    }
     raster::read_shared_page_with_crs(name, bytes, page, place, crs).map(DownloadRead::Page).map_err(|e| format!("{name}: {e}"))
+}
+
+/// A GrADS descriptor named `name` and the data file fetched beside it ([`raster::grads::pack`]),
+/// read as they are by path: the first variable's first level at the first time.
+pub(crate) fn read_grads_pack(name: &str, pack: &[u8]) -> Result<Raster, String> {
+    let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("grads");
+    raster::grads::read_pack(pack, stem, raster::max_samples()).map_err(|e| format!("{name}: {e}"))
+}
+
+/// Why `"scaled"` does nothing for a GrADS descriptor fetched by address.
+pub(crate) const GRADS_SCALED_IGNORED: &str = "scaled was ignored: a GrADS grid's values are read as stored";
+
+/// A GrADS grid `r` of the descriptor `name` with the GeoTIFF the project keeps of it (the cells
+/// are all it keeps). Off the frame where the app reads the download there, so the frame doesn't
+/// write it.
+fn written_grads(name: &str, r: Raster) -> Result<(Raster, Vec<u8>), String> {
+    let tiff = rustgis_data::raster::geotiff::write_all(&r).map_err(|e| format!("{name}: {e}"))?;
+    Ok((r, tiff))
+}
+
+/// Adds the grid of a GrADS descriptor and its data file fetched by address (`pack`; `drawn` when
+/// the app read it and wrote its GeoTIFF off the frame), named `name`. It is kept in the project
+/// as a GeoTIFF written of the cells: the descriptor and its data file aren't kept, and an older
+/// release reads it as any GeoTIFF. Where the app didn't read it off the frame, the read and the
+/// write run here: the pack is let go once the grid is read, before the file is written. Where it
+/// did, the app's own copies of the pack (the download's, the session's) are held until the layer
+/// is added. The write doesn't look at Cancel.
+fn add_grads_pack(s: &mut Session, p: &Value, name: &str, pack: Vec<u8>, zoom: Option<bool>, drawn: Option<DownloadRead>) -> CmdResult {
+    let (mut r, tiff) = match drawn {
+        Some(DownloadRead::Written(r, tiff)) => {
+            drop(pack);
+            (r, tiff)
+        }
+        // The pack is let go once the grid is read, before the GeoTIFF is written.
+        _ => {
+            let r = read_grads_pack(name, &pack)?;
+            drop(pack);
+            written_grads(name, r)?
+        }
+    };
+    // What a "layer" or "crs" given means for it, said as it is for the descriptor by path.
+    r.lost.extend(raster::elevation_ignores(name, ps(p, "layer"), ps(p, "crs")));
+    r.lost.push(String::from(
+        "the grid read is kept in the project as a GeoTIFF; the .ctl and its data file aren't kept, so they aren't fetched again",
+    ));
+    let title = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| r.name.clone());
+    let stem = r.name.clone();
+    add_file_raster(s, &title, RasterLayer::from_written(r, format!("{stem}.tif"), tiff), zoom, None)
 }
 
 /// A PDF's contents named `name` read as [`read_pdf`] reads its file: its page's PDF layers, or
@@ -1960,6 +2019,10 @@ pub(crate) struct ByteRead<'a> {
     pub drawn: Option<DownloadRead>,
     pub asked: Option<rustgis_data::raster::Crs>,
     pub encoding: Option<&'a str>,
+    /// The bytes are what a download of an address built from the files it named (a GrADS
+    /// descriptor with its data file, [`raster::grads::pack`]), never an upload's or a text's: bytes
+    /// that only end as such a pack are a file like any other.
+    pub fetched: bool,
 }
 
 /// Adds a GeoTIFF read out of the zip `zip_name` as a raster layer, named by `"name"` or the
@@ -2010,7 +2073,7 @@ pub(crate) fn add_named_bytes_read(
     name: String,
     bytes: Vec<u8>,
     zoom: Option<bool>,
-    ByteRead { drawn, asked, encoding }: ByteRead<'_>,
+    ByteRead { drawn, asked, encoding, fetched }: ByteRead<'_>,
 ) -> CmdResult {
     if !super::layer::takes_dbf_encoding(&name) {
         super::layer::dbf_encoding_ignored(s, encoding);
@@ -2023,6 +2086,15 @@ pub(crate) fn add_named_bytes_read(
     // A geotagged photo (an upload, a drop): a point in the photo layer, so several uploads
     // gather in one.
     let scan = wants_scan(p, &name)?;
+    // A GrADS descriptor with its data file, fetched by address (#3888): the grid read, kept as a GeoTIFF.
+    // Only a download builds the pack: an upload of a descriptor alone stays refused ([`raster::grads::NEEDS_ITS_DATA`]).
+    if fetched && rustgis_data::raster::grads::is_descriptor_name(&name) && rustgis_data::raster::grads::is_pack(&bytes) {
+        // Its values are read as stored, so `"scaled"` does nothing for it: said, as for other files.
+        if p.get("scaled").is_some_and(|v| !v.is_null()) {
+            s.notify(GRADS_SCALED_IGNORED, false);
+        }
+        return add_grads_pack(s, p, &name, bytes, zoom, drawn);
+    }
     // `"scaled"` is for a raster's bands: said ignored for anything else.
     let photo = !scan && rustgis_data::photo::is_photo_name(&name);
     let member = super::layer::zip_member_layer(p, &name).is_some();
@@ -2059,7 +2131,7 @@ pub(crate) fn add_named_bytes_read(
             Some(DownloadRead::Page(r)) => Some(r),
             #[cfg(not(target_arch = "wasm32"))]
             Some(DownloadRead::Cloud(_)) => None,
-            Some(DownloadRead::Rows(_)) | None => None,
+            Some(DownloadRead::Rows(_) | DownloadRead::Written(..)) | None => None,
         };
         let mut r = match drawn {
             Some(r) => r,

@@ -43,8 +43,8 @@ use std::path::Path;
 pub const MAX_DESCRIPTOR_BYTES: u64 = 1 << 20;
 /// Most cells along one axis, or levels, times or variables.
 const MAX_COUNT: usize = 1 << 20;
-/// Why a descriptor can't be read from its bytes alone (an upload, a download).
-pub const NEEDS_ITS_DATA: &str = "a GrADS descriptor (.ctl) names a data file beside it, which an upload or download doesn't bring: add the .ctl by its path, on the desktop or the command line";
+/// Why a descriptor can't be read from its bytes alone (an upload).
+pub const NEEDS_ITS_DATA: &str = "a GrADS descriptor (.ctl) names a data file beside it, which an upload doesn't bring: add the .ctl by its path (desktop, command line and Python) or by its address";
 
 /// Whether a file name is a GrADS descriptor's (`.ctl`).
 pub fn is_descriptor_name(name: &str) -> bool {
@@ -238,6 +238,74 @@ fn sample_of(units: &str) -> Result<Sample> {
 }
 
 impl Descriptor {
+    /// Reads a descriptor's bytes: keywords and numbers are ASCII, so a title in another encoding
+    /// (Latin-1) needn't be read, and a UTF-8 byte-order mark, which would make the first line look
+    /// like a comment, is skipped. Longer than [`MAX_DESCRIPTOR_BYTES`] is refused.
+    pub fn parse_bytes(bytes: &[u8]) -> Result<Descriptor> {
+        if bytes.len() as u64 > MAX_DESCRIPTOR_BYTES {
+            return Err(bad(format!("it is more than the {MAX_DESCRIPTOR_BYTES} bytes read")));
+        }
+        Descriptor::parse(String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}'))
+    }
+
+    /// The address of the data file beside the descriptor at `ctl_url`: the same folder, with the
+    /// query and fragment kept (a signed address stays signed). The name is text from a file the
+    /// address answered, so it is taken only as a plain file name (a letter or digit first, then letters, digits and `. _ - + ~`:
+    /// [`Descriptor::parse`] already refuses a folder, a drive and `..`), never one that could
+    /// change the address's query, fragment, host or encoding.
+    pub fn data_file_url(&self, ctl_url: &str) -> Result<String> {
+        let name = &self.data_file;
+        if name.is_empty()
+            || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~'))
+        {
+            return Err(bad(format!(
+                "its data file name {name} can't be fetched by address: it must start with a letter or digit, and hold only letters, digits and . _ - + ~"
+            )));
+        }
+        let (path, rest) = ctl_url.split_at(ctl_url.find(['?', '#']).unwrap_or(ctl_url.len()));
+        let folder = path
+            .split_once("://")
+            .and_then(|(_, after)| after.find('/'))
+            .and_then(|_| path.rfind('/'))
+            .and_then(|i| path.get(..=i))
+            .ok_or_else(|| bad("its address has no folder to fetch the data file from"))?;
+        Ok(format!("{folder}{name}{rest}"))
+    }
+
+    /// Refuses a grid the read couldn't hold (more than `max` cells), put off the globe or with
+    /// sizes that overflow, from the descriptor alone: by address, before the data file is asked for.
+    pub fn check_size(&self, max: usize) -> Result<()> {
+        let (w, h) = (self.x.count, self.y.count);
+        if w.checked_mul(h).is_none_or(|n| n > max) {
+            return Err(bad(format!("the grid is {w} × {h} cells, more than the {max} RustGIS holds in one raster")));
+        }
+        // A longitude/latitude grid on the globe: centers within ±90°, and at most a turn around it.
+        let (south, north_center) = (self.y.start, self.y.start + self.y.step * (h - 1) as f64);
+        if south < -90.0 || north_center > 90.0 {
+            return Err(bad(format!("YDEF puts its rows from {}° to {}°, off the globe (−90…90°)", shown(south), shown(north_center))));
+        }
+        let x_span = self.x.step * (w - 1) as f64;
+        if !(-360.0..=360.0).contains(&self.x.start) || x_span > 360.0 {
+            return Err(bad(format!(
+                "XDEF puts its columns from {}° to {}°: a longitude grid starts within ±360° and spans at most 360°",
+                shown(self.x.start),
+                shown(self.x.start + x_span)
+            )));
+        }
+        let too_large = || bad("its sizes overflow");
+        self.grid_bytes().ok_or_else(too_large)?;
+        self.grid_span().ok_or_else(too_large)?;
+        self.min_data_bytes().ok_or_else(too_large)?;
+        Ok(())
+    }
+
+    /// The fewest bytes a data file can have to be read: its header and one whole time, as
+    /// [`read`] asks. `None` when that can't be added up in 64 bits.
+    pub fn min_data_bytes(&self) -> Option<u64> {
+        self.time_span()?.checked_add(self.file_header)
+    }
+
     /// Reads a descriptor's text. Anything it can't follow is refused by its keyword.
     pub fn parse(text: &str) -> Result<Descriptor> {
         let lines: Vec<Vec<&str>> = text
@@ -450,9 +518,7 @@ pub fn read_file(path: &Path) -> Result<Raster> {
     if bytes.len() as u64 > MAX_DESCRIPTOR_BYTES {
         return Err(bad(format!("it is more than the {MAX_DESCRIPTOR_BYTES} bytes read")));
     }
-    // Keywords and numbers are ASCII; a title in another encoding (Latin-1) needn't be read.
-    // A UTF-8 byte-order mark would make the first line look like a comment.
-    let d = Descriptor::parse(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}'))?;
+    let d = Descriptor::parse_bytes(&bytes)?;
     let data = path.parent().unwrap_or(Path::new(".")).join(&d.data_file);
     let data_meta = std::fs::metadata(&data).map_err(|e| bad(format!("its data file {}: {e}", d.data_file)))?;
     if !data_meta.is_file() {
@@ -462,6 +528,47 @@ pub fn read_file(path: &Path) -> Result<Raster> {
     read(&d, name, std::io::BufReader::new(crate::provenance::open(&data)?), data_meta.len(), super::max_samples())
 }
 
+/// The end of a descriptor and its data file fetched by address and held together ([`pack`]).
+const PACK_MAGIC: &[u8; 8] = b"RGGRADS1";
+
+/// The bytes [`pack`] adds past the data file and the descriptor: the descriptor's length and the mark.
+pub const PACK_FRAMING: usize = 8 + PACK_MAGIC.len();
+
+/// A descriptor and the data file it names, fetched by address, held as one file: the data file,
+/// then the descriptor's bytes, then the descriptor's length (8 bytes, little-endian) and a mark.
+/// The data file keeps its place at the start, so [`read_pack`] reads it where it lies, with no
+/// second copy. Making room for the end can move the data file to a new allocation, so the two
+/// may be held together for a moment. It carries the two through the one download of bytes a file is added from (the
+/// browser's and the desktop's), and is never saved.
+pub fn pack(mut data: Vec<u8>, descriptor: &[u8]) -> Result<Vec<u8>> {
+    if descriptor.len() as u64 > MAX_DESCRIPTOR_BYTES {
+        return Err(bad(format!("it is more than the {MAX_DESCRIPTOR_BYTES} bytes read")));
+    }
+    data.try_reserve_exact(descriptor.len() + PACK_FRAMING).map_err(|_| bad("its data file and it are more than memory allows"))?;
+    data.extend_from_slice(descriptor);
+    data.extend_from_slice(&(descriptor.len() as u64).to_le_bytes());
+    data.extend_from_slice(PACK_MAGIC);
+    Ok(data)
+}
+
+/// Whether `bytes` are a [`pack`].
+pub fn is_pack(bytes: &[u8]) -> bool {
+    bytes.ends_with(PACK_MAGIC)
+}
+
+/// Reads a [`pack`] as [`read_file`] reads a descriptor and its data file, named `name`, holding
+/// at most `max` cells. The data file is read where it lies in `bytes`.
+pub fn read_pack(bytes: &[u8], name: &str, max: usize) -> Result<Raster> {
+    let torn = || bad("the descriptor and its data file fetched by address are damaged");
+    let body = bytes.strip_suffix(PACK_MAGIC).ok_or_else(torn)?;
+    let (rest, len) = body.split_last_chunk::<8>().ok_or_else(torn)?;
+    let len = usize::try_from(u64::from_le_bytes(*len)).map_err(|_| torn())?;
+    let at = rest.len().checked_sub(len).filter(|_| len as u64 <= MAX_DESCRIPTOR_BYTES).ok_or_else(torn)?;
+    let (data, descriptor) = rest.split_at(at);
+    let d = Descriptor::parse_bytes(descriptor)?;
+    read(&d, name, std::io::Cursor::new(data), data.len() as u64, max)
+}
+
 /// A degree value for a notice, without the noise of its binary sum (359.95000000000005).
 fn shown(v: f64) -> f64 {
     (v * 1e9).round() / 1e9
@@ -469,24 +576,10 @@ fn shown(v: f64) -> f64 {
 
 /// [`read_file`] from the data file's reader `source` of `len` bytes, holding at most `max` cells.
 fn read(d: &Descriptor, name: &str, mut source: impl Read + Seek, len: u64, max: usize) -> Result<Raster> {
+    d.check_size(max)?;
     let (w, h) = (d.x.count, d.y.count);
-    if w.checked_mul(h).is_none_or(|n| n > max) {
-        return Err(bad(format!("the grid is {w} × {h} cells, more than the {max} RustGIS holds in one raster")));
-    }
-    let too_large = || bad("its sizes overflow");
-    // A longitude/latitude grid on the globe: centers within ±90°, and at most a turn around it.
-    let (south, north_center) = (d.y.start, d.y.start + d.y.step * (h - 1) as f64);
-    if south < -90.0 || north_center > 90.0 {
-        return Err(bad(format!("YDEF puts its rows from {}° to {}°, off the globe (−90…90°)", shown(south), shown(north_center))));
-    }
     let x_span = d.x.step * (w - 1) as f64;
-    if !(-360.0..=360.0).contains(&d.x.start) || x_span > 360.0 {
-        return Err(bad(format!(
-            "XDEF puts its columns from {}° to {}°: a longitude grid starts within ±360° and spans at most 360°",
-            shown(d.x.start),
-            shown(d.x.start + x_span)
-        )));
-    }
+    let too_large = || bad("its sizes overflow");
     let (grid, span, time) =
         (d.grid_bytes().ok_or_else(too_large)?, d.grid_span().ok_or_else(too_large)?, d.time_span().ok_or_else(too_large)?);
     // Times are whole blocks after the file's header; what is left past the last isn't read.
@@ -841,5 +934,85 @@ mod tests {
         let e = super::super::read_path(&long).unwrap_err().to_string();
         assert!(e.ends_with("GrADS descriptor: it is more than the 1048576 bytes read"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The data file's address beside the descriptor's: its folder, the query and fragment kept,
+    /// and no name that could change where the request goes.
+    #[test]
+    fn the_data_file_is_fetched_beside_the_descriptor() {
+        let d = Descriptor::parse(RAIN).unwrap();
+        let url = |u: &str| d.data_file_url(u).map_err(|e| e.to_string());
+        let named = Descriptor::parse(&RAIN.replace("S11166352_202612060120.bin", "rain_1.bin")).unwrap();
+        assert_eq!(named.data_file_url("https://x.org/a/r.ctl").as_deref().ok(), Some("https://x.org/a/rain_1.bin"));
+        assert_eq!(
+            url("https://ftp.example.br/goes/S11166352_202612060120.ctl?token=1#x").as_deref(),
+            Ok("https://ftp.example.br/goes/S11166352_202612060120.bin?token=1#x")
+        );
+        assert_eq!(url("http://127.0.0.1:80/a.ctl").as_deref(), Ok("http://127.0.0.1:80/S11166352_202612060120.bin"));
+        // No folder to look in: a name with no host path, or one that isn't an address.
+        for bad_address in ["https://ftp.example.br", "rain.ctl", ""] {
+            let e = url(bad_address).unwrap_err();
+            assert!(e.ends_with("its address has no folder to fetch the data file from"), "{bad_address}: {e}");
+        }
+        // A name from the file that would reach past its folder, host, query or encoding.
+        for name in
+            ["a?x=1.bin", "a#b.bin", "é.bin", "a@b.bin", ".hidden.bin", "^_rain.bin", "_rain.bin", "-rain.bin", "~rain.bin", "+rain.bin"]
+        {
+            let d = Descriptor::parse(&RAIN.replace("S11166352_202612060120.bin", name)).unwrap();
+            let e = d.data_file_url("https://x.org/a.ctl").unwrap_err().to_string();
+            assert!(e.contains(&format!("its data file name {name} can't be fetched by address")), "{name}: {e}");
+        }
+    }
+
+    /// A grid the read couldn't hold is refused from the descriptor alone, before any data is asked for.
+    #[test]
+    fn the_grid_is_checked_before_the_data_file_is_asked_for() {
+        let big = Descriptor::parse(&RAIN.replace("XDEF 4 LINEAR  278.00  0.5", "XDEF 1048576 LINEAR 0 0.0001")).unwrap();
+        let e = big.check_size(1 << 20).unwrap_err().to_string();
+        assert!(e.ends_with("the grid is 1048576 × 3 cells, more than the 1048576 RustGIS holds in one raster"), "{e}");
+        assert!(Descriptor::parse(RAIN).unwrap().check_size(1 << 20).is_ok());
+        assert!(Descriptor::parse(RAIN).unwrap().check_size(11).is_err());
+        // The data file's least size (its header and one time) is known from the descriptor too,
+        // and one that can't be added up is refused, so it is never asked for.
+        let rain = Descriptor::parse(RAIN).unwrap();
+        assert_eq!(rain.min_data_bytes(), Some(24));
+        let headed = Descriptor::parse(&format!("FILEHEADER 100\n{RAIN}")).unwrap();
+        assert_eq!((headed.min_data_bytes(), headed.check_size(1 << 20).is_ok()), (Some(124), true));
+        let huge = Descriptor::parse(&format!("FILEHEADER {}\n{RAIN}", u64::MAX)).unwrap();
+        assert_eq!(huge.min_data_bytes(), None);
+        assert!(huge.check_size(1 << 20).unwrap_err().to_string().contains("its sizes overflow"));
+        let off = Descriptor::parse(&RAIN.replace("-44.95", "-95")).unwrap();
+        assert!(off.check_size(1 << 20).unwrap_err().to_string().contains("off the globe"));
+    }
+
+    /// A descriptor and its data file packed as one file read as the two files are; anything else, or
+    /// a damaged pack, is refused without a panic.
+    #[test]
+    fn a_descriptor_and_its_data_file_pack_and_read_as_one() {
+        let data: Vec<u8> = (1..=12u16).flat_map(|v| v.to_le_bytes()).collect();
+        let packed = pack(data.clone(), RAIN.as_bytes()).unwrap();
+        assert!(is_pack(&packed) && !is_pack(&data) && !is_pack(RAIN.as_bytes()) && !is_pack(b""));
+        let r = read_pack(&packed, "rain", 1 << 20).unwrap();
+        let by_hand = read_bytes(RAIN, &data).unwrap();
+        assert_eq!((r.name.as_str(), r.bands[0].data.clone(), texts(&r)), ("rain", by_hand.bands[0].data.clone(), texts(&by_hand)));
+        assert_eq!(r.value(0, 0, 0), Some(1.0));
+        // Not a pack, a length longer than what is there, one past the limit, and a cut-off pack.
+        let torn = |bytes: &[u8]| read_pack(bytes, "x", 1 << 20).unwrap_err().to_string();
+        const DAMAGED: &str = "GrADS descriptor: the descriptor and its data file fetched by address are damaged";
+        assert_eq!(torn(&data), DAMAGED);
+        assert_eq!(torn(PACK_MAGIC), DAMAGED);
+        let mut long = vec![0u8; 4];
+        long.extend_from_slice(&1000u64.to_le_bytes());
+        long.extend_from_slice(PACK_MAGIC);
+        assert_eq!(torn(&long), DAMAGED);
+        let mut huge = vec![0u8; 4];
+        huge.extend_from_slice(&u64::MAX.to_le_bytes());
+        huge.extend_from_slice(PACK_MAGIC);
+        assert_eq!(torn(&huge), DAMAGED);
+        assert!(torn(packed.get(..packed.len() - 9).unwrap_or_default()) == DAMAGED);
+        // A descriptor past the limit isn't packed, and a pack's data file shorter than a time is said.
+        assert!(pack(Vec::new(), &vec![b'*'; MAX_DESCRIPTOR_BYTES as usize + 1]).is_err());
+        let short = pack(vec![1, 2, 3], RAIN.as_bytes()).unwrap();
+        assert!(torn(&short).contains("fewer than the"), "{}", torn(&short));
     }
 }

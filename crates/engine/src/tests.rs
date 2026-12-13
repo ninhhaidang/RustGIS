@@ -26,6 +26,10 @@ mod symbology_copy;
 #[path = "tests/ascii_grid_urls.rs"]
 mod ascii_grid_urls;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/grads_url.rs"]
+mod grads_url;
+
 #[path = "tests/graphics_frames.rs"]
 mod graphics_frames;
 #[path = "tests/graphics_move.rs"]
