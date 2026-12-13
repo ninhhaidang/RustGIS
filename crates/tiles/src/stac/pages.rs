@@ -138,7 +138,11 @@ fn host_of(u: &str) -> Option<String> {
 pub fn pages_async<'a>(first: String, max_items: usize, max_pages: usize, fetch: AsyncFetch<'a>, done: PagesDone<'a>) {
     let host = host_of(&first);
     let still = crate::cache::current_still();
-    next_page(Arc::new(Pages { host, max_items, max_pages, fetch, still }), Some(first), Vec::new(), Vec::new(), done);
+    let turn = Mutex::new(Turn { asking: false, ready: None });
+    next_page(
+        Arc::new(Pages { host, max_items, max_pages, fetch, still, turn }),
+        Step { next: Some(first), read: Vec::new(), items: Vec::new(), done },
+    );
 }
 
 /// A search's pages being read by [`pages_async`]: what doesn't change while they are.
@@ -149,40 +153,76 @@ struct Pages<'a> {
     fetch: AsyncFetch<'a>,
     /// The request context the search was asked in.
     still: Option<crate::cache::Still>,
+    /// Whose turn it is to ask for the next page.
+    turn: Mutex<Turn<'a>>,
 }
 
-/// Reads page `next` (when it is one to read), then the one after it.
-fn next_page<'a>(pages: Arc<Pages<'a>>, next: Option<String>, read: Vec<String>, items: Vec<Item>, done: PagesDone<'a>) {
-    let Some(url) = next else { return done(Ok(items)) };
-    if read.contains(&url) || (!read.is_empty() && (pages.host.is_none() || host_of(&url) != pages.host)) {
-        return done(Ok(items));
+/// Where a search is between its pages: the page to read next, those read, their items.
+struct Step<'a> {
+    next: Option<String>,
+    read: Vec<String>,
+    items: Vec<Item>,
+    done: PagesDone<'a>,
+}
+
+/// While a page is being asked for, the step its answer gives, if it comes at once: the asking
+/// loop takes it, so a search of many pages answered at once doesn't nest each in the one before.
+struct Turn<'a> {
+    asking: bool,
+    ready: Option<Step<'a>>,
+}
+
+/// Reads page `step.next` (when it is one to read), then the one after it. A page answered at once,
+/// while it is being asked for, is taken by this loop rather than by its answer calling this
+/// again, so the stack doesn't grow with the pages (#4465); one answered later goes on from there.
+fn next_page<'a>(pages: Arc<Pages<'a>>, mut step: Step<'a>) {
+    loop {
+        let Step { next, read, items, done } = step;
+        let Some(url) = next else { return done(Ok(items)) };
+        if read.contains(&url) || (!read.is_empty() && (pages.host.is_none() || host_of(&url) != pages.host)) {
+            return done(Ok(items));
+        }
+        if read.len() >= pages.max_pages {
+            return done(Err(format!("more than {} pages of results: take a shorter period or a smaller area", pages.max_pages)));
+        }
+        pages.turn.lock().unwrap_or_else(|e| e.into_inner()).asking = true;
+        let (fetch, asked, still, answered) = (pages.fetch.clone(), url.clone(), pages.still.clone(), pages.clone());
+        crate::cache::with_optional_still(still, || {
+            fetch(
+                &asked,
+                Box::new(move |bytes| {
+                    let page = bytes.and_then(|bytes| super::parse_items(&bytes, &url));
+                    let (page, more) = match page {
+                        Ok(page) => page,
+                        Err(e) => return done(Err(e)),
+                    };
+                    let (mut read, mut items) = (read, items);
+                    read.push(url);
+                    if page.is_empty() {
+                        return done(Ok(items));
+                    }
+                    items.extend(page);
+                    if items.len() > answered.max_items {
+                        return done(Err(format!("more than {} items: take a shorter period or a smaller area", answered.max_items)));
+                    }
+                    let step = Step { next: more, read, items, done };
+                    let mut turn = answered.turn.lock().unwrap_or_else(|e| e.into_inner());
+                    if turn.asking {
+                        turn.ready = Some(step);
+                        return;
+                    }
+                    drop(turn);
+                    next_page(answered, step);
+                }),
+            )
+        });
+        let mut turn = pages.turn.lock().unwrap_or_else(|e| e.into_inner());
+        turn.asking = false;
+        match turn.ready.take() {
+            Some(ready) => step = ready,
+            None => return,
+        }
     }
-    if read.len() >= pages.max_pages {
-        return done(Err(format!("more than {} pages of results: take a shorter period or a smaller area", pages.max_pages)));
-    }
-    let (fetch, asked, still) = (pages.fetch.clone(), url.clone(), pages.still.clone());
-    crate::cache::with_optional_still(still, || {
-        fetch(
-            &asked,
-            Box::new(move |bytes| {
-                let page = bytes.and_then(|bytes| super::parse_items(&bytes, &url));
-                let (page, more) = match page {
-                    Ok(page) => page,
-                    Err(e) => return done(Err(e)),
-                };
-                let (mut read, mut items) = (read, items);
-                read.push(url);
-                if page.is_empty() {
-                    return done(Ok(items));
-                }
-                items.extend(page);
-                if items.len() > pages.max_items {
-                    return done(Err(format!("more than {} items: take a shorter period or a smaller area", pages.max_items)));
-                }
-                next_page(pages, more, read, items, done);
-            }),
-        )
-    });
 }
 
 /// A fetch that reads each document with `read` (waiting for it) on a thread of its own, so a
@@ -352,6 +392,50 @@ mod tests {
         let found = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
         assert_eq!(found.len(), 4);
         assert!(without.lock().unwrap().is_empty(), "asked for outside the search's context: {:?}", without.lock().unwrap());
+    }
+
+    /// Many documents each answered at once, as a static collection's batches of cached items are,
+    /// are read in turn by the asking loop, not each from the answer before (#4465): on a small
+    /// stack, every one answers, in order.
+    #[test]
+    fn many_documents_answered_at_once_dont_nest() {
+        const DOCS: usize = 20_000;
+        let fetch: AsyncFetch<'static> = Arc::new(|u: &str, answer: Answer<'static>| answer(Ok(u.as_bytes().to_vec())));
+        let urls: Vec<String> = (0..DOCS).map(|k| format!("https://x.example/{k}.json")).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asked = urls.clone();
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || read_all_async(asked, fetch, Box::new(move |answers| tx.send(answers).unwrap())))
+            .unwrap()
+            .join()
+            .unwrap();
+        let answers = rx.try_recv().unwrap();
+        assert_eq!(answers.len(), DOCS);
+        assert!(answers.iter().zip(&urls).all(|(a, u)| a.as_deref() == Ok(u.as_bytes())));
+    }
+
+    /// A search of many pages each answered at once, as cached documents are, takes them in turn
+    /// rather than nesting each in the one before (#4465): on a small stack, every page is read.
+    #[test]
+    fn many_pages_answered_at_once_dont_nest() {
+        const PAGES: usize = 3000;
+        let fetch: AsyncFetch<'static> = Arc::new(|u: &str, answer: Answer<'static>| {
+            let n: usize = u.rsplit('=').next().and_then(|n| n.parse().ok()).unwrap_or(PAGES);
+            let next = format!("https://api.example/search?page={}", n + 1);
+            let id = format!("i{n}");
+            answer(Ok(page(&[id.as_str()], (n + 1 < PAGES).then_some(next.as_str()))));
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || {
+                pages_async("https://api.example/search?page=0".into(), PAGES, PAGES, fetch, Box::new(move |r| tx.send(r).unwrap()))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap().unwrap().len(), PAGES);
     }
 
     /// A next link to another host isn't followed: the search ends with the pages read.

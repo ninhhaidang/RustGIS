@@ -896,6 +896,15 @@ pub(crate) struct UrlWaits {
     reading: Vec<(u64, String, Arc<Mutex<Option<Result<Vec<u8>, String>>>>)>,
     /// Data cubes' summaries being read off the frame ([`super::summary`]).
     pub(super) summaries: Vec<super::summary::Reading>,
+    /// Summaries run with callbacks no command waits for any more, whose read under way hasn't
+    /// answered yet: they keep their turn until it does, and land nothing.
+    pub(super) draining: Vec<super::summary::Reading>,
+    /// The bytes the summaries' layers made hold, wherever they are kept (landed, or answering a
+    /// command waiting to run again): each counted once, while it is held ([`super::summary`]).
+    pub(crate) summary_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// What building the summaries' cubes said, put here as each cube is built, said by the
+    /// session once each whatever becomes of the summary ([`super::summary`], #4465).
+    pub(crate) build_said: super::super::cube::Said,
 }
 
 /// What adding a landed download added, to tell when its command runs again whether it is still
@@ -1144,7 +1153,7 @@ impl UrlWaits {
     /// Request `n`, no command waiting for it any more, is given up: forgotten, and remembered
     /// so a late landing is refused.
     /// `taken`: whether the front end took it (it may still land); one it didn't is just forgotten.
-    fn give_up(&mut self, n: u64, taken: bool) {
+    pub(super) fn give_up(&mut self, n: u64, taken: bool) {
         // A summary being read is stopped, and never lands: there is nothing to refuse later.
         let taken = taken && !self.summarising(n);
         self.stop_summaries(|m| m != n);
@@ -1544,7 +1553,13 @@ impl Session {
     /// by then are given up (a test passes a later time instead of backdating the waits).
     fn poll_plugin_retries_at(&mut self, now: Instant) -> Vec<(String, CmdResult)> {
         self.url_waits.documents_in();
-        self.url_waits.summaries_in();
+        for (text, warning) in self.url_waits.summaries_in() {
+            if warning {
+                self.warn(text);
+            } else {
+                self.notify(text, false);
+            }
+        }
         if self.plugin_retries.is_empty() {
             self.url_waits.prune_views();
             return Vec::new();

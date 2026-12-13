@@ -533,19 +533,23 @@ fn a_cube_built_with_callbacks_is_the_one_waited_for() {
     assert_eq!(called, waited);
 }
 
-/// A cube built with callbacks and cancelled while its search is under way ends as cancelled,
-/// not with what the search cut short found (here nothing), and asks for no more documents
-/// (#3883).
+/// A cube built with callbacks and cancelled while its search is under way ends as cancelled, and
+/// asks for no more of the search's pages (#3883): its first page, held at the server until the
+/// Cancel, has an item and a next page on the same host, which a build not cancelled asks for.
 #[test]
 fn a_cube_build_cancelled_during_its_search_ends_as_cancelled() {
     use std::io::{Read, Write};
     use std::sync::Arc;
-    // A STAC API whose every answer, an empty page, is held until the test lets it go; each
-    // request said as it comes.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // A STAC API whose search's first page has an item and a next page; each request said as it
+    // comes, and the first page held while `hold` is set, until the test lets it go.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let api = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (asked_tx, asked) = std::sync::mpsc::channel::<()>();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let api = format!("{host}/v1");
+    let (asked_tx, asked) = std::sync::mpsc::channel::<String>();
     let (go_tx, go) = std::sync::mpsc::channel::<()>();
+    let hold = Arc::new(AtomicBool::new(false));
+    let (held, here) = (hold.clone(), host.clone());
     std::thread::Builder::new()
         .spawn(move || {
             for stream in listener.incoming() {
@@ -558,32 +562,52 @@ fn a_cube_build_cancelled_during_its_search_ends_as_cancelled() {
                         Ok(n) => head.extend_from_slice(&buf[..n]),
                     }
                 }
-                asked_tx.send(()).unwrap_or_default();
-                // test-wait: the answer held until the test has cancelled
-                go.recv_timeout(std::time::Duration::from_secs(60)).unwrap_or_default();
-                let body = r#"{"type": "FeatureCollection", "features": []}"#;
-                let _ = write!(
-                    c,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let path = String::from_utf8_lossy(&head).split_whitespace().nth(1).unwrap_or_default().to_string();
+                asked_tx.send(path.clone()).unwrap_or_default();
+                let body = if path.starts_with("/v1/search") {
+                    if held.load(Ordering::SeqCst) {
+                        // test-wait: the first page held until the test has cancelled
+                        go.recv_timeout(std::time::Duration::from_secs(60)).unwrap_or_default();
+                    }
+                    format!(
+                        r#"{{"type": "FeatureCollection", "features": [{{"type": "Feature", "id": "a", "collection": "s2", "bbox": [10, 45, 11, 46],
+                           "geometry": null, "properties": {{"datetime": "2024-01-05T00:00:00Z"}},
+                           "assets": {{"B04": {{"href": "{here}/files/a.tif"}}}}}}],
+                           "links": [{{"rel": "next", "href": "{here}/v1/next"}}]}}"#
+                    )
+                } else {
+                    r#"{"type": "FeatureCollection", "features": []}"#.to_string()
+                };
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         })
         .unwrap();
-    let mut s = Session::new(Project::default());
     let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2024-01-01", "end": "2024-01-31"});
+    let build = |s: &mut Session, stop: Arc<crate::cmd::stac::Stop>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::cmd::stac::stac_cube_with_callbacks(s, &p, stop, Box::new(move |r| tx.send(r.err()).unwrap_or_default()));
+        rx
+    };
+    let mut s = Session::new(Project::default());
+    // Not cancelled: the next page is asked for after the first.
+    // test-wait: the pages answered on the download's threads
+    build(&mut s, Arc::default()).recv_timeout(std::time::Duration::from_secs(60)).expect("the build ended");
+    let paths: Vec<String> = asked.try_iter().collect();
+    assert!(paths.iter().any(|p| p.starts_with("/v1/search")) && paths.iter().any(|p| p == "/v1/next"), "{paths:?}");
+    // Cancelled while the first page is held: that page let go, and no other asked for.
+    hold.store(true, Ordering::SeqCst);
     let stop = Arc::new(crate::cmd::stac::Stop::default());
-    let (tx, rx) = std::sync::mpsc::channel();
-    crate::cmd::stac::stac_cube_with_callbacks(&mut s, &p, stop.clone(), Box::new(move |r| tx.send(r.err()).unwrap_or_default()));
-    // The search's first page is being asked for, held: cancelled then, and the page let go.
+    let ended = build(&mut s, stop.clone());
     // test-wait: the search's request reaching the server
-    asked.recv_timeout(std::time::Duration::from_secs(30)).expect("the search asked for its page");
+    let first = asked.recv_timeout(std::time::Duration::from_secs(30)).expect("the search asked for its first page");
+    assert!(first.starts_with("/v1/search"), "{first}");
     stop.cancel();
     go_tx.send(()).unwrap();
     // test-wait: the held page answered on the download's thread
-    let e = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the build ended");
+    let e = ended.recv_timeout(std::time::Duration::from_secs(60)).expect("the build ended");
     assert_eq!(e.as_deref(), Some("cancelled"));
-    assert!(asked.try_recv().is_err(), "no document asked for after the Cancel");
+    let after: Vec<String> = asked.try_iter().collect();
+    assert!(after.is_empty(), "nothing asked for after the Cancel: {after:?}");
 }
 
 /// A run's outputs as the browser will have them (#3883): its cube built with callbacks

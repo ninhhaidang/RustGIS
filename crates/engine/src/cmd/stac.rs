@@ -567,7 +567,7 @@ fn cube_search(s: &mut Session, p: &Value, max_items: usize, mask: Option<&str>,
 pub fn cube_files(s: &mut Session, p: &Value, max_items: usize, mask: Option<&str>, others: &[String]) -> Result<CubeFiles, String> {
     let search = cube_search(s, p, max_items, mask, others)?;
     let found = search.items_blocking();
-    search.files(found, &mut |why| s.warn(why))
+    search.files(found, &mut |why| s.warn(why), &region_finder(None, crate::render::rustgis_tiles::cache::probe_blocking))
 }
 
 /// A data cube's search, prepared on the session before anything is read (#3883): read waiting
@@ -612,8 +612,8 @@ impl CubeSearch {
     }
 
     /// [`CubeSearch::items_blocking`] with callbacks (#3883): each document downloaded, `done` given
-    /// what was found. Once `stop` is set no more documents are asked for: each answers
-    /// "cancelled" (one being asked for as the Cancel comes may still be).
+    /// what was found. Each is asked for through `stop`'s gate ([`through_gate`]): once the Cancel
+    /// is set, none is asked for, and each answers "cancelled".
     fn items_with_callbacks(&self, stop: std::sync::Arc<Stop>, done: Box<dyn FnOnce(Result<(Vec<Item>, usize), String>) + Send>) {
         use stac::pages::{Answer, AsyncFetch};
         let anonymous = self.anonymous;
@@ -621,11 +621,8 @@ impl CubeSearch {
         match &self.how {
             SearchHow::Static { filter, period } => {
                 let fetch: AsyncFetch<'static> = std::sync::Arc::new(move |u: &str, answer: Answer<'static>| {
-                    if heard.is_stopped() {
-                        return answer(Err("cancelled".into()));
-                    }
                     let fetch_u = if anonymous { crate::render::rustgis_tiles::s3::anonymous_once(u) } else { u.to_string() };
-                    crate::render::rustgis_tiles::cache::download(&fetch_u, answer);
+                    through_gate(&heard, answer, |given| crate::render::rustgis_tiles::cache::download(&fetch_u, given));
                 });
                 stac::dated::search_async(
                     &self.api,
@@ -638,10 +635,8 @@ impl CubeSearch {
             }
             SearchHow::Api(first) => {
                 let fetch: AsyncFetch<'static> = std::sync::Arc::new(move |u: &str, answer: Answer<'static>| {
-                    if stop.is_stopped() {
-                        return answer(Err("cancelled".into()));
-                    }
-                    crate::render::rustgis_tiles::cache::download(&crate::service_logins::fetch_url(anonymous, u), answer);
+                    let fetch_u = crate::service_logins::fetch_url(anonymous, u);
+                    through_gate(&stop, answer, |given| crate::render::rustgis_tiles::cache::download(&fetch_u, given));
                 });
                 stac::pages::pages_async(
                     first.clone(),
@@ -655,8 +650,14 @@ impl CubeSearch {
     }
 
     /// The files of what the search `found` (its items, and how many documents of a static
-    /// collection couldn't be read), what is left out of them given to `warn`.
-    fn files(self, found: Result<(Vec<Item>, usize), String>, warn: &mut dyn FnMut(String)) -> Result<CubeFiles, String> {
+    /// collection couldn't be read), what is left out of them given to `warn`; an `s3://` file's
+    /// bucket placed by `region_of` ([`public_web`]).
+    fn files(
+        self,
+        found: Result<(Vec<Item>, usize), String>,
+        warn: &mut dyn FnMut(String),
+        region_of: &RegionOf<'_>,
+    ) -> Result<CubeFiles, String> {
         let (items, unread) = found?;
         let CubeSearch { api, collection, asset, mask, others, max_items: _, anonymous: _, how } = self;
         let (collection, asset, mask, others) = (collection.as_str(), asset.as_str(), mask.as_deref(), others.as_slice());
@@ -748,10 +749,10 @@ impl CubeSearch {
             let href = crate::render::rustgis_tiles::logins::inherit(&api, a.href.split('#').next().unwrap_or(&a.href));
             // A public bucket's `s3://` file (Digital Earth Australia's, the Copernicus DEM's) is read
             // anonymously at its web address, as a cube's files are kept.
-            let href = if s3::is_s3(&href) { public_web(&href, &mut regions)? } else { href };
+            let href = if s3::is_s3(&href) { public_web(&href, &mut regions, region_of)? } else { href };
             if let Some(m) = masked_by {
                 let mh = crate::render::rustgis_tiles::logins::inherit(&api, m.href.split('#').next().unwrap_or(&m.href));
-                let mh = if s3::is_s3(&mh) { public_web(&mh, &mut regions)? } else { mh };
+                let mh = if s3::is_s3(&mh) { public_web(&mh, &mut regions, region_of)? } else { mh };
                 let stored = m.nodata.iter().chain(&m.invalid).copied().collect();
                 masks.insert((key.clone(), d), (mh, stored));
             }
@@ -759,7 +760,7 @@ impl CubeSearch {
                 let mut these = Vec::with_capacity(more.len());
                 for b in more {
                     let bh = crate::render::rustgis_tiles::logins::inherit(&api, b.href.split('#').next().unwrap_or(&b.href));
-                    let bh = if s3::is_s3(&bh) { public_web(&bh, &mut regions)? } else { bh };
+                    let bh = if s3::is_s3(&bh) { public_web(&bh, &mut regions, region_of)? } else { bh };
                     let stored = b.nodata.iter().chain(&b.invalid).copied().collect();
                     these.push((bh, (b.scale.unwrap_or(1.0), b.offset.unwrap_or(0.0)), stored));
                 }
@@ -834,17 +835,23 @@ impl CubeSearch {
     }
 }
 
-/// The web address a public bucket's `s3://` file is read at, anonymously: AWS's global endpoint,
-/// or the bucket's region's when the global one doesn't reach it (Digital Earth Africa's
-/// af-south-1), found by reading one byte of the bucket's first file. `regions` keeps each
-/// bucket's, so a cube's thousands of files cost one read a bucket.
-#[cfg(not(target_arch = "wasm32"))]
-fn public_web(href: &str, regions: &mut std::collections::HashMap<String, Option<String>>) -> Result<String, String> {
+/// Where a public bucket's `s3://` file is read: its bucket's region, or `None` for AWS's global
+/// endpoint ([`region_finder`]).
+type RegionOf<'a> = dyn Fn(&str) -> Result<Option<String>, String> + 'a;
+
+/// The web address a public bucket's `s3://` file is read at, anonymously, at its bucket's region
+/// as `region_of` places it. `regions` keeps each bucket's, so a cube's thousands of files cost
+/// one look a bucket.
+fn public_web(
+    href: &str,
+    regions: &mut std::collections::HashMap<String, Option<String>>,
+    region_of: &RegionOf<'_>,
+) -> Result<String, String> {
     let (bucket, _) = s3::parse(href)?;
     let region = match regions.get(&bucket) {
         Some(r) => r.clone(),
         None => {
-            let r = s3::public_region(href, crate::render::rustgis_tiles::cache::probe_blocking)?;
+            let r = region_of(href)?;
             regions.insert(bucket, r.clone());
             r
         }
@@ -852,12 +859,29 @@ fn public_web(href: &str, regions: &mut std::collections::HashMap<String, Option
     s3::public_url(href, region.as_deref())
 }
 
-/// [`public_web`] in the browser, which can't wait for a probe (#3883): the region the address
-/// names, or else AWS's global endpoint. A bucket that endpoint doesn't reach fails when its file
-/// is read, and the read says so.
+/// Where a bucket's files are read on the desktop: AWS's global endpoint, or the bucket's region's
+/// when the global one doesn't reach it (Digital Earth Africa's af-south-1), found by reading one
+/// byte of the bucket's first file with `probe`. A build with callbacks gives its `stop`: once it
+/// is cancelled, no other bucket is probed (#3883); a probe under way ends first.
+#[cfg(not(target_arch = "wasm32"))]
+fn region_finder<'a>(
+    stop: Option<&'a Stop>,
+    probe: impl Fn(&str) -> Result<(), crate::render::rustgis_tiles::failure::Failure> + 'a,
+) -> impl Fn(&str) -> Result<Option<String>, String> + 'a {
+    move |href| {
+        if stop.is_some_and(Stop::is_stopped) {
+            return Err("cancelled".into());
+        }
+        s3::public_region(href, &probe)
+    }
+}
+
+/// Where a bucket's files are read in the browser, which can't wait for a probe (#3883): the region
+/// the address names, or else AWS's global endpoint. A bucket that endpoint doesn't reach fails
+/// when its file is read, and the read says so.
 #[cfg(target_arch = "wasm32")]
-fn public_web(href: &str, _: &mut std::collections::HashMap<String, Option<String>>) -> Result<String, String> {
-    s3::public_url(href, s3::region_in(href).as_deref())
+fn region_finder(_: Option<&Stop>) -> impl Fn(&str) -> Result<Option<String>, String> {
+    |href| Ok(s3::region_in(href))
 }
 
 /// The most cells a STAC collection's trend covers: its four outputs take 16 bytes a cell, 400 MB
@@ -1050,7 +1074,7 @@ fn cube_plan(s: &mut Session, p: &Value) -> Result<CubePlan, String> {
 pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     let plan = cube_plan(s, p)?;
     let found = plan.search.items_blocking();
-    let built = plan.built(found, &mut |why| s.warn(why))?;
+    let built = plan.built(found, &mut |why| s.warn(why), &region_finder(None, crate::render::rustgis_tiles::cache::probe_blocking))?;
     let (cube, notes) = read_waiting(BuildSteps { built, made: None }, &uncancelled())?;
     for note in notes {
         s.notify(note, false);
@@ -1059,53 +1083,84 @@ pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
 }
 
 /// A cube built, and what its build says: each notice's text and whether it is a warning.
+#[cfg(test)]
 pub(crate) type CubeMade = (StacCube, Vec<(String, bool)>);
 
 /// [`stac_cube`] with callbacks (#3883): the same search and cube, each document and header asked
 /// for within the request context it was started in, `done` given the cube and its notices to say
 /// (the session isn't held while it reads). Once `stop` is set no document or header is asked for, and `done`
 /// gets "cancelled".
+#[cfg(test)]
 pub(crate) fn stac_cube_with_callbacks(s: &mut Session, p: &Value, stop: std::sync::Arc<Stop>, done: StepsDone<CubeMade>) {
-    let plan = match cube_plan(s, p) {
-        Ok(plan) => plan,
-        Err(e) => return done(Err(e)),
-    };
-    let still = crate::render::rustgis_tiles::cache::current_still();
-    let search = plan.search.clone();
-    let heard = stop.clone();
-    search.items_with_callbacks(
-        heard,
-        Box::new(move |found| {
-            // Cancelled while the search was under way: what it found isn't looked at (an s3://
-            // file's bucket isn't probed for its region).
-            if stop.is_stopped() {
-                return done(Err("cancelled".into()));
-            }
-            let mut said = Vec::new();
-            let built = match plan.built(found, &mut |why| said.push((why, true))) {
-                Ok(built) => built,
-                // A search cut short by the Cancel finds less, or nothing: the build is cancelled.
-                Err(e) => return done(Err(if stop.is_stopped() { "cancelled".into() } else { e })),
-            };
-            crate::render::rustgis_tiles::cache::with_optional_still(still, || {
-                read_with_callbacks(
-                    BuildSteps { built, made: None },
-                    stop,
-                    Box::new(move |r| {
-                        done(r.map(|(cube, notes)| {
-                            said.extend(notes.into_iter().map(|n| (n, false)));
-                            (cube, said)
-                        }))
-                    }),
-                )
-            });
-        }),
-    );
+    match cube_plan(s, p) {
+        Ok(plan) => {
+            let said = super::cube::Said::default();
+            let kept = said.clone();
+            plan.build_with_callbacks(
+                stop,
+                said,
+                Box::new(move |r| done(r.map(|cube| (cube, std::mem::take(&mut *kept.lock().unwrap_or_else(|e| e.into_inner())))))),
+            );
+        }
+        Err(e) => done(Err(e)),
+    }
+}
+
+/// A STAC collection's cube asked for (#3883): what [`stac_cube_with_callbacks`] reads from the
+/// session, before anything is read, so the rest can be taken later without it
+/// ([`CubePlan::build_with_callbacks`]).
+pub(crate) fn stac_cube_asked(s: &mut Session, p: &Value) -> Result<CubePlan, String> {
+    cube_plan(s, p)
+}
+
+impl CubePlan {
+    /// The cube built with callbacks: its search, then its first headers, each asked for within
+    /// the request context this is called in; `done` given the cube, its notices to say put in
+    /// `said` as they are found, so a build that fails or is cancelled after keeps them (#4465).
+    pub(crate) fn build_with_callbacks(self, stop: std::sync::Arc<Stop>, said: super::cube::Said, done: StepsDone<StacCube>) {
+        let plan = self;
+        let still = crate::render::rustgis_tiles::cache::current_still();
+        let search = plan.search.clone();
+        let heard = stop.clone();
+        search.items_with_callbacks(
+            heard,
+            Box::new(move |found| {
+                // Cancelled while the search was under way: what it found isn't looked at (an s3://
+                // file's bucket isn't probed for its region).
+                if stop.is_stopped() {
+                    return done(Err("cancelled".into()));
+                }
+                let heard = stop.clone();
+                #[cfg(not(target_arch = "wasm32"))]
+                let region_of = region_finder(Some(&heard), crate::render::rustgis_tiles::cache::probe_blocking);
+                #[cfg(target_arch = "wasm32")]
+                let region_of = region_finder(Some(&heard));
+                let built = match plan.built(found, &mut |why| said.lock().unwrap_or_else(|e| e.into_inner()).push((why, true)), &region_of)
+                {
+                    Ok(built) => built,
+                    // A search cut short by the Cancel finds less, or nothing: the build is cancelled.
+                    Err(e) => return done(Err(if stop.is_stopped() { "cancelled".into() } else { e })),
+                };
+                crate::render::rustgis_tiles::cache::with_optional_still(still, || {
+                    read_with_callbacks(
+                        BuildSteps { built, made: None },
+                        stop,
+                        Box::new(move |r| {
+                            done(r.map(|(cube, notes)| {
+                                said.lock().unwrap_or_else(|e| e.into_inner()).extend(notes.into_iter().map(|n| (n, false)));
+                                cube
+                            }))
+                        }),
+                    )
+                });
+            }),
+        );
+    }
 }
 
 /// A cube asked for, read from the session before anything is read (#3883): its parameters, its
 /// area and bands, and its search.
-struct CubePlan {
+pub(crate) struct CubePlan {
     mask: Option<super::cube_mask::Mask>,
     size: Option<f64>,
     average: bool,
@@ -1137,11 +1192,16 @@ struct CubeBuild {
 
 impl CubePlan {
     /// The files of what its search `found`, by date: what is left out of them given to `warn`.
-    fn built(self, found: Result<(Vec<Item>, usize), String>, warn: &mut dyn FnMut(String)) -> Result<CubeBuild, String> {
+    fn built(
+        self,
+        found: Result<(Vec<Item>, usize), String>,
+        warn: &mut dyn FnMut(String),
+        region_of: &RegionOf<'_>,
+    ) -> Result<CubeBuild, String> {
         #[cfg(test)]
         let piece_values = self.piece_values;
         let CubePlan { mask, size, average, bbox, assets, search, .. } = self;
-        let CubeFiles { tiles, scales, nodata, masks, mut bands, collection, asset, .. } = search.files(found, warn)?;
+        let CubeFiles { tiles, scales, nodata, masks, mut bands, collection, asset, .. } = search.files(found, warn, region_of)?;
         // Every tile's file for a date, by day.
         let mut by_day: std::collections::BTreeMap<i64, Vec<(String, (f64, f64), Vec<f64>, Option<Mask>, Vec<Band>)>> = Default::default();
         for (tile, days) in &tiles {
@@ -1794,6 +1854,49 @@ impl Stop {
         }
         make();
         true
+    }
+}
+
+/// A search's document asked for through `stop`'s gate (#3883), as a read's header and windows
+/// are ([`Stop::accept`]): `make(given)` asks for it, `answer` getting what `given` is given. Once
+/// the read is cancelled, nothing is asked for and `answer` gets "cancelled". An answer given at
+/// once, while the gate is held, is kept and given once it is let go: the search asks for its next
+/// document from that answer, through the gate again.
+fn through_gate(stop: &Stop, answer: stac::pages::Answer<'static>, make: impl FnOnce(stac::pages::Answer<'static>)) {
+    type Got = Result<Vec<u8>, String>;
+    /// While the request is being made, its answer is kept; after, it is given.
+    enum Held {
+        Asking(Option<Got>),
+        Asked,
+    }
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Held::Asking(None)));
+    let to = std::sync::Arc::new(std::sync::Mutex::new(Some(answer)));
+    let give = |to: &std::sync::Mutex<Option<stac::pages::Answer<'static>>>, r: Got| {
+        let answer = to.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(answer) = answer {
+            answer(r);
+        }
+    };
+    let (kept, sent) = (held.clone(), to.clone());
+    let given: stac::pages::Answer<'static> = Box::new(move |r| {
+        {
+            let mut g = kept.lock().unwrap_or_else(|e| e.into_inner());
+            if let Held::Asking(slot) = &mut *g {
+                *slot = Some(r);
+                return;
+            }
+        }
+        give(&sent, r);
+    });
+    let made = stop.accept(|| make(given));
+    let early = match std::mem::replace(&mut *held.lock().unwrap_or_else(|e| e.into_inner()), Held::Asked) {
+        Held::Asking(r) => r,
+        Held::Asked => None,
+    };
+    match (made, early) {
+        (false, _) => give(&to, Err("cancelled".into())),
+        (true, Some(r)) => give(&to, r),
+        (true, None) => {}
     }
 }
 
@@ -2937,11 +3040,96 @@ mod tests {
         };
         let items = stac::parse_items(body.as_bytes(), "https://x.org/v1/search").unwrap().0;
         let mut warned = Vec::new();
-        let refused = search(stac::PLANETARY_COMPUTER).files(Ok((items.clone(), 0)), &mut |w| warned.push(w)).err().unwrap_or_default();
+        let refused = search(stac::PLANETARY_COMPUTER)
+            .files(Ok((items.clone(), 0)), &mut |w| warned.push(w), &|_| Ok(None))
+            .err()
+            .unwrap_or_default();
         assert!(refused.starts_with("c's files are reached through signed addresses"), "{refused}");
-        let kept = search("https://earth-search.example.org/v1").files(Ok((items, 0)), &mut |w| warned.push(w)).map(|f| f.tiles.len());
+        let kept = search("https://earth-search.example.org/v1")
+            .files(Ok((items, 0)), &mut |w| warned.push(w), &|_| Ok(None))
+            .map(|f| f.tiles.len());
         assert_eq!(kept, Ok(1));
         assert!(warned.is_empty(), "{warned:?}");
+    }
+
+    /// A build with callbacks cancelled while its files' buckets are being placed probes no other
+    /// bucket (#3883): the first probe's, as it cancels, is the last; with no Cancel each bucket is
+    /// probed once.
+    #[test]
+    fn a_cancel_while_buckets_are_placed_probes_no_other() {
+        use crate::render::rustgis_tiles::stac;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let features: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .enumerate()
+            .map(|(n, bucket)| {
+                serde_json::json!({"type": "Feature", "id": format!("i{n}"), "bbox": [0, 0, 1, 1],
+                    "properties": {"datetime": format!("2024-06-0{}T00:00:00Z", n + 1)},
+                    "assets": {"B04": {"href": format!("s3://rustgis-test-{bucket}/{n}.tif")}}})
+            })
+            .collect();
+        let body = serde_json::json!({"type": "FeatureCollection", "features": features}).to_string();
+        let items = stac::parse_items(body.as_bytes(), "https://x.org/v1/search").unwrap().0;
+        let search = || super::CubeSearch {
+            api: "https://x.org/v1".into(),
+            collection: "c".into(),
+            asset: "B04".into(),
+            mask: None,
+            others: Vec::new(),
+            max_items: 10,
+            anonymous: false,
+            how: super::SearchHow::Api("https://x.org/v1/search".into()),
+        };
+        let probes = AtomicUsize::new(0);
+        let stop = super::Stop::default();
+        let cancelling = |_: &str| {
+            probes.fetch_add(1, Ordering::SeqCst);
+            stop.cancel();
+            Ok(())
+        };
+        let e = search().files(Ok((items.clone(), 0)), &mut |_| {}, &super::region_finder(Some(&stop), cancelling)).err();
+        assert_eq!((e.as_deref(), probes.load(Ordering::SeqCst)), (Some("cancelled"), 1));
+        let probes = AtomicUsize::new(0);
+        let counting = |_: &str| {
+            probes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let found = search().files(Ok((items, 0)), &mut |_| {}, &super::region_finder(Some(&super::Stop::default()), counting));
+        assert_eq!((found.map(|f| f.tiles.len()), probes.load(Ordering::SeqCst)), (Ok(1), 3));
+    }
+
+    /// A search's documents asked for through the read's gate and answered at once, each asking
+    /// for the next from its answer as a search's pages do, are each given their answer once the
+    /// gate is let go, so the next takes it again without waiting on itself (#3883). Once
+    /// cancelled, nothing is asked for and the answer is "cancelled".
+    #[test]
+    fn a_search_document_answered_at_once_is_given_after_the_gate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+        fn chain(stop: Arc<super::Stop>, left: u8, asked: Arc<AtomicUsize>, out: mpsc::Sender<Result<Vec<u8>, String>>) {
+            let heard = stop.clone();
+            let counted = asked.clone();
+            super::through_gate(
+                &stop,
+                Box::new(move |r| {
+                    assert!(heard.gate.try_lock().is_ok(), "the gate is let go before the answer");
+                    if left == 0 { out.send(r).unwrap() } else { chain(heard, left - 1, asked, out) }
+                }),
+                move |given| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    given(Ok(vec![left]));
+                },
+            );
+        }
+        let (stop, asked) = (Arc::new(super::Stop::default()), Arc::new(AtomicUsize::new(0)));
+        let (tx, rx) = mpsc::channel();
+        chain(stop.clone(), 3, asked.clone(), tx);
+        assert_eq!(rx.try_recv(), Ok(Ok(vec![0])));
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+        stop.cancel();
+        let (tx, rx) = mpsc::channel();
+        super::through_gate(&stop, Box::new(move |r| tx.send(r).unwrap()), |_| panic!("asked for after the Cancel"));
+        assert_eq!(rx.try_recv(), Ok(Err("cancelled".to_string())));
     }
 
     /// A search sorted by date warns when the API's items are not in that order, and only then.

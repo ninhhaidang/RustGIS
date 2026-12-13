@@ -776,17 +776,28 @@ error that says how many landed before it. Those stay, each its own undo step.
 It also fetches the catalog on each run, which waits with the window held.
 
 `cube.reduce` and `cube.trend` over a STAC collection (`"collection"`, or a catalogue's `"cube"`
-entry of one) do the same on the desktop: the call checks its parameters and searches the
+entry of one) do the same. On the desktop the call checks its parameters and searches the
 collection, with the window held as before, then answers `{"pending": true}` and leaves the slices
-to read on a thread of their own. The status bar names the command, with the read's progress and a
-Cancel. Once the read has landed the command runs again, and the same call, with the same
+to read on a thread of their own. In the web app, which has no thread to wait on, the call checks
+its parameters and answers `{"pending": true}` at once: the collection's search and its slices are
+read once the call is kept, each as its request answers, so the page keeps working meanwhile. The
+status bar names the command, with the read's progress and a Cancel; in the web app the progress
+starts once the search has found the cube's files. Once the read has landed the command runs again, and the same call, with the same
 parameters, adds the layers at once and answers them as it would have (`{"layers", "dates"}`):
 they are part of the command's own undo step. Cancelled, or failed, the read is that call's error.
-Several in one call are read one after another, and the command runs again once all have landed;
-up to 4 wait at a time, read or landed, and asking for more fails. Their layers are made on the
-read's thread and held in memory until the command has run again, which adds those same layers; a
-read that would hold more than the memory there is room for is refused, saying to take a smaller
-area or a coarser cell size. A project opened meanwhile stops the reads of the one before. A cube of layers, bands or a Zarr store is read in the call, as before, and
+Several in one call are read one after another (in the web app too), and the command runs again once all have landed;
+up to 4 wait at a time, read or landed, and asking for more fails. Their layers are made as the
+read ends and held in memory until the command has run again, which adds those same layers. On
+the desktop a read that would hold more than the memory there is room for is refused, saying to
+take a smaller area or a coarser cell size. The web app can't tell how much memory there is. There
+each read is held to its command's own limits: a summary's outputs to 8 million values and a
+trend's pairs of dates to 50 million, refused once its cube is found, before its slices are read;
+and a categorical summary's classes, met as each slice is placed, to 8 million cells × classes for
+frequency and 16 million for the others. Past one, the read fails, saying to take a smaller area,
+a coarser cell size or fewer dates. The summaries read or landed are also held together to 512 MB,
+each counted at the most its command can make (a trend's four outputs at its cap count for about
+254 MB, a summary's for 61 MB): a call that would take them past it is refused, saying to run the
+plugin commands waiting for their summaries first, which adds their layers and lets them go. A project opened meanwhile stops the reads of the one before. A cube of layers, bands or a Zarr store is read in the call, as before, and
 `rustgis-cli`, a script or a task waits for the read.
 
 While a command waits the window answers, so the user can work and the project can change. The

@@ -12,6 +12,11 @@ fn collection(dates: usize) -> String {
 /// cells all 10 (k + 1), its items over [10, 11] × [45, 46]: its STAC API's address. The band is
 /// each item's B04, and its B08 and B11 too.
 fn collection_of(dates: usize, pixel: f64) -> String {
+    collection_with(dates, pixel, &[])
+}
+
+/// [`collection_of`] with `extra` items too, as their JSON.
+fn collection_with(dates: usize, pixel: f64, extra: &[&str]) -> String {
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
     let band = |k: usize| {
         let t = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: pixel, pixel_height: -pixel };
@@ -30,6 +35,7 @@ fn collection_of(dates: usize, pixel: f64) -> String {
             )
         })
         .collect();
+    let features: Vec<String> = features.into_iter().chain(extra.iter().map(|e| e.to_string())).collect();
     let search = format!(r#"{{"type": "FeatureCollection", "features": [{}]}}"#, features.join(","));
     format!("{}/v1", serve_routes(vec![("/v1/search", search)], 64))
 }
@@ -376,4 +382,339 @@ fn a_first_date_of_several_bands_plans_one_output() {
     // 4 × 4 cells, 8 bytes each for the raster and its GeoTIFF.
     assert_eq!(planned(&mut s, "mean"), 16 * 3 * 8, "a band each");
     assert_eq!(planned(&mut s, "firstDate"), 16 * 8, "one for all three");
+}
+
+/// In the browser, which has no thread to read on, a plugin's summary of a collection is left too
+/// and run with callbacks once its call is kept (#3883): the call answers pending, the read is
+/// under way for the plugin's command with its progress, and the command runs again once it has
+/// landed, adding the layer as one undo step; a trend too. Two left by one call run one after the
+/// other. Cancelled, the read is the call's error.
+#[test]
+fn a_plugins_summary_in_the_browser_is_run_with_callbacks() {
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    plugin("eng-summary-callbacks", &["edit", "files", "network"]);
+    fetch_mode(true, true);
+    let api = collection(4);
+    let (undo, layers) = (s.undo.len(), s.map().layers.len());
+    let p = json!({"op": "cube.reduce", "params": reduce(&api, "mean")});
+    assert_eq!(
+        s.run_leaving_downloads("plugin:eng-summary-callbacks/f", &p).unwrap(),
+        json!({"pending": true, "reading": ["cube.reduce"]})
+    );
+    assert_eq!((s.undo.len(), s.map().layers.len()), (undo, layers), "nothing added, and no undo step");
+    assert_eq!(s.plugin_summaries().len(), 1);
+    let ran = ran_again(&mut s);
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    let answer = ran[0].1.as_ref().unwrap();
+    assert_eq!(answer["dates"], 4, "{answer}");
+    assert_eq!(first_cell(&s, &answer["layers"][0]), 25.0, "the mean of 10, 20, 30 and 40");
+    assert_eq!((s.undo.len(), s.map().layers.len()), (undo + 1, layers + 1), "one layer, one undo step");
+    assert!(s.plugin_summaries().is_empty() && !s.plugin_retries_waiting());
+    // The same summary waited for, as the desktop's command line reads it: the same cells.
+    s.set_cubes_with_callbacks(false);
+    let waited = s.run("plugin:eng-summary-callbacks/f", &p).unwrap();
+    let cells = |s: &Session, id: &Value| {
+        let l = s.map().layer(u32::try_from(id.as_u64().unwrap()).unwrap()).unwrap();
+        l.raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data.clone()
+    };
+    assert_eq!(cells(&s, &answer["layers"][0]), cells(&s, &waited["layers"][0]));
+    s.set_cubes_with_callbacks(true);
+    // A trend, its four layers.
+    let t = json!({"op": "cube.trend", "params": {"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46],
+        "start": "2024-01-01", "end": "2024-12-31", "test": "original"}});
+    assert_eq!(s.run_leaving_downloads("plugin:eng-summary-callbacks/f", &t).unwrap()["pending"], true);
+    let ran = ran_again(&mut s);
+    let trend = ran[0].1.as_ref().unwrap();
+    assert_eq!(trend["layers"].as_array().map(Vec::len), Some(4), "{trend}");
+    // Cancelled once under way: the call's error, and nothing added.
+    let layers = s.map().layers.len();
+    let q = json!({"op": "cube.reduce", "params": reduce(&api, "max")});
+    assert_eq!(s.run_leaving_downloads("plugin:eng-summary-callbacks/f", &q).unwrap()["pending"], true);
+    let id = s.plugin_summaries()[0].id;
+    s.cancel_plugin_summary(id);
+    let ran = ran_again(&mut s);
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert!(ran[0].1.as_ref().is_err_and(|e| e.contains("cube.reduce was cancelled")), "{:?}", ran[0].1);
+    assert_eq!(s.map().layers.len(), layers, "nothing added");
+    rustgis_plugins::unload("eng-summary-callbacks");
+}
+
+/// Two summaries one plugin call leaves in the browser are run with callbacks one after the other,
+/// the second started once the first has landed, and the command runs again once, when both have.
+#[test]
+fn two_summaries_in_the_browser_run_one_after_the_other() {
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    fetch_mode(true, true);
+    let api = collection(3);
+    let id = "eng-summary-callbacks-two";
+    let calls = [json!({"op": "cube.reduce", "params": reduce(&api, "min")}), json!({"op": "cube.reduce", "params": reduce(&api, "max")})];
+    let wasm = rustgis_plugins::testing::wasm_with_host_calls(&calls);
+    let manifest = rustgis_plugins::testing::manifest(id, &["edit", "files", "network"]);
+    let package = rustgis_plugins::testing::zip_of(&[("plugin.json", manifest.as_bytes()), ("plugin.wasm", &wasm)]);
+    rustgis_plugins::load(rustgis_plugins::Package::from_zip(&package).unwrap(), "test").unwrap();
+    let (undo, layers) = (s.undo.len(), s.map().layers.len());
+    let answer = s.run_leaving_downloads(&format!("plugin:{id}/f"), &json!({})).unwrap();
+    assert_eq!(answer, json!({"pending": true, "reading": ["cube.reduce", "cube.reduce"]}));
+    assert_eq!(s.plugin_summaries().len(), 2);
+    let ran = ran_again(&mut s);
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    let max = ran[0].1.as_ref().unwrap();
+    assert_eq!(first_cell(&s, &max["layers"][0]), 30.0, "{max}");
+    assert_eq!((s.undo.len(), s.map().layers.len()), (undo + 1, layers + 2));
+    rustgis_plugins::unload(id);
+}
+
+/// In the browser, which can't tell how much memory there is, the summaries plugin commands have
+/// left, read or landed, are held to a room for them together (#4465): each counted at the most
+/// its command can make, the one past the room is refused, saying to run the commands waiting for
+/// theirs first, and those before it are kept and land. The desktop measures its room instead.
+#[test]
+fn the_browsers_summaries_are_held_to_its_room_for_them() {
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    fetch_mode(true, true);
+    let api = collection(3);
+    // Room for two summaries' most.
+    crate::cmd::plugins::summary::BROWSER_ROOM.with(|r| r.set(Some((2_500, 1_000))));
+    let ids = ["eng-summary-room-a", "eng-summary-room-b", "eng-summary-room-c"];
+    for id in ids {
+        plugin(id, &["edit", "files", "network"]);
+    }
+    let p = |stat: &str| json!({"op": "cube.reduce", "params": reduce(&api, stat)});
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{}/f", ids[0]), &p("min")).unwrap()["pending"], true);
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{}/f", ids[1]), &p("max")).unwrap()["pending"], true);
+    let e = s.run_leaving_downloads(&format!("plugin:{}/f", ids[2]), &p("mean")).unwrap_err();
+    assert!(e.contains("more than the 1 MB the web app keeps for them") && e.contains("run the plugin commands waiting"), "{e}");
+    let kept: Vec<String> = s.plugin_summaries().into_iter().map(|u| u.command).collect();
+    assert_eq!(kept, vec![format!("plugin:{}/f", ids[0]), format!("plugin:{}/f", ids[1])], "those before it are kept");
+    // They land, their commands run again with their layers; then there is room again.
+    let mut ran = Vec::new();
+    while ran.len() < 2 {
+        let now = ran_again(&mut s);
+        assert!(!now.is_empty(), "{ran:?}");
+        ran.extend(now);
+    }
+    assert!(ran.iter().all(|(_, r)| r.as_ref().is_ok_and(|a| a["layers"].as_array().is_some_and(|l| l.len() == 1))), "{ran:?}");
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{}/f", ids[2]), &p("mean")).unwrap()["pending"], true);
+    // Back to the defaults for the tests after it on this thread.
+    s.set_cubes_with_callbacks(false);
+    crate::cmd::plugins::summary::BROWSER_ROOM.with(|r| r.set(None));
+    for id in ids {
+        rustgis_plugins::unload(id);
+    }
+}
+
+/// In the browser a summary is held to its room again once its cube is built and its layers'
+/// real size known, before any slice is read (#4465): a seasonal trend, say, needs fewer pairs of
+/// dates a cell than its command's most at the call assumes, so its outputs can be larger. Past
+/// the room, the run fails, saying so, and nothing is added. The summaries already made, wherever
+/// they are kept until their commands run again, count by what they hold.
+#[test]
+fn a_browser_summary_is_held_to_the_room_by_its_real_size() {
+    use std::sync::atomic::Ordering;
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    fetch_mode(true, true);
+    let api = collection(3);
+    let id = "eng-summary-real-size";
+    plugin(id, &["edit", "files", "network"]);
+    let p = json!({"op": "cube.reduce", "params": reduce(&api, "mean")});
+    // At the call it counts at its command's most, 1 byte; its 4 × 4 outputs hold more.
+    crate::cmd::plugins::summary::BROWSER_ROOM.with(|r| r.set(Some((100, 1))));
+    let layers = s.map().layers.len();
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{id}/f"), &p).unwrap()["pending"], true);
+    let ran = ran_again(&mut s);
+    let e = ran[0].1.as_ref().unwrap_err();
+    assert!(e.contains("its layers would hold") && e.contains("the web app keeps for them"), "{e}");
+    assert_eq!(s.map().layers.len(), layers, "nothing added");
+    // What the summaries made hold counts at the call, wherever they are kept.
+    s.url_waits.summary_bytes.store(10_000, Ordering::Relaxed);
+    crate::cmd::plugins::summary::BROWSER_ROOM.with(|r| r.set(Some((10_000, 1))));
+    let e = s.run_leaving_downloads(&format!("plugin:{id}/f"), &p).unwrap_err();
+    assert!(e.contains("more than the 1 MB the web app keeps for them"), "{e}");
+    s.url_waits.summary_bytes.store(0, Ordering::Relaxed);
+    crate::cmd::plugins::summary::BROWSER_ROOM.with(|r| r.set(None));
+    s.set_cubes_with_callbacks(false);
+    rustgis_plugins::unload(id);
+}
+
+/// In the browser, what building a summary's cube says (an item left out) is said once the summary
+/// lands, as the desktop says it once the cube is built (#4465): though its command never runs
+/// again (its call replaced), and once only when it does. A clean collection says nothing of it.
+#[test]
+fn a_browser_summarys_build_notices_are_said_when_it_lands() {
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    fetch_mode(true, true);
+    let id = "eng-summary-build-said";
+    plugin(id, &["edit", "files", "network"]);
+    // An item with B04 alone, left out of a summary of B04 and B08.
+    let lacking = r#"{"type": "Feature", "id": "x", "collection": "s2", "bbox": [10, 45, 11, 46], "geometry": null,
+        "properties": {"datetime": "2024-06-01T00:00:00Z", "bdc:tiles": ["t1"]}, "assets": {"B04": {"href": "https://x.invalid/x.tif"}}}"#;
+    let two = |api: &str, stat: &str| {
+        let mut p = reduce(api, stat);
+        if let Some(o) = p.as_object_mut() {
+            o.remove("asset");
+            o.insert("assets".into(), json!(["B04", "B08"]));
+        }
+        json!({"op": "cube.reduce", "params": p})
+    };
+    let left_out = |s: &Session, mark: u64| s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).count();
+    // Its command never runs again: still said, once.
+    let lossy = collection_with(3, 0.25, &[lacking]);
+    let mark = s.notice_mark();
+    let p = two(&lossy, "mean");
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{id}/f"), &p).unwrap()["pending"], true);
+    s.plugin_retries.clear();
+    let started = web_time::Instant::now();
+    while s.url_waits.held_summaries() == 0 && started.elapsed() < web_time::Duration::from_secs(60) {
+        s.poll_plugin_retries();
+        std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: the read lands on its thread, polled as the frame loop polls it
+    }
+    assert_eq!(left_out(&s, mark), 1, "{:?}", s.notices_since(mark));
+    // Its command runs again: said once, not again as it adds the layers.
+    let mark = s.notice_mark();
+    let q = two(&lossy, "first");
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{id}/f"), &q).unwrap()["pending"], true);
+    let ran = ran_again(&mut s);
+    assert!(ran[0].1.is_ok(), "{ran:?}");
+    assert_eq!(left_out(&s, mark), 1, "{:?}", s.notices_since(mark));
+    // A clean collection: nothing of the kind.
+    let mark = s.notice_mark();
+    let r = two(&collection(3), "median");
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{id}/f"), &r).unwrap()["pending"], true);
+    assert!(ran_again(&mut s)[0].1.is_ok());
+    assert_eq!(left_out(&s, mark), 0, "{:?}", s.notices_since(mark));
+    s.set_cubes_with_callbacks(false);
+    rustgis_plugins::unload(id);
+}
+
+/// A browser summary whose run fails once its cube is built (here refused for its real size) still
+/// says what building the cube left out, once, as the desktop has by then (#4465).
+#[test]
+fn a_browser_summary_failing_after_its_build_says_what_it_left_out() {
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    fetch_mode(true, true);
+    let id = "eng-summary-fails-said";
+    plugin(id, &["edit", "files", "network"]);
+    let lacking = r#"{"type": "Feature", "id": "x", "collection": "s2", "bbox": [10, 45, 11, 46], "geometry": null,
+        "properties": {"datetime": "2024-06-01T00:00:00Z", "bdc:tiles": ["t1"]}, "assets": {"B04": {"href": "https://x.invalid/x.tif"}}}"#;
+    let mut p = reduce(&collection_with(3, 0.25, &[lacking]), "mean");
+    if let Some(o) = p.as_object_mut() {
+        o.remove("asset");
+        o.insert("assets".into(), json!(["B04", "B08"]));
+    }
+    crate::cmd::plugins::summary::BROWSER_ROOM.with(|r| r.set(Some((100, 1))));
+    let mark = s.notice_mark();
+    let call = json!({"op": "cube.reduce", "params": p});
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{id}/f"), &call).unwrap()["pending"], true);
+    let ran = ran_again(&mut s);
+    assert!(ran[0].1.as_ref().is_err_and(|e| e.contains("its layers would hold")), "{ran:?}");
+    let left_out = s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).count();
+    assert_eq!(left_out, 1, "{:?}", s.notices_since(mark));
+    crate::cmd::plugins::summary::BROWSER_ROOM.with(|r| r.set(None));
+    s.set_cubes_with_callbacks(false);
+    rustgis_plugins::unload(id);
+}
+
+/// A browser summary whose read has answered, its command then run again with other parameters
+/// before it lands (the user changed them), is let go: its layers aren't added, and what building
+/// its cube left out is said once all the same (#4465).
+#[test]
+fn a_browser_summary_answered_then_replaced_says_what_it_left_out_once() {
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    fetch_mode(true, true);
+    let id = "eng-summary-replaced-said";
+    plugin(id, &["edit", "files", "network"]);
+    let lacking = r#"{"type": "Feature", "id": "x", "collection": "s2", "bbox": [10, 45, 11, 46], "geometry": null,
+        "properties": {"datetime": "2024-06-01T00:00:00Z", "bdc:tiles": ["t1"]}, "assets": {"B04": {"href": "https://x.invalid/x.tif"}}}"#;
+    let mut p = reduce(&collection_with(3, 0.25, &[lacking]), "mean");
+    if let Some(o) = p.as_object_mut() {
+        o.remove("asset");
+        o.insert("assets".into(), json!(["B04", "B08"]));
+    }
+    let layers = s.map().layers.len();
+    let mark = s.notice_mark();
+    let command = format!("plugin:{id}/f");
+    assert_eq!(s.run_leaving_downloads(&command, &json!({"op": "cube.reduce", "params": p})).unwrap()["pending"], true);
+    let started = web_time::Instant::now();
+    while s.url_waits.summaries_answered() == 0 && started.elapsed() < web_time::Duration::from_secs(60) {
+        std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: the read answers on its threads, not landed until polled
+    }
+    assert_eq!(s.url_waits.summaries_answered(), 1);
+    // Its command run again with other parameters, before the first lands: the first is let go.
+    let other = json!({"op": "cube.reduce", "params": reduce(&collection(3), "max")});
+    assert_eq!(s.run_leaving_downloads(&command, &other).unwrap()["pending"], true);
+    let ran = ran_again(&mut s);
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    let answer = ran[0].1.as_ref().unwrap();
+    assert_eq!(first_cell(&s, &answer["layers"][0]), 30.0, "the second's, the max");
+    assert_eq!(s.map().layers.len(), layers + 1, "the first's layers aren't added");
+    let left_out = s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).count();
+    assert_eq!(left_out, 1, "{:?}", s.notices_since(mark));
+    s.set_cubes_with_callbacks(false);
+    rustgis_plugins::unload(id);
+}
+
+/// A browser summary whose read fails once its cube is built (an item's band that can't be read)
+/// still says what building the cube left out, once (#4465).
+#[test]
+fn a_browser_summary_whose_read_fails_says_what_its_build_left_out() {
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    fetch_mode(true, true);
+    let id = "eng-summary-read-fails-said";
+    plugin(id, &["edit", "files", "network"]);
+    let lacking = r#"{"type": "Feature", "id": "x", "collection": "s2", "bbox": [10, 45, 11, 46], "geometry": null,
+        "properties": {"datetime": "2024-06-01T00:00:00Z", "bdc:tiles": ["t1"]}, "assets": {"B04": {"href": "https://x.invalid/x.tif"}}}"#;
+    let (files, _) = serve_ranged_files(vec![]);
+    let unreadable = format!(
+        r#"{{"type": "Feature", "id": "y", "collection": "s2", "bbox": [10, 45, 11, 46], "geometry": null,
+        "properties": {{"datetime": "2023-12-01T00:00:00Z", "bdc:tiles": ["t1"]}},
+        "assets": {{"B04": {{"href": "{files}/gone.tif"}}, "B08": {{"href": "{files}/gone.tif"}}}}}}"#
+    );
+    let mut p = reduce(&collection_with(3, 0.25, &[lacking, &unreadable]), "mean");
+    if let Some(o) = p.as_object_mut() {
+        o.remove("asset");
+        o.insert("assets".into(), json!(["B04", "B08"]));
+    }
+    let mark = s.notice_mark();
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{id}/f"), &json!({"op": "cube.reduce", "params": p})).unwrap()["pending"], true);
+    let ran = ran_again(&mut s);
+    assert!(ran[0].1.is_err(), "{ran:?}");
+    let left_out = s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).count();
+    assert_eq!(left_out, 1, "{ran:?} {:?}", s.notices_since(mark));
+    s.set_cubes_with_callbacks(false);
+    rustgis_plugins::unload(id);
+}
+
+/// A browser summary whose cube is built but whose run can't be made of it (no date in the months
+/// asked for) still says what building the cube left out, once, beside its error (#4465).
+#[test]
+fn a_browser_summary_refused_after_its_build_says_what_it_left_out() {
+    let mut s = world();
+    s.set_cubes_with_callbacks(true);
+    fetch_mode(true, true);
+    let id = "eng-summary-no-months-said";
+    plugin(id, &["edit", "files", "network"]);
+    let lacking = r#"{"type": "Feature", "id": "x", "collection": "s2", "bbox": [10, 45, 11, 46], "geometry": null,
+        "properties": {"datetime": "2024-06-01T00:00:00Z", "bdc:tiles": ["t1"]}, "assets": {"B04": {"href": "https://x.invalid/x.tif"}}}"#;
+    let mut p = reduce(&collection_with(3, 0.25, &[lacking]), "mean");
+    if let Some(o) = p.as_object_mut() {
+        o.remove("asset");
+        o.insert("assets".into(), json!(["B04", "B08"]));
+        o.insert("months".into(), json!([12]));
+    }
+    let mark = s.notice_mark();
+    assert_eq!(s.run_leaving_downloads(&format!("plugin:{id}/f"), &json!({"op": "cube.reduce", "params": p})).unwrap()["pending"], true);
+    let ran = ran_again(&mut s);
+    assert!(ran[0].1.is_err(), "{ran:?}");
+    let left_out = s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).count();
+    assert_eq!(left_out, 1, "{ran:?} {:?}", s.notices_since(mark));
+    s.set_cubes_with_callbacks(false);
+    rustgis_plugins::unload(id);
 }

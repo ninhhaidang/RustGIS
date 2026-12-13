@@ -20,6 +20,11 @@
 //! `{"plugin": path}` loads a `.rgplugin` or a plugin folder for the run (as `rustgis-cli run
 //! --plugin` does), and `{"testPlugin": "panel"}` the plugin tests use, with a panel
 //! (`"pick"`: one of picks on the map),
+//! `{"testSummary": "plugin:<plugin>/<command>"}` starts a data cube summary under way for that
+//! plugin command, one of its 4 slices read, as a plugin's `cube.reduce` on a STAC collection
+//! leaves one (the status bar shows it with its progress and Cancel); only in a debug build (`cargo
+//! run` without `--release`), as the engine keeps its test hooks out of release builds, and a
+//! release build says so and goes on,
 //! `{"titlebar": {"left_inset": 80, "height": 34}}`
 //! draws the header as a macOS unified title bar (`null` turns it off), and
 //! `{"width": w, "height": h}` on the first line sets the size (default 1480×900),
@@ -344,6 +349,18 @@ fn main() {
             for _ in 0..3 {
                 harness.step();
             }
+        } else if let Some(owner) = l.get("testSummary").and_then(|v| v.as_str()) {
+            // The engine's test hooks need its `testing` feature and debug assertions: never in a
+            // release build.
+            #[cfg(debug_assertions)]
+            {
+                harness.state_mut().session.start_test_summary(owner);
+                for _ in 0..3 {
+                    harness.step();
+                }
+            }
+            #[cfg(not(debug_assertions))]
+            eprintln!("testSummary needs a debug build (cargo run without --release): {owner} has no summary started");
         } else if let Some(t) = l.get("titlebar") {
             let num = |k: &str| t.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             harness.state_mut().ui.titlebar = t.is_object().then(|| rustgis_ui_egui::TitlebarMetrics {

@@ -1337,6 +1337,10 @@ pub struct Session {
     /// Set by [`Session::run_leaving_downloads`]: `layer.addUrl` leaves what it would wait for
     /// to the front end ([`Session::request_url`]), as in the browser.
     leave_downloads: bool,
+    /// Whether `cube.reduce` and `cube.trend` on a STAC collection run with callbacks where they
+    /// leave their read to the app (#3883): in the browser, which has no thread to wait on; tests
+    /// set it to take that path natively ([`Session::set_cubes_with_callbacks`]).
+    pub(crate) cubes_with_callbacks: bool,
     /// This session is attached to an app that completes vector area downloads off the frame.
     pub vector_area_off_frame: bool,
     /// Set by [`Session::receiving`]: the files the commands run now open were downloaded from an
@@ -1882,6 +1886,7 @@ impl Session {
             request_only: false,
             shared_steps: StepTally::default(),
             leave_downloads: false,
+            cubes_with_callbacks: cfg!(target_arch = "wasm32"),
             vector_area_off_frame: false,
             received: None,
             saved_secrets_opted_in: false,
@@ -2087,6 +2092,14 @@ impl Session {
             .flat_map(|m| &m.tiles)
             .filter(|t| t.kind == rustgis_map::TileKind::MbTiles)
             .filter_map(|t| t.archive_file())
+    }
+
+    /// Tests in other crates: `cube.reduce` and `cube.trend` on a STAC collection, left to the app,
+    /// run with callbacks as in the browser (#3883). Only in a test build.
+    #[cfg(any(test, all(feature = "testing", debug_assertions)))]
+    #[doc(hidden)]
+    pub fn set_cubes_with_callbacks(&mut self, on: bool) {
+        self.cubes_with_callbacks = on;
     }
 
     /// Runs a command as [`Session::run`] does, except that the downloads `layer.addUrl` would
