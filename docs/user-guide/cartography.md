@@ -1059,7 +1059,9 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   text in a `TEXT` field, which you can then edit, move or delete like any other features.
   Each point is where the map places the label in the current view (its other places and
   callouts included, and its angle in `ANGLE`; one curved along a guide line is drawn straight
-  there), and the conversion says the scale. A label the
+  there), and the conversion says the scale. A label drawn on two lines to fit keeps that
+  break in `TEXT`, and one drawn smaller keeps that size in `SIZE` (before the
+  layer's reference scale, which the annotation doesn't take). A label the
   view doesn't place stays at its feature's label point; a label moved by hand stays where it was
   put. A tilted view can't be converted from unless labels are paused. With labels locked, they
   are locked again where the map places them next, the annotation's with them, so its labels show.

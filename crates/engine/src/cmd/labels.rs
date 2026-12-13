@@ -1439,12 +1439,16 @@ pub(crate) fn has_label_text(l: &rustgis_map::Layer, scale: f64) -> bool {
     })
 }
 
-/// A label as the map placed it: its middle in longitude/latitude, and its angle in degrees
-/// clockwise when it was turned.
+/// A label as the map placed it: its middle in longitude/latitude, its angle in degrees
+/// clockwise when it was turned, and the form it took to fit (#3779, #3898).
 struct Site {
     /// `None` on its feature's label point, which is then kept exactly, not read back from pixels.
     at: Option<Coord>,
     angle: Option<f32>,
+    /// Its text as drawn, when on several lines.
+    text: Option<String>,
+    /// Its size, before its layer's reference scale, when smaller than its own.
+    size: Option<f32>,
 }
 
 /// Where the map, as it stands and in a view the size of the command's, puts each of layer `l`'s
@@ -1486,19 +1490,24 @@ fn placed_sites(
     // The label points of the features the view labelled, found in one pass.
     let count = l.dataset.features.len();
     rustgis_data::progress::begin(count);
-    let mut own = std::collections::HashMap::<u64, Coord>::new();
+    let mut own = std::collections::HashMap::<u64, (Coord, usize)>::new();
     for (i, f) in l.dataset.features.rows().enumerate() {
         if i % 1024 == 0 {
             rustgis_data::progress::step((count - i).min(1024)).map_err(|e| e.to_string())?;
         }
         if let Some(at) = keyed.contains(&f.id()).then(|| f.geometry()?.label_point()).flatten() {
-            own.insert(f.id(), at);
+            own.insert(f.id(), (at, i));
         }
     }
     let on_screen = |lonlat: Coord| match &globe {
         Some(globe) => globe.forward(lonlat),
         None => map.to_map(lonlat).map(|m| camera.to_screen(m, width, height)),
     };
+    // Each class's size, to tell a label drawn smaller: its own, or its expression's.
+    let scale = map.scale();
+    let factor = l.size_factor(scale);
+    let sizes: Vec<(f32, Option<rustgis_map::label_by::LabelExprs>)> =
+        l.labels.in_order().map(|c| (c.size, rustgis_map::label_by::LabelExprs::new(&c.by, &l.dataset, Some(scale)))).collect();
     // A label's angle is the screen's; the map's turns with it. The globe's is drawn as it is.
     let turn = if globe.is_some() { 0.0 } else { camera.bearing as f32 };
     Ok(frame
@@ -1518,9 +1527,16 @@ fn placed_sites(
             };
             // One whose middle is off the world (past the globe's edge) isn't a placed one.
             let at = at.filter(|c| c.is_finite())?;
-            let there = own.get(&k.1).and_then(|c| to.point(*c)).and_then(on_screen);
+            let mine = own.get(&k.1);
+            let there = mine.and_then(|(c, _)| to.point(*c)).and_then(on_screen);
             let at = there.is_none_or(|(a, b)| (a - x).abs() > 0.5 || (b - y).abs() > 0.5).then_some(at);
-            Some(((k.1, k.2), Site { at, angle: angle.map(|a| (a.to_degrees() + turn).rem_euclid(360.0)) }))
+            let size = mine.zip(sizes.get(k.2)).and_then(|(&(_, row), (size, by))| {
+                let full = by.as_ref().and_then(|e| e.size(&l.dataset, row)).unwrap_or(*size);
+                let drawn = label.size / factor;
+                (drawn < full - 0.01).then_some(drawn)
+            });
+            let text = label.text.contains('\n').then(|| label.text.clone());
+            Some(((k.1, k.2), Site { at, angle: angle.map(|a| (a.to_degrees() + turn).rem_euclid(360.0)), text, size }))
         })
         .collect())
 }
@@ -1640,13 +1656,15 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
     let along_only: Vec<bool> = l.labels.in_order().map(|c| only_lines && c.placement.along_line()).collect();
     let by_angle = l.labels.in_order().zip(&along_only).any(|(c, along)| c.visible && c.by.angle.is_some() && !along)
         || sites.iter().any(|((_, i), site)| site.angle.is_some() && along_only.get(*i) == Some(&false));
+    // A label drawn smaller to fit keeps that size in SIZE too.
+    let size_field = by_size || sites.values().any(|site| site.size.is_some());
     // Texts cut to their most characters, said once.
     let mut cut = 0usize;
     // Labels along lines made upright points on them (not those moved by hand), and of them those
     // whose class repeats along lines (each converted once), said once each.
     let (mut flattened, mut repeated) = (0usize, 0usize);
     for (on, name, kind) in
-        [(by_size, "SIZE", FieldType::Double), (by_color, "COLOR", FieldType::Text), (by_angle, "ANGLE", FieldType::Double)]
+        [(size_field, "SIZE", FieldType::Double), (by_color, "COLOR", FieldType::Text), (by_angle, "ANGLE", FieldType::Double)]
     {
         if on {
             out_fields.push(Field::new(name, kind));
@@ -1744,7 +1762,13 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         for (i, class) in matcher.classes_of(&l.dataset, row).filter(|(_, c)| c.visible) {
             let Some((text, was_cut)) = text_of(i, row) else { continue };
             cut += usize::from(was_cut);
-            let mut attrs = vec![Attr::Text(text)];
+            let along_line = along(class, ft.geometry());
+            let site = sites.get(&(ft.id(), i)).filter(|_| !along_line);
+            // Drawn on two lines to fit (#3779), it keeps that break; a wrapped one is the class's to wrap.
+            let stacked = site
+                .and_then(|site| site.text.as_ref())
+                .filter(|t| rustgis_map::symbology::stacked(&class.wrap(&text)).as_ref() == Some(*t));
+            let mut attrs = vec![Attr::Text(stacked.cloned().unwrap_or(text))];
             if classes {
                 attrs.push(Attr::Text(class.name.clone()));
             }
@@ -1753,8 +1777,6 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
             // One that can't be placed in the layer's own system stays at its label point, and
             // isn't moved in the annotation's labels either.
             let moved_to = class.moved_to(ft.id());
-            let along_line = along(class, ft.geometry());
-            let site = sites.get(&(ft.id(), i)).filter(|_| !along_line);
             let (put, at) = match moved_to.map(|put| (put, put_at(put))) {
                 Some((put, Some(placed))) => (Some(put), placed),
                 Some((_, None)) => (None, at),
@@ -1767,8 +1789,8 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
             };
             let e = exprs.get(i).and_then(Option::as_ref);
             let number = |v: Option<f32>| v.map_or(Attr::Null, |v| Attr::Float(f64::from(v)));
-            if by_size {
-                attrs.push(number(e.and_then(|e| e.size(&l.dataset, row))));
+            if size_field {
+                attrs.push(number(site.and_then(|site| site.size).or_else(|| e.and_then(|e| e.size(&l.dataset, row)))));
             }
             if by_color {
                 let c = e.and_then(|e| e.color(&l.dataset, row));
@@ -1830,7 +1852,8 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         let field = |on: bool, had: &Option<String>, name: &str| (on && had.is_some()).then(|| format!("\"{name}\""));
         c.by = rustgis_map::label_by::LabelBy {
             text: None,
-            size: field(by_size, &c.by.size, "SIZE"),
+            // Empty in SIZE, the class's own.
+            size: size_field.then(|| "\"SIZE\"".into()),
             color: field(by_color, &c.by.color, "COLOR"),
             angle: by_angle.then(|| "\"ANGLE\"".into()),
         };
