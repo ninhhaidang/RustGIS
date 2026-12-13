@@ -214,7 +214,7 @@ pub fn commands() -> Vec<C> {
             concat!(
                 r##"{"layout"?, "##,
                 r##""kind": "northArrow"|"scaleBar"|"legend"|"colorbar"|"text"|"dynamicText"|"picture"|"table"|"chart"|"rectangle" (a neatline framing the page unless any of x, y, w, h is given)|"ellipse"|"circle"|"line"|"arrow"|"extentIndicator"|"grid"|"section" (a section line over a map frame, named at both ends, A and A', up to 26 a frame; as a grid or an extentIndicator, it adds no element: the reply's "element" is its frame, the one layout.update changes it on with "section", and "section" its name)|"profile" (a raster's profile along a section line of the frame, beside the frame on the side the line runs along, lined up with it: each sample is read at its point of the page line, through the frame's projection, so the curve is straight across from the place it comes from; its box is the frame's side, which it follows when the frame is moved or resized; a tilted frame, one on the globe, or a raster read in place draws none, which a notice and exports say), "##,
-                r##""frame"?: element id (default: the first map frame; read by a northArrow, scaleBar, legend, colorbar, table, chart, grid, extentIndicator, section or profile; other kinds ignore it, and say so), "##,
+                r##""frame"?: a map frame's id or name (default: the first map frame; an unknown name, or an element that isn't a map frame, is refused; read by a northArrow, scaleBar, legend, colorbar, table, chart, grid, extentIndicator, section or profile; other kinds ignore it, and say so), "##,
                 r##""of"?: frame id (extentIndicator: the frame to outline, with "color" and "width" in points, default red and 2, or for a frame's first one the look it kept from indicators removed; a frame outlines up to 16 others, and giving one it outlines already restyles that outline), "##,
                 r##""text"? (a text's words; {count:Layer}, {sum:Layer:field}, {mean:Layer:field}, {min:Layer:field} and {max:Layer:field} show the layer's figure, as {scale} shows the scale: of the first map frame's map, over the features the layer's definition query keeps, with the layout's decimal mark; one with no figure shows as written and says why), "##,
                 r##""size"?, "##,
@@ -509,7 +509,7 @@ pub fn commands() -> Vec<C> {
             Ok(crate::cmd::shown::ahead(s, "layout.frameZoom", p).into())
         }),
         C::new("layout.series", "Map Series", "Publish › Map Frames", series).inputs(series_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layout"?, "layer": index layer name|id, "nameField"?: string, "frame"?: id, "margin"?: 0..1, "off"?: bool}"#,
+            r#"{"layout"?, "layer": index layer name|id, "nameField"?: string, "frame"?: a map frame's id or name, "margin"?: 0..1, "off"?: bool}"#,
         ),
         C::new("layout.seriesPage", "Map Series Page", "Publish › Map Frames", series_page).inputs(series_page_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layout"?, "page": number|"next"|"previous"}"#),
         C::new("layout.seriesRefresh", "Refresh Map Series", "Publish › Map Frames", |s, p| series_page(s, &json!({"layout": p.get("layout"), "page": "current"}))).inputs(series_page_inputs).roles(&[]).effects(crate::policy::Effects::NONE)

@@ -1,5 +1,5 @@
-//! An element's name is its own within its layout, and `"element"` takes it as well as the id
-//! (#4352).
+//! An element's name is its own within its layout, and `"element"` and `"frame"` take it as well
+//! as the id (#4352, #4407).
 
 use super::*;
 
@@ -101,6 +101,91 @@ fn zoom_frame_takes_a_frames_name() {
     // "frame" is the same parameter under its other name.
     let why = s.run("layout.frameZoom", &json!({"frame": "Title", "to": "full"})).unwrap_err();
     assert!(why.ends_with("isn't a map frame"), "{why}");
+}
+
+#[test]
+fn a_null_element_does_not_hide_a_named_frame() {
+    let mut s = world();
+    let (first, inset) = two_frames(&mut s);
+    let zoomed = |s: &mut Session, p: Value| s.run("layout.frameZoom", &p).unwrap()["element"].as_u64().and_then(|v| u32::try_from(v).ok());
+    assert_eq!(zoomed(&mut s, json!({"element": null, "frame": "Inset", "to": "full"})), Some(inset));
+    assert_eq!(zoomed(&mut s, json!({"element": null, "to": "full"})), Some(first));
+}
+
+/// The map layout's first frame and a second one named "Inset".
+fn two_frames(s: &mut Session) -> (u32, u32) {
+    s.run("layout.new", &json!({"template": "map"})).unwrap();
+    let first = s.project.layouts[0].first_frame().unwrap();
+    let id = s.run("layout.addFrame", &json!({"x": 120, "y": 160, "w": 40, "h": 30})).unwrap()["element"].clone();
+    let inset = id.as_u64().and_then(|v| u32::try_from(v).ok()).unwrap();
+    s.run("layout.update", &json!({"element": inset, "name": "Inset"})).unwrap();
+    (first, inset)
+}
+
+/// The map frame a legend was linked to.
+fn legend_frame(s: &Session, id: &Value) -> u32 {
+    let l = &s.project.layouts[0];
+    let id = id.as_u64().and_then(|v| u32::try_from(v).ok()).unwrap();
+    match &l.element(id).unwrap().kind {
+        rustgis_map::layout::ElementKind::Legend { frame, .. } => *frame,
+        _ => panic!("element {id} isn't a legend"),
+    }
+}
+
+#[test]
+fn a_frame_takes_a_map_frames_name() {
+    let mut s = world();
+    let (first, inset) = two_frames(&mut s);
+    // The name links the legend to that frame, not the first one (#4407).
+    let id = s.run("layout.addElement", &json!({"kind": "legend", "frame": "Inset"})).unwrap()["element"].clone();
+    assert_eq!(legend_frame(&s, &id), inset);
+    // An id still works.
+    let id = s.run("layout.addElement", &json!({"kind": "legend", "frame": first})).unwrap()["element"].clone();
+    assert_eq!(legend_frame(&s, &id), first);
+    // layout.frameZoom takes the name under the same parameter.
+    let zoomed = s.run("layout.frameZoom", &json!({"frame": "Inset", "to": "full"})).unwrap();
+    assert_eq!(zoomed["element"], json!(inset));
+}
+
+#[test]
+fn a_series_takes_a_map_frames_name() {
+    let mut s = world();
+    let (first, inset) = two_frames(&mut s);
+    s.run("layout.series", &json!({"layer": "Countries", "nameField": "name", "frame": "Inset"})).unwrap();
+    assert_eq!(s.project.layouts[0].series.as_ref().unwrap().frame, inset);
+    // An unknown name is refused, and the series keeps its frame.
+    let why = s.run("layout.series", &json!({"layer": "Countries", "frame": "Locator"})).unwrap_err();
+    assert_eq!(why, "no element 'Locator'");
+    assert_eq!(s.project.layouts[0].series.as_ref().unwrap().frame, inset);
+    // Without one, the first frame, as before.
+    s.run("layout.series", &json!({"layer": "Countries", "nameField": "name"})).unwrap();
+    assert_eq!(s.project.layouts[0].series.as_ref().unwrap().frame, first);
+}
+
+#[test]
+fn a_frame_naming_nothing_is_refused_and_changes_nothing() {
+    let mut s = world();
+    let _ = two_frames(&mut s);
+    let before = serde_json::to_value(&s.project.layouts[0]).unwrap();
+    let why = s.run("layout.addElement", &json!({"kind": "legend", "frame": "Locator"})).unwrap_err();
+    assert_eq!(why, "no element 'Locator'");
+    assert_eq!(serde_json::to_value(&s.project.layouts[0]).unwrap(), before);
+    // A name an element has that isn't a map frame is refused too.
+    let why = s.run("layout.addElement", &json!({"kind": "legend", "frame": "Title"})).unwrap_err();
+    assert!(why.ends_with("isn't a map frame"), "{why}");
+    assert_eq!(serde_json::to_value(&s.project.layouts[0]).unwrap(), before);
+}
+
+#[test]
+fn a_frame_that_is_neither_a_number_nor_text_is_refused() {
+    let mut s = world();
+    let _ = two_frames(&mut s);
+    let before = serde_json::to_value(&s.project.layouts[0]).unwrap();
+    for frame in [json!(true), json!({}), json!(-1), json!(1.5)] {
+        let why = s.run("layout.addElement", &json!({"kind": "legend", "frame": frame})).unwrap_err();
+        assert_eq!(why, "frame must be a map frame's name or id", "{frame}");
+        assert_eq!(serde_json::to_value(&s.project.layouts[0]).unwrap(), before, "{frame}");
+    }
 }
 
 #[test]

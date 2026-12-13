@@ -46,16 +46,25 @@ pub(in crate::cmd::layout) fn add_frame(s: &mut Session, p: &Value) -> CmdResult
     Ok(json!({"element": id}))
 }
 
+/// The map frame `p` gives as `frame` in `l`: its id or its name, and the layout's first frame
+/// when it gives none.
+///
+/// A name is resolved as an element's is (#4398, #4407). A name no element has, an element that
+/// isn't a map frame, and a `frame` that is neither an id nor text are errors, never the first
+/// frame: taking that would draw a legend, scale bar or series from another map than the one
+/// asked for, without a word.
 pub(in crate::cmd::layout) fn frame_of(l: &Layout, p: &Value) -> Result<u32, String> {
-    match p.get("frame").and_then(Value::as_u64) {
-        Some(id) => {
-            let id = u32::try_from(id).map_err(|_| "no such frame")?;
-            match l.element(id).map(|e| &e.kind) {
-                Some(ElementKind::MapFrame { .. }) => Ok(id),
-                _ => Err(format!("element {id} isn't a map frame")),
-            }
+    let id = match p.get("frame") {
+        None | Some(Value::Null) => return l.first_frame().ok_or_else(|| "add a map frame first".to_string()),
+        Some(Value::String(name)) => element_named(l, name)?,
+        Some(_) => {
+            let id = crate::cmd::uint(p, "frame").ok_or("frame must be a map frame's name or id")?;
+            u32::try_from(id).map_err(|_| "no such frame")?
         }
-        None => l.first_frame().ok_or_else(|| "add a map frame first".to_string()),
+    };
+    match l.element(id).map(|e| &e.kind) {
+        Some(ElementKind::MapFrame { .. }) => Ok(id),
+        _ => Err(format!("element {id} isn't a map frame")),
     }
 }
 
@@ -540,12 +549,11 @@ pub(in crate::cmd::layout) fn frame_zoom(s: &mut Session, p: &Value) -> CmdResul
     Ok(json!({"element": frame}))
 }
 
-/// An element key overrides frame even when null, using frame_of's existing fallback semantics.
+/// The frame `element` gives, else the one `frame` gives (a null `element` is not given, so it
+/// never hides a named `frame`): an id or a name either way ([`frame_of`]).
 pub(in crate::cmd::layout) fn zoom_frame(l: &Layout, p: &Value) -> Result<u32, String> {
-    let key = p.get("element").or_else(|| p.get("frame"));
-    match key {
-        Some(Value::String(name)) => frame_of(l, &json!({"frame": element_named(l, name)?})),
-        Some(_) => frame_of(l, &json!({"frame": key})),
-        None => frame_of(l, p),
+    match p.get("element") {
+        Some(element) if !element.is_null() => frame_of(l, &json!({"frame": element})),
+        _ => frame_of(l, p),
     }
 }

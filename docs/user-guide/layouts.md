@@ -20,6 +20,10 @@ A name is an element's own within its layout, ignoring ASCII case: a new or dupl
 name is taken is numbered (`Text 2`), and a rename to a name in use is refused. The `element` of every
 `layout.*` command takes the ID or the name, `"element": "Title"`. A project saved with repeated names keeps
 them, and such a name asks for the ID. To visit a family of elements, filter `info`'s list by name.
+A command's `frame` takes a map frame's ID or its name too (`"frame": "Inset"`): a name no
+element of the layout has, an element that isn't a map frame, and a `frame` that is neither an ID
+nor text are refused, never read as the first map frame. An anchor's `frame` and an
+extent indicator's `of` still take the ID only.
 
 Layouts open as tabs next to the maps; while one is open, its groups lead the Publish tab:
 
@@ -1503,9 +1507,9 @@ Use `layout.series` to set a page-name field and margin; for example, on the act
 layout.series={"layer":"Tracts","nameField":"GEOID","margin":0.1}
 ```
 
-Without `frame` (the frame's element id), the command uses the layout's first map frame, so
-name the frame when the series is on another one. Running `layout.series` again starts the series
-over at its first page. `nameField` supplies
+Without `frame` (the frame's element id or its name), the command uses the layout's first map
+frame, so name the frame when the series is on another one. Running `layout.series` again starts
+the series over at its first page. `nameField` supplies
 `{pageName}` in dynamic text; if omitted, it uses the index layer's label field, or the row number
 (starting at 1) when that field is unavailable or its value is null, empty or whitespace-only.
 Add a text element such as
