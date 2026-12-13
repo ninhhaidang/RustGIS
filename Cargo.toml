@@ -126,6 +126,8 @@ mysql = { version = "28", default-features = false, features = ["minimal-rust", 
 tiberius = { version = "0.13", default-features = false, features = ["tds80", "rustls", "winauth", "sql-browser-tokio"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+# The trait tiberius hands out rows through, to read them one at a time (in the build through it).
+futures-core = { version = "0.3", default-features = false }
 webpki-roots = "1"
 # Excel and OpenDocument spreadsheets, in pure Rust (the browser too).
 calamine = { version = "0.40", default-features = false }

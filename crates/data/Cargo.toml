@@ -70,6 +70,7 @@ mysql = { workspace = true }
 tiberius = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
+futures-core = { workspace = true }
 rustls = { workspace = true }
 webpki-roots = { workspace = true }
 # Native web clients verify servers with the system's trust (see `http`).

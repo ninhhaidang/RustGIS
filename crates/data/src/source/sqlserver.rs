@@ -19,6 +19,10 @@ use tokio_util::compat::TokioAsyncWriteCompatExt;
 const STATEMENT_TIMEOUT: u64 = 120;
 const PROBE_TIMEOUT: u64 = 10;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a walk waits for the server's next row ([`Conn::walk`]): the statement timeout. The
+/// client also bounds each wait for the server's next response by it (`command_timeout` in
+/// [`open_client`]), so a longer wait here would never be reached.
+const WALK_IDLE: Duration = Duration::from_secs(STATEMENT_TIMEOUT);
 const MAX_CONNECT_TIMEOUT_SECS: u64 = 300;
 const EXACT_COUNT_BELOW: u64 = 2_000_000;
 const EXTENT_SAMPLE: usize = 20_000;
@@ -485,6 +489,92 @@ impl Conn {
 
     fn query(&self, sql: &str, params: &[&str]) -> Result<Vec<Row>> {
         self.query_within(sql, params, STATEMENT_TIMEOUT)?.ok_or_else(|| timed_out(STATEMENT_TIMEOUT))
+    }
+
+    /// Runs `sql`, binding `params`, and hands `row` each row as the server sends it, holding the
+    /// connection's one client throughout (reads of other layers on it wait). The statement runs
+    /// without the statement timeout: it fails instead once the server has sent nothing for
+    /// `idle` while the walk waits for it, and only that waiting counts, not the work `row` does.
+    /// Cancel is looked at every 100 ms of that waiting, and between rows by `row`. A walk that
+    /// fails or is cancelled closes its connection, the client being dropped: TDS's own cancel
+    /// isn't available, and the rest of the result would otherwise be read before the client's
+    /// next statement. The server stops the statement once it finds the connection closed.
+    fn walk(&self, sql: &str, params: &[&str], idle: Duration, mut row: impl FnMut(Row) -> Result<()>) -> Result<()> {
+        let secret = self.password.as_deref().unwrap_or("");
+        let mut guard = self.client.lock().unwrap_or_else(|e| e.into_inner());
+        for attempt in 0..2 {
+            if guard.is_none() {
+                *guard = Some(open_on(&self.rt, &self.config, self.password.as_deref())?.0);
+            }
+            let client = guard.as_mut().ok_or_else(|| DataError::Format("not connected".into()))?;
+            let failed = match self.walk_on(client, sql, params, idle, &mut row) {
+                Ok(()) => return Ok(()),
+                // A client the server let go since its last statement is opened again, once.
+                Err(Walked::Dropped(_)) if attempt == 0 => None,
+                Err(Walked::Dropped(e)) => Some(err(e)),
+                Err(Walked::Failed(e)) => Some(e),
+            };
+            *guard = None;
+            if let Some(e) = failed {
+                return Err(e.redact_secret(secret));
+            }
+        }
+        Err(DataError::Format("not connected".into()))
+    }
+
+    /// [`Conn::walk`] on `client`.
+    fn walk_on(
+        &self,
+        client: &mut Client,
+        sql: &str,
+        params: &[&str],
+        idle: Duration,
+        row: &mut impl FnMut(Row) -> Result<()>,
+    ) -> std::result::Result<(), Walked> {
+        use futures_core::Stream;
+        let mut q = tiberius::Query::new(sql);
+        for p in params {
+            q.bind(*p);
+        }
+        let mut stream = match self.rt.block_on(awaited(q.query(client), idle)).map_err(Walked::Failed)? {
+            Ok(stream) => stream,
+            Err(e) if dropped(&e) => return Err(Walked::Dropped(e)),
+            Err(e) => return Err(Walked::Failed(err(e))),
+        };
+        loop {
+            let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut stream).poll_next(cx));
+            match self.rt.block_on(awaited(next, idle)).map_err(Walked::Failed)? {
+                None => return Ok(()),
+                Some(Err(e)) => return Err(Walked::Failed(err(e))),
+                Some(Ok(item)) => {
+                    if let Some(r) = item.into_row() {
+                        row(r).map_err(Walked::Failed)?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How a walk ([`Conn::walk_on`]) failed.
+enum Walked {
+    /// The server had let the client go before the statement started.
+    Dropped(tiberius::error::Error),
+    Failed(DataError),
+}
+
+/// Awaits `work`, looking at Cancel every 100 ms meanwhile, and fails once it has waited `idle`.
+async fn awaited<T>(work: impl std::future::Future<Output = T>, idle: Duration) -> Result<T> {
+    let mut work = std::pin::pin!(work);
+    let started = tokio::time::Instant::now();
+    loop {
+        if let Ok(done) = tokio::time::timeout(Duration::from_millis(100), work.as_mut()).await {
+            return Ok(done);
+        }
+        crate::progress::check()?;
+        if started.elapsed() >= idle {
+            return Err(DataError::Format(format!("the server sent nothing for {} seconds", idle.as_secs())));
+        }
     }
 }
 
@@ -1261,6 +1351,58 @@ impl SqlServerSource {
         out.complete = stride(matched, limit) <= 1 && rows.len() as u64 >= matched;
         Ok(out)
     }
+
+    /// [`FeatureSource::visit_chunks`], failing once the server has sent nothing for `idle`.
+    fn walk_chunks(
+        &self,
+        extent: Option<Extent>,
+        bytes: usize,
+        visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>,
+        idle: Duration,
+    ) -> Result<Batch> {
+        let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        let req = Request { extent, limit: usize::MAX, own: None };
+        let mut out = Batch { complete: true, ..Batch::default() };
+        if self.reproject.is_lonlat()
+            && let Some(e) = extent
+            && !e.intersects(&Extent::new(-180.0, -90.0, 180.0, 90.0))
+        {
+            return Ok(out);
+        }
+        let window = native_window(&req, self.info.extent, &self.reproject, self.geography, self.conn.compatibility)?;
+        let filter = self.filter(window.as_deref());
+        let (from, raw) = (&self.from, &self.projection.raw);
+        let cols = self.projection.select.iter().enumerate().map(|(i, e)| format!("{e} AS c{i}")).collect::<Vec<_>>().join(", ");
+        // Numbered as a complete read numbers them, without its final sort, so the first row
+        // needn't wait for the whole table to be sorted.
+        let sql = if self.projection.numbered {
+            format!(
+                "SELECT {cols} FROM (SELECT {raw}, ROW_NUMBER() OVER ({}) AS [rustgis rn] FROM {from} t WHERE {filter}) s",
+                self.projection.order
+            )
+        } else {
+            format!("SELECT {cols} FROM (SELECT {raw} FROM {from} t WHERE {filter}) s")
+        };
+        let bound = self.bound();
+        let bound: Vec<&str> = bound.iter().map(String::as_str).collect();
+        self.conn.walk(&sql, &bound, idle, |r| {
+            out.matched += 1;
+            let mut unread = Vec::new();
+            match self.row_feature(&r, &mut unread) {
+                None => out.skipped += 1,
+                // Kept as the table holds it, placed in longitude/latitude to compare with the box.
+                Some((f, lonlat)) => {
+                    if Reproject::within(lonlat.as_ref(), req.extent.as_ref()) {
+                        super::add_unread_dates(&mut out.unread_dates, &unread);
+                        chunks.push(f)?;
+                    }
+                }
+            }
+            crate::progress::step(1)
+        })?;
+        chunks.flush()?;
+        Ok(out)
+    }
 }
 
 /// The query that counts the rows of `from` matching `filter` whose geometry column `g` has Z or M
@@ -1358,6 +1500,29 @@ impl FeatureSource for SqlServerSource {
     }
     fn read(&self, req: &Request) -> Result<Batch> {
         self.read_within(req, None)
+    }
+
+    /// Load whole, tools and exports walk the table rather than read it at once.
+    fn visits_chunks(&self) -> bool {
+        true
+    }
+
+    /// A view keeps its sample: its walk would go on after the view moved on.
+    fn walks_views(&self) -> bool {
+        false
+    }
+
+    /// Every row a complete read gives (in `extent`, when given) in one statement, streamed from
+    /// the server a row at a time and handed on as chunks fill, with the ids a complete read
+    /// gives (a table without a key is numbered in that statement, unsorted). Counts rows and
+    /// checks Cancel as each arrives, and every 100 ms while waiting for one ([`Conn::walk`]). A
+    /// server that sends nothing for 120 seconds (as a large table without a key or a view is
+    /// numbered before its first row) ends the walk with an error, never with rows left out. On
+    /// Cancel, or a visit or read that fails, the walk's connection is closed, and the server
+    /// stops the statement once it finds it closed. A wait on a lock is bounded by the session's
+    /// lock timeout (30 seconds), as for any read.
+    fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+        self.walk_chunks(extent, bytes, visit, WALK_IDLE)
     }
 }
 
@@ -1843,6 +2008,166 @@ mod tests {
         run(&format!("DROP TABLE dbo.{zm_name}; DROP TABLE dbo.{flat_name}"));
         assert!(zm.zm_dropped && zm.notes.says(&crate::zm_note(Some(2))), "{:?}", zm.notes);
         assert!(!flat.zm_dropped && !flat.notes.iter().any(|n| n.contains("Z or M")), "{:?}", flat.notes);
+    }
+
+    /// A walk hands on every row a complete read gives, with the same ids, for a table with a key
+    /// and a view without one; a cancelled walk stops, and its statement on the server, also
+    /// while it waits on a lock; and a walk the server sends nothing fails:
+    /// `RUSTGIS_TEST_MSSQL=… cargo test -- --ignored sqlserver_live_walks --nocapture`. Creates and
+    /// drops two tables and a view in the database.
+    #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
+    #[test]
+    #[ignore = "needs a live SQL Server database with table creation rights in RUSTGIS_TEST_MSSQL"]
+    fn sqlserver_live_walks_a_table_in_chunks() {
+        let Ok(given) = std::env::var("RUSTGIS_TEST_MSSQL") else { return };
+        let super::super::duckdb::Database::Sqlserver(address) = super::super::duckdb::Database::parse(&given) else {
+            panic!("not a connection")
+        };
+        // A client of its own, to make the tables, hold a lock and watch the walk's session.
+        struct Writer(tokio::runtime::Runtime, Client, String);
+        impl Writer {
+            fn run(&mut self, sql: &str) -> Vec<Row> {
+                let Self(rt, client, _) = self;
+                rt.block_on(async { client.simple_query(sql).await?.into_first_result().await }).unwrap_or_else(|e| panic!("{sql}: {e}"))
+            }
+            fn requests(&mut self, spid: i64) -> u64 {
+                first_count(&self.run(&format!("SELECT COUNT_BIG(*) FROM sys.dm_exec_requests WHERE session_id = {spid}"))).unwrap_or(0)
+            }
+        }
+        impl Drop for Writer {
+            fn drop(&mut self) {
+                // A failed drop leaves the tables behind, under names no other run uses.
+                let Self(rt, client, name) = self;
+                let sql = format!(
+                    "IF @@TRANCOUNT > 0 ROLLBACK; DROP VIEW IF EXISTS dbo.{name}_v; DROP TABLE IF EXISTS dbo.{name}, dbo.{name}_big"
+                );
+                let _ = rt.block_on(async { client.simple_query(sql).await?.into_results().await });
+            }
+        }
+        let cfg = config(&address).unwrap_or_else(|e| panic!("{e}"));
+        let password = super::super::duckdb::remembered_password(&address);
+        let (rt, client, ..) = connect_blocking(&cfg, password.as_deref()).unwrap_or_else(|e| panic!("{e}"));
+        let name = format!("rustgis_walk_{}", std::process::id());
+        let mut writer = Writer(rt, client, name.clone());
+        for sql in [
+            format!("CREATE TABLE dbo.{name} (id INT PRIMARY KEY, label VARCHAR(60), g geometry NOT NULL)"),
+            // Longitude/latitude, x first: rows 1–2,499 lie west of x = 25.
+            format!(
+                "WITH n AS (SELECT TOP (5000) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS INT) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b) \
+                 INSERT INTO dbo.{name} SELECT i, REPLICATE('x', i % 50), geometry::Point(FLOOR(i / 100), (i % 100) / 2.0, 4326) FROM n"
+            ),
+            format!("CREATE VIEW dbo.{name}_v AS SELECT label, g FROM dbo.{name}"),
+            // Half a million rows with a key, sent as they are read, for a walk cancelled partway.
+            format!("CREATE TABLE dbo.{name}_big (id INT PRIMARY KEY, label VARCHAR(60), g geometry NOT NULL)"),
+            format!(
+                "INSERT INTO dbo.{name}_big SELECT (b.id - 1) * 5000 + a.id, a.label, a.g FROM dbo.{name} a JOIN dbo.{name} b ON b.id <= 100"
+            ),
+        ] {
+            writer.run(&sql);
+        }
+        let conn = connect(&address, true).unwrap_or_else(|e| panic!("{e}"));
+        let open = |relation: &str| {
+            let table = find_table(&conn, relation).unwrap_or_else(|e| panic!("{e}"));
+            SqlServerSource::open(conn.clone(), table, None, None).unwrap_or_else(|e| panic!("{e}"))
+        };
+        for relation in [name.clone(), format!("{name}_v")] {
+            let src = open(&relation);
+            let whole = src.read(&Request { extent: None, limit: 250_000, own: None }).unwrap_or_else(|e| panic!("{e}"));
+            assert!(whole.complete, "{relation}");
+            let mut expected: Vec<u64> = whole.features.iter().map(|f| f.id).collect();
+            expected.sort_unstable();
+            assert_eq!(expected.len(), 5000, "{relation}");
+            let (mut ids, mut chunks) = (Vec::new(), 0);
+            let batch = src
+                .visit_chunks(None, 64 * 1024, &mut |chunk| {
+                    chunks += 1;
+                    ids.extend(chunk.iter().map(|f| f.id));
+                    Ok(())
+                })
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(chunks > 1, "{relation}: {chunks} chunks");
+            assert_eq!((batch.matched, batch.skipped, batch.complete), (5000, 0, true), "{relation}");
+            ids.sort_unstable();
+            assert_eq!(ids, expected, "{relation}");
+            let mut west = 0;
+            src.visit_chunks(Some(Extent::new(-0.5, -0.5, 24.5, 50.0)), 64 * 1024, &mut |chunk| {
+                west += chunk.len();
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(west, 2499, "{relation}");
+            let (ds, _) = crate::source::materialize(&src).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(ds.features.len(), 5000, "{relation}");
+        }
+        // The walk's session, which its client holds from the read before.
+        let spid =
+            || conn.query("SELECT CAST(@@SPID AS BIGINT)", &[]).ok().and_then(|r| r.first().and_then(|r| int_of(at(r, 0)))).unwrap_or(0);
+        // Whether the server ended what session `spid` was running within ten seconds.
+        let ended = |writer: &mut Writer, spid: i64| {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while writer.requests(spid) > 0 && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100)); // test-wait: the server notices a closed connection on its own time
+            }
+            writer.requests(spid) == 0
+        };
+        // The large table walked whole, then cancelled after its first rows, which stops the walk
+        // there and the statement on the server.
+        let big = open(&format!("{name}_big"));
+        let started = std::time::Instant::now();
+        let mut rows = 0;
+        big.visit_chunks(None, 1 << 20, &mut |chunk| {
+            rows += chunk.len();
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        let whole = started.elapsed();
+        assert_eq!(rows, 500_000);
+        let walker = spid();
+        assert!(walker > 0);
+        let probe = Arc::new(crate::progress::tests::Counted { after: Some(1000), ..Default::default() });
+        let (started, mut handed) = (std::time::Instant::now(), 0);
+        let cancelled = {
+            let _progress = crate::progress::install(Some(probe.clone()));
+            // Small chunks, of a few hundred rows, so some are handed on before Cancel.
+            big.visit_chunks(None, 64 * 1024, &mut |chunk| {
+                handed += chunk.len();
+                Ok(())
+            })
+        };
+        let stopped = started.elapsed();
+        assert!(matches!(cancelled, Err(DataError::Cancelled)), "{cancelled:?}");
+        let read = probe.done.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(read <= 1001 && handed <= 1001, "read {read} rows, handed on {handed}");
+        assert!(ended(&mut writer, walker), "session {walker} still runs the cancelled walk");
+        // How soon the walk stopped: timed, which a busy machine varies.
+        eprintln!("cancelled in {stopped:?}, whole in {whole:?}");
+        // The connection reads on, on a new client.
+        assert_eq!(open(&name).read(&Request { extent: None, limit: 250_000, own: None }).map(|b| b.features.len()).ok(), Some(5000));
+
+        // A walk waiting on a lock another session holds: Cancel ends it, and its statement.
+        let src = open(&name);
+        let walker = spid();
+        writer.run(&format!("BEGIN TRANSACTION; SELECT TOP (1) id FROM dbo.{name} WITH (TABLOCKX, HOLDLOCK)"));
+        let probe = Arc::new(crate::progress::tests::Counted::default());
+        let started = std::time::Instant::now();
+        let cancelled = std::thread::scope(|scope| {
+            let setter = probe.clone();
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_secs(1)); // test-wait: the walk is waiting on the lock by then
+                setter.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            let _progress = crate::progress::install(Some(probe));
+            src.visit_chunks(None, 64 * 1024, &mut |_| Ok(()))
+        });
+        assert!(matches!(cancelled, Err(DataError::Cancelled)), "{cancelled:?}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+        assert!(ended(&mut writer, walker), "session {walker} still waits on the lock");
+        // With nothing to cancel it, a walk fails once the server has sent nothing for its bound.
+        let walker = spid();
+        let idle = src.walk_chunks(None, 64 * 1024, &mut |_| Ok(()), Duration::from_secs(2));
+        assert!(matches!(&idle, Err(DataError::Format(m)) if m.contains("sent nothing for 2 seconds")), "{idle:?}");
+        assert!(ended(&mut writer, walker), "session {walker} still waits on the lock");
+        writer.run("ROLLBACK");
     }
 
     #[test]

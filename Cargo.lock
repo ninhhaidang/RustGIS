@@ -5339,6 +5339,7 @@ dependencies = [
  "flatbuffers",
  "flate2",
  "flatgeobuf",
+ "futures-core",
  "geo",
  "geozero",
  "hayro",
