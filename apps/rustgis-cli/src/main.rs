@@ -434,6 +434,8 @@ struct Environment {
     provider: Option<String>,
     /// `RUSTGIS_ASSISTANT_MODEL`.
     model: Option<String>,
+    /// `RUSTGIS_ASSISTANT_PAUSE_AFTER` ([`provider::PAUSE_ENV`]).
+    pause: Option<String>,
     /// A provider's defaults with the environment's key and address (`Config::from_env`).
     config: fn(&str) -> Config,
 }
@@ -443,9 +445,28 @@ impl Environment {
         Environment {
             provider: std::env::var("RUSTGIS_ASSISTANT_PROVIDER").ok(),
             model: std::env::var("RUSTGIS_ASSISTANT_MODEL").ok(),
+            pause: std::env::var(provider::PAUSE_ENV).ok(),
             config: Config::from_env,
         }
     }
+}
+
+/// The note a run that paused after its steps ends with (`rustgis_assistant::agent`).
+const PAUSED_AFTER_STEPS: &str = "Paused after {steps} steps.";
+
+/// What the command line says when a run paused after its steps: the command line has no
+/// Continue, so the way on is a longer or no pause.
+fn paused_hint() -> String {
+    format!(
+        "the run paused after its steps, and the command line can't continue it: set {} to a larger number of steps (up to {}) or off for a longer run",
+        provider::PAUSE_ENV,
+        provider::MAX_PAUSE
+    )
+}
+
+/// The notice for a pause set in the environment that isn't one, as the app gives it.
+fn pause_not_understood(asked: &str) -> String {
+    format!("{} is {asked}, not a number of steps from 1 to {} or off: the default is used.", provider::PAUSE_ENV, provider::MAX_PAUSE)
 }
 
 /// The provider to use: `--provider`, `RUSTGIS_ASSISTANT_PROVIDER`, the first provider with an
@@ -699,13 +720,13 @@ fn ask(s: &mut Session, args: &[String], saved: Option<&Saved>, env: &Environmen
             eprintln!("rustgis-cli: {}", n.text);
         }
     }
-    if let Ok(asked) = std::env::var(provider::PAUSE_ENV)
+    if let Some(asked) = env.pause.as_deref()
         && !asked.trim().is_empty()
-        && !provider::Pause::understood(&asked)
+        && !provider::Pause::understood(asked)
     {
         // A notice, as the app gives it, printed here.
         let mark = s.notice_mark();
-        s.notify(format!("{} is {asked:?}, not a number of steps (1 to 10000) or off: the default is used", provider::PAUSE_ENV), true);
+        s.notify(pause_not_understood(asked), true);
         for n in s.notices_since(mark) {
             eprintln!("rustgis-cli: {}", n.text);
         }
@@ -753,6 +774,10 @@ fn ask(s: &mut Session, args: &[String], saved: Option<&Saved>, env: &Environmen
         allow
     });
     show(&a);
+    // A run paused after its steps ends here: say how to let the next one go on.
+    if matches!(a.transcript.last(), Some(Entry::Note(n)) if n.template == PAUSED_AFTER_STEPS) {
+        eprintln!("rustgis-cli: {}", paused_hint());
+    }
     if let Some(u) = a.usage() {
         let least = if u.partial { "at least " } else { "" };
         eprintln!("(tokens: {least}{} in, {} out)", u.input, u.output);
@@ -1137,6 +1162,15 @@ fn save_target(path: &str, opened: Option<&str>) -> Result<(), String> {
         if target.extension().is_none() { target.with_extension(rustgis_engine::project::EXTENSION) } else { target.to_path_buf() };
     if !rustgis_engine::project::is_project_file(&target.to_string_lossy()) {
         return Err(format!("mcp --save {path}: a project saves to a .rgis file"));
+    }
+    // Said now, not once the session's work is done and the save fails.
+    if let Some(folder) = target.parent().filter(|f| !f.as_os_str().is_empty())
+        && !folder.is_dir()
+    {
+        return Err(format!(
+            "mcp --save {path}: the folder {} doesn't exist; make it first, or name a file in a folder that does",
+            folder.display()
+        ));
     }
     let same = |a: &std::path::Path, b: &std::path::Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
     let path = path_given;
@@ -1661,6 +1695,18 @@ mod tests {
         assert!(missing.is_empty(), "read with opt, num or side but not in VALUE_FLAGS: {missing:?}");
     }
 
+    /// The pause notes the command line reads are the assistant's own, and its notice of a pause
+    /// that isn't one says the same as the app's (with the range of steps).
+    #[test]
+    fn pause_wording_matches_the_assistant() {
+        assert!(rustgis_assistant::provider::NOTE_TEMPLATES.contains(&PAUSED_AFTER_STEPS));
+        assert_eq!(
+            pause_not_understood("lots"),
+            "RUSTGIS_ASSISTANT_PAUSE_AFTER is lots, not a number of steps from 1 to 10000 or off: the default is used."
+        );
+        assert!(paused_hint().contains("RUSTGIS_ASSISTANT_PAUSE_AFTER"));
+    }
+
     /// An environment with no keys.
     fn bare() -> Environment {
         fn config(provider: &str) -> Config {
@@ -1668,7 +1714,7 @@ mod tests {
             c.key.clear();
             c
         }
-        Environment { provider: None, model: None, config }
+        Environment { provider: None, model: None, pause: None, config }
     }
 
     /// An environment with an OpenAI key.
@@ -1678,7 +1724,7 @@ mod tests {
             c.key = if provider == "openai" { "env-key".into() } else { String::new() };
             c
         }
-        Environment { provider: None, model: None, config }
+        Environment { provider: None, model: None, pause: None, config }
     }
 
     fn desktop(pairs: &[(&str, &str)]) -> Map<String, Value> {

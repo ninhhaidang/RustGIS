@@ -581,8 +581,8 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     {
         app.session.notify(
             crate::i18n::fmt(
-                "{name} is {value}, not a number of steps or off: the default is used.",
-                &[("name", provider::PAUSE_ENV), ("value", &asked)],
+                "{name} is {value}, not a number of steps from 1 to {max} or off: the default is used.",
+                &[("name", provider::PAUSE_ENV), ("value", &asked), ("max", &provider::MAX_PAUSE.to_string())],
             ),
             true,
         );
