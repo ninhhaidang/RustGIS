@@ -993,7 +993,11 @@ fn web_basemaps(ui: &mut Ui, app: &mut RustGisApp, t: &Tokens) {
                 let _ = if stack && sel {
                     app.run("map.removeTiles", json!({"id": id}))
                 } else {
-                    let p = json!({"url": url, "kind": kind, "name": name, "attribution": attribution, "maxZoom": max_zoom, "id": id, "replace": !stack});
+                    let mut p = json!({"url": url, "kind": kind, "name": name, "attribution": attribution, "id": id, "replace": !stack});
+                    // A style reads its own zoom range: given one, map.addTiles says it ignored it.
+                    if kind == "raster" {
+                        p["maxZoom"] = json!(max_zoom);
+                    }
                     app.run("map.addTiles", p)
                 };
                 ui.close();

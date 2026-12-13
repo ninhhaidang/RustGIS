@@ -3,7 +3,7 @@
 
 use rustgis_map::effects::Blend;
 use rustgis_map::planets;
-use rustgis_map::tiles::{MAX_TILE_LAYERS, TileKind, TileLayer};
+use rustgis_map::tiles::{MAX_TILE_LAYERS, MAX_ZOOM, TileKind, TileLayer};
 use rustgis_render::rustgis_tiles::cog::{self, Look};
 use serde_json::{Value, json};
 
@@ -17,12 +17,12 @@ const TILE_ROLES: &[crate::ParamRole] = &[crate::ParamRole { key: "legend", role
 pub fn commands() -> Vec<C> {
     vec![
         C::new("map.addTiles", "Add Tile Layer", "Home › Add", add).roles(TILE_ROLES).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
-            r#"{"url": "https://…/{z}/{x}/{y}.png" | vector tiles ".pbf" | a TileJSON address (raster or vector: its tiles, zoom range and credit; Zoom To Layer goes to a raster one's bounds when the layer has none of its own) | MapLibre style.json (web address or .json file path) | a PMTiles archive (web address or file path) | an MBTiles file path, "kind"?: "raster"|"vector"|"style"|"pmtiles"|"mbtiles" (guessed from the url), "name"?: text, "bounds"?: [west, south, east, north] (longitude/latitude coverage, when known; it takes precedence over a raster TileJSON's own), "attribution"?: text, "minZoom"?: number, "maxZoom"?: number, "tileSize"?: 256|512 (1024 too for a WMS or map service asked for in Web Mercator by its tiles' box: their pictures are asked for that size), "singleImage"?: bool (a WMS or map service: one picture of the view instead of tiles, so symbols and labels aren't cut at tile edges; tiles on the globe, a tilted map or a projection the service doesn't offer; by default on for one, unless tileSize is given), "tms"?: bool, "subdomains"?: [text], "layers"?: [vector tile layer names, drawn in colours of their own], "styleLayers"?: [MapLibre style layers drawing vector tiles instead (their source is the tiles')], "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference" (how it combines with what is beneath), "resampling"?: "nearest"|"bilinear" (picture tiles drawn at a size other than their own: each pixel a block, or blended, the default; a PMTiles or MBTiles archive whose header isn't read yet, as a web one's usually isn't, is refused it here: add it without resampling and set it through map.setTiles once it shows), "overlay"?: bool (on top of the map's layers, as every new layer goes; without it a basemap, under them; one with the same address and role is replaced when it has the same name or the same look), "top"?: bool (on top of the map's layers, as a layer added as data goes; by default an overlay's place), "replace"?: bool (removes the other tile basemaps, not overlays), "id"?: catalog id, "view"?: bool (a MapLibre style: go to the place, zoom, bearing and pitch its root properties give, once it loads), "start"?, "end"?: dates a url with date placeholders ({date:YYYY-MM-DD}, {YYYY}) spans, turning the time slider on (or, when it is on, setting its span), "unit"?, "interval"?, "dates"?: its steps (as in time.set), "legend"?: "the web address of its legend picture (PNG or JPEG)" | [address | {"url": address, "minScale"?: scale denominator, "maxScale"?: one (the scales it is for, from minScale up to below maxScale)}] (at most 16; the Layers pane shows the one for the map's scale under the layer; service.add gives a WMS or WMTS layer its service's), "connection"?: "the id of the saved web-service connection it comes from (as service.add): the tile layer records it, and its tiles are read with its login", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials: the tile layer is marked so and never takes a login)}"#,
+            r#"{"url": "https://…/{z}/{x}/{y}.png" | vector tiles ".pbf" | a TileJSON address (raster or vector: its tiles, zoom range and credit; Zoom To Layer goes to a raster one's bounds when the layer has none of its own) | MapLibre style.json (web address or .json file path) | a PMTiles archive (web address or file path) | an MBTiles file path, "kind"?: "raster"|"vector"|"style"|"pmtiles"|"mbtiles" (guessed from the url), "name"?: text, "bounds"?: [west, south, east, north] (longitude/latitude coverage, when known; it takes precedence over a raster TileJSON's own), "attribution"?: text, "minZoom"?: number, "maxZoom"?: number (tile addresses' zoom range: whole levels from 0 to 24, a value past them or between two taken as the nearest below with a notice, minZoom at most maxZoom; a TileJSON, style, archive or GeoTIFF gives its own, and they are ignored with a notice), "tileSize"?: 256|512 (1024 too for a WMS or map service asked for in Web Mercator by its tiles' box: their pictures are asked for that size), "singleImage"?: bool (a WMS or map service: one picture of the view instead of tiles, so symbols and labels aren't cut at tile edges; tiles on the globe, a tilted map or a projection the service doesn't offer; by default on for one, unless tileSize is given), "tms"?: bool, "subdomains"?: [text], "layers"?: [vector tile layer names, drawn in colours of their own], "styleLayers"?: [MapLibre style layers drawing vector tiles instead (their source is the tiles')], "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference" (how it combines with what is beneath), "resampling"?: "nearest"|"bilinear" (picture tiles drawn at a size other than their own: each pixel a block, or blended, the default; a PMTiles or MBTiles archive whose header isn't read yet, as a web one's usually isn't, is refused it here: add it without resampling and set it through map.setTiles once it shows), "overlay"?: bool (on top of the map's layers, as every new layer goes; without it a basemap, under them; one with the same address and role is replaced when it has the same name or the same look), "top"?: bool (on top of the map's layers, as a layer added as data goes; by default an overlay's place), "replace"?: bool (removes the other tile basemaps, not overlays), "id"?: catalog id, "view"?: bool (a MapLibre style: go to the place, zoom, bearing and pitch its root properties give, once it loads), "start"?, "end"?: dates a url with date placeholders ({date:YYYY-MM-DD}, {YYYY}) spans, turning the time slider on (or, when it is on, setting its span), "unit"?, "interval"?, "dates"?: its steps (as in time.set), "legend"?: "the web address of its legend picture (PNG or JPEG)" | [address | {"url": address, "minScale"?: scale denominator, "maxScale"?: one (the scales it is for, from minScale up to below maxScale)}] (at most 16; the Layers pane shows the one for the map's scale under the layer; service.add gives a WMS or WMTS layer its service's), "connection"?: "the id of the saved web-service connection it comes from (as service.add): the tile layer records it, and its tiles are read with its login", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials: the tile layer is marked so and never takes a login)}"#,
         ),
         C::new("map.removeTiles", "Remove Tile Layer", "Home › Add", remove).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"name"?: text, "index"?: number, "id"?: catalog id} (removes every tile layer when none is given)"#),
         C::new("map.setTiles", "Tile Layer Properties", "Home › Add", set).inputs(set_inputs).roles(TILE_ROLES).effects(crate::policy::Effects::NONE).params(
-            r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id, "visible"?: bool, "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference", "resampling"?: "nearest"|"bilinear" (how picture tiles are drawn at a size other than their own: each pixel a block, or blended, the default), "move"?: "up"|"down"|"top"|"bottom" (past the next layer in the drawing order of all the map's layers, a feature or raster layer too), "to"?: number (its place in that order among the other layers, 0 = top; the Layers pane lists it), "rename"?: text, "bands"?: [red, green, blue] | [band] (a cloud-optimised GeoTIFF's bands shown, from 1; [] for its own), "range"?: [low, high] (the values shown from black to full colour; null: each band's 2nd–98th percentile), "dequantize"?: "aef" (AlphaEarth's quantised embeddings) | "none", "scaled"?: bool (a dated series' or data cube's values drawn in physical units, each band's scale and offset applied, or as stored; a fixed range is put in the new units, or refused when its bands' scales differ, its scale is negative, its dates are files of their own or its header isn't read yet; a range given with it is taken as is; not embeddings), "legend"?: as map.addTiles's, or null for none, "hiddenLayers"?: [source layer name] (vector tiles' source layers not drawn or identified, as map.tiles's sourceLayers names them; replaces the list, [] or null for none), "singleImage"?: bool (as map.addTiles's), "tileSize"?: 256|512|1024 (a WMS or map service asked for in Web Mercator: its tiles' size)}"#,
+            r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id, "visible"?: bool, "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference", "resampling"?: "nearest"|"bilinear" (how picture tiles are drawn at a size other than their own: each pixel a block, or blended, the default), "move"?: "up"|"down"|"top"|"bottom" (past the next layer in the drawing order of all the map's layers, a feature or raster layer too), "to"?: number (its place in that order among the other layers, 0 = top; the Layers pane lists it), "rename"?: text, "bands"?: [red, green, blue] | [band] (a cloud-optimised GeoTIFF's bands shown, from 1; [] for its own), "range"?: [low, high] (the values shown from black to full colour; null: each band's 2nd–98th percentile), "dequantize"?: "aef" (AlphaEarth's quantised embeddings) | "none", "scaled"?: bool (a dated series' or data cube's values drawn in physical units, each band's scale and offset applied, or as stored; a fixed range is put in the new units, or refused when its bands' scales differ, its scale is negative, its dates are files of their own or its header isn't read yet; a range given with it is taken as is; not embeddings), "legend"?: as map.addTiles's, or null for none, "hiddenLayers"?: [source layer name] (vector tiles' source layers not drawn or identified, as map.tiles's sourceLayers names them; replaces the list, [] or null for none), "singleImage"?: bool (as map.addTiles's), "tileSize"?: 256|512|1024 (a WMS or map service asked for in Web Mercator: its tiles' size), "minZoom"?: 0–24 (not drawn zoomed out past it), "maxZoom"?: 0–24 (its finest tiles, drawn larger past it) (whole numbers, minZoom at most maxZoom; one given keeps the other; for tile addresses; a TileJSON, style, archive or GeoTIFF gives its own)}"#,
         ),
         C::new("map.tiles", "Tile Layers", "Home › Add", |s, _| Ok(list(s, !s.policy_user()))).inputs(listing_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view(),
         // As `layer.expand` for a layer's classes: what the pane shows, not an edit to undo.
@@ -255,13 +255,41 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
     if let Some(a) = ps(p, "attribution") {
         t.attribution = a.to_string();
     }
-    if let Some(z) = f(p, "minZoom") {
-        t.min_zoom = z.clamp(0.0, 24.0) as u8;
-    }
-    if let Some(z) = f(p, "maxZoom") {
-        t.max_zoom = z.clamp(0.0, 24.0) as u8;
-    } else if kind != TileKind::Raster {
+    if kind != TileKind::Raster {
         t.max_zoom = 14;
+    }
+    // A zoom range: kept where the layer uses it, fitted to whole levels from 0 to MAX_ZOOM as a
+    // loss (a QGIS project's or a service's range comes here too, so it isn't refused); said to be
+    // ignored where the layer reads its own (#4088).
+    let given = [("minZoom", f(p, "minZoom")), ("maxZoom", f(p, "maxZoom"))];
+    let (mut zoom_fitted, mut zoom_ignored) = (None, None);
+    if takes_zoom_range(&t) {
+        let mut fitted = Vec::new();
+        for (key, z) in given {
+            let Some(z) = z else { continue };
+            let level = z.clamp(0.0, f64::from(MAX_ZOOM)).trunc();
+            if level != z {
+                fitted.push(format!("{key} {z} as {level}"));
+            }
+            if key == "minZoom" {
+                t.min_zoom = level as u8;
+            } else {
+                t.max_zoom = level as u8;
+            }
+        }
+        // A layer that would never be drawn: refused, as map.setTiles refuses it.
+        if t.min_zoom > t.max_zoom {
+            let from = |(_, z): &(&str, Option<f64>)| if z.is_some() { "" } else { ", the default" };
+            return Err(above_max((t.min_zoom, from(&given[0])), (t.max_zoom, from(&given[1]))));
+        }
+        if !fitted.is_empty() {
+            zoom_fitted = Some(fitted.join(" and "));
+        }
+    } else {
+        let ignored: Vec<&str> = given.iter().filter(|(_, z)| z.is_some()).map(|(key, _)| *key).collect();
+        if !ignored.is_empty() {
+            zoom_ignored = Some(format!("ignored {}: {ZOOM_OF_ITS_OWN}", ignored.join(" and ")));
+        }
     }
     if let Some(n) = f(p, "tileSize") {
         t.tile_size = n.clamp(0.0, 4096.0) as u32;
@@ -377,10 +405,58 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
     if let Some(decoded) = decoded_template {
         s.notify(decoded.notice(&repaired_name), false);
     }
+    // A value changed to the nearest level is a loss, so --strict sees it; a range ignored is not.
+    if let Some(fitted) = zoom_fitted {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ChangedRepaired,
+            crate::notice_text::NoticeText::format(
+                "'{layer}': took {fitted} (zoom levels are whole numbers from 0 to 24)",
+                [("layer", repaired_name.clone().into()), ("fitted", fitted.into())],
+            ),
+        );
+    }
+    if let Some(notice) = zoom_ignored {
+        s.notify(format!("'{repaired_name}': {notice}"), false);
+    }
     for notice in crate::project::tile_notices(repairs, &repaired_name) {
         s.notify_text(notice, false);
     }
     Ok(out)
+}
+
+/// Whether a tile layer's own zoom range decides the tiles it asks for and the zooms it is drawn
+/// at (#4088): a layer of tile addresses. A TileJSON, a style, an archive and a GeoTIFF take
+/// theirs from what they read: a vector TileJSON's source is made from its address alone, and a
+/// raster one's range replaces the layer's when it is read.
+pub fn takes_zoom_range(t: &TileLayer) -> bool {
+    match t.kind {
+        TileKind::Raster => !rustgis_render::rustgis_tiles::template::is_tilejson(&t.url),
+        TileKind::Vector => t.url.contains("{z}"),
+        TileKind::Style | TileKind::PmTiles | TileKind::MbTiles | TileKind::Cog => false,
+    }
+}
+
+/// Why a layer has no zoom range of its own to set.
+const ZOOM_OF_ITS_OWN: &str = "a TileJSON, a style, a PMTiles or MBTiles archive and a GeoTIFF give their own zoom range";
+
+const NO_ZOOM_RANGE: &str = "minZoom and maxZoom are for a layer of tile addresses: a TileJSON, a style, a PMTiles or MBTiles archive and a GeoTIFF give their own zoom range";
+
+/// The refusal of a zoom range that would draw nothing.
+/// Each end with where it came from when it wasn't given (", the default", ", the layer's").
+fn above_max((min, min_from): (u8, &str), (max, max_from): (u8, &str)) -> String {
+    format!("minZoom ({min}{min_from}) is above maxZoom ({max}{max_from}): the layer would never be drawn")
+}
+
+/// A zoom level `map.setTiles` is given: a whole number from 0 to [`MAX_ZOOM`], or refused.
+fn zoom_level(p: &Value, key: &str) -> Result<Option<u8>, String> {
+    match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|z| z.fract() == 0.0 && (0.0..=f64::from(MAX_ZOOM)).contains(z))
+            .map(|z| Some(z as u8))
+            .ok_or_else(|| format!("{key} is a whole number from 0 to {MAX_ZOOM}")),
+    }
 }
 
 /// Whether a raster layer's coverage is the `bounds` of the TileJSON document its address names
@@ -1100,6 +1176,7 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
         }
     }
     let hidden = hidden_layers(p)?;
+    let (min_zoom, max_zoom) = (zoom_level(p, "minZoom")?, zoom_level(p, "maxZoom")?);
     let old_name = s.map().tiles.get(i).map(|t| t.name.clone());
     let m = s.map_mut();
     let Some(t) = m.tiles.get_mut(i) else { return Err("no tile layer at that index".into()) };
@@ -1113,6 +1190,19 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     if sampling.is_some() {
         takes_resampling(t)?;
     }
+    // A zoom range: the one given, the other end kept (#4088).
+    let zooms = match (min_zoom, max_zoom) {
+        (None, None) => None,
+        _ if !takes_zoom_range(t) => return Err(NO_ZOOM_RANGE.into()),
+        (given_min, given_max) => {
+            let (min, max) = (given_min.unwrap_or(t.min_zoom), given_max.unwrap_or(t.max_zoom));
+            if min > max {
+                let kept = |given: Option<u8>| if given.is_some() { "" } else { ", the layer's" };
+                return Err(above_max((min, kept(given_min)), (max, kept(given_max))));
+            }
+            Some((min, max))
+        }
+    };
     let single = b(p, "singleImage");
     if single == Some(true) && !t.on_request() {
         return Err(NOT_ON_REQUEST.into());
@@ -1149,6 +1239,9 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(side) = side {
         t.tile_size = side;
         t.size_tiles();
+    }
+    if let Some((min, max)) = zooms {
+        (t.min_zoom, t.max_zoom) = (min, max);
     }
     if let Some(l) = new_legends {
         t.legends = l;
@@ -1428,5 +1521,98 @@ mod tests {
         let mark = s.notice_mark();
         assert!(s.run("map.addTiles", &json!({"url": osm, "view": true})).is_err());
         assert!(s.notices_since(mark).iter().all(|n| n.error), "{:?}", s.notices_since(mark));
+    }
+
+    /// A tile layer's zoom range is changed after it is added, as one undo step (#4088).
+    #[test]
+    fn a_tile_layers_zoom_range_is_set_after_it_is_added() {
+        let mut s = Session::new(Project::default());
+        let osm = json!({"url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png", "name": "OSM", "maxZoom": 19});
+        s.run("map.addTiles", &osm).unwrap();
+        let range = |s: &Session| (s.map().tiles[0].min_zoom, s.map().tiles[0].max_zoom);
+        assert_eq!(range(&s), (0, 19));
+
+        let mark = s.notice_mark();
+        let listed = s.run("map.setTiles", &json!({"name": "OSM", "minZoom": 12, "maxZoom": 16})).unwrap();
+        assert!(s.notices_since(mark).is_empty(), "neither key is ignored: {:?}", s.notices_since(mark));
+        assert_eq!(range(&s), (12, 16));
+        assert_eq!((listed[0]["minZoom"].as_u64(), listed[0]["maxZoom"].as_u64()), (Some(12), Some(16)));
+        // One end given keeps the other.
+        s.run("map.setTiles", &json!({"name": "OSM", "maxZoom": 18})).unwrap();
+        assert_eq!(range(&s), (12, 18));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(range(&s), (12, 16));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(range(&s), (0, 19));
+        // Saved and read back with the project.
+        s.run("map.setTiles", &json!({"index": 0, "minZoom": 3})).unwrap();
+        let p = Project::from_json(&serde_json::to_string(&s.project).unwrap()).unwrap();
+        assert_eq!((p.map().tiles[0].min_zoom, p.map().tiles[0].max_zoom), (3, 19));
+
+        // Refused, leaving the layer as it was: past either end, not whole, above the other end.
+        for bad in [
+            json!({"index": 0, "minZoom": 25}),
+            json!({"index": 0, "maxZoom": -1}),
+            json!({"index": 0, "maxZoom": 12.5}),
+            json!({"index": 0, "minZoom": "4"}),
+            json!({"index": 0, "minZoom": 20}),
+            json!({"index": 0, "minZoom": 10, "maxZoom": 9}),
+        ] {
+            assert!(s.run("map.setTiles", &bad).is_err(), "{bad}");
+            assert_eq!(range(&s), (3, 19), "{bad}");
+        }
+        let err = s.run("map.setTiles", &json!({"index": 0, "minZoom": 20})).unwrap_err();
+        assert_eq!(err, "minZoom (20) is above maxZoom (19, the layer's): the layer would never be drawn");
+        let err = s.run("map.addTiles", &json!({"url": "https://y.example.com/{z}/{x}/{y}.png", "minZoom": 20})).unwrap_err();
+        assert_eq!(err, "minZoom (20) is above maxZoom (19, the default): the layer would never be drawn");
+        assert_eq!(
+            s.run("map.addTiles", &json!({"url": "https://x.example.com/{z}/{x}/{y}.png", "minZoom": 12, "maxZoom": 10})).unwrap_err(),
+            "minZoom (12) is above maxZoom (10): the layer would never be drawn"
+        );
+        assert_eq!(s.map().tiles.len(), 1);
+
+        // A style and a TileJSON (vector or raster) give their own range: refused, not kept unused.
+        s.run("map.addTiles", &json!({"url": "https://tiles.openfreemap.org/styles/liberty", "name": "Liberty"})).unwrap();
+        s.run("map.addTiles", &json!({"url": "https://v.example.com/tiles.json", "kind": "vector", "name": "V"})).unwrap();
+        s.run("map.addTiles", &json!({"url": "https://r.example.com/tilejson.json", "kind": "raster", "name": "R"})).unwrap();
+        for name in ["Liberty", "V", "R"] {
+            let err = s.run("map.setTiles", &json!({"name": name, "maxZoom": 10})).unwrap_err();
+            assert!(err.starts_with("minZoom and maxZoom are for a layer of tile addresses"), "{name}: {err}");
+        }
+    }
+
+    /// `map.addTiles` says what it did with a zoom range it can't keep as given (#4088): a QGIS
+    /// project's or a service's comes here too, so it is fitted or ignored rather than refused.
+    #[test]
+    fn adding_tiles_says_how_it_took_a_zoom_range() {
+        let mut s = Session::new(Project::default());
+        let zooms = |s: &Session, name: &str| {
+            let t = s.map().tiles.iter().find(|t| t.name == name).unwrap();
+            (t.min_zoom, t.max_zoom)
+        };
+        // Past the last level, or between two: the nearest below, said.
+        let mark = s.notice_mark();
+        let odd = json!({"url": "https://o.example.com/{z}/{x}/{y}.png", "name": "Odd", "minZoom": 2.5, "maxZoom": 30});
+        s.run("map.addTiles", &odd).unwrap();
+        assert_eq!(zooms(&s, "Odd"), (2, 24));
+        // A loss with its code, so --strict sees it.
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
+        let fitted = "'Odd': took minZoom 2.5 as 2 and maxZoom 30 as 24 (zoom levels are whole numbers from 0 to 24)";
+        assert_eq!(notices, [(fitted.to_string(), Some(rustgis_data::loss::LossCode::ChangedRepaired))]);
+        // Whole levels in range: kept, nothing said.
+        let mark = s.notice_mark();
+        s.run("map.addTiles", &json!({"url": "https://w.example.com/{z}/{x}/{y}.png", "name": "Whole", "minZoom": 3, "maxZoom": 17}))
+            .unwrap();
+        assert_eq!(zooms(&s, "Whole"), (3, 17));
+        assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark));
+        // A TileJSON reads its own: the range is left out and that is said, so the layer keeps a
+        // range it can be reopened with (not 16 to its fallback 14, repaired on reading).
+        let mark = s.notice_mark();
+        let deep = json!({"url": "https://deep.example.com/tiles.json", "kind": "vector", "name": "Deep", "minZoom": 16});
+        s.run("map.addTiles", &deep).unwrap();
+        assert_eq!(zooms(&s, "Deep"), (0, 14));
+        // An ignored parameter, not a loss: no code.
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
+        assert_eq!(notices, [(format!("'Deep': ignored minZoom: {}", super::ZOOM_OF_ITS_OWN), None)]);
     }
 }

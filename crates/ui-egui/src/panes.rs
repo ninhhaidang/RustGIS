@@ -1994,6 +1994,36 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
                 action = Some(("map.setTiles", json!({"index": i, "opacity": o / 100.0})));
             }
         });
+        // The zooms a layer of tile addresses is drawn at, and its finest tiles (#4088); a style,
+        // an archive or a GeoTIFF gives its own.
+        if rustgis_engine::cmd::tiles::takes_zoom_range(tile) {
+            ui.horizontal(|ui| {
+                let max = rustgis_engine::map::tiles::MAX_ZOOM;
+                // A drag's values are kept here until it ends, so it runs one command, one Undo step.
+                let draft = ui.make_persistent_id(("tile zoom range", i));
+                let (mut lo, mut hi) = ui.data(|d| d.get_temp::<(u8, u8)>(draft)).unwrap_or((tile.min_zoom, tile.max_zoom));
+                ui.label(tl!("Zoom range"));
+                let low = ui
+                    .add(egui::DragValue::new(&mut lo).range(0..=hi).update_while_editing(false))
+                    .on_hover_text(tl!("Minimum zoom: not drawn when zoomed out past it."));
+                ui.label(tl!("to"));
+                let high = ui
+                    .add(egui::DragValue::new(&mut hi).range(lo..=max).update_while_editing(false))
+                    .on_hover_text(tl!("Maximum zoom: its finest tiles, drawn larger when zoomed in past it."));
+                if low.dragged() || high.dragged() {
+                    ui.data_mut(|d| d.insert_temp(draft, (lo, hi)));
+                } else {
+                    ui.data_mut(|d| d.remove::<(u8, u8)>(draft));
+                }
+                // Only the end that was edited: a command run during a drag may have moved the other.
+                let done = |r: &egui::Response| r.drag_stopped() || (crate::widgets::changed(r) && !r.dragged());
+                if done(&low) && lo != tile.min_zoom {
+                    action = Some(("map.setTiles", json!({"index": i, "minZoom": lo})));
+                } else if done(&high) && hi != tile.max_zoom {
+                    action = Some(("map.setTiles", json!({"index": i, "maxZoom": hi})));
+                }
+            });
+        }
         crate::widgets::submenu(ui, &crate::i18n::fmt("Blend: {mode}", &[("mode", tl_raw!(tile.blend.label()))]), |ui| {
             for b in rustgis_engine::map::effects::Blend::ALL {
                 if ui.radio(tile.blend == b, tl!(b.label())).clicked() {

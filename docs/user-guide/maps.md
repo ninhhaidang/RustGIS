@@ -672,6 +672,12 @@ one to show or hide it, and right-click it for **Zoom To Layer** (when its bound
 **Blend** mode, order and **Remove**; a WMS or map service layer also has **Draw as**: one picture
 of the view or tiles of a size (see
 [One picture of the view, or tiles](data-formats.md#one-picture-of-the-view-or-tiles)).
+A layer of tile addresses also has **Zoom range**, which Add Tile Layer's
+**Minimum zoom** and **Maximum zoom** set when it is added: it isn't drawn zoomed out past its
+minimum (a city's basemap from zoom 12 up, say), and its tiles at its maximum are drawn larger
+when zoomed in past it (`map.setTiles={"name":"OSM","minZoom":12,"maxZoom":16}`). Zoom levels
+are whole numbers from 0 to 24. A TileJSON, a MapLibre style, an archive or a GeoTIFF gives its
+own range, and a range given for one when it is added is ignored, with a notice that says so.
 A blend mode (Multiply, Screen, Overlay, Darken, Lighten, Difference) combines a tile layer with
 what is drawn beneath it (tile layers, the basemap, and map layers when it's placed over them): stack imagery over a hillshade and set it to Multiply to
 let the terrain show through. Overlays stay over the basemaps; choosing a built-in basemap

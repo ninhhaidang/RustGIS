@@ -427,7 +427,7 @@ fn fields_add(s: &mut Session, p: &Value) -> CmdResult {
     let both = format!("Fields of the World {year}");
     let mut r = super::tiles::add(
         s,
-        &json!({"url": url, "kind": "pmtiles", "name": name, "overlay": true, "maxZoom": 16,
+        &json!({"url": url, "kind": "pmtiles", "name": name, "overlay": true,
             "attribution": "Fields of the World (CC BY 4.0)", "styleLayers": fields_style(density, fields, min_score)}),
     )?;
     // The same look again was replaced by `tiles::add` (same name). Once the new layer is in, the
