@@ -4793,6 +4793,7 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
         // Boxes in longitude/latitude for the view distance, from the dataset's own coordinates:
         // none is drawn when they can't be converted, as `within_view_distance` draws none.
         let to_lonlat = clip.and_then(|_| layer.dataset.lonlat_conversion().ok());
+        let selected_rows = layer.selection_mask();
         for (row, g) in layer.projected_cache().iter().enumerate() {
             if rows.get(row) != Some(&true) {
                 continue;
@@ -4822,7 +4823,7 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
             symbol.stroke_width *= size_factor;
             let see = |c: Rgba| c.with_alpha((f32::from(c.a()) * opacity).round().clamp(0.0, 255.0) as u8);
             (symbol.fill, symbol.stroke) = (see(symbol.fill), see(symbol.stroke));
-            let selected = layer.selection.contains(&row);
+            let selected = selected_rows.get(row) == Some(&true);
             // How far the marker reaches on the screen at its own size, in logical px.
             let reach = f64::from(symbol.size.max(1.0) * marker_reach(symbol.marker).max(0.6) + symbol.stroke_width.max(0.0));
             for c in pts.iter().filter(|c| c.is_finite()) {
@@ -7215,6 +7216,12 @@ fn render_frame_attempt(
             // move rows (#1046).
             let label_id = |row: usize| layer.dataset.features.row(row).map_or(row as u64, |f| f.id());
             let (labels, selection, ds_ptr) = (&layer.labels, &layer.selection, &layer.dataset);
+            // Looked up for each row drawn below, so not searched for it: built the first time a
+            // pass asks (clusters, displacement, a transparent layer's marks, graphics text), not
+            // on every frame of a layer with a selection.
+            let selected_rows = std::sync::OnceLock::new();
+            let is_selected =
+                |row: usize| !selection.is_empty() && selected_rows.get_or_init(|| layer.selection_mask()).get(row) == Some(&true);
             // The globe draws the lon/lat geometry itself (a layer held in another system, its
             // copy in longitude/latitude); the flat map its Web Mercator copy.
             let geoms: Vec<Option<&Geometry>> = if globe.is_some() && ds_ptr.coord_crs() != rustgis_data::raster::Crs::LonLat {
@@ -7274,7 +7281,6 @@ fn render_frame_attempt(
                 // group them (on the globe too, its lon/lat points projected as the flat map's, so a
                 // click reaches the points of the circle drawn).
                 let (points, _) = c.drawn();
-                let picked: std::collections::HashSet<usize> = selection.iter().copied().collect();
                 let fill = |r: usize| styler.symbol(r).fill;
                 clusters.add(
                     &geoms,
@@ -7283,14 +7289,13 @@ fn render_frame_attempt(
                     globe.is_some().then_some(&flat),
                     grouped,
                     fill,
-                    |r| picked.contains(&r),
+                    is_selected,
                 );
                 cluster_base.get_or_insert_with(|| layer.symbol(0).fill);
             } else if let Some(d) = layer.displacement() {
                 // Grouped as clusters are; each point keeps its own symbol, marks and turn. Only its
                 // symbol moves: its label and diagram stay at its own place, as QGIS keeps them.
                 let (points, ..) = d.drawn();
-                let picked: std::collections::HashSet<usize> = selection.iter().copied().collect();
                 let style = |r: usize| {
                     let (sym, strokes) = styler.style(r);
                     let size = shown_styler.as_ref().map_or(sym.size, |s| s.symbol(r).size);
@@ -7304,7 +7309,7 @@ fn render_frame_attempt(
                     globe.is_some().then_some(&flat),
                     grouped,
                     style,
-                    |r| picked.contains(&r),
+                    is_selected,
                 );
             }
             // GPU-eligible: a plain vector layer drawn at full opacity with no mask, blend,
@@ -7546,7 +7551,7 @@ fn render_frame_attempt(
                     let fill_levels = layer.draws_fill_levels() && !ctx.wireframe;
                     // Whether row's marks show, for those it left out to be said: not in a layer wholly
                     // transparent, but for a selected line's, its highlight drawing them over it.
-                    let marks_show = |row: usize| opacity > 0.0 || selection.contains(&row);
+                    let marks_show = |row: usize| opacity > 0.0 || is_selected(row);
                     // Polygons with stacked fills (patterns) draw them in place of their single fill.
                     let has_fills = layer.has_fills();
                     // Each with its marker's turn (a point's), its row, and whether it left marks out
@@ -7974,7 +7979,7 @@ fn render_frame_attempt(
                             bold: rustgis_map::graphics::bold(ds_ptr, row),
                             icon: None,
                             align: 0.0,
-                            framed: selection.contains(&row),
+                            framed: is_selected(row),
                             italic: rustgis_map::graphics::italic(ds_ptr, row),
                             spacing: rustgis_map::graphics::letter_spacing(ds_ptr, row),
                             font: None,

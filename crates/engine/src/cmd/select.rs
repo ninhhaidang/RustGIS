@@ -64,7 +64,8 @@ pub fn commands() -> Vec<C> {
         C::new("select.switch", "Switch Selection", "Data › Selection", |s, p| {
             let id = s.layer_id(p)?;
             let l = s.map().layer(id).ok_or("no layer")?;
-            let rows: Vec<usize> = (0..l.dataset.features.len()).filter(|r| !l.selection.contains(r)).collect();
+            let selected = l.selection_mask();
+            let rows: Vec<usize> = (0..l.dataset.features.len()).filter(|r| selected.get(*r) != Some(&true)).collect();
             set(s, id, rows, Mode::New);
             Ok(Value::Null)
         }).roles(&[]).effects(crate::policy::Effects::NONE).on_a_copy(OnACopy::UnlessItTouchesFiles).params(r#"{"layer"?: name|id (default: the active layer)}"#)
@@ -999,6 +1000,24 @@ mod tests {
             let other_after: Vec<usize> = if mode == "new" { vec![] } else { vec![0] };
             assert_eq!(selected(&s, other), other_after, "{mode} {where_}");
         }
+    }
+
+    #[test]
+    fn switch_selection_selects_exactly_the_rest() {
+        let (mut s, first, second) = fixture();
+        // Out of order and past the end, as the selection may be before it is put in order.
+        s.map_mut().layer_mut(first).unwrap().selection = vec![3, 1, 9];
+        s.map_mut().layer_mut(second).unwrap().selection = vec![0];
+        s.run("select.switch", &json!({"layer": first})).unwrap();
+        assert_eq!(selected(&s, first), [0, 2, 4]);
+        assert!(selected(&s, second).is_empty(), "a new selection clears the other layers");
+        s.run("select.switch", &json!({"layer": first})).unwrap();
+        assert_eq!(selected(&s, first), [1, 3]);
+        s.map_mut().layer_mut(first).unwrap().selection.clear();
+        s.run("select.switch", &json!({"layer": first})).unwrap();
+        assert_eq!(selected(&s, first), [0, 1, 2, 3, 4]);
+        s.run("select.switch", &json!({"layer": first})).unwrap();
+        assert!(selected(&s, first).is_empty());
     }
 
     #[test]

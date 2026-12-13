@@ -2254,6 +2254,23 @@ impl Layer {
         self.selection.dedup();
     }
 
+    /// Whether each row is selected, one entry per row, for a loop over the rows to look up in
+    /// constant time: searching the selection for each row costs rows × selected, seconds on a
+    /// large layer with much of it selected. Empty when nothing is selected, so
+    /// `mask.get(row) == Some(&true)` holds for the selected rows alone either way.
+    pub fn selection_mask(&self) -> Vec<bool> {
+        if self.selection.is_empty() {
+            return Vec::new();
+        }
+        let mut mask = vec![false; self.dataset.features.len()];
+        for r in &self.selection {
+            if let Some(m) = mask.get_mut(*r) {
+                *m = true;
+            }
+        }
+        mask
+    }
+
     /// Whether the layer draws at a scale denominator.
     pub fn in_scale_range(&self, scale: f64) -> bool {
         self.min_scale.is_none_or(|m| scale <= m) && self.max_scale.is_none_or(|m| scale >= m)
