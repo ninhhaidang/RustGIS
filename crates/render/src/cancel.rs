@@ -47,7 +47,7 @@ pub(crate) fn current() -> Option<Arc<AtomicBool>> {
 }
 
 /// Whether the frame being drawn on this thread was asked to stop.
-pub(crate) fn requested() -> bool {
+pub fn requested() -> bool {
     // Never during the thread's teardown: no frame is drawn that late.
     FLAG.try_with(|f| f.borrow().as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed))).unwrap_or(false)
 }

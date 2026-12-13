@@ -127,6 +127,10 @@ pub struct ViewFailed {
 /// the pictures it draws as a grey box too, which can decode them.
 pub fn draw_view_page(layout: &Layout, maps: &mut [Map], dpi: f64, info: &PageInfo, pictures: bool) -> Result<ViewPage, ViewFailed> {
     let (drawn, shadows) = rustgis_render::shadows_said(|| rustgis_render::layout::render_preview(layout, maps, dpi, info));
+    // A drawing stopped (#3253) has a page nobody wants: its texts' figures aren't counted.
+    if rustgis_render::cancel::requested() {
+        return Err(ViewFailed { error: rustgis_data::DataError::Cancelled.to_string(), text_losses: Vec::new(), text_note: None });
+    }
     // After drawing, which reads what a text's figures count in layers read in place.
     let text_losses = rustgis_render::layout::text_losses(layout, maps, dpi, info);
     let clipped: Vec<_> = text_losses.iter().map(|l| (l.id, l.name.clone())).collect();
@@ -151,4 +155,26 @@ pub fn draw_view_page(layout: &Layout, maps: &mut [Map], dpi: f64, info: &PageIn
         pictures,
         profiles,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    /// A drawing stopped (#3253) ends as cancelled, counting no texts; the same page not stopped is drawn.
+    #[test]
+    fn a_stopped_drawing_is_cancelled() {
+        let layout = Layout::new("Page", 100.0, 80.0);
+        let flag = Arc::new(AtomicBool::new(false));
+        let _frames = rustgis_render::cancel::install(flag.clone());
+        assert!(draw_view_page(&layout, &mut [], 96.0, &PageInfo::default(), false).is_ok());
+        flag.store(true, Ordering::Relaxed);
+        let failed = draw_view_page(&layout, &mut [], 96.0, &PageInfo::default(), false).err().expect("stopped");
+        assert_eq!(failed.error, rustgis_data::DataError::Cancelled.to_string());
+        assert!(failed.text_losses.is_empty() && failed.text_note.is_none());
+    }
 }

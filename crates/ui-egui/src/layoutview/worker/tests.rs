@@ -3,6 +3,11 @@
 use crate::RustGisApp;
 use egui::vec2;
 use serde_json::json;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 
 type View = egui_kittest::Harness<'static, RustGisApp>;
 
@@ -422,4 +427,196 @@ fn a_hidden_layer_read_in_place_lets_the_copy_be_kept() {
     let mut h = view(app);
     settle(&mut h);
     assert!(h.state().layout.worker.copy.is_some(), "nothing was read in place");
+}
+
+// A drawing out of date is stopped (#3253).
+
+/// The view after the frame that starts the first drawing, which waits until `release` is sent,
+/// and whether it found itself stopped once let go.
+fn view_held(mut app: RustGisApp) -> (View, mpsc::Sender<()>, Arc<AtomicBool>) {
+    let (release, hold) = mpsc::channel();
+    let seen = Arc::new(AtomicBool::new(false));
+    app.layout.worker.hold = Some((hold, seen.clone()));
+    let mut h = view(app);
+    h.step();
+    assert!(h.state().page_drawing());
+    (h, release, seen)
+}
+
+fn started(h: &View) -> Option<web_time::Instant> {
+    h.state().layout.worker.flight.as_ref().map(|f| f.started)
+}
+
+/// Runs frames until the drawing under way is another one than `first`, or none.
+fn until_not(h: &mut View, first: Option<web_time::Instant>) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while started(h) == first {
+        assert!(std::time::Instant::now() < end, "the stopped drawing never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the page's thread publishes to a channel the frame polls
+        h.step();
+    }
+}
+
+#[test]
+fn a_drawing_the_page_was_zoomed_under_is_stopped_and_nothing_of_it_is_shown() {
+    let mut h = view(app());
+    settle(&mut h);
+    let before = h.state().layout.texture.as_ref().map(|t| t.id());
+    assert!(before.is_some(), "a page to keep");
+    let (release, hold) = mpsc::channel();
+    let seen = Arc::new(AtomicBool::new(false));
+    h.state_mut().layout.worker.hold = Some((hold, seen.clone()));
+    h.state_mut().layout.zoom = 2.0;
+    h.step();
+    assert!(h.state().page_drawing());
+    let first = started(&h);
+    h.state_mut().layout.zoom = 4.0;
+    h.step();
+    assert_eq!(started(&h), first, "no second drawing starts beside it");
+    release.send(()).unwrap();
+    until_not(&mut h, first);
+    assert!(seen.load(Ordering::Relaxed), "the drawing was stopped");
+    assert_eq!(h.state().layout.texture.as_ref().map(|t| t.id()), before, "the stopped drawing's page is not shown: the one before stays");
+    settle(&mut h);
+    assert!(current(&h) && h.state().layout.texture.is_some(), "the new one lands");
+    assert_eq!(said(&h, "couldn't be drawn"), 0);
+}
+
+#[test]
+fn a_drawing_of_a_layout_switched_away_from_is_stopped() {
+    let (mut h, release, seen) = view_held(app());
+    let first = started(&h);
+    h.state_mut().run("layout.new", json!({"name": "Other", "template": "blank"})).unwrap();
+    h.step();
+    assert_eq!(started(&h), first, "no second drawing starts beside it");
+    release.send(()).unwrap();
+    until_not(&mut h, first);
+    assert!(seen.load(Ordering::Relaxed), "the drawing was stopped");
+    settle(&mut h);
+    assert!(current(&h) && h.state().layout.texture.is_some());
+    assert_eq!(said(&h, "couldn't be drawn"), 0);
+}
+
+#[test]
+fn a_series_index_that_is_blocked_during_a_drawing_stops_it_and_clears_the_page() {
+    let mut app = RustGisApp::with_sample();
+    app.reads_off_frame = true;
+    app.run("layout.new", json!({"name": "Series", "template": "map"})).unwrap();
+    app.run("layout.series", json!({"layer": "Countries"})).unwrap();
+    let (mut h, release, seen) = view_held(app);
+    let first = started(&h);
+    h.state_mut().session.map_mut().layers.iter_mut().find(|l| l.name == "Countries").unwrap().dataset.windowed = true;
+    h.step();
+    release.send(()).unwrap();
+    until_not(&mut h, first);
+    assert!(seen.load(Ordering::Relaxed), "the drawing was stopped");
+    assert!(h.state().layout.texture.is_none() && !h.state().page_drawing(), "no page, and none drawn");
+}
+
+#[test]
+fn a_bug_in_a_stopped_drawing_is_still_said() {
+    let mut app = app();
+    app.layout.worker.panic = true;
+    let (mut h, release, seen) = view_held(app);
+    let first = started(&h);
+    // The drawing under way carries its own `panic`; this is for the one after it.
+    h.state_mut().layout.worker.panic = false;
+    h.state_mut().layout.zoom = 2.0;
+    h.step();
+    release.send(()).unwrap();
+    until_not(&mut h, first);
+    settle(&mut h);
+    assert!(seen.load(Ordering::Relaxed), "the drawing was stopped");
+    assert_eq!(said(&h, "failed unexpectedly"), 1);
+    assert!(current(&h));
+}
+
+#[test]
+fn leaving_the_layout_stops_the_drawing_under_way() {
+    let (mut h, release, seen) = view_held(app());
+    let first = started(&h);
+    h.state_mut().session.active_layout = None;
+    let ctx = h.ctx.clone();
+    super::release(h.state_mut(), &ctx);
+    release.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while started(&h) == first {
+        assert!(std::time::Instant::now() < end, "the stopped drawing never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the page's thread publishes to a channel the frame polls
+        super::release(h.state_mut(), &ctx);
+    }
+    assert!(seen.load(Ordering::Relaxed), "the drawing was stopped");
+}
+
+#[test]
+fn a_revision_that_moves_alone_does_not_stop_the_drawing() {
+    // A time step or an edit every so often must not leave a slow page undrawn.
+    let (mut h, release, seen) = view_held(app());
+    let first = started(&h);
+    h.state_mut().run("layout.addElement", json!({"kind": "rectangle"})).unwrap();
+    h.step();
+    release.send(()).unwrap();
+    until_not(&mut h, first);
+    assert!(!seen.load(Ordering::Relaxed), "the drawing was not stopped");
+    settle(&mut h);
+    assert!(current(&h) && h.state().layout.texture.is_some());
+}
+
+/// A page that failed to draw lands on a page already shown, as a drawing whose flight flag is
+/// `flagged` and whose thread read `stopped` after drawing.
+fn landed_failure(flagged: bool, stopped: bool, crs_used: Vec<(String, String)>) -> View {
+    let mut h = view(app());
+    settle(&mut h);
+    let li = h.state().session.active_layout.unwrap();
+    let id = h.state().session.project.layouts[li].instance_id();
+    let (tx, done) = mpsc::channel();
+    let flight = super::Flight {
+        key: h.state().layout.key.unwrap(),
+        pictured: id,
+        opened: h.state().session.opened,
+        name: "Page".into(),
+        landed: (0, 0),
+        started: web_time::Instant::now(),
+        stop: Arc::new(AtomicBool::new(flagged)),
+        again: false,
+        trimmed: false,
+        done,
+    };
+    h.state_mut().layout.worker.flight = Some(flight);
+    let failed = rustgis_engine::cmd::layout::ViewFailed { error: "a failure".into(), text_losses: Vec::new(), text_note: None };
+    let copy = Some(h.state().session.page_maps());
+    tx.send(super::Done { drawn: Err(failed), copy, crs_used, stopped }).unwrap();
+    let ctx = h.ctx.clone();
+    super::land(h.state_mut(), &ctx, Some(id));
+    h
+}
+
+#[test]
+fn a_drawing_stopped_after_it_ended_is_discarded() {
+    // The thread read its flag clear and replied; the frame stopped it before taking the reply.
+    let h = landed_failure(true, false, Vec::new());
+    assert!(h.state().layout.page_error.is_none(), "nothing of a stopped drawing is shown");
+    assert_eq!(said(&h, "couldn't be drawn"), 0);
+}
+
+#[test]
+fn a_drawing_the_thread_found_stopped_is_discarded() {
+    let h = landed_failure(false, true, Vec::new());
+    assert!(h.state().layout.page_error.is_none(), "nothing of a stopped drawing is shown");
+    assert_eq!(said(&h, "couldn't be drawn"), 0);
+}
+
+#[test]
+fn a_drawing_not_stopped_lands_its_failure() {
+    let h = landed_failure(false, false, Vec::new());
+    assert!(h.state().layout.page_error.is_some());
+    assert_eq!(said(&h, "couldn't be drawn"), 1);
+}
+
+#[test]
+fn the_systems_a_stopped_drawing_asked_for_are_still_noted() {
+    // Its transformers may be kept, so the next drawing needn't ask for them again.
+    let used = vec![("+proj=merc".to_string(), "EPSG:3857".to_string())];
+    let h = landed_failure(true, true, used.clone());
+    assert!(h.state().session.crs_used_elsewhere.contains(&used[0]));
 }

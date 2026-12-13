@@ -653,6 +653,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         app.layout.text_losses = None;
     }
     worker::land(app, ui.ctx(), blocked.is_none().then(|| layout.instance_id()));
+    worker::stop_stale(app, blocked.is_none().then(|| (layout.instance_id(), key)));
     // One drawing at a time; and under a drag, with a picture to show, none starts on the thread.
     let drawing = app.layout.worker.drawing() || (app.reads_off_frame && busy && app.layout.texture.is_some());
     if blocked.is_none() && !drawing && (app.layout.key != Some(key) || due) && size[0] > 2 && size[1] > 2 {
