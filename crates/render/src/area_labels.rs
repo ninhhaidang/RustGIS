@@ -531,14 +531,22 @@ fn curved(
     // (the text is at most [`line_labels::MAX_CURVED_CHARS`] long), per place tried.
     let clear = |c: &Curved| {
         let ((cx, cy), turns) = c;
-        let (room, r) = ((height / 2.0 - BESIDE_CLEAR).max(0.0), height / 2.0);
+        let r = height / 2.0;
         // Some of it in view: a label wholly outside it is dropped, as placement drops a label whose
         // character boxes (at least this size) are all past an edge, so the other side is tried.
         let seen = |(dx, dy, _): &(f32, f32, f32)| (cx + dx + r >= 0.0) && (cy + dy + r >= 0.0) && (cx + dx - r <= w) && (cy + dy - r <= h);
-        turns.iter().any(seen)
-            && turns.iter().all(|(dx, dy, _)| rustgis_tiles::symbols::signed_distance((cx + dx, cy + dy), &rings) <= -room)
+        turns.iter().any(seen) && letters_clear(&rings, turns.iter().map(|(dx, dy, _)| (cx + dx, cy + dy)), height)
     };
     course(&pts, off, &clear).or_else(|| course(&pts, -off, &clear))
+}
+
+/// Whether characters `height` tall centred at `centres` keep clear of every outline of `rings`:
+/// each centre is half the height outside them at least, so no letter reaches into one.
+/// [`beside_off`] keeps the text [`BESIDE_CLEAR`] more than that off the nearest outline at the
+/// widest point sampled; this is the backstop where another part, a hole or a bulge between the
+/// samples lies closer.
+fn letters_clear(rings: &[Vec<(f32, f32)>], mut centres: impl Iterator<Item = (f32, f32)>, height: f32) -> bool {
+    centres.all(|p| rustgis_tiles::symbols::signed_distance(p, rings) <= -height / 2.0)
 }
 
 /// A label's centre, and each character's centre from it and its angle, as [`Line::curved`] gives them.
@@ -825,6 +833,19 @@ mod tests {
             assert!(!(low - 4.0..=high + 4.0).contains(&at), "{} over the upper strip: {at} in {low}..{high}", g.text);
             assert!(at > y(0.0), "{} below the main strip: {at}", g.text);
         }
+    }
+
+    /// A character whose centre is less than half its height outside another outline isn't clear of
+    /// it, though it is more than half its height less [`BESIDE_CLEAR`] outside: its edge would
+    /// reach into it (#3908 review).
+    #[test]
+    fn a_letter_reaching_into_another_outline_is_not_clear() {
+        let square = vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]];
+        // 12 points tall: half its height is 6, less `BESIDE_CLEAR` is 4.
+        assert!(!letters_clear(&square, [(15.0, 5.0)].into_iter(), 12.0), "5 points off");
+        assert!(!letters_clear(&square, [(30.0, 5.0), (15.0, 5.0)].into_iter(), 12.0), "one of them 5 points off");
+        assert!(letters_clear(&square, [(16.5, 5.0), (30.0, 5.0)].into_iter(), 12.0), "6.5 points off");
+        assert!(!letters_clear(&square, [(5.0, 5.0)].into_iter(), 12.0), "inside");
     }
 
     /// Every character of a long name is checked against the other parts, not every other one: a small

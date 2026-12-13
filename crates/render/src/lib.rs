@@ -4979,6 +4979,12 @@ fn masked_extrusion(map: &Map, l: &rustgis_map::Layer) -> bool {
 /// so neither where a ring starts nor how many vertices run along its edges moves it. A
 /// footprint with no area (its rings flat) takes the mean of its outer rings' distinct vertices,
 /// each counted once however often it repeats. Only finite vertices count.
+///
+/// The centroid of a concave footprint (an L, a courtyard's ring, parts apart) can lie off it, in
+/// its notch, its hole or between its parts, where the mask is read for ground the footprint
+/// doesn't cover. Such a middle moves along its row to the middle of the widest stretch of that
+/// row the footprint covers (the first, left to right, of equally wide ones), which keeps it
+/// inside and still doesn't depend on where a ring starts.
 fn footprint_middle(g: &Geometry) -> Option<Coord> {
     let Geometry::Polygon(polys) = g else { return None };
     let (mut area, mut cx, mut cy) = (0.0, 0.0, 0.0);
@@ -5005,13 +5011,45 @@ fn footprint_middle(g: &Geometry) -> Option<Coord> {
     }
     let m = Coord::new(cx / area, cy / area);
     if area > 0.0 && m.is_finite() {
-        return Some(m);
+        return Some(widest_inside_on_row(polys, m).unwrap_or(m));
     }
     all.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     all.dedup();
     let n = all.len() as f64;
     let m = Coord::new(all.iter().map(|c| c.x).sum::<f64>() / n, all.iter().map(|c| c.y).sum::<f64>() / n);
     (n > 0.0 && m.is_finite()).then_some(m)
+}
+
+/// Where `m` moves to when it lies off footprint `polys` (every ring of every part, even-odd):
+/// the middle of the widest stretch of `m`'s row inside it, or `None` when `m` is inside already
+/// or the row crosses no stretch of it.
+fn widest_inside_on_row(polys: &[Vec<Vec<Coord>>], m: Coord) -> Option<Coord> {
+    // Where each edge crosses the row, counting an edge's lower end and not its upper one, so a
+    // vertex on the row is crossed once by the two edges that meet there, or not at all.
+    let crossings = || {
+        polys.iter().flatten().flat_map(move |ring| {
+            let pts = || ring.iter().copied().filter(|c| c.is_finite());
+            pts()
+                .zip(pts().cycle().skip(1))
+                .filter(move |(a, b)| (a.y > m.y) != (b.y > m.y))
+                .map(move |(a, b)| a.x + (m.y - a.y) / (b.y - a.y) * (b.x - a.x))
+                .filter(|x| x.is_finite())
+        })
+    };
+    // Even-odd: `m` is inside when an odd number of crossings lie left of it. Asked first, without
+    // holding the crossings, as most footprints (convex ones) are left as they are.
+    if crossings().filter(|x| *x < m.x).count() % 2 == 1 {
+        return None;
+    }
+    let mut xs: Vec<f64> = crossings().collect();
+    xs.sort_by(f64::total_cmp);
+    let mut widest: Option<(f64, f64)> = None;
+    for [l, r] in xs.as_chunks::<2>().0 {
+        if widest.is_none_or(|(wl, wr)| r - l > wr - wl) {
+            widest = Some((*l, *r));
+        }
+    }
+    widest.filter(|(l, r)| r > l).map(|(l, r)| Coord::new(l + (r - l) / 2.0, m.y))
 }
 
 /// Which features of a tilted `view`'s masked or swiped extruded layers stand up (#3333), by
@@ -5758,6 +5796,9 @@ fn render_frame(
     failed_source: &mut Option<u64>,
     env: &Env,
 ) -> Option<RenderOutput> {
+    // Only a frame that may keep a linked source's projection can be asked to draw again
+    // (`may_keep_projection` in `render_frame_attempt`), so only it needs the checkpoint.
+    let may_retry = matches!(labels_to, Labels::Own | Labels::Turned(_));
     // Lend the label destination to the first attempt so the retry can use it too.
     let attempt_labels = match &mut labels_to {
         Labels::Own => Labels::Own,
@@ -5765,7 +5806,7 @@ fn render_frame(
         Labels::Tilted(view, out) => Labels::Tilted(view, out),
         Labels::Shared => Labels::Shared,
     };
-    let checkpoint = map.layers.iter().any(|layer| layer.source.is_some()).then(FrameCheckpoint::capture);
+    let checkpoint = (may_retry && map.layers.iter().any(|layer| layer.source.is_some())).then(FrameCheckpoint::capture);
     let mut reuse = if checkpoint.is_some() { LinkedProjectionReuse::Allow } else { LinkedProjectionReuse::Fresh };
     let frame = render_frame_attempt(map, view, full_res_rasters, backend, attempt_labels, record, failed_source, env, &mut reuse);
     if reuse == LinkedProjectionReuse::Retry
@@ -9821,6 +9862,8 @@ fn render_frame_attempt(
     shadow_left_out |= approximations::marks_capped_in_layer();
     approximations::layer(None);
     finish_layer_pic!();
+    // Read nowhere after the last layer's picture: the macro's count is for the layers after it,
+    // and without this read the compiler warns of its last assignment.
     let _ = layer_pic_bytes;
     // A frame stopped part-way (see `cancel`) is no frame: its tiles, labels and effects aren't
     // worth working out. Nor is one the last layer left a picture in (see `pictureless`).
@@ -19745,13 +19788,18 @@ mod tests {
         let c = Coord::new;
         let ring = |x: f64| vec![c(x, 0.0), c(x + 2.0, 0.0), c(x + 2.0, 2.0), c(x, 2.0)];
         let hole = vec![c(100.0, 100.0), c(101.0, 100.0), c(100.0, 101.0)];
+        // The centroid (6, 1) lies between the two parts, off both: it moves along its row into
+        // the first of the two equally wide stretches the footprint covers there.
         let g = Geometry::Polygon(vec![vec![ring(0.0), hole], vec![ring(10.0)]]);
-        assert_eq!(footprint_middle(&g), Some(c(6.0, 1.0)));
-        // Weighted by area: a part four times as large pulls the middle four times as far.
+        assert_eq!(footprint_middle(&g), Some(c(1.0, 1.0)));
+        let touching = Geometry::Polygon(vec![vec![ring(0.0)], vec![ring(2.0)]]);
+        assert_eq!(footprint_middle(&touching), Some(c(2.0, 1.0)));
+        // Weighted by area: a part four times as large pulls the middle four times as far, to
+        // (9.8, 1.8), still between the parts; on that row the larger part's stretch is wider.
         let big = vec![c(10.0, 0.0), c(14.0, 0.0), c(14.0, 4.0), c(10.0, 4.0)];
         let g = Geometry::Polygon(vec![vec![ring(0.0)], vec![big]]);
         let m = footprint_middle(&g).unwrap();
-        assert!((m.x - (1.0 + 4.0 * 12.0) / 5.0).abs() < 1e-9 && (m.y - (1.0 + 4.0 * 2.0) / 5.0).abs() < 1e-9, "{m:?}");
+        assert!((m.x - 12.0).abs() < 1e-9 && (m.y - (1.0 + 4.0 * 2.0) / 5.0).abs() < 1e-9, "{m:?}");
         // The same square closed at a left corner or a right one, or with a vertex along an edge,
         // has the same middle (#3333).
         let closed = |pts: &[(f64, f64)]| {
@@ -19776,6 +19824,28 @@ mod tests {
         assert_eq!(footprint_middle(&flat(&[0.0, 4.0, 8.0, 8.0, 0.0])), Some(c(4.0, 0.0)));
         let nan = Geometry::Polygon(vec![vec![vec![c(f64::NAN, 0.0), c(f64::INFINITY, 1.0)]]]);
         assert_eq!(footprint_middle(&nan), None);
+    }
+
+    /// A concave footprint whose centroid lies off it, in its notch or its courtyard, has its
+    /// middle moved onto it, so a mask is read under the building (#3704 review).
+    #[test]
+    fn a_concave_footprints_middle_lies_on_it() {
+        let c = Coord::new;
+        let poly =
+            |rings: &[&[(f64, f64)]]| Geometry::Polygon(vec![rings.iter().map(|r| r.iter().map(|(x, y)| c(*x, *y)).collect()).collect()]);
+        // An L of area 36: its centroid (3.22, 3.22) is in the notch, off the L.
+        let l = poly(&[&[(0.0, 0.0), (10.0, 0.0), (10.0, 2.0), (2.0, 2.0), (2.0, 10.0), (0.0, 10.0), (0.0, 0.0)]]);
+        let m = footprint_middle(&l).unwrap();
+        assert!((m.x - 1.0).abs() < 1e-9 && (m.y - 29.0 / 9.0).abs() < 1e-9, "{m:?}");
+        // A courtyard: the centroid of the outer ring is in the hole.
+        let court = poly(&[
+            &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)],
+            &[(3.0, 3.0), (7.0, 3.0), (7.0, 7.0), (3.0, 7.0), (3.0, 3.0)],
+        ]);
+        assert_eq!(footprint_middle(&court), Some(c(1.5, 5.0)));
+        // A convex footprint keeps its centroid.
+        let square = poly(&[&[(0.0, 0.0), (4.0, 0.0), (4.0, 2.0), (0.0, 2.0), (0.0, 0.0)]]);
+        assert_eq!(footprint_middle(&square), Some(c(2.0, 1.0)));
         assert_eq!(footprint_middle(&Geometry::Point(c(0.0, 0.0))), None);
         assert_eq!(footprint_middle(&Geometry::Polygon(vec![])), None);
     }
