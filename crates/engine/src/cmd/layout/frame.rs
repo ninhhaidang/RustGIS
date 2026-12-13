@@ -276,8 +276,84 @@ pub(in crate::cmd::layout) fn scale_text_mm(text: &str, text_pt: f64, bold: bool
     text.lines().map(|line| crate::render::report::width_mm(line, text_pt as f32, bold)).fold(0.0, f64::max) + 2.0
 }
 
-/// What a publication places over its map, which a scale bar box measured again must stay off.
-pub(in crate::cmd::layout) const PLACED_OVER_MAP: [&str; 5] = ["Legend Box", "Locator", "Locator Inset", "Locator Globe", "North Arrow"];
+/// The names a publication gives what it places over its map, which a scale bar box measured again
+/// must stay off, a copy's number aside ([`unnumbered`], #4406).
+const PLACED_OVER_MAP: [&str; 5] = ["Legend Box", "Locator", "Locator Inset", "Locator Globe", "North Arrow"];
+
+/// `name` without the ` <digits>` tokens [`crate::cmd::numbered_within`] appends, one for each copy
+/// made from it, so the name a publication gives an element is found again however often it has
+/// been copied (#4406).
+fn unnumbered(mut name: &str) -> &str {
+    while let Some((base, number)) = name.rsplit_once(' ') {
+        if base.is_empty() || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        name = base;
+    }
+    name
+}
+
+/// How far outside a legend its own box may reach on a side: the publication insets the legend 2 mm
+/// inside its box (`legend_pad = 2.0` in `cmd/layout/publication/mod.rs`), leaving 2 mm more for a
+/// box drawn by hand (#4406).
+const LEGEND_BOX_REACH_MM: f64 = 4.0;
+
+/// A rounding, for a side that is on the legend's own rather than outside it.
+const LEGEND_BOX_EPSILON_MM: f64 = 0.01;
+
+/// `(x, y)` turned `degrees` clockwise about `(cx, cy)`: the turn
+/// [`rustgis_map::layout::Element::unturned`] turns back, so a legend's box can be read in the
+/// unturned frame of the box drawn round it, each turning about its own centre (#4406).
+fn turned_about((x, y): (f64, f64), (cx, cy): (f64, f64), degrees: f64) -> (f64, f64) {
+    if degrees == 0.0 {
+        return (x, y);
+    }
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (dx, dy) = (x - cx, y - cy);
+    (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+}
+
+/// What a publication places over its map, which a scale bar box measured again must stay off, as
+/// a notice names it: `None` for anything else. A kind says what it is for a north arrow, a legend,
+/// a locator (a map frame that outlines another frame) and the legend's box, a rectangle named as
+/// the publication names it or hugging the legend (#4406); any other kind is one of
+/// [`PLACED_OVER_MAP`] by the name it was given, a copy's number aside, as it always was: a name is
+/// the user's to change (#4398), so kind and name are each asked. The name still says which one.
+fn placed_over_map(l: &Layout, e: &rustgis_map::layout::Element) -> Option<String> {
+    let what = |e: &rustgis_map::layout::Element| e.name.to_lowercase().replace(" box", "");
+    // A rectangle hugging a legend is the box drawn round it; one reaching further is a banner,
+    // veil or frame of the user's own, which the scale bar has always grown over.
+    let hugs_legend = |boxed: &rustgis_map::layout::Element| {
+        let (bx, by, bw, bh) = boxed.background_box();
+        let (br, bb) = (bx + bw, by + bh);
+        // A side outside the legend's own, or on it, by no more than the reach; the reach itself
+        // takes the rounding of the turn and the unturn.
+        let starts = |b: f64, l: f64| b <= l + LEGEND_BOX_EPSILON_MM && b >= l - LEGEND_BOX_REACH_MM - LEGEND_BOX_EPSILON_MM;
+        let ends = |b: f64, l: f64| b >= l - LEGEND_BOX_EPSILON_MM && b <= l + LEGEND_BOX_REACH_MM + LEGEND_BOX_EPSILON_MM;
+        l.elements.iter().filter(|x| matches!(x.kind, ElementKind::Legend { .. })).any(|legend| {
+            let (lx, ly, lw, lh) = legend.background_box();
+            let centre = (legend.x + legend.w / 2.0, legend.y + legend.h / 2.0);
+            // Its box read in the rectangle's own unturned frame: each corner turned with the
+            // legend, then through the rectangle, as the two turn about their own centres.
+            let corners = [(lx, ly), (lx + lw, ly), (lx, ly + lh), (lx + lw, ly + lh)]
+                .map(|p| turned_about(p, centre, legend.rotation()))
+                .map(|(x, y)| boxed.unturned(x, y));
+            let (min_x, max_x) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+            let (min_y, max_y) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+            starts(bx, min_x) && ends(br, max_x) && starts(by, min_y) && ends(bb, max_y)
+        })
+    };
+    match &e.kind {
+        ElementKind::NorthArrow { .. } => Some("north arrow".to_string()),
+        ElementKind::Legend { .. } => Some(what(e)),
+        ElementKind::MapFrame { extent_of, more_extents, .. } if extent_of.is_some() || !more_extents.is_empty() => {
+            Some(e.name.to_lowercase())
+        }
+        ElementKind::Rectangle { .. } if unnumbered(&e.name) == "Legend Box" || hugs_legend(e) => Some(what(e)),
+        _ if PLACED_OVER_MAP.contains(&unnumbered(&e.name)) => Some(what(e)),
+        _ => None,
+    }
+}
 
 /// What a publication's scale bar box is measured from: its frame (id, map, centre, scale, width),
 /// its bar (id, and the bar as it is set: every setting changes its labels or their room) and the
@@ -383,8 +459,10 @@ pub(in crate::cmd::layout) fn frame_view_changed(s: &mut Session, li: usize, fra
 /// is measured again: one set by hand keeps its width. A change to the text under the bar or to
 /// anything of the bar's that changes its labels or their room (its units, divisions, text size,
 /// subdivisions, divisions before zero, labels, unit label and where it sits, decimals, fit or font)
-/// measures it again too, with every setting the bar has. A box that would then cover the legend,
-/// locator or north arrow, which it didn't, stays as it was, which is said.
+/// measures it again too, with every setting the bar has. A box that would then newly cover the
+/// legend's box, a legend, a locator or a north arrow — told by their kinds, or by the names a
+/// publication gives them, a copy's number aside ([`placed_over_map`]) — stays as it was, which is
+/// said.
 pub(in crate::cmd::layout) fn refit_scale_box(s: &mut Session, li: usize, before: &BoxBasis) {
     let frame = before.frame;
     let Some(now) = scale_box_basis(s, li).filter(|b| b.frame == frame) else { return };
@@ -431,11 +509,7 @@ pub(in crate::cmd::layout) fn refit_scale_box(s: &mut Session, li: usize, before
     let newly = l
         .elements
         .iter()
-        // A north arrow under any name: one added again is numbered (#4352).
-        .filter_map(|e| match &e.kind {
-            ElementKind::NorthArrow { .. } => Some((e, "north arrow".to_string())),
-            _ => PLACED_OVER_MAP.contains(&e.name.as_str()).then(|| (e, e.name.to_lowercase().replace(" box", ""))),
-        })
+        .filter_map(|e| placed_over_map(l, e).map(|what| (e, what)))
         .find(|(e, _)| e.visible && covers((x, w), e) && !covers((boxed.x, boxed.w), e))
         .map(|(_, what)| what);
     if let Some(what) = newly {

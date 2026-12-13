@@ -39,6 +39,7 @@ mod layout_publication_locators;
 mod layout_publication_parts;
 mod layout_report_text;
 mod layout_rotation;
+mod layout_scale_box;
 mod layout_scale_halo;
 mod layout_sections;
 mod layout_table;
