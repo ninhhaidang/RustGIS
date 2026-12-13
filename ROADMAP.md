@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-12-06 (v0.10.0). Reviewed at each release; if this date is old, trust the
+_Last reviewed: 2026-12-13 (v0.11.0). Reviewed at each release; if this date is old, trust the
 linked issues over this page._
 
 This page lists the work planned for RustGIS and where help is most useful; details of each item
@@ -129,8 +129,6 @@ Big layers work, or say plainly where they stop
 - Faster drawing: layers read in place read and projected once per draw, filtered by extent
   ([#1065](https://github.com/opengeos/RustGIS/issues/1065)) (only the changed layer redrawn
   and a heavy layer drawn on several cores are done).
-- Long work off the UI thread: what [#1562](https://github.com/opengeos/RustGIS/issues/1562)
-  leaves open, such as a warning in debug builds when the UI thread is held too long.
 
 ### Platform, docs and security
 - Signed Windows builds (no SmartScreen warning), then a signature check, by publisher name, in
@@ -201,9 +199,9 @@ And alongside it:
 - Label placement: candidate positions, conflicts, obstacles and fitting
   ([#995](https://github.com/opengeos/RustGIS/issues/995)) (a weight and clearance per label
   class, duplicate labels removed, a polygon's label where its text fits best, line labels that
-  try the other side or stretch along the line, point and polygon labels on two lines, and labels
-  that keep off other layers' points, lines and fills by an obstacle weight are done).
-- Point clustering (heat maps are done).
+  try the other side or stretch along the line, point and polygon labels on two lines or at a
+  smaller size, and labels that keep off other layers' points, lines and fills by an obstacle
+  weight are done).
 - QGIS SVG markers from QGIS's own SVG library, brought in by the style importer (PNG, JPEG and
   SVG marker images are done, an SVG in its style's colours,
   [#2266](https://github.com/opengeos/RustGIS/issues/2266)), image fill patterns and a symbol
@@ -245,7 +243,8 @@ attributes kept.
 - Hot-spot statistics (Getis-Ord Gi\*), and emerging hot spots on the time slider.
 - Kriging with a fitted variogram and leave-one-out cross-validation (the variogram is a default
   estimated from the points and extent today, not fitted; `kriging.rs`).
-- Charts linked to the selection: histogram, scatter, bar and box plots of a layer's fields.
+- Charts linked to the selection: histogram and box plots of a layer's fields (Infographics draws
+  bar charts by group and scatter plots of two fields today).
 - ISEA3H (DGGAL) and DGGRID grids, next to Generate Tessellation's H3, S2, A5 and hexagons _(open)_.
 - Reverse geocoding; a DEM downloader so
   viewshed works without a loaded elevation raster _(open)_.

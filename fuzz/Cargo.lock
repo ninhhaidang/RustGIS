@@ -401,7 +401,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
+ "wasm-bindgen",
  "windows-link",
 ]
 
@@ -2613,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-analysis"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "a5",
  "geo",
@@ -2624,11 +2626,12 @@ dependencies = [
  "s2",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "rustgis-data"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2637,6 +2640,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "flatgeobuf",
+ "futures-core",
  "geo",
  "geozero",
  "i_overlay 9.2.1",
@@ -2682,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-engine"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -2717,7 +2721,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-geom"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "geographiclib-rs",
  "serde",
@@ -2725,9 +2729,10 @@ dependencies = [
 
 [[package]]
 name = "rustgis-map"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "roxmltree",
  "rustgis-data",
  "rustgis-geom",
@@ -2739,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-plugins"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -2757,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-render"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ab_glyph",
  "base64 0.23.1",
@@ -2785,7 +2790,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-tiles"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
