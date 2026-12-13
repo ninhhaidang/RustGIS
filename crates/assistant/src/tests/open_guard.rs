@@ -89,7 +89,7 @@ fn saved_swapped(s: &mut Session, saving: &Saving, scope: Scope, args: &Value, a
     let call = tools::policy_call(&ToolCall { id: String::new(), name: "snapshot".into(), args: args.clone() }).unwrap().unwrap();
     let permit = approve.then(|| match s.review(&scope, &call) {
         Outcome::NeedsApproval(asked) => asked.allow(),
-        other => panic!("the snapshot doesn't ask: {}", matches!(other, Outcome::Allowed)),
+        _ => panic!("the snapshot should ask for approval at this access level"),
     });
     let owned = s.defer(scope.clone(), &call, permit).unwrap();
     saving.swap();

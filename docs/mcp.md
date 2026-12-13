@@ -389,7 +389,7 @@ give them in full: other file parameters (a mosaic's `inputs`, a tool's `output`
 resolve, and used as given: `sourcecoop.list`'s `path` (a prefix in the bucket),
 `gp.setGeolibre`'s `path` (a program) and a plugin command's parameters.
 An “ignores” notice says which keys the command reads, if any. After a successful call,
-check the result and apply any remaining changes using accepted keys. After a failure,
+check the result and apply any remaining changes, passing the keys it reads. After a failure,
 check the project state before retrying. Successful JSON tool results use the default
 [tool-output budget](user-guide/assistant.md#tool-output-limits): an estimated 10,000 tokens
 per result. Read large documentation results in sections or continue with `next_offset`.

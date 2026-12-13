@@ -708,6 +708,24 @@ fn read_features_orders_by_exact_expression_name_with_sort_suffix() {
     assert_eq!(read["rows"][0]["_row"], 2);
 }
 
+/// An expression named like a field sorts by the expression, as the schema says.
+#[test]
+fn read_features_order_by_prefers_an_expression_over_a_field_of_its_name() {
+    let mut s = sample();
+    let call = ToolCall {
+        id: "shadow-sort".into(),
+        name: "read_features".into(),
+        args: json!({
+            "layer": "Cities", "where": "@row_number <= 3", "limit": 1, "fields": ["name"],
+            "expressions": [{"name": "name", "expression": "-@row_number"}],
+            "order_by": "name"
+        }),
+    };
+    let read: Value = serde_json::from_str(&run_tool_call(&mut s, &call).unwrap()).unwrap();
+    assert_eq!(read["rows"][0]["_computed"]["name"], -3);
+    assert_eq!(read["rows"][0]["_row"], 2);
+}
+
 #[test]
 fn read_features_clips_stored_and_computed_text() {
     let mut s = Session::new(Project::default());
@@ -1160,10 +1178,13 @@ fn an_sql_approval_says_when_its_text_has_secrets_taken_out() {
         }
     }
     // A clean script ending in a newline, or in Windows' line endings, says nothing.
-    for script in ["# look\nmap.zoomIn {}\n", "# look\r\nsql.query {\"sql\": \"SELECT 1\"}\r\n"] {
+    // The first runs without asking; the query asks, and its review hides nothing.
+    for (script, asks) in [("# look\nmap.zoomIn {}\n", false), ("# look\r\nsql.query {\"sql\": \"SELECT 1\"}\r\n", true)] {
         let mut a = Agent::new(cfg("openai"), &s);
         a.ask("script", &s);
-        if a.receive(a.generation(), ok(call("c", "run", json!({"script": script}))), &mut s) == Step::Confirm {
+        let step = a.receive(a.generation(), ok(call("c", "run", json!({"script": script}))), &mut s);
+        assert_eq!(step == Step::Confirm, asks, "{script:?}: {step:?}");
+        if asks {
             assert!(!a.pending_review().unwrap().secrets_hidden, "{script:?}");
         }
     }
@@ -1721,7 +1742,7 @@ fn mcp_instructions_teach_the_help_and_discover_skills() {
         assert!(text.contains(rule), "{rule}: {text}");
     }
     for skill in crate::skills::built_in() {
-        assert!(!text.contains(&skill.name), "disabled skill {} is advertised: {text}", skill.name);
+        assert!(!text.contains(&skill.name), "built-in skill name {} appears in the instructions: {text}", skill.name);
     }
 }
 
@@ -3016,7 +3037,14 @@ fn every_api_says_its_tokens_streamed_or_not() {
 
     let gemini = json!({"candidates": [{"content": {"parts": [{"text": "hi"}]}, "finishReason": "STOP"}],
         "usageMetadata": {"promptTokenCount": 120, "candidatesTokenCount": 10, "thoughtsTokenCount": 20}});
-    assert_eq!(usage(Api::Gemini, stream(&[gemini])), want);
+    assert_eq!(usage(Api::Gemini, stream(std::slice::from_ref(&gemini))), want);
+    // A trailing chunk with no counts doesn't hide an earlier chunk's.
+    assert_eq!(usage(Api::Gemini, stream(&[gemini.clone(), json!({"usageMetadata": null})])), want);
+    assert_eq!(usage(Api::Gemini, stream(&[gemini.clone(), json!({"usageMetadata": {}})])), want);
+    // Output after the last counts isn't in them: the total is short.
+    let after = json!({"candidates": [{"content": {"parts": [{"text": " there"}]}, "finishReason": "STOP"}], "usageMetadata": null});
+    let got = usage(Api::Gemini, stream(&[gemini, after]));
+    assert_eq!(got, Some(Usage { input: 120, output: 30, partial: true }));
 
     let done = json!({"type": "response.completed", "response": {"status": "completed", "output": [], "usage": {"input_tokens": 120, "output_tokens": 30}}});
     assert_eq!(usage(Api::Responses, stream(&[done])), want);

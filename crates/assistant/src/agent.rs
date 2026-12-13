@@ -1162,7 +1162,7 @@ impl Agent {
         let State::Calls(_, results) = std::mem::replace(&mut self.state, State::Idle) else { return Step::Done };
         self.turns.push(Turn::Results(results));
         self.steps += 1;
-        if let Some(((name, args), n)) = self.failures.iter().find(|(_, n)| **n >= SAME_FAILURES) {
+        if let Some(((name, args), n)) = self.repeated_failure() {
             let note = Note::with(
                 "Paused: the same action failed {n} times ({action}).",
                 [("n", n.to_string()), ("action", tools::clip(&format!("{name} {args}"), 80))],
@@ -1478,10 +1478,16 @@ impl Agent {
         self.child_shown = child.transcript.len();
     }
 
+    /// The call that failed [`SAME_FAILURES`] times or more: the one that failed most, the first
+    /// by name and arguments on a tie, so the note names the same call on every run.
+    fn repeated_failure(&self) -> Option<(&(String, String), &u32)> {
+        self.failures.iter().filter(|(_, n)| **n >= SAME_FAILURES).max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+    }
+
     /// A subagent's report: its last reply, or what stopped it.
     fn report(&self) -> (String, bool) {
         if self.paused {
-            let why = match self.failures.iter().find(|(_, n)| **n >= SAME_FAILURES) {
+            let why = match self.repeated_failure() {
                 Some(((name, args), n)) => format!("the same call failed {n} times: {}", tools::clip(&format!("{name} {args}"), 200)),
                 None => "this message's steps ran out".to_string(),
             };
@@ -2074,6 +2080,22 @@ mod tests {
         layer.in_place = true;
         s.map_mut().add_raster("pixel", layer);
         s
+    }
+
+    /// Two calls past the count in one reply: the pause names the one that failed most, then the
+    /// first by name and arguments, whatever order the map holds them in.
+    #[test]
+    fn the_repeated_failure_named_is_the_same_on_every_run() {
+        let s = identify_session();
+        let mut a = Agent::new(test_cfg(), &s);
+        let key = |name: &str| (name.to_string(), "{}".to_string());
+        a.failures.extend([(key("b"), SAME_FAILURES), (key("a"), SAME_FAILURES), (key("c"), SAME_FAILURES - 1)]);
+        assert_eq!(a.repeated_failure().map(|(k, _)| k.0.as_str()), Some("a"));
+        a.failures.insert(key("b"), SAME_FAILURES + 1);
+        assert_eq!(a.repeated_failure().map(|(k, n)| (k.0.as_str(), *n)), Some(("b", SAME_FAILURES + 1)));
+        a.failures.clear();
+        a.failures.insert(key("c"), SAME_FAILURES - 1);
+        assert!(a.repeated_failure().is_none());
     }
 
     #[test]

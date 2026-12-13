@@ -905,6 +905,9 @@ impl std::fmt::Display for Note {
     }
 }
 
+/// Set by [`gemini_assembled`] on counts that output came after: they leave that output out.
+const STALE_USAGE: &str = "rustgisStale";
+
 /// The tokens a request took, as the provider counts them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
@@ -921,6 +924,8 @@ impl Usage {
     fn of(reply: &Value) -> Option<Usage> {
         // A count given but unreadable makes the total short, as one not given does.
         let mut unread = false;
+        // Gemini counts that output came after leave it out.
+        let stale = reply.get("usageMetadata").and_then(|u| u.get(STALE_USAGE)) == Some(&Value::Bool(true));
         let mut count = |v: &Value, key: &str| match v.get(key) {
             None | Some(Value::Null) => None,
             Some(n) => {
@@ -959,7 +964,7 @@ impl Usage {
         (input.is_some() || output.is_some()).then(|| Usage {
             input: input.unwrap_or(0),
             output: output.unwrap_or(0),
-            partial: input.is_none() || output.is_none() || unread,
+            partial: input.is_none() || output.is_none() || unread || stale,
         })
     }
 
@@ -1248,7 +1253,17 @@ fn gemini_assembled(events: &[Value]) -> Value {
     let mut parts: Vec<Value> = Vec::new();
     let mut finish = Value::Null;
     let mut feedback = Value::Null;
-    let usage = events.iter().rev().find_map(|e| e.get("usageMetadata"));
+    // The last counts given; a chunk with none (null, `{}`) doesn't hide them. Output that comes
+    // after them isn't in them, so the total is then short.
+    let counted = events.iter().rposition(|e| e.get("usageMetadata").and_then(Value::as_object).is_some_and(|u| !u.is_empty()));
+    let usage = counted.and_then(|i| events.get(i)).and_then(|e| e.get("usageMetadata")).cloned().map(|mut u| {
+        let later = events.get(counted.map_or(0, |i| i + 1)..).unwrap_or_default();
+        let more = later.iter().any(|e| e.pointer("/candidates/0/content/parts").and_then(Value::as_array).is_some_and(|p| !p.is_empty()));
+        if let (true, Some(o)) = (more, u.as_object_mut()) {
+            o.insert(STALE_USAGE.into(), Value::Bool(true));
+        }
+        u
+    });
     for e in events {
         if let Some(f) = e.get("promptFeedback") {
             feedback = f.clone();

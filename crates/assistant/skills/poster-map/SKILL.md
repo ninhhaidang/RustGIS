@@ -51,7 +51,7 @@ named source or a calculation from the data.
   `layer.strokeLevels` (`on` true) and give the halos lower `level`s than the cores across
   classes so the cores stay legible at junctions.
 - **Dense points**. Small bright translucent markers glow on dark ground, and `layer.blend`
-  set to `screen` lightens the layer against it. Screen applies to the layer as a whole, so
+  with `mode` `screen` lightens the layer against it. Screen applies to the layer as a whole, so
   overlapping markers within it don't add up: when how many points fall in a place matters,
   or the marks merge into a mass, use `layer.aggregation` and say what the bins measure.
   Hexagon and square bins shade relative to the fullest bin and print no numbers, so when
@@ -124,7 +124,7 @@ named source or a calculation from the data.
   least as large as the largest value. Set bar length to available length × value ÷ scale
   maximum. For columns, set `h` to that length and `y` to baseline minus `h`. Label values
   and units, placing a zero label at the baseline. Draw no rectangle for a zero value: a
-  rectangle needs a width and height above zero. Reuse the map's accent on the bar that
+  rectangle needs `w` and `h` above zero (`width` is its outline and may stay 0). Reuse the map's accent on the bar that
   supports the title.
 
 ## 6. Look, fix, look again

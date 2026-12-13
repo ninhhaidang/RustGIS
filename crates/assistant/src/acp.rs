@@ -454,9 +454,12 @@ impl Session {
                         match Models::parse(update) {
                             Some(models) => self.models = Some(models),
                             None if removed => {
-                                // A change to an option that no longer exists can't be confirmed.
+                                // A change to an option that no longer exists can't be confirmed,
+                                // which the chat says as it does for any other unconfirmed change.
                                 self.models = None;
-                                self.asked_model = None;
+                                if self.asked_model.take().is_some() {
+                                    events.push(Event::ModelChangeFailed);
+                                }
                             }
                             None => {}
                         }
@@ -1168,7 +1171,7 @@ mod mode_tests {
         // A snapshot without a model option means the agent no longer offers one, and a change
         // still waiting for its reply ends with it.
         s.set_model("b").unwrap();
-        s.line(&update(json!([])));
+        assert_eq!(s.line(&update(json!([]))).1, [Event::ModelChangeFailed]);
         assert!(s.models().is_none());
         assert!(!s.changing_model());
     }
