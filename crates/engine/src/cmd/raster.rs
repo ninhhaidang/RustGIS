@@ -69,7 +69,7 @@ pub fn commands() -> Vec<C> {
             .read_ahead("Add Data", true, |_, p, _| Ok(add_bytes_ahead(p).into()))
             .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.las|.laz|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "columns"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)", "scaled"?: bool (as layer.addData)}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "grey"?: bool (shadedRelief without its colour ramp)}"#,
+            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour (tinted when sunColor or shadowColor is set) and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "grey"?: bool (shadedRelief without its colour ramp)}"#,
         ),
         C::new("raster.stretch", "Stretch Type", "Style › Rendering", stretch).inputs(stretch_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
@@ -476,8 +476,9 @@ fn with(s: &mut Session, p: &Value, f: impl FnOnce(&mut RasterLayer, &Raster) ->
     Ok(Value::Null)
 }
 
-/// A 1-based band parameter as a 0-based index inside the raster. One that isn't a whole number
-/// (2.5, text, a bool) is refused as one out of range is, not drawn as the band below (#4221).
+/// A 1-based band parameter as a 0-based index inside the raster. Numeric text such as "2" is
+/// read as its number; one that isn't a whole number (2.5, text that isn't a number, a bool) is
+/// refused as one out of range is, not drawn as the band below (#4221).
 pub(crate) fn band(p: &Value, k: &str, r: &Raster) -> Result<Option<usize>, String> {
     let n = r.band_count();
     match (p.get(k).filter(|v| !v.is_null()), f(p, k)) {
@@ -3313,7 +3314,9 @@ fn format_name(ext: &str) -> String {
 }
 
 /// Said of an overview count that stopped early or met an image it couldn't read.
-const INCOMPLETE_COUNT: &str = "the count may be off: the file holds more than 64 images, or one couldn't be read";
+fn incomplete_count() -> String {
+    format!("the count may be off: the file holds more than {} images, or one couldn't be read", raster::geotiff::MAX_IFDS)
+}
 
 /// An external `<path>.ovr` beside the source file, which isn't read (`read` says so), with its
 /// levels when its header reads. Null where there is none, and in the browser.
@@ -3327,7 +3330,7 @@ fn external_overviews(path: &str) -> Value {
         if let Some(stored) = raster::geotiff::stored_at(ovr) {
             out["levels"] = json!(stored.images);
             if !stored.complete {
-                out["note"] = json!(INCOMPLETE_COUNT);
+                out["note"] = json!(incomplete_count());
             }
         }
         out
@@ -3392,7 +3395,7 @@ fn stored_file(rl: &RasterLayer, user: bool) -> Value {
         Some(stored) => {
             let mut overviews = json!({"internal": stored.overviews, "external": external});
             if !stored.complete {
-                overviews["note"] = json!(INCOMPLETE_COUNT);
+                overviews["note"] = json!(incomplete_count());
             }
             let mut file = json!({
                 "format": if stored.geo == Some(true) { "GeoTIFF" } else { "TIFF" },
@@ -4017,9 +4020,8 @@ fn geotiff_note(
     Ok(note)
 }
 
-/// A pixel's value in full, as the shortest text that reads back the same `f32`: not a legend's
-/// rounded number, which gave 10602 as "11K" (#2761). One too large or too small to read as plain
-/// digits has an exponent.
+/// The layer's `f32` value in full, as the shortest text that reads back the same `f32`, not a
+/// legend's rounded number. One too large or too small to read as plain digits has an exponent.
 pub(super) fn pixel_text(v: f32) -> String {
     if v == 0.0 || (1e-5..1e16).contains(&v.abs()) { v.to_string() } else { format!("{v:e}") }
 }
@@ -4843,7 +4845,7 @@ mod tests {
     /// Identify gives each band's value in full, whatever its size (#2761).
     #[test]
     fn identify_gives_pixel_values_in_full() {
-        let values = [10_602.0, 65_535.0, 1_234_567.0, 0.1, 273.153, -0.004, 0.0, 1e-30, -3.4e38];
+        let values = [10_602.0, 65_535.0, 1_234_567.0, 0.1, 273.153, -0.004, 0.0, 1e-30, -3.4e38, 1e-5, 1e-6, 1e16];
         let r = rustgis_data::raster::Raster::new(
             "dn",
             1,
@@ -4860,7 +4862,7 @@ mod tests {
         s.map_mut().add_raster("dn", RasterLayer::from_path(r, "dn.tif"));
         let v = identify(&s, 10.5, 45.5).unwrap();
         let got: Vec<&str> = (1..=values.len()).map(|b| v["attributes"][format!("Band {b}")].as_str().unwrap()).collect();
-        assert_eq!(got, ["10602", "65535", "1234567", "0.1", "273.153", "-0.004", "0", "1e-30", "-3.4e38"]);
+        assert_eq!(got, ["10602", "65535", "1234567", "0.1", "273.153", "-0.004", "0", "1e-30", "-3.4e38", "0.00001", "1e-6", "1e16"]);
     }
 
     /// The last padded quartet must count only the bytes it will decode into.

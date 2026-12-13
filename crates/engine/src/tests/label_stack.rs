@@ -72,7 +72,7 @@ fn stacking_a_class_that_shows_all_labels_is_said() {
     let said = |s: &mut Session, params: serde_json::Value| {
         let mark = s.notice_mark();
         s.run("labels.placement", &params).unwrap();
-        s.notices_since(mark).iter().any(|n| n.text.contains("stack kept, but it does nothing"))
+        s.notices_since(mark).iter().any(|n| n.text.contains("stacking is set, but it does nothing"))
     };
     assert!(!said(&mut s, json!({"layer": "Cities", "stack": true})));
     s.run("labels.placement", &json!({"layer": "Cities", "showAll": true})).unwrap();

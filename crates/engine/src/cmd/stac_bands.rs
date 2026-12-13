@@ -615,7 +615,9 @@ mod desktop {
             }
         }
         // Planned from the memory left, before any value is read, for combinations and indices alike.
-        // The floor (256 MB of values) always takes three bands at the default window.
+        // The floor (256 MB of values) takes three one-band files at the default window; the budget
+        // counts every band a file holds, so a combination from large multi-band files can be
+        // refused there, with a way out.
         let budget = Budget::new(picked.len(), rustgis_data::memory::planned(1 << 26, usize::MAX, 4));
         let read = read_windows(&files, bbox, cell, anonymous, signs, &budget)?;
         // What each file's read said, merged into one notice for a kind (see [`merge_notes`]).

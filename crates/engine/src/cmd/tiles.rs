@@ -410,8 +410,8 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
         s.notify_loss(
             rustgis_data::loss::LossCode::ChangedRepaired,
             crate::notice_text::NoticeText::format(
-                "'{layer}': took {fitted} (zoom levels are whole numbers from 0 to 24)",
-                [("layer", repaired_name.clone().into()), ("fitted", fitted.into())],
+                "'{layer}': took {fitted} (zoom levels are whole numbers from 0 to {max})",
+                [("layer", repaired_name.clone().into()), ("fitted", fitted.into()), ("max", MAX_ZOOM.to_string().into())],
             ),
         );
     }

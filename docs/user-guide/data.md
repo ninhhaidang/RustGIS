@@ -1805,7 +1805,9 @@ with `null` for its size and bands until then.
 `raster.info` (Data › Raster Information) also says what is drawn and how the file is stored,
 beside its earlier keys: `stretchSettings` (the stretch's parameters, such as a percent clip's `low`
 and `high`, a standard deviation's `n` or a custom stretch's `min` and `max`, and `dra`);
-`drawnBounds` (the `min` and `max` each drawn band is stretched between, as `"from": "layer"`; with
+`drawnBounds` (the `min` and `max` each drawn band is stretched between, as `"from": "layer"`; for
+a histogram equalization, the range its lookup spans, the values between drawn by their rank rather
+than evenly; with
 DRA on they follow the pixels in view, known only as the map draws, so it says `"from": "view"` with
 `"bands": null`, unless the stretch's bounds are fixed; a layer drawn by classes, a colour table or
 relief has no bands); `extentInCrs` (the extent in the raster's own system, with its `unit`),
@@ -2100,7 +2102,7 @@ cast shadows leave of the sun (1 without them); the fill light is added to that.
 share a slope turned fully from the sun keeps: lower draws deeper shadows. With the balanced light,
 `h` is divided by its value on flat ground (`sin altitude`), and the sum is held to at most 1.3
 before the fill light is added: flat ground that sees the whole sky is drawn in the ramp's own colour, the colour the legend
-shows, slopes turned to the sun brighten (each channel clamped to 255) and slopes turned away fall
+shows (with no coloured light; a coloured sun or shadow tints it), slopes turned to the sun brighten (each channel clamped to 255) and slopes turned away fall
 toward `ambient`. A sun within about 0.1° of the horizon lights no flat ground, so there the
 balanced light is drawn as the plain one, with its own ambient; below about 1° the picture changes
 sharply with small changes of altitude, so keep the sun higher with the balanced light. A layout's colour bar shows the

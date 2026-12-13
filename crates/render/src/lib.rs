@@ -12027,8 +12027,9 @@ fn mark_obstacle_reach(sym: &Symbol, stroke: &LineStroke) -> Option<f32> {
     (shows || line_markers::drawn_picture(&m).is_some()).then_some(past).filter(|r| *r > 0.0 && r.is_finite())
 }
 
-/// The least a line is drawn wide, in pixels (`Ctx::line`).
-pub(crate) const MIN_STROKE_PX: f32 = 0.5;
+/// The least a line is drawn wide, in pixels (`Ctx::line`), and so the least a shared web style
+/// draws one (`rustgis-engine`'s `line_px`).
+pub const MIN_STROKE_PX: f32 = 0.5;
 
 /// The solid strokes a line is drawn with, as obstacles: each one's shift from the line (points,
 /// to the right of its direction) and how far it reaches from there, half its width. Strokes of

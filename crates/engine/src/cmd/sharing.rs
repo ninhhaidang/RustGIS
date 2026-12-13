@@ -1053,8 +1053,8 @@ fn line_px(width: f64) -> f64 {
     if width.is_finite() { width.max(MIN_LINE_PX) } else { MIN_LINE_PX }
 }
 
-/// The map's thinnest line in a web style, in pixels at one a point (`MIN_STROKE_PX`).
-const MIN_LINE_PX: f64 = 0.5;
+/// The map's thinnest line in a web style, in pixels at one a point: the map's own.
+const MIN_LINE_PX: f64 = rustgis_render::MIN_STROKE_PX as f64;
 
 /// Whether `l` has a Width expression (`layer.symbolBy` `strokeWidth`), which the map applies
 /// over a width mapping.

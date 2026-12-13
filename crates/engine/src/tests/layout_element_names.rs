@@ -189,6 +189,18 @@ fn a_frame_that_is_neither_a_number_nor_text_is_refused() {
 }
 
 #[test]
+fn an_element_for_zoom_frame_that_is_neither_a_number_nor_text_is_refused_by_its_key() {
+    let mut s = world();
+    let _ = two_frames(&mut s);
+    let before = serde_json::to_value(&s.project.layouts[0]).unwrap();
+    for element in [json!(true), json!({}), json!(-1), json!(1.5)] {
+        let why = s.run("layout.frameZoom", &json!({"element": element})).unwrap_err();
+        assert_eq!(why, "element must be a map frame's name or id", "{element}");
+        assert_eq!(serde_json::to_value(&s.project.layouts[0]).unwrap(), before, "{element}");
+    }
+}
+
+#[test]
 fn a_repeated_name_of_a_saved_project_is_kept_and_asks_for_the_id() {
     let (mut s, ids) = layout_with(&["A", "B"]);
     force_name(&mut s, ids[1], "A");

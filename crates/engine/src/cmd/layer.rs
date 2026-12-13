@@ -10667,7 +10667,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     notify_dropped(s, dropped);
     if !unread.is_empty() {
         s.warn(format!(
-            "layer.symbology ignores {}: they set Proportional Symbols' sizes (layer.sizeBy sizes other symbologies' markers)",
+            "layer.symbology ignores {}: they set Proportional Symbols' sizes and the values they stand for (layer.sizeBy sizes other symbologies' markers)",
             rustgis_analysis::quoted_keys(unread)
         ));
     }

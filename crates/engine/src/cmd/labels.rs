@@ -767,7 +767,7 @@ pub fn commands() -> Vec<C> {
                 let name = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
                 s.notify_text(
                     NoticeText::format(
-                        "{name}: stack kept, but it does nothing while the class shows all labels",
+                        "{name}: stacking is set, but it does nothing while the class shows all labels",
                         [("name", name.into())],
                     ),
                     false,

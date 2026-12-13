@@ -157,7 +157,7 @@ fn dropping_the_fields_for_another_layer_is_said() {
     let [b, _] = two_fields(&s);
     let cities = s.map().layer_by_name("Cities").unwrap().dataset.fields[0].name.clone();
     let said = |s: &Session, mark: u64| s.notices_since(mark).iter().any(|n| n.text.contains("shows every field"));
-    let counted = format!("Table Frame ({id}) shows every field of Countries: its 1 chosen field(s) were Cities'");
+    let counted = format!("Table Frame ({id}) shows every field of Countries: its 1 chosen field(s) belonged to Cities");
     // Nothing chosen, the same layer, or new fields given: nothing is dropped.
     let mark = s.notice_mark();
     update(&mut s, id, json!({"layer": "Cities"})).unwrap();

@@ -1026,7 +1026,7 @@ pub(crate) struct Unpaletted<R> {
 }
 
 /// Most images and IFD entries looked at for palette images, and SampleFormat values in an image.
-const MAX_IFDS: usize = 64;
+pub const MAX_IFDS: usize = 64;
 const MAX_ENTRIES: u64 = 4096;
 
 struct TiffMetadataRanges {

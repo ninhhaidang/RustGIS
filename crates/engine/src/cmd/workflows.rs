@@ -2470,6 +2470,23 @@ fn viewshed_work(s: &Session, p: &Value) -> Result<Work, String> {
     }))
 }
 
+/// A spacing in metres as a notice gives it: whole metres from 10, a tenth from 1, and two
+/// significant digits below, so a sub-metre spacing isn't said as 0. The bands are taken where
+/// the value rounds, so a spacing a hair under 10 m reads "10", not "10.0". Zero, a negative and
+/// NaN read "0"; infinity reads "inf".
+fn metres_apart(m: f64) -> String {
+    if m >= 9.95 {
+        format!("{m:.0}")
+    } else if m >= 0.995 {
+        format!("{m:.1}")
+    } else if m > 0.0 {
+        let decimals = ((-m.log10().floor()) as usize + 1).min(9);
+        format!("{m:.decimals$}")
+    } else {
+        "0".into()
+    }
+}
+
 /// `analysis.lineOfSight`: the line from `from` to `to` over the elevation raster's held pixels,
 /// split where it turns visible or hidden, with its profile. On the app's thread, so a layer read
 /// in place from a file is read from the overview it holds.
@@ -2500,7 +2517,8 @@ fn line_of_sight(s: &mut Session, p: &Value) -> CmdResult {
         if cells >= cap as u64 {
             let apart = prof.last().map_or(0.0, |p| p.0) / prof.len().saturating_sub(1).max(1) as f64;
             Some(format!(
-                "{dem_name}: the line is {cells} cells long, but Line Of Sight reads the ground at no more than {cap} points along it: they are {apart:.0} m apart, so a ridge narrower than that can be missed"
+                "{dem_name}: the line is {cells} cells long, but Line Of Sight reads the ground at no more than {cap} points along it: they are {} m apart, so a ridge narrower than that can be missed",
+                metres_apart(apart)
             ))
         } else {
             (widest > 1.01).then(|| {
@@ -3290,4 +3308,15 @@ fn suitability_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<supe
         .map(|c| criterion_layer(s.map(), c))
         .collect::<Result<Vec<_>, _>>()?;
     super::Inputs::named(s.map(), names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::metres_apart;
+
+    #[test]
+    fn a_spacing_below_a_metre_is_not_said_as_zero() {
+        let said: Vec<String> = [0.012, 0.5, 0.999, 2.54, 9.999_999, 10.0, 123.4, 0.0].into_iter().map(metres_apart).collect();
+        assert_eq!(said, ["0.012", "0.50", "1.0", "2.5", "10", "10", "123", "0"]);
+    }
 }

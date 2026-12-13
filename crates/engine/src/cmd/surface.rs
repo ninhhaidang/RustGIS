@@ -92,7 +92,7 @@ struct Plan {
 pub(super) fn check_size(n: usize) -> Result<(), String> {
     let limit = rustgis_data::memory::planned(1 << 20, 32 << 20, 1) / 128;
     if n > limit {
-        return Err(format!("surface elevation needs room for {n} added features; paste at most {limit} features at a time"));
+        return Err(format!("surface elevation needs room for {n} added features; add at most {limit} at a time"));
     }
     Ok(())
 }

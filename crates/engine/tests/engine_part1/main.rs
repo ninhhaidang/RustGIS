@@ -11323,7 +11323,8 @@ fn contingent_values_refuse_more_combinations_than_they_hold() {
     let combos: Vec<Value> = (0..100_001).map(|i| json!([i, "paved"])).collect();
     let p = json!({"layer": "Roads", "name": "Big", "fields": ["kind", "surface"], "combos": combos});
     let err = s.run("data.contingentValues", &p).unwrap_err();
-    assert_eq!(err, "contingent values hold at most 100000 combinations, not 100001");
+    assert!(err.starts_with("contingent values hold at most 100000 combinations, not 100001; "), "{err}");
+    assert!(err.contains("data.attributeRule"), "{err}");
     assert!(s.map().layer_by_name("Roads").unwrap().design.contingent.is_empty(), "nothing is kept, not the first 100000");
     // At the limit, every combination is kept.
     let combos: Vec<Value> = (0..100_000).map(|i| json!([i, "paved"])).collect();

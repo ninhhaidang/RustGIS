@@ -3643,8 +3643,6 @@ mod tests {
         );
     }
 
-    /// A layout picture read is held by its element, not kept again for the import: each use
-    /// reads and counts its own; a failure is kept, not read again.
     #[test]
     fn a_numbered_layout_name_stays_within_a_name() {
         // A page's number too long to keep: the name numbered as any, within a name's characters.
@@ -3656,6 +3654,8 @@ mod tests {
         assert_eq!((named.as_str(), cut), ("Plan (page 2) 2", false));
     }
 
+    /// A layout picture read is held by its element, not kept again for the import: each use
+    /// reads and counts its own; a failure is kept, not read again.
     #[test]
     fn layout_pictures_keep_no_second_copy() {
         let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data/picture.png");

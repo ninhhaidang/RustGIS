@@ -691,7 +691,9 @@ enum Loss {
 }
 
 impl Loss {
-    /// The loss as a preview names it; `None` for a cut that took nothing.
+    /// The loss as a preview names it; `None` for a cut that took nothing, and for a row with no
+    /// cell for the field ([`Loss::Unwritten`]): the run says that one
+    /// (`LossCode::DroppedCalculationResult`), the preview doesn't.
     fn previewed(self) -> Option<PreviewLoss> {
         Some(match self {
             Loss::Cut(Cut::None) => return None,
@@ -708,7 +710,9 @@ impl Loss {
     }
 }
 
-/// What writing a row's result into its field loses, as a Calculate Field preview says it.
+/// What writing a row's result into its field loses, as a Calculate Field preview says it. A row
+/// with no cell for the field isn't previewed as a loss, though the run says its result is left
+/// out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewLoss {
     /// A whole-number field drops the fraction.

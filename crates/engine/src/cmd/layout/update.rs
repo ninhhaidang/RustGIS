@@ -912,7 +912,10 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         (Some(rustgis_map::layout::Element { name, kind: ElementKind::Table { layer, fields, .. }, .. }), Some(to))
             if new_fields.is_none() && !fields.is_empty() && !to.eq_ignore_ascii_case(layer) =>
         {
-            Some(format!("Update Element: {name} ({id}) shows every field of {to}: its {} chosen field(s) were {layer}'s", fields.len()))
+            Some(format!(
+                "Update Element: {name} ({id}) shows every field of {to}: its {} chosen field(s) belonged to {layer}",
+                fields.len()
+            ))
         }
         _ => None,
     };

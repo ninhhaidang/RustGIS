@@ -102,7 +102,7 @@ uploaded file. Native formats include GeoJSON, delimited text, GeoParquet, FlatG
 zipped Shapefiles, KML/KMZ, GPX, spreadsheets, GeoRSS, GML, DXF, TopoJSON, CityJSON, CityGML, LiDAR and rasters.
 
 A web service's features come a limited number at a time. For an ArcGIS layer's query (`f=json`,
-`geojson` or `pbf`, without its own `resultOffset` or `resultRecordCount`), a WFS 2.0 `GetFeature`
+`pjson`, `geojson` or `pbf`, without its own `resultOffset` or `resultRecordCount`), a WFS 2.0 `GetFeature`
 request for GeoJSON (without its own `STARTINDEX` or `RESULTTYPE=hits`, and with no `COUNT` or
 `COUNT=50000`) or an OGC API Features `items` address (asking for JSON or no format), tick
 **Advanced › Read every page (up to the limit)** in the dialog (`"allPages": true` in

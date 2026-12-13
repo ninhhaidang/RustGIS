@@ -677,6 +677,10 @@ pub(in crate::cmd::layout) fn frame_zoom(s: &mut Session, p: &Value) -> CmdResul
 /// never hides a named `frame`): an id or a name either way ([`frame_of`]).
 pub(in crate::cmd::layout) fn zoom_frame(l: &Layout, p: &Value) -> Result<u32, String> {
     match p.get("element") {
+        // Refused by the key it came in, not as a `frame`.
+        Some(element) if !element.is_null() && !element.is_string() && crate::cmd::uint(p, "element").is_none() => {
+            Err("element must be a map frame's name or id".into())
+        }
         Some(element) if !element.is_null() => frame_of(l, &json!({"frame": element})),
         _ => frame_of(l, p),
     }

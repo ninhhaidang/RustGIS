@@ -21,6 +21,8 @@ pub struct PageMaps {
 }
 
 impl PageMaps {
+    /// The copy's maps, for the page to draw on. What the reads on them note goes back with
+    /// [`Session::land_noted`].
     pub fn maps_mut(&mut self) -> &mut [Map] {
         &mut self.maps
     }

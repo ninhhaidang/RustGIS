@@ -39,6 +39,8 @@ const CANCELLED: &str = "the chart was cancelled";
 struct Target {
     id: u32,
     layer: String,
+    /// The X and Y fields of a scatter, which reads pairs with no group or statistic; none for
+    /// bars.
     axes: Option<(String, String)>,
     group: String,
     /// The numeric field its statistic reads; none for a count, which reads no number.
@@ -151,7 +153,7 @@ struct Done {
     query_error: Option<String>,
 }
 
-/// Reads the bars `t` asks for from `ds`, looking at Cancel as it goes: every 1024 rows while it
+/// Reads the bars, or a scatter's pairs, `t` asks for from `ds`, looking at Cancel as it goes: every 1024 rows while it
 /// marks the rows it counts (with progress), then as a layout's chart does while it tallies them.
 /// Ordering the bars once they are read is one step, without a look.
 fn gather(ds: &Dataset, t: &Target) -> Result<Done, String> {

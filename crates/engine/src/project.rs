@@ -2908,6 +2908,8 @@ pub(crate) const ALL_PARTS: [ReadPart; 7] = [
 
 /// The most layouts a project keeps (`layout.*` commands refuse to make more).
 pub(crate) const MAX_LAYOUTS: usize = 200;
+// A QGIS import makes at most as many layouts as a project holds.
+const _: () = assert!(rustgis_map::qgis::MAX_LAYOUTS == MAX_LAYOUTS);
 
 /// A name cut to 100 characters for a notice, so a long one can't crowd out the count (a
 /// notice too long is withheld whole).

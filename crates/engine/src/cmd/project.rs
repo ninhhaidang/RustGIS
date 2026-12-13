@@ -1411,8 +1411,9 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
 /// A feature layer's `features` is its size: for a layer read in place (`streamed`) its source's
 /// total, `null` when the source doesn't say or isn't open; `loaded` is what is in memory now.
 /// With a definition query, `shown` is how many features it lets through and `shownExtent` their
-/// longitude/latitude box (null when it lets none through), as the map draws and `layer.zoomTo` frames (`features` and `extent` stay the
-/// table's); for a layer read in place `shown` counts the features loaded now (`shownOf: "loaded"`) and
+/// longitude/latitude box (null when it lets none through), by the definition query alone, read
+/// with no map scale (`@map_scale` is null), time window or display filters, as `layer.zoomTo`
+/// frames (`features` and `extent` stay the table's); for a layer read in place `shown` counts the features loaded now (`shownOf: "loaded"`) and
 /// `shownExtent` is the source's whole extent, which a query doesn't narrow.
 /// Project inventory; additive element addresses leave existing map-frame summaries intact.
 fn info(s: &mut Session, p: &Value) -> CmdResult {

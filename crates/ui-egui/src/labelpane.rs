@@ -1898,7 +1898,7 @@ mod tests {
         h.get_by_role_and_label(Role::CheckBox, BOX).click();
         h.run();
         assert!(on(&h));
-        assert!(h.state().session.notices.iter().any(|n| n.text.contains("stack kept, but it does nothing")));
+        assert!(h.state().session.notices.iter().any(|n| n.text.contains("stacking is set, but it does nothing")));
         // The class chosen, not the Default.
         pick_class(&mut h, "Default", "Named");
         h.get_by_role_and_label(Role::CheckBox, BOX).click();

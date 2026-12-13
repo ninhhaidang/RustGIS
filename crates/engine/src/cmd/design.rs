@@ -2676,7 +2676,10 @@ fn contingent(s: &mut Session, p: &Json) -> CmdResult {
     let combos = p.get("combos").and_then(Json::as_array).ok_or("combos is required")?;
     // Refused rather than cut: a set missing combinations would reject valid edits.
     if combos.len() > MAX_COMBOS {
-        return Err(format!("contingent values hold at most {MAX_COMBOS} combinations, not {}", combos.len()));
+        return Err(format!(
+            "contingent values hold at most {MAX_COMBOS} combinations, not {}; splitting them into sets isn't the same, as an edit must satisfy every set, but a rule a condition can state (such as a range of values) can be a constraint attribute rule (data.attributeRule)",
+            combos.len()
+        ));
     }
     let combos: Vec<Vec<Value>> = combos
         .iter()
