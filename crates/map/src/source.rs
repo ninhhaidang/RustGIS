@@ -1688,10 +1688,11 @@ impl SourceLayer {
     }
 
     /// [`SourceLayer::visit_source`] for a legend's counts, which every drawing of the page reads
-    /// again: not a live service's, which a tool or an export may page through whole, and never
-    /// past the refusal of an incompatible schema.
+    /// again: not a live service's or database table's, which a tool or an export may page
+    /// through whole, and never past the refusal of an incompatible schema.
     pub fn count_source(&self) -> Option<Arc<dyn FeatureSource>> {
-        self.visit_source().filter(|h| !self.schema_refused && h.info().format != rustgis_data::source::arcgis::FORMAT)
+        let database = self.postgis.is_some() || self.mysql.is_some() || self.sqlserver.is_some();
+        self.visit_source().filter(|h| !self.schema_refused && !database && h.info().format != rustgis_data::source::arcgis::FORMAT)
     }
 
     /// A source that can provide all features in an extent a chunk at a time.
@@ -2856,7 +2857,7 @@ impl SourceLayer {
             let numbered =
                 [text, self.query.as_ref().map(|q| q.text.as_str())].into_iter().flatten().any(rustgis_data::query::reads_row_number);
             let renumbered = self.handle.as_ref().is_some_and(|h| h.numbers_rows() && narrowed(h));
-            let reread = self.handle.as_ref().is_some_and(|h| h.visits_chunks() || narrowed(h)) || numbered;
+            let reread = self.handle.as_ref().is_some_and(|h| h.walks_views() || narrowed(h)) || numbered;
             self.query = new;
             // Row numbering also needs a fresh window to verify its order or report a refusal.
             if reread {

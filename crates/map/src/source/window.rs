@@ -136,7 +136,7 @@ pub(super) fn read_mode(
         first.1.row_order_refused = !first.0.complete || (first.1.row_order.is_none() && !first.0.features.is_empty());
         return Ok(first);
     }
-    if first.0.complete || !source.visits_chunks() {
+    if first.0.complete || !source.walks_views() {
         return Ok(first);
     }
     drop(first);
@@ -161,10 +161,11 @@ pub(super) fn narrows(source: &dyn FeatureSource, query: &Query) -> Option<Appli
 }
 
 /// What a sampled view of `source` is walked with, keeping the matches: the parsed `query` and a
-/// dataset of its fields to hold each chunk. `None` when the source can't be read a chunk at a
-/// time, the query doesn't parse, or a spatial walk cannot number every matching row in the layer.
+/// dataset of its fields to hold each chunk. `None` when the source doesn't walk a view
+/// ([`FeatureSource::walks_views`]), the query doesn't parse, or a spatial walk cannot number
+/// every matching row in the layer.
 pub(super) fn walked(source: &dyn FeatureSource, query: &Query) -> Option<(Dataset, Expr)> {
-    if !source.visits_chunks() {
+    if !source.walks_views() {
         return None;
     }
     parsed_query(source, query).filter(|_| !rustgis_data::query::reads_row_number(&query.text))
@@ -588,6 +589,42 @@ mod tests {
         fn narrowed(&self, _: &Expr, _: &[Field]) -> Option<rustgis_data::source::Narrowed> {
             Some(rustgis_data::source::Narrowed { source: Box::new(Unwalked(points(|w| w == 1))), applied: self.applied })
         }
+    }
+
+    /// A source a whole read walks (a database's) but a view doesn't.
+    struct Loaded(Narrowing);
+    impl FeatureSource for Loaded {
+        fn info(&self) -> &rustgis_data::source::SourceInfo {
+            self.0.info()
+        }
+        fn read(&self, req: &Request) -> Result<Batch> {
+            self.0.read(req)
+        }
+        fn narrowed(&self, query: &Expr, fields: &[Field]) -> Option<rustgis_data::source::Narrowed> {
+            let n = self.0.narrowed(query, fields)?;
+            Some(rustgis_data::source::Narrowed {
+                source: Box::new(Loaded(Narrowing { whole: n.source, applied: n.applied })),
+                applied: n.applied,
+            })
+        }
+        fn visits_chunks(&self) -> bool {
+            true
+        }
+        fn walks_views(&self) -> bool {
+            false
+        }
+    }
+
+    /// A sampled view of a source that applies part of the query keeps its sample when the
+    /// source doesn't walk views, though it can be walked whole.
+    #[test]
+    fn a_source_that_doesnt_walk_views_keeps_its_sample() {
+        let query = Query { text: "week = 1".into(), fields: vec![Field::new("week", FieldType::Integer)], env: Default::default() };
+        let req = Request { extent: None, limit: 50, own: None };
+        let source = Loaded(Narrowing { whole: points(|_| true), applied: Applied::Part });
+        let (batch, cache) = read_mode(&source, &req, usize::MAX, &crate::Projection::WebMercator, 0, true, None, Some(&query)).unwrap();
+        assert_eq!((batch.matched, cache.filtered, cache.narrowed), (100, false, Some(Applied::Part)));
+        assert!(source.visits_chunks() && walked(&source, &query).is_none());
     }
 
     /// A view of a source that applies the query as it reads is a sample of the matches, counted,

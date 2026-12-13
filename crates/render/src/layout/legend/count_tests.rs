@@ -343,6 +343,23 @@ fn a_live_service_is_not_read_for_counts() {
     assert_eq!(passes.load(Ordering::Relaxed), 0);
 }
 
+/// So is a database table, which a tool or an export may walk whole too.
+#[test]
+fn a_database_table_is_not_read_for_counts() {
+    let mut map = classed(&VALUES);
+    let passes = in_place(&mut map.layers[0], FILE);
+    if let Some(source) = map.layers[0].source.as_mut() {
+        source.postgis = Some(rustgis_map::source::PostgisOrigin {
+            database: "postgres:host=db dbname=gis".into(),
+            table: "pts".into(),
+            family: None,
+            crs: None,
+        });
+    }
+    assert_eq!(counted(&mut map, false, false), ["pts", "a"]);
+    assert_eq!(passes.load(Ordering::Relaxed), 0);
+}
+
 #[test]
 fn a_streamed_layer_of_no_features_counts_none_in_every_class() {
     let mut map = classed(&[]);
