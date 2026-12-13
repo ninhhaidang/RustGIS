@@ -1285,8 +1285,14 @@ impl FeatureSource for MysqlSource {
     /// server that waits for RustGIS longer than its `net_write_timeout` (a visit that stalls),
     /// or that sends nothing for the client's read timeout (150 seconds, as a large table
     /// without a key or a view is numbered before its first row), ends the walk with an error,
-    /// never with rows left out.
+    /// never with rows left out. Cancel is looked at before the statement is sent, but not while
+    /// it waits for its first row: a Cancel pressed while the server numbers a table without a
+    /// key or a view waits for that row (up to the read timeout) before the statement is stopped.
     fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+        // First, before the client is taken: a walk cancelled before it starts sends nothing, and
+        // a Cancel neither waits for a reconnect nor lets go of a healthy client, as an error
+        // from inside the walk would.
+        crate::progress::check()?;
         let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
         let req = Request { extent, limit: usize::MAX, own: None };
         let mut out = Batch { complete: true, ..Batch::default() };
@@ -1723,6 +1729,14 @@ mod tests {
         assert!(read <= 1001 && handed <= 1001, "read {read} rows, handed on {handed}");
         // How soon the server stopped sending the rest: timed, which a busy machine varies.
         eprintln!("cancelled in {stopped:?}, whole in {whole:?}");
+        // Cancelled before it starts, a walk ends Cancelled even in an area with no rows, where a
+        // statement sent before Cancel is looked at would end without a row to look at it on.
+        let probe = Arc::new(crate::progress::tests::Counted { cancel: true.into(), ..Default::default() });
+        let before = {
+            let _progress = crate::progress::install(Some(probe));
+            big.visit_chunks(Some(Extent::new(100.0, 0.0, 110.0, 10.0)), 1 << 20, &mut |_| Ok(()))
+        };
+        assert!(matches!(before, Err(DataError::Cancelled)), "{before:?}");
         // The connection reads on.
         assert_eq!(open(&name).read(&Request { extent: None, limit: 250_000, own: None }).map(|b| b.features.len()).ok(), Some(5000));
     }
