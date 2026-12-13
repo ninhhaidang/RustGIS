@@ -1146,6 +1146,29 @@ pub(crate) fn line_stroke(st: &LineStroke, width: f32) -> Stroke {
     }
 }
 
+/// A line on the globe as the runs of it in front of the horizon, long edges bent along great
+/// circles.
+pub(crate) fn globe_line_runs(g: &Globe, part: &[Coord]) -> Vec<Vec<V3>> {
+    let h = g.horizon();
+    let mut runs: Vec<Vec<V3>> = Vec::new();
+    let mut prev: Option<V3> = None;
+    for v in Ctx::globe_vectors(g, part) {
+        let vis = v[2] > h;
+        match prev {
+            Some(p) if p[2] > h => {
+                if let Some(run) = runs.last_mut() {
+                    run.push(if vis { v } else { g.horizon_crossing(p, v) });
+                }
+            }
+            Some(p) if vis => runs.push(vec![g.horizon_crossing(p, v), v]),
+            None if vis => runs.push(vec![v]),
+            _ => {}
+        }
+        prev = Some(v);
+    }
+    runs
+}
+
 /// A polygon ring on the globe, as it is filled and as its labels read it. Hidden vertices
 /// are moved radially onto the horizon circle at their own bearing, so the hidden part of the
 /// ring runs along the limb in its true order and encloses no area; empty for a ring that is
@@ -1247,33 +1270,11 @@ impl Ctx<'_> {
 
     /// A line on the globe, broken where it goes behind the horizon.
     fn globe_line(&self, g: &Globe, pb: &mut PathBuilder, part: &[Coord]) {
-        let vs = Self::globe_vectors(g, part);
-        let h = g.horizon();
-        let mut prev: Option<V3> = None;
-        for v in vs {
-            let vis = v[2] > h;
-            match prev {
-                Some(p) if p[2] > h && vis => {
-                    let (x, y) = self.vpx(g, v);
-                    pb.line_to(x, y);
-                }
-                Some(p) if p[2] > h => {
-                    let (x, y) = self.vpx(g, g.horizon_crossing(p, v));
-                    pb.line_to(x, y);
-                }
-                Some(p) if vis => {
-                    let (x, y) = self.vpx(g, g.horizon_crossing(p, v));
-                    pb.move_to(x, y);
-                    let (x, y) = self.vpx(g, v);
-                    pb.line_to(x, y);
-                }
-                None if vis => {
-                    let (x, y) = self.vpx(g, v);
-                    pb.move_to(x, y);
-                }
-                _ => {}
+        for run in globe_line_runs(g, part) {
+            for (i, v) in run.iter().enumerate() {
+                let (x, y) = self.vpx(g, *v);
+                if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
             }
-            prev = Some(v);
         }
     }
 

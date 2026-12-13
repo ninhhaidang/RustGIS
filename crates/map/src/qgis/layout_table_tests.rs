@@ -152,7 +152,8 @@ fn a_table_comes_in_listing_its_layer() {
     let p = read(&project(&table(&[], &plain_children(""), &["170,10"])), &mut report);
     let (found, frame) = tables(&p);
     let [e] = found.as_slice() else { panic!("one table: {found:?}") };
-    let ElementKind::Table { frame: f, layer, rows, color, fields, text_size, header, sort, descending, selected_only } = &e.kind else {
+    let ElementKind::Table { frame: f, layer, rows, color, fields, text_size, header, sort, descending, selected_only, .. } = &e.kind
+    else {
         panic!("a table")
     };
     assert_eq!(Some(*f), frame);

@@ -46,6 +46,7 @@ fn inked(paper: Rgba, background: Option<Rgba>, under: impl FnOnce(&mut Layout),
             sort: None,
             descending: false,
             selected_only: false,
+            in_frame_only: false,
         },
     );
     layout.element_mut(id).unwrap().background = background.map(Background::filled);

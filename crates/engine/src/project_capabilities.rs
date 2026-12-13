@@ -510,6 +510,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-chart-percent", command_uses_chart_percent),
     ("layout-table-look", command_uses_table_look),
     ("layout-table-rows", command_uses_table_rows),
+    ("layout-table-in-frame", command_uses_table_in_frame),
     ("layout-colorbar-labels", command_uses_colorbar_labels),
     ("layout-north-arrow-font", command_uses_north_arrow_font),
     ("layout-scale-bar-font", command_uses_scale_bar_font),
@@ -2047,6 +2048,25 @@ fn command_uses_table_rows(id: &str, params: &Value) -> bool {
     }
 }
 
+fn tables_in_frame(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.table_uses_in_frame()
+}
+
+/// A layout command that lists only what a table's frame shows (#3409). Off needs nothing on a new
+/// table; a saved `layout.update` isn't told what it changes, so the key given requires it there.
+fn command_uses_table_in_frame(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" => {
+            params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("table"))
+                && params.get("inFrameOnly").and_then(crate::cmd::bool_value) == Some(true)
+        }
+        "layout.update" => params.get("inFrameOnly").is_some_and(|v| !v.is_null()),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"in_frame_only\""], tables_in_frame),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_table_in_frame)),
+        _ => false,
+    }
+}
+
 fn colorbars_with_labels(e: &rustgis_map::layout::Element) -> bool {
     e.kind.colorbar_uses_labels()
 }
@@ -3431,6 +3451,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(charts_percent), "layout-chart-percent"),
         (elements().any(tables_with_a_look), "layout-table-look"),
         (elements().any(tables_with_rows), "layout-table-rows"),
+        (elements().any(tables_in_frame), "layout-table-in-frame"),
         (elements().any(colorbars_with_labels), "layout-colorbar-labels"),
         (elements().any(north_arrows_with_font), "layout-north-arrow-font"),
         (elements().any(scale_bars_with_font), "layout-scale-bar-font"),
@@ -4862,6 +4883,7 @@ mod tests {
             (&["layout-chart-percent"], "layout.update", json!({"element": 1, "percent": true})),
             (&["layout-table-look"], "layout.update", json!({"element": 1, "header": false})),
             (&["layout-table-rows"], "layout.update", json!({"element": 1, "selectedOnly": true})),
+            (&["layout-table-in-frame"], "layout.update", json!({"element": 1, "inFrameOnly": true})),
             (&["layout-scale-bar-details"], "layout.update", json!({"element": 1, "subdivisions": 2})),
             (&["blank-paper"], "map.basemap", json!({"name": "blank", "color": "#112233"})),
             (&["blank-paper-white"], "map.basemap", json!({"name": "blank", "color": "#FFFFFF"})),

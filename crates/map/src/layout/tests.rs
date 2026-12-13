@@ -2429,7 +2429,7 @@ fn a_colorbars_label_size_and_decimals_out_of_range_are_counted() {
 fn a_table_lists_rows_sorted_and_selected() {
     let mut layer = crate::Layer::new(1, places());
     let order = |layer: &crate::Layer, sort: Option<&str>, descending, selected_only, limit| {
-        table_listing(layer, TableRows { sort, descending, selected_only }, &Env::default()).first(limit)
+        table_listing(layer, TableRows { sort, descending, selected_only, shown: None }, &Env::default()).first(limit)
     };
     assert_eq!(order(&layer, None, false, false, 3), [0, 1, 2]);
     assert_eq!(order(&layer, None, true, false, 20), [0, 1, 2, 3, 4, 5, 6], "no field to turn round");
@@ -2470,7 +2470,7 @@ fn a_table_and_a_chart_read_the_definition_query_on_the_page() {
         ..Env::default()
     };
     let rows = |layer: &crate::Layer, env: &Env, selected_only, sort| {
-        let listing = table_listing(layer, TableRows { sort, descending: false, selected_only }, env);
+        let listing = table_listing(layer, TableRows { sort, descending: false, selected_only, shown: None }, env);
         (listing.count(), listing.first(20))
     };
     let chart: ElementKind = serde_json::from_value(
@@ -2563,7 +2563,7 @@ fn a_tables_sort_of_mixed_values_does_not_depend_on_the_rows_order() {
                     want.reverse();
                 }
                 for limit in 1..=ordered.len() {
-                    let look = TableRows { sort: Some("v"), descending, selected_only: false };
+                    let look = TableRows { sort: Some("v"), descending, selected_only: false, shown: None };
                     let listed: Vec<Value> =
                         table_listing(&layer, look, &Env::default()).first(limit).into_iter().map(|row| values[row].clone()).collect();
                     assert_eq!(listed, want[..limit], "turn {turn} back {back} descending {descending}");
@@ -2588,7 +2588,7 @@ fn a_tables_first_rows_of_many_are_the_whole_sorts_first() {
             let n = layer.dataset.value(row, 0).as_f64().unwrap_or_default() as i64;
             (if descending { -n } else { n }, row)
         });
-        let look = TableRows { sort: Some("n"), descending, selected_only: false };
+        let look = TableRows { sort: Some("n"), descending, selected_only: false, shown: None };
         assert_eq!(table_listing(&layer, look, &Env::default()).first(500), whole[..500]);
     }
 }
@@ -2633,7 +2633,7 @@ fn a_tables_sort_looks_at_cancel_between_rows() {
     let mut layer = ten_thousand();
     layer.selection = (0..10_000).collect();
     for selected_only in [false, true] {
-        let look = TableRows { sort: Some("n"), descending: true, selected_only };
+        let look = TableRows { sort: Some("n"), descending: true, selected_only, shown: None };
         let (rows, looked) = cancelled_from(usize::MAX, || table_listing(&layer, look, &Env::default()).first(3));
         assert_eq!((rows, looked), (vec![9999, 9998, 9997], 3), "selected {selected_only}");
         let (rows, looked) = cancelled_from(1, || table_listing(&layer, look, &Env::default()).first(3));
@@ -2676,7 +2676,7 @@ fn a_tables_sort_of_text_keeps_the_comparators_order() {
             if descending { by_value.reverse() } else { by_value }.then(a.cmp(&b))
         });
         for limit in 1..=texts.len() {
-            let look = TableRows { sort: Some("v"), descending, selected_only: false };
+            let look = TableRows { sort: Some("v"), descending, selected_only: false, shown: None };
             assert_eq!(table_listing(&layer, look, &Env::default()).first(limit), want[..limit], "descending {descending} limit {limit}");
         }
     }

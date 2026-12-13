@@ -19,7 +19,9 @@ fn table_data<'a>(app: &'a RustGisApp, layout: &Layout, frame: u32, layer: &str)
 
 /// A table's rows, text size, header and order in the grid.
 pub(super) fn table_look(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
-    let ElementKind::Table { frame, layer, rows, text_size, header, sort, descending, selected_only, .. } = &e.kind else { return };
+    let ElementKind::Table { frame, layer, rows, text_size, header, sort, descending, selected_only, in_frame_only, .. } = &e.kind else {
+        return;
+    };
     let id = e.id;
     let drag_key = |field: &str| number_key(li, id, field);
     let input_label = ui.label(tl!("Rows"));
@@ -85,6 +87,13 @@ pub(super) fn table_look(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
     let hover = tl!("Only the layer's selected features");
     if ui.checkbox(&mut only, "").labelled_by(input_label.id).on_hover_text(hover).changed() {
         update(app, json!({"selectedOnly": only}));
+    }
+    ui.end_row();
+    let input_label = ui.label(tl!("In map frame only"));
+    let mut in_frame = *in_frame_only;
+    let hover = tl!("Only the features the table's map frame shows");
+    if ui.checkbox(&mut in_frame, "").labelled_by(input_label.id).on_hover_text(hover).changed() {
+        update(app, json!({"inFrameOnly": in_frame}));
     }
     ui.end_row();
 }

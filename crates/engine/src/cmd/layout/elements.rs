@@ -83,9 +83,9 @@ pub(in crate::cmd::layout) fn table_rows(p: &Value) -> Result<Option<usize>, Str
 }
 
 /// The keys only a table takes.
-pub(in crate::cmd::layout) const TABLE_ONLY_KEYS: [&str; 5] = ["fields", "header", "sort", "descending", "selectedOnly"];
+pub(in crate::cmd::layout) const TABLE_ONLY_KEYS: [&str; 6] = ["fields", "header", "sort", "descending", "selectedOnly", "inFrameOnly"];
 
-pub(in crate::cmd::layout) const ONLY_TABLE_LOOK: &str = "only tables take fields, header, sort, descending and selectedOnly";
+pub(in crate::cmd::layout) const ONLY_TABLE_LOOK: &str = "only tables take fields, header, sort, descending, selectedOnly and inFrameOnly";
 
 /// The field names a table is given as `"fields"`, when it's given (and not null): an error when
 /// it's not a list of names. [`table_columns`] reads them against its layer.
@@ -450,6 +450,9 @@ pub(in crate::cmd::layout) fn held_rows(p: &Value) -> Option<String> {
 /// a text; nothing of another element. With a definition query on the table's layer, the count
 /// reads it over every feature, once, on the command's thread and without a look at Cancel, as
 /// drawing the table does on every draw of the page.
+///
+/// Of a table listing only what its frame shows it says no rows: finding them projects the layer,
+/// which an export and a report do as they draw the page.
 pub(in crate::cmd::layout) fn say_table_cut(s: &mut Session, li: usize, id: u32) {
     let Some(l) = s.project.layouts.get(li) else { return };
     // The counts don't depend on the resolution: the box, its columns and its rows scale with it.
@@ -461,8 +464,8 @@ pub(in crate::cmd::layout) fn say_table_cut(s: &mut Session, li: usize, id: u32)
 }
 
 /// What a table is given that changes what its box holds or the rows it lists, or shows it.
-pub(in crate::cmd::layout) const TABLE_FIT_KEYS: [&str; 11] =
-    ["w", "h", "rows", "fields", "textSize", "header", "sort", "descending", "selectedOnly", "layer", "visible"];
+pub(in crate::cmd::layout) const TABLE_FIT_KEYS: [&str; 12] =
+    ["w", "h", "rows", "fields", "textSize", "header", "sort", "descending", "selectedOnly", "inFrameOnly", "layer", "visible"];
 
 /// Says what [`held_to_limits`] found, in one notice for the command `title`.
 pub(in crate::cmd::layout) fn say_held(s: &mut Session, title: &str, held: Vec<String>) {
@@ -841,7 +844,20 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             };
             let descending = table_switch(p, "descending")?.unwrap_or(false);
             let selected_only = table_switch(p, "selectedOnly")?.unwrap_or(false);
-            let k = ElementKind::Table { frame, layer, rows, color: ink, fields, text_size, header, sort, descending, selected_only };
+            let in_frame_only = table_switch(p, "inFrameOnly")?.unwrap_or(false);
+            let k = ElementKind::Table {
+                frame,
+                layer,
+                rows,
+                color: ink,
+                fields,
+                text_size,
+                header,
+                sort,
+                descending,
+                selected_only,
+                in_frame_only,
+            };
             ("Table Frame", place(p, l, (15.0, ph * 0.6, pw * 0.5, ph * 0.35))?, k)
         }
         "chart" => {
@@ -1674,6 +1690,7 @@ const ADD_TABLE_KEYS: &[&str] = &[
     "sort",
     "descending",
     "selectedOnly",
+    "inFrameOnly",
 ];
 
 /// Keys read by `layout.addElement` for a chart (#3074).

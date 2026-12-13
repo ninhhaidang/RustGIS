@@ -11709,3 +11709,173 @@ fn a_clock_printed_in_utc_for_want_of_a_time_zone_is_said() {
     assert_eq!(utc.len(), 1, "{utc:?}");
     assert!(said(&framed, std::slice::from_mut(&mut map), false).is_empty());
 }
+
+/// What a frame shows of a layer: shapes reaching into its box, turned with the map, that its
+/// filters draw, whether or not the layer is on (#3409).
+#[test]
+fn a_frame_shows_the_features_reaching_into_its_box() {
+    use rustgis_data::{Dataset, Geometry};
+    // `push` takes any shape: one layer, whatever its type says, holds a row of each kind tried.
+    let mut ds = Dataset::new("shapes", GeometryType::Polygon, vec![]);
+    let at = |x: f64, y: f64| Coord::new(x, y);
+    let square = |d: f64| vec![at(-d, -d), at(d, -d), at(d, d), at(-d, d), at(-d, -d)];
+    for g in [
+        Some(Geometry::Point(at(0.0, 0.0))),
+        Some(Geometry::Point(at(60.0, 0.0))),
+        // Crosses the frame with no corner in it.
+        Some(Geometry::Line(vec![vec![at(-60.0, 0.0), at(60.0, 0.0)]])),
+        // Holds the whole frame.
+        Some(Geometry::Polygon(vec![vec![square(50.0)]])),
+        None,
+    ] {
+        ds.push(g, vec![]);
+    }
+    let mut layer = rustgis_map::Layer::new(1, ds);
+    let map = Map::new("m");
+    let camera = frame_camera(&map, at(0.0, 0.0), 10_000_000.0, 0.0, 0.0);
+    let shown = |layer: &rustgis_map::Layer, map: &Map, camera: &rustgis_map::Camera| {
+        rows_in_frame(map, layer, camera, (400.0, 400.0), &Default::default(), &Env::default())
+    };
+    assert_eq!(shown(&layer, &map, &camera), [true, false, true, true, false]);
+    layer.visible = false;
+    assert_eq!(shown(&layer, &map, &camera), [true, false, true, true, false], "a layer turned off");
+    layer.definition_query = Some("1 = 0".into());
+    assert_eq!(shown(&layer, &map, &camera), [false; 5]);
+}
+
+/// A turned frame's box is turned too: a place in the north-up box around it, not in it, is out.
+#[test]
+fn a_turned_frame_shows_what_its_turned_box_holds() {
+    use rustgis_data::{Dataset, Geometry};
+    let map = Map::new("m");
+    let straight = frame_camera(&map, Coord::new(0.0, 0.0), 10_000_000.0, 0.0, 0.0);
+    let turned = frame_camera(&map, Coord::new(0.0, 0.0), 10_000_000.0, 45.0, 0.0);
+    // Near the straight frame's corner: past the turned frame's side.
+    let corner = map.to_lonlat(straight.to_map(390.0, 10.0, 400.0, 400.0)).unwrap();
+    let mut ds = Dataset::new("p", GeometryType::Point, vec![]);
+    ds.push(Some(Geometry::Point(corner)), vec![]);
+    let layer = rustgis_map::Layer::new(1, ds);
+    let shown = |camera| rows_in_frame(&map, &layer, camera, (400.0, 400.0), &Default::default(), &Env::default());
+    assert_eq!((shown(&straight), shown(&turned)), (vec![true], vec![false]));
+}
+
+/// Only what a tilted, round or globe frame draws: nothing over the horizon or in a circle's
+/// corner, and a polygon holding the frame's middle whatever its corners (#3409).
+#[test]
+fn a_shaped_tilted_or_globe_frame_shows_what_it_draws() {
+    use rustgis_data::{Dataset, Geometry};
+    use rustgis_map::layout::FrameShape;
+    let at = |x: f64, y: f64| Coord::new(x, y);
+    // `push` takes any shape, so points go in too, whatever the layer's type says.
+    let of = |geometry: Vec<Geometry>| {
+        let mut ds = Dataset::new("g", GeometryType::Polygon, vec![]);
+        for g in geometry {
+            ds.push(Some(g), vec![]);
+        }
+        rustgis_map::Layer::new(1, ds)
+    };
+    let shown = |map: &Map, layer: &rustgis_map::Layer, camera: &rustgis_map::Camera, shape: &FrameShape| {
+        rows_in_frame(map, layer, camera, (400.0, 400.0), shape, &Env::default())
+    };
+    let flat = Map::new("m");
+    // A circle leaves its box's corners out.
+    let straight = frame_camera(&flat, at(0.0, 0.0), 10_000_000.0, 0.0, 0.0);
+    let corner = flat.to_lonlat(straight.to_map(10.0, 10.0, 400.0, 400.0)).unwrap();
+    let points = of(vec![Geometry::Point(corner), Geometry::Point(at(0.0, 0.0))]);
+    assert_eq!(shown(&flat, &points, &straight, &FrameShape::Rectangle), [true, true]);
+    assert_eq!(shown(&flat, &points, &straight, &FrameShape::Circle), [false, true]);
+    // Past a steeply tilted camera's reach is sky: 30 degrees ahead at this scale.
+    let tilted = frame_camera(&flat, at(0.0, 0.0), 100_000.0, 0.0, 80.0);
+    assert!(tilted.sky_y(400.0).is_some());
+    let far = of(vec![Geometry::Point(at(0.0, 30.0)), Geometry::Point(at(0.0, 0.0))]);
+    assert_eq!(shown(&flat, &far, &tilted, &FrameShape::Rectangle), [false, true]);
+    // A circle in a wide box is the round one in its middle, as it is drawn.
+    let beside = flat.to_lonlat(straight.to_map(100.0, 200.0, 800.0, 400.0)).unwrap();
+    let wide = of(vec![Geometry::Point(beside), Geometry::Point(at(0.0, 0.0))]);
+    let in_wide = rows_in_frame(&flat, &wide, &straight, (800.0, 400.0), &FrameShape::Circle, &Env::default());
+    assert_eq!(in_wide, [false, true]);
+    // A triangle whose tip is over the sky is cut at the sky line, not bent down to it.
+    let sky = tilted.sky_y(400.0).unwrap();
+    let under = flat.to_lonlat(tilted.to_map(200.0 - sky / 4.0, sky + 5.0, 400.0, 400.0)).unwrap();
+    let triangle = FrameShape::Polygon(vec![(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+    assert_eq!(shown(&flat, &of(vec![Geometry::Point(under)]), &tilted, &triangle), [true]);
+    // On a globe, a polygon over the view with every corner behind the horizon.
+    let mut globe = Map::new("g");
+    globe.projection = rustgis_map::Projection::Globe;
+    let near = frame_camera(&globe, at(0.0, 0.0), 1_000_000.0, 0.0, 0.0);
+    let huge = vec![at(-80.0, -80.0), at(80.0, -80.0), at(80.0, 80.0), at(-80.0, 80.0), at(-80.0, -80.0)];
+    let layer = of(vec![Geometry::Polygon(vec![vec![huge]])]);
+    assert_eq!(shown(&globe, &layer, &near, &FrameShape::Rectangle), [true]);
+}
+
+/// The threaded path runs only on a computer with more than one core: the thread setting never goes
+/// above them.
+#[test]
+fn the_rows_in_frame_keep_their_order_across_threads() {
+    use rustgis_data::{Dataset, Geometry};
+    let map = Map::new("m");
+    let camera = frame_camera(&map, Coord::new(0.0, 0.0), 10_000_000.0, 0.0, 0.0);
+    // Several blocks of rows, every third one at the centre and the rest far off the frame.
+    let mut ds = Dataset::new("g", GeometryType::Point, vec![]);
+    for row in 0..60_000 {
+        ds.push(Some(Geometry::Point(Coord::new(if row % 3 == 0 { 0.0 } else { 90.0 }, 0.0))), vec![]);
+    }
+    let layer = rustgis_map::Layer::new(1, ds);
+    let shown = rows_in_frame(&map, &layer, &camera, (400.0, 400.0), &rustgis_map::layout::FrameShape::Rectangle, &Env::default());
+    assert_eq!(shown, (0..60_000).map(|row| row % 3 == 0).collect::<Vec<_>>());
+}
+
+#[test]
+fn little_work_or_a_huge_row_is_placed_on_one_thread() {
+    assert_eq!(threads_for(10, 10, 8, false), 1, "little work");
+    assert_eq!(threads_for(usize::MAX, usize::MAX, 8, false), 1, "a row no second thread has room for");
+    assert_eq!(threads_for(usize::MAX, 1, 8, true), 1, "a globe");
+}
+
+#[test]
+fn a_line_through_a_frames_corners_reaches_into_it() {
+    use rustgis_data::Geometry;
+    let at = |x: f64, y: f64| Coord::new(x, y);
+    let square = [at(0.0, 0.0), at(400.0, 0.0), at(400.0, 400.0), at(0.0, 400.0)];
+    let line = |a: Coord, b: Coord| Geometry::Line(vec![vec![a, b]]);
+    assert!(reaches(&line(at(-10.0, -10.0), at(410.0, 410.0)), &square), "corner to corner");
+    assert!(reaches(&line(at(-10.0, 0.0), at(410.0, 0.0)), &square), "along an edge");
+    assert!(!reaches(&line(at(500.0, 0.0), at(600.0, 0.0)), &square), "further along the edge's line");
+    assert!(!reaches(&line(at(-10.0, 10.0), at(10.0, -10.0 - 1.0)), &square), "past a corner");
+}
+
+#[test]
+fn a_line_running_behind_the_globe_is_shown_up_to_the_horizon() {
+    use rustgis_data::{Dataset, Geometry};
+    let mut globe = Map::new("g");
+    globe.projection = rustgis_map::Projection::Globe;
+    let camera = frame_camera(&globe, Coord::new(0.0, 0.0), 1_000_000.0, 0.0, 0.0);
+    let mut ds = Dataset::new("g", GeometryType::Polyline, vec![]);
+    // Across the frame to behind the horizon, and round the back of the globe.
+    for (from, to) in [(30.0, -120.0), (120.0, -120.0)] {
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(from, 0.0), Coord::new(to, 0.0)]])), vec![]);
+    }
+    let layer = rustgis_map::Layer::new(1, ds);
+    let shown = rows_in_frame(&globe, &layer, &camera, (400.0, 400.0), &rustgis_map::layout::FrameShape::Rectangle, &Env::default());
+    assert_eq!(shown, [true, false]);
+}
+
+/// A vertex behind a tilted camera has no place on the screen: the frame's outline is taken to
+/// the ground instead.
+#[test]
+fn a_tilted_frame_takes_a_line_running_behind_its_camera_where_it_lies() {
+    use rustgis_data::{Dataset, Geometry};
+    let map = Map::new("m");
+    let camera = frame_camera(&map, Coord::new(0.0, 0.0), 10_000_000.0, 0.0, 60.0);
+    // Mercator places, `x` and `y` points of the ground at the centre from it.
+    let res = (camera.to_map(201.0, 200.0, 400.0, 400.0).x - camera.center.x).abs();
+    let at = |x: f64, y: f64| map.to_lonlat(Coord::new(camera.center.x + x * res, camera.center.y + y * res)).unwrap();
+    let mut ds = Dataset::new("g", GeometryType::Polyline, vec![]);
+    // One passing behind the frame, and one running from its middle to far behind the camera.
+    for [from, to] in [[at(-900.0, 250.0), at(1200.0, -1200.0)], [at(0.0, 0.0), at(0.0, -5000.0)]] {
+        ds.push(Some(Geometry::Line(vec![vec![from, to]])), vec![]);
+    }
+    let layer = rustgis_map::Layer::new(1, ds);
+    let shown = rows_in_frame(&map, &layer, &camera, (400.0, 400.0), &rustgis_map::layout::FrameShape::Rectangle, &Env::default());
+    assert_eq!(shown, [false, true]);
+}

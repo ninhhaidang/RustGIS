@@ -1276,15 +1276,40 @@ fn draw_page(
                 }
                 None => draw_picture_box(&mut pm, r, source.as_deref(), ppp),
             },
-            ElementKind::Table { frame: f, layer, rows, color, fields, text_size, header, sort, descending, selected_only } => {
+            ElementKind::Table {
+                frame: f,
+                layer,
+                rows,
+                color,
+                fields,
+                text_size,
+                header,
+                sort,
+                descending,
+                selected_only,
+                in_frame_only,
+            } => {
                 // Its rows are read at the frame's scale and on this page, as the frame draws them.
-                let shown = frame(*f).and_then(|&(_, mi, cam, _, _)| {
+                let shown = frame(*f).and_then(|&(_, mi, cam, fw, fh)| {
                     let m = maps.get(mi)?;
-                    Some((m.layer_by_name(layer)?, frame_style_env(m, &cam, env)))
+                    let shown = m.layer_by_name(layer)?;
+                    let on_frame = frame_style_env(m, &cam, env);
+                    let in_frame = match layout.element(*f).map(|e| &e.kind) {
+                        Some(ElementKind::MapFrame { shape, .. }) if *in_frame_only => {
+                            Some(rows_in_frame(m, shown, &cam, (fw, fh), shape, &on_frame))
+                        }
+                        _ => None,
+                    };
+                    Some((shown, on_frame, in_frame))
                 });
                 match shown {
-                    Some((shown, on_frame)) => {
-                        let listed = TableRows { sort: sort.as_deref(), descending: *descending, selected_only: *selected_only };
+                    Some((shown, on_frame, in_frame)) => {
+                        let listed = TableRows {
+                            sort: sort.as_deref(),
+                            descending: *descending,
+                            selected_only: *selected_only,
+                            shown: in_frame.as_deref(),
+                        };
                         let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header, listed };
                         table(&mut pm, r, (shown, &on_frame), look, *color, ppp)
                     }

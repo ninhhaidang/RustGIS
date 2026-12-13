@@ -1,8 +1,10 @@
 //! The attribute table element.
 
 use super::*;
+use rustgis_data::Geometry;
+use rustgis_data::geometry::{polygon_contains, ring_contains};
 use rustgis_data::query::Env;
-use rustgis_map::layout::{TABLE_COLUMN_PT, TABLE_TEXT_PT, TableRows, table_listing};
+use rustgis_map::layout::{FrameShape, TABLE_COLUMN_PT, TABLE_TEXT_PT, TableRows, table_listing};
 
 /// How a table is laid out: the rows and fields it shows, its text and whether it is headed.
 #[derive(Clone, Copy)]
@@ -92,23 +94,25 @@ impl TableCut {
 pub fn tables_cut(layout: &Layout, maps: &[Map], dpi: f64) -> Vec<TableCut> {
     // Where the page draws each table (#3925).
     let layout = &*super::anchored_page(layout, maps);
-    layout.elements.iter().filter_map(|e| cut_of(layout, e, maps, dpi)).collect()
+    layout.elements.iter().filter_map(|e| cut_of(layout, e, maps, dpi, true)).collect()
 }
 
 /// [`tables_cut`] of the element `id` alone, reading no other table's layer: what a change to one
-/// table says.
+/// table says. It places no feature: the rows of a table listing only what its frame shows are
+/// counted by [`tables_cut`], where the page is drawn, so a command never waits on them (#3409).
 pub fn table_cut(layout: &Layout, id: u32, maps: &[Map], dpi: f64) -> Option<TableCut> {
     let layout = &*super::anchored_page(layout, maps);
-    cut_of(layout, layout.element(id)?, maps, dpi)
+    cut_of(layout, layout.element(id)?, maps, dpi, false)
 }
 
 /// What [`tables_cut`] says of the element `e` of `layout`; none when it isn't a table or has
-/// nothing to say.
-fn cut_of(layout: &Layout, e: &rustgis_map::layout::Element, maps: &[Map], dpi: f64) -> Option<TableCut> {
+/// nothing to say. Unless `place`, the rows of one listing what its frame shows go uncounted.
+fn cut_of(layout: &Layout, e: &rustgis_map::layout::Element, maps: &[Map], dpi: f64, place: bool) -> Option<TableCut> {
     if !e.visible || !on_page(layout, e) {
         return None;
     }
-    let ElementKind::Table { frame, layer, rows, fields, text_size, header, sort, descending, selected_only, .. } = &e.kind else {
+    let ElementKind::Table { frame, layer, rows, fields, text_size, header, sort, descending, selected_only, in_frame_only, .. } = &e.kind
+    else {
         return None;
     };
     let k = page_geometry(layout, dpi).2;
@@ -118,9 +122,18 @@ fn cut_of(layout: &Layout, e: &rustgis_map::layout::Element, maps: &[Map], dpi: 
     let ds = &shown.dataset;
     // At least a pixel each way, as the page draws it.
     let r = Rect::from_xywh((e.x * k) as f32, (e.y * k) as f32, ((e.w * k) as f32).max(1.0), ((e.h * k) as f32).max(1.0))?;
-    let listed = TableRows { sort: sort.as_deref(), descending: *descending, selected_only: *selected_only };
+    let unplaced = *in_frame_only && !place;
+    let in_frame = if *in_frame_only && place {
+        let f = layout.element(*frame)?;
+        let ElementKind::MapFrame { center, scale, bearing, pitch, shape, .. } = &f.kind else { return None };
+        let camera = frame_camera(map, *center, *scale, *bearing, *pitch);
+        Some(rows_in_frame(map, shown, &camera, (f.w * PT_PER_MM, f.h * PT_PER_MM), shape, &env))
+    } else {
+        None
+    };
+    let listed = TableRows { sort: sort.as_deref(), descending: *descending, selected_only: *selected_only, shown: in_frame.as_deref() };
     let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header, listed };
-    let listable = table_listing(shown, listed, &env).count();
+    let listable = if unplaced { 0 } else { table_listing(shown, listed, &env).count() };
     let fit = table_fit(r, look, ds.fields.len(), listable, ppp);
     let asked = asked_columns(look, ds.fields.len());
     let shown_rows = (fit.rows, (*rows).min(listable));
@@ -137,6 +150,160 @@ fn cut_of(layout: &Layout, e: &rustgis_map::layout::Element, maps: &[Map], dpi: 
 fn named(t: &TableCut) -> String {
     let layout = t.layout.as_ref().map(|l| format!(" in \"{}\"", notice_cut(l))).unwrap_or_default();
     format!("\"{}\" ({}){layout}", notice_cut(&t.name), t.id)
+}
+
+/// The features of `layer` a map frame `w` by `h` points, shaped `shape`, looking at `map` through
+/// `camera` shows, a flag per row: those its filters draw at the frame's scale (`env`) whose shape
+/// reaches into the frame's, whether or not the layer is turned on. A frame shaped by a layer's
+/// polygons counts its box. It looks at Cancel between blocks of rows and counts no progress: it
+/// is part of drawing a page, and an export counts its pages.
+// shortcut: every drawn row is projected on each call, as drawing the map frame projects it; a box
+// test in the layer's own coordinates first, if tables of very large layers prove slow.
+pub(super) fn rows_in_frame(
+    map: &Map,
+    layer: &rustgis_map::Layer,
+    camera: &rustgis_map::Camera,
+    (w, h): (f64, f64),
+    shape: &FrameShape,
+    env: &Env,
+) -> Vec<bool> {
+    let rows = layer.drawn_rows_with(map.ground_res_at(camera) / rustgis_geom::PIXEL_M, env);
+    let ds = &layer.dataset;
+    let flat = map.flat();
+    let globe = map.projection.is_globe().then(|| rustgis_map::globe::Globe::new(camera, w, h));
+    // Each places the layer its own way, as drawing does: a globe by longitude and latitude, a flat
+    // map by its own system.
+    let to_lonlat = globe.as_ref().and_then(|_| ds.lonlat_conversion().ok());
+    let held = if globe.is_none() { flat.held(ds.coord_crs()).ok() } else { None };
+    // A tilted frame draws nothing over its horizon.
+    let sky = if globe.is_some() { 0.0 } else { camera.sky_y(h).unwrap_or(0.0) };
+    // A circle is the round one in the middle of its box, as it is drawn.
+    let (bw, bh) = if matches!(shape, FrameShape::Circle) { (w.min(h), w.min(h)) } else { (w, h) };
+    let boxed: Vec<Coord> =
+        shape.outline().into_iter().map(|(x, y)| Coord::new((w - bw) / 2.0 + x * bw, (h - bh) / 2.0 + y * bh)).collect();
+    let outline = below(&boxed, sky);
+    // The frame's middle in the layer's own coordinates: a polygon holding it is shown, even with
+    // corners the map can't place (behind the globe, past a projection's area of use).
+    let middle = map
+        .to_lonlat(camera.center)
+        .filter(|_| ring_contains(&outline, Coord::new(w / 2.0, h / 2.0)))
+        .and_then(|c| rustgis_data::raster::Crs::LonLat.to(ds.coord_crs()).ok()?.point(c));
+    // A flat map's features are met on its ground, the frame's outline taken there: a tilted view
+    // has no screen place for a vertex behind its camera.
+    let ground: Vec<Coord> = match &globe {
+        Some(_) => Vec::new(),
+        None => outline.iter().map(|p| camera.to_map(p.x, p.y, w, h)).collect(),
+    };
+    // A stopped draw is thrown away and a cancelled export refuses its page. Both are asked of
+    // this thread, so what they watch is handed to the others.
+    let (flag, probe) = (crate::cancel::current(), rustgis_data::progress::current());
+    let stopped =
+        || flag.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) || probe.as_ref().is_some_and(|p| p.cancelled());
+    let shows = |row: usize| {
+        ds.features.geometry(row).is_some_and(|g| {
+            let holds_middle = |p| matches!(g, Geometry::Polygon(polys) if polys.iter().any(|r| polygon_contains(r, p)));
+            middle.is_some_and(holds_middle)
+                || match &globe {
+                    Some(globe) => to_lonlat.as_ref().is_some_and(|to| reaches(&on_globe(globe, &to.geometry(g)), &outline)),
+                    None => held.as_ref().is_some_and(|held| reaches(&held.geometry(g).0, &ground)),
+                }
+        })
+    };
+    let blocks: Vec<&[bool]> = rows.chunks(ROW_BLOCK).collect();
+    let numbered: Vec<usize> = (0..blocks.len()).collect();
+    let block = |n: usize| -> Vec<bool> {
+        let drawn = blocks.get(n).copied().unwrap_or_default();
+        if stopped() {
+            return vec![false; drawn.len()];
+        }
+        drawn.iter().enumerate().map(|(i, &keep)| keep && shows(n * ROW_BLOCK + i)).collect()
+    };
+    let drawn = rows.iter().enumerate().filter(|(_, keep)| **keep).filter_map(|(row, _)| ds.features.geometry(row));
+    let (total, biggest) = drawn
+        .fold((0usize, 0usize), |(t, b), g| (t.saturating_add(rustgis_map::lod::vertices(g)), b.max(rustgis_map::lod::row_scratch(g))));
+    let seen = crate::tile_mesh::parallel_on(&numbered, threads_for(total, biggest, blocks.len(), globe.is_some()), |&n| block(n));
+    // A block whose thread caught a panic is read again here, where it is not swallowed: its rows
+    // never leave the table without a word.
+    seen.into_iter().enumerate().flat_map(|(n, shown)| shown.unwrap_or_else(|| block(n))).collect()
+}
+
+/// What of the ring `outline` lies at `top` or under it: cut there, its edges keep their slope.
+fn below(outline: &[Coord], top: f64) -> Vec<Coord> {
+    let mut kept = Vec::with_capacity(outline.len() + 2);
+    for (a, b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+        if a.y >= top {
+            kept.push(*a);
+        }
+        if (a.y >= top) != (b.y >= top) {
+            kept.push(Coord::new(a.x + (b.x - a.x) * (top - a.y) / (b.y - a.y), top));
+        }
+    }
+    kept
+}
+
+/// The rows [`rows_in_frame`] hands a thread at a time, and between which it looks at Cancel.
+const ROW_BLOCK: usize = 4096;
+
+/// The threads to place rows of `total` vertices on, the biggest row taking `biggest` bytes
+/// ([`rustgis_map::lod::row_scratch`]), by [`rustgis_map::lod::threads_for`]: one for little work,
+/// else no more than there are `blocks` and than [`rustgis_data::memory::thread_scratch`] holds,
+/// each thread placing the biggest row. One on a globe, which cuts a long edge into many, so a
+/// row's vertices don't say what placing it takes.
+pub(super) fn threads_for(total: usize, biggest: usize, blocks: usize, globe: bool) -> usize {
+    if globe {
+        return 1;
+    }
+    let most = rustgis_data::threads::for_items(blocks);
+    rustgis_map::lod::threads_for(total, biggest, most, rustgis_data::memory::thread_scratch())
+}
+
+/// `g`, in longitude/latitude, as `globe` draws it, in its points: what is behind the horizon
+/// cut from a line and laid along the limb of a ring.
+fn on_globe(globe: &rustgis_map::globe::Globe, g: &Geometry) -> Geometry {
+    let on_screen = |run: Vec<[f64; 3]>| run.into_iter().map(|v| globe.project(v)).map(|(x, y)| Coord::new(x, y)).collect();
+    match g {
+        Geometry::Line(parts) => Geometry::Line(parts.iter().flat_map(|part| crate::globe_line_runs(globe, part)).map(on_screen).collect()),
+        Geometry::Polygon(polys) => Geometry::Polygon(
+            polys.iter().map(|rings| rings.iter().map(|ring| on_screen(crate::globe_ring_vectors(globe, ring))).collect()).collect(),
+        ),
+        points => points.map_coords(&|c| globe.forward(c).map_or(Coord::new(f64::NAN, f64::NAN), |(x, y)| Coord::new(x, y))),
+    }
+}
+
+/// Whether `g` reaches into the ring `outline`, both in a frame's points or both on its map. A vertex that is no
+/// number isn't drawn: a line breaks there and a ring closes over it.
+pub(super) fn reaches(g: &Geometry, outline: &[Coord]) -> bool {
+    let inside = |p: &Coord| p.is_finite() && ring_contains(outline, *p);
+    let side = |a: Coord, b: Coord, p: Coord| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    // Each edge's ends on both sides of the other's line, or on it: a crossing, a corner passed
+    // through or a run along an edge. The boxes tell apart two pieces of one line.
+    let span = |a: f64, b: f64, c: f64, d: f64| a.min(b) <= c.max(d) && c.min(d) <= a.max(b);
+    let crosses = |a: Coord, b: Coord| {
+        outline.iter().zip(outline.iter().cycle().skip(1)).any(|(&c, &d)| {
+            side(a, b, c) * side(a, b, d) <= 0.0
+                && side(c, d, a) * side(c, d, b) <= 0.0
+                && span(a.x, b.x, c.x, d.x)
+                && span(a.y, b.y, c.y, d.y)
+        })
+    };
+    let path = |run: &[Coord]| run.iter().any(inside) || run.iter().zip(run.iter().skip(1)).any(|(&a, &b)| crosses(a, b));
+    match g {
+        Geometry::Point(p) => inside(p),
+        Geometry::MultiPoint(points) => points.iter().any(inside),
+        Geometry::Line(parts) => parts.iter().any(|part| part.split(|p| !p.is_finite()).any(path)),
+        Geometry::Polygon(polys) => polys.iter().any(|rings| {
+            let rings: Vec<Vec<Coord>> = rings
+                .iter()
+                .map(|ring| {
+                    let mut ring: Vec<Coord> = ring.iter().copied().filter(|p| p.is_finite()).collect();
+                    ring.extend(ring.first().copied());
+                    ring
+                })
+                .collect();
+            // Its outline reaches in, or it holds the whole frame.
+            rings.iter().any(|ring| path(ring)) || outline.first().is_some_and(|p| polygon_contains(&rings, *p))
+        }),
+    }
 }
 
 /// The first ten of `tables`, each as `said` says it, and how many more.

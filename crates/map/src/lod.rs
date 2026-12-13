@@ -262,7 +262,7 @@ pub fn threads_for(total: usize, biggest: usize, most: usize, scratch: usize) ->
 
 /// What building a level's copy of `g` takes before the row is counted in the budget: its
 /// vertices ([`SCRATCH_PER_VERTEX`]) and its parts, empty ones too ([`SCRATCH_PER_PART`]).
-fn row_scratch(g: &Geometry) -> usize {
+pub fn row_scratch(g: &Geometry) -> usize {
     let parts = match g {
         Geometry::Point(_) | Geometry::MultiPoint(_) => 1,
         Geometry::Line(parts) => parts.len(),

@@ -667,7 +667,8 @@ fn a_sort_or_a_row_switch_of_the_wrong_kind_is_refused() {
 fn only_tables_take_a_sort_and_selected_rows() {
     let (mut s, _) = tabled();
     let other = s.run("layout.addElement", &json!({"kind": "legend"})).unwrap()["element"].clone();
-    for (key, value) in [("sort", json!("NAME")), ("descending", json!(true)), ("selectedOnly", json!(true))] {
+    for (key, value) in [("sort", json!("NAME")), ("descending", json!(true)), ("selectedOnly", json!(true)), ("inFrameOnly", json!(true))]
+    {
         let mut add = json!({"kind": "legend"});
         add[key] = value.clone();
         refused(&mut s, "layout.addElement", add, "only tables take");
@@ -814,4 +815,66 @@ fn a_lost_sort_field_is_said_by_changes_exports_and_reports() {
     assert!(unsorted_said(&mut s, "layout.update", json!({"element": id, "sort": "f1"})).is_empty());
     assert!(unsorted_said(&mut s, "layout.update", json!({"element": other, "sort": null})).is_empty());
     assert!(export(&mut s, "png").is_empty());
+}
+
+/// "In map frame only" lists what the table's frame shows, and nothing else (#3409).
+#[test]
+fn a_table_lists_only_what_its_map_frame_shows() {
+    let (mut s, id) = tabled();
+    let layer = s.map().layer_by_name("Countries").unwrap();
+    let all = layer.dataset.features.len();
+    let frame = table(&s, id)["frame"].as_u64().unwrap();
+    // Over western Europe at a scale that leaves most of the world outside the frame.
+    update(&mut s, frame, json!({"center": [2.0, 47.0], "scale": 20_000_000})).unwrap();
+    update(&mut s, id, json!({"rows": 1000, "inFrameOnly": true})).unwrap();
+    assert_eq!(table(&s, id)["in_frame_only"], json!(true));
+    let listed = |s: &Session| {
+        let cut = rustgis_render::layout::tables_cut(&s.project.layouts[0], &s.project.maps, 300.0);
+        cut.iter().find(|t| u64::from(t.id) == id).unwrap().rows.1
+    };
+    let seen = listed(&s);
+    assert!(seen > 0 && seen < all / 2, "{seen} of {all}");
+    // With "selected only" too, the selected features the frame shows: France and not Japan.
+    let ds = &s.map().layer_by_name("Countries").unwrap().dataset;
+    let name = ds.fields.iter().position(|f| f.name.eq_ignore_ascii_case("name")).unwrap();
+    let rows: Vec<usize> = (0..all).filter(|row| ["France", "Japan"].contains(&ds.value(*row, name).to_string().as_str())).collect();
+    assert_eq!(rows.len(), 2);
+    select(&mut s, "Countries", &rows);
+    update(&mut s, id, json!({"selectedOnly": true})).unwrap();
+    assert_eq!(listed(&s), 1);
+    update(&mut s, id, json!({"selectedOnly": false})).unwrap();
+    update(&mut s, id, json!({"inFrameOnly": false})).unwrap();
+    assert!(table(&s, id).get("in_frame_only").is_none());
+    assert_eq!(listed(&s), all);
+    for (value, said) in [(json!("some"), "inFrameOnly must be"), (json!([]), "inFrameOnly must be")] {
+        refused(&mut s, "layout.update", json!({"element": id, "inFrameOnly": value}), said);
+    }
+}
+
+/// The rows a frame shows are found by projecting the layer, so no command waits to count them:
+/// the export says what the box leaves out (#3409).
+#[test]
+fn an_in_frame_tables_rows_are_counted_at_export_not_by_the_command() {
+    let (mut s, id) = tabled();
+    let mark = s.notice_mark();
+    update(&mut s, id, json!({"rows": 1000, "inFrameOnly": true})).unwrap();
+    // What a notice says its box shows, before its advice.
+    let rows =
+        |said: &str| said.split_once("box shows ").is_some_and(|(_, shown)| shown.split(';').next().unwrap_or_default().contains("rows"));
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(!said.iter().any(|t| rows(t)), "{said:?}");
+    let exported = table_exported(&mut s, "png");
+    assert!(exported.iter().any(|t| rows(t)), "{exported:?}");
+}
+
+/// Saved `layout.addElement` commands need the in-frame capability only with the switch on (#3409).
+#[test]
+fn a_saved_table_command_names_the_in_frame_capability_only_when_on() {
+    for (on, required) in [(true, true), (false, false)] {
+        let (mut s, _) = tabled();
+        s.run("layout.addElement", &json!({"kind": "table", "layer": "Countries", "inFrameOnly": on})).unwrap();
+        s.run("layout.close", &Value::Null).unwrap();
+        let saved = serde_json::to_value(&s.project).unwrap();
+        assert_eq!(saved["requires"].to_string().contains("layout-table-in-frame"), required, "{saved}");
+    }
 }

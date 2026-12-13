@@ -284,6 +284,7 @@ pub(super) fn table_item(
         sort,
         descending,
         selected_only: false,
+        in_frame_only: false,
     };
     let element = target.layout.add(name_or(id, "Table"), (place.x, place.y, place.w, place.h), kind);
     if let Some(e) = target.layout.element_mut(element) {

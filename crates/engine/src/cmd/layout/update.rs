@@ -437,6 +437,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     let new_sort = table_sort_update(s, p, li, id, checked.as_ref())?;
     let new_descending = table_switch(p, "descending")?;
     let new_selected_only = table_switch(p, "selectedOnly")?;
+    let new_in_frame_only = table_switch(p, "inFrameOnly")?;
     // A chart's options, read over its own on the layer it will chart.
     let (new_chart, chart_field, chart_said) = match chart_update(s, p, li, id, checked.as_ref())? {
         Some((o, f, said)) => (Some(o), f, said),
@@ -1227,7 +1228,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                 *center = c;
             }
         }
-        ElementKind::Table { rows, layer, fields, text_size, header, sort, descending, selected_only, .. } => {
+        ElementKind::Table { rows, layer, fields, text_size, header, sort, descending, selected_only, in_frame_only, .. } => {
             if let Some(v) = new_rows {
                 *rows = v;
             }
@@ -1256,6 +1257,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(v) = new_selected_only {
                 *selected_only = v;
+            }
+            if let Some(v) = new_in_frame_only {
+                *in_frame_only = v;
             }
         }
         ElementKind::Chart {

@@ -400,6 +400,12 @@ instead of drawing the layer's first rows and saving it again without (#3409). S
 one, require it too; `null` needs nothing. A saved `layout.import` whose `text` has such a table
 requires it as well.
 
+Projects with a layout table that lists only what its map frame shows (`in_frame_only`) require
+`layout-table-in-frame`, so an older reader refuses them instead of listing every row and saving it
+again without (#3409). Saved `layout.addElement` commands with `inFrameOnly` on, and
+`layout.update` commands that give it, require it too, as does a saved `layout.import` whose `text`
+has such a table.
+
 Projects with a layout colorbar whose labels aren't 8 points (`text_size`) or have their decimals
 chosen (`decimals`) require `layout-colorbar-labels`, so an older reader refuses them instead of
 drawing the default labels and saving the colorbar again without (#3437). In a hand-edited file, a
