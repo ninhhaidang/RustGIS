@@ -2,7 +2,10 @@
 // drives the app as a user would. Add Data from Command Search, Move Down, Undo and Redo, Save,
 // then a fresh page that opens the saved file and saves it again. Open Script from Command Search,
 // paste and run a script that edits the table, exports it as CSV, then exports the map as PNG.
-// Check the downloaded rows and image pixels.
+// Check the downloaded rows and image pixels. A last page defines a stub `window.rustgisHost`
+// (see docs/installation.md) that supplies one GeoJSON to Add Data and records the saves, and
+// checks that nothing was downloaded, that `onReady`'s handle adds a web address, and that a save
+// the stub answers `false` still downloads.
 // It fails on any page error, console error or panic, and on files that don't reflect what was done.
 // CI compiles the browser build; this runs it, where a clock or blocking call that only
 // fails at run time shows (AGENTS.md › Never break wasm).
@@ -86,12 +89,19 @@ writeFileSync(independentTable, "id,value\n1,2\n");
 // its service worker installs.
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json",
   ".webmanifest": "application/manifest+json", ".txt": "text/plain", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
+// What the stub host page's `onReady` handle adds by its web address.
+const hostGeojson = fc([{ type: "Feature", properties: { n: 1 }, geometry: { type: "Point", coordinates: [WEST, SOUTH] } }]);
 const server = createServer((req, res) => {
   let path;
   try {
     path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^\/+/, "");
   } catch {
     res.writeHead(400).end();
+    return;
+  }
+  if (path === "host/addurl.geojson") {
+    res.writeHead(200, { "content-type": "application/geo+json", "cache-control": "no-store" });
+    res.end(hostGeojson);
     return;
   }
   const file = join(dist, path || "index.html");
@@ -150,6 +160,28 @@ listeners.add(({ method, params }) => {
     else failures.push(`browser error: ${params.entry.text} ${params.entry.url ?? ""}`.trim());
   }
 });
+
+// A hosting page's own script, run before the app starts: `window.rustgisHost` with a stub picker
+// that gives one GeoJSON to Add Data, a stub save that records what it is given and answers
+// `__host.stored`, and `onReady`, which keeps the handle. What it records is read from `__host`.
+const HOST_STUB = `(() => {
+  const state = { picks: [], saves: [], stored: true, api: null };
+  window.__host = state;
+  const geojson = ${JSON.stringify(hostGeojson)};
+  window.rustgisHost = {
+    pick: async (options) => {
+      state.picks.push(options);
+      return options.purpose === "data" ? [{ name: "stub.geojson", bytes: new TextEncoder().encode(geojson) }] : null;
+    },
+    save: async ({ name, bytes }) => {
+      state.saves.push({ name, text: new TextDecoder().decode(bytes) });
+      return state.stored;
+    },
+    onReady: (api) => {
+      state.api = api;
+    },
+  };
+})()`;
 
 let session;
 // `label` names the script in an error in its place (one that holds a whole file, say).
@@ -251,11 +283,14 @@ const choose = async (what, trigger, files, chooser) => {
   }
 };
 
-// Opens the app on a fresh page load and waits until it has started.
-const start = async () => {
+// Opens the app on a fresh page load and waits until it has started. `before`, a script, runs
+// in the page before the app's module does (a hosting page's own script).
+const start = async (before = null) => {
+  const added = before ? await send("Page.addScriptToEvaluateOnNewDocument", { source: before }, session) : null;
   const loaded = event("Page.loadEventFired", "page load");
   await send("Page.navigate", { url: `${origin}/?blank` }, session);
   await loaded;
+  if (added) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: added.identifier }, session);
   const deadline = Date.now() + LIMIT_MS;
   for (;;) {
     const state = await js(`(() => { const l = document.getElementById("rustgis_loading"); return l ? l.textContent : null })()`);
@@ -441,6 +476,50 @@ try {
   await shortcut("Enter", "the pasted script", typing);
   checkCsv((await download(csvStarted, csv)).bytes);
   await checkPng((await download(pngStarted, png)).bytes, width, height);
+
+  step("a hosting page supplies Open and Save: nothing is downloaded, the handle adds an address, false falls through");
+  await start(HOST_STUB);
+  let downloadsBegun = 0;
+  listeners.add(({ method }) => {
+    if (method === "Browser.downloadWillBegin") downloadsBegun++;
+  });
+  // Add Data asks the page, not the browser's chooser: its one GeoJSON is the project's first layer.
+  await search("Add Data");
+  await until(`window.__host.picks.length === 1`, "the host page wasn't asked to pick");
+  const asked = await js(`JSON.stringify(window.__host.picks[0])`);
+  if (!JSON.parse(asked).extensions.includes("geojson") || JSON.parse(asked).purpose !== "data") failures.push(`the host's pick was asked ${asked}`);
+  const hostLayers = () => js(`(() => {
+    const last = window.__host.saves[window.__host.saves.length - 1];
+    return last ? JSON.stringify(JSON.parse(last.text).maps[0].layers.map((l) => l.name)) : "[]";
+  })()`);
+  // Saves (Ctrl+S asks for a file name the first time) until the project has `count` layers.
+  const hostSavesUntil = async (count, what) => {
+    const deadline = Date.now() + LIMIT_MS;
+    for (;;) {
+      const before = await js(`window.__host.saves.length`);
+      await shortcut("s", "Ctrl+S");
+      while ((await js(`window.__host.saves.length`)) === before) {
+        if (await js(`document.activeElement?.tagName === "INPUT"`)) await press("Enter");
+        if (crashed || Date.now() > deadline) throw new Error(`${what}: the host page's save wasn't called`);
+        await frames();
+      }
+      const names = JSON.parse(await hostLayers());
+      if (names.length >= count) return names;
+      if (Date.now() > deadline) throw new Error(`${what}: the saved project has layers ${names}`);
+      await frames();
+    }
+  };
+  const first = await hostSavesUntil(1, "the host's pick");
+  if (!first.includes("stub")) failures.push(`the host's file wasn't added as a layer: ${first}`);
+  if (downloadsBegun !== 0) failures.push(`the host stored the save, yet ${downloadsBegun} download(s) began`);
+  await until(`window.__host.api !== null`, "the host page's onReady wasn't called");
+  await js(`window.__host.api.addUrl(location.origin + "/host/addurl.geojson", "added")`);
+  const second = await hostSavesUntil(2, "the handle's addUrl");
+  step(`host page: layers ${second}`);
+  if (downloadsBegun !== 0) failures.push(`the host stored the saves, yet ${downloadsBegun} download(s) began`);
+  await js(`window.__host.stored = false`);
+  const fallen = await save();
+  if (fallen.project.maps?.[0]?.layers?.length !== 2) failures.push("the save the host left to the browser didn't download the project");
 } catch (e) {
   failures.push(e.message);
   if (shot && !isStopped()) {

@@ -154,7 +154,8 @@ RustGIS also runs in the browser, compiled to WebAssembly: open
 - **Open** and **Add Data** use the browser's file picker, and you can drop files on the page.
   GeoJSON, CSV, GeoTIFF, ASCII grids, `.rgis` projects and the other formats in
   [Data formats](user-guide/data-formats.md) work; pick or drop a Shapefile's `.shp` and `.dbf`
-  together (with its `.shx` and `.prj` if it has them), or its zip.
+  together (with its `.shx` and `.prj` if it has them), or its zip. A page that
+  [hosts your own copy](#let-the-hosting-page-open-and-save-files) can supply its own file picker.
 - **Save** and **Export** download the file. **Save As**, and the first **Save** of a project,
   ask for the file name first; the browser decides which folder downloads go to (Firefox, for
   one, saves to its Downloads folder unless told to ask). A project opened from a file is named
@@ -215,7 +216,7 @@ opens a Sentinel-2 scene of Lake Geneva.
 `?embed` runs the app inside another page, as the [Python package's notebook widget](python.md)
 does: it starts blank, keeps its settings in memory rather than in the browser, and exchanges
 the project with the page that frames it through `postMessage` (the messages are described in
-`apps/rustgis-web/src/embed.rs`).
+`apps/rustgis-web/src/embed.rs`). The hosting-page hook below is not available there.
 
 ### Install the web app
 
@@ -306,6 +307,62 @@ Docker Desktop's containerd image store),
 `docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/rustgis --push .`
 publishes one image for both. The app itself is WebAssembly, so it is compiled once, on the
 machine that builds it, whichever platforms the image is for.
+
+### Let the hosting page open and save files
+
+A page that hosts your own copy of the web app (a JupyterHub or HPC portal, an institutional
+deployment of the Docker image) can supply the file picker and the save for the files on its
+server. Define `window.rustgisHost` in a script on the page itself, before the app's module
+starts. The members are optional and are read each time they are used; the app is unchanged
+when the object, or a member, is missing. Under `?embed` the whole object is ignored (`pick`,
+`save` and `onReady`), and a notice says so when the page's `rustgisHost` has any of them as a function.
+
+```html
+<script>
+  window.rustgisHost = {
+    // Open, Add Data and the other file pickers. Answer null to leave it to "This computer".
+    async pick({ purpose, extensions, multiple }) {
+      if (purpose !== "data" && purpose !== "project") return null;
+      return [{ name: "parcels.geojson", bytes: new Uint8Array(await (await fetch("/mnt/parcels.geojson")).arrayBuffer()) }];
+    },
+    // Save, Save As and every export. Answer true when you stored the file.
+    async save({ name, bytes }) {
+      const r = await fetch("/mnt/" + encodeURIComponent(name), { method: "PUT", body: bytes });
+      return r.ok;
+    },
+    // Once the app has started: add data or open a project in the running map.
+    onReady(api) {
+      window.rustgis = api; // api.addUrl(url, name?), api.openProjectUrl(url)
+    },
+  };
+</script>
+```
+
+- `pick` is given the app's own word for what is asked (`data`, `project`, `shapefile`, `item`,
+  `geolibre`, `qgisProject`, `ramp`, `layout`, `plugin`, `shortcuts`, `script`, `picture`,
+  `assistantPicture`, `dxf`, `text`, `marker` or `toolfile`; answer `null` for one you don't
+  know), the file extensions the app's own dialog offers for it (lowercase, no dots; empty when
+  that dialog has no filter), and whether several files may be picked. It answers a list of `{name, bytes}` (a
+  `Uint8Array` or an `ArrayBuffer`, held to the limits of the browser's own picker) and
+  `{name, url}` entries, `null` to fall through to the browser's dialog, or `[]` for the host
+  having cancelled. A `url` entry is added as data (Add Data's *From URL* path, so GeoTIFF,
+  FlatGeobuf, GeoParquet and PMTiles are still read in ranges) or, for `project`, opened as the
+  project; other pickers refuse it. A relative address is read against the page's. At most 256
+  entries are taken, and the first when only one file is asked for; each one left out is said
+  in a notice. If you answer `null` after the browser stopped counting the click as
+  the user's, the app shows its own file panel instead of the browser's chooser.
+- `save` answers `true` when it stored the file and anything else to have the browser download
+  it as usual. If it throws or its promise rejects, an error notice says so and the browser
+  downloads the file instead, so it is never lost. The project still counts as unsaved afterwards, as it does after a download.
+- `onReady(api)` is called once. `api.addUrl(url, name)` adds data by its web address and
+  `api.openProjectUrl(url)` opens a project by its address, as `?data=` and `?project=` do, but
+  into the running map; both queue the command for the next frame and throw when the address is
+  not usable or 64 are already waiting.
+- Dropping files on the page, the other file dialogs and the phone apps don't use it.
+
+Only script on the page's own origin can define the object, so it gives a page that frames
+the app from another origin nothing. The Python package's Qt widget defines a `rustgisHost` of
+its own in its host page, which is a different window from the app's, so the two never meet.
 
 ### The command line in Docker
 
