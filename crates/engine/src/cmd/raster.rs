@@ -4322,6 +4322,114 @@ mod tests {
         assert_eq!(stored.counts(), raster::ScaleCounts::default());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    mod export_wait {
+        use super::*;
+
+        fn grid(bands: usize, color: raster::ColorHint) -> Raster {
+            Raster::new(
+                "scene",
+                2,
+                2,
+                (0..bands).map(|b| vec![10.0 + b as f32; 4]).collect(),
+                raster::GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 0.25, pixel_height: -0.25 },
+                raster::Crs::LonLat,
+                None,
+                color,
+                "Float32",
+            )
+            .unwrap()
+        }
+
+        // Hold completion until after export preparation has seen only the preview. This uses
+        // the real shared overview slot, without a worker thread, timer or filesystem race.
+        fn pending(preview: Raster) -> (Session, rustgis_map::raster::OverviewRead) {
+            let mut finish = None;
+            let layer = RasterLayer::opening_tiled("scene.tif".into(), preview, false, |done| finish = Some(done));
+            assert!(layer.overview_reading());
+            let mut s = Session::new(crate::Project::default());
+            s.queue_gp_files = true;
+            s.map_mut().add_raster("scene", layer);
+            (s, finish.unwrap())
+        }
+
+        fn written(work: crate::cmd::exports::Work) -> Raster {
+            let result = work().unwrap();
+            let bytes = result.download.unwrap();
+            raster::geotiff::read(std::io::Cursor::new(bytes.as_slice()), "export").unwrap()
+        }
+
+        #[test]
+        fn all_writes_every_band_of_the_gray_fallback() {
+            let (s, finish) = pending(grid(3, raster::ColorHint::Rgb { alpha: false }));
+            let work = export_work(&s, &json!({"layer":"scene", "path":"all.tif", "band":"all"})).unwrap();
+            let final_grid = grid(4, raster::ColorHint::Gray);
+            finish(Ok((final_grid.clone(), true)));
+            let got = written(work);
+            assert_eq!(got.band_count(), 4);
+            for (got, expected) in got.bands.iter().zip(&final_grid.bands) {
+                assert_eq!(got.data, expected.data);
+            }
+        }
+
+        #[test]
+        fn all_keeps_only_the_final_rasters_color_bands() {
+            let (s, finish) = pending(grid(5, raster::ColorHint::Gray));
+            let work = export_work(&s, &json!({"layer":"scene", "path":"rgb.tif", "band":"all"})).unwrap();
+            finish(Ok((grid(5, raster::ColorHint::Rgb { alpha: false }), true)));
+            let got = written(work);
+            assert_eq!(got.band_count(), 3);
+            assert_eq!(got.color, raster::ColorHint::Rgb { alpha: false });
+            assert_eq!(got.bands[2].data, vec![12.; 4]);
+        }
+
+        #[test]
+        fn all_rechecks_the_final_rasters_cog_restriction() {
+            let (s, finish) = pending(grid(3, raster::ColorHint::Rgb { alpha: false }));
+            let work = export_work(&s, &json!({"layer":"scene", "path":"all.tif", "band":"all", "cog":true})).unwrap();
+            finish(Ok((grid(4, raster::ColorHint::Gray), true)));
+            let error = work().err().expect("a multiband non-colour COG must be refused");
+            assert!(error.contains("cloud-optimised"), "{error}");
+        }
+
+        #[test]
+        fn explicit_bands_are_checked_again_after_the_wait() {
+            for band in [3, 2] {
+                let (s, finish) = pending(grid(4, raster::ColorHint::Gray));
+                let work = export_work(&s, &json!({"layer":"scene", "path":"band.tif", "band":band})).unwrap();
+                finish(Ok((grid(2, raster::ColorHint::Gray), true)));
+                if band == 3 {
+                    let error = work().err().expect("the final raster has only two bands");
+                    assert!(error.contains("bands 1–2"), "{error}");
+                } else {
+                    let got = written(work);
+                    assert_eq!(got.band_count(), 1);
+                    assert_eq!(got.bands[0].data, vec![11.; 4]);
+                }
+            }
+        }
+
+        #[test]
+        fn explicit_band_can_be_absent_from_the_preview() {
+            let (s, finish) = pending(grid(1, raster::ColorHint::Gray));
+            let work = export_work(&s, &json!({"layer":"scene", "path":"band.tif", "band":4, "dataType":"UInt16"})).unwrap();
+            finish(Ok((grid(4, raster::ColorHint::Gray), true)));
+            let got = written(work);
+            assert_eq!(got.band_count(), 1);
+            assert_eq!(got.bands[0].data, vec![13.; 4]);
+            assert_eq!(got.data_type, "UInt16");
+        }
+
+        #[test]
+        fn malformed_band_requests_are_still_refused_before_waiting() {
+            let (s, _finish) = pending(grid(3, raster::ColorHint::Gray));
+            for p in [json!({"layer":"scene", "path":"bad.tif", "band":1.5}), json!({"layer":"scene", "path":"bad.tif", "band":"invalid"})]
+            {
+                assert!(export_work(&s, &p).is_err());
+            }
+        }
+    }
+
     /// Holds a preview's whole-overview worker at its first look at Cancel until the test sends
     /// on the channel ([`Pause::new`]), so the test acts while the overview is still being read.
     #[cfg(not(target_arch = "wasm32"))]
