@@ -682,7 +682,9 @@ pub trait FeatureSource: Send + Sync {
     /// extent) besides. Callback errors stop traversal. Success returns an empty, complete
     /// summary batch. Its `matched` is the provider's count of matches: the features visited for
     /// GeoPackage, FlatGeobuf and GeoParquet, the records the index matched for Shapefile (which
-    /// may include rows skipped or deleted).
+    /// may include rows skipped or deleted). The callback must not read a source of the same
+    /// database server: a MySQL or PostGIS walk can hold that connection's only client until it
+    /// ends, so such a read would wait for it for good.
     fn visit_chunks(&self, _extent: Option<Extent>, _bytes: usize, _visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
         Err(DataError::Unsupported("a source that can't be read a chunk at a time".into()))
     }
