@@ -1776,6 +1776,10 @@ fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
     let encoding = super::layer::dbf_encoding(p)?;
     let raw_name = ps(p, "fileName").ok_or("fileName is required")?;
     let name = bytes_file_name(raw_name).ok_or("fileName is required")?.to_string();
+    // An Esri package is refused by name before its bytes are decoded (#4159).
+    if let Some(refused) = rustgis_data::formats::package_refusal(std::path::Path::new(&name)) {
+        return Err(format!("{name}: {refused}"));
+    }
     ascii_crs(p, &name)?;
     let data = ps(p, "data").ok_or("data is required")?;
     // Base64 is 4 characters per 3 bytes; refuse files past the upload limit before decoding.

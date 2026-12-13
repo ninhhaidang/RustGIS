@@ -334,6 +334,34 @@ pub fn by_extension(ext: &str) -> Option<&'static Format> {
     FORMATS.iter().find(|format| format.extensions.contains(&ext))
 }
 
+/// Esri's packages, archives of data with the project, map or layer that uses it, which RustGIS
+/// recognises but doesn't read yet (#4159): each extension with what it names. ArcGIS Pro's are
+/// 7z archives; ArcMap's are 7z or ZIP, so only what opens them is said.
+const ESRI_PACKAGES: &[(&str, &str)] = &[
+    ("ppkx", "an ArcGIS Pro project package (a 7z archive)"),
+    ("mpkx", "an ArcGIS Pro map package (a 7z archive)"),
+    ("lpkx", "an ArcGIS Pro layer package (a 7z archive)"),
+    ("mpk", "an ArcMap map package (an archive that 7-Zip opens)"),
+    ("lpk", "an ArcMap layer package (an archive that 7-Zip opens)"),
+];
+
+/// What an Esri package named with lowercase extension `ext` is, with the kind of archive ("an
+/// ArcGIS Pro project package (a 7z archive)"), or `None` for any other extension.
+pub fn esri_package(ext: &str) -> Option<&'static str> {
+    ESRI_PACKAGES.iter().find(|(e, _)| *e == ext).map(|(_, what)| *what)
+}
+
+/// The refusal of an Esri package named `path` ([`esri_package`]): what it is and how to get at
+/// its data, or `None` for a file of any other kind. Nothing is read.
+pub fn package_refusal(path: &std::path::Path) -> Option<crate::DataError> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    esri_package(&ext).map(|what| crate::DataError::Unsupported(package_text(what)))
+}
+
+pub(crate) fn package_text(what: &str) -> String {
+    format!("{what}: unpack it, with 7-Zip for one, and add the data inside, such as its .gdb folder")
+}
+
 /// Companion files keep belonging to their primary format when named on their own.
 pub(crate) fn is_companion(ext: &str) -> bool {
     FORMATS.iter().any(|format| format.companions.contains(&ext))
@@ -406,5 +434,38 @@ impl ExtensionList {
             i += 1;
         }
         extensions
+    }
+}
+
+#[cfg(test)]
+mod package_tests {
+    use super::*;
+
+    /// Each Esri package is named for what it is; another extension, or none, is no package.
+    #[test]
+    fn esri_packages_are_named_and_nothing_else_is() {
+        for (name, what) in [
+            ("a.ppkx", "an ArcGIS Pro project package (a 7z archive)"),
+            ("a.MPKX", "an ArcGIS Pro map package (a 7z archive)"),
+            ("a.lpkx", "an ArcGIS Pro layer package (a 7z archive)"),
+            ("a.mpk", "an ArcMap map package (an archive that 7-Zip opens)"),
+            ("dir/a.Lpk", "an ArcMap layer package (an archive that 7-Zip opens)"),
+        ] {
+            let refused = package_refusal(std::path::Path::new(name)).map(|e| e.to_string());
+            assert_eq!(
+                refused.as_deref(),
+                Some(
+                    format!(
+                        "unsupported file type: {what}: unpack it, with 7-Zip for one, and add the data inside, such as its .gdb folder"
+                    )
+                    .as_str()
+                )
+            );
+        }
+        for name in ["a.zip", "a.rgismpk", "a.gdb", "ppkx", "a.ppkx.zip", ""] {
+            assert!(package_refusal(std::path::Path::new(name)).is_none(), "{name}");
+        }
+        // No readable format claims a package's extension.
+        assert!(ESRI_PACKAGES.iter().all(|(ext, _)| by_extension(ext).is_none() && !is_companion(ext)));
     }
 }

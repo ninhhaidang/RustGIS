@@ -30,6 +30,8 @@ mod symbology_copy;
 #[path = "tests/ascii_grid_urls.rs"]
 mod ascii_grid_urls;
 
+#[path = "tests/esri_packages.rs"]
+mod esri_packages;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/grads_url.rs"]
 mod grads_url;

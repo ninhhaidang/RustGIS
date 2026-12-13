@@ -160,7 +160,7 @@ fn reader(ext: &str) -> Option<Reader> {
 fn unsupported(ext: &str) -> DataError {
     let message = match ext {
         "shx" | "prj" | "cpg" => format!("{ext} on its own: it is part of a Shapefile; add it together with its .shp"),
-        _ => ext.to_string(),
+        _ => formats::esri_package(ext).map_or_else(|| ext.to_string(), formats::package_text),
     };
     DataError::Unsupported(message)
 }
@@ -180,7 +180,8 @@ pub(super) fn read_named(input: ReadInput<'_>, mode: Mode) -> Result<Vec<LayerRe
 }
 
 fn may_sniff(ext: &str, mode: Mode) -> bool {
-    mode == Mode::General && formats::by_extension(ext).is_none() && !formats::is_companion(ext)
+    // An Esri package is refused by name, not read whole to look for a format it isn't (#4159).
+    mode == Mode::General && formats::by_extension(ext).is_none() && !formats::is_companion(ext) && formats::esri_package(ext).is_none()
 }
 
 fn read_memory(file_name: &str, bytes: Cow<'_, [u8]>, options: ReadOptions<'_>, mode: Mode) -> Result<Vec<LayerRead>> {
@@ -237,7 +238,7 @@ fn read_disk(path: &Path, options: ReadOptions<'_>, mode: Mode) -> Result<Vec<La
         let bytes = read_bounded(path, &file_name, max_bytes())?;
         read_memory(&file_name, Cow::Owned(bytes), options, mode)?
     } else {
-        return Err(DataError::Unsupported(ext));
+        return Err(unsupported(&ext));
     };
     finish(layers, &file_name, mode == Mode::First)
 }
@@ -722,6 +723,17 @@ mod tests {
 
         let companion = read(ReadInput::bytes("parcels.mid", table));
         assert!(matches!(companion, Err(DataError::Unsupported(ext)) if ext == "mid"));
+
+        // An Esri package says what it is and how to get at its data, by path or by bytes, and
+        // isn't read to look for another format (#4159); in any letter case.
+        let package = dir.0.join("Chile.PPKX");
+        std::fs::write(&package, b"7z\xBC\xAF\x27\x1C\x00\x04").unwrap();
+        for refused in [read(ReadInput::path(&package)), read(ReadInput::bytes("Chile.mpk", b"7z\xBC\xAF\x27\x1C"))] {
+            let Err(DataError::Unsupported(why)) = refused else { panic!("not refused as unsupported") };
+            assert!(why.contains("): unpack it, with 7-Zip") && why.contains(".gdb folder"), "{why}");
+        }
+        let Err(why) = read(ReadInput::path(&package)) else { panic!("read") };
+        assert!(why.to_string().starts_with("unsupported file type: an ArcGIS Pro project package (a 7z archive)"), "{why}");
 
         let known = read(ReadInput::bytes("download.gpx", TOPO));
         assert!(matches!(known, Err(DataError::Format(_))));

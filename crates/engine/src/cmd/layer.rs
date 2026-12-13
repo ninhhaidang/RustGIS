@@ -2729,6 +2729,10 @@ pub(crate) fn with_style_beside_ahead(_: &Value, work: Option<super::reads::Read
 /// DBF picks with geometry follow the full Shapefile import path.
 fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
     let path = s_req(p, "path")?;
+    // An Esri package is refused by name, saying how to get at its data (#4159).
+    if let Some(refused) = rustgis_data::formats::package_refusal(Path::new(path)) {
+        return Err(format!("{path}: {refused}"));
+    }
     let encoding = dbf_encoding(p)?;
     if !takes_dbf_encoding(path) {
         dbf_encoding_ignored(s, encoding.as_deref());
@@ -6678,6 +6682,12 @@ fn url_last_segment(url: &str) -> String {
     path.rsplit('/').find(|p| !p.is_empty()).unwrap_or("").chars().filter(|c| !c.is_control() && !matches!(c, '\\' | ':')).collect()
 }
 
+/// The refusal of an Esri package by the file name of its address `url`, its query and fragment
+/// left out ([`rustgis_data::formats::package_refusal`]); `None` for any other address.
+fn package_address(url: &str) -> Option<rustgis_data::DataError> {
+    rustgis_data::formats::package_refusal(Path::new(&url_last_segment(url)))
+}
+
 /// The longest file name [`url_file_name`] keeps.
 const MAX_URL_FILE_NAME: usize = 120;
 
@@ -7036,6 +7046,10 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
         return Err("\"document\" is internal to service.add: leave it out".into());
     }
     let url = ps(p, "url").map(str::trim).filter(|u| !u.is_empty()).ok_or("url is required")?;
+    // An Esri package is refused by its address's file name, before anything is fetched (#4159).
+    if let Some(refused) = package_address(url) {
+        return Err(refused.to_string());
+    }
     let encoding = dbf_encoding(p)?;
     url_fields_heard(p, url)?;
     // A plugin command run again once the download it left to the app was added (#1202): what
@@ -9606,6 +9620,13 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
     let p = bound.as_ref();
     let id = f(p, "id").filter(|v| *v >= 0.0 && v.fract() == 0.0).map(|v| v as u64).ok_or("id is required")?;
     let url = ps(p, "url").unwrap_or("data").to_string();
+    // An Esri package downloaded all the same (by a plugin, or an app of another version): refused
+    // by its address's file name, its bytes let go (#4159).
+    if let Some(refused) = package_address(&url) {
+        s.downloaded.retain(|(d, _)| *d != id);
+        s.downloaded_reach.retain(|(d, _)| *d != id);
+        return Err(format!("{}: {refused}", crate::sources::address_in_message(&url)));
+    }
     let encoding = dbf_encoding(p)?;
     // Read before the download is taken, so a bad one leaves it to be added again.
     let service = super::b(p, "service").unwrap_or(false);

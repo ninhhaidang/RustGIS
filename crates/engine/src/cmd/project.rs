@@ -868,6 +868,10 @@ const MAX_PACKAGE: u64 = 1 << 30;
 /// no Cancel between them.
 fn open(s: &mut Session, p: &Value) -> CmdResult {
     let path = PathBuf::from(super::ps(p, "path").ok_or("path is required")?);
+    // An Esri package isn't a project RustGIS opens: said by name, with how to get at its data (#4159).
+    if let Some(refused) = rustgis_data::formats::package_refusal(&path) {
+        return Err(format!("{}: {refused}", path.display()));
+    }
     // A field package opens as a package does, from where it is unpacked.
     let is_field = super::field::is_field_package(&path.to_string_lossy());
     let is_package = is_field || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rgispkg"));
