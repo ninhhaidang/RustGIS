@@ -333,7 +333,7 @@ fn finish(out: Dataset, skipped: usize, tool: &str) -> Result<ToolResult, String
 }
 
 /// Hashes exact coordinates, normalizing signed zero to match coordinate equality.
-fn endpoint(c: &Coord) -> (u64, u64) {
+pub(super) fn endpoint(c: &Coord) -> (u64, u64) {
     let bits = |x: f64| if x == 0.0 { 0 } else { x.to_bits() };
     (bits(c.x), bits(c.y))
 }
@@ -370,6 +370,17 @@ fn extend_part_paced(
     skip_first: bool,
     pace: &mut crate::control::Pace,
 ) -> Result<(), String> {
+    extend_part_for(line, part, reverse, skip_first, "Unsplit Line", pace)
+}
+
+fn extend_part_for(
+    line: &mut Vec<Coord>,
+    part: &[Coord],
+    reverse: bool,
+    skip_first: bool,
+    tool: &str,
+    pace: &mut crate::control::Pace,
+) -> Result<(), String> {
     let slice = if !skip_first {
         part
     } else if reverse {
@@ -377,7 +388,7 @@ fn extend_part_paced(
     } else {
         part.get(1..).unwrap_or(&[])
     };
-    line.try_reserve(slice.len()).map_err(|e| format!("Unsplit Line: not enough memory for vertices: {e}"))?;
+    line.try_reserve(slice.len()).map_err(|e| format!("{tool}: not enough memory for vertices: {e}"))?;
     if reverse {
         for chunk in slice.rchunks(COORD_PACE_CHUNK) {
             if pace.stop(chunk.len()) {
@@ -394,6 +405,88 @@ fn extend_part_paced(
         }
     }
     Ok(())
+}
+
+/// Joins endpoint-connected parts of one dissolved group through degree-two nodes.
+/// Branches (degree three or more) and crossings without endpoint vertices stay separate.
+/// Two passes start open chains before pure cycles.
+pub(super) fn unsplit_parts(parts: &[Vec<Coord>], tool: &str, pace: &mut crate::control::Pace) -> Result<Vec<Vec<Coord>>, String> {
+    if parts.len() <= 1 {
+        return Ok(parts.to_vec());
+    }
+    let mut nodes: HashMap<(u64, u64), Vec<(usize, bool)>> = HashMap::new();
+    for (id, part) in parts.iter().enumerate() {
+        if pace.stop(crate::control::PACE_WORK / 1024) {
+            return Err(crate::control::Cancelled.into());
+        }
+        let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
+        if part.len() < 2 {
+            continue;
+        }
+        nodes.entry(endpoint(first)).or_default().push((id, false));
+        nodes.entry(endpoint(last)).or_default().push((id, true));
+    }
+    // An end on another part's inner vertex meets that part's two edges there too: a branch.
+    let mut branches: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+    for part in parts {
+        for chunk in part.get(1..part.len().saturating_sub(1)).unwrap_or(&[]).chunks(COORD_PACE_CHUNK) {
+            if pace.stop(chunk.len()) {
+                return Err(crate::control::Cancelled.into());
+            }
+            branches.extend(chunk.iter().map(endpoint).filter(|k| nodes.contains_key(k)));
+        }
+    }
+    let joins = |c: &Coord| -> Option<&Vec<(usize, bool)>> {
+        let key = endpoint(c);
+        nodes.get(&key).filter(|incident| incident.len() == 2 && !branches.contains(&key))
+    };
+    let mut used = vec![false; parts.len()];
+    let mut out = Vec::new();
+    for cycles in [false, true] {
+        for (seed, part) in parts.iter().enumerate() {
+            if pace.stop(crate::control::PACE_WORK / 1024) {
+                return Err(crate::control::Cancelled.into());
+            }
+            if used.get(seed).copied().unwrap_or(true) {
+                continue;
+            }
+            let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
+            if part.len() < 2 {
+                continue;
+            }
+            let reverse = if joins(first).is_none() {
+                false
+            } else if joins(last).is_none() {
+                true
+            } else if cycles {
+                false
+            } else {
+                continue;
+            };
+            let mut line = Vec::new();
+            let (mut id, mut reverse) = (seed, reverse);
+            while let Some(part) = parts.get(id) {
+                let Some(seen) = used.get_mut(id) else { break };
+                if *seen {
+                    break;
+                }
+                if pace.stop(crate::control::PACE_WORK / 1024) {
+                    return Err(crate::control::Cancelled.into());
+                }
+                *seen = true;
+                let skip_first = !line.is_empty();
+                extend_part_for(&mut line, part, reverse, skip_first, tool, pace)?;
+                let next = line.last().and_then(joins).and_then(|incident| incident.iter().find(|(other, _)| *other != id));
+                let Some(&(other, at_end)) = next else { break };
+                id = other;
+                reverse = at_end;
+            }
+            if line.len() >= 2 {
+                out.push(line);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Joins endpoint-connected parts only through degree-two nodes with identical attributes.

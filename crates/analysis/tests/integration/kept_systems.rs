@@ -52,7 +52,7 @@ fn runs(input: &str) -> Vec<(&'static str, serde_json::Value)> {
         ("featureToPoint", serde_json::json!({"input": input})),
         ("simplify", serde_json::json!({"input": input, "tolerance": 0.01})),
     ];
-    if input == "fields" || input == "empty" {
+    if input == "fields" || input == "roads" || input == "empty" {
         runs.push(("dissolve", serde_json::json!({"input": input})));
     }
     runs

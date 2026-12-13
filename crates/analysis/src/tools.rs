@@ -4,6 +4,7 @@ mod check_dem;
 pub use check_dem::PLAUSIBLE_ELEVATION;
 mod check_geometry;
 mod contour;
+mod dissolve_lines;
 mod flowpath;
 mod geometry;
 mod network_analysis;
@@ -265,17 +266,32 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "dissolve",
         name: "Dissolve",
         toolbox: "Data Management › Generalization",
-        summary: "Merges polygons that share a field value into one feature per value.",
+        summary: "Merges polygons or lines that share a field value into one feature per value.",
         params: &[
-            P { name: "input", label: "Input Features", kind: K::PolygonLayer, required: true, default: "", help: "" },
+            P {
+                name: "input",
+                label: "Input Features",
+                kind: K::VectorLayer,
+                required: true,
+                default: "",
+                help: "A polygon or line layer.",
+            },
             P { name: "field", label: "Dissolve Field", kind: K::Field, required: false, default: "", help: "" },
+            P {
+                name: "unsplit",
+                label: "Unsplit Lines",
+                kind: K::Bool,
+                required: false,
+                default: "false",
+                help: "For line layers only: join touching parts of a dissolved group at degree-two endpoints into longer lines instead of keeping separate parts. Branches stay separate.",
+            },
             P {
                 name: "statistics",
                 label: "Statistics",
                 kind: K::FieldStatistics { input: "input", statistics: crate::StatisticList::Summary },
                 required: false,
                 default: "",
-                help: "Summary fields to add, as (field, statistic) pairs over each group's polygons, e.g. [{\"field\": \"pop\", \"statistic\": \"SUM\"}] adds SUM_pop. The statistics of Summary Statistics.",
+                help: "Summary fields to add, as (field, statistic) pairs over each group's polygons or lines, e.g. [{\"field\": \"pop\", \"statistic\": \"SUM\"}] adds SUM_pop. The statistics of Summary Statistics.",
             },
             SEPARATOR,
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
@@ -4366,18 +4382,24 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
     Ok(r)
 }
 
-/// Dissolve: one feature for each value of the dissolve field (one for all without it), the union
-/// of the (selected) polygons holding it, with the value, `count` (the polygons merged) and the
-/// statistics asked for, as `<STAT>_<field>`, over exactly the records merged: a record without a
-/// polygon is left out of both.
+/// Dissolve: one feature for each value of the dissolve field (one for all without it), merging
+/// the (selected) polygons or lines holding it, with the value, `count` (the features merged),
+/// geodesic `length_km` (for line layers), and the statistics asked for, as `<STAT>_<field>`, over
+/// exactly the records merged: a record without a polygon/line is left out of both.
 /// Dissolve: Cancel is looked at feature by feature while the groups are made, and group by group
-/// while each is merged. A group's merge is one union of all its polygons, which can't be stopped
-/// once it has started: with no field, the whole layer is one group (#1562).
+/// while each is merged. For polygons, a group's merge is one union of all its polygons, which
+/// can't be stopped once it has started: with no field, the whole layer is one group (#1562). For
+/// lines, Cancel is also looked at inside each group's segment deduplication, overlap sweep and
+/// optional unsplit.
 fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
-    if ds.geometry_type != GeometryType::Polygon {
-        return Err("Dissolve needs a polygon layer".into());
+    if ds.geometry_type == GeometryType::Polyline {
+        return dissolve_lines::run(inp, p, ds);
     }
+    if ds.geometry_type != GeometryType::Polygon {
+        return Err("Dissolve needs a polygon or line layer".into());
+    }
+    let ignored_unsplit = p.get("unsplit").and_then(Json::as_bool).unwrap_or(false);
     let field = s(p, "field").trim();
     let fi = if field.is_empty() { None } else { Some(find_field_case_insensitive(ds, field)?) };
     let (requests, separator) = summary_requests(ds, p)?;
@@ -4451,6 +4473,9 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         ));
     }
     let mut messages = vec![format!("Dissolve: {n} features")];
+    if ignored_unsplit {
+        messages.push("Dissolve: 'unsplit' applies only to line layers and was ignored".into());
+    }
     let mut losses: Vec<rustgis_data::loss::LossMessage> = Vec::new();
     if not_polygons > 0 {
         losses.push(rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::DroppedFeature, text: format!(

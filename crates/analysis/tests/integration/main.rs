@@ -2,6 +2,7 @@
 
 mod check_geometry;
 mod contour;
+mod dissolve_lines;
 mod flowpath;
 mod geometry_conversions;
 mod join_field;

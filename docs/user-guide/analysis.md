@@ -1250,11 +1250,25 @@ do Clip and the overlay tools when the layer is their mask or overlay; a Shapefi
 them out, saying how many; and a GeoPackage export keeps them in a column that holds any kind of
 geometry. The tool says how many hulls have no area.
 
-**Dissolve** (`dissolve`) merges the polygons sharing a value of `field` into one feature for
-each value, or all of them into one without a field. Each feature has the value and `count`, the
-polygons merged; records with no value form a feature of their own. A feature with no polygon (no
-geometry, or a point or line in the polygon layer) is left out, with its values, and the tool says
-how many; if none has a polygon, it is an error. **Summarize Within**
+**Dissolve** (`dissolve`) merges polygons or lines sharing a value of `field` into one feature for
+each value, or all of them into one without a field; point layers and tables are refused. Each
+feature has the value and `count`, the features merged; records with no value form a feature of
+their own. A feature with no polygon (in a polygon layer) or no line (in a line layer) — no
+geometry, an empty shape, a non-finite coordinate, or another geometry type — is left out, with its
+values, and the tool says how many; if none remains, it is an error.
+
+For line layers, Dissolve also:
+
+- **Counts repeated segments once:** exact copies, reversed copies, and collinear partial overlaps
+  within a group are split where they overlap so each covered stretch is kept once, and the notice
+  reports how much geodesic length was dropped as repeated.
+- **Adds `length_km`:** the geodesic length of each dissolved feature on the WGS 84 ellipsoid,
+  measured as Calculate Geometry does, placed after `count`.
+- **Takes `unsplit`** (`false` by default, lines only): `false` keeps one multipart feature per
+  group; `true` joins touching parts of each group at degree-two endpoints into longer lines,
+  leaving branches separate. Passing `unsplit: true` on a polygon layer is ignored with a notice.
+
+**Summarize Within**
 (`countPoints`) copies the polygons and adds `point_count`, the points inside each polygon or on
 its edge; a point where polygons overlap counts in each of them. It takes a polygon layer and a
 point layer, and refuses others (a layer with no geometry at all is taken, and meets nothing): to
@@ -1272,16 +1286,19 @@ gp.run={"tool":"dissolve","params":{"input":"parcels","field":"county","statisti
 gp.run={"tool":"countPoints","params":{"polygons":"districts","points":"schools","statistics":[{"field":"pupils","statistic":"MEAN"}]}}
 ```
 
-The first adds `SUM_pop` and `FIRST_owner` after `county` and `count`; the second adds
-`MEAN_pupils` after the districts' fields and `point_count`. Dissolve's statistics are of the
-input's fields, over exactly the records merged into each feature: a record without a polygon is
-left out of them, as it is of `count`. Summarize Within's are of the point layer's fields, over
-the points `point_count` counts; a polygon with no points (or no geometry) gets a `COUNT`,
+The first adds `SUM_pop` and `FIRST_owner` after `county` and `count` (and `length_km` on line
+layers); the second adds `MEAN_pupils` after the districts' fields and `point_count`. Dissolve's
+statistics are of the input's fields, over exactly the records merged into each feature: a record
+without a polygon or line is left out of them, as it is of `count`. On line layers, statistics run
+over all merged records (so `SUM` of a length field still counts repeated segments — the notice says
+so; use `length_km` for the dissolved length). Summarize Within's are of the point layer's fields,
+over the points `point_count` counts; a polygon with no points (or no geometry) gets a `COUNT`,
 `UNIQUE` and `NULLS` of 0 and empty other statistics. Both use only the selected records or
 points when there is a selection, taken in record order for `FIRST`, `LAST` and `CONCATENATE`. A
 summary field can't share a name, in any case, with another output field: Dissolve's dissolve
-field, a field of Summarize Within's polygons, or another summary field. In the Tools pane, use
-**Add statistic** as in Summary Statistics. Without `statistics`, neither tool adds fields.
+field, `count`, `length_km` (on lines), a field of Summarize Within's polygons, or another summary
+field. In the Tools pane, use **Add statistic** as in Summary Statistics. Without `statistics`,
+neither tool adds fields.
 
 **Pivot Table** (`pivotTable`) turns the values of one field into fields of their own. It makes a
 standalone table with a row for each combination of values of the row `fields` (one field, or

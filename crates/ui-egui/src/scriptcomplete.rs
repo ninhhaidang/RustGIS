@@ -4150,7 +4150,7 @@ mod tests {
         };
         let polygons = names(&app, |l| l.geometry_type() == GeometryType::Polygon);
         assert!(polygons.iter().any(|n| n == "Countries") && !polygons.iter().any(|n| n == "Cities"));
-        let o = offer(&app, r#"gp.run {"tool": "dissolve", "params": {"input": ""#).unwrap();
+        let o = offer(&app, r#"gp.run {"tool": "polygonToLine", "params": {"input": ""#).unwrap();
         assert_eq!((o.items, o.of), (polygons, Some(super::Of::Layers)), "a polygon layer");
         // A table after the layers; one named as a layer isn't the one Run finds, so not offered.
         app.session.project.add_table(Dataset::new("Stats", GeometryType::None, vec![Field::new("total", FieldType::Integer)]));
