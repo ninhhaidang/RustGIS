@@ -2047,6 +2047,16 @@ fn read_path_placing(path: &Path, world: bool, crs: Option<&str>) -> Result<Rast
     if zarr::is_store(path) {
         return zarr::read_dir(path, "", None);
     }
+    // A File Geodatabase raster dataset (stored in a `.gdb` folder): read through GDAL 3.7+.
+    if crate::source::is_gdb_name(&path.to_string_lossy()) {
+        #[cfg(not(target_arch = "wasm32"))]
+        return read_converted(path, &gdal::convert(path, None, crs)?);
+        #[cfg(target_arch = "wasm32")]
+        return Err(DataError::Format(format!(
+            "reading rasters in a File Geodatabase needs GDAL 3.7 or later, a program {} can't run (export it to GeoTIFF on a computer and add that)",
+            crate::no_programs_here()
+        )));
+    }
     // Only regular files (not FIFOs or devices), and ASCII grids within a size limit, as they
     // are read whole.
     let meta = std::fs::metadata(path)?;
@@ -2413,6 +2423,22 @@ fn read_path_with_placing(path: &Path, subdataset: Option<&str>, crs: Option<&st
     if subdataset.is_some() && is_pdf_name(&path.to_string_lossy()) {
         return read_pdf_page(path, subdataset, world);
     }
+    // A File Geodatabase raster dataset (stored in a `.gdb` folder): read through GDAL 3.7+.
+    if crate::source::is_gdb_name(&path.to_string_lossy()) {
+        #[cfg(not(target_arch = "wasm32"))]
+        return read_converted(path, &gdal::convert(path, subdataset, crs)?);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let what = match subdataset.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(name) => format!("{name} is a raster dataset; "),
+                None => String::new(),
+            };
+            return Err(DataError::Format(format!(
+                "{what}reading rasters in a File Geodatabase needs GDAL 3.7 or later, a program {} can't run (export it to GeoTIFF on a computer and add that)",
+                crate::no_programs_here()
+            )));
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if (subdataset.is_some() || crs.is_some()) && gdal::is_gdal_raster_name(&path.to_string_lossy()) {
         return read_converted(path, &gdal::convert(path, subdataset, crs)?);
@@ -2476,7 +2502,8 @@ pub fn read_converted(path: &Path, c: &gdal::Converted) -> Result<Raster> {
     // This revision belongs to GDAL's cache copy, not the original source named below.
     r.source_file = None;
     if let Some(s) = &c.subdataset {
-        r.name = format!("{stem} {}", gdal::short_name(s));
+        let short = gdal::short_name(s);
+        r.name = if crate::source::is_gdb_name(&path.to_string_lossy()) { short.to_string() } else { format!("{stem} {short}") };
     }
     r.source = Some(path.display().to_string());
     // What converting found that the GeoTIFF it made doesn't say (that file names the system GDAL

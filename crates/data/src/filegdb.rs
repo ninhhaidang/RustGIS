@@ -14,9 +14,9 @@
 //! Compressed tables, tables with standalone raster fields and the newer sparse row layouts aren't
 //! read: they give [`DataError::Unsupported`], and the caller can read them through GDAL's vector
 //! driver instead. Raster datasets (a catalog entry accompanied by its internal `fras_ras_`,
-//! `fras_aux_`, `fras_blk_` and `fras_bnd_` storage tables) aren't read either — this reader
-//! doesn't decode raster pixel blocks and GDAL's vector route can't read them — so their `fras_*`
-//! storage tables are left out and their dataset names are returned in [`Read::rasters`].
+//! `fras_aux_`, `fras_blk_` and `fras_bnd_` storage tables) aren't decoded natively — GDAL's raster
+//! route reads them when GDAL 3.7+ is installed — so their `fras_*` storage tables are left out
+//! and their dataset names are returned in [`Read::rasters`].
 //!
 //! Files are hostile input: every count and offset is checked, rows that can't be read are skipped
 //! and counted.
@@ -48,12 +48,29 @@ pub fn is_geodatabase(dir: &Path) -> bool {
 
 /// What a geodatabase gave: its layers, the tables that couldn't be read (by name, with why)
 /// which GDAL may read instead, and its raster datasets (by name, in catalog order), which
-/// RustGIS doesn't read.
+/// the caller can read through GDAL's raster route.
 #[derive(Debug, Default)]
 pub struct Read {
     pub layers: Vec<(Dataset, ReadReport)>,
     pub unread: Vec<(String, String)>,
     pub rasters: Vec<String>,
+}
+
+/// One dataset in a File Geodatabase's catalog: its name and whether it is a raster dataset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerEntry {
+    pub name: String,
+    pub raster: bool,
+}
+
+/// A raster dataset in a File Geodatabase: its catalog name, the table file names
+/// (`aXXXXXXXX.gdbtable` and `aXXXXXXXX.gdbtablx`, sorted) belonging to it (its own table and
+/// its `fras_*` storage tables), and the other raster datasets in the catalog (in catalog order).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RasterFiles {
+    pub name: String,
+    pub files: Vec<String>,
+    pub others: Vec<String>,
 }
 
 /// Reads the feature classes and tables of a geodatabase folder; `layer` picks one by name
@@ -67,15 +84,74 @@ pub fn read_dir(dir: &Path, layer: Option<&str>) -> Result<Read> {
     Ok(out)
 }
 
-/// The names of a geodatabase folder's feature classes, tables and raster datasets, from its
-/// catalog alone (leaving out `GDB_…` bookkeeping and raster datasets' internal `fras_…` storage
-/// tables).
-pub fn layers(dir: &Path) -> Result<Vec<String>> {
+/// Reads a geodatabase folder's system catalog (`a00000001.gdbtable` and `.gdbtablx`).
+fn read_catalog(dir: &Path) -> Result<Vec<(u64, String, Option<f64>, usize)>> {
     let name = dir.file_stem().and_then(|s| s.to_str()).unwrap_or("geodatabase");
     let read = |file: &str| -> Result<Vec<u8>> {
         read_file(dir, file)?.ok_or_else(|| DataError::Format(format!("{name}: not a File Geodatabase (no {file})")))
     };
-    Ok(own_tables(catalog(name, &read("a00000001.gdbtable")?, &read("a00000001.gdbtablx")?)?).into_iter().map(|t| t.name).collect())
+    catalog(name, &read("a00000001.gdbtable")?, &read("a00000001.gdbtablx")?)
+}
+
+/// The feature classes, tables and raster datasets of a geodatabase folder, from its catalog alone
+/// (leaving out `GDB_…` bookkeeping and raster datasets' internal `fras_…` storage tables).
+pub fn list(dir: &Path) -> Result<Vec<LayerEntry>> {
+    Ok(own_tables(read_catalog(dir)?).into_iter().map(|t| LayerEntry { name: t.name, raster: t.raster }).collect())
+}
+
+/// The names of a geodatabase folder's feature classes, tables and raster datasets, from its
+/// catalog alone (leaving out `GDB_…` bookkeeping and raster datasets' internal `fras_…` storage
+/// tables).
+pub fn layers(dir: &Path) -> Result<Vec<String>> {
+    Ok(list(dir)?.into_iter().map(|e| e.name).collect())
+}
+
+/// Resolves a raster dataset in a geodatabase folder (`layer` by name, ignoring case, or by one of
+/// its `fras_*` storage tables; the first raster when `None`) and returns its catalog name and the
+/// sorted `aXXXXXXXX.gdbtable` / `aXXXXXXXX.gdbtablx` file names belonging to that raster.
+pub fn raster_files(dir: &Path, layer: Option<&str>) -> Result<RasterFiles> {
+    let listed = read_catalog(dir)?;
+    let tables = own_tables(listed.clone());
+    let rasters: Vec<&OwnTable> = tables.iter().filter(|t| t.raster).collect();
+    let chosen = match layer {
+        Some(l) => rasters
+            .iter()
+            .find(|r| r.name == l)
+            .or_else(|| {
+                rasters
+                    .iter()
+                    .find(|r| r.name.eq_ignore_ascii_case(l) || raster_companion_suffix(l).is_some_and(|s| s.eq_ignore_ascii_case(&r.name)))
+            })
+            .copied()
+            .ok_or_else(|| {
+                if rasters.is_empty() {
+                    DataError::Format(format!("no raster dataset '{l}'"))
+                } else {
+                    let names: Vec<&str> = rasters.iter().map(|r| r.name.as_str()).collect();
+                    DataError::Format(format!("no raster dataset '{l}' (it has: {})", names.join(", ")))
+                }
+            })?,
+        None => rasters.first().copied().ok_or_else(|| DataError::Format("no raster datasets in this File Geodatabase".into()))?,
+    };
+    let others: Vec<String> = rasters.iter().filter(|r| r.row != chosen.row).map(|r| r.name.clone()).collect();
+    let mut rows: Vec<u64> = listed
+        .into_iter()
+        .filter(|(_, n, format, _)| {
+            !n.starts_with("GDB_")
+                && matches!(format, None | Some(0.0) | Some(1.0))
+                && (n.eq_ignore_ascii_case(&chosen.name)
+                    || raster_companion_suffix(n).is_some_and(|s| s.eq_ignore_ascii_case(&chosen.name)))
+        })
+        .map(|(row, _, _, _)| row)
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    let mut files = Vec::with_capacity(rows.len() * 2);
+    for row in rows {
+        files.push(format!("a{row:08x}.gdbtable"));
+        files.push(format!("a{row:08x}.gdbtablx"));
+    }
+    Ok(RasterFiles { name: chosen.name.clone(), files, others })
 }
 
 /// One file of a geodatabase folder, `None` when it isn't there; one past [`MAX_TABLE_BYTES`] is
@@ -1545,4 +1621,4 @@ fn footprint(parts: &[Vec<P3>], kinds: &[u64], budget: &mut usize) -> (Option<Ge
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

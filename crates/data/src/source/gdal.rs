@@ -214,7 +214,7 @@ fn check_version(ogrinfo: &Path) -> Result<()> {
 }
 
 /// GDAL's major and minor version, from `--version` (`GDAL 3.8.5, released 2024/04/02`).
-fn version(text: &str) -> Option<(u32, u32)> {
+pub(crate) fn version(text: &str) -> Option<(u32, u32)> {
     let v = text.trim().strip_prefix("GDAL ")?.split([',', ' ']).next()?;
     let mut parts = v.split('.');
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))

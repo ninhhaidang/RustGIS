@@ -1583,4 +1583,78 @@ fn raster_dataset_hides_fras_tables_and_reports_rasters() {
     let picked = read_dir(&mixed, Some("Roads")).unwrap();
     assert_eq!(picked.layers.len(), 1);
     assert!(picked.rasters.is_empty() && picked.unread.is_empty());
+
+    // `list` marks raster datasets explicitly while keeping `fras_*` storage tables hidden.
+    assert_eq!(
+        list(&mixed).unwrap(),
+        vec![
+            LayerEntry { name: "Roads".into(), raster: false },
+            LayerEntry { name: "int8".into(), raster: true },
+            LayerEntry { name: "dem".into(), raster: true },
+            LayerEntry { name: "fras_notes".into(), raster: false },
+            LayerEntry { name: "fras_ras_orphan".into(), raster: false },
+            LayerEntry { name: "solo_raster_field".into(), raster: false },
+        ]
+    );
+    // `raster_files` resolves canonical names (case-insensitively and via `fras_*` companions),
+    // returns only the raster's own table and its `fras_*` storage files (never unrelated tables),
+    // and lists the other raster datasets in catalog order.
+    assert!(raster_files(&raster_only, None).unwrap().others.is_empty());
+    let int8_files = raster_files(&mixed, Some("INT8")).unwrap();
+    assert_eq!(int8_files.name, "int8");
+    assert_eq!(int8_files.others, vec!["dem"]);
+    // Catalog rows: 2=Roads, 3=int8, 4=FRAS_RAS_INT8, 5=Fras_Aux_int8, 6=fras_blk_Int8, 7=fras_bnd_int8.
+    assert_eq!(
+        int8_files.files,
+        vec![
+            "a00000003.gdbtable",
+            "a00000003.gdbtablx",
+            "a00000004.gdbtable",
+            "a00000004.gdbtablx",
+            "a00000005.gdbtable",
+            "a00000005.gdbtablx",
+            "a00000006.gdbtable",
+            "a00000006.gdbtablx",
+            "a00000007.gdbtable",
+            "a00000007.gdbtablx",
+        ]
+    );
+    assert_eq!(raster_files(&mixed, Some("fras_blk_int8")).unwrap(), int8_files);
+    assert_eq!(raster_files(&mixed, None).unwrap(), int8_files);
+    let dem_files = raster_files(&mixed, Some("dem")).unwrap();
+    assert_eq!(dem_files.name, "dem");
+    assert_eq!(dem_files.others, vec!["int8"]);
+    assert_eq!(dem_files.files, vec!["a00000008.gdbtable", "a00000008.gdbtablx", "a00000009.gdbtable", "a00000009.gdbtablx"]);
+    assert!(raster_files(&mixed, Some("Roads")).is_err());
+}
+
+/// Writes a mixed File Geodatabase fixture at `dir` with `Roads` (row 2), `int8` (row 3) +
+/// its four `fras_*_int8` storage tables (rows 4–7), `dem` (row 8) + `fras_bnd_dem` (row 9),
+/// and an unrelated `fras_notes` table (row 10).
+pub(crate) fn write_mixed_raster_fixture(dir: &std::path::Path) {
+    let raster_tbl = || table(0, &[F::Oid, F::Raster("RASTER")], &[]);
+    let blob_tbl = |col: &'static str| table(0, &[F::Oid, F::Blob(col)], &[vec![V::Blob(vec![1, 2, 3])]]);
+    let int_tbl = || table(0, &[F::Oid, F::Int("band_id")], &[vec![V::Int(Some(1))]]);
+    let files = geodatabase(vec![
+        (
+            "Roads",
+            table(
+                4,
+                &[F::Oid, F::Shape { z: false, wkt: LONLAT }, F::Text("name")],
+                &[vec![V::Blob(polygon(&square(0.0, 0.0, 1.0))), V::Text(Some("Main"))]],
+            ),
+        ),
+        ("int8", raster_tbl()),
+        ("fras_ras_int8", blob_tbl("storage_def")),
+        ("fras_aux_int8", blob_tbl("object")),
+        ("fras_blk_int8", blob_tbl("block_data")),
+        ("fras_bnd_int8", int_tbl()),
+        ("dem", raster_tbl()),
+        ("fras_bnd_dem", int_tbl()),
+        ("fras_notes", table(0, &[F::Oid, F::Text("note")], &[vec![V::Text(Some("keep"))]])),
+    ]);
+    std::fs::create_dir_all(dir).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
 }

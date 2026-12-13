@@ -1677,7 +1677,7 @@ pub(crate) fn read_key(path: &str, page: Option<&str>, scan: bool, scaled: bool,
 
 /// A raster GDAL converts and the conversion it read.
 #[cfg(not(target_arch = "wasm32"))]
-type GdalRead = Result<(rustgis_data::raster::gdal::Converted, Raster), String>;
+pub(crate) type GdalRead = Result<(rustgis_data::raster::gdal::Converted, Raster), String>;
 
 /// The raster GDAL converts from `path` (`layer` its subdataset, `crs` a coordinate system the
 /// file doesn't say), with the conversion.
@@ -1696,16 +1696,17 @@ pub(crate) fn gdal_key(path: &str, scaled: bool) -> String {
     if scaled { format!("gdal:{path}") } else { format!("gdal:{path}#stored") }
 }
 
-/// Adds a raster GDAL reads (converted once to a GeoTIFF in the cache): `"layer"` picks a
-/// subdataset (a NetCDF variable) and `"crs"` gives a coordinate system the file doesn't say.
+/// Adds a raster already converted and read by GDAL ([`read_gdal`]), without running GDAL again.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn add_gdal_path(s: &mut Session, p: &Value, path: &str) -> CmdResult {
+pub(crate) fn add_gdal_read(
+    s: &mut Session,
+    p: &Value,
+    path: &str,
+    scaled: bool,
+    c: rustgis_data::raster::gdal::Converted,
+    r: Raster,
+) -> CmdResult {
     let text = |k: &str| ps(p, k).map(str::trim).filter(|v| !v.is_empty());
-    let scaled = super::layer::scaled(p);
-    let (c, r) = match super::reads::take::<GdalRead>(s, &gdal_key(path, scaled)) {
-        Some(read) => read,
-        None => read_gdal(path, text("layer"), text("crs"), scaled),
-    }?;
     // What converting found (a system GDAL assumed, variables not added) is in `r.lost`
     // ([`raster::read_converted`]), said once with the layer's other losses by `read_notices`.
     let name = text("name").map(str::to_string).unwrap_or_else(|| r.name.clone());
@@ -1716,6 +1717,19 @@ pub(crate) fn add_gdal_path(s: &mut Session, p: &Value, path: &str) -> CmdResult
     rl.subdataset = c.subdataset.clone();
     rl.crs = text("crs").map(str::to_string);
     add_file_raster(s, &name, rl, None, None)
+}
+
+/// Adds a raster GDAL reads (converted once to a GeoTIFF in the cache): `"layer"` picks a
+/// subdataset (a NetCDF variable) and `"crs"` gives a coordinate system the file doesn't say.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn add_gdal_path(s: &mut Session, p: &Value, path: &str) -> CmdResult {
+    let text = |k: &str| ps(p, k).map(str::trim).filter(|v| !v.is_empty());
+    let scaled = super::layer::scaled(p);
+    let (c, r) = match super::reads::take::<GdalRead>(s, &gdal_key(path, scaled)) {
+        Some(read) => read,
+        None => read_gdal(path, text("layer"), text("crs"), scaled),
+    }?;
+    add_gdal_read(s, p, path, scaled, c, r)
 }
 
 /// Adds an uploaded or downloaded JPEG 2000 raster, converted by GDAL to a GeoTIFF that the project

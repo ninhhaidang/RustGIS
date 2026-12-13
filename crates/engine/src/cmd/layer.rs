@@ -2223,12 +2223,12 @@ fn gdb_path(path: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Notice and error text for a File Geodatabase's raster datasets, which RustGIS doesn't read:
-/// one for them all, naming the first 12, or None when there are none. On phones
-/// (`runs_programs` false), it doesn't suggest running a program.
+/// Notice and error text for a File Geodatabase's raster datasets when GDAL 3.7+ isn't available
+/// (or its probe failed): one for them all, naming the first 12, or None when there are none.
 #[cfg(not(target_arch = "wasm32"))]
-fn gdb_raster_notice(path: &str, names: &[String], runs_programs: bool) -> Option<String> {
-    let (first, more) = (names.first()?, names.len().saturating_sub(12));
+fn gdb_raster_notice_with_reason(path: &str, names: &[String], reason: &str) -> Option<String> {
+    let first = names.first()?;
+    let more = names.len().saturating_sub(12);
     let what = match names.len() {
         1 => format!("{first} is a raster dataset"),
         n => {
@@ -2237,14 +2237,93 @@ fn gdb_raster_notice(path: &str, names: &[String], runs_programs: bool) -> Optio
             format!("{n} raster datasets ({listed}{more}) weren't read")
         }
     };
-    let it = if names.len() == 1 { "it" } else { "them" };
-    let how = if runs_programs { ", e.g. with gdal_translate or ArcGIS Copy Raster" } else { "" };
-    Some(format!("{path}: {what}; RustGIS doesn't read File Geodatabase rasters yet (export {it} to GeoTIFF{how})"))
+    Some(format!("{path}: {what}; {reason}"))
 }
 
-/// Adds a File Geodatabase's feature classes and tables (`"layer"` picks one), read without GDAL;
-/// through GDAL, when it is installed, if they can't be (compressed tables, standalone raster
-/// fields). Raster datasets aren't read and aren't sent to GDAL's vector route.
+/// Notice and error text for a File Geodatabase's raster datasets when GDAL 3.7+ isn't available:
+/// one for them all, naming the first 12, or None when there are none or GDAL is ready.
+#[cfg(not(target_arch = "wasm32"))]
+fn gdb_raster_notice(path: &str, names: &[String], status: &rustgis_data::raster::gdal::FileGdbStatus) -> Option<String> {
+    let reason = rustgis_data::raster::gdal::filegdb_unavailable_reason(status, names.len() != 1)?;
+    gdb_raster_notice_with_reason(path, names, &reason)
+}
+
+/// Notice text for File Geodatabase raster datasets that GDAL failed to convert: one for them all,
+/// naming the first 12 with the first failure reason, or `None` when none failed.
+#[cfg(not(target_arch = "wasm32"))]
+fn gdb_raster_failed_notice(path: &str, failures: &[(String, String)]) -> Option<String> {
+    let (first, first_reason) = failures.first()?;
+    let prefix = format!("{path}: ");
+    let reason = first_reason.strip_prefix(&prefix).unwrap_or(first_reason.as_str());
+    let more = failures.len().saturating_sub(12);
+    let what = match failures.len() {
+        1 => format!("raster dataset {first} couldn't be read"),
+        n => {
+            let listed = failures.iter().take(12).map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            format!("{n} raster datasets ({listed}{more}) couldn't be read")
+        }
+    };
+    Some(format!("{path}: {what}; {reason}"))
+}
+
+/// Most File Geodatabase raster datasets prepared ahead in one read, matching
+/// `filegdb::MAX_TABLES` so the prepared work stays bounded while covering every raster `read_dir`
+/// can return.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_GDB_RASTERS_AHEAD: usize = 512;
+
+/// Off-frame GDAL probe and raster conversions prepared by [`add_data_ahead`] for a File
+/// Geodatabase with several rasters, or rasters beside feature classes/tables, and no `"layer"`.
+#[cfg(not(target_arch = "wasm32"))]
+enum GdbRastersRead {
+    Ready(std::collections::HashMap<String, super::raster::GdalRead>),
+    Unavailable(rustgis_data::raster::gdal::FileGdbStatus),
+    ProbeError(String),
+    Cancelled(String),
+}
+
+/// The key [`add_geodatabase`]'s prepared multi-raster read of `path` is taken by.
+#[cfg(not(target_arch = "wasm32"))]
+fn gdb_rasters_key(path: &str, scaled: bool, crs: Option<&str>) -> String {
+    format!("gdb-rasters:{}", json!([path, scaled, crs]))
+}
+
+/// Probes GDAL 3.7+ and converts `raster_names` in `path` off the UI thread, checking Cancel
+/// before the probe and between rasters.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_gdb_rasters(path: &str, raster_names: Vec<String>, crs: Option<&str>, scaled: bool) -> GdbRastersRead {
+    if let Err(e) = rustgis_data::progress::check() {
+        return GdbRastersRead::Cancelled(e.to_string());
+    }
+    let status = match rustgis_data::raster::gdal::filegdb_status() {
+        Ok(status) => status,
+        Err(rustgis_data::DataError::Cancelled) => return GdbRastersRead::Cancelled(rustgis_data::DataError::Cancelled.to_string()),
+        Err(e) if rustgis_data::progress::check().is_err() => return GdbRastersRead::Cancelled(e.to_string()),
+        Err(e) => return GdbRastersRead::ProbeError(e.to_string()),
+    };
+    if status != rustgis_data::raster::gdal::FileGdbStatus::Ready {
+        return GdbRastersRead::Unavailable(status);
+    }
+    rustgis_data::progress::begin(raster_names.len());
+    let mut converted = std::collections::HashMap::with_capacity(raster_names.len());
+    for raster_name in raster_names {
+        if let Err(e) = rustgis_data::progress::check() {
+            return GdbRastersRead::Cancelled(e.to_string());
+        }
+        let read = super::raster::read_gdal(path, Some(&raster_name), crs, scaled);
+        if let Err(e) = rustgis_data::progress::step(1) {
+            return GdbRastersRead::Cancelled(e.to_string());
+        }
+        converted.insert(raster_name, read);
+    }
+    GdbRastersRead::Ready(converted)
+}
+
+/// Adds a File Geodatabase's feature classes, tables and raster datasets (`"layer"` picks one).
+/// Feature classes and tables are read without GDAL (falling back to GDAL's vector route when
+/// needed); raster datasets are read through GDAL 3.7+'s `OpenFileGDB` raster route into a cached
+/// COG, or skipped with one notice when GDAL 3.7+ isn't available.
 #[cfg(not(target_arch = "wasm32"))]
 fn add_geodatabase(s: &mut Session, p: &Value, path: &str) -> CmdResult {
     let layer = ps(p, "layer").map(str::trim).filter(|l| !l.is_empty());
@@ -2255,14 +2334,29 @@ fn add_geodatabase(s: &mut Session, p: &Value, path: &str) -> CmdResult {
         }
         Err(e) => return Err(format!("{path}: {e}")),
     };
+    if read.rasters.is_empty() {
+        scaled_ignored(s, p, SCALED_NO_BANDS);
+    }
+    // Single raster dataset alone: goes straight through the GDAL raster route (preserving any
+    // custom "name" and consuming an off-frame read prepared by `add_data_ahead`).
+    if read.layers.is_empty()
+        && read.unread.is_empty()
+        && let [raster_name] = read.rasters.as_slice()
+    {
+        let mut q = p.clone();
+        if let Some(o) = q.as_object_mut() {
+            o.insert("layer".into(), json!(raster_name));
+        }
+        return super::raster::add_gdal_path(s, &q, path);
+    }
     let reads: Vec<_> = read
         .layers
         .into_iter()
         .map(|(dataset, report)| rustgis_data::io::LayerRead { dataset, report, styles: Vec::new(), group: None })
         .collect();
     // The tables read, then those it couldn't read (compressed, standalone raster fields), through
-    // GDAL when it is installed; else, or if GDAL can't either, said. Raster datasets are never
-    // sent to GDAL (which only reads vector layers here) and are said with a GeoTIFF export hint.
+    // GDAL's vector route when installed; else, or if GDAL can't either, said. Raster datasets go
+    // through GDAL 3.7+'s raster route (`OpenFileGDB`), or give one notice when unavailable.
     let mut results: Vec<Value> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     if !reads.is_empty() {
@@ -2287,21 +2381,88 @@ fn add_geodatabase(s: &mut Session, p: &Value, path: &str) -> CmdResult {
                 .push(format!("{path}: {table} not read: {why} (GDAL reads it, a program {} can't run)", rustgis_data::no_programs_here())),
         }
     }
-    let rasters = gdb_raster_notice(path, &read.rasters, rustgis_data::RUNS_PROGRAMS);
+    let physical = scaled(p);
+    let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
+    let mut rasters = None;
+    let mut raster_failed: Vec<(String, String)> = Vec::new();
+    if !read.rasters.is_empty() {
+        let prepared = super::reads::take::<GdbRastersRead>(s, &gdb_rasters_key(path, physical, crs));
+        let ready = match prepared {
+            Some(GdbRastersRead::Cancelled(e)) => return Err(e),
+            Some(GdbRastersRead::Unavailable(status)) => {
+                rasters = gdb_raster_notice(path, &read.rasters, &status);
+                None
+            }
+            Some(GdbRastersRead::ProbeError(reason)) => {
+                rasters = gdb_raster_notice_with_reason(path, &read.rasters, &reason);
+                None
+            }
+            Some(GdbRastersRead::Ready(ready)) => Some(ready),
+            None => match rustgis_data::raster::gdal::filegdb_status() {
+                Ok(rustgis_data::raster::gdal::FileGdbStatus::Ready) => Some(std::collections::HashMap::new()),
+                Ok(status) => {
+                    rasters = gdb_raster_notice(path, &read.rasters, &status);
+                    None
+                }
+                Err(rustgis_data::DataError::Cancelled) => return Err(rustgis_data::DataError::Cancelled.to_string()),
+                Err(e) if rustgis_data::progress::check().is_err() => return Err(e.to_string()),
+                Err(e) => {
+                    rasters = gdb_raster_notice_with_reason(path, &read.rasters, &e.to_string());
+                    None
+                }
+            },
+        };
+        if let Some(mut ready) = ready {
+            for raster_name in &read.rasters {
+                rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                let mut q = p.clone();
+                if let Some(o) = q.as_object_mut() {
+                    o.insert("layer".into(), json!(raster_name));
+                    o.remove("name");
+                }
+                let res = match ready.remove(raster_name) {
+                    Some(Ok((c, r))) => super::raster::add_gdal_read(s, &q, path, physical, c, r),
+                    Some(Err(e)) => Err(e),
+                    None => super::raster::add_gdal_path(s, &q, path),
+                };
+                match res {
+                    Ok(r) => results.push(r),
+                    Err(e) => {
+                        if rustgis_data::progress::check().is_err() {
+                            return Err(e);
+                        }
+                        raster_failed.push((raster_name.clone(), e));
+                    }
+                }
+            }
+        }
+    }
     if results.is_empty() {
+        failed.extend(raster_failed.into_iter().map(|(_, e)| e));
         failed.extend(rasters);
         return Err(if failed.is_empty() { format!("{path}: nothing could be added") } else { failed.join("; ") });
     }
     // Something was added: the layers read natively that couldn't be and unread tables are still
-    // said, and the raster datasets left out as a loss, in one notice.
+    // said, and any raster datasets left out (unavailable, probe failure, or conversion failure) as
+    // a loss, in one notice.
     for e in failed {
         s.notify(e, true);
     }
     if let Some(text) = rasters {
         s.notify_loss(rustgis_data::loss::LossCode::DroppedFeature, text.into());
     }
+    if let Some(text) = gdb_raster_failed_notice(path, &raster_failed) {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedFeature, text.into());
+    }
     // One result, as adding a single file gives it: every layer, the first, and the features.
-    let layers: Vec<Value> = results.iter().filter_map(|r| r.get("layers").and_then(Value::as_array)).flatten().cloned().collect();
+    let mut layers: Vec<Value> = Vec::new();
+    for r in &results {
+        if let Some(arr) = r.get("layers").and_then(Value::as_array) {
+            layers.extend(arr.iter().cloned());
+        } else if let Some(id) = r.get("layer") {
+            layers.push(id.clone());
+        }
+    }
     let tables: Vec<Value> = results.iter().filter_map(|r| r.get("tables").and_then(Value::as_array)).flatten().cloned().collect();
     let features = results.iter().filter_map(|r| r.get("features").and_then(Value::as_u64)).fold(0, u64::saturating_add);
     let mut out = json!({"layers": layers, "tables": tables, "features": features});
@@ -2603,12 +2764,16 @@ fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
     let photo = !scan && rustgis_data::photo::is_photo_name(path) && !rustgis_data::raster::world::places(Path::new(path));
     // `"scaled"` is for a raster's bands; a Zarr store's are scaled as its attributes say, always.
     #[cfg(not(target_arch = "wasm32"))]
-    let (gdal, zarr) = (rustgis_data::raster::gdal::is_gdal_raster_name(path), rustgis_data::raster::zarr::is_store(Path::new(path)));
+    let (gdal, zarr, gdb) = (
+        rustgis_data::raster::gdal::is_gdal_raster_name(path),
+        rustgis_data::raster::zarr::is_store(Path::new(path)),
+        rustgis_data::filegdb::is_geodatabase(Path::new(path)),
+    );
     #[cfg(target_arch = "wasm32")]
-    let (gdal, zarr) = (false, false);
+    let (gdal, zarr, gdb) = (false, false, false);
     if zarr {
         scaled_ignored(s, p, "scaled was ignored because a Zarr store's scale and offset are always applied");
-    } else if photo || !(rustgis_data::raster::is_raster_name(path) || gdal || zip_member_layer(p, path).is_some()) {
+    } else if photo || !(rustgis_data::raster::is_raster_name(path) || gdal || gdb || zip_member_layer(p, path).is_some()) {
         scaled_ignored(s, p, scaled_ignored_because(path));
     }
     if photo {
@@ -3541,6 +3706,45 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
         let (key, layer, crs) = (super::raster::gdal_key(&path, physical), text("layer"), text("crs"));
         return Some(ahead(NAME, key, move || super::raster::read_gdal(&path, layer.as_deref(), crs.as_deref(), physical)));
     }
+    if rustgis_data::filegdb::is_geodatabase(Path::new(&path)) {
+        let layer = ps(p, "layer").map(str::trim).filter(|v| !v.is_empty());
+        let physical = scaled(p);
+        let crs = ps(p, "crs").map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        match layer {
+            Some(l) => {
+                if let Ok(rf) = rustgis_data::filegdb::raster_files(Path::new(&path), Some(l)) {
+                    let raster_name = rf.name;
+                    let key = super::raster::gdal_key(&path, physical);
+                    return Some(ahead(NAME, key, move || {
+                        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                        super::raster::read_gdal(&path, Some(&raster_name), crs.as_deref(), physical)
+                    }));
+                }
+            }
+            None => {
+                if let Ok(entries) = rustgis_data::filegdb::list(Path::new(&path)) {
+                    match entries.as_slice() {
+                        [only] if only.raster => {
+                            let raster_name = only.name.clone();
+                            let key = super::raster::gdal_key(&path, physical);
+                            return Some(ahead(NAME, key, move || {
+                                rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                                super::raster::read_gdal(&path, Some(&raster_name), crs.as_deref(), physical)
+                            }));
+                        }
+                        _ => {
+                            let raster_names: Vec<String> =
+                                entries.into_iter().filter(|e| e.raster).map(|e| e.name).take(MAX_GDB_RASTERS_AHEAD).collect();
+                            if !raster_names.is_empty() {
+                                let key = gdb_rasters_key(&path, physical, crs.as_deref());
+                                return Some(ahead(NAME, key, move || read_gdb_rasters(&path, raster_names, crs.as_deref(), physical)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if rustgis_data::dxf::is_dxf_name(&path) {
         let (key, q) = (whole_key(&path), p.clone());
         return Some(ahead(NAME, key, move || read_dxf_file(&q, &path)));
@@ -4094,8 +4298,16 @@ fn listed_layers(s: &mut Session, p: &Value) -> CmdResult {
     // A geodatabase read without GDAL; through GDAL if it can't be and GDAL is installed.
     #[cfg(not(target_arch = "wasm32"))]
     if rustgis_data::filegdb::is_geodatabase(Path::new(path)) {
-        match rustgis_data::filegdb::layers(Path::new(path)) {
-            Ok(layers) => return Ok(json!({"count": layers.len(), "layers": layers})),
+        match rustgis_data::filegdb::list(Path::new(path)) {
+            Ok(entries) => {
+                let layers: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+                let rasters: Vec<&str> = entries.iter().filter(|e| e.raster).map(|e| e.name.as_str()).collect();
+                let mut out = json!({"count": layers.len(), "layers": layers});
+                if !rasters.is_empty() {
+                    out["rasters"] = json!(rasters);
+                }
+                return Ok(out);
+            }
             Err(_) if rustgis_data::source::gdal::available() => {}
             Err(e) => return Err(err(e)),
         }
@@ -11508,6 +11720,18 @@ mod tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod geodatabase_tests {
     use super::LiveTable;
+
+    /// A folder removed when dropped. Kept here rather than in each test, so the CI script that
+    /// finds `test_runs()` callers sees each test function as the caller.
+    #[cfg(not(target_arch = "wasm32"))]
+    struct Dir(std::path::PathBuf);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     use rustgis_data::source::geodatabase::{Item, ItemKind, Versioning};
     use rustgis_data::source::sqlserver::{GdbListing, Table};
 
@@ -11965,19 +12189,15 @@ mod geodatabase_tests {
         Point(f64, f64),
     }
 
-    /// A raster-only File Geodatabase fails `layer.addData` with the raster notice (never calling
-    /// GDAL nor adding `fras_*` tables), and `info.fileLayers` lists only the raster name (#4251).
+    /// A raster-only File Geodatabase lists the raster in `info.fileLayers` marked in `"rasters"`
+    /// while hiding its `fras_*` storage tables; without GDAL 3.7+ `layer.addData` fails with the
+    /// GDAL 3.7+ message (never calling GDAL's vector route or adding `fras_*` tables) (#4251, #4258).
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn filegdb_raster_only_fails_with_raster_message_and_hides_fras_tables() {
         use crate::Session;
+        use rustgis_data::raster::gdal::{FileGdbStatus, filegdb_status};
         use serde_json::json;
-        struct Dir(std::path::PathBuf);
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-raster-only-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir.0);
         let gdb = dir.0.join("int8.gdb");
@@ -11997,41 +12217,78 @@ mod geodatabase_tests {
         let listed = s.run("info.fileLayers", &json!({"path": path})).unwrap();
         assert_eq!(listed["count"], json!(1), "{listed}");
         assert_eq!(listed["layers"], json!(["int8"]), "{listed}");
+        assert_eq!(listed["rasters"], json!(["int8"]), "{listed}");
 
+        let status = filegdb_status().unwrap();
+        let gdal_ready = rustgis_data::raster::gdal::test_runs().unwrap() && status == FileGdbStatus::Ready;
         let err = s.run("layer.addData", &json!({"path": path})).unwrap_err();
-        let expected = super::gdb_raster_notice(&path, &["int8".into()], rustgis_data::RUNS_PROGRAMS).unwrap();
-        assert_eq!(err, expected);
-        assert!(!err.contains("through GDAL") && !err.contains("GDAL 3.8") && !err.contains("a field this reader doesn't know"), "{err}");
+        if status != FileGdbStatus::Ready {
+            let expected = super::gdb_raster_notice(&path, &["int8".into()], &status).unwrap();
+            assert_eq!(err, expected);
+            assert!(err.contains("int8 is a raster dataset; reading rasters in a File Geodatabase needs GDAL 3.7 or later"), "{err}");
+            assert!(
+                !err.contains("through GDAL") && !err.contains("GDAL 3.8") && !err.contains("a field this reader doesn't know"),
+                "{err}"
+            );
+        } else if gdal_ready {
+            // Synthetic fixture has no valid Esri raster blocks, so GDAL fails conversion rather
+            // than saying GDAL 3.7+ is missing or refusing the folder as "not a file".
+            assert!(
+                !err.contains("needs GDAL 3.7") && !err.contains("not a file") && !err.contains("a field this reader doesn't know"),
+                "{err}"
+            );
+        }
         assert!(s.map().layers.is_empty() && s.project.tables.is_empty());
 
-        // Phone wording omits program suggestions.
-        let phone = super::gdb_raster_notice("int8.gdb", &["int8".into()], false).unwrap();
-        assert_eq!(phone, "int8.gdb: int8 is a raster dataset; RustGIS doesn't read File Geodatabase rasters yet (export it to GeoTIFF)");
-        assert!(!phone.contains("gdal_translate") && !phone.contains("ArcGIS"));
+        // Missing, too-old, phone, multi-raster, probe-error and ready notice formatting.
+        let missing = super::gdb_raster_notice("int8.gdb", &["int8".into()], &FileGdbStatus::Missing).unwrap();
+        assert_eq!(
+            missing,
+            "int8.gdb: int8 is a raster dataset; reading rasters in a File Geodatabase needs GDAL 3.7 or later (gdal_translate and gdalinfo)"
+        );
+        let old = super::gdb_raster_notice("int8.gdb", &["int8".into()], &FileGdbStatus::TooOld("GDAL 3.6.4".into())).unwrap();
+        assert_eq!(
+            old,
+            "int8.gdb: int8 is a raster dataset; reading rasters in a File Geodatabase needs GDAL 3.7 or later (gdal_translate and gdalinfo) (found: GDAL 3.6.4)"
+        );
+        let phone = super::gdb_raster_notice("int8.gdb", &["int8".into()], &FileGdbStatus::NoPrograms("a phone")).unwrap();
+        assert_eq!(
+            phone,
+            "int8.gdb: int8 is a raster dataset; reading rasters in a File Geodatabase needs GDAL 3.7 or later, a program a phone can't run (export it to GeoTIFF on a computer and add that)"
+        );
+        assert!(!phone.contains("gdal_translate") && !phone.contains("gdalinfo"));
         // Several are said in one notice, naming the first 12.
         let names: Vec<String> = (0..14).map(|i| format!("r{i}")).collect();
-        let several = super::gdb_raster_notice("x.gdb", &names, false).unwrap();
+        let several = super::gdb_raster_notice("x.gdb", &names, &FileGdbStatus::Missing).unwrap();
         assert_eq!(
             several,
-            "x.gdb: 14 raster datasets (r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11 and 2 more) weren't read; RustGIS doesn't read File Geodatabase rasters yet (export them to GeoTIFF)"
+            "x.gdb: 14 raster datasets (r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11 and 2 more) weren't read; reading rasters in a File Geodatabase needs GDAL 3.7 or later (gdal_translate and gdalinfo)"
         );
-        assert!(super::gdb_raster_notice("x.gdb", &[], true).is_none());
+        assert!(super::gdb_raster_notice("x.gdb", &[], &FileGdbStatus::Missing).is_none());
+        assert!(super::gdb_raster_notice("x.gdb", &["int8".into()], &FileGdbStatus::Ready).is_none());
+
+        // Conversion-failure notice formatting: one for all, first 12 + "and N more" + first reason.
+        assert!(super::gdb_raster_failed_notice("x.gdb", &[]).is_none());
+        let one_fail = super::gdb_raster_failed_notice("x.gdb", &[("int8".into(), "x.gdb: GDAL: bad block".into())]).unwrap();
+        assert_eq!(one_fail, "x.gdb: raster dataset int8 couldn't be read; GDAL: bad block");
+        let many_fails: Vec<(String, String)> = (0..14).map(|i| (format!("r{i}"), format!("x.gdb: GDAL: err {i}"))).collect();
+        let many_fail_notice = super::gdb_raster_failed_notice("x.gdb", &many_fails).unwrap();
+        assert_eq!(
+            many_fail_notice,
+            "x.gdb: 14 raster datasets (r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11 and 2 more) couldn't be read; GDAL: err 0"
+        );
     }
 
-    /// A File Geodatabase holding both a feature class and a raster dataset adds the feature class
-    /// (and any ordinary `fras_` user table), skips the raster's `fras_*` storage tables, and
-    /// notifies the raster message once without calling GDAL (#4251).
+    /// A File Geodatabase holding both a feature class and a raster dataset lists the raster in
+    /// `"rasters"`, adds the feature class (and any ordinary `fras_` user table), skips the
+    /// raster's `fras_*` storage tables, and without GDAL 3.7+ notifies once while failing when
+    /// only the raster is picked (#4251, #4258).
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn filegdb_mixed_adds_feature_class_and_notifies_raster_once() {
         use crate::Session;
+        use rustgis_data::raster::gdal::{FileGdbStatus, filegdb_status};
         use serde_json::json;
-        struct Dir(std::path::PathBuf);
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-raster-mixed-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir.0);
         let gdb = dir.0.join("tsunami.gdb");
@@ -12053,7 +12310,17 @@ mod geodatabase_tests {
         let listed = s.run("info.fileLayers", &json!({"path": path})).unwrap();
         assert_eq!(listed["count"], json!(3), "{listed}");
         assert_eq!(listed["layers"], json!(["roads", "int8", "fras_notes"]), "{listed}");
+        assert_eq!(listed["rasters"], json!(["int8"]), "{listed}");
 
+        // A vector-only .gdb keeps existing `info.fileLayers` shape without `"rasters"`.
+        let vec_gdb = dir.0.join("vec.gdb");
+        write_test_gdb(&vec_gdb, &[("roads", TestGdbTable::Point(8.5, 47.4))]).unwrap();
+        let vec_listed = s.run("info.fileLayers", &json!({"path": vec_gdb.display().to_string()})).unwrap();
+        assert_eq!(vec_listed["layers"], json!(["roads"]), "{vec_listed}");
+        assert!(vec_listed.get("rasters").is_none(), "{vec_listed}");
+
+        let status = filegdb_status().unwrap();
+        let gdal_ready = rustgis_data::raster::gdal::test_runs().unwrap() && status == FileGdbStatus::Ready;
         let mark = s.notice_mark();
         let out = s.run("layer.addData", &json!({"path": path})).unwrap();
         assert_eq!(out["features"], json!(1), "{out}");
@@ -12061,15 +12328,29 @@ mod geodatabase_tests {
         assert_eq!(s.map().layers[0].name, "roads");
         let table_names: Vec<&str> = s.project.tables.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(table_names, ["fras_notes"]);
-        // The raster dataset left out is a loss, with its code.
-        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.as_str(), n.loss())).collect();
-        let expected = super::gdb_raster_notice(&path, &["int8".into()], rustgis_data::RUNS_PROGRAMS).unwrap();
-        assert_eq!(notices, [(expected.as_str(), Some(rustgis_data::loss::LossCode::DroppedFeature))]);
+        if status != FileGdbStatus::Ready {
+            // The raster dataset left out is a loss, with its code, in one notice.
+            let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.as_str(), n.loss())).collect();
+            let expected = super::gdb_raster_notice(&path, &["int8".into()], &status).unwrap();
+            assert_eq!(notices, [(expected.as_str(), Some(rustgis_data::loss::LossCode::DroppedFeature))]);
 
-        // Picking the raster dataset or one of its `fras_*` tables fails with the raster message.
-        for picked in ["int8", "fras_ras_int8"] {
-            let err = s.run("layer.addData", &json!({"path": path, "layer": picked})).unwrap_err();
-            assert_eq!(err, expected, "{picked}");
+            // Picking the raster dataset or one of its `fras_*` tables fails with the raster message.
+            for picked in ["int8", "fras_ras_int8"] {
+                let err = s.run("layer.addData", &json!({"path": path, "layer": picked})).unwrap_err();
+                assert_eq!(err, expected, "{picked}");
+            }
+        } else if gdal_ready {
+            // With GDAL 3.7+ ready, the synthetic raster conversion fails and is reported once
+            // through LossCode::DroppedFeature while native layers/tables stay added.
+            let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.as_str(), n.loss())).collect();
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert_eq!(notices[0].1, Some(rustgis_data::loss::LossCode::DroppedFeature));
+            assert!(notices[0].0.contains("raster dataset int8 couldn't be read"), "{notices:?}");
+            assert!(!notices[0].0.contains("needs GDAL 3.7"), "{notices:?}");
+            for picked in ["int8", "fras_ras_int8"] {
+                let err = s.run("layer.addData", &json!({"path": path, "layer": picked})).unwrap_err();
+                assert!(!err.contains("needs GDAL 3.7") && !err.contains("not a file"), "{picked}: {err}");
+            }
         }
 
         // Picking the feature class alone succeeds with no raster notice.
@@ -12078,5 +12359,366 @@ mod geodatabase_tests {
         s2.run("layer.addData", &json!({"path": path, "layer": "roads"})).unwrap();
         assert_eq!(s2.map().layers.len(), 1);
         assert!(s2.notices_since(mark).is_empty(), "{:?}", s2.notices_since(mark));
+    }
+
+    /// A saved project keeps a File Geodatabase raster layer's `.gdb` folder path and dataset
+    /// `subdataset`, and reopening routes through the `.gdb` GDAL raster path rather than refusing
+    /// the folder as "not a regular file" (#4258).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn filegdb_raster_saved_project_reopens_through_gdb_subdataset_route() {
+        use crate::Session;
+        use rustgis_data::raster::gdal::{FileGdbStatus, filegdb_status};
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_map::raster::RasterLayer;
+        use serde_json::json;
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-raster-reopen-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let gdb = dir.0.join("int8.gdb");
+        write_test_gdb(
+            &gdb,
+            &[
+                ("int8", TestGdbTable::RasterField),
+                ("fras_ras_int8", TestGdbTable::Blob("storage_def")),
+                ("fras_aux_int8", TestGdbTable::Blob("object")),
+                ("fras_blk_int8", TestGdbTable::Blob("block_data")),
+                ("fras_bnd_int8", TestGdbTable::Text("band_id", "1")),
+            ],
+        )
+        .unwrap();
+        let gdb_path = std::path::absolute(&gdb).unwrap().display().to_string();
+        let sample = Raster::new(
+            "int8",
+            2,
+            2,
+            vec![vec![1.0, 2.0, 3.0, 4.0]],
+            GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        let mut rl = RasterLayer::from_path(sample, gdb_path.clone());
+        rl.subdataset = Some("int8".into());
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().add_raster("int8", rl);
+
+        let proj_path = dir.0.join("reopen.rgis");
+        s.run("project.saveAs", &json!({"path": proj_path.display().to_string()})).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&proj_path).unwrap()).unwrap();
+        let saved_raster = &saved["maps"][0]["layers"][0]["raster"];
+        assert_eq!(saved_raster["subdataset"], json!("int8"), "{saved_raster}");
+
+        let mut reopened = Session::new(crate::Project::default());
+        reopened.run("project.open", &json!({"path": proj_path.display().to_string()})).unwrap();
+        let layer = reopened.map().layers.first().unwrap();
+        let reopened_rl = layer.raster.as_ref().unwrap();
+        assert_eq!(reopened_rl.subdataset.as_deref(), Some("int8"));
+        let status = filegdb_status().unwrap();
+        let gdal_ready = rustgis_data::raster::gdal::test_runs().unwrap() && status == FileGdbStatus::Ready;
+        if status != FileGdbStatus::Ready {
+            let expected = rustgis_data::raster::gdal::filegdb_unavailable_message("int8", &status).unwrap();
+            assert_eq!(reopened_rl.error.as_deref(), Some(expected.as_str()));
+        } else if gdal_ready {
+            let err = reopened_rl.error.as_deref().expect("synthetic gdb raster fails GDAL conversion");
+            assert!(!err.contains("not a file") && !err.contains("needs GDAL 3.7"), "{err}");
+        }
+    }
+
+    /// Conversion failures and GDAL probe failures in a File Geodatabase keep readable native
+    /// content and report once with `LossCode::DroppedFeature`; clean prepared raster conversions
+    /// land with no loss notice; raster-only geodatabases still fail when nothing can be added.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn filegdb_raster_failures_and_probe_errors_report_once_with_loss_code() {
+        use crate::Session;
+        use rustgis_data::loss::LossCode;
+        use rustgis_data::raster::gdal::Converted;
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use serde_json::json;
+        use std::collections::HashMap;
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-raster-loss-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let mixed = dir.0.join("mixed.gdb");
+        write_test_gdb(
+            &mixed,
+            &[
+                ("roads", TestGdbTable::Point(8.5, 47.4)),
+                ("int8", TestGdbTable::RasterField),
+                ("fras_ras_int8", TestGdbTable::Blob("storage_def")),
+                ("dem", TestGdbTable::RasterField),
+                ("fras_bnd_dem", TestGdbTable::Text("band_id", "1")),
+                ("fras_notes", TestGdbTable::Text("note", "keep")),
+            ],
+        )
+        .unwrap();
+        let mixed_path = mixed.display().to_string();
+        let key = super::gdb_rasters_key(&mixed_path, true, None);
+        let params = json!({"path": mixed_path});
+
+        // 1. Multiple conversion failures on a mixed .gdb: native layers/tables stay, one DroppedFeature notice.
+        let mut s = Session::new(crate::Project::default());
+        let mark = s.notice_mark();
+        let mut failed_map = HashMap::new();
+        failed_map.insert("int8".into(), Err(format!("{mixed_path}: GDAL: invalid raster block")));
+        failed_map.insert("dem".into(), Err(format!("{mixed_path}: GDAL: missing band")));
+        let out = super::super::reads::taking(&mut s, &key, super::GdbRastersRead::Ready(failed_map), |s| {
+            super::add_geodatabase(s, &params, &mixed_path)
+        })
+        .unwrap();
+        assert_eq!(out["features"], json!(1), "{out}");
+        assert_eq!(s.map().layers.len(), 1);
+        assert_eq!(s.map().layers[0].name, "roads");
+        assert_eq!(s.project.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["fras_notes"]);
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.as_str(), n.loss())).collect();
+        assert_eq!(
+            notices,
+            [(
+                format!("{mixed_path}: 2 raster datasets (int8, dem) couldn't be read; GDAL: invalid raster block").as_str(),
+                Some(LossCode::DroppedFeature),
+            )]
+        );
+
+        // 2. Clean prepared conversions on a mixed .gdb: feature class + both rasters land, zero loss notices.
+        let make_raster = |name: &str, origin_x: f64| -> (Converted, Raster) {
+            let r = Raster::new(
+                name,
+                2,
+                2,
+                vec![vec![1.0, 2.0, 3.0, 4.0]],
+                GeoTransform { origin_x, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 },
+                Crs::LonLat,
+                None,
+                ColorHint::Gray,
+                "Float32",
+            )
+            .unwrap();
+            let c = Converted {
+                path: dir.0.join(format!("{name}.tif")),
+                subdataset: Some(name.into()),
+                others: Vec::new(),
+                assumed_lonlat: false,
+            };
+            (c, r)
+        };
+        let mut s_ok = Session::new(crate::Project::default());
+        let mark = s_ok.notice_mark();
+        let mut ok_map = HashMap::new();
+        ok_map.insert("int8".into(), Ok(make_raster("int8", 10.0)));
+        ok_map.insert("dem".into(), Ok(make_raster("dem", 20.0)));
+        let out = super::super::reads::taking(&mut s_ok, &key, super::GdbRastersRead::Ready(ok_map), |s| {
+            super::add_geodatabase(s, &params, &mixed_path)
+        })
+        .unwrap();
+        assert_eq!(out["layers"].as_array().map(Vec::len), Some(3), "{out}");
+        let layer_names: Vec<&str> = s_ok.map().layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(layer_names, ["dem", "int8", "roads"]);
+        let int8 = s_ok.map().layers.iter().find(|l| l.name == "int8").unwrap();
+        assert_eq!(int8.raster.as_ref().and_then(|r| r.subdataset.as_deref()), Some("int8"));
+        assert!(s_ok.notices_since(mark).is_empty(), "{:?}", s_ok.notices_since(mark));
+
+        // 3. GDAL probe error on a mixed .gdb: native layers/tables are kept, one DroppedFeature notice.
+        let mut s_probe = Session::new(crate::Project::default());
+        let mark = s_probe.notice_mark();
+        super::super::reads::taking(
+            &mut s_probe,
+            &key,
+            super::GdbRastersRead::ProbeError("gdalinfo --version failed: missing libproj".into()),
+            |s| super::add_geodatabase(s, &params, &mixed_path),
+        )
+        .unwrap();
+        assert_eq!(s_probe.map().layers.len(), 1);
+        assert_eq!(s_probe.map().layers[0].name, "roads");
+        assert_eq!(s_probe.project.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["fras_notes"]);
+        let notices: Vec<_> = s_probe.notices_since(mark).iter().map(|n| (n.text.as_str(), n.loss())).collect();
+        assert_eq!(
+            notices,
+            [(
+                format!("{mixed_path}: 2 raster datasets (int8, dem) weren't read; gdalinfo --version failed: missing libproj").as_str(),
+                Some(LossCode::DroppedFeature),
+            )]
+        );
+
+        // 4. Multi-raster-only .gdb: when all conversions fail or the GDAL probe fails, command returns Err.
+        let rasters_only = dir.0.join("only.gdb");
+        write_test_gdb(
+            &rasters_only,
+            &[
+                ("int8", TestGdbTable::RasterField),
+                ("fras_ras_int8", TestGdbTable::Blob("storage_def")),
+                ("dem", TestGdbTable::RasterField),
+                ("fras_bnd_dem", TestGdbTable::Text("band_id", "1")),
+            ],
+        )
+        .unwrap();
+        let only_path = rasters_only.display().to_string();
+        let only_key = super::gdb_rasters_key(&only_path, true, None);
+        let only_params = json!({"path": only_path});
+
+        let mut s_fail = Session::new(crate::Project::default());
+        let mut only_failed = HashMap::new();
+        only_failed.insert("int8".into(), Err(format!("{only_path}: GDAL: fail 1")));
+        only_failed.insert("dem".into(), Err(format!("{only_path}: GDAL: fail 2")));
+        let err = super::super::reads::taking(&mut s_fail, &only_key, super::GdbRastersRead::Ready(only_failed), |s| {
+            super::add_geodatabase(s, &only_params, &only_path)
+        })
+        .unwrap_err();
+        assert!(err.contains("GDAL: fail 1") && err.contains("GDAL: fail 2"), "{err}");
+        assert!(s_fail.map().layers.is_empty());
+
+        let mut s_only_probe = Session::new(crate::Project::default());
+        let err = super::super::reads::taking(
+            &mut s_only_probe,
+            &only_key,
+            super::GdbRastersRead::ProbeError("gdalinfo --version failed: bad binary".into()),
+            |s| super::add_geodatabase(s, &only_params, &only_path),
+        )
+        .unwrap_err();
+        assert!(err.contains("gdalinfo --version failed: bad binary"), "{err}");
+        assert!(s_only_probe.map().layers.is_empty());
+    }
+
+    /// A `.gdb` with several rasters, or rasters beside feature classes/tables and no `"layer"`,
+    /// prepares the raster work off the window thread via `add_data_ahead` and stops on Cancel.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn filegdb_multi_raster_and_mixed_prepare_off_frame_and_cancel() {
+        use crate::Session;
+        use rustgis_analysis::control::Control;
+        use serde_json::json;
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-raster-ahead-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+
+        let mixed = dir.0.join("mixed.gdb");
+        write_test_gdb(
+            &mixed,
+            &[
+                ("roads", TestGdbTable::Point(8.5, 47.4)),
+                ("int8", TestGdbTable::RasterField),
+                ("fras_ras_int8", TestGdbTable::Blob("storage_def")),
+                ("fras_notes", TestGdbTable::Text("note", "keep")),
+            ],
+        )
+        .unwrap();
+        let multi = dir.0.join("multi.gdb");
+        write_test_gdb(
+            &multi,
+            &[
+                ("int8", TestGdbTable::RasterField),
+                ("fras_ras_int8", TestGdbTable::Blob("storage_def")),
+                ("dem", TestGdbTable::RasterField),
+                ("fras_bnd_dem", TestGdbTable::Text("band_id", "1")),
+            ],
+        )
+        .unwrap();
+        let vector_only = dir.0.join("vec.gdb");
+        write_test_gdb(&vector_only, &[("roads", TestGdbTable::Point(8.5, 47.4))]).unwrap();
+
+        // Mixed .gdb and multi-raster .gdb both prepare off-frame work; vector-only keeps none.
+        for gdb in [&mixed, &multi] {
+            let path = gdb.display().to_string();
+            let mut s = Session::new(crate::Project::default());
+            let ahead = super::super::reads::read_ahead(&mut s, "layer.addData", &json!({"path": path})).unwrap();
+            assert!(ahead.reads(), "{path}: expected off-frame raster read-ahead");
+
+            // Cancellation stops the prepared read before landing.
+            let cancelled = Control::cancelled_once_started();
+            let err = ahead.run(&cancelled).err().expect("cancelled read must not finish");
+            assert!(err.contains("cancelled"), "{path}: {err}");
+            assert!(cancelled.looked() > 0, "{path}: read-ahead never checked Cancel");
+            assert!(s.map().layers.is_empty());
+
+            // Running to completion produces a prepared `GdbRastersRead`.
+            let ahead = super::super::reads::read_ahead(&mut s, "layer.addData", &json!({"path": path})).unwrap();
+            let done = ahead.run(&Control::new()).unwrap();
+            assert!(super::super::reads::prepared::<super::GdbRastersRead>(&done).is_some(), "{path}: expected GdbRastersRead");
+            if gdb == &mixed {
+                let mark = s.notice_mark();
+                super::super::reads::read_land(&mut s, done).unwrap();
+                assert_eq!(s.map().layers.len(), 1);
+                assert_eq!(s.map().layers[0].name, "roads");
+                assert_eq!(s.project.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["fras_notes"]);
+                let notices = s.notices_since(mark);
+                assert_eq!(notices.len(), 1, "{notices:?}");
+                assert_eq!(notices[0].loss(), Some(rustgis_data::loss::LossCode::DroppedFeature));
+            } else {
+                // Multi-raster synthetic fixture fails landing (either unavailable or GDAL error) and adds nothing.
+                assert!(super::super::reads::read_land(&mut s, done).is_err());
+                assert!(s.map().layers.is_empty());
+            }
+        }
+
+        let mut s_vec = Session::new(crate::Project::default());
+        let vec_ahead =
+            super::super::reads::read_ahead(&mut s_vec, "layer.addData", &json!({"path": vector_only.display().to_string()})).unwrap();
+        assert!(!vec_ahead.reads(), "vector-only .gdb should not prepare raster work");
+    }
+
+    /// With GDAL 3.7+ installed (`raster::gdal::test_runs()`), a mixed `.gdb`'s feature class is
+    /// added and failed synthetic raster conversions are reported once through
+    /// `LossCode::DroppedFeature` both inline and through off-frame `read_ahead`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn filegdb_raster_ready_path_when_gdal_is_installed() {
+        if !rustgis_data::raster::gdal::test_runs().unwrap() {
+            return;
+        }
+        use crate::Session;
+        use rustgis_analysis::control::Control;
+        use rustgis_data::loss::LossCode;
+        use rustgis_data::raster::gdal::{FileGdbStatus, filegdb_status};
+        use serde_json::json;
+        let status = filegdb_status().unwrap();
+        if status != FileGdbStatus::Ready {
+            // Only a missing GDAL skips: with RUSTGIS_REQUIRE_GDAL set, one older than 3.7 fails.
+            assert!(std::env::var_os("RUSTGIS_REQUIRE_GDAL").is_none(), "GDAL 3.7+ is required: {status:?}");
+            return;
+        }
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-raster-ready-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let mixed = dir.0.join("mixed.gdb");
+        write_test_gdb(
+            &mixed,
+            &[
+                ("roads", TestGdbTable::Point(8.5, 47.4)),
+                ("int8", TestGdbTable::RasterField),
+                ("fras_ras_int8", TestGdbTable::Blob("storage_def")),
+                ("dem", TestGdbTable::RasterField),
+                ("fras_bnd_dem", TestGdbTable::Text("band_id", "1")),
+                ("fras_notes", TestGdbTable::Text("note", "keep")),
+            ],
+        )
+        .unwrap();
+        let path = mixed.display().to_string();
+
+        // Inline command path.
+        let mut s = Session::new(crate::Project::default());
+        let mark = s.notice_mark();
+        let out = s.run("layer.addData", &json!({"path": path})).unwrap();
+        assert_eq!(out["features"], json!(1), "{out}");
+        assert_eq!(s.map().layers.len(), 1);
+        assert_eq!(s.map().layers[0].name, "roads");
+        assert_eq!(s.project.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["fras_notes"]);
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.as_str(), n.loss())).collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].1, Some(LossCode::DroppedFeature));
+        assert!(notices[0].0.contains("2 raster datasets (int8, dem) couldn't be read"), "{notices:?}");
+        assert!(!notices[0].0.contains("needs GDAL 3.7"), "{notices:?}");
+
+        // Off-frame read-ahead path produces the same result.
+        let mut s2 = Session::new(crate::Project::default());
+        let mark = s2.notice_mark();
+        let ahead = super::super::reads::read_ahead(&mut s2, "layer.addData", &json!({"path": path})).unwrap();
+        assert!(ahead.reads());
+        let done = ahead.run(&Control::new()).unwrap();
+        assert!(matches!(super::super::reads::prepared::<super::GdbRastersRead>(&done), Some(super::GdbRastersRead::Ready(_))));
+        super::super::reads::read_land(&mut s2, done).unwrap();
+        assert_eq!(s2.map().layers.len(), 1);
+        assert_eq!(s2.map().layers[0].name, "roads");
+        let notices2: Vec<_> = s2.notices_since(mark).iter().map(|n| (n.text.as_str(), n.loss())).collect();
+        assert_eq!(notices2.len(), 1, "{notices2:?}");
+        assert_eq!(notices2[0].1, Some(LossCode::DroppedFeature));
+        assert!(notices2[0].0.contains("2 raster datasets (int8, dem) couldn't be read"), "{notices2:?}");
     }
 }

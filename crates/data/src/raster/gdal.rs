@@ -29,13 +29,18 @@ pub fn is_gdal_raster_name(name: &str) -> bool {
     EXTENSIONS.contains(&ext.as_str())
 }
 
+fn extension(src: &Path) -> String {
+    let s = src.to_string_lossy();
+    let n = s.trim_end_matches(['/', '\\']);
+    Path::new(n).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
+}
+
 /// The GDAL drivers that may open a raster, by its type (`-if`). GDAL picks a driver from a file's
 /// contents, so without them a VRT renamed `.img` would read whatever files or addresses it names.
 /// A driver GDAL wasn't built with is only warned about; other types are refused. A subdataset
 /// opens through its file's drivers (HDF's through its `Image` driver).
 fn drivers(src: &Path) -> Result<&'static [&'static str]> {
-    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    Ok(match ext.as_str() {
+    Ok(match extension(src).as_str() {
         "jp2" | "j2k" => &["JP2OpenJPEG", "JP2KAK", "JP2ECW", "JP2MrSID"],
         // ERDAS Imagine, or raw cells with an ENVI or EHdr `.hdr` header beside them.
         "img" => &["HFA", "ENVI", "EHdr"],
@@ -58,6 +63,8 @@ fn drivers(src: &Path) -> Result<&'static [&'static str]> {
         "gsb" => &["NTv2"],
         "bt" => &["BT"],
         "rsw" => &["RMF"],
+        // Esri File Geodatabase raster datasets (GDAL 3.7+).
+        "gdb" => &["OpenFileGDB"],
         _ => return Err(DataError::Unsupported(format!("{}: not a raster type read through GDAL", src.display()))),
     })
 }
@@ -69,6 +76,101 @@ fn program(name: &str) -> Option<PathBuf> {
 /// Whether GDAL's raster programs are installed.
 pub fn available() -> bool {
     program("gdal_translate").is_some() && program("gdalinfo").is_some()
+}
+
+/// Minimum GDAL version that reads File Geodatabase raster datasets (`OpenFileGDB` raster driver).
+pub const FILEGDB_MIN_VERSION: (u32, u32) = (3, 7);
+
+/// Whether GDAL's raster programs can read File Geodatabase raster datasets (GDAL 3.7+).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileGdbStatus {
+    /// `gdal_translate` and `gdalinfo` are installed and `gdalinfo --version` is 3.7 or later.
+    Ready,
+    /// This build cannot run external programs (such as a phone or the browser).
+    NoPrograms(&'static str),
+    /// `gdal_translate` or `gdalinfo` is not installed.
+    Missing,
+    /// `gdalinfo` is installed, but older than 3.7 (or its version couldn't be read).
+    TooOld(String),
+}
+
+/// Checks whether `gdalinfo --version` output satisfies [`FILEGDB_MIN_VERSION`] (3.7 or later).
+/// Returns `Ok(())` when the parsed version is at least 3.7, else the trimmed first non-empty line
+/// (or `"no version"` when empty).
+pub(crate) fn check_filegdb_version_text(text: &str) -> std::result::Result<(), String> {
+    match crate::source::gdal::version(text) {
+        Some(v) if v >= FILEGDB_MIN_VERSION => Ok(()),
+        _ => {
+            let found = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no version");
+            Err(found.to_string())
+        }
+    }
+}
+
+/// Checks `gdalinfo --version`'s exit status and output against [`FILEGDB_MIN_VERSION`] (3.7+).
+/// A non-zero exit is an error (`gdalinfo --version failed: <stderr first line>`) rather than
+/// [`FileGdbStatus::TooOld`], even when a version line was printed.
+pub(crate) fn check_filegdb_version_output(success: bool, stdout: &str, stderr: &str) -> Result<FileGdbStatus> {
+    fn first(s: &str) -> Option<&str> {
+        s.lines().map(str::trim).find(|l| !l.is_empty())
+    }
+    if !success {
+        let detail = first(stderr).or_else(|| first(stdout)).unwrap_or("non-zero exit");
+        return Err(DataError::Format(format!("gdalinfo --version failed: {detail}")));
+    }
+    let text = if stdout.trim().is_empty() { stderr } else { stdout };
+    match check_filegdb_version_text(text) {
+        Ok(()) => Ok(FileGdbStatus::Ready),
+        Err(found) => Ok(FileGdbStatus::TooOld(found)),
+    }
+}
+
+/// Checks whether GDAL 3.7+ (`gdal_translate` and `gdalinfo`) is available to read File
+/// Geodatabase raster datasets.
+pub fn filegdb_status() -> Result<FileGdbStatus> {
+    filegdb_status_with_budget(None)
+}
+
+fn filegdb_status_with_budget(workspace: Option<(&Path, u64)>) -> Result<FileGdbStatus> {
+    if !crate::RUNS_PROGRAMS {
+        return Ok(FileGdbStatus::NoPrograms(crate::no_programs_here()));
+    }
+    let Some(gdalinfo) = program("gdalinfo").filter(|_| program("gdal_translate").is_some()) else {
+        return Ok(FileGdbStatus::Missing);
+    };
+    let mut c = std::process::Command::new(gdalinfo);
+    c.arg("--version");
+    let out = output_with_budget(c, LIST_TIMEOUT, "GDAL", workspace)?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    check_filegdb_version_output(out.status.success(), &stdout, &stderr)
+}
+
+/// Why File Geodatabase rasters cannot be read under `status`, or `None` when
+/// [`FileGdbStatus::Ready`].
+pub fn filegdb_unavailable_reason(status: &FileGdbStatus, plural: bool) -> Option<String> {
+    match status {
+        FileGdbStatus::Ready => None,
+        FileGdbStatus::Missing => {
+            Some("reading rasters in a File Geodatabase needs GDAL 3.7 or later (gdal_translate and gdalinfo)".into())
+        }
+        FileGdbStatus::TooOld(found) => {
+            Some(format!("reading rasters in a File Geodatabase needs GDAL 3.7 or later (gdal_translate and gdalinfo) (found: {found})"))
+        }
+        FileGdbStatus::NoPrograms(here) => {
+            let it = if plural { "them" } else { "it" };
+            Some(format!(
+                "reading rasters in a File Geodatabase needs GDAL 3.7 or later, a program {here} can't run (export {it} to GeoTIFF on a computer and add that)"
+            ))
+        }
+    }
+}
+
+/// Error message for a single File Geodatabase raster dataset `name` when GDAL cannot read it, or
+/// `None` when [`FileGdbStatus::Ready`].
+pub fn filegdb_unavailable_message(name: &str, status: &FileGdbStatus) -> Option<String> {
+    let reason = filegdb_unavailable_reason(status, false)?;
+    Some(format!("{name} is a raster dataset; {reason}"))
 }
 
 /// Whether a test that needs GDAL's raster programs runs: skipped without them, unless
@@ -274,9 +376,9 @@ fn is_vsi(s: &str) -> bool {
     s.trim_start().get(..4).is_some_and(|p| p.eq_ignore_ascii_case("/vsi"))
 }
 
-/// Checks that `src` is an existing regular file on disk, never a GDAL `/vsi…` handler, folder
-/// or pipe.
-fn local_regular_file(src: &Path) -> Result<PathBuf> {
+/// Checks that `src` is an existing regular file on disk (or a `.gdb` folder when `allow_gdb_dir`
+/// is true), never a GDAL `/vsi…` handler or pipe.
+fn local_source(src: &Path, allow_gdb_dir: bool) -> Result<PathBuf> {
     if is_vsi(&src.to_string_lossy()) {
         return Err(DataError::Format(format!("{}: not a local file", src.display())));
     }
@@ -285,10 +387,95 @@ fn local_regular_file(src: &Path) -> Result<PathBuf> {
         return Err(DataError::Format(format!("{}: not a local file", src.display())));
     }
     let meta = std::fs::metadata(&full)?;
+    if allow_gdb_dir {
+        if !meta.is_dir() {
+            return Err(DataError::Format(format!("{}: not a File Geodatabase folder", src.display())));
+        }
+        return Ok(full.components().collect());
+    }
     if !meta.is_file() {
         return Err(DataError::Format(format!("{}: not a file", src.display())));
     }
     Ok(full)
+}
+
+/// Checks that `src` is an existing regular file on disk, never a GDAL `/vsi…` handler, folder
+/// or pipe.
+fn local_regular_file(src: &Path) -> Result<PathBuf> {
+    local_source(src, false)
+}
+
+/// GDAL's `OpenFileGDB` subdataset name for raster `raster_name` in geodatabase folder `full`:
+/// `OpenFileGDB:"<path>":<name>`. Always includes the name, because GDAL lists no subdatasets for
+/// a single-raster `.gdb`.
+fn gdb_subdataset(full: &Path, raster_name: &str) -> Result<String> {
+    let path_str = full.to_str().ok_or_else(|| DataError::Format(format!("{}: path is not valid UTF-8", full.display())))?;
+    let path_str = path_str.trim_end_matches(['/', '\\']);
+    if path_str.is_empty() || path_str.contains('"') || path_str.chars().any(char::is_control) {
+        return Err(DataError::Format(format!("{}: File Geodatabase path cannot be quoted for GDAL", full.display())));
+    }
+    if raster_name.is_empty() || raster_name.contains(['"', ':']) || raster_name.chars().any(char::is_control) {
+        return Err(DataError::Format(format!("raster dataset '{raster_name}' cannot be passed to GDAL")));
+    }
+    Ok(format!("OpenFileGDB:\"{path_str}\":{raster_name}"))
+}
+
+/// Formats a file's modification time for a cache stamp, returning an error if the OS cannot
+/// supply it (never collapsing unreadable mtimes to a shared sentinel).
+fn format_mtime(res: std::io::Result<std::time::SystemTime>) -> Result<String> {
+    let t = res?;
+    Ok(match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_nanos().to_string(),
+        Err(e) => format!("-{}", e.duration().as_nanos()),
+    })
+}
+
+/// Stamp for a File Geodatabase raster dataset: size and mtime of each `a*.gdbtable` /
+/// `a*.gdbtablx` file belonging to that raster (its own table and its `fras_*` storage tables).
+fn gdb_cache_stamp(full: &Path, files: &[String]) -> Result<String> {
+    let mut out = String::new();
+    for file in files {
+        let path = full.join(file);
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_file() => {
+                crate::provenance::path(&path);
+                let modified = format_mtime(m.modified())?;
+                out.push_str(&format!("{file}:{}:{modified}\n", m.len()));
+            }
+            Ok(_) => return Err(DataError::Format(format!("{}: not a file", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                out.push_str(&format!("{file}:missing\n"));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(out)
+}
+
+/// Cache key for a File Geodatabase raster dataset, covering its folder path, canonical raster
+/// name, optional CRS override, and the size + mtime of its own table and `fras_*` storage files.
+fn gdb_cache_key(full: &Path, raster_name: &str, crs: Option<&str>, stamp: &str) -> String {
+    format!("raster {CONVERSION}\n{}\n{:?}\n{:?}\n{stamp}", full.display(), Some(raster_name), crs)
+}
+
+/// Cloud-optimised GeoTIFF options shared by `gdal_translate` and `gdalwarp`.
+const COG_ARGS: &[&str] = &["-q", "-of", "COG", "-co", "COMPRESS=DEFLATE", "-co", "BIGTIFF=IF_SAFER", "-co", "OVERVIEWS=AUTO"];
+
+/// Builds the `gdal_translate` command for `input` -> `out` under `drivers` (`-if`).
+fn translate_command(
+    translate: PathBuf,
+    drivers: &[&str],
+    input: &std::ffi::OsStr,
+    out: &Path,
+    crs: Option<&str>,
+) -> std::process::Command {
+    let mut c = command(translate, drivers);
+    c.args(COG_ARGS);
+    if let Some(crs) = crs {
+        c.args(["-a_srs", crs]);
+    }
+    c.arg(input).arg(out);
+    c
 }
 
 /// The subdatasets of a file (NetCDF variables, HDF datasets): GDAL's name for each, and its
@@ -552,21 +739,28 @@ fn convert_in(dir: &Path, src: &Path, layer: Option<&str>, crs: Option<&str>, bu
     {
         return Err(DataError::Format(format!("crs '{c}': give an EPSG code (EPSG:32633), a PROJ string or WKT")));
     }
-    let full = local_regular_file(src)?;
+    let is_gdb = extension(src) == "gdb";
+    let full = local_source(src, is_gdb)?;
     crate::provenance::path(&full);
+    let layer = layer.map(str::trim).filter(|l| !l.is_empty());
     // Read once: here when the inputs are being captured (a cached conversion still came from
     // its data file), and for the check before converting.
-    let mut ers = crate::provenance::active().then(|| ers_header(&full));
+    let mut ers = (!is_gdb && crate::provenance::active()).then(|| ers_header(&full));
     if let Some(header) = &ers {
         observe_ers(&full, header.as_ref());
     }
-    let layer = layer.map(str::trim).filter(|l| !l.is_empty());
+    let gdb_raster = if is_gdb { Some(crate::filegdb::raster_files(&full, layer)?) } else { None };
     std::fs::create_dir_all(dir)?;
     external::prune(dir, ours, KEEP);
-    let (len, modified) = stamp(&full)?;
     // The cache key, from what was asked, spelled out and checked, so a hash collision can't hand
     // back another raster; the key file also keeps what the conversion found. A hit needs no GDAL.
-    let key = format!("raster {CONVERSION}\n{}\n{:?}\n{:?}\n{len}\n{modified}", full.display(), layer, crs);
+    let key = if let Some(ref rf) = gdb_raster {
+        let stamp_text = gdb_cache_stamp(&full, &rf.files)?;
+        gdb_cache_key(&full, &rf.name, crs, &stamp_text)
+    } else {
+        let (len, modified) = stamp(&full)?;
+        format!("raster {CONVERSION}\n{}\n{:?}\n{:?}\n{len}\n{modified}", full.display(), layer, crs)
+    };
     let tag = format!("{:016x}", fnv1a(key.as_bytes()));
     let out = dir.join(format!("{tag}.tif"));
     let keyfile = dir.join(format!("{tag}.rkey"));
@@ -578,41 +772,60 @@ fn convert_in(dir: &Path, src: &Path, layer: Option<&str>, crs: Option<&str>, bu
     {
         touch(&out);
         touch(&keyfile);
-        let others = found.get("others").and_then(|o| o.as_array()).into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string));
+        let others: Vec<String> = if let Some(ref rf) = gdb_raster {
+            if layer.is_none() { rf.others.clone() } else { Vec::new() }
+        } else {
+            found.get("others").and_then(|o| o.as_array()).into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string)).collect()
+        };
         return Ok(Converted {
             path: out,
             subdataset: found.get("subdataset").and_then(|s| s.as_str()).map(str::to_string),
-            others: others.collect(),
+            others,
             assumed_lonlat: found.get("assumedLonLat").and_then(|a| a.as_bool()).unwrap_or(false),
         });
     }
-    let translate = program("gdal_translate").ok_or_else(missing)?;
-    let drivers = drivers(&full)?;
-    let subs = subdatasets_with_budget(&full, workspace, ers.take())?;
-    let (input, picked) = if subs.is_empty() {
-        if let Some(l) = layer {
-            return Err(DataError::Format(format!("no subdataset '{l}': the file is one raster")));
+    let (drivers, input, subdataset, others) = if let Some(rf) = gdb_raster {
+        let status = filegdb_status_with_budget(workspace)?;
+        if let Some(msg) = filegdb_unavailable_message(&rf.name, &status) {
+            return Err(DataError::Format(msg));
         }
-        (full.as_os_str().to_owned(), None)
+        let drivers = drivers(&full)?;
+        let sub = gdb_subdataset(&full, &rf.name)?;
+        if !subdataset_file(&sub).is_some_and(|f| same_file(Path::new(f), &full)) {
+            return Err(DataError::Format(format!("subdataset '{sub}' isn't in this File Geodatabase")));
+        }
+        let others = if layer.is_none() { rf.others } else { Vec::new() };
+        (drivers, std::ffi::OsString::from(sub), Some(rf.name), others)
     } else {
-        let pick = match layer {
-            Some(l) => subs.iter().find(|(n, _)| n == l || short_name(n).eq_ignore_ascii_case(l)).ok_or_else(|| {
-                DataError::Format(format!(
-                    "no subdataset '{l}' (it has: {})",
-                    subs.iter().map(|(n, _)| short_name(n)).collect::<Vec<_>>().join(", ")
-                ))
-            })?,
-            None => subs.first().ok_or_else(|| DataError::Format("no subdatasets".into()))?,
+        let drivers = drivers(&full)?;
+        let subs = subdatasets_with_budget(&full, workspace, ers.take())?;
+        let (input, picked) = if subs.is_empty() {
+            if let Some(l) = layer {
+                return Err(DataError::Format(format!("no subdataset '{l}': the file is one raster")));
+            }
+            (full.as_os_str().to_owned(), None)
+        } else {
+            let pick = match layer {
+                Some(l) => subs.iter().find(|(n, _)| n == l || short_name(n).eq_ignore_ascii_case(l)).ok_or_else(|| {
+                    DataError::Format(format!(
+                        "no subdataset '{l}' (it has: {})",
+                        subs.iter().map(|(n, _)| short_name(n)).collect::<Vec<_>>().join(", ")
+                    ))
+                })?,
+                None => subs.first().ok_or_else(|| DataError::Format("no subdatasets".into()))?,
+            };
+            // GDAL's own name for a subdataset names this very file: one naming another is refused.
+            if !subdataset_file(&pick.0).is_some_and(|f| same_file(Path::new(f), &full)) {
+                return Err(DataError::Format(format!("subdataset '{}' isn't in this file", pick.0)));
+            }
+            (std::ffi::OsString::from(&pick.0), Some(pick.0.clone()))
         };
-        // GDAL's own name for a subdataset names this very file: one naming another is refused.
-        if !subdataset_file(&pick.0).is_some_and(|f| same_file(Path::new(f), &full)) {
-            return Err(DataError::Format(format!("subdataset '{}' isn't in this file", pick.0)));
-        }
-        (std::ffi::OsString::from(&pick.0), Some(pick.0.clone()))
+        let others: Vec<String> = subs.iter().filter(|(n, _)| Some(n) != picked.as_ref()).map(|(n, _)| short_name(n).to_string()).collect();
+        // What a project keeps: the short name, which still finds the subdataset if the file moves.
+        let subdataset = picked.as_deref().map(|n| short_name(n).to_string());
+        (drivers, input, subdataset, others)
     };
-    let others: Vec<String> = subs.iter().filter(|(n, _)| Some(n) != picked.as_ref()).map(|(n, _)| short_name(n).to_string()).collect();
-    // What a project keeps: the short name, which still finds the subdataset if the file moves.
-    let subdataset = picked.as_deref().map(|n| short_name(n).to_string());
+    let translate = program("gdal_translate").ok_or_else(missing)?;
     // A raster that doesn't say its coordinate system: WGS 84 when its coordinates look like
     // longitude/latitude (as NetCDF climate grids often are), else the user must say.
     let mut assumed_lonlat = false;
@@ -637,24 +850,18 @@ fn convert_in(dir: &Path, src: &Path, layer: Option<&str>, crs: Option<&str>, bu
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dir.join(format!("{tag}.{}{n:04}.tmp.tif", std::process::id()));
     // A cloud-optimised GeoTIFF: tiled, compressed, with overviews, which the reader opens from.
-    let cog = ["-q", "-of", "COG", "-co", "COMPRESS=DEFLATE", "-co", "BIGTIFF=IF_SAFER", "-co", "OVERVIEWS=AUTO"];
-    let mut c = if wrap {
+    let c = if wrap {
         let warp = program("gdalwarp").ok_or_else(missing)?;
         let mut c = command(warp, drivers);
-        c.args(cog).args(["-t_srs", "EPSG:4326", "-te", "-180", "-90", "180", "90", "--config", "CENTER_LONG", "0"]);
+        c.args(COG_ARGS).args(["-t_srs", "EPSG:4326", "-te", "-180", "-90", "180", "90", "--config", "CENTER_LONG", "0"]);
         if let Some(crs) = crs {
             c.args(["-s_srs", crs]);
         }
+        c.arg(&input).arg(&tmp);
         c
     } else {
-        let mut c = command(translate, drivers);
-        c.args(cog);
-        if let Some(crs) = crs {
-            c.args(["-a_srs", crs]);
-        }
-        c
+        translate_command(translate, drivers, &input, &tmp, crs)
     };
-    c.arg(&input).arg(&tmp);
     let mut tmp_guard = TempFile(Some(tmp.clone()));
     let res = output_with_budget(c, CONVERT_TIMEOUT, "GDAL", workspace)?;
     if !res.status.success() || !tmp.exists() {
@@ -1017,5 +1224,215 @@ mod tests {
         assert!(convert_in(&cache, &img, Some("x"), None, None).is_err(), "no subdatasets");
         assert!(convert_in(&cache, &img, None, Some("-of"), None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filegdb_translate_arguments_and_drivers() {
+        assert_eq!(drivers(Path::new("/d/int8.gdb")).unwrap(), &["OpenFileGDB"]);
+        assert_eq!(drivers(Path::new("/d/int8.gdb/")).unwrap(), &["OpenFileGDB"]);
+        assert!(!is_gdal_raster_name("/d/int8.gdb"), ".gdb routes through add_geodatabase, not pure raster");
+
+        let sub = gdb_subdataset(Path::new("/d/int8.gdb"), "int8").unwrap();
+        assert_eq!(sub, "OpenFileGDB:\"/d/int8.gdb\":int8");
+        assert_eq!(subdataset_file(&sub), Some("/d/int8.gdb"));
+        assert_eq!(short_name(&sub), "int8");
+
+        // Trailing separator is stripped before quoting.
+        assert_eq!(gdb_subdataset(Path::new("/d/int8.gdb/"), "int8").unwrap(), "OpenFileGDB:\"/d/int8.gdb\":int8");
+
+        // Hostile paths or names containing quotes, colons or control characters are refused.
+        assert!(gdb_subdataset(Path::new("/d/bad\"path.gdb"), "int8").is_err());
+        assert!(gdb_subdataset(Path::new("/d/int8.gdb"), "bad:name").is_err());
+        assert!(gdb_subdataset(Path::new("/d/int8.gdb"), "bad\"name").is_err());
+        assert!(gdb_subdataset(Path::new("/d/int8.gdb"), "").is_err());
+
+        let cmd = translate_command(
+            PathBuf::from("gdal_translate"),
+            drivers(Path::new("/d/int8.gdb")).unwrap(),
+            std::ffi::OsStr::new(&sub),
+            Path::new("/cache/out.tif"),
+            None,
+        );
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args[0], "-if");
+        assert_eq!(args[1], "OpenFileGDB");
+        assert!(args.contains(&"COG"), "{args:?}");
+        assert_eq!(args[args.len() - 2], "OpenFileGDB:\"/d/int8.gdb\":int8");
+        assert_eq!(args[args.len() - 1], "/cache/out.tif");
+
+        let with_crs = translate_command(
+            PathBuf::from("gdal_translate"),
+            drivers(Path::new("/d/int8.gdb")).unwrap(),
+            std::ffi::OsStr::new(&sub),
+            Path::new("/cache/out.tif"),
+            Some("EPSG:26711"),
+        );
+        let args: Vec<&str> = with_crs.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(args.windows(2).any(|w| w == ["-a_srs", "EPSG:26711"]), "{args:?}");
+    }
+
+    #[test]
+    fn filegdb_version_gate() {
+        // 3.6 and older are refused, naming the version found.
+        let found = check_filegdb_version_text("GDAL 3.6.4, released 2023/04/17\n").unwrap_err();
+        assert_eq!(found, "GDAL 3.6.4, released 2023/04/17");
+        let msg = filegdb_unavailable_message("int8", &FileGdbStatus::TooOld(found)).unwrap();
+        assert_eq!(
+            msg,
+            "int8 is a raster dataset; reading rasters in a File Geodatabase needs GDAL 3.7 or later (gdal_translate and gdalinfo) (found: GDAL 3.6.4, released 2023/04/17)"
+        );
+        assert!(check_filegdb_version_text("GDAL 3.0.0, released 2019/05/05").is_err());
+        assert_eq!(check_filegdb_version_text("").unwrap_err(), "no version");
+        assert_eq!(check_filegdb_version_text("not a version").unwrap_err(), "not a version");
+
+        // 3.7 and later are accepted.
+        for good in [
+            "GDAL 3.7.0, released 2023/05/02",
+            "GDAL 3.7.1, released 2023/07/06",
+            "GDAL 3.13.3, released 2025/11/01",
+            "GDAL 4.0.0, released 2026/01/01",
+        ] {
+            assert_eq!(check_filegdb_version_text(good), Ok(()), "{good}");
+        }
+        assert!(filegdb_unavailable_message("int8", &FileGdbStatus::Ready).is_none());
+
+        // Missing GDAL wording and no-programs wording.
+        assert_eq!(
+            filegdb_unavailable_message("int8", &FileGdbStatus::Missing).unwrap(),
+            "int8 is a raster dataset; reading rasters in a File Geodatabase needs GDAL 3.7 or later (gdal_translate and gdalinfo)"
+        );
+        let phone = filegdb_unavailable_message("int8", &FileGdbStatus::NoPrograms("a phone")).unwrap();
+        assert!(phone.contains("a phone can't run") && !phone.contains("gdal_translate") && !phone.contains("gdalinfo"), "{phone}");
+
+        // Non-zero exit is its own error, not TooOld, even when a 3.7+ version was printed.
+        let err = check_filegdb_version_output(false, "GDAL 3.8.5, released 2024/04/02\n", "missing libproj.so\nsecond line\n")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "gdalinfo --version failed: missing libproj.so");
+        let err_stdout = check_filegdb_version_output(false, "GDAL 3.8.5, released 2024/04/02\n", "").unwrap_err().to_string();
+        assert_eq!(err_stdout, "gdalinfo --version failed: GDAL 3.8.5, released 2024/04/02");
+        let err_empty = check_filegdb_version_output(false, "", "").unwrap_err().to_string();
+        assert_eq!(err_empty, "gdalinfo --version failed: non-zero exit");
+        assert_eq!(check_filegdb_version_output(true, "GDAL 3.8.5, released 2024/04/02\n", "").unwrap(), FileGdbStatus::Ready);
+        assert_eq!(
+            check_filegdb_version_output(true, "GDAL 3.6.4, released 2023/04/17\n", "").unwrap(),
+            FileGdbStatus::TooOld("GDAL 3.6.4, released 2023/04/17".into())
+        );
+
+        // Unreadable mtime propagates an error instead of collapsing to 0.
+        let mtime_err = format_mtime(Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no mtime")));
+        assert!(mtime_err.is_err());
+        let after_epoch = format_mtime(Ok(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5))).unwrap();
+        let before_epoch = format_mtime(Ok(std::time::UNIX_EPOCH - std::time::Duration::from_secs(5))).unwrap();
+        assert_ne!(after_epoch, before_epoch);
+        assert_ne!(after_epoch, "0");
+        assert_ne!(before_epoch, "0");
+    }
+
+    #[test]
+    fn filegdb_convert_in_accepts_gdb_folder_and_cache_key_tracks_fras_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+
+        // Non-.gdb folders are still refused with "not a file".
+        let folder_img = dir.path().join("folder.img");
+        std::fs::create_dir(&folder_img).unwrap();
+        let err = convert_in(&cache, &folder_img, None, None, None).unwrap_err().to_string();
+        assert!(err.contains("not a file"), "{err}");
+
+        // A valid .gdb folder is accepted by convert_in (cache hit works without GDAL,
+        // and cache miss reaches the GDAL check rather than failing with "not a file").
+        let gdb = dir.path().join("mixed.gdb");
+        crate::filegdb::tests::write_mixed_raster_fixture(&gdb);
+        let full = local_source(&gdb, true).unwrap();
+        let rf = crate::filegdb::raster_files(&full, Some("int8")).unwrap();
+        assert_eq!(rf.name, "int8");
+
+        let stamp1 = gdb_cache_stamp(&full, &rf.files).unwrap();
+        let key1 = gdb_cache_key(&full, &rf.name, None, &stamp1);
+
+        // Changing an unrelated table (`Roads` = row 2, `fras_bnd_dem` = row 9, `fras_notes` = row 10)
+        // must NOT change `int8`'s cache key.
+        for unrelated in ["a00000002.gdbtable", "a00000009.gdbtable", "a0000000a.gdbtable"] {
+            let p = full.join(unrelated);
+            let mut bytes = std::fs::read(&p).unwrap();
+            bytes.extend_from_slice(b"extra");
+            std::fs::write(&p, bytes).unwrap();
+        }
+        let stamp_after_unrelated = gdb_cache_stamp(&full, &rf.files).unwrap();
+        let key_after_unrelated = gdb_cache_key(&full, &rf.name, None, &stamp_after_unrelated);
+        assert_eq!(key1, key_after_unrelated, "unrelated table edit changed int8's cache key");
+
+        // Pre-populate a cached GeoTIFF for `int8` to verify convert_in accepts the `.gdb` folder,
+        // hits the cache, and `read_converted` names the layer `"int8"` (not `"mixed int8"`).
+        let tag = format!("{:016x}", fnv1a(key1.as_bytes()));
+        let tif_path = cache.join(format!("{tag}.tif"));
+        let key_path = cache.join(format!("{tag}.rkey"));
+        let sample = crate::raster::Raster::new(
+            "sample",
+            2,
+            2,
+            vec![vec![1.0, 2.0, 3.0, 4.0]],
+            crate::raster::GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 },
+            crate::raster::Crs::LonLat,
+            None,
+            crate::raster::ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        let tif_bytes = crate::raster::geotiff::write(&sample, 0).unwrap();
+        std::fs::write(&tif_path, &tif_bytes).unwrap();
+        std::fs::write(&key_path, format!("{key1}{FOUND}{{\"subdataset\":\"int8\",\"others\":[],\"assumedLonLat\":false}}")).unwrap();
+
+        let converted = convert_in(&cache, &gdb, Some("INT8"), None, None).unwrap();
+        assert_eq!(converted.path, tif_path);
+        assert_eq!(converted.subdataset.as_deref(), Some("int8"));
+        assert!(converted.others.is_empty());
+        let read = crate::raster::read_converted(&gdb, &converted).unwrap();
+        assert_eq!(read.name, "int8");
+        assert_eq!((read.width, read.height), (2, 2));
+        assert!(read.lost.texts().all(|t| !t.contains("more variables")), "{:?}", read.lost);
+
+        // Without `"layer"`, convert_in picks the first raster and reports the other rasters in
+        // `others` so `read_converted` notes them.
+        let unpicked = convert_in(&cache, &gdb, None, None, None).unwrap();
+        assert_eq!(unpicked.path, tif_path);
+        assert_eq!(unpicked.subdataset.as_deref(), Some("int8"));
+        assert_eq!(unpicked.others, vec!["dem"]);
+        let read_unpicked = crate::raster::read_converted(&gdb, &unpicked).unwrap();
+        assert!(
+            read_unpicked.lost.texts().any(|t| t == "it has 1 more variables (dem): add one with \"layer\""),
+            "{:?}",
+            read_unpicked.lost
+        );
+
+        // Changing one of `int8`'s own `fras_*` storage files (`fras_blk_int8` = row 6) MUST change
+        // the cache key and miss the cache.
+        let fras_blk = full.join("a00000006.gdbtable");
+        let mut blk_bytes = std::fs::read(&fras_blk).unwrap();
+        blk_bytes.extend_from_slice(b"rewritten-blocks");
+        std::fs::write(&fras_blk, blk_bytes).unwrap();
+        let stamp_after_fras = gdb_cache_stamp(&full, &rf.files).unwrap();
+        let key_after_fras = gdb_cache_key(&full, &rf.name, None, &stamp_after_fras);
+        assert_ne!(key1, key_after_fras, "editing fras_blk_int8 must change the cache key");
+
+        // Changing a `fras_*` `.gdbtablx` file (`fras_ras_int8` = row 4) also changes the key.
+        let fras_ras_x = full.join("a00000004.gdbtablx");
+        let mut ras_x_bytes = std::fs::read(&fras_ras_x).unwrap();
+        ras_x_bytes.extend_from_slice(b"idx");
+        std::fs::write(&fras_ras_x, ras_x_bytes).unwrap();
+        let stamp_after_tablx = gdb_cache_stamp(&full, &rf.files).unwrap();
+        let key_after_tablx = gdb_cache_key(&full, &rf.name, None, &stamp_after_tablx);
+        assert_ne!(key_after_fras, key_after_tablx, "editing fras_ras_int8.gdbtablx must change the cache key");
+
+        // On cache miss without GDAL 3.7+, convert_in accepts the `.gdb` folder and reports the
+        // GDAL 3.7+ message (never "not a file").
+        let status = filegdb_status().unwrap();
+        if status != FileGdbStatus::Ready {
+            let err = convert_in(&cache, &gdb, Some("int8"), None, None).unwrap_err().to_string();
+            assert_eq!(err, filegdb_unavailable_message("int8", &status).unwrap());
+            assert!(!err.contains("not a file"), "{err}");
+        }
     }
 }
