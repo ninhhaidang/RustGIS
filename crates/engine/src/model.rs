@@ -868,6 +868,201 @@ fn rename(s: &mut Session, id: u32, wanted: &str) -> Option<String> {
     Some(name)
 }
 
+/// Tools whose result is one new layer named as `output` says (a test runs each), so a script can
+/// name it and read it.
+pub(crate) const SCRIPT_NAMED: &[&str] = &[
+    "a5Aggregate",
+    "a5Grid",
+    "buffer",
+    "checkGeometry",
+    "clip",
+    "contour",
+    "convexHull",
+    "countPoints",
+    "dissolve",
+    "erase",
+    "featureEnvelopeToPolygon",
+    "featureToPoint",
+    "featureVerticesToPoints",
+    "identity",
+    "idwInterpolation",
+    "intersect",
+    "kernelDensity",
+    "merge",
+    "near",
+    "pointsAlongLines",
+    "polygonToLine",
+    "repairGeometry",
+    "serviceArea",
+    "simplify",
+    "spatialJoin",
+    "splitLineAtVertices",
+    "symmetricalDifference",
+    "textureShading",
+    "tissot",
+    "union",
+    "unsplitLine",
+    "update",
+    "xyTableToPoint",
+    "zonalStats",
+];
+
+/// Tools that add no layer (a selection, a change in place, a table): written as they are, and
+/// refused when another tool reads them.
+pub(crate) const SCRIPT_NO_LAYER: &[&str] = &[
+    "calculateGeometry",
+    "odCostMatrix",
+    "pivotTable",
+    "selectByAttributes",
+    "selectByLocation",
+    "summaryStatistics",
+    "tabulateArea",
+    "tabulateIntersection",
+];
+
+/// A graph written as Script pane lines.
+pub(crate) struct Script {
+    pub text: String,
+    /// The layer each tool node's line makes, by node id.
+    pub layers: serde_json::Map<String, Value>,
+    /// How many names asked for were taken, and so written numbered.
+    pub numbered: usize,
+}
+
+/// The graph as Script pane lines, one `gp.run` per tool in run order, without running anything.
+/// Every layer a line makes is named by the line, a name free on the map, so what reads it is
+/// certain; what a script can't be certain of is refused. The intermediate results a run removes
+/// are kept, their `layer.remove` lines commented out.
+pub(crate) fn script(s: &Session, g: &ModelGraph) -> Result<Script, String> {
+    if let Some(p) = validate(s, g).first() {
+        return Err(p.message.clone());
+    }
+    let order = topological_order(g).ok_or("The model contains a loop.")?;
+    let steps = || order.iter().filter_map(|&i| g.nodes.get(i));
+    // Names no line may take, lowercased as they are matched: the map's layers, and what the
+    // inputs read (a table's name too, which a layer of that name would hide).
+    let mut taken: HashSet<String> = s.map().layers.iter().map(|l| l.name.to_ascii_lowercase()).collect();
+    taken.extend(g.nodes.iter().filter_map(|n| n.layer.as_ref().map(|l| l.to_ascii_lowercase())));
+    // The layers typed into a tool rather than wired.
+    let typed = |n: &ModelNode| -> Vec<String> {
+        let mut out = Vec::new();
+        for port in input_ports(n) {
+            match n.params.get(port.id) {
+                _ if g.edges.iter().any(|e| e.to == n.id && e.to_port == port.id) => {}
+                Some(Value::String(v)) => out.extend(port_parts(v, port.many).filter(|x| !x.is_empty()).map(str::to_string)),
+                Some(Value::Array(a)) => out.extend(a.iter().filter_map(Value::as_str).map(str::to_string)),
+                _ => {}
+            }
+        }
+        out
+    };
+    taken.extend(g.nodes.iter().flat_map(&typed).map(|x| x.to_ascii_lowercase()));
+    // Each named tool's name, from a replay of the run: a tool's own `output` is taken when it
+    // runs (numbered "x (2)", as a new layer is) and held until an output node renames it
+    // ("x 2"). Results nothing named go last, so none takes a name asked for.
+    let mut names: HashMap<&str, (String, bool)> = HashMap::new();
+    let mut free = |wanted: &str, new_layer: bool, held: Option<&String>| {
+        if let Some(held) = held {
+            taken.remove(&held.to_ascii_lowercase());
+        }
+        let mut name = wanted.to_string();
+        let mut k = 1;
+        while !taken.insert(name.to_ascii_lowercase()) {
+            k += 1;
+            name = if new_layer { format!("{wanted} ({k})") } else { format!("{wanted} {k}") };
+        }
+        let numbered = name != wanted;
+        (name, numbered)
+    };
+    let named = |n: &ModelNode| tool_of(n).filter(|t| n.kind == ModelNodeKind::Tool && SCRIPT_NAMED.contains(&t.id));
+    for n in steps() {
+        if named(n).is_some() {
+            if let Some(own) = n.params.get("output").and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()) {
+                names.insert(n.id.as_str(), free(own, true, None));
+            }
+        } else if n.kind == ModelNodeKind::Output
+            && let Some(from) = g.edges.iter().find(|e| e.to == n.id).and_then(|e| steps().find(|m| m.id == e.from))
+            && named(from).is_some()
+        {
+            let wanted = n.name.as_deref().map(str::trim).filter(|x| !x.is_empty()).unwrap_or("Model output");
+            let name = free(wanted, false, names.get(from.id.as_str()).map(|(held, _)| held));
+            names.insert(from.id.as_str(), name);
+        }
+    }
+    for n in steps() {
+        if let Some(tool) = named(n) {
+            let (name, _) = names.entry(n.id.as_str()).or_insert_with(|| free(tool.name, false, None));
+            // Checked as numbered: a tool that cuts a name would cut the number off.
+            if name.chars().count() > 200 {
+                return Err(format!("{}: the name of its result is over 200 characters", tool.name));
+            }
+        }
+    }
+    let numbered = names.values().filter(|(_, numbered)| *numbered).count();
+    // What each node hands on.
+    let mut value: HashMap<&str, String> = HashMap::new();
+    let (mut lines, mut intermediate) = (Vec::new(), Vec::new());
+    let mut layers = serde_json::Map::new();
+    for n in steps() {
+        if n.kind == ModelNodeKind::Input {
+            value.insert(n.id.as_str(), n.layer.clone().unwrap_or_default());
+            continue;
+        }
+        let Some(tool) = tool_of(n).filter(|_| n.kind == ModelNodeKind::Tool) else { continue };
+        let mut params = match &n.params {
+            Value::Object(o) => o.clone(),
+            _ => serde_json::Map::new(),
+        };
+        for port in input_ports(n) {
+            let from: Vec<&str> = g
+                .edges
+                .iter()
+                .filter(|e| e.to == n.id && e.to_port == port.id)
+                .filter_map(|e| value.get(e.from.as_str()).map(String::as_str))
+                .collect();
+            if !from.is_empty() {
+                // A list for many layers, as a layer's name may hold the `;` that joins them.
+                params.insert(port.id.into(), if port.many { json!(from) } else { json!(from.join(";")) });
+            }
+        }
+        // A layer typed in, not wired, may be one a run makes under a name the script doesn't.
+        let missing = |x: &String| s.map().layer_by_name(x).is_none() && crate::project::find_table(&s.project.tables, x).is_none();
+        if let Some(x) = typed(n).into_iter().find(missing) {
+            return Err(format!("{}: \"{x}\" isn't on the map, so a script can't tell which layer it reads", tool.name));
+        }
+        let feeds = |kind: ModelNodeKind| g.edges.iter().any(|e| e.from == n.id && g.nodes.iter().any(|m| m.id == e.to && m.kind == kind));
+        let read = feeds(ModelNodeKind::Tool);
+        if let Some((name, _)) = names.remove(n.id.as_str()) {
+            if read && !feeds(ModelNodeKind::Output) {
+                intermediate.push(format!("# layer.remove {}", json!({"layer": name})));
+            }
+            params.insert("output".into(), json!(name));
+            layers.insert(n.id.clone(), json!(name));
+            value.insert(n.id.as_str(), name);
+        } else if crate::cmd::gp::writes_files(tool) {
+            // So no script of a model, one passed from a file's included, writes a file.
+            return Err(format!("{}: it writes a file, which a script from a model doesn't", tool.name));
+        } else if SCRIPT_NO_LAYER.contains(&tool.id) {
+            // A run fails at an output node with no layer to name.
+            if read || feeds(ModelNodeKind::Output) {
+                return Err(format!("{}: it makes no new layer, so a script can't say what the next node reads", tool.name));
+            }
+        } else {
+            return Err(format!("{}: a script can't write it, as the name of its result isn't known before it runs", tool.name));
+        }
+        lines.push(format!("gp.run {}", json!({"tool": tool.id, "params": params})));
+    }
+    if !intermediate.is_empty() {
+        lines.push("# Intermediate layers, which Run Model removes:".into());
+        lines.append(&mut intermediate);
+    }
+    let tool = |id: &str| g.nodes.iter().any(|n| n.id == id && n.kind == ModelNodeKind::Tool);
+    if g.edges.iter().any(|e| tool(&e.from) && tool(&e.to)) {
+        lines.insert(0, "# Lines read each other's layers by name: on a map that already has them, rename or remove those first.".into());
+    }
+    Ok(Script { text: lines.join("\n"), layers, numbered })
+}
+
 /// The JSON a model file holds (`*.model.json`).
 pub const SCHEMA: &str = "https://rustgis.app/schemas/model-graph-v1.json";
 

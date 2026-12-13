@@ -66,6 +66,9 @@ pub fn commands() -> Vec<C> {
         }).roles(&[crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE)
         .view()
         .params(r#"{"name"?: model (default: the last), "graph"?: graph}"#),
+        C::new("model.script", "Model to Script", "Analyze › Geoprocessing", model_script).roles(&[crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE)
+            .view()
+            .params(r#"{"name"?: model to write as Script pane lines, one gp.run per tool, running nothing; not one saved as steps or from a file (default: the last), "graph"?: write this graph instead}"#),
         C::new("model.export", "Export Model", "Analyze › Geoprocessing", export_model).roles(&[crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view()
             .params(r#"{"name"?: model (default: the last), "graph"?: export this graph instead, "path"?: "*.model.json" (else the file's text is returned)}"#),
@@ -1613,6 +1616,29 @@ fn save_model(s: &mut Session, p: &Value) -> CmdResult {
     s.trusted_models.remove(&name.to_ascii_lowercase());
     notify_graph_dropped(s, dropped);
     Ok(json!({"model": new_name}))
+}
+
+/// A model as Script pane lines ([`crate::model::script`]).
+fn model_script(s: &mut Session, p: &Value) -> CmdResult {
+    let (name, g, trusted) = model_graph(s, p)?;
+    // A script is the user's own and may touch files, which a model from a file may not.
+    // A graph passed is the caller's own, as `model.run` takes it, unless it goes by the name of
+    // a model from a file.
+    let from_file = |n: &str| s.project.models.iter().any(|m| m.name.eq_ignore_ascii_case(n)) && !s.item_trusted("model", n);
+    if !trusted || ps(p, "name").is_some_and(from_file) {
+        return Err(format!("{name} came in a file, so it can't become a script; make a new model with its steps"));
+    }
+    // A run of steps reads `%n` and layers otherwise than a graph's connections do.
+    if p.get("graph").is_none_or(Value::is_null) && s.project.models.iter().any(|m| m.name.eq_ignore_ascii_case(&name) && m.graph.is_none())
+    {
+        return Err(format!("{name} is saved as steps; open it in Model Designer and copy it from there"));
+    }
+    let script = crate::model::script(s, &g)?;
+    if script.numbered > 0 {
+        s.notify(format!("model.script: {} result name(s) already taken are written numbered", script.numbered), false);
+    }
+    note_passed_graph(s, p);
+    Ok(json!({"model": name, "text": script.text, "layers": script.layers}))
 }
 
 /// A model as a `*.model.json` file: written to `path`, or its text returned.

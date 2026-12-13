@@ -56,6 +56,7 @@ mod unplaced_read_coded;
 #[path = "tests/wfs_cut_answers.rs"]
 mod wfs_cut_answers;
 
+mod model_script;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/said_not_silent.rs"]
 mod said_not_silent;

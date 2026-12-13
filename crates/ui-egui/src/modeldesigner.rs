@@ -409,6 +409,23 @@ fn save(app: &mut RustGisApp) -> bool {
     }
 }
 
+/// Copies the canvas as script lines (`model.script`), saying why when it can't.
+fn copy_as_script(app: &mut RustGisApp, ctx: &egui::Context) {
+    // Refused here too: the canvas graph of a model from a file would pass as the user's own.
+    if app.mb.imported {
+        app.mb.log(tl!("A model from a file can't become a script.").to_string(), LogKind::Error);
+        return;
+    }
+    // No name: the engine would take an unsaved canvas for a file's model of the same name.
+    match app.run("model.script", json!({"graph": app.mb.graph})) {
+        Ok(v) => {
+            ctx.copy_text(v["text"].as_str().unwrap_or_default().to_string());
+            app.mb.log(tl!("Copied the script."), LogKind::Ok);
+        }
+        Err(e) => app.mb.log(e, LogKind::Error),
+    }
+}
+
 /// Runs the model on the canvas: on the desktop its tools on a thread of their own ([`readjob`]),
 /// the status bar showing it and Cancel; [`landed`] puts what it did in the canvas once it lands.
 fn run_model(app: &mut RustGisApp) {
@@ -814,6 +831,9 @@ fn toolbar(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, problems: &[model::Pro
                         };
                         ui.ctx().copy_text(text);
                         app.mb.log(tl!("Copied the command."), LogKind::Ok);
+                    }
+                    if ui.button(tl!("Copy as Script")).on_hover_text(tl!("Copy the model as Script pane lines, one per tool")).clicked() {
+                        copy_as_script(app, ui.ctx());
                     }
                 });
             });
@@ -2343,6 +2363,30 @@ mod tests {
         app.mb.running.push_back((app.session.project_starts, other));
         landed(&mut app, crate::Landed::NotRun("cancelled".into()));
         assert_eq!(app.mb.log, shown);
+    }
+
+    #[test]
+    fn copy_as_script_copies_lines_and_refuses_a_model_from_a_file() {
+        let mut app = RustGisApp::with_sample();
+        app.run("model.new", json!({"name": "M", "steps": [{"tool": "buffer", "params": {"input": "Cities", "distance": 5}}]})).unwrap();
+        app.run("ui.modelDesigner", json!({"name": "M"})).unwrap();
+        let ctx = egui::Context::default();
+        let copied = |app: &mut RustGisApp| {
+            let mut out = ctx.run_ui(Default::default(), |ui| copy_as_script(app, ui.ctx()));
+            out.textures_delta.clear();
+            out.platform_output.commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t),
+                _ => None,
+            })
+        };
+        assert!(copied(&mut app).unwrap().starts_with("gp.run "));
+        // A canvas of the user's own that shares a file's model's name is still theirs.
+        app.run("model.new", json!({"name": "Theirs", "graph": app.mb.graph, "imported": true})).unwrap();
+        app.mb.name = "Theirs".into();
+        assert!(copied(&mut app).is_some(), "{:?}", app.mb.log);
+        app.mb.imported = true;
+        assert_eq!(copied(&mut app), None);
+        assert!(matches!(app.mb.log.last(), Some((_, LogKind::Error))));
     }
 
     /// Old models (steps with `%n`) open on the canvas as graphs.

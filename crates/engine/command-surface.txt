@@ -381,6 +381,7 @@ model.new name? graph? steps? fromHistory? imported?
 model.remove name
 model.run name? graph?
 model.save name graph rename? imported?
+model.script name? graph?
 model.validate name? graph?
 nationalMap.add service name?
 nationalMap.services
