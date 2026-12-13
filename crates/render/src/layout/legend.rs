@@ -1601,7 +1601,8 @@ pub(super) fn legend_missing(
         let lines = legend_title_lines_in(title, f64::from(r.width()) / (f64::from(ppp) * PT_PER_MM), opts.text_size, (face, factor));
         // The size its rows are laid at, larger with a larger title.
         let size = opts.size * opts.styles.title.row_factor();
-        let drawn = legend_title_drawn(lines.len(), r.height(), size, ppp);
+        // Its lines leave the subtitle its row inside the box (#3522).
+        let drawn = legend_title_drawn(lines.len(), r.height() - subtitle_row(subtitle, opts.size, ppp), size, ppp);
         let line = LEGEND_ROW * size * ppp;
         let pitch = title_pitch(size, ppp);
         let ink = opts.styles.title.color.unwrap_or(ink);
@@ -2152,6 +2153,13 @@ pub(super) fn legend_title_drawn(lines: usize, height: f32, size: f32, ppp: f32)
     // height is off by a rounding from the one it was made with.
     let height = height + LEGEND_ROW * size * ppp * 1e-3;
     1 + (2..=most).take_while(|n| title_block(*n, size, ppp) <= height).count()
+}
+
+/// The height in pixels a legend's subtitle takes under its title, at the legend's `size` times the
+/// default, `ppp` pixels a point: one row, none without a subtitle. A title wraps to the box less
+/// this, so that its lines never push the subtitle out of the box (#3522).
+pub(super) fn subtitle_row(subtitle: &str, size: f32, ppp: f32) -> f32 {
+    if subtitle.is_empty() { 0.0 } else { LEGEND_ROW * size * ppp }
 }
 
 /// The height in mm [`legend`] gives a title above its rows in a box `w` × `h` mm, in a legend

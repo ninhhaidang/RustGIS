@@ -149,6 +149,8 @@ fn a_turned_texts_wide_halo_is_not_cut() {
             .env("RUSTGIS_BUILTIN_FONTS", "1")
             .output()
             .unwrap();
-        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        // A stale path matches no test, and libtest exits 0 then: the child must have run this one.
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{stderr}");
     }
 }

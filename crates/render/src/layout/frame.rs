@@ -173,12 +173,7 @@ pub(super) fn frame_canvas(
     let (img, shadows) = crate::frame_with_shadows_to_come(|| crate::complete(map, view, record, failed_source, env));
     let Some(img) = img else { return Ok(None) };
     if !crate::NO_SHADOW_WAIT.with(std::cell::Cell::get) {
-        if let Some((_, why)) = img.partial.first() {
-            return Err(format!("{why}, so the map frame isn't written"));
-        }
-        if let Some(l) = img.pending_in_place.first().and_then(|id| map.layers.iter().find(|l| l.id == *id)) {
-            return Err(format!("{}: its tiles are still on their way: export again once the map has drawn it", l.name));
-        }
+        crate::refuse_incomplete(map, (&img.partial, &img.pending_in_place), "map frame")?;
     }
     *pending |= img.tiles_pending || img.data_pending || shadows;
     let grids = (!over.grids.is_empty()).then_some((&*map, view, over.grids, over.comma));

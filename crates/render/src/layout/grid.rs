@@ -43,10 +43,10 @@ pub(super) fn graticule_lines(g: &Grid, ext: Extent, comma: bool, lines: &mut Ve
     // The lines across keep the same step unless a Y step is given.
     let step_y = own_y.map_or(step, |y| if across(y) > MAX_ACROSS_LINES as f64 { wider(y, ext.height()) } else { y });
     if step > asked {
-        crate::approximations::grid_step_widened(asked, step, MAX_UP_LINES);
+        crate::approximations::grid_step_widened(asked, step, MAX_UP_LINES, false);
     }
     if let Some(y) = own_y.filter(|y| step_y > *y) {
-        crate::approximations::grid_step_widened(y, step_y, MAX_ACROSS_LINES);
+        crate::approximations::grid_step_widened(y, step_y, MAX_ACROSS_LINES, true);
     }
     // Lines run a little past the frame so they cross its edges rather than end on them.
     let pad = span * 0.02;
@@ -690,11 +690,11 @@ pub(super) fn mgrs_squares(
 /// the frame across (how far it reaches in from its edge, `across`, at most the frame's other side:
 /// one reaching further in is left out, at any size, rather than cut by the frame), and none over
 /// another, of this grid or of an earlier one of the frame (`taken` holds the stretches of each edge
-/// that the frame's kept labels already take, and gains this grid's). Meridians are labelled along the top and bottom and parallels along the sides first; a
-/// line that leaves the frame through the other edges (a slanting meridian on a projected map) is
-/// labelled there only well clear of the labels already set on that edge. Their room from the
-/// corners and between them is in `unit`s, a point at the labels' default size in pixels, so it
-/// follows their size.
+/// that the frame's kept labels already take, and gains this grid's). Meridians are labelled
+/// along the top and bottom and parallels along the sides first; a line that leaves the frame
+/// through the other edges (a slanting meridian on a projected map) is labelled there only well
+/// clear of the labels already set on that edge. Their room from the corners and between them is
+/// in `unit`s, a point at the labels' default size in pixels, so it follows their size.
 /// A label left out for want of room is thinning, as on any map, not a loss to report: the grid
 /// still shows its lines, and the user guide says labels go where there is room.
 pub(super) fn kept_labels(

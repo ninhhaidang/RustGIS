@@ -56,7 +56,9 @@ pub const INDICATOR_WIDTH: f64 = 2.0;
 /// The narrowest and widest an extent indicator's outline may be (points); to hide it, remove it.
 pub const MIN_INDICATOR_WIDTH: f64 = 0.1;
 pub const MAX_INDICATOR_WIDTH: f64 = 20.0;
-/// The most frames one map frame outlines (#3394).
+/// The most frames one map frame outlines (#3394). It stays under 100: the numbers of a frame's
+/// indicators are spaced, and checked for fit, with room for two digits (`set_apart` in
+/// `rustgis-render`'s `layout/frame.rs`).
 pub const MAX_EXTENT_INDICATORS: usize = 16;
 
 /// The outline of another frame's extent in a map frame: which frame, and its colour and width

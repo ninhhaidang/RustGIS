@@ -47,6 +47,20 @@ fn a_page_past_the_side_limit_says_the_dpi_it_is_drawn_at() {
     }
 }
 
+/// A page cut by the side limit is as tall as the scale it is drawn at: its picture isn't left at
+/// the taller height of the scale the pixel budget alone gives.
+#[test]
+fn a_page_past_the_side_limit_is_drawn_at_one_scale_both_ways() {
+    for (width, height) in [(5000.0, 20.0), (20.0, 5000.0)] {
+        let (w, h, k) = page_geometry(&Layout::new("Strip", width, height), 150.0);
+        assert!(
+            (f64::from(w) - width * k).abs() <= 1.0 && (f64::from(h) - height * k).abs() <= 1.0,
+            "{width} x {height}: {w} x {h} at {k}"
+        );
+        assert!(f64::from(w.max(h)) <= MAX_SIDE, "{w} x {h}");
+    }
+}
+
 #[test]
 fn a_page_past_the_pixel_budget_says_so() {
     // 5000 mm square at 600 dpi: the whole-page budget decides, not a side.

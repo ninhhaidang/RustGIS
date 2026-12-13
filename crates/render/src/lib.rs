@@ -12893,16 +12893,7 @@ pub fn render_drawing(map: &mut Map, view: &View) -> Result<vector::Drawing, Str
 /// Completes the recording, retaining a fatal source's identity through the pixel fallback.
 fn render_drawing_inner(map: &mut Map, view: &View, failed_source: &mut Option<u64>) -> Result<vector::Drawing, String> {
     let r = render_complete_recorded(map, view, failed_source).ok_or_else(|| "could not draw the map".to_string())?;
-    rustgis_data::progress::check().map_err(|e| e.to_string())?;
-    if cancel::requested() {
-        return Err(rustgis_data::DataError::Cancelled.to_string());
-    }
-    if let Some((_, why)) = r.partial.first() {
-        return Err(format!("{why}, so the drawing isn't written"));
-    }
-    if let Some(l) = r.pending_in_place.first().and_then(|id| map.layers.iter().find(|l| l.id == *id)) {
-        return Err(format!("{}: its tiles are still on their way: export again once the map has drawn it", l.name));
-    }
+    refuse_incomplete(map, (&r.partial, &r.pending_in_place), "drawing")?;
     let mut pm = match r.recorded {
         Some(c) => c,
         None => {
@@ -13126,13 +13117,27 @@ fn render_exported(map: &mut Map, view: &View) -> Result<Rendered, String> {
     // on their way (the browser can't wait; natively the wait ran out), or a coarser level or
     // tiles it couldn't read (`partial`).
     // Other layers' tiles pending export what has drawn, as before.
-    if let Some(l) = r.pending_in_place.first().and_then(|id| map.layers.iter().find(|l| l.id == *id)) {
+    refuse_incomplete(map, (&r.partial, &r.pending_in_place), "image")?;
+    Ok(r)
+}
+
+/// Why an export of `map` drawn with the in-place rasters `partial` (drawn from less than the view
+/// needs, with why) and `pending` (tiles still on their way) can't write its `what` ("image",
+/// "drawing", "map frame"). A Cancel comes first, as [`rustgis_data::DataError::Cancelled`]'s text,
+/// so that an export cancelled while a raster was read is said cancelled, not failed: the raster's
+/// read stops with that same reason, which would otherwise read as the raster's fault.
+pub(crate) fn refuse_incomplete(map: &Map, (partial, pending): (&[(u32, String)], &[u32]), what: &str) -> Result<(), String> {
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    if cancel::requested() {
+        return Err(rustgis_data::DataError::Cancelled.to_string());
+    }
+    if let Some((_, why)) = partial.first() {
+        return Err(format!("{why}, so the {what} isn't written"));
+    }
+    if let Some(l) = pending.first().and_then(|id| map.layers.iter().find(|l| l.id == *id)) {
         return Err(format!("{}: its tiles are still on their way: export again once the map has drawn it", l.name));
     }
-    if let Some((_, why)) = r.partial.first() {
-        return Err(format!("{why}, so the image isn't written"));
-    }
-    Ok(r)
+    Ok(())
 }
 
 /// The size of the map's credits, in points.
@@ -13141,8 +13146,8 @@ pub(crate) const ATTRIBUTION_SIZE: f32 = 9.0;
 pub(crate) const ATTRIBUTION_MARGIN: f32 = 4.0;
 
 /// The most characters a line of the credit line holds: what one line of text draws
-/// (`text::shape`).
-pub(crate) const ATTRIBUTION_CHARS: usize = 500;
+/// (`text::shape`). It is the longest credit `layer.credit` takes, so such a credit fits a line.
+pub(crate) const ATTRIBUTION_CHARS: usize = rustgis_map::MAX_CREDIT;
 
 /// The map's credits as [`draw_attribution`] writes them, their width in points (that of the widest
 /// of their lines, as `text::draw` lays them out: a credit typed with line breaks is not one long

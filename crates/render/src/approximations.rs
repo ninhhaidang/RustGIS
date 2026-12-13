@@ -814,17 +814,19 @@ pub(crate) fn legend_swatch_left_out(name: &str) {
 
 /// A map frame's graticule step of `asked` degrees was too fine for the frame, which it would have
 /// taken more than `most` lines to cover, so it was drawn at `drawn` (#4068). One notice for each
-/// layout frame, named as the element drawing it, with the first step it was said for.
-pub(crate) fn grid_step_widened(asked: f64, drawn: f64, most: usize) {
+/// layout frame and way (the step, and a step `across` of its own), named as the element drawing
+/// it, with the first step it was said for.
+pub(crate) fn grid_step_widened(asked: f64, drawn: f64, most: usize, across: bool) {
     // (Whole degrees, or up to four decimals: a step is at least 0.001°.)
     let degrees = |d: f64| format!("{d:.4}").trim_end_matches('0').trim_end_matches('.').to_string();
     let frame = ELEMENT.with_borrow(Clone::clone);
     note_loss(
-        format!("\0graticule step widened {}", frame.as_deref().unwrap_or_default()),
+        format!("\0graticule step widened {across} {}", frame.as_deref().unwrap_or_default()),
         LossCode::ChangedGridStep,
         format!(
-            "{}a graticule's step of {}° is too fine for its map frame (it would take more than about {most} lines), so it was drawn at {}°; a larger step, or a smaller frame, keeps the step asked",
+            "{}a graticule's step {}of {}° is too fine for its map frame (it would take more than about {most} lines), so it was drawn at {}°; a larger step, or a smaller frame, keeps the step asked",
             frame.map_or_else(String::new, |f| format!("{f}: ")),
+            if across { "across " } else { "" },
             degrees(asked),
             degrees(drawn)
         ),

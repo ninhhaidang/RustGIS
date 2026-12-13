@@ -260,10 +260,12 @@ A layer's legend swatch was left out because there wasn't memory for its picture
 
 **Where you see it:** exporting or drawing a layout, report or presentation whose legend draws a
 composited swatch for a layer (a see-through, stacked, reference-scaled or overhanging line or
-polygon swatch, a see-through or oversized point swatch, or a see-through block of nested sizes),
-when there isn't memory for the swatch's own picture.
+polygon swatch, a see-through or oversized point swatch, or a block of nested sizes that is
+see-through or has a marker too large for its box), when there isn't memory for the swatch's own
+picture.
 
-**What to do:** Export a smaller page or at a lower dpi, or make the legend or its patch smaller, which may leave memory for it.
+**What to do:** Export a smaller page or at a lower dpi, or make the legend or its patch smaller,
+which may leave memory for it.
 
 ### `dropped.off-page` { #dropped.off-page }
 

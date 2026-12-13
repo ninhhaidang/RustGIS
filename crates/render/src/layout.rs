@@ -351,7 +351,9 @@ fn render_drawing_inner(
 /// Page pixel dimensions and the shared millimetre scale, capped to the renderer's budget.
 pub(crate) fn page_geometry(layout: &Layout, dpi: f64) -> (u32, u32, f64) {
     let k = asked_scale(dpi);
-    let k = k.min((MAX_PIXELS / (layout.width * layout.height).max(1.0)).sqrt());
+    // Both limits cut the scale, so a page past the side limit is drawn as tall as its scale says,
+    // not at the taller one the pixel budget alone leaves (#3672).
+    let k = k.min((MAX_PIXELS / (layout.width * layout.height).max(1.0)).sqrt()).min(MAX_SIDE / layout.width.max(layout.height).max(1e-6));
     let (w, h) = ((layout.width * k).clamp(1.0, MAX_SIDE), (layout.height * k).clamp(1.0, MAX_SIDE));
     (w as u32, h as u32, k.min(w / layout.width).min(h / layout.height))
 }
@@ -414,8 +416,8 @@ pub(crate) fn inks_page(layout: &Layout, e: &rustgis_map::layout::Element) -> bo
 }
 
 /// Whether turned element `e` may ink `area` of `layout`'s page, in millimetres: it inks the page,
-/// and the first drawing of its picture reaches the area. That reaches [`picture_margin`] past its
-/// box, which turned reaches at most √2 times as far past the turned one.
+/// and the first drawing of its picture reaches the area. That drawing reaches [`picture_margin`]
+/// past the upright box, so past the turned box by at most √2 times as much.
 fn near_area(layout: &Layout, e: &rustgis_map::layout::Element, area: [f64; 4]) -> bool {
     let reach = f64::from(picture_margin(e, 1.0)) * std::f64::consts::SQRT_2;
     inks_page(layout, e) && meets(e, area, reach)

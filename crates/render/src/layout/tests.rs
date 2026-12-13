@@ -3645,6 +3645,43 @@ fn layout_exports_refuse_incomplete_in_place_rasters() {
     assert!(render_pending(&layout, &mut maps, 72.0, &PageInfo::default()).is_ok(), "previews retain the drawing notices");
 }
 
+/// An export cancelled while a raster read in place is drawn is said cancelled, as
+/// [`rustgis_data::DataError::Cancelled`]'s text the callers look for, not as that raster's failure
+/// (#3637): the map frame, page image and drawing, and the map's PNG and drawing alike.
+#[test]
+fn a_cancelled_export_of_a_raster_read_in_place_is_said_cancelled() {
+    struct Cancelled;
+    impl rustgis_data::progress::Probe for Cancelled {
+        fn cancelled(&self) -> bool {
+            true
+        }
+        fn begin(&self, _: u64) {}
+        fn advance(&self, _: u64) {}
+    }
+    let mut map = ramp_map(rustgis_map::raster::RasterRenderer::Rgb { red: 0, green: 0, blue: 0 }, rustgis_map::raster::Stretch::MinMax);
+    let rl = map.layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
+    rl.in_place = true;
+    let mut r = (**rl.data.as_ref().unwrap()).clone();
+    r.overview = Some((1000, 10));
+    rl.data = Some(std::sync::Arc::new(r));
+    let camera = rustgis_map::Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(0.5, 0.995)), res: 100.0, bearing: 0.0, pitch: 0.0 };
+    let view = crate::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera, sky: false };
+    let cancelled = rustgis_data::DataError::Cancelled.to_string();
+    let _installed = rustgis_data::progress::install(Some(std::sync::Arc::new(Cancelled)));
+    assert_eq!(frame_map(&mut map, camera, 64.0, 64.0, 1.0).err(), Some(cancelled.clone()), "map frame");
+    assert_eq!(crate::render_png(&mut map, &view).err(), Some(cancelled.clone()), "map PNG");
+    assert_eq!(crate::render_drawing(&mut map, &view).err(), Some(cancelled.clone()), "map drawing");
+    let mut layout = Layout::new("Cancelled raster", 64.0, 64.0);
+    let kind = serde_json::from_value(serde_json::json!({"MapFrame": {
+        "map": map.name, "center": {"x": 0.5, "y": 0.995}, "scale": 100.0 / rustgis_geom::PIXEL_M
+    }}))
+    .unwrap();
+    layout.add("Raster", (0.0, 0.0, 64.0, 64.0), kind);
+    let mut maps = vec![map];
+    assert_eq!(render(&layout, &mut maps, 72.0, &PageInfo::default()).err(), Some(cancelled.clone()), "page image");
+    assert_eq!(render_drawing(&layout, &mut maps, 72.0, &PageInfo::default()).err(), Some(cancelled), "page drawing");
+}
+
 /// A page with maps showing copies of one relief (each layer the first of its map, so with the
 /// same id), each under its own sun, drawn again until it has no shadows to come, as the
 /// Layout view draws it while they land. Panics if it never settles.
@@ -5962,6 +5999,62 @@ fn a_legends_subtitle_is_checked_under_its_wrapped_title() {
     assert!(off.iter().any(|loss| loss.off_page), "{off:?}");
     // A page with room for the row under the wrapped title: nothing is lost.
     assert!(losses(head + 2.0 * row).iter().all(|loss| !loss.off_page));
+}
+
+/// A title wraps to its legend's box less the subtitle's row: in a box just tall enough for the
+/// whole wrapped title, the title gives up a line, said as cut by the box, rather than push its
+/// subtitle out of the box unsaid (#3522). The engine sizes the rows' room the same way.
+#[test]
+fn a_legends_wrapped_title_leaves_its_subtitle_room_in_the_box() {
+    let info = PageInfo::default();
+    let w = 30.0;
+    let whole = legend_title_block_mm(LONG_LEGEND_TITLE, (w, 60.0), 9.0);
+    assert!(whole > 2.0 * legend_title_mm(9.0), "the title wraps: {whole}");
+    let losses = |subtitle: &str| {
+        let mut l = Layout::new("Page", 120.0, 120.0);
+        let frame = l.add(
+            "Frame",
+            (60.0, 60.0, 5.0, 5.0),
+            serde_json::from_value(serde_json::json!({"MapFrame":{"map":"m", "center":{"x":0,"y":0}, "scale":1000000}})).unwrap(),
+        );
+        let kind = ElementKind::Legend {
+            frame,
+            title: LONG_LEGEND_TITLE.into(),
+            all_classes: false,
+            hide_other: false,
+            show_no_data: false,
+            exclude: vec![],
+            columns: 1,
+            patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
+            patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+            patch_shape: Default::default(),
+            wrap_width: None,
+            one_row: false,
+            column_breaks: Default::default(),
+            layer_order: Default::default(),
+            labels: BTreeMap::new(),
+            class_labels: Default::default(),
+            hidden_classes: Default::default(),
+            color: None,
+            text_size: rustgis_map::layout::LEGEND_TEXT_PT,
+            fit: LegendFit::Manual,
+            show_layer_names: rustgis_map::layout::LayerNames::Shown,
+            show_counts: Default::default(),
+            sizes: Default::default(),
+            subtitle: subtitle.into(),
+            font: Default::default(),
+            font_name: None,
+            styles: Default::default(),
+            halo: Default::default(),
+        };
+        l.add("Legend", (0.0, 0.0, w, whole), kind);
+        text_losses(&l, &[Map::new("m")], 96.0, &info)
+    };
+    // Without a subtitle the whole title fits its box.
+    assert!(losses("").iter().all(|loss| loss.left_out == 0), "{:?}", losses(""));
+    // With one, the title's last line gives way to it, and that is said.
+    let cut = losses("Wg");
+    assert!(cut.iter().any(|loss| loss.left_out >= 1 && loss.below_box), "{cut:?}");
 }
 
 /// A box whose height is a title's two-line block to the pixel keeps the second line wherever it

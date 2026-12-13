@@ -212,7 +212,8 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     let size = LEGEND_TITLE_PT * legend_size(*text_size) * factor;
                     let face = level_face(styles.title, legend_face(*font, font_name.as_deref()), true);
                     let lines = if titled { legend_title_lines_in(title, e.w, *text_size, (face, factor)) } else { Vec::new() };
-                    let fits = legend_title_drawn(lines.len(), r.height(), legend_size(*text_size) * rows, ppp);
+                    let room = r.height() - subtitle_row(subtitle, legend_size(*text_size), ppp);
+                    let fits = legend_title_drawn(lines.len(), room, legend_size(*text_size) * rows, ppp);
                     title_row = LEGEND_ROW * legend_size(*text_size) * rows * ppp;
                     // A title smaller than usual keeps its lines as far apart.
                     let block = (TextVAlign::Top, USUAL_LINE_SPACING * (rows / factor));
@@ -330,7 +331,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     let face = level_face(styles.title, legend_face(*font, font_name.as_deref()), true);
                     let lines = legend_title_lines_in(title, e.w, *text_size, (face, styles.title.factor()));
                     let size = size * styles.title.row_factor();
-                    title_block(legend_title_drawn(lines.len(), r.height(), size, ppp), size, ppp)
+                    title_block(legend_title_drawn(lines.len(), r.height() - row, size, ppp), size, ppp)
                 };
                 let cy = r.y() + head + row / 2.0;
                 let face = legend_face(*font, font_name.as_deref());
@@ -542,18 +543,28 @@ pub struct OffPage {
 }
 
 /// The box element `e` draws in, in millimetres from the page's top left (`x0, y0, x1, y1`): a
-/// line's stroke along its direction (its ends butt, as it is drawn) and its arrowheads, a shape's
+/// line's stroke along its direction (its ends butt, as it is drawn) and the arrowheads at the
+/// ends that have one, a shape's
 /// or a frame's box grown by half its outline, and its background's box (#2257), padding and half
 /// its outline included, all turned as the element is drawn; a background with neither
 /// fill nor outline to show draws nothing. A text's or a scale bar's own ink is measured where it
-/// is laid out ([`off_page_notice`]), so only its background counts here. `None` when it has no
-/// finite box, or for a text or scale bar without a background that shows.
+/// is laid out ([`off_page_notice`]), so only its background counts here, as it does for a line or
+/// shape that draws nothing that shows. `None` when it has no finite box, or for a text, scale
+/// bar, invisible line or invisible shape without a background that shows.
 pub(super) fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
     let half = |pt: f64| if pt.is_finite() { pt.max(0.0) * MM_PER_PT / 2.0 } else { 0.0 };
     let (x0, y0, x1, y1) = (e.x, e.y, e.x + e.w, e.y + e.h);
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let own = match &e.kind {
         ElementKind::Text { .. } | ElementKind::ScaleBar { .. } => None,
+        // A line or shape that draws nothing that shows (#3706) has no ink of its own to leave the
+        // page; its background, if any, still counts below.
+        ElementKind::Line { color, .. } if color.a() == 0 => None,
+        ElementKind::Rectangle { fill, outline, width, .. } | ElementKind::Ellipse { fill, outline, width, .. }
+            if fill.a() == 0 && (outline.a() == 0 || !(width.is_finite() && *width > 0.0)) =>
+        {
+            None
+        }
         ElementKind::Line { width, dir, head, .. } => {
             // A head is a triangle as wide as 0.45 of its length either side of the line (at least
             // the stroke's width), its length growing with the width but never past 40% of the
@@ -564,7 +575,7 @@ pub(super) fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
                 LineHead::Both => 2.0,
             };
             let w = if width.is_finite() { width.max(0.0) } else { 0.0 };
-            let head_half = if heads > 0.0 {
+            let (head_len, head_half) = if heads > 0.0 {
                 let len = (e.w * e.w + e.h * e.h).sqrt();
                 let along = match dir {
                     LineDir::Horizontal => e.w.abs(),
@@ -572,9 +583,9 @@ pub(super) fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
                     LineDir::Falling | LineDir::Rising => len,
                 };
                 let head_len = ((6.0 + 2.5 * w) * MM_PER_PT).min(along * 0.4 / heads);
-                (head_len * 0.45).max(w * MM_PER_PT)
+                (head_len, (head_len * 0.45).max(w * MM_PER_PT))
             } else {
-                0.0
+                (0.0, 0.0)
             };
             let s = half(*width).max(head_half);
             Some(match dir {
@@ -582,13 +593,36 @@ pub(super) fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
                 // past.
                 LineDir::Horizontal => (x0, cy - s, x1, cy + s),
                 LineDir::Vertical => (cx - s, y0, cx + s, y1),
-                // Across a slanted line, the stroke's corners and the heads' wings reach past its
-                // ends by `s` turned with it: `s` times the slope's height over its length
-                // sideways, times its width over its length up and down.
+                // A slanted line reaches as far as its stroke's corners at each end and, at an end
+                // with a head, the head's tip and wings: a headless end reaches only half the
+                // stroke past itself, however wide a head at the other end is.
                 LineDir::Falling | LineDir::Rising => {
                     let len = (e.w * e.w + e.h * e.h).sqrt();
-                    let (sx, sy) = if len > 0.0 { (s * e.h.abs() / len, s * e.w.abs() / len) } else { (s, s) };
-                    (x0 - sx, y0 - sy, x1 + sx, y1 + sy)
+                    if len > 0.0 {
+                        let [a, b] = dir.ends((e.x, e.y, e.w, e.h));
+                        let hw = half(*width);
+                        let mut reach = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                        let mut add = |(x, y): (f64, f64), r: f64, (nx, ny): (f64, f64)| {
+                            for (px, py) in [(x + r * nx, y + r * ny), (x - r * nx, y - r * ny)] {
+                                reach = (reach.0.min(px), reach.1.min(py), reach.2.max(px), reach.3.max(py));
+                            }
+                        };
+                        for (end, from, headed) in [
+                            (a, b, matches!(head, LineHead::Start | LineHead::Both)),
+                            (b, a, matches!(head, LineHead::End | LineHead::Both)),
+                        ] {
+                            // Along the line towards this end, and across it.
+                            let (ux, uy) = ((end.0 - from.0) / len, (end.1 - from.1) / len);
+                            let n = (-uy, ux);
+                            add(end, hw, n);
+                            if headed {
+                                add((end.0 - head_len * ux, end.1 - head_len * uy), head_half, n);
+                            }
+                        }
+                        reach
+                    } else {
+                        (x0 - s, y0 - s, x1 + s, y1 + s)
+                    }
                 }
             })
         }

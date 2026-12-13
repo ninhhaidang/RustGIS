@@ -190,10 +190,15 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         Some(ElementKind::MapFrame { map, center, scale, .. }) => Some((map.clone(), *center, *scale)),
         _ => None,
     };
-    // The title wraps to the box (#3129), and a subtitle takes a row under it: the rows have what is left.
-    let head =
-        crate::render::layout::legend_title_block_in_mm(title, (e.w, e.h), *text_size, ((*font, font_name.as_deref()), styles.title))
-            + crate::render::layout::legend_head_mm("", subtitle, *text_size);
+    // The title wraps to the box (#3129) less the row a subtitle takes under it (#3522): the rows
+    // have what is left.
+    let subtitle_mm = crate::render::layout::legend_head_mm("", subtitle, *text_size);
+    let head = crate::render::layout::legend_title_block_in_mm(
+        title,
+        (e.w, e.h - subtitle_mm),
+        *text_size,
+        ((*font, font_name.as_deref()), styles.title),
+    ) + subtitle_mm;
     let room = (e.w, e.h - head);
     let (all_classes, hide_other, show_no_data, exclude, columns, labels, text_size) =
         (*all_classes, *hide_other, *show_no_data, exclude.clone(), *columns, labels.clone(), *text_size);

@@ -595,7 +595,7 @@ pub(super) fn point_swatch(
 /// Draws by `draw` into a picture of the box (`x`, `y`, `w`, `h`), no larger than the room the
 /// canvas leaves past its corner, and composites it as one at `opacity`, cut to the box. `draw`
 /// gets the picture and where its corner sits on the canvas, in pixels. A box wholly off the canvas,
-/// covering no pixel or not finite isn't drawn, and needs no picture: true, as when it is drawn. False when
+/// covering no pixel or not finite is not drawn and needs no picture: it returns true. False when
 /// the picture couldn't be allocated, and nothing is drawn.
 #[must_use]
 pub(super) fn composited(

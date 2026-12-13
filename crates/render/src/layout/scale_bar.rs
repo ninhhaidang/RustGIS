@@ -467,7 +467,7 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
             // Centred on the bar's end: half of it each side, inside the nearer edge. A bar of
             // divisions asked for by length (#3741) is drawn whole past its box, its unit with it:
             // only the box's left edge bounds it.
-            let right = if bar.division_value.is_some() { f32::INFINITY } else { inner_right - (x0 + len) };
+            let right = if value.is_some() { f32::INFINITY } else { inner_right - (x0 + len) };
             let room = 2.0 * right.min((x0 + len) - inner_left);
             if bar.unit_label.is_some() { last_label(&v, &unit, room, measure) } else { (format!("{v} {unit}"), None) }
         } else {

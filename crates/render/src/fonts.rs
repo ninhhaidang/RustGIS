@@ -2133,6 +2133,9 @@ mod tests {
     }
 
     /// An unreadable folder reached by two routes (symlinks, a second root) is counted once.
+    ///
+    /// It checks only under a user that a `0o000` folder keeps out: run as root, the folder stays
+    /// readable and the test asserts nothing. CI's Linux runners are not root, so it runs there.
     #[cfg(unix)]
     #[test]
     fn scan_cjk_roots_counts_an_unreadable_folder_once_however_it_is_reached() {
@@ -2144,7 +2147,7 @@ mod tests {
         std::os::unix::fs::symlink(&locked, dir.path().join("a")).unwrap();
         std::os::unix::fs::symlink(&locked, dir.path().join("b")).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        // Run as root, permissions don't bite: nothing to test.
+        // Run as root, permissions don't bite, and nothing is checked (see the doc above).
         let readable = std::fs::read_dir(&locked).is_ok();
         let scan = (!readable).then(|| super::scan_cjk_roots_bounded(&[dir.path().to_path_buf(), locked.clone()], 6, 10, 10));
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();

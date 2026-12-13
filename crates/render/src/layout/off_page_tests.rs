@@ -241,6 +241,41 @@ fn a_slanted_lines_stroke_reaches_past_its_ends_turned_with_it() {
     assert!((o.past[1] - (half * 50.0 / len - 0.1)).abs() < 1e-9, "{:?}", o.past);
 }
 
+/// A slanted line with a head at one end reaches past that end by the head, and past its headless
+/// end only by half its stroke (#3706).
+#[test]
+fn a_slanted_lines_headless_end_reaches_only_its_stroke() {
+    let arrow = |head| ElementKind::Line { color: Rgba::rgb(0, 0, 0), width: 1.0, dir: LineDir::Falling, head, dash: None };
+    // At 45° from 0.15 mm in: its start's butt corners stay on the page, with the head at the far
+    // end (a box grown by the head at both ends put it 0.8 mm past the left edge). A head at the
+    // start stays on it too: its wings sit 3 mm along the line, 0.95 mm across it.
+    assert_eq!(off((0.15, 10.0, 20.0, 20.0), arrow(LineHead::End)), None);
+    assert_eq!(off((0.15, 10.0, 20.0, 20.0), arrow(LineHead::Start)), None);
+    // A near-upright line 0.3 mm in: its head reaches sideways at its base, at either end, past
+    // the edge its stroke alone stays inside.
+    for head in [LineHead::Start, LineHead::End] {
+        let o = off((0.3, 10.0, 0.5, 20.0), arrow(head)).unwrap();
+        assert!(o.past[0] > 0.5, "{head:?}: {:?}", o.past);
+    }
+    assert_eq!(off((0.3, 10.0, 0.5, 20.0), arrow(LineHead::None)), None);
+}
+
+/// A shape or line that draws nothing that shows has no ink to leave the page; one whose outline
+/// shows still does (#3706).
+#[test]
+fn an_invisible_shape_or_line_past_the_edge_is_not_said() {
+    let clear = |outline, width| ElementKind::Rectangle { fill: Rgba::TRANSPARENT, outline, width, radius: 0.0, dash: None };
+    assert_eq!(off((-5.0, 10.0, 20.0, 20.0), clear(Rgba::TRANSPARENT, 2.0)), None);
+    assert_eq!(off((-5.0, 10.0, 20.0, 20.0), clear(Rgba::rgb(0, 0, 0), 0.0)), None);
+    let ellipse = ElementKind::Ellipse { fill: Rgba::TRANSPARENT, outline: Rgba::TRANSPARENT, width: 2.0, dash: None };
+    assert_eq!(off((-5.0, 10.0, 20.0, 20.0), ellipse), None);
+    let see_through =
+        ElementKind::Line { color: Rgba::TRANSPARENT, width: 2.0, dir: LineDir::Horizontal, head: LineHead::None, dash: None };
+    assert_eq!(off((-5.0, 10.0, 20.0, 2.0), see_through), None);
+    assert!(off((-5.0, 10.0, 20.0, 20.0), clear(Rgba::rgb(0, 0, 0), 2.0)).is_some(), "an outline shows");
+    assert!(off((-5.0, 10.0, 20.0, 2.0), line(2.0, LineDir::Horizontal)).is_some(), "a line shows");
+}
+
 #[test]
 fn a_neatline_the_pages_own_box_is_not_said() {
     // Its outline, centred on the page's edge, is cut there on purpose.

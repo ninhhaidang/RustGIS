@@ -120,8 +120,8 @@ pub(super) fn places(sides: &[f32], line: f32) -> (f32, Vec<f32>, f32) {
 /// `column` pixels wide from `x`, over one another from the largest, composited as one when the
 /// layer is see-through (`opacity`) or casts a drop shadow or outer glow ([`beneath`]), which are
 /// cut to the block's rows, from `lead` pixels left of its column; then each one's leader, from its
-/// top to its label at `text_x`, in `label_ink` and `face`. A marker with no edge of its own gets one in the legend's
-/// `ink`, so that nested markers of one fill can be told apart. `size` times the default, `ppp`
+/// top to its label at `text_x`, in `label_ink` and `face`. A marker with no edge of its own gets
+/// one in the legend's `ink`, so that nested markers of one fill can be told apart. `size` times the default, `ppp`
 /// pixels a point; in the legend's halo pass, its labels' halos alone.
 pub(super) fn draw(
     pm: &mut Canvas,
