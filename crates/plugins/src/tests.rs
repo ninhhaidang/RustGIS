@@ -1654,6 +1654,11 @@ fn path_mode_file_parameters_hand_process_tools_the_path_unread() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The file `" new.gpkg "` names. Windows drops the spaces that end a path's last part
+/// (`GetFullPathNameW`, which `std::path::absolute` calls), so the file written there is
+/// `" new.gpkg"`, and the full path handed to the program says so; elsewhere both spaces stay.
+const SPACED_AS_WRITTEN: &str = if cfg!(windows) { " new.gpkg" } else { " new.gpkg " };
+
 #[test]
 fn folder_and_save_parameters_hand_process_tools_a_path() {
     let params = |m: &mut Value, folder: Value, save: Value| m["tools"][2]["params"] = json!([folder, save]);
@@ -1699,7 +1704,7 @@ fn folder_and_save_parameters_hand_process_tools_a_path() {
     // A path is taken as given (spaces may start or end a file's name, and the checks on files
     // to write saw it so), and a path of only spaces names nothing, as a command's.
     let r = run(Value::Null, json!(" new.gpkg ")).unwrap();
-    assert_eq!(r["params"]["out"], text(&here.join(" new.gpkg ")));
+    assert_eq!(r["params"]["out"], text(&here.join(SPACED_AS_WRITTEN)));
     let r = run(json!(""), json!(" \t ")).unwrap();
     assert!(r["params"].get("models").is_none() && r["params"].get("out").is_none(), "{r}");
     // A folder that isn't one: missing, a file, not text.
@@ -1781,8 +1786,15 @@ fn command_paths_are_full_and_checked() {
     assert_eq!(run(json!({"models": "", "out": " \t ", "note": " "})).unwrap(), json!({"note": " "}));
     // Any other path is taken as given: spaces may start or end a file's name.
     let r = run(json!({"out": " new.gpkg "})).unwrap();
-    assert_eq!(r, json!({"out": text(&here.join(" new.gpkg "))}));
-    assert!(run(json!({"models": format!("{} ", text(&dir))})).unwrap_err().starts_with("models: "));
+    assert_eq!(r, json!({"out": text(&here.join(SPACED_AS_WRITTEN))}));
+    // A folder named with a space after it is another, missing folder, except on Windows, where
+    // the space is dropped (as for `SPACED_AS_WRITTEN`) and the path names the folder itself.
+    let spaced = run(json!({"models": format!("{} ", text(&dir))}));
+    if cfg!(windows) {
+        assert_eq!(spaced.unwrap(), json!({"models": text(&dir)}));
+    } else {
+        assert!(spaced.unwrap_err().starts_with("models: "));
+    }
     // A link to a file that isn't there would write it under another name: refused.
     #[cfg(unix)]
     {
