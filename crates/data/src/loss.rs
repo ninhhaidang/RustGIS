@@ -527,6 +527,12 @@ loss_codes! {
         "A GeoLibre tool's vector layers were staged in one UTM zone though they reach far from its central meridian, so a tool that measures on the plane measures lengths and areas too large there.",
         "Make a layer of the part within a few degrees of one zone (Make Layer From Selected Features, `select.layerFromSelection`) and run the tool on it, as a selection alone is staged in its whole layer's zone; or measure lengths and areas on the ellipsoid with Calculate Geometry (`edit.calculateGeometry`)."
     ),
+    ApproximatedOverlayShare => (
+        "approximated.overlay-share",
+        Approximated,
+        "An overlay tool took a feature's share of a zone from the map plane where the ground differs: a feature that crosses the antimeridian without being split there was taken the long way round, as the map draws it, and for a polygon with an edge beyond 85.05 degrees running east or west, or one so narrow next to its zones that the overlay's rounding can move its area by more than 1%, its share and its area on the ground can disagree.",
+        "Split features at the antimeridian, and keep polygons' edges beyond 85.05 degrees along meridians, before running the tool; for a very narrow polygon, check its result against Calculate Geometry (`edit.calculateGeometry`) on the clipped parts."
+    ),
     DroppedPdfAppearance => (
         "dropped.pdf-appearance",
         Dropped,

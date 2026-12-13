@@ -277,7 +277,7 @@ fn area_notices_use_the_actual_column_name() {
         c.push_next(polygon(&class), vec![Value::Text("forest".into())]);
         let params = json!({"zones":"zones", "zoneFields":"area_ac", "classes":"classes", "classFields":"area_ac", "areaUnit":"ac"});
         let result = rustgis_analysis::run("tabulateIntersection", &layers(z, c), &params).unwrap();
-        assert!(result.messages.iter().any(|m| m.contains(&format!("while area_ac_3 {notice}"))), "{:?}", result.messages);
+        assert!(result.losses.iter().any(|l| l.text.contains(&format!("while area_ac_3 {notice}"))), "{:?}", result.losses);
         let out = table(result);
         assert_eq!(out.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["area_ac", "area_ac_2", "area_ac_3", "percentage"]);
         assert_eq!(out.fields[2].ty, FieldType::Double);
@@ -431,7 +431,7 @@ fn one_notice_per_field_for_missing_values() {
     };
     let mut z = Dataset::new("zones", GeometryType::Polygon, vec![Field::new("zone", FieldType::Text)]);
     z.push_next(polar(0.0, 10.0, 80.0, 84.0), vec![Value::Text("A".into())]);
-    // A zone reaching 87°N, beyond the class features.
+    // A zone reaching 87°N, beyond the class features and meeting none: no approximation.
     z.push_next(polar(20.0, 30.0, 80.0, 87.0), vec![Value::Text("B".into())]);
     let mut c = Dataset::new(
         "classes",
@@ -451,9 +451,17 @@ fn one_notice_per_field_for_missing_values() {
             "Tabulate Intersection: 1 row",
             "1 zone overlaps no class feature, so it has no rows",
             "class features with no value in a sum field are left out of its shares: 2 class features in 'pop', 1 class feature in 'income'",
-            "1 zone feature and 1 class feature have an edge beyond 85.05° running east or west: the analysis plane takes it straight in longitude and latitude beyond 85.05°, and their percentages and shares follow the plane, while area_km2 takes the shortest way on the ground, which near a pole can differ widely",
             "1 class feature lies partly or wholly outside the zones: its value outside isn't shared out",
         ]
+    );
+    // The approximation is a loss, with its code.
+    let approximated: Vec<_> = result.losses.iter().map(|l| (l.code, l.text.as_str())).collect();
+    assert_eq!(
+        approximated,
+        [(
+            rustgis_data::loss::LossCode::ApproximatedOverlayShare,
+            "1 class feature has an edge beyond 85.05° running east or west: the analysis plane takes it straight in longitude and latitude beyond 85.05°, and their percentages and shares follow the plane, while area_km2 takes the shortest way on the ground, which near a pole can differ widely"
+        )]
     );
 }
 
@@ -480,7 +488,11 @@ fn polygons_past_85_degrees_are_measured_to_the_pole() {
     // Each has an edge beyond 85.05° running east or west, which the map and the ground take
     // differently: the tool says so.
     let said = "2 zone features and 2 class features have an edge beyond 85.05° running east or west";
-    assert!(res.messages.iter().any(|m| m.starts_with(said)), "{:?}", res.messages);
+    assert!(
+        res.losses.iter().any(|l| l.code == rustgis_data::loss::LossCode::ApproximatedOverlayShare && l.text.starts_with(said)),
+        "{:?}",
+        res.losses
+    );
     let got = rows(&table(res));
     // zone, then area_km2, percentage, pop.
     assert_eq!(got.len(), 2, "{got:?}");
@@ -498,6 +510,7 @@ fn polygons_past_85_degrees_are_measured_to_the_pole() {
     c.push_next(polar(0.0, 10.0, 75.0, 85.0), vec![Value::Float(1000.0)]);
     let res = rustgis_analysis::run("tabulateIntersection", &layers(z, c), &params).unwrap();
     assert!(res.messages.iter().all(|m| !m.contains("beyond 85.05°")), "{:?}", res.messages);
+    assert!(res.losses.is_empty(), "{:?}", res.losses);
 }
 
 /// Features of about 10 m in zones of half a degree: the overlay rounds their parts to a grid
@@ -556,11 +569,15 @@ fn a_thin_strip_shares_out_half_when_half_outside_and_all_when_inside() {
     // Half outside, and so thin that rounding moves its area by more than 1%: both are said.
     assert_eq!(
         result.messages,
-        [
-            "Tabulate Intersection: 1 row",
-            "1 class feature is so narrow next to its zones that the overlay's rounding can move its area by more than 1%: its parts are measured only roughly",
-            "1 class feature lies partly or wholly outside the zones: its value outside isn't shared out",
-        ]
+        ["Tabulate Intersection: 1 row", "1 class feature lies partly or wholly outside the zones: its value outside isn't shared out",]
+    );
+    let said: Vec<_> = result.losses.iter().map(|l| (l.code, l.text.as_str())).collect();
+    assert_eq!(
+        said,
+        [(
+            rustgis_data::loss::LossCode::ApproximatedOverlayShare,
+            "1 class feature is so narrow next to its zones that the overlay's rounding can move its area by more than 1%: its parts are measured only roughly"
+        )]
     );
     let pop = table(result).features.first().and_then(|f| f.attrs.get(3)).and_then(Value::as_f64).unwrap();
     // About half: so thin a strip is rounded by about a percent, but not taken as wholly inside.
@@ -574,7 +591,7 @@ fn a_thin_strip_shares_out_half_when_half_outside_and_all_when_inside() {
     let mut c = Dataset::new("classes", GeometryType::Polygon, vec![Field::new("pop", FieldType::Integer)]);
     c.push_next(rect(-90.5, 35.0, -88.5, 35.0000001), vec![Value::Int(1_000_000)]);
     let result = rustgis_analysis::run("tabulateIntersection", &layers(z, c), &params).unwrap();
-    assert!(result.messages.iter().any(|m| m.starts_with("1 class feature is so narrow next to its zones")), "{:?}", result.messages);
+    assert!(result.losses.iter().any(|l| l.text.starts_with("1 class feature is so narrow next to its zones")), "{:?}", result.losses);
     // A holds it whole; B gets the half from 89.5°W, roughly measured.
     let pops: Vec<f64> = table(result).features.iter().filter_map(|f| f.attrs.get(3).and_then(Value::as_f64)).collect();
     assert_eq!(pops.first(), Some(&1_000_000.0), "{pops:?}");
@@ -634,8 +651,8 @@ fn slivers_too_narrow_to_measure_finely_are_reported_not_counted_twice() {
         let mut c = Dataset::new("classes", GeometryType::Polygon, vec![Field::new("pop", FieldType::Integer)]);
         c.push_next(rect(-95.0000045, 35.0, -94.9999955, 35.0 + width_m / 111_000.0), vec![Value::Int(1_000_000)]);
         let result = rustgis_analysis::run("tabulateIntersection", &layers(z.clone(), c), &params).unwrap();
-        let rough = result.messages.iter().any(|m| m.starts_with("1 class feature is so narrow next to its zones"));
-        assert!(rough, "{width_m} m: {:?}", result.messages);
+        let rough = result.losses.iter().any(|l| l.text.starts_with("1 class feature is so narrow next to its zones"));
+        assert!(rough, "{width_m} m: {:?}", result.losses);
         let total: f64 = table(result).features.iter().filter_map(|f| f.attrs.get(3).and_then(Value::as_f64)).sum();
         assert!(total <= 1_000_000.0 * 1.01, "{width_m} m wide shared out {total}");
     }
@@ -675,17 +692,19 @@ fn a_zone_crossing_the_antimeridian_unsplit_is_reported() {
     let l = layers(z, c);
     let params = json!({"zones": "zones", "zoneFields": "zone", "classes": "classes"});
     let result = rustgis_analysis::run("tabulateIntersection", &l, &params).unwrap();
+    assert_eq!(result.messages, ["Tabulate Intersection: 1 row"]);
+    let said: Vec<_> = result.losses.iter().map(|l| (l.code, l.text.as_str())).collect();
     assert_eq!(
-        result.messages,
-        [
-            "Tabulate Intersection: 1 row",
-            "1 zone feature crosses the antimeridian without being split there: the map draws them the long way round, and their percentages and shares follow the map, while area_km2 follows the ground",
-        ]
+        said,
+        [(
+            rustgis_data::loss::LossCode::ApproximatedOverlayShare,
+            "1 zone feature crosses the antimeridian without being split there: the map draws them the long way round, and their percentages and shares follow the map, while area_km2 follows the ground"
+        )]
     );
     let mut params = params;
     params["areaUnit"] = json!("ac");
     let result = rustgis_analysis::run("tabulateIntersection", &l, &params).unwrap();
-    assert!(result.messages.iter().any(|m| m.contains("while area_ac follows the ground")));
+    assert!(result.losses.iter().any(|l| l.text.contains("while area_ac follows the ground")));
 }
 
 #[test]

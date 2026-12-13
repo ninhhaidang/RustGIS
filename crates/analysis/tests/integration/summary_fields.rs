@@ -435,7 +435,7 @@ fn summarize_within_adds_statistics_of_the_points_in_each_polygon() {
             "Summarize Within: 8 points counted",
             "Summarize Within: 1 feature(s) of 'zones' hold no point, with a point_count of 0: no geometry, or a point or line rather than a polygon",
             "ChangedRounded: 4 results rounded in SUM_big, MAX_big: a decimal field holds whole numbers exactly only up to 2^53 (9007199254740992)",
-            "DroppedFeature: Summarize Within: 1 feature(s) of 'sites' left out, with their values: no geometry, or a line or polygon rather than a point"
+            "DroppedFeature: Summarize Within: 1 feature(s) of 'sites' left out, with their values: no geometry or no finite point, or a line or polygon rather than a point"
         ]
     );
     let out = layer(res);
