@@ -254,7 +254,10 @@ fn copyable(ui: &mut egui::Ui, text: &str, name: &str) {
 }
 
 /// Shows the view in the assistant pane (opening the pane is the caller's).
+/// Settings open under it close, so Back to the conversation shows the conversation, not them;
+/// a startup key read still running doesn't open them under it as it ends (`poll_keys`).
 pub(crate) fn open_view(app: &mut RustGisApp) {
+    app.assistant.settings = false;
     app.connect.view = true;
 }
 
@@ -918,6 +921,32 @@ mod tests {
         h.run_steps(3);
         assert!(!h.state().connect.view);
         assert!(h.query_by_label("Let your Agents Control RustGIS").is_none());
+    }
+
+    /// Opening the view closes the Assistant's settings: Back shows the conversation.
+    #[test]
+    fn the_view_closes_the_settings_under_it() {
+        let mut app = RustGisApp::with_sample();
+        crate::assistant::toggle_settings(&mut app);
+        assert!(app.assistant.settings);
+        app.run("ui.pane.assistant", json!({"connect": true})).unwrap();
+        assert!(app.connect.view && !app.assistant.settings);
+        // A startup key read still running, for a provider without a key, doesn't open them
+        // under the view as it ends, and the saved fold of the provider section still applies.
+        let read_ends = |key: &str| {
+            let mut app = RustGisApp::with_sample();
+            app.services.load_pref = Some(Box::new(|k| (k == "assistant_provider_closed").then(|| "on".to_string())));
+            let config =
+                rustgis_assistant::Config { model: "m".into(), key: key.into(), ..rustgis_assistant::Config::from_env("anthropic") };
+            app.assistant.agent = Some(rustgis_assistant::Agent::new(config, &app.session));
+            app.assistant.settings_pending = Some("anthropic".into());
+            app.run("ui.pane.assistant", json!({"connect": true})).unwrap();
+            crate::assistant::poll_keys(&mut app, &egui::Context::default());
+            assert!(app.connect.view && !app.assistant.settings && app.assistant.settings_pending.is_none());
+            app.assistant.provider_closed
+        };
+        assert!(!read_ends(""), "no key: the provider section stays open for it");
+        assert!(read_ends("k"), "the saved fold applies");
     }
 
     /// The command that opens the view refuses a message to send with it.

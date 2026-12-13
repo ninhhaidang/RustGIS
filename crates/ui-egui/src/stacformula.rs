@@ -287,20 +287,33 @@ pub(crate) fn dialog(app: &mut RustGisApp, ctx: &egui::Context) {
         // A run that can't start keeps the dialog and what is typed in it.
         let item = app.ui.stac.items.get(d.item).cloned();
         if item.is_some_and(|item| add(app, &item, &name, &text)) {
-            let put = |list: &mut Vec<(String, String)>| {
-                list.retain(|(n, _)| *n != name);
-                list.push((name.clone(), text.clone()));
-                list.sort();
-            };
-            if let Some(e) = (!reused).then(|| change(app, &put).err()).flatten() {
+            match (!reused).then(|| remember(app, &name, &text)) {
                 // A notice, not the pane's line: the dialog closes and Workflows opens, and the run goes on either way.
-                app.session.notify(i18n::fmt("The index was started, but the formula was not remembered: {why}", &[("why", &e)]), true);
+                Some(Err(e)) => {
+                    app.session.notify(i18n::fmt("The index was started, but the formula was not remembered: {why}", &[("why", &e)]), true);
+                }
+                Some(Ok(true)) => app.session.notify(i18n::fmt("Replaced the saved formula {name}", &[("name", &name)]), false),
+                Some(Ok(false)) | None => {}
             }
             app.ui.stac.formula = None;
             return;
         }
     }
     app.ui.stac.formula = (open && !cancel).then_some(d);
+}
+
+/// Remembers `text` under `name`, replacing any formula saved under it. Returns whether a different
+/// formula was replaced: Add says so, as it replaces it unasked.
+fn remember(app: &mut RustGisApp, name: &str, text: &str) -> Result<bool, String> {
+    let replaced = std::cell::Cell::new(false);
+    let put = |list: &mut Vec<(String, String)>| {
+        replaced.set(list.iter().any(|(n, t)| n == name && t != text));
+        list.retain(|(n, _)| n != name);
+        list.push((name.to_string(), text.to_string()));
+        list.sort();
+    };
+    change(app, &put)?;
+    Ok(replaced.get())
 }
 
 #[cfg(test)]
@@ -366,6 +379,19 @@ mod tests {
         let prefs = saved_prefs.lock().unwrap().clone();
         assert_eq!(prefs, [(PREF.to_string(), r#"{"Green ratio":"green / red"}"#.to_string())]);
         assert_eq!(read(Some(&prefs[0].1)).unwrap(), list, "what is kept reads back");
+    }
+
+    /// Remembering under a saved name replaces its formula and says so; the same text or a new
+    /// name replaces nothing.
+    #[test]
+    fn remembering_under_a_saved_name_says_it_replaced_the_formula() {
+        let mut app = RustGisApp::with_sample();
+        app.ui.stac.formulas = Some(Ok(vec![("Mine".to_string(), "nir / red".to_string())]));
+        assert_eq!(remember(&mut app, "Mine", "red / nir"), Ok(true));
+        assert_eq!(saved(&mut app).unwrap(), [("Mine".to_string(), "red / nir".to_string())]);
+        assert_eq!(remember(&mut app, "Mine", "red / nir"), Ok(false));
+        assert_eq!(remember(&mut app, "Other", "nir"), Ok(false));
+        assert_eq!(saved(&mut app).unwrap().len(), 2);
     }
 
     /// A list longer than the cap (edited by hand) takes no more, but can be brought down.

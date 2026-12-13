@@ -2462,7 +2462,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
                             )
                         } else if narrowed == Some(rustgis_engine::data::source::Applied::Rechecked) {
                             crate::i18n::fmt(
-                                "{type} · {format}, read in place · a sample of {n} of the {matched} features in view the database matches to the definition query (zoom in to see them all) · {renderer}",
+                                "{type} · {format}, read in place · a sample of {n} of the {matched} features in view that the database matched against the definition query, each checked again here (zoom in to see them all) · {renderer}",
                                 &args,
                             )
                         } else if src.sampled_matches() {
@@ -6334,12 +6334,8 @@ fn reapply_label_drag<D: LabelDrag>(
             && app.session.map().instance_id() == drag.map()
             && app.session.undo_depth() >= undo_before
             && drag.baseline_kept(&app.session));
-    if kept {
-        drag.preview(&mut app.session.project);
-        Some(drag)
-    } else {
-        None
-    }
+    // A drag whose preview can't land (its layer or class went with the command) ends.
+    if kept && drag.preview(&mut app.session.project) { Some(drag) } else { None }
 }
 
 /// Clones `app.session.project` with any live drag preview (class colour, label colour, label size)
@@ -8519,7 +8515,7 @@ fn rows_source(rl: &rustgis_engine::map::RasterLayer) -> Vec<(&'static str, Stri
     vec![
         ("Read from", rustgis_engine::sources::redact(&g.url)),
         ("Range", crate::i18n::fmt("octets {first} to {last}", &range.each_ref().map(|(k, v)| (*k, v.as_str())))),
-        ("Box", g.bbox.map(|v| format!("{v:.4}°")).join(", ")),
+        ("Box (west, south, east, north)", g.bbox.map(|v| format!("{v:.4}°")).join(", ")),
     ]
 }
 

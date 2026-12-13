@@ -171,17 +171,38 @@ fn table_rows<'a>(selections: &'a HashMap<u32, TableSelection>, table: &rustgis_
     }
 }
 
+/// At most this many rows added to or taken from a standalone table's selection change it in place.
+const IN_PLACE: usize = 64;
+
 impl TableState {
     /// Selects `rows` of standalone table `table` as `mode` says ("new", "add" or "remove"), as
     /// `select.rows` selects a layer's.
     fn select_table_rows(&mut self, table: &rustgis_engine::project::Table, rows: &[usize], mode: &str) {
         let len = table.dataset.features.len();
-        let mut now = if mode == "new" { Vec::new() } else { table_rows(&self.table_selection, table).to_vec() };
         let rows = rows.iter().copied().filter(|&r| r < len);
+        // A click or two added or taken away (Ctrl-click) changes the kept list in place, rather
+        // than copying and sorting a selection that may hold most of a large table.
+        if mode != "new"
+            && rows.clone().count() <= IN_PLACE
+            && let Some(sel) = self.table_selection.get_mut(&table.id).filter(|sel| sel.fits(table))
+        {
+            for row in rows {
+                match (sel.rows.binary_search(&row), mode) {
+                    (Ok(at), "remove") => {
+                        sel.rows.remove(at);
+                    }
+                    (Err(at), m) if m != "remove" => sel.rows.insert(at, row),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        let mut now = if mode == "new" { Vec::new() } else { table_rows(&self.table_selection, table).to_vec() };
         match mode {
             "remove" => {
-                let gone: Vec<usize> = rows.collect();
-                now.retain(|r| !gone.contains(r));
+                let mut gone: Vec<usize> = rows.collect();
+                gone.sort_unstable();
+                now.retain(|r| gone.binary_search(r).is_err());
             }
             _ => now.extend(rows),
         }
@@ -2025,6 +2046,29 @@ mod tests {
         let scattered: Vec<_> = (0..=limit).map(|row| row * 2).collect();
         assert!(rows_param(&scattered).is_none());
         assert_eq!(rows_param(&[usize::MAX - 1, usize::MAX]), Some(json!([[usize::MAX - 1, usize::MAX]])));
+    }
+
+    /// Rows added to or taken from a standalone table's selection keep it sorted and once each,
+    /// whether changed in place (a few) or rebuilt (many).
+    #[test]
+    fn a_tables_selection_stays_sorted_as_rows_are_added_and_taken_away() {
+        let mut app = RustGisApp::with_sample();
+        let text = format!("Name\n{}", (0..200).map(|i| format!("r{i}\n")).collect::<String>());
+        let added = app.run("layer.addDataText", json!({"fileName": "rows.csv", "text": text})).unwrap();
+        let id = added["id"].as_u64().and_then(|t| u32::try_from(t).ok()).unwrap();
+        let tb = app.session.project.table(id).unwrap();
+        let mut st = TableState::default();
+        let rows = |st: &TableState| table_rows(&st.table_selection, tb).to_vec();
+        st.select_table_rows(tb, &[5, 1], "new");
+        st.select_table_rows(tb, &[3, 5, 999], "add");
+        assert_eq!(rows(&st), [1, 3, 5]);
+        st.select_table_rows(tb, &[1, 7], "remove");
+        assert_eq!(rows(&st), [3, 5]);
+        let many: Vec<usize> = (0..150).rev().collect();
+        st.select_table_rows(tb, &many, "add");
+        assert_eq!(rows(&st), (0..150).collect::<Vec<_>>());
+        st.select_table_rows(tb, &many[..100], "remove");
+        assert_eq!(rows(&st), (0..50).collect::<Vec<_>>());
     }
 
     /// A standalone table's rows are selected as a layer's are (a click picks one, Ctrl-click adds

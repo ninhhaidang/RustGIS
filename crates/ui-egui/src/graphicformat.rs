@@ -200,8 +200,15 @@ pub(crate) fn save_draft(app: &mut RustGisApp) {
     let drawn = app.graphic_format.drawn.take();
     if drawn.is_none() {
         // A refused correction is pane-local: closing/hiding drops it without retrying the
-        // already-reported failure. Valid text still being typed follows the save path below.
-        app.graphic_format.refused = None;
+        // already-reported failure, and says the refused text is gone. Valid text still being
+        // typed follows the save path below.
+        if app.graphic_format.refused.take().is_some() {
+            app.session.notify(
+                tl!("The refused text for the graphic wasn't kept: the Format pane stopped showing it (closed, hidden, or its selection cleared or changed) before it was corrected.")
+                    .to_string(),
+                false,
+            );
+        }
     }
     let opened = app.session.opened;
     if app.graphic_format.draft.as_ref().is_some_and(|(k, p, _)| Some(*k) == drawn && *p == opened) {
@@ -428,6 +435,15 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.state().ui.right, None);
         assert!(h.state().graphic_format.refused.is_none());
+        let dropped = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            h.state()
+                .session
+                .notices_since(mark)
+                .iter()
+                .filter(|n| !n.error && n.text.contains("refused text for the graphic wasn't kept"))
+                .count()
+        };
+        assert_eq!(dropped(&h), 1);
         assert_eq!(h.state().session.undo_depth(), depth);
         h.state_mut().run("ui.pane.format", json!({})).unwrap();
         h.run_steps(3);
@@ -435,6 +451,7 @@ mod tests {
         assert_eq!(graphics::label(&h.state().session.map().layer(layer).unwrap().dataset, row), Some("Old"));
         assert_eq!(h.state().session.undo_depth(), depth);
         assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.error).count(), 1);
+        assert_eq!(dropped(&h), 1);
     }
 
     /// The map with the text being typed moves (its tab, Move Up, `map.move`) and stays in view: the

@@ -373,7 +373,12 @@ fn body(app: &RustGisApp, ui: &mut Ui, t: &Tokens, chart: &Chart) -> bool {
     };
     dim(ui, scope);
     if let Some((x, y)) = &chart.asked.axes {
-        scatter(ui, t, answer, x, y);
+        // No feature in scope says so, as the bars do, rather than that no pair had numbers.
+        if answer["features"].as_u64() == Some(0) {
+            dim(ui, if chart.asked.in_view { tl!("No features in view.") } else { tl!("No features to chart.") }.to_string());
+        } else {
+            scatter(ui, t, answer, x, y);
+        }
         return false;
     }
     let bars = answer["bars"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -710,6 +715,19 @@ mod tests {
         zoom(&mut h, [-140.0, -50.0, -139.0, -49.0]);
         assert_eq!((h.state().ws.charts.len(), features(&h, 0)), (1, Some(0)));
         assert!(h.query_by_label("No features in view.").is_some());
+    }
+
+    #[test]
+    fn a_scatter_with_nothing_in_view_says_so() {
+        let mut h = window();
+        click(&mut h, "Chart this layer…");
+        click(&mut h, "Scatter");
+        click(&mut h, "In view");
+        click(&mut h, "Add chart");
+        zoom(&mut h, [-140.0, -50.0, -139.0, -49.0]);
+        assert_eq!((h.state().ws.charts.len(), features(&h, 0)), (1, Some(0)));
+        assert!(h.query_by_label("No features in view.").is_some());
+        assert!(h.query_by_label("No numeric pairs to chart.").is_none());
     }
 
     #[test]

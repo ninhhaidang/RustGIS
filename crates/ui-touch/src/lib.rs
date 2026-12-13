@@ -956,13 +956,13 @@ impl Form {
                         } else if self.values.get(&old.field).map_or(!text.is_empty(), |v| *v != text) {
                             self.replaced = None;
                             self.late_said = Some(id);
-                            app.session.notify(
-                                i18n::fmt(
-                                    "What was typed for {field} wasn't kept: another field was opened while it was typed.",
-                                    &[("field", &old.field)],
-                                ),
-                                true,
-                            );
+                            let vars = [("field", old.field.as_str())];
+                            let said = if elsewhere {
+                                i18n::fmt("What was typed for {field} wasn't kept: another field was opened while it was typed.", &vars)
+                            } else {
+                                i18n::fmt("What was typed for {field} wasn't kept: the field was opened again while it was typed.", &vars)
+                            };
+                            app.session.notify(said, true);
                         }
                     }
                     Typed::Closed { .. } => self.replaced = None,
@@ -3457,6 +3457,16 @@ mod tests {
         draw(&mut app);
         assert_eq!(form(&ctx).values.get("note").map(String::as_str), Some("Lamp"));
         assert!(app.session.notices_since(mark).is_empty());
+        // Note opened, then opened again before its text arrived: that is what is said.
+        tap(&mut app, "note");
+        let again = form(&ctx).entering.map(|e| e.id).unwrap();
+        tap(&mut app, "note");
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: again, text: "Lampshade".into() });
+        draw(&mut app);
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("What was typed for note wasn't kept: the field was opened again"), "{said:?}");
     }
 
     #[test]

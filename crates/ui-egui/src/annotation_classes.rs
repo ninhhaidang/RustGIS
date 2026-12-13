@@ -9,8 +9,22 @@ use serde_json::{Value, json};
 /// Trim a name typed in the pane before validating it for both the row and its style.
 fn class_name(value: &str) -> Result<String, String> {
     let name = value.trim();
-    rustgis_engine::map::symbology::validate_class_name(name).map_err(|error| tl!(error).to_string())?;
+    rustgis_engine::map::symbology::validate_class_name(name).map_err(|error| refusal(error).to_string())?;
     Ok(name.to_string())
+}
+
+/// `validate_class_name`'s refusal in the current language: each one a literal here, so the
+/// catalogs hold them. One added there and not here shows as it is, untranslated.
+fn refusal(error: &'static str) -> &'static str {
+    match error {
+        "Choose a non-empty class name." => tl!("Choose a non-empty class name."),
+        "Remove leading or trailing whitespace from the class name." => tl!("Remove leading or trailing whitespace from the class name."),
+        "Class names may contain at most 256 characters." => tl!("Class names may contain at most 256 characters."),
+        "The bracketed form of Null is reserved for missing values. Choose another class name." => {
+            tl!("The bracketed form of Null is reserved for missing values. Choose another class name.")
+        }
+        other => tl!(other),
+    }
 }
 
 fn styled(app: &RustGisApp, name: &str, value: &str) -> bool {
@@ -404,6 +418,22 @@ pub(crate) fn panel(app: &mut RustGisApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every refusal of a class name has its literal in `refusal`, so it is translated.
+    #[test]
+    fn each_class_name_refusal_is_a_literal_the_catalogs_hold() {
+        let listed = [
+            "Choose a non-empty class name.",
+            "Remove leading or trailing whitespace from the class name.",
+            "Class names may contain at most 256 characters.",
+            "The bracketed form of Null is reserved for missing values. Choose another class name.",
+        ];
+        for name in ["", " a", &"x".repeat(257), "<Null>"] {
+            let error = rustgis_engine::map::symbology::validate_class_name(name).unwrap_err();
+            assert!(listed.contains(&error), "{error}");
+            assert_eq!(refusal(error), error);
+        }
+    }
     use rustgis_engine::{
         Project, Session,
         data::{Dataset, Field},

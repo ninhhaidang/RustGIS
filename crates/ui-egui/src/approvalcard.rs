@@ -123,8 +123,11 @@ pub(crate) fn agent_request(ui: &mut Ui, registry: &Registry, reviews: &[Review]
     egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
         for (index, review) in reviews.iter().enumerate() {
             ui.push_id(index, |ui| {
+                // Several reviews on one card are told apart by their number.
                 if reviews.len() > 1 {
                     ui.separator();
+                    let (current, count) = ((index + 1).to_string(), reviews.len().to_string());
+                    ui.label(crate::i18n::fmt("Request {current} of {count}", &[("current", &current), ("count", &count)]));
                 }
                 show(ui, registry, review);
             });

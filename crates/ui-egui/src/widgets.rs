@@ -799,6 +799,10 @@ pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, a
             ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             let scroll = egui::ScrollArea::vertical().max_height(room).show(ui, add);
             ctx.data_mut(|d| d.insert_temp(tall, scroll.content_size.y));
+            // Shrunk to fit: drawn without the scroll area next frame, not at the next input.
+            if scroll.content_size.y <= room {
+                ctx.request_repaint();
+            }
             // egui closes a menu on a click pressed while it was open, one on its scroll bar
             // included; it reads that the press was so after drawing the menu. A press on the bar is
             // forgotten as it is let go, so it only scrolls. Any other click closes the menu, and its
@@ -824,6 +828,10 @@ pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, a
         let inner = add(ui);
         let height = ui.min_rect().max.y - top;
         ctx.data_mut(|d| d.insert_temp(tall, height));
+        // Grown past the room: scrolls from the next frame, not the next input.
+        if height > room {
+            ctx.request_repaint();
+        }
         inner
     });
     if shown.is_none() {
