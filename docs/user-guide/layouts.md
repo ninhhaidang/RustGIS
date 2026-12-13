@@ -476,8 +476,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   and so no labels along its edges. Its labels and MGRS square names have a thin white border, their
   **Halo** (`"halo"`, `"haloColor"` and `"haloWidth"` in a grid's options, on to start with):
   turned off they have none, and given a **Halo color** or **Halo width** (0 to 10 points) they get
-  a halo all round, every one drawn before any label, which moves none of them. PDF and SVG keep it
-  as vector.
+  a halo all round, every one drawn before any label, inside the frame or outside it, which moves
+  none of them. PDF and SVG keep it as vector.
 
   A frame holds up to four grids, drawn in order (a graticule under a measured grid, say). **Add
   Grid** adds one, and each then has its own rows and **Remove Grid**. Every grid's lines are drawn

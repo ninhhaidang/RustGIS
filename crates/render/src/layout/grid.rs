@@ -294,7 +294,10 @@ impl GridPlan {
     /// Draws on `pm` the MGRS square names and the labels inside the frame, in that order: the halos
     /// of the grid's own when `halos`, else the letters (with the usual border only when the grid has
     /// no halo of its own). Frames with several grids run `true` for every grid before `false` for
-    /// any, so a later grid's wide halo never covers an earlier grid's letters.
+    /// any, so within a frame a later grid's wide halo never covers an earlier grid's letters, inside
+    /// the frame or outside it (frames are drawn in element order, and one drawn later is painted over
+    /// an earlier one where they overlap): a frame paints the [`GridPlan::paint_outside`] halos under
+    /// its own drawing, before any of its letters, and their letters after it (#4359).
     pub(super) fn paint_text(&self, pm: &mut Canvas, halos: bool) {
         for pass in self.passes_of(halos) {
             for (s, x, y) in &self.squares {
@@ -310,7 +313,9 @@ impl GridPlan {
 
     /// Draws labels that go outside the frame on the page's canvas, where the frame's top left is
     /// at `origin`, each `push` pixels further out, past the frame's border; the halos of the grid's
-    /// own when `halos`, else the letters (as [`GridPlan::paint_text`]).
+    /// own when `halos`, else the letters (as [`GridPlan::paint_text`]). The frame paints the halos
+    /// before its own drawing and the letters after it, so a wide halo reaches no letter inside the
+    /// frame (#4359).
     pub(super) fn paint_outside(&self, pm: &mut Canvas, origin: (f32, f32), push: f32, halos: bool) {
         if !self.outside {
             return;
