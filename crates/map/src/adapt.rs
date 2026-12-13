@@ -137,9 +137,9 @@ pub fn turns_bytes(r: &Raster, threads: usize) -> usize {
 /// [`turns_bytes`] counts (about 6 times a `Float32` band for most grids) and refuses past what
 /// [`rustgis_data::memory::planned`] gives ([`Unlit::TurnsTooLarge`]). Lines are split over up to
 /// `threads` threads, as many as their line buffers fit in the threads' scratch memory, each the
-/// same as on one. It looks at `stop` between lines on every thread, and at the run's Cancel
-/// ([`rustgis_data::progress`]) between lines on the calling thread only: the worker threads don't
-/// hold its probe, as with the cast-shadow and texture grids, so Cancel reaches them through `stop`.
+/// same as on one. It looks at `stop` and at the run's Cancel ([`rustgis_data::progress`]) between
+/// lines on every thread: the worker threads hold the calling thread's probe, as with the
+/// cast-shadow and texture grids.
 pub fn turns(
     r: &Raster,
     band: usize,
@@ -285,7 +285,11 @@ fn gaussian(
         sums = transposed(&sums, line_len, lines, threads, check)?;
         weights = transposed(&weights, line_len, lines, threads, check)?;
     }
-    Ok(sums.iter().zip(&weights).map(|(s, k)| if *k > 1e-6 { s / k } else { f32::NAN }).collect())
+    // In place: a second grid here would be held past what the plan counts, and not fallibly.
+    for (s, k) in sums.iter_mut().zip(&weights) {
+        *s = if *k > 1e-6 { *s / k } else { f32::NAN };
+    }
+    Ok(sums)
 }
 
 /// Box passes of `radii` along each line of `len` cells of `grid`, the lines split over `threads`.
@@ -302,7 +306,7 @@ fn pass_lines(
     let lines = grid.len() / len;
     let per = lines.div_ceil(threads.clamp(1, lines.max(1))).max(1);
     crate::shadow::each_part(grid.chunks_mut(per * len).collect(), |part: &mut [f32]| {
-        let (mut line, mut buf, mut tmp) = line_buffers(len, radii);
+        let (mut line, mut buf, mut tmp) = line_buffers(len, radii)?;
         for cells in part.chunks_mut(len) {
             check()?;
             line.clear();
@@ -318,10 +322,16 @@ fn pass_lines(
 
 /// A thread's buffers for [`pass_lines`]: a line of `len` cells, and the two padded ones
 /// [`box_passes`] works in, each held at the size it needs once, so none grows past
-/// what [`turns_bytes`] plans (a growing vector may double).
-fn line_buffers(len: usize, radii: [usize; 3]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    let padded = len + 2 * radii.iter().sum::<usize>();
-    (Vec::with_capacity(len), Vec::with_capacity(padded), Vec::with_capacity(padded))
+/// what [`turns_bytes`] plans (a growing vector may double). [`Unlit::NoMemory`] when one can't be
+/// held.
+fn line_buffers(len: usize, radii: [usize; 3]) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), Unlit> {
+    let padded = len.saturating_add(radii.iter().sum::<usize>().saturating_mul(2));
+    let held = |n: usize| {
+        let mut v = Vec::new();
+        v.try_reserve_exact(n).map_err(|_| Unlit::NoMemory)?;
+        Ok(v)
+    };
+    Ok((held(len)?, held(padded)?, held(padded)?))
 }
 
 /// `grid` of `lines` lines of `len` cells, turned: `len` lines of `lines` cells. Each thread writes
@@ -455,7 +465,7 @@ mod tests {
         // them there (no growth to double them), and they fit in the 24 bytes a padded cell planned.
         let radii = box_radii(MAJOR_SIGMA);
         let padded = n + 2 * radii.iter().sum::<usize>();
-        let (mut line, mut buf, mut tmp) = line_buffers(n, radii);
+        let (mut line, mut buf, mut tmp) = line_buffers(n, radii).unwrap();
         let held = (line.capacity(), buf.capacity(), tmp.capacity());
         line.extend((0..n).map(|i| (i % 97) as f64));
         box_passes(&mut line, radii, &mut buf, &mut tmp);

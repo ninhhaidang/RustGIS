@@ -418,6 +418,17 @@ impl TileLayer {
             .then_some(self.url.as_str())
     }
 
+    /// A planetary basemap saved while USGS layers went through the opengeos tile service, whose
+    /// retired warp (`tiles.geolibre.app/wms/<id>/`) now answers nothing, takes that basemap's
+    /// address today, so it draws again rather than blank (#4010).
+    fn renew_retired_planet_address(&mut self) {
+        const RETIRED: &str = "https://tiles.geolibre.app/wms/";
+        let Some(id) = self.url.strip_prefix(RETIRED).and_then(|rest| rest.split('/').next()) else { return };
+        if let Some(b) = crate::planets::basemap(id) {
+            (self.url, self.tms, self.max_zoom) = (b.url.to_string(), b.tms, b.max_zoom);
+        }
+    }
+
     pub fn new(name: impl Into<String>, kind: TileKind, url: impl Into<String>) -> TileLayer {
         TileLayer {
             name: name.into(),
@@ -560,6 +571,7 @@ impl TileLayer {
         // is counted.
         let dated = self.time_urls.len() + usize::from(self.time_url.is_some());
         self.url = self.url.trim().to_string();
+        self.renew_retired_planet_address();
         // A dated address is a web address whose date is filled in after the scheme and host.
         if self.time_url.as_ref().is_some_and(|u| !is_web(u) || rustgis_data::login_address::inner(u).len() > 4096) {
             self.time_url = None;
@@ -820,6 +832,25 @@ impl TileLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A planetary basemap saved with the tile service's retired USGS warp takes the basemap's
+    /// address today; other addresses on that host are left as they are.
+    #[test]
+    fn a_retired_planet_wms_address_takes_the_basemap_s_address() {
+        let mut t = TileLayer::new("Mercury", TileKind::Raster, "https://tiles.geolibre.app/wms/mercury-messenger/{z}/{x}/{y}.png");
+        t.tms = true;
+        t.repair_counted().unwrap();
+        let b = crate::planets::basemap("planet-mercury-messenger").unwrap();
+        assert_eq!((t.url.as_str(), t.tms, t.max_zoom), (b.url, b.tms, b.max_zoom));
+        for kept in [
+            "https://tiles.geolibre.app/opm/moon-hillshaded-albedo/{z}/{x}/{y}.png",
+            "https://tiles.geolibre.app/wms/unknown/{z}/{x}/{y}.png",
+        ] {
+            let mut t = TileLayer::new("Other", TileKind::Raster, kept);
+            t.repair_counted().unwrap();
+            assert_eq!(t.url, kept);
+        }
+    }
 
     #[test]
     fn archive_paths_refuse_shares_and_drive_relative_paths() {

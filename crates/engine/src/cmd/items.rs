@@ -595,6 +595,9 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             for (code, text) in crate::project::label_losses::effect_notices(m.layers.iter()) {
                 s.notify_loss(code, text);
             }
+            if let Some(text) = crate::project::shared_files_lost(std::iter::once(&mut m)) {
+                s.notify_loss(rustgis_data::loss::LossCode::DroppedReference, text);
+            }
             for notice in crate::project::picture_notices(&m.layers, []) {
                 s.notify_text(notice, false);
             }

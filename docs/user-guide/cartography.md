@@ -25,7 +25,8 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   scheme's own colours (Harbour has ten), a qualitative
   scheme gives the next classes its colours again, lighter or darker (by 12 % and then 24 % in
   OKLab lightness) and then with the hue turned, so a class and the one a round of colours later
-  never share a colour. A field with hundreds of values, such as a soil map's units, often reads
+  never share a colour. A grey stop, which a hue turn leaves grey, gives fifteen colours before one
+  comes back, so past fifteen rounds of the scheme two of its classes can share a colour. A field with hundreds of values, such as a soil map's units, often reads
   better grouped by an expression, such as the unit code with every digit removed (`PVAe38` and `PVAe1`
   both give `PVAe`: `replace(replace(UnidMapFin, '1', ''), '2', '')` and so on for each digit),
   with each group named with `layer.classStyle={"value": "…", "label": "…"}`. The
@@ -1076,7 +1077,7 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   usable. If the map changes meanwhile (its view, time slider, label settings or lock, or a layer's rows, name,
   query, visibility, transparency or scale range, hidden guide layers included), the conversion changes nothing
   and says so: convert again.
-  While labels are paused, and with more features and vertices in the map's vector layers than the
+  While labels are paused, or with more features and vertices in the map's vector layers than the
   free memory can draw (about 100,000 simple features are always drawn), no label is placed: each
   one not moved by hand is at its feature's label point, with its class's offset and guide,
   and the conversion says so.

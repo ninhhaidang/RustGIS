@@ -58,6 +58,11 @@ pub struct RasterLayer {
     /// instead of the file again (see [`shared_files`]). Reading gives it that file and clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedded_same: Option<u32>,
+    /// Set when reading found `embedded_same` naming no file it could share (a hand edit: no such
+    /// layer, one without a file, or an id two layers have), for the project reader to say as a
+    /// loss and clear. Never saved.
+    #[serde(skip)]
+    pub embedded_lost: bool,
     /// For a raster GDAL reads: the subdataset added (a NetCDF variable), so it is read again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdataset: Option<String>,
@@ -565,6 +570,7 @@ impl RasterLayer {
             file_name: None,
             embedded: None,
             embedded_same: None,
+            embedded_lost: false,
             subdataset: sub.filter(|_| !elevation).map(String::from),
             crs: self.crs.clone().filter(|_| !elevation),
             time_zarr: None,
@@ -633,6 +639,7 @@ impl RasterLayer {
             file_name: None,
             embedded: None,
             embedded_same: None,
+            embedded_lost: false,
             subdataset: None,
             crs: None,
             time_zarr: None,
@@ -701,6 +708,7 @@ impl RasterLayer {
             file_name: Some(file_name.into()),
             embedded: Some(bytes),
             embedded_same: None,
+            embedded_lost: false,
             subdataset: None,
             crs: None,
             time_zarr: None,
@@ -776,6 +784,7 @@ impl RasterLayer {
             file_name: None,
             embedded: None,
             embedded_same: None,
+            embedded_lost: false,
             subdataset: None,
             crs: None,
             time_zarr: None,
@@ -1390,6 +1399,7 @@ impl RasterLayer {
             file_name: _,
             embedded: _,
             embedded_same: _,
+            embedded_lost: _,
             subdataset,
             crs,
             time_zarr,
@@ -1810,7 +1820,10 @@ fn shared_smoothed<'c>(
                     return Err(crate::shadow::Unlit::Stopped);
                 }
                 // Not in the browser: its one thread holds a cell only inside its own smoothing,
-                // so it never finds one held.
+                // so it never finds one held. Should it ever (a cell held across a yield), nothing
+                // else could run to free it, so it gives up rather than spin and freeze the page.
+                #[cfg(target_arch = "wasm32")]
+                return Err(crate::shadow::Unlit::Failed);
                 #[cfg(not(target_arch = "wasm32"))]
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -2458,14 +2471,25 @@ pub(crate) mod shared_files {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Layer>, D::Error> {
         let mut layers = Vec::<Layer>::deserialize(d)?;
-        let files: HashMap<u32, Arc<Vec<u8>>> = layers.iter().filter_map(|l| Some((l.id, l.raster.as_ref()?.embedded.clone()?))).collect();
+        // Only a layer whose id no other layer has lends its file, as `serialize` writes them: an
+        // id two layers have (a project edited by hand or corrupted) can't say whose file is meant.
+        let mut ids: HashMap<u32, usize> = HashMap::new();
+        for l in &layers {
+            *ids.entry(l.id).or_default() += 1;
+        }
+        let files: HashMap<u32, Arc<Vec<u8>>> = layers
+            .iter()
+            .filter(|l| ids.get(&l.id) == Some(&1))
+            .filter_map(|l| Some((l.id, l.raster.as_ref()?.embedded.clone()?)))
+            .collect();
         for r in layers.iter_mut().filter_map(|l| l.raster.as_mut()) {
-            // One naming a layer without a file (a hand edit) is left without data, as a corrupt
-            // embedded file is.
+            // One naming a layer without a file, or an id two layers have (a hand edit), is left
+            // without data, as a corrupt embedded file is, and marked for the project reader to say.
             if let Some(id) = r.embedded_same.take()
                 && r.embedded.is_none()
             {
                 r.embedded = files.get(&id).cloned();
+                r.embedded_lost = r.embedded.is_none();
             }
         }
         Ok(layers)
@@ -3518,11 +3542,15 @@ impl Normalizer {
         let mut n = Normalizer::for_channel(style.stretch, channel, s, &r.data_type);
         // A blank low-bit picture still reaches black or white. Keep MinMax in its saved style
         // so reopening a MinIsWhite file doesn't mistake the default for pre-0.10 custom bounds.
+        // A constant outside the sample range (an edited or derived raster keeps the file's
+        // sample bits) isn't one of its levels, so it keeps the plain stretch.
         if style.stretch == Stretch::MinMax
-            && (s.min == s.max || !s.min.is_finite() || !s.max.is_finite())
             && let Some(bits @ (1 | 2 | 4)) = r.sample_bits
         {
-            (n.lo, n.hi) = (0.0, f64::from((1u32 << bits) - 1));
+            let top = f64::from((1u32 << bits) - 1);
+            if !s.min.is_finite() || !s.max.is_finite() || (s.min == s.max && (0.0..=top).contains(&s.min)) {
+                (n.lo, n.hi) = (0.0, top);
+            }
         }
         if !r.white_is_zero || !matches!(style.renderer, RasterRenderer::Stretch { .. }) {
             return n;
@@ -4419,6 +4447,7 @@ impl RasterLayer {
             file_name: _,
             embedded,
             embedded_same: _,
+            embedded_lost: _,
             subdataset: _,
             crs: _,
             time_zarr,
@@ -5205,6 +5234,31 @@ mod tests {
         }
     }
 
+    /// A file shared through an id two layers have (a project edited by hand or corrupted) can't
+    /// say whose file is meant: the layer sharing it is left without data, not given the other
+    /// layer's file. A unique id still lends its file.
+    #[test]
+    fn a_file_shared_through_an_id_two_layers_have_is_not_guessed() {
+        #[derive(Serialize, Deserialize)]
+        struct Saved {
+            #[serde(with = "shared_files")]
+            layers: Vec<crate::Layer>,
+        }
+        let (a, b, c) = (Arc::new(b"first".to_vec()), Arc::new(b"second".to_vec()), Arc::new(b"third".to_vec()));
+        let layer = |id, file: &Arc<Vec<u8>>| crate::Layer::new_raster(id, "pdf", RasterLayer::from_shared(dem(), "a.pdf", file.clone()));
+        let layers = vec![layer(1, &a), layer(2, &b), layer(3, &a), layer(4, &c), layer(5, &c)];
+        let mut text: serde_json::Value = serde_json::to_value(Saved { layers }).unwrap();
+        // Layer 3 shares layer 1's file; the hand edit gives layer 2 the id 1 too.
+        assert_eq!(text["layers"][2]["raster"]["embedded_same"], serde_json::json!(1));
+        text["layers"][1]["id"] = serde_json::json!(1);
+        let read: Saved = serde_json::from_value(text).unwrap();
+        let files: Vec<Option<&[u8]>> =
+            read.layers.iter().map(|l| l.raster.as_ref().unwrap().embedded.as_ref().map(|f| f.as_slice())).collect();
+        assert_eq!(files, [Some(b"first".as_slice()), Some(b"second"), None, Some(b"third"), Some(b"third")]);
+        let lost: Vec<bool> = read.layers.iter().map(|l| l.raster.as_ref().unwrap().embedded_lost).collect();
+        assert_eq!(lost, [false, false, true, false, false]);
+    }
+
     /// What reading the pixels lost is said once; a look applied after that (bands the file
     /// hasn't) says what it lost on its own, not the pixels' losses again.
     #[test]
@@ -5334,6 +5388,24 @@ mod tests {
         // A palette file keeps its colours.
         r.color = ColorHint::Palette(vec![[200, 0, 0, 255], [0, 0, 200, 255]]);
         assert_eq!(RasterStyle::default_for(&r).renderer, RasterRenderer::colormap());
+    }
+
+    /// A constant outside a low-bit raster's sample range (an edited or derived raster keeps the
+    /// file's sample bits) isn't one of its levels: it draws as the same raster without sample
+    /// bits does, not as white.
+    #[test]
+    fn a_low_bit_constant_outside_its_levels_keeps_the_plain_stretch() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        for bits in [1, 2, 4] {
+            let plain = Raster::new("edited scan", 2, 2, vec![vec![200.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+            let mut scan = plain.clone();
+            scan.sample_bits = Some(bits);
+            let mut style = RasterStyle::default_for(&plain);
+            style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
+            style.stretch = Stretch::MinMax;
+            let (a, b) = (Colorizer::new(&style, &scan, None), Colorizer::new(&style, &plain, None));
+            assert_eq!(a.color(&[200.0], None), b.color(&[200.0], None), "{bits} bits");
+        }
     }
 
     #[test]

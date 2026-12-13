@@ -668,7 +668,9 @@ impl Layer {
 
     /// Installs a fresh source, retaining styling except an untouched no-geometry default.
     /// Clears feature-specific state whose ids may identify different features, returning the
-    /// number of saved label moves reset for a notice.
+    /// number of saved label moves reset for a notice. For every vector format, a field of the
+    /// fresh source keeps the alias of the saved field of the same name
+    /// (`replacement_fields`).
     pub fn replace_source(&mut self, mut src: source::SourceLayer) -> usize {
         self.selection.clear();
         let moved = self.labels.in_order().map(|class| class.moved.len()).sum();

@@ -534,10 +534,10 @@ again, as the expression can answer a very long one differently. The rest of a q
 arithmetic, dates, `<` and `>` on text, text outside ASCII) is applied to the rows each view reads.
 A crowded view can leave matches out either way, and `layer.definitionQuery` says so.
 
-**Zoom To Layer** on a filtered table asks the server for the extent of the rows the query keeps
-(`ST_Extent`), within the same 10-second limit as the table's other probes. A query the server
-applies only in part, or a server that doesn't answer in time, zooms to the whole table and says
-why.
+**Zoom To Layer**, **Full Extent** and a layout's **Zoom Frame** on a filtered table ask the server
+for the extent of the rows the query keeps (`ST_Extent`), within the same 10-second limit as the
+table's other probes. A query the server applies only in part, or a server that doesn't answer in
+time, zooms to the whole table and says why.
 
 `date` columns are read as dates, and `timestamp` and `timestamptz` columns as date-times:
 a `timestamp` stays the wall-clock time it holds, and a `timestamptz` is the instant, shown in UTC
@@ -2187,8 +2187,8 @@ where a channel would be lit past white, the colour is brought back toward the g
 luminance, not clipped alone, so it keeps its brightness. Where the light is brightest, a strongly
 coloured sun washes out to white for the same reason: brightness is kept before hue. On a coloured
 ramp each channel is lit by its own factor, so a light colour far from the ramp's (a blue sun on a
-red ramp) does change its brightness. Each channel is the ramp's colour times *ambient × shadow +
-direct × sun + fill × shadow*.
+red ramp) does change its brightness. Before that pull toward grey, each channel is the ramp's
+colour times *ambient × shadow + direct × sun + fill × shadow*.
 
 The **Coloured light** check box in the Symbology pane turns it on with a sun of `#FFFBF3` and a
 shadow of `#95A7BB`, the tones of a hand-finished relief map, and shows a colour for each. The
@@ -2270,8 +2270,8 @@ degrees), turns the light locally so the major landforms are lit across, as manu
 the Swiss school do. A ridge or scarp running along the light is lit equally on both sides and
 vanishes; with this setting the light turns toward its face, or its back, whichever is nearer the
 sun's azimuth, by at most that many degrees, so one flank comes out lit and the other shaded. The
-landforms are read from the heights generalised with a Gaussian of 8 cells, so gullies don't turn
-the light. Each cell's landform axis is weighted by its generalised slope (fully from 10°, not at
+landforms are read from the heights generalised with a Gaussian of 8 cells, so small gullies barely
+turn the light (a gully tens of cells wide still can). Each cell's landform axis is weighted by its generalised slope (fully from 10°, not at
 all on flat ground) and the axes are smoothed with that weight, so gentle ground follows the slopes
 around it; the turn is worked out from them, at most the setting where a landform runs along the
 light, and smoothed over 4 cells, so the light changes gradually. On

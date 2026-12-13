@@ -45,16 +45,6 @@ impl Channel {
     pub fn from_code(s: &str) -> Option<Channel> {
         Channel::ALL.into_iter().find(|c| c.code().eq_ignore_ascii_case(s.trim()))
     }
-
-    /// Its label in the interface.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Channel::All => "All",
-            Channel::Red => "Red",
-            Channel::Green => "Green",
-            Channel::Blue => "Blue",
-        }
-    }
 }
 
 /// A layer's tone curves. A channel without points (or whose points leave every tone as it is) is

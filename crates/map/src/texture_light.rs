@@ -72,9 +72,21 @@ impl Passes for OnThreads<'_> {
         if threads <= 1 {
             work();
         } else {
+            // Each thread holds the calling thread's progress probe, so it sees the run's Cancel.
+            let probe = rustgis_data::progress::current();
+            let probe = &probe;
+            let work = &work;
             std::thread::scope(|scope| {
                 // A thread the system refuses leaves its blocks to the others: it costs speed.
-                let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+                let others: Vec<_> = (1..threads)
+                    .filter_map(|_| {
+                        let part = move || {
+                            let _probe = rustgis_data::progress::install(probe.clone());
+                            work();
+                        };
+                        std::thread::Builder::new().spawn_scoped(scope, part).ok()
+                    })
+                    .collect();
                 work();
                 for h in others {
                     if h.join().is_err() {

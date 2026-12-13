@@ -1012,6 +1012,13 @@ pub const OTHER_VALUES: &str = "<all other values>";
 /// shows the number in full.
 pub const OPEN_BELOW: f64 = f64::MIN;
 
+/// The low end of a Graduated Colors renderer's first class: [`OPEN_BELOW`] when its first bound
+/// lies below `min`, so the class stays open ("up to") and its range never reads backwards. A
+/// project saved before such a class was kept open stored the smallest value instead.
+pub fn graduated_low(breaks: &[f64], min: f64) -> f64 {
+    if breaks.first().is_some_and(|b| *b < min) { OPEN_BELOW } else { min }
+}
+
 /// A Graduated Colors last bound for a class that takes every value past the bound before it:
 /// every number is at most it, so classing needs nothing more.
 pub const OPEN_ABOVE: f64 = f64::MAX;
@@ -1500,7 +1507,7 @@ impl Renderer {
         } else {
             manual_bounds(breaks, |v| v.is_finite() && v < OPEN_ABOVE, Some(hi))?
         };
-        let min = if breaks.first().is_some_and(|b| *b < lo) { OPEN_BELOW } else { lo };
+        let min = graduated_low(&breaks, lo);
         Ok(Self::graduated_on(ds, fi, ClassMethod::Manual, ramp, base, breaks, min))
     }
 
@@ -1570,7 +1577,7 @@ impl Renderer {
         let min = vals.first().copied().unwrap_or(0.0);
         // A first bound below the smallest value leaves the first class empty: it stays open
         // ("up to"), so its range never reads backwards (as `graduated_manual_within`).
-        let min = if breaks.first().is_some_and(|b| *b < min) { OPEN_BELOW } else { min };
+        let min = graduated_low(&breaks, min);
         Ok(Self::graduated_on(ds, fi, method, ramp, base, breaks, min))
     }
 
@@ -2211,7 +2218,7 @@ impl Renderer {
                 v
             }
             Renderer::Graduated { breaks, symbols, min, class_labels, class_strokes, class_fills, .. } => {
-                let mut lo = *min;
+                let mut lo = graduated_low(breaks, *min);
                 breaks
                     .iter()
                     .zip(symbols)
@@ -2392,7 +2399,7 @@ impl Renderer {
             }
             (Renderer::Graduated { symbols, class_labels, breaks, min, .. }, ClassRef::Index(i)) => {
                 // The range the class shows when it has no label of its own.
-                let lo = if *i == 0 { Some(*min) } else { breaks.get(*i - 1).copied() };
+                let lo = if *i == 0 { Some(graduated_low(breaks, *min)) } else { breaks.get(*i - 1).copied() };
                 let range = lo.zip(breaks.get(*i).copied()).map(|(lo, hi)| range_label(lo, hi));
                 let n = symbols.len();
                 let s = symbols.get_mut(*i).ok_or_else(|| format!("no class {i}: this renderer has {n} (0 to {})", n.saturating_sub(1)))?;
@@ -2657,7 +2664,7 @@ impl Renderer {
                 // A Graduated Colors edit belongs to a range: it stays only while the ranges do.
                 // A project saved before a first bound below the smallest value kept that class open
                 // stored the smallest value: the same class as the open one.
-                let om = if ob.first().is_some_and(|b| b < om) { OPEN_BELOW } else { *om };
+                let om = graduated_low(ob, *om);
                 if breaks != ob || *min != om {
                     return;
                 }
@@ -5527,6 +5534,22 @@ mod tests {
         assert_eq!(labels_of(&manual(&[8.0])), ["6 – 8", "8 – 33"]);
         // A last bound past the largest value never reads backwards.
         assert_eq!(labels_of(&manual(&[10.0, 40.0])), ["6 – 10", "10 – 40"]);
+    }
+
+    /// A project saved before an empty first class was kept open stored the smallest value as
+    /// `min`: its legend reads "up to 5" too, not "6 – 5", without the breaks applied again.
+    #[test]
+    fn a_saved_closed_first_bound_above_the_first_break_reads_open_in_the_legend() {
+        let base = Symbol::default_for(GeometryType::Polygon, 0);
+        let d = heights(&[Some(6.0), Some(9.0), Some(16.0), Some(33.0)]);
+        let mut old = Renderer::graduated_manual(&d, &[], "height", &[5.0, 10.0, 20.0], Ramp::Ember, base).unwrap();
+        if let Renderer::Graduated { min, .. } = &mut old {
+            *min = 6.0;
+        }
+        assert_eq!(labels_of(&old), ["up to 5", "5 – 10", "10 – 20", "20 – 33"]);
+        // The class's own range, as a class edit reads it, is open too.
+        assert_eq!(graduated_low(&[5.0, 10.0], 6.0), OPEN_BELOW);
+        assert_eq!(graduated_low(&[8.0, 10.0], 6.0), 6.0);
     }
 
     #[test]

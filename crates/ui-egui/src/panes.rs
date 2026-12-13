@@ -7151,7 +7151,7 @@ pub(crate) fn notify_image_replaced(app: &mut RustGisApp, count: usize) {
 /// reads the same.
 fn interface_legend(r: &Renderer, mut rows: Vec<LegendEntry>) -> Vec<LegendEntry> {
     let Renderer::Graduated { breaks, min, class_labels, .. } = r else { return rows };
-    let mut lo = *min;
+    let mut lo = rustgis_engine::map::symbology::graduated_low(breaks, *min);
     let mut open = Vec::new();
     for (i, &hi) in breaks.iter().enumerate() {
         if class_labels.contains_key(&i) {
