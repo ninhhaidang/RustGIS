@@ -39,6 +39,7 @@ pub mod zarr;
 
 use std::path::Path;
 
+pub use cogwrite::{ExportOptions, ExportSummary, PixelType};
 pub use crs::{Crs, Transformer};
 pub use image_grid::ImageGrid;
 pub use reproject::Reprojection;

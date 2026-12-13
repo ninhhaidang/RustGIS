@@ -36299,6 +36299,333 @@ fn export_raster_band_all_downloads_every_band_within_the_room() {
     assert!(e.contains("Reflectance.tif: stopped once the file passed the"), "{e}");
 }
 
+/// `share.exportRaster` with `dataType` and `noData` (#4256): exports a Float32 raster as UInt8,
+/// Int16, UInt16, Int32, Float32 and Float64 (both plain GeoTIFF and COG), counts rounded and
+/// clipped cells with `LossCode::ChangedRounded`, fits or keeps NoData with
+/// `LossCode::ChangedRepaired`, stays clean on exact values, and keeps default output
+/// byte-identical when `dataType` and `noData` are omitted.
+#[test]
+fn export_raster_data_type_rounds_clips_and_fits_nodata() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, cogwrite, geotiff, read_path};
+
+    let dir = std::env::temp_dir().join(format!("rustgis-export-dtype-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = |name: &str| dir.join(name).display().to_string();
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.25, pixel_height: -0.25 };
+
+    let mut s = Session::new(Project::default());
+    let add = |s: &mut Session, r: Raster| {
+        let name = r.name.clone();
+        let bytes = geotiff::write_all(&r).unwrap();
+        crate::cmd::raster::add_raster(s, &name, rustgis_map::RasterLayer::from_bytes(r, format!("{name}.tif"), bytes)).unwrap();
+    };
+
+    // 1. Float32 slope-like raster with fractional values, flat 0, out-of-range values, and Float32 NoData -3.4e38.
+    let nd = f64::from(-3.4e38_f32);
+    let slope_vals = vec![-3.4e38_f32, 0.0, 0.4, 1.5, 29.25, -5.0, 300.6, 100.0];
+    let slope = Raster::new("Slope", 4, 2, vec![slope_vals], gt, Crs::LonLat, Some(nd), ColorHint::Gray, "Float32").unwrap();
+    add(&mut s, slope.clone());
+
+    for cog in [false, true] {
+        let suffix = if cog { "cog" } else { "plain" };
+
+        // UInt8: the flat cell uses 0 and 300.6 clips to 255, so NoData takes 254.
+        let p = at(&format!("slope_u8_{suffix}.tif"));
+        let mark = s.notice_mark();
+        s.run("share.exportRaster", &json!({"layer": "Slope", "path": p, "dataType": "UInt8", "cog": cog})).unwrap();
+        let notices = s.notices_since(mark);
+        assert!(
+            notices.iter().any(|n| n.loss() == Some(LossCode::ChangedRounded)
+                && n.text.contains("as UInt8: 3 of 7 cells rounded (by up to 0.5), 2 clipped")),
+            "{suffix}: {notices:?}"
+        );
+        assert!(
+            notices.iter().any(|n| n.loss() == Some(LossCode::ChangedRepaired) && n.text.contains("NoData -3.4e38 → 254")),
+            "{suffix}: {notices:?}"
+        );
+        let back = read_path(&dir.join(format!("slope_u8_{suffix}.tif"))).unwrap();
+        assert_eq!((back.data_type.as_str(), back.nodata), ("UInt8", Some(254.0)), "{suffix}");
+        assert_eq!(back.value(0, 0, 0), None);
+        assert_eq!(back.value(0, 1, 0), Some(0.0));
+        assert_eq!(back.value(0, 2, 0), Some(0.0));
+        assert_eq!(back.value(0, 3, 0), Some(2.0));
+        assert_eq!(back.value(0, 0, 1), Some(29.0));
+        assert_eq!(back.value(0, 1, 1), Some(0.0));
+        assert_eq!(back.value(0, 2, 1), Some(255.0));
+        assert_eq!(back.value(0, 3, 1), Some(100.0));
+
+        // Export as Int16: all values fit range [-32768, 32767], 4 rounded (0.4, 1.5, 29.25, 300.6), 0 clipped; NoData → -32768.
+        let p = at(&format!("slope_i16_{suffix}.tif"));
+        let mark = s.notice_mark();
+        s.run("share.exportRaster", &json!({"layer": "Slope", "path": p, "dataType": "Int16", "cog": cog})).unwrap();
+        let notices = s.notices_since(mark);
+        assert!(
+            notices.iter().any(|n| n.loss() == Some(LossCode::ChangedRounded)
+                && n.text.contains("as Int16: 4 of 7 cells rounded (by up to 0.5), 0 clipped")),
+            "{suffix}: {notices:?}"
+        );
+        assert!(
+            notices.iter().any(|n| n.loss() == Some(LossCode::ChangedRepaired) && n.text.contains("NoData -3.4e38 → -32768")),
+            "{suffix}: {notices:?}"
+        );
+        let back = read_path(&dir.join(format!("slope_i16_{suffix}.tif"))).unwrap();
+        assert_eq!((back.data_type.as_str(), back.nodata), ("Int16", Some(-32_768.0)), "{suffix}");
+        assert_eq!((back.value(0, 0, 0), back.value(0, 1, 1), back.value(0, 2, 1)), (None, Some(-5.0), Some(301.0)));
+
+        // Export as UInt16: -5.0 clipped to 0, 0 used, so NoData → 65535.
+        let p = at(&format!("slope_u16_{suffix}.tif"));
+        s.run("share.exportRaster", &json!({"layer": "Slope", "path": p, "dataType": "UInt16", "cog": cog})).unwrap();
+        let back = read_path(&dir.join(format!("slope_u16_{suffix}.tif"))).unwrap();
+        assert_eq!(
+            (back.data_type.as_str(), back.nodata, back.value(0, 1, 1), back.value(0, 2, 1)),
+            ("UInt16", Some(65_535.0), Some(0.0), Some(301.0))
+        );
+
+        // Export as Int32: NoData → -2147483648.
+        let p = at(&format!("slope_i32_{suffix}.tif"));
+        s.run("share.exportRaster", &json!({"layer": "Slope", "path": p, "dataType": "Int32", "cog": cog})).unwrap();
+        let back = read_path(&dir.join(format!("slope_i32_{suffix}.tif"))).unwrap();
+        assert_eq!((back.data_type.as_str(), back.nodata, back.value(0, 1, 1)), ("Int32", Some(-2_147_483_648.0), Some(-5.0)));
+
+        // Float64 widens every value exactly and keeps NoData: no loss code.
+        let p = at(&format!("slope_f64_{suffix}.tif"));
+        let mark = s.notice_mark();
+        s.run("share.exportRaster", &json!({"layer": "Slope", "path": p, "dataType": "Float64", "cog": cog})).unwrap();
+        let notices = s.notices_since(mark);
+        assert!(notices.iter().all(|n| n.loss().is_none()), "{suffix}: {notices:?}");
+        assert!(notices.iter().any(|n| n.text.ends_with("as Float64")), "{suffix}: {notices:?}");
+        let back = read_path(&dir.join(format!("slope_f64_{suffix}.tif"))).unwrap();
+        assert_eq!((back.data_type.as_str(), back.value(0, 0, 0), back.value(0, 0, 1)), ("Float64", None, Some(29.25)));
+
+        // Explicit noData given by hand: no collision, so no DroppedValue loss; the replacement is said.
+        let p = at(&format!("slope_u8_hand_{suffix}.tif"));
+        let mark = s.notice_mark();
+        s.run("share.exportRaster", &json!({"layer": "Slope", "path": p, "dataType": "UInt8", "noData": 200, "cog": cog})).unwrap();
+        let notices = s.notices_since(mark);
+        assert!(
+            notices.iter().all(|n| n.loss() != Some(LossCode::DroppedValue) && n.loss() != Some(LossCode::ChangedRepaired)),
+            "{notices:?}"
+        );
+        assert!(notices.iter().any(|n| n.text.contains("NoData -3.4e38 → 200, as asked")), "{suffix}: {notices:?}");
+        let back = read_path(&dir.join(format!("slope_u8_hand_{suffix}.tif"))).unwrap();
+        assert_eq!((back.data_type.as_str(), back.nodata, back.value(0, 0, 0)), ("UInt8", Some(200.0), None));
+
+        // Explicit noData colliding with a valid cell (100): reported with LossCode::DroppedValue.
+        let p = at(&format!("slope_u8_hit_{suffix}.tif"));
+        let mark = s.notice_mark();
+        s.run("share.exportRaster", &json!({"layer": "Slope", "path": p, "dataType": "UInt8", "noData": 100, "cog": cog})).unwrap();
+        let notices = s.notices_since(mark);
+        assert!(
+            notices.iter().any(|n| n.loss() == Some(LossCode::DroppedValue) && n.text.contains("1 valid cell(s) equal NoData 100")),
+            "{suffix}: {notices:?}"
+        );
+    }
+
+    // 2. Clean export: whole numbers in range and fitting NoData → NO loss codes, nothing lossy said.
+    let dem = Raster::new(
+        "DemI16",
+        4,
+        2,
+        vec![vec![-32_768.0, 247.0, 300.0, 621.0, 400.0, 500.0, 550.0, 600.0]],
+        gt,
+        Crs::LonLat,
+        Some(-32_768.0),
+        ColorHint::Gray,
+        "Int16",
+    )
+    .unwrap();
+    add(&mut s, dem.clone());
+    for cog in [false, true] {
+        let p = at(&format!("dem_clean_{cog}.tif"));
+        let mark = s.notice_mark();
+        s.run("share.exportRaster", &json!({"layer": "DemI16", "path": p, "dataType": "Int16", "cog": cog})).unwrap();
+        let notices = s.notices_since(mark);
+        assert!(notices.iter().all(|n| n.loss().is_none()), "clean {cog}: {notices:?}");
+        assert!(
+            notices.iter().all(|n| !n.text.contains("rounded") && !n.text.contains("clipped") && !n.text.contains("NoData")),
+            "{notices:?}"
+        );
+        let back = read_path(&dir.join(format!("dem_clean_{cog}.tif"))).unwrap();
+        assert_eq!(
+            (back.data_type.as_str(), back.nodata, back.value(0, 0, 0), back.value(0, 1, 0)),
+            ("Int16", Some(-32_768.0), None, Some(247.0))
+        );
+    }
+
+    // 3. Whole numbers 1 to 3 with Float32 NoData -3.4e38 as UInt8: nothing rounded or clipped, NoData -3.4e38 → 0.
+    let classes =
+        Raster::new("Regrouped", 4, 1, vec![vec![-3.4e38_f32, 1.0, 2.0, 3.0]], gt, Crs::LonLat, Some(nd), ColorHint::Gray, "Float32")
+            .unwrap();
+    add(&mut s, classes);
+    let p = at("regrouped_u8.tif");
+    let mark = s.notice_mark();
+    s.run("share.exportRaster", &json!({"layer": "Regrouped", "path": p, "dataType": "UInt8"})).unwrap();
+    let notices = s.notices_since(mark);
+    assert!(
+        notices.iter().any(|n| n.loss() == Some(LossCode::ChangedRepaired) && n.text.contains("as UInt8: NoData -3.4e38 → 0")),
+        "{notices:?}"
+    );
+    assert!(notices.iter().all(|n| n.loss() != Some(LossCode::ChangedRounded)), "{notices:?}");
+    let back = read_path(&dir.join("regrouped_u8.tif")).unwrap();
+    assert_eq!((back.data_type.as_str(), back.nodata, back.value(0, 0, 0), back.value(0, 1, 0)), ("UInt8", Some(0.0), None, Some(1.0)));
+
+    // 4. Without dataType or noData, output stays byte-identical to the default writers.
+    let p_plain = at("default_plain.tif");
+    s.run("share.exportRaster", &json!({"layer": "DemI16", "path": p_plain})).unwrap();
+    assert_eq!(std::fs::read(&p_plain).unwrap(), geotiff::write(&dem, 0).unwrap());
+    let p_cog = at("default_cog.tif");
+    s.run("share.exportRaster", &json!({"layer": "DemI16", "path": p_cog, "cog": true})).unwrap();
+    assert_eq!(std::fs::read(&p_cog).unwrap(), cogwrite::write(&dem, 0).unwrap());
+
+    // 5. noData without dataType keeps the type the plain export picks: a UInt8 layer with an empty
+    // cell and no NoData of its own is written as Float32 there, so noData 256 fits.
+    let holed = Raster::new("Holed", 2, 1, vec![vec![5.0, f32::NAN]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+    add(&mut s, holed);
+    let p = at("holed_nodata.tif");
+    s.run("share.exportRaster", &json!({"layer": "Holed", "path": p, "noData": 256})).unwrap();
+    let back = read_path(&dir.join("holed_nodata.tif")).unwrap();
+    assert_eq!((back.data_type.as_str(), back.nodata, back.value(0, 0, 0), back.value(0, 1, 0)), ("Float32", Some(256.0), Some(5.0), None));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `share.exportRaster` with `dataType` on multiband (`"band": "all"`), colour rasters,
+/// Int32 read-rounding note, browser downloads, and invalid `dataType` / `noData` refusals (#4256).
+#[test]
+fn export_raster_data_type_multiband_colour_int32_note_and_refusals() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff, read_path};
+
+    let dir = std::env::temp_dir().join(format!("rustgis-export-dtype-more-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = |name: &str| dir.join(name).display().to_string();
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.25, pixel_height: -0.25 };
+
+    let mut s = Session::new(Project::default());
+    let add = |s: &mut Session, r: Raster| {
+        let name = r.name.clone();
+        let bytes = geotiff::write_all(&r).unwrap();
+        crate::cmd::raster::add_raster(s, &name, rustgis_map::RasterLayer::from_bytes(r, format!("{name}.tif"), bytes)).unwrap();
+    };
+
+    // 1. Multiband "band": "all" with dataType: Int16.
+    let bands = vec![vec![10.4, 20.0, -9999.0, 30.0], vec![100.0, 200.6, -9999.0, 300.0]];
+    let multi = Raster::new("Multi", 2, 2, bands, gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+    add(&mut s, multi);
+    let p = at("multi_i16.tif");
+    let mark = s.notice_mark();
+    s.run("share.exportRaster", &json!({"layer": "Multi", "path": p, "band": "all", "dataType": "Int16"})).unwrap();
+    let notices = s.notices_since(mark);
+    assert!(
+        notices.iter().any(|n| n.loss() == Some(LossCode::ChangedRounded)
+            && n.text.contains("as Int16: 2 of 6 cells rounded")
+            && n.text.contains("; all 2 bands written")),
+        "{notices:?}"
+    );
+    let back = read_path(&dir.join("multi_i16.tif")).unwrap();
+    assert_eq!((back.data_type.as_str(), back.band_count(), back.nodata), ("Int16", 2, Some(-9999.0)));
+    assert_eq!((back.value(0, 0, 0), back.value(1, 1, 0), back.value(0, 0, 1)), (Some(10.0), Some(201.0), None));
+
+    // 2. Colour raster (RGB without alpha): keeps colour path and applies dataType (UInt16, plain & COG).
+    let rgb = Raster::new(
+        "Rgb",
+        2,
+        2,
+        vec![vec![100.0, 200.0, 300.0, 400.0], vec![50.0, 60.0, 70.0, 80.0], vec![10.0, 20.0, 30.0, 40.0]],
+        gt,
+        Crs::LonLat,
+        None,
+        ColorHint::Rgb { alpha: false },
+        "Float32",
+    )
+    .unwrap();
+    add(&mut s, rgb);
+    for cog in [false, true] {
+        let p = at(&format!("rgb_u16_{cog}.tif"));
+        s.run("share.exportRaster", &json!({"layer": "Rgb", "path": p, "dataType": "UInt16", "cog": cog})).unwrap();
+        let back = read_path(&dir.join(format!("rgb_u16_{cog}.tif"))).unwrap();
+        assert_eq!((back.data_type.as_str(), back.band_count(), &back.color), ("UInt16", 3, &ColorHint::Rgb { alpha: false }));
+        assert_eq!(back.value(0, 1, 1), Some(400.0));
+    }
+
+    // 3. Colour raster with alpha: refuses signed integer types, and explicit noData (plain and COG).
+    let rgba = Raster::new(
+        "Rgba",
+        2,
+        1,
+        vec![vec![10.0, 20.0], vec![30.0, 40.0], vec![50.0, 60.0], vec![255.0, 255.0]],
+        gt,
+        Crs::LonLat,
+        None,
+        ColorHint::Rgb { alpha: true },
+        "UInt8",
+    )
+    .unwrap();
+    add(&mut s, rgba);
+    let e = s.run("share.exportRaster", &json!({"layer": "Rgba", "path": at("rgba_bad.tif"), "dataType": "Int16"})).unwrap_err();
+    assert!(e.contains("alpha channel"), "{e}");
+    let e = s
+        .run("share.exportRaster", &json!({"layer": "Rgba", "path": at("rgba_nd.tif"), "dataType": "UInt8", "noData": 0, "cog": true}))
+        .unwrap_err();
+    assert!(e.contains("alpha"), "{e}");
+    let e =
+        s.run("share.exportRaster", &json!({"layer": "Rgba", "path": at("rgba_nd.tif"), "dataType": "UInt8", "noData": 0})).unwrap_err();
+    assert!(e.contains("alpha for empty pixels"), "{e}");
+
+    // 4. Palette raster: refuses non-UInt8 on COG so the colour table isn't silently dropped.
+    let pal = Raster::new("Pal", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Palette(vec![[0, 0, 0, 255]; 256]), "UInt8")
+        .unwrap();
+    add(&mut s, pal);
+    let e = s.run("share.exportRaster", &json!({"layer": "Pal", "path": at("pal_bad.tif"), "dataType": "Int16", "cog": true})).unwrap_err();
+    assert!(e.contains("colour table only as UInt8"), "{e}");
+    // The plain writer has no colour table: refused rather than dropping the colours unsaid.
+    let e = s.run("share.exportRaster", &json!({"layer": "Pal", "path": at("pal_plain.tif"), "dataType": "UInt8"})).unwrap_err();
+    assert!(e.contains("add cog"), "{e}");
+
+    // 5. Int32 raster with values beyond ±16,777,216 rounded on read: the export keeps the note that they were rounded when read.
+    let mut i32_r = Raster::new("BigIds", 2, 1, vec![vec![16_777_216.0, 42.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Int32").unwrap();
+    i32_r.rounded = vec![1];
+    add(&mut s, i32_r);
+    let p = at("bigids_out.tif");
+    let mark = s.notice_mark();
+    s.run("share.exportRaster", &json!({"layer": "BigIds", "path": p, "dataType": "Int32"})).unwrap();
+    let notices = s.notices_since(mark);
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.text.contains("as Int32") && n.text.contains("1 value in it was rounded to 32-bit floats when BigIds was read")),
+        "{notices:?}"
+    );
+
+    // 6. Unknown dataType and out-of-range / fractional noData are refused with no file written.
+    for (bad, expect) in [
+        (json!({"layer": "Multi", "path": at("bad.tif"), "dataType": "UInt32"}), "UInt8, Int16, UInt16, Int32, Float32 or Float64"),
+        (json!({"layer": "Multi", "path": at("bad.tif"), "dataType": 8}), "UInt8, Int16, UInt16, Int32, Float32 or Float64"),
+        (json!({"layer": "Multi", "path": at("bad.tif"), "dataType": "UInt8", "noData": -1}), "does not fit UInt8"),
+        (json!({"layer": "Multi", "path": at("bad.tif"), "dataType": "UInt8", "noData": 256}), "does not fit UInt8"),
+        (json!({"layer": "Multi", "path": at("bad.tif"), "dataType": "UInt8", "noData": 1.5}), "does not fit UInt8"),
+        (json!({"layer": "Multi", "path": at("bad.tif"), "dataType": "Int16", "noData": 40_000}), "does not fit Int16"),
+        (json!({"layer": "Multi", "path": at("bad.tif"), "dataType": "Float32", "noData": 1e300}), "does not fit Float32"),
+        (json!({"layer": "Multi", "path": at("bad.tif"), "dataType": "UInt8", "noData": "nope"}), "must be a finite number"),
+    ] {
+        let e = s.run("share.exportRaster", &bad).unwrap_err();
+        assert!(e.contains(expect), "{bad}: {e}");
+    }
+    assert!(!dir.join("bad.tif").exists());
+
+    // 7. Browser download (`geotiff_bytes`) respects dataType and emits the loss notice.
+    let mark = s.notice_mark();
+    let (_, bytes) = crate::cmd::raster::geotiff_bytes(&mut s, &json!({"layer": "Multi", "band": "all", "dataType": "Int16"})).unwrap();
+    let dl = geotiff::read(std::io::Cursor::new(bytes), "dl").unwrap();
+    assert_eq!((dl.data_type.as_str(), dl.band_count()), ("Int16", 2));
+    assert!(s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::ChangedRounded)), "{:?}", s.notices_since(mark));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Exporting to a GeoPackage says which field names it changed to be unique ignoring case, as
 /// SQLite's columns are, and as the file has them: from a layer read whole or in place, and from
 /// a table; names that differ otherwise give no such notice.

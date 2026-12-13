@@ -90,6 +90,9 @@ pub(crate) fn export_work(s: &Session, p: &Value, i: usize) -> Result<Work, Stri
     if p.get("band").is_some_and(|b| !b.is_null()) {
         return Err(format!("{}: a tile layer is written in colour; band is for a raster layer", t.name));
     }
+    if p.get("dataType").is_some_and(|v| !v.is_null()) || p.get("noData").is_some_and(|v| !v.is_null()) {
+        return Err(format!("{}: a tile layer is written as 8-bit RGBA; dataType and noData are for a raster layer", t.name));
+    }
     let cog = match p.get("cog") {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or("cog must be true or false")?,

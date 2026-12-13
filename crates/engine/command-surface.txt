@@ -551,7 +551,7 @@ share.dataStore name? path? remove?
 share.export3d layer? path heightField? height? zScale?
 share.exportLayer layer? path crs? mode? tableName?
 share.exportMap path width? height? dpi? fit? cog?
-share.exportRaster layer? path band? cog? tiles? bbox? zoom?
+share.exportRaster layer? path band? cog? dataType? noData? tiles? bbox? zoom?
 share.exportTable table path mode? tableName? sort? limit?
 share.geodataService map? path?
 share.jobs
