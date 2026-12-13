@@ -38,6 +38,16 @@ const LEVEL_BITS: u32 = 14;
 /// edges, 16) and the point it makes in the line written (16).
 const LINE_RECORD_BYTES: u64 = 32;
 
+/// What one line feature pushed into the output holds besides its coordinates, in bytes: its row
+/// id (`u64`), geometry slot (`Option<Geometry>`), `ELEV` value (`Value`), and single-part line
+/// header (`Vec<Coord>`).
+const LINE_FEATURE_BYTES: u64 = (size_of::<u64>() + size_of::<Option<Geometry>>() + size_of::<Value>() + size_of::<Vec<Coord>>()) as u64;
+
+/// The bytes one written line feature with `coords` coordinate slots holds in the output dataset.
+fn line_feature_bytes(coords: usize) -> u64 {
+    LINE_FEATURE_BYTES.saturating_add((coords as u64).saturating_mul(size_of::<Coord>() as u64))
+}
+
 /// The bytes of a hash table of entries of `entry` bytes, at most: a control byte each, and a number
 /// of slots that is a power of two, which is up to twice what the entries need.
 const fn table_bytes(entry: usize) -> usize {
@@ -358,13 +368,14 @@ fn v_edge(w: usize, c: usize, r: usize) -> u64 {
     2 * (r * w + c) as u64 + 1
 }
 
-/// The segments, as (edge it starts at, edge it ends at), that level number `at` makes in one square
-/// whose corners, listed anticlockwise (top left, bottom left, bottom right, top right), have the
-/// values `z`; the square's edges are `edges`, in the same order (left, bottom, right, top).
+/// The segments (at most two), as (edge it starts at, edge it ends at), that `level` makes in one
+/// square whose corners, listed anticlockwise (top left, bottom left, bottom right, top right),
+/// have the values `z`; the square's edges are `edges`, in the same order (left, bottom, right,
+/// top).
 ///
 /// Walking the square's border anticlockwise, the higher side is on the left of the segment that
 /// goes from where the border leaves the values at or above the level to where it comes back.
-fn square_segments(z: [f64; 4], edges: [u64; 4], level: f64, out: &mut Vec<(u64, u64)>) {
+fn square_segments(z: [f64; 4], edges: [u64; 4], level: f64) -> ([(u64, u64); 2], usize) {
     let above = [z[0] >= level, z[1] >= level, z[2] >= level, z[3] >= level];
     // The edges cut, in order, each with whether the walk leaves the higher side there.
     let mut cuts = [(0u64, false); 4];
@@ -376,10 +387,13 @@ fn square_segments(z: [f64; 4], edges: [u64; 4], level: f64, out: &mut Vec<(u64,
             n += 1;
         }
     }
+    let mut out = [(0u64, 0u64); 2];
+    let mut made = 0;
     match n {
         2 => {
             let ((a, leaves), (b, _)) = (cuts[0], cuts[1]);
-            out.push(if leaves { (a, b) } else { (b, a) });
+            out[0] = if leaves { (a, b) } else { (b, a) };
+            made = 1;
         }
         4 => {
             // A saddle: the average says whether the higher corners are joined through the centre,
@@ -390,12 +404,18 @@ fn square_segments(z: [f64; 4], edges: [u64; 4], level: f64, out: &mut Vec<(u64,
                 let (edge, leaves) = cuts[j];
                 if leaves {
                     let partner = if joined { cuts[(j + 1) % 4].0 } else { cuts[(j + 3) % 4].0 };
-                    out.push((edge, partner));
+                    // Four cut edges alternate between leaving and entering the higher side, so
+                    // exactly two of them leave it: the slot is always there.
+                    if let Some(slot) = out.get_mut(made) {
+                        *slot = (edge, partner);
+                        made += 1;
+                    }
                 }
             }
         }
         _ => {}
     }
+    (out, made)
 }
 
 /// A side of a square with four values that no other such square shares, going with the squares on
@@ -407,7 +427,7 @@ struct Border {
     to: usize,
 }
 
-/// What [`march`] found.
+/// What [`march_within`] found.
 struct Marched {
     /// By level, the segments of its contour line.
     segs: Vec<Vec<(u64, u64)>>,
@@ -415,6 +435,14 @@ struct Marched {
     /// Squares that have a corner with no value.
     unusable: u64,
     squares: u64,
+}
+
+impl Marched {
+    /// Record slots allocated across the marched segments and border sides (capacity, not length,
+    /// so a growing `Vec`'s spare slots are charged against the cap).
+    fn held_slots(&self) -> usize {
+        self.segs.iter().map(Vec::capacity).sum::<usize>().saturating_add(self.borders.capacity())
+    }
 }
 
 /// The work units (see [`crate::control::Pace`]) a segment made by [`march_within`] counts.
@@ -427,24 +455,40 @@ fn too_much(name: &str, cap: usize, what: &str) -> String {
     )
 }
 
-/// Adds a border side to those held, unless the records held (the `segments` made so far and the
-/// border sides) would then be more than `cap`: so the cap holds at every record, not once a row.
-fn add_border(sides: &mut Vec<Border>, side: Border, segments: usize, cap: usize, name: &str) -> Result<(), String> {
-    if segments + sides.len() >= cap {
-        return Err(too_much(name, cap, "segments and border sides"));
+/// Appends `item` to `list`, charging the allocated capacity across all marched lists (`held`)
+/// against `cap` before growing: when doubling would pass `cap`, reserves only what fits, and
+/// refuses when no slot is left or the allocation fails (with its own message, as no cap was
+/// passed then).
+fn push_within<T>(list: &mut Vec<T>, item: T, held: &mut usize, cap: usize, name: &str, what: &str) -> Result<(), String> {
+    if list.len() == list.capacity() {
+        let room = cap.saturating_sub(*held);
+        if room == 0 {
+            return Err(too_much(name, cap, what));
+        }
+        let before = list.capacity();
+        let grow = before.max(1).min(room);
+        list.try_reserve_exact(grow).map_err(|_| {
+            format!(
+                "the contours of '{name}' at these levels could not get the memory for more {what}: use a larger interval or fewer levels, or clip the raster to the area you need first"
+            )
+        })?;
+        *held = held.saturating_sub(before).saturating_add(list.capacity());
+        if *held > cap {
+            return Err(too_much(name, cap, what));
+        }
     }
-    sides.push(side);
+    list.push(item);
     Ok(())
 }
 
 /// Cuts every square of the surface with each level that crosses it (looking at Cancel between rows
-/// and every few thousand segments within one), holding at most `cap` records (segments and border
-/// sides together).
+/// and every few thousand segments within one), holding at most `cap` allocated record slots
+/// (segments and border sides together, including spare `Vec` capacity).
 /// With `borders`, also lists the sides of the squares that have four values and no neighbour that has.
 fn march_within(s: &Surface<'_>, levels: &[f64], borders: bool, name: &str, cap: usize) -> Result<Marched, String> {
     let (w, h) = (s.w, s.h);
     let mut found = Marched { segs: vec![Vec::new(); levels.len()], borders: Vec::new(), unusable: 0, squares: 0 };
-    let mut total = 0usize;
+    let (mut total, mut held) = (0usize, 0usize);
     let what = if borders { "segments and border sides" } else { "segments" };
     let (mut top, mut bottom) = (Vec::with_capacity(w), Vec::with_capacity(w));
     s.fill_row(0, &mut top);
@@ -469,13 +513,11 @@ fn march_within(s: &Surface<'_>, levels: &[f64], borders: bool, name: &str, cap:
             if first < end {
                 let edges = [v_edge(w, c, r), h_edge(w, c, r + 1), v_edge(w, c + 1, r), h_edge(w, c, r)];
                 for (at, level) in levels.iter().enumerate().take(end).skip(first) {
-                    let list = &mut found.segs[at];
-                    let had = list.len();
-                    square_segments(z, edges, *level, list);
-                    total += list.len() - had;
-                    if total + found.borders.len() > cap {
-                        return Err(too_much(name, cap, what));
+                    let (made, n) = square_segments(z, edges, *level);
+                    for &seg in made.iter().take(n) {
+                        push_within(&mut found.segs[at], seg, &mut held, cap, name, what)?;
                     }
+                    total += n;
                 }
             }
             if pace.stop(4 + SEGMENT_WORK * (total - before_square)) {
@@ -488,17 +530,17 @@ fn march_within(s: &Surface<'_>, levels: &[f64], borders: bool, name: &str, cap:
                 let side = |edge: u64, from: usize, to: usize| Border { edge, from, to };
                 if here[c] {
                     if c == 0 || !here[c - 1] {
-                        add_border(&mut found.borders, side(v_edge(w, c, r), i, i + w), total, cap, name)?;
+                        push_within(&mut found.borders, side(v_edge(w, c, r), i, i + w), &mut held, cap, name, what)?;
                     }
                     if c == w - 2 || !here[c + 1] {
-                        add_border(&mut found.borders, side(v_edge(w, c + 1, r), i + w + 1, i + 1), total, cap, name)?;
+                        push_within(&mut found.borders, side(v_edge(w, c + 1, r), i + w + 1, i + 1), &mut held, cap, name, what)?;
                     }
                     if !before[c] {
-                        add_border(&mut found.borders, side(h_edge(w, c, r), i + 1, i), total, cap, name)?;
+                        push_within(&mut found.borders, side(h_edge(w, c, r), i + 1, i), &mut held, cap, name, what)?;
                     }
                 } else if before[c] {
                     let i = (r - 1) * w + c;
-                    add_border(&mut found.borders, side(h_edge(w, c, r), i + w, i + w + 1), total, cap, name)?;
+                    push_within(&mut found.borders, side(h_edge(w, c, r), i + w, i + w + 1), &mut held, cap, name, what)?;
                 }
             }
         }
@@ -509,7 +551,7 @@ fn march_within(s: &Surface<'_>, levels: &[f64], borders: bool, name: &str, cap:
         let r = h - 2;
         for (c, _) in before.iter().enumerate().take(w - 1).filter(|(_, on)| **on) {
             let i = r * w + c;
-            add_border(&mut found.borders, Border { edge: h_edge(w, c, r + 1), from: i + w, to: i + w + 1 }, total, cap, name)?;
+            push_within(&mut found.borders, Border { edge: h_edge(w, c, r + 1), from: i + w, to: i + w + 1 }, &mut held, cap, name, what)?;
         }
     }
     crate::control::finish();
@@ -552,14 +594,17 @@ fn line_points(s: &Surface<'_>, keys: &[u64], level: f64) -> Option<Vec<Coord>> 
     (distinct >= if closed { 3 } else { 2 }).then_some(pts)
 }
 
-/// Refuses a Lines run whose segments, and the index that joins those of its biggest level into
-/// lines ([`LINE_ASSEMBLY_BYTES`] for each), would hold more than `cap` records: before the index
-/// is built, with the same way out as the march gives. A run of many levels that each fit is fine.
+/// Refuses a Lines run whose allocated segment slots (at their own size, as [`write_lines`] charges
+/// them), and the index that joins those of its biggest level into lines ([`LINE_ASSEMBLY_BYTES`]
+/// for each), would hold more than the bytes of `cap` records: before the index is built, with the
+/// same way out as the march gives. It is [`write_lines`]'s check of that level before any line is
+/// written, so a run it refuses would be refused there too. A run of many levels that each fit is
+/// fine.
 fn lines_within(segs: &[Vec<(u64, u64)>], cap: usize, name: &str) -> Result<(), String> {
-    let held: usize = segs.iter().map(Vec::len).sum();
+    let held = segs.iter().map(|v| (v.capacity() as u64).saturating_mul(size_of::<(u64, u64)>() as u64)).fold(0u64, u64::saturating_add);
     let biggest = segs.iter().map(Vec::len).max().unwrap_or(0);
-    let index = (biggest as u64).saturating_mul(LINE_ASSEMBLY_BYTES).div_ceil(LINE_RECORD_BYTES);
-    if (held as u64).saturating_add(index) > cap as u64 {
+    let index = (biggest as u64).saturating_mul(LINE_ASSEMBLY_BYTES);
+    if held.saturating_add(index) > (cap as u64).saturating_mul(LINE_RECORD_BYTES) {
         return Err(too_much(
             name,
             cap,
@@ -573,24 +618,39 @@ fn lines_within(segs: &[Vec<(u64, u64)>], cap: usize, name: &str) -> Result<(), 
 /// the other way round from one that comes before them in the list, as the two sides of a ridge one
 /// cell wide do, each from the square on its side. They are one line on the ground, so only the
 /// first is kept. Distinct contours on the two sides of a ridge have other ends, and stay.
-fn repeated_ridges(s: &Surface<'_>, segs: &[(u64, u64)], at: usize, levels: &[f64]) -> Vec<usize> {
+///
+/// Cancel is looked at while collecting, before and after the sort, and every few hundred thousand
+/// candidates while matching; the sort itself (one call of the standard library) has no look.
+fn repeated_ridges(s: &Surface<'_>, segs: &[(u64, u64)], at: usize, levels: &[f64]) -> Result<Vec<usize>, String> {
     // (from, to, index) with the ends as vertices: a cell's key has no low bit, a crossing's has it.
     let mut ridge: Vec<(u64, u64, usize)> = Vec::new();
+    let mut pace = crate::control::Pace::default();
     for (i, (a, b)) in segs.iter().enumerate() {
+        if pace.stop(8) {
+            return Err(crate::control::Cancelled.into());
+        }
         let (from, to) = (s.vertex(*a, at, levels), s.vertex(*b, at, levels));
         if from & 1 == 0 && to & 1 == 0 && from != to {
             ridge.push((from, to, i));
         }
     }
+    if ridge.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::control::check()?;
     ridge.sort_unstable();
-    ridge
-        .iter()
-        .filter(|(from, to, i)| {
-            let back = ridge.partition_point(|e| (e.0, e.1) < (*to, *from));
-            ridge.get(back).is_some_and(|e| (e.0, e.1) == (*to, *from) && e.2 < *i)
-        })
-        .map(|e| e.2)
-        .collect()
+    crate::control::check()?;
+    let mut out = Vec::new();
+    for &(from, to, i) in &ridge {
+        if pace.stop(16) {
+            return Err(crate::control::Cancelled.into());
+        }
+        let back = ridge.partition_point(|e| (e.0, e.1) < (to, from));
+        if ridge.get(back).is_some_and(|e| (e.0, e.1) == (to, from) && e.2 < i) {
+            out.push(i);
+        }
+    }
+    Ok(out)
 }
 
 /// The polylines of one level's segments (number `at` of `levels`): open ones from where they
@@ -598,11 +658,19 @@ fn repeated_ridges(s: &Surface<'_>, segs: &[(u64, u64)], at: usize, levels: &[f6
 /// point at a cell exactly at the level) or for an end that couldn't be placed.
 ///
 /// It holds an index of where the segments start and end ([`LINE_ASSEMBLY_BYTES`] each): [`run`]
-/// checks the memory for it before it joins a level.
-fn polylines(s: &Surface<'_>, segs: &[(u64, u64)], at: usize, levels: &[f64]) -> Result<(Vec<Vec<Coord>>, usize), String> {
+/// checks the memory for it before it joins a level. The lines it makes are charged as they are
+/// made, while that index is still held: past `room` bytes, it refuses with `refuse`.
+fn polylines(
+    s: &Surface<'_>,
+    segs: &[(u64, u64)],
+    at: usize,
+    levels: &[f64],
+    room: u64,
+    refuse: &dyn Fn() -> String,
+) -> Result<(Vec<Vec<Coord>>, usize), String> {
     let level = levels.get(at).copied().unwrap_or(f64::NAN);
     let mut seen = vec![false; segs.len()];
-    for twice in repeated_ridges(s, segs, at, levels) {
+    for twice in repeated_ridges(s, segs, at, levels)? {
         seen[twice] = true;
     }
     let mut starts: HashMap<u64, usize> = HashMap::with_capacity(segs.len());
@@ -611,7 +679,7 @@ fn polylines(s: &Surface<'_>, segs: &[(u64, u64)], at: usize, levels: &[f64]) ->
         starts.entry(*a).or_insert(i);
         ends.insert(*b);
     }
-    let (mut lines, mut left_out) = (Vec::new(), 0usize);
+    let (mut lines, mut left_out, mut pending) = (Vec::new(), 0usize, 0u64);
     let mut pace = crate::control::Pace::default();
     for open in [true, false] {
         for first in 0..segs.len() {
@@ -632,12 +700,67 @@ fn polylines(s: &Surface<'_>, segs: &[(u64, u64)], at: usize, levels: &[f64]) ->
                 }
             }
             match line_points(s, &keys, level) {
-                Some(pts) => lines.push(pts),
+                Some(pts) => {
+                    pending = pending.saturating_add(line_feature_bytes(pts.capacity()));
+                    if pending > room {
+                        return Err(refuse());
+                    }
+                    lines.push(pts);
+                }
                 None => left_out += 1,
             }
         }
     }
     Ok((lines, left_out))
+}
+
+/// Joins each level's segments into polylines and pushes them into `out`, charging the retained
+/// line features (their records and coordinates) together with the remaining segments and the
+/// active level's assembly index against `cap` (in [`LINE_RECORD_BYTES`] records). Returns how
+/// many lines were written and how many were left out.
+fn write_lines(
+    s: &Surface<'_>,
+    levels: &[f64],
+    segs_by_level: Vec<Vec<(u64, u64)>>,
+    mirrored: bool,
+    cap: usize,
+    name: &str,
+    out: &mut Dataset,
+) -> Result<(usize, usize), String> {
+    let budget = (cap as u64).saturating_mul(LINE_RECORD_BYTES);
+    let mut remaining_segs_bytes: u64 =
+        segs_by_level.iter().map(|v| (v.capacity() as u64).saturating_mul(size_of::<(u64, u64)>() as u64)).fold(0u64, u64::saturating_add);
+    let mut written_bytes = 0u64;
+    let (mut count, mut left_out) = (0usize, 0usize);
+    crate::control::begin(levels.len());
+    for (at, (level, segs)) in levels.iter().zip(segs_by_level).enumerate() {
+        crate::control::check()?;
+        crate::control::reached(at);
+        let assembly_bytes = (segs.len() as u64).saturating_mul(LINE_ASSEMBLY_BYTES);
+        let refuse = || too_much(name, cap, "segments, written lines and the index that joins them into lines");
+        let held = remaining_segs_bytes.saturating_add(assembly_bytes).saturating_add(written_bytes);
+        if held > budget {
+            return Err(refuse());
+        }
+        let (lines, gone) = polylines(s, &segs, at, levels, budget - held, &refuse)?;
+        let seg_bytes = (segs.capacity() as u64).saturating_mul(size_of::<(u64, u64)>() as u64);
+        drop(segs);
+        remaining_segs_bytes = remaining_segs_bytes.saturating_sub(seg_bytes);
+        left_out += gone;
+        for mut line in lines {
+            written_bytes = written_bytes.saturating_add(line_feature_bytes(line.capacity()));
+            if remaining_segs_bytes.saturating_add(written_bytes) > budget {
+                return Err(too_much(name, cap, "segments and written lines"));
+            }
+            if mirrored {
+                line.reverse();
+            }
+            out.push_next(Some(Geometry::Line(vec![line])), vec![Value::Float(*level)]);
+            count += 1;
+        }
+    }
+    crate::control::finish();
+    Ok((count, left_out))
 }
 
 /// A piece of a band's boundary, from one vertex to another: a vertex is a cell (`index << 1`) or
@@ -943,9 +1066,244 @@ fn rounding_area(bounds: [f64; 4]) -> f64 {
     8.0 * f64::EPSILON * (reach + extent) * extent
 }
 
-/// The most cells of a [`ShellGrid`] one outer ring is listed in: a bigger one is looked at for
-/// every hole.
+/// Scales `(v - o)` along one axis into `[-2, 2]` by an exact power of two so signed-area cross
+/// products neither overflow nor underflow across the full finite `f64` range; `None` when the
+/// axis has no span (all coordinates equal or non-finite).
+#[derive(Clone, Copy)]
+struct AxisScale {
+    origin: f64,
+    scale: f64,
+    /// Multiply the difference by `2^512` before dividing (for subnormal spans).
+    boost: bool,
+    /// Halve coordinates before subtracting (when `max - min` overflows `f64`).
+    halved: bool,
+}
+
+impl AxisScale {
+    /// `2^512`: turns any positive subnormal `f64` (down to `2^-1074`) into a normal float.
+    const SUBNORMAL_BOOST: f64 = f64::from_bits((1023 + 512) << 52);
+
+    fn new(origin: f64, min: f64, max: f64) -> Option<Self> {
+        if !min.is_finite() || !max.is_finite() || !origin.is_finite() || min >= max {
+            return None;
+        }
+        let diff = max - min;
+        let (span, halved) = if diff.is_finite() { (diff, false) } else { (max * 0.5 - min * 0.5, true) };
+        if !span.is_finite() || span <= 0.0 {
+            return None;
+        }
+        let boost = !halved && span < f64::MIN_POSITIVE;
+        let normal = if boost { span * Self::SUBNORMAL_BOOST } else { span };
+        // Exact largest power of two `<= normal`, so dividing by it adds no rounding error.
+        let scale = f64::from_bits(normal.to_bits() & 0x7ff0_0000_0000_0000);
+        (scale.is_finite() && scale > 0.0).then_some(Self { origin, scale, boost, halved })
+    }
+
+    fn map(self, v: f64) -> f64 {
+        let d = if self.halved {
+            v * 0.5 - self.origin * 0.5
+        } else if self.boost {
+            (v - self.origin) * Self::SUBNORMAL_BOOST
+        } else {
+            v - self.origin
+        };
+        d / self.scale
+    }
+}
+
+/// Whether an open world-coordinate ring (consecutive repeats already removed by [`world_ring`])
+/// has collapsed to fewer than three vertices or zero area, tested with per-axis power-of-two
+/// scaling so extreme origins (near `2^53`) and extreme pixel sizes (`1e-300` to `1e300`) neither
+/// overflow nor underflow.
+fn world_ring_collapses(pts: &[Coord]) -> bool {
+    if pts.len() < 3 {
+        return true;
+    }
+    let Some(&o) = pts.first() else { return true };
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (o.x, o.x, o.y, o.y);
+    for c in pts {
+        if !c.is_finite() {
+            return true;
+        }
+        min_x = min_x.min(c.x);
+        max_x = max_x.max(c.x);
+        min_y = min_y.min(c.y);
+        max_y = max_y.max(c.y);
+    }
+    let (Some(sx), Some(sy)) = (AxisScale::new(o.x, min_x, max_x), AxisScale::new(o.y, min_y, max_y)) else {
+        return true;
+    };
+    let mut sum = 0.0;
+    for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+        let (ax, ay) = (sx.map(a.x), sy.map(a.y));
+        let (bx, by) = (sx.map(b.x), sy.map(b.y));
+        sum += ax * by - bx * ay;
+    }
+    let norm_area = (sum * 0.5).abs();
+    !norm_area.is_finite() || norm_area <= f64::EPSILON
+}
+
+/// The most cells of a [`ShellGrid`] one outer ring is listed in: a bigger one is placed in its
+/// bounding-box tree (`big`) instead.
 const GRID_CELLS_A_RING: usize = 16;
+
+/// Leaf size of [`BigIndex`].
+const BIG_LEAF_SIZE: usize = 8;
+
+/// Whether bounding box `outer` contains bounding box `inner` (`[min_x, min_y, max_x, max_y]`).
+fn bounds_contains(outer: [f64; 4], inner: [f64; 4]) -> bool {
+    outer[0] <= inner[0] && outer[1] <= inner[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
+
+fn bounds_union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+#[derive(Clone, Copy)]
+struct BigEntry {
+    bounds: [f64; 4],
+    rank: u32,
+}
+
+struct BigNode {
+    bounds: [f64; 4],
+    /// Smallest rank of any entry in this subtree, for pruning once a smaller holder is found.
+    min_rank: u32,
+    /// Leaf (`count > 0`): `entries[left..left + count]`, sorted by `rank`.
+    /// Branch (`count == 0`): children `nodes[left]` and `nodes[right]`.
+    left: u32,
+    right: u32,
+    count: u32,
+}
+
+/// A bounding-box tree over the outer rings too big for the grid's cells, so a hole only considers
+/// big rings whose bounds contain it.
+#[derive(Default)]
+struct BigIndex {
+    entries: Vec<BigEntry>,
+    nodes: Vec<BigNode>,
+}
+
+impl BigIndex {
+    /// The tree over `entries`. Building it (a partition at each level, O(n log n) in the number of
+    /// big rings) has no look at Cancel: it is one step, on rings already traced, and short next to
+    /// the hole search that follows, which looks.
+    fn build(mut entries: Vec<BigEntry>) -> Self {
+        if entries.is_empty() {
+            return Self::default();
+        }
+        let len = entries.len();
+        let mut nodes = Vec::new();
+        Self::build_node(&mut entries, &mut nodes, 0, len);
+        Self { entries, nodes }
+    }
+
+    /// Builds a subtree for `entries[start..end]`, returning its node index in `nodes`.
+    /// Splitting at the midpoint bounds recursion depth to `ceil(log2(len))` (at most 32).
+    fn build_node(entries: &mut [BigEntry], nodes: &mut Vec<BigNode>, start: usize, end: usize) -> u32 {
+        let len = end - start;
+        let Some(slice) = entries.get_mut(start..end) else { return 0 };
+        let (bounds, min_rank) =
+            slice.iter().fold(([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], u32::MAX), |(b, r), e| {
+                (bounds_union(b, e.bounds), r.min(e.rank))
+            });
+        let idx = nodes.len() as u32;
+        if len <= BIG_LEAF_SIZE {
+            slice.sort_unstable_by_key(|e| e.rank);
+            nodes.push(BigNode { bounds, min_rank, left: start as u32, right: 0, count: len as u32 });
+            return idx;
+        }
+        // Split along the axis whose box centres spread widest, so long narrow rasters split along
+        // their long axis even when every shell spans the narrow one.
+        let center = |e: &BigEntry, axis: usize| e.bounds[axis] * 0.5 + e.bounds[axis + 2] * 0.5;
+        let (cx0, cx1, cy0, cy1) =
+            slice.iter().fold((f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY), |(x0, x1, y0, y1), e| {
+                let (cx, cy) = (center(e, 0), center(e, 1));
+                (x0.min(cx), x1.max(cx), y0.min(cy), y1.max(cy))
+            });
+        let axis = usize::from((cy1 * 0.5 - cy0 * 0.5) > (cx1 * 0.5 - cx0 * 0.5));
+        let mid = len / 2;
+        slice.select_nth_unstable_by(mid, |a, b| {
+            center(a, axis)
+                .total_cmp(&center(b, axis))
+                .then_with(|| a.bounds[axis].total_cmp(&b.bounds[axis]))
+                .then_with(|| a.rank.cmp(&b.rank))
+        });
+        nodes.push(BigNode { bounds, min_rank, left: 0, right: 0, count: 0 });
+        let left = Self::build_node(entries, nodes, start, start + mid);
+        let right = Self::build_node(entries, nodes, start + mid, end);
+        if let Some(node) = nodes.get_mut(idx as usize) {
+            node.left = left;
+            node.right = right;
+        }
+        idx
+    }
+
+    /// Finds the smallest rank `< limit` among the big rings whose bounds contain `target` and
+    /// for which `accept(rank)` is true, pruning subtrees whose bounds cannot contain `target` or
+    /// whose smallest rank is already `>= best`.
+    fn find_first(
+        &self,
+        target: [f64; 4],
+        limit: u32,
+        stack: &mut Vec<u32>,
+        pace: &mut crate::control::Pace,
+        mut accept: impl FnMut(u32, &mut crate::control::Pace) -> Result<bool, String>,
+    ) -> Result<Option<u32>, String> {
+        if self.nodes.is_empty() {
+            return Ok(None);
+        }
+        stack.clear();
+        stack.push(0);
+        let mut best = limit;
+        let mut found = None;
+        while let Some(ni) = stack.pop() {
+            let Some(node) = self.nodes.get(ni as usize) else { continue };
+            if node.min_rank >= best || !bounds_contains(node.bounds, target) {
+                continue;
+            }
+            if pace.stop(1) {
+                return Err(crate::control::Cancelled.into());
+            }
+            if node.count > 0 {
+                let start = node.left as usize;
+                let end = start.saturating_add(node.count as usize);
+                if let Some(slice) = self.entries.get(start..end) {
+                    for e in slice {
+                        if e.rank >= best {
+                            break;
+                        }
+                        if bounds_contains(e.bounds, target) && accept(e.rank, pace)? {
+                            best = e.rank;
+                            found = Some(e.rank);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                let (l, r) = (node.left, node.right);
+                let l_ok = self.nodes.get(l as usize).filter(|n| n.min_rank < best && bounds_contains(n.bounds, target));
+                let r_ok = self.nodes.get(r as usize).filter(|n| n.min_rank < best && bounds_contains(n.bounds, target));
+                // Push the larger `min_rank` first so LIFO explores the smaller-rank branch first.
+                match (l_ok, r_ok) {
+                    (Some(ln), Some(rn)) => {
+                        if ln.min_rank <= rn.min_rank {
+                            stack.push(r);
+                            stack.push(l);
+                        } else {
+                            stack.push(l);
+                            stack.push(r);
+                        }
+                    }
+                    (Some(_), None) => stack.push(l),
+                    (None, Some(_)) => stack.push(r),
+                    (None, None) => {}
+                }
+            }
+        }
+        Ok(found)
+    }
+}
 
 /// Which outer rings may hold a place: a grid over their bounds, each ring listed in the cells its
 /// bounds reach (by its rank, the order of its area), so a hole is tested against the few outer
@@ -955,8 +1313,8 @@ struct ShellGrid {
     cell: [f64; 2],
     n: usize,
     cells: Vec<Vec<u32>>,
-    /// The rings listed in no cell, being too big for it.
-    big: Vec<u32>,
+    /// The rings listed in no cell, being too big for it, indexed by bounds.
+    big: BigIndex,
 }
 
 impl ShellGrid {
@@ -967,13 +1325,15 @@ impl ShellGrid {
             [b[0].min(l.bounds[0]), b[1].min(l.bounds[1]), b[2].max(l.bounds[2]), b[3].max(l.bounds[3])]
         });
         let side = |axis: usize| ((all[axis + 2] - all[axis]) / n as f64).max(f64::MIN_POSITIVE);
-        let mut grid = ShellGrid { low: [all[0], all[1]], cell: [side(0), side(1)], n, cells: vec![Vec::new(); n * n], big: Vec::new() };
+        let mut grid =
+            ShellGrid { low: [all[0], all[1]], cell: [side(0), side(1)], n, cells: vec![Vec::new(); n * n], big: BigIndex::default() };
+        let mut big = Vec::new();
         for (rank, si) in by_size.iter().enumerate() {
             let b = shells[*si].bounds;
             let ((x0, x1), (y0, y1)) = ((grid.index(b[0], 0), grid.index(b[2], 0)), (grid.index(b[1], 1), grid.index(b[3], 1)));
             let rank = rank as u32;
             if (x1 - x0 + 1) * (y1 - y0 + 1) > GRID_CELLS_A_RING {
-                grid.big.push(rank);
+                big.push(BigEntry { bounds: b, rank });
             } else {
                 for y in y0..=y1 {
                     for x in x0..=x1 {
@@ -982,6 +1342,7 @@ impl ShellGrid {
                 }
             }
         }
+        grid.big = BigIndex::build(big);
         grid
     }
 
@@ -1002,45 +1363,46 @@ impl ShellGrid {
 /// a [`ShellGrid`], and in the order of their area, so the result is that of looking through all of
 /// them. Cancel is looked at by the points of the outlines that are scanned.
 fn assign_holes(shells: &[Loop], holes: &[Loop], pace: &mut crate::control::Pace) -> Result<(Vec<Vec<usize>>, usize), String> {
+    if holes.is_empty() {
+        return Ok((vec![Vec::new(); shells.len()], 0));
+    }
     let mut by_size: Vec<usize> = (0..shells.len()).collect();
     by_size.sort_by(|a, b| shells[*a].area.abs().total_cmp(&shells[*b].area.abs()));
     let grid = ShellGrid::new(shells, &by_size);
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
     let mut unplaced = 0usize;
+    let mut stack = Vec::new();
     for (n, hole) in holes.iter().enumerate() {
         let probe = match (hole.pts.first(), hole.pts.get(1)) {
             (Some(a), Some(b)) => Coord::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0),
             _ => continue,
         };
-        let (listed, big) = (grid.near(probe), grid.big.as_slice());
-        let (mut i, mut j) = (0, 0);
+        let mut best_rank = u32::MAX;
         let mut holder = None;
-        while holder.is_none() {
-            // The next rank of the two lists, each ascending.
-            let from_listed = match (listed.get(i), big.get(j)) {
-                (Some(a), Some(b)) => a < b,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            let rank = if from_listed {
-                i += 1;
-                listed[i - 1]
-            } else {
-                j += 1;
-                big[j - 1]
-            };
+        for &rank in grid.near(probe) {
             let Some(&si) = by_size.get(rank as usize) else { continue };
             let shell = &shells[si];
-            let (o, h) = (shell.bounds, hole.bounds);
-            let fits = o[0] <= h[0] && o[1] <= h[1] && h[2] <= o[2] && h[3] <= o[3];
+            let fits = bounds_contains(shell.bounds, hole.bounds);
             // A look at the outline scans all of it: that is the work to count.
             if pace.stop(1 + if fits { shell.pts.len() } else { 0 }) {
                 return Err(crate::control::Cancelled.into());
             }
             if fits && inside(&shell.pts, probe) {
+                best_rank = rank;
                 holder = Some(si);
+                break;
             }
+        }
+        if let Some(rank) = grid.big.find_first(hole.bounds, best_rank, &mut stack, pace, |rank, pace| {
+            let Some(&si) = by_size.get(rank as usize) else { return Ok(false) };
+            let shell = &shells[si];
+            if pace.stop(1 + shell.pts.len()) {
+                return Err(crate::control::Cancelled.into());
+            }
+            Ok(inside(&shell.pts, probe))
+        })? && let Some(&si) = by_size.get(rank as usize)
+        {
+            holder = Some(si);
         }
         match holder {
             Some(si) => members[si].push(n),
@@ -1081,8 +1443,8 @@ fn band_polygons(s: &Surface<'_>, pieces: &[Piece], levels: &[f64]) -> Result<Ba
                 [b[0].min(c.x), b[1].min(c.y), b[2].max(c.x), b[3].max(c.y)]
             });
             // Left out: a ring with no area, or one that the coordinates can't tell from none, or
-            // one that is fewer than three places once it is on the ground.
-            if lp.len() < 3 || area.abs() <= rounding_area(bounds) || world_ring(s, &lp).len() < 3 {
+            // one that collapses to fewer than three places or zero area once it is on the ground.
+            if lp.len() < 3 || area.abs() <= rounding_area(bounds) || world_ring_collapses(&world_ring(s, &lp)) {
                 flat += 1;
                 continue;
             }
@@ -1191,26 +1553,11 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         Kind::Lines => {
             out =
                 Dataset::new(out_name(p, format!("{name}_Contours")), GeometryType::Polyline, vec![Field::new("ELEV", FieldType::Double)]);
-            let (mut count, mut left_out) = (0usize, 0usize);
             // The higher side is on the left of a line as the grid is drawn north up: on a raster
             // placed the other way round on one axis (rows going up, say) the line is turned back.
             // By the signs, not the product, which a tiny pixel size rounds to zero.
             let mirrored = (r.transform.pixel_width < 0.0) == (r.transform.pixel_height < 0.0);
-            crate::control::begin(levels.len());
-            for (at, (level, segs)) in levels.iter().zip(&marched.segs).enumerate() {
-                crate::control::check()?;
-                crate::control::reached(at);
-                let (lines, gone) = polylines(&surface, segs, at, &levels)?;
-                left_out += gone;
-                count += lines.len();
-                for mut line in lines {
-                    if mirrored {
-                        line.reverse();
-                    }
-                    out.push_next(Some(Geometry::Line(vec![line])), vec![Value::Float(*level)]);
-                }
-            }
-            crate::control::finish();
+            let (count, left_out) = write_lines(&surface, &levels, marched.segs, mirrored, cap, name, &mut out)?;
             if count == 0 {
                 return Err(format!("the levels cut no line through the squares of '{name}' that have four values"));
             }
@@ -1235,9 +1582,9 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
                 GeometryType::Polygon,
                 vec![Field::new("ELEV_MIN", FieldType::Double), Field::new("ELEV_MAX", FieldType::Double)],
             );
-            // What the march holds (segments and border sides) and the pieces of the borders share one
-            // limit: the pieces are charged as the records are.
-            let held = marched.borders.len() + marched.segs.iter().map(Vec::len).sum::<usize>();
+            // What the march holds (segments and border sides, including spare Vec capacity) and
+            // the pieces of the borders share one limit: the pieces are charged as the records are.
+            let held = marched.held_slots();
             let room = cap.saturating_sub(held);
             let by_band = border_pieces(&surface, &marched.borders, &levels, room, cap, name)?;
             let (mut bands, mut parts, mut flat, mut broken) = (0usize, 0usize, 0usize, 0usize);
@@ -1276,6 +1623,13 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             }
             crate::control::finish();
             if bands == 0 {
+                if flat > 0 || broken > 0 {
+                    return Err(format!(
+                        "band {} of '{name}' made no polygon: its {} ring(s) had no area, collapsed at the raster's precision or could not be placed",
+                        plan.band + 1,
+                        flat + broken
+                    ));
+                }
                 return Err(format!("band {} of '{name}' has no square of four values to make a polygon of", plan.band + 1));
             }
             // The rules for the first and last bands only where those bands were written.
@@ -2166,14 +2520,14 @@ mod tests {
     #[test]
     fn the_index_that_joins_lines_is_charged_before_it_is_built() {
         let level = |n: usize| vec![(0u64, 1u64); n];
-        // 100 segments, and their index at 109 bytes each in records of 32: 100 + 341.
-        assert!(lines_within(&[level(100)], 441, "dem").is_ok());
-        let err = lines_within(&[level(100)], 440, "dem").unwrap_err();
-        assert!(err.contains("index that joins them into lines") && err.contains("more than 440"), "{err}");
-        // The same segments in ten levels join one level at a time: 100 + 35.
+        // 100 segments of 16 bytes, and their index at 109 bytes each: 12,500 bytes, 391 records of 32.
+        assert!(lines_within(&[level(100)], 391, "dem").is_ok());
+        let err = lines_within(&[level(100)], 390, "dem").unwrap_err();
+        assert!(err.contains("index that joins them into lines") && err.contains("more than 390"), "{err}");
+        // The same segments in ten levels join one level at a time: 1,600 + 1,090 bytes, 85 records.
         let many = vec![level(10); 10];
-        assert!(lines_within(&many, 135, "dem").is_ok());
-        assert!(lines_within(&many, 134, "dem").is_err());
+        assert!(lines_within(&many, 85, "dem").is_ok());
+        assert!(lines_within(&many, 84, "dem").is_err());
         assert!(lines_within(&[], 0, "dem").is_ok());
     }
 
@@ -2278,5 +2632,274 @@ mod tests {
         assert!(got[1].2.iter().all(|p| p.len() == 2), "a plateau with the hole of its pit");
         assert_eq!(got[1].2.len(), 64);
         near(got.iter().map(|b| area(&b.2)).sum::<f64>(), 48.0 * 48.0 * 100.0);
+    }
+
+    #[test]
+    fn written_lines_are_charged_against_the_memory_cap() {
+        // 10 × 10 isolated 2 × 2 squares (each with one corner at 101 and three at 0, separated by
+        // no-data) cut by 100 levels: 10,000 two-point line features, only 100 segments per level.
+        let nodata = f64::from(NODATA);
+        let r = dem(30, 30, |c, row| {
+            let (ci, ri) = (c as u32, row as u32);
+            if ci % 3 == 2 || ri % 3 == 2 {
+                nodata
+            } else if ci % 3 == 0 && ri % 3 == 0 {
+                101.0
+            } else {
+                0.0
+            }
+        });
+        let s = surface(&r);
+        let levels: Vec<f64> = (1..=100).map(f64::from).collect();
+        // Fits the marched segments and biggest-level index, but not the 10,000 retained line features.
+        let low_cap = 15_000;
+        let marched = march_within(&s, &levels, false, "dem", low_cap).unwrap();
+        assert_eq!(marched.segs.iter().map(Vec::len).sum::<usize>(), 10_000);
+        lines_within(&marched.segs, low_cap, "dem").unwrap();
+        let mut out = Dataset::new("out", GeometryType::Polyline, vec![Field::new("ELEV", FieldType::Double)]);
+        let err = write_lines(&s, &levels, marched.segs, false, low_cap, "dem", &mut out).unwrap_err();
+        assert!(err.contains("more than 15000") && err.contains("written lines"), "{err}");
+        // The same input succeeds under a cap that fits the retained line features.
+        let need_bytes = 10_000u64 * line_feature_bytes(2) + 12_800u64 * size_of::<(u64, u64)>() as u64;
+        let fit_cap = need_bytes.div_ceil(LINE_RECORD_BYTES) as usize + 500;
+        let marched = march_within(&s, &levels, false, "dem", fit_cap).unwrap();
+        lines_within(&marched.segs, fit_cap, "dem").unwrap();
+        let mut out = Dataset::new("out", GeometryType::Polyline, vec![Field::new("ELEV", FieldType::Double)]);
+        let (count, left_out) = write_lines(&s, &levels, marched.segs, false, fit_cap, "dem", &mut out).unwrap();
+        assert_eq!((count, left_out, out.features.len()), (10_000, 0, 10_000));
+
+        // A level's lines are charged while its index is held: 100 two-point lines at one level.
+        let one = [50.0];
+        let marched = march_within(&s, &one, false, "dem", fit_cap).unwrap();
+        let segs = marched.segs.first().cloned().unwrap_or_default();
+        let lines_bytes = 100 * line_feature_bytes(2);
+        let refuse = || "refused".to_string();
+        let (lines, _) = polylines(&s, &segs, 0, &one, lines_bytes, &refuse).unwrap();
+        assert_eq!(lines.len(), 100);
+        assert_eq!(polylines(&s, &segs, 0, &one, lines_bytes - 1, &refuse).unwrap_err(), "refused");
+    }
+
+    #[test]
+    fn cancel_is_looked_at_in_repeated_ridges() {
+        use crate::control::Control;
+        // A column of cells at the level between two columns below it: every square cuts it along
+        // the same cells from opposite sides.
+        let r = dem(3, 4, |c, _| if c == 1.0 { 10.0 } else { 0.0 });
+        let s = surface(&r);
+        let levels = [10.0];
+        let segs = march_within(&s, &levels, false, "dem", 1000).unwrap().segs.remove(0);
+        let counting = Control::cancelled_at_look(u64::MAX);
+        let dupes = crate::run_under("Contour", &counting, || repeated_ridges(&s, &segs, 0, &levels)).unwrap();
+        assert_eq!(dupes.len(), 3);
+        assert!(counting.looked() >= 2, "looked {} times", counting.looked());
+        // Cancelled before the sort (look 1) and after it (look 2).
+        for look in [1, 2] {
+            let cancel = Control::cancelled_at_look(look);
+            let err = crate::run_under("Contour", &cancel, || repeated_ridges(&s, &segs, 0, &levels)).unwrap_err();
+            assert!(err.contains("cancelled"), "look {look}: {err}");
+        }
+        // Enough ridge candidates to trigger the matching loop's paced cancel check.
+        let many = vec![segs[0]; 300_000];
+        let counting = Control::cancelled_at_look(u64::MAX);
+        crate::run_under("Contour", &counting, || repeated_ridges(&s, &many, 0, &levels)).unwrap();
+        assert!(counting.looked() >= 3, "expected matching loop look, got {}", counting.looked());
+        let cancel = Control::cancelled_at_look(3);
+        let err = crate::run_under("Contour", &cancel, || repeated_ridges(&s, &many, 0, &levels)).unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        // Non-ridge segments take no sort-boundary checks on small levels.
+        let non_ridge = [5.0];
+        let segs5 = march_within(&s, &non_ridge, false, "dem", 1000).unwrap().segs.remove(0);
+        let counting = Control::cancelled_at_look(u64::MAX);
+        let dupes5 = crate::run_under("Contour", &counting, || repeated_ridges(&s, &segs5, 0, &non_ridge)).unwrap();
+        assert!(dupes5.is_empty());
+        assert_eq!(counting.looked(), 0);
+    }
+
+    #[test]
+    fn a_long_narrow_raster_places_holes_through_the_big_index() {
+        // 300 horizontal plateaus spanning the full width (5 cells), each with a pit inside:
+        // every shell spans all grid columns (> GRID_CELLS_A_RING) and lands in `ShellGrid::big`.
+        let height = 300 * 5;
+        let r = dem(5, height, |c, row| {
+            let (ci, ri) = (c as u32, row as u32);
+            let local = ri % 5;
+            if (1..=3).contains(&local) && !(local == 2 && ci == 2) { 10.0 } else { 0.0 }
+        });
+        let result = contour(&r, serde_json::json!({"levels": [5], "outputType": "Polygons"})).unwrap();
+        assert_valid(&result);
+        assert!(result.losses.is_empty(), "{:?}", result.losses);
+        let got = bands(&result);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].2.len(), 300);
+        assert!(got[1].2.iter().all(|p| p.len() == 2), "each plateau holds its pit");
+        near(got.iter().map(|b| area(&b.2)).sum::<f64>(), 4.0 * f64::from(height - 1) * 100.0);
+        // Verify directly on 300 full-width strips that every shell enters `big` and matches scan.
+        let mut shells = Vec::new();
+        let mut holes = Vec::new();
+        for k in 0..300 {
+            let y = f64::from(k) * 5.0;
+            shells.push(rect([0.0, y, 4.0, y + 3.0]));
+            holes.push(rect([1.5, y + 1.0, 2.5, y + 2.0]));
+        }
+        let by_size: Vec<usize> = (0..shells.len()).collect();
+        let grid = ShellGrid::new(&shells, &by_size);
+        assert_eq!(grid.big.entries.len(), 300);
+        let mut pace = crate::control::Pace::default();
+        assert_eq!(assign_holes(&shells, &holes, &mut pace).unwrap(), by_scanning(&shells, &holes));
+    }
+
+    #[test]
+    fn big_index_matches_brute_force_on_generated_bounds() {
+        let mut seed = 0x5EED_4355u64;
+        let mut next = || -> f64 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as f64) / ((1u64 << 31) as f64)
+        };
+        let mut entries = Vec::new();
+        // Mix of wide horizontal strips, tall vertical strips, concentric boxes, and general boxes.
+        for i in 0..240u32 {
+            let bounds = match i % 4 {
+                0 => {
+                    let y = next() * 100.0;
+                    [0.0, y, 100.0, y + 2.0 + next() * 6.0]
+                }
+                1 => {
+                    let x = next() * 100.0;
+                    [x, 0.0, x + 2.0 + next() * 6.0, 100.0]
+                }
+                2 => {
+                    let d = 5.0 + next() * 45.0;
+                    [50.0 - d, 50.0 - d, 50.0 + d, 50.0 + d]
+                }
+                _ => {
+                    let (x, y) = (next() * 80.0, next() * 80.0);
+                    [x, y, x + 5.0 + next() * 25.0, y + 5.0 + next() * 25.0]
+                }
+            };
+            // Shuffle ranks relative to creation order.
+            let rank = (i.wrapping_mul(73)) % 240;
+            entries.push(BigEntry { bounds, rank });
+        }
+        let index = BigIndex::build(entries.clone());
+        let mut stack = Vec::new();
+        let mut pace = crate::control::Pace::default();
+        for q in 0..200u32 {
+            let (x, y) = (next() * 98.0, next() * 98.0);
+            let target = [x, y, x + next() * 2.0, y + next() * 2.0];
+            let limit = if q % 3 == 0 { 120 } else { u32::MAX };
+            let mod_filter = (q % 5) + 1;
+            let got = index.find_first(target, limit, &mut stack, &mut pace, |rank, _| Ok(rank % mod_filter == 0)).unwrap();
+            let want = entries
+                .iter()
+                .filter(|e| e.rank < limit && bounds_contains(e.bounds, target) && e.rank % mod_filter == 0)
+                .map(|e| e.rank)
+                .min();
+            assert_eq!(got, want, "query {q}: target={target:?}, limit={limit}");
+        }
+        // Pruning check: 200 disjoint horizontal strips only test the single matching strip.
+        let strips: Vec<BigEntry> =
+            (0..200u32).map(|k| BigEntry { bounds: [0.0, f64::from(k) * 10.0, 1000.0, f64::from(k) * 10.0 + 8.0], rank: k }).collect();
+        let strip_index = BigIndex::build(strips);
+        let mut tested = 0usize;
+        let hit = strip_index
+            .find_first([10.0, 732.0, 20.0, 735.0], u32::MAX, &mut stack, &mut pace, |_, _| {
+                tested += 1;
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(hit, Some(73));
+        assert_eq!(tested, 1);
+    }
+
+    #[test]
+    fn rings_that_collapse_in_world_coordinates_are_dropped_with_a_loss() {
+        // Near 2^53 (ULP = 2), rows 1 and 2 have centres 2^53 + 1.5 and 2^53 + 2.5, which both
+        // round to 2^53 + 2: band [10, 20] keeps 4 distinct X columns (>= 3 vertices) yet collapses
+        // to zero area, while band [0, 10) spans 2^53 to 2^53 + 2 and stays valid.
+        let origin_y = (1u64 << 53) as f64;
+        let transform = GeoTransform { origin_x: 0.0, origin_y, pixel_width: 1.0, pixel_height: 1.0 };
+        let values = vec![0.0, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0, 10.0, 20.0, 20.0, 20.0, 20.0];
+        let r = Raster::new("dem", 4, 3, vec![values], transform, Crs::Epsg(3857), None, ColorHint::Gray, "Float32").unwrap();
+        let result = contour(&r, serde_json::json!({"levels": [10], "outputType": "Polygons"})).unwrap();
+        assert_eq!(result.losses.iter().map(|l| l.code).collect::<Vec<_>>(), [LossCode::DroppedGeometry]);
+        let got = bands(&result);
+        assert_eq!(got.len(), 1, "collapsed band [10, 20] must not be written: {got:?}");
+        assert_eq!((got[0].0, got[0].1), (0.0, 10.0));
+        assert_valid(&result);
+        // Huge origin on both axes with tiny cells: every cell centre rounds to (2^53, 2^53).
+        let tiny = GeoTransform { origin_x: origin_y, origin_y, pixel_width: 0.01, pixel_height: -0.01 };
+        let r2 = Raster::new(
+            "dem",
+            3,
+            3,
+            vec![vec![0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0]],
+            tiny,
+            Crs::Epsg(3857),
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        let err = contour(&r2, serde_json::json!({"levels": [1], "outputType": "Polygons"})).unwrap_err();
+        assert!(err.contains("precision") && err.contains("collapsed"), "{err}");
+        // Direct range-safe checks on `world_ring_collapses`.
+        assert!(world_ring_collapses(&[
+            Coord::new(0.5, origin_y),
+            Coord::new(1.5, origin_y),
+            Coord::new(2.5, origin_y),
+            Coord::new(1.5, origin_y),
+        ]));
+        assert!(world_ring_collapses(&[Coord::new(0.0, 0.0), Coord::new(1.0, 3.0), Coord::new(2.0, 6.0)]));
+        assert!(world_ring_collapses(&[Coord::new(0.0, 0.0), Coord::new(1.0, 1.0), Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]));
+        // Valid squares across extreme scales do not overflow or underflow.
+        for scale in [1e155, 1e307, 1.0, 1e-170, 1e-320] {
+            let sq = [Coord::new(-scale, -scale), Coord::new(scale, -scale), Coord::new(scale, scale), Coord::new(-scale, scale)];
+            assert!(!world_ring_collapses(&sq), "scale {scale}");
+        }
+        assert!(!world_ring_collapses(&[
+            Coord::new(origin_y, origin_y),
+            Coord::new(origin_y + 2.0, origin_y),
+            Coord::new(origin_y + 2.0, origin_y + 2.0),
+            Coord::new(origin_y, origin_y + 2.0),
+        ]));
+    }
+
+    #[test]
+    fn march_cap_counts_vec_capacity_slack() {
+        // Pre-allocated capacity counts even before items fill it.
+        let mut pre: Vec<u64> = Vec::with_capacity(6);
+        let mut held = pre.capacity();
+        for i in 0..6 {
+            push_within(&mut pre, i, &mut held, 6, "dem", "segments").unwrap();
+        }
+        assert_eq!(held, 6);
+        assert!(push_within(&mut pre, 6, &mut held, 6, "dem", "segments").is_err());
+        // Spare capacity left by doubling in one list counts against the shared cap.
+        let (mut a, mut b): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+        let mut held = 0;
+        for i in 0..5 {
+            push_within(&mut a, i, &mut held, 10, "dem", "segments").unwrap();
+        }
+        assert_eq!((a.len(), a.capacity(), held), (5, 8, 8));
+        push_within(&mut b, 0, &mut held, 10, "dem", "segments").unwrap();
+        push_within(&mut b, 1, &mut held, 10, "dem", "segments").unwrap();
+        assert_eq!((b.len(), b.capacity(), held), (2, 2, 10));
+        // Total len is 7 < 10, yet total capacity is 10 == cap, so the next push is refused.
+        let err = push_within(&mut b, 2, &mut held, 10, "dem", "segments").unwrap_err();
+        assert!(err.contains("more than 10 segments"), "{err}");
+        // Growth near the cap reserves only the remaining room rather than overshooting by doubling.
+        let mut c: Vec<u64> = Vec::new();
+        let mut held = 0;
+        for i in 0..6 {
+            push_within(&mut c, i, &mut held, 6, "dem", "segments").unwrap();
+        }
+        assert_eq!((c.len(), c.capacity(), held), (6, 6, 6));
+        assert!(push_within(&mut c, 6, &mut held, 6, "dem", "segments").is_err());
+        // `lines_within` counts allocated capacity, not just length: 500 slots of 16 bytes and the
+        // index of 10 segments (1,090) are 9,090 bytes, 285 records, where the length alone needs 40.
+        let mut sparse: Vec<(u64, u64)> = Vec::with_capacity(500);
+        sparse.extend((0..10).map(|i| (i, i + 1)));
+        assert!(lines_within(std::slice::from_ref(&sparse), 284, "dem").is_err());
+        assert!(lines_within(&[sparse], 285, "dem").is_ok());
     }
 }
