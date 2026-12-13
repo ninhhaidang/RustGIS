@@ -578,6 +578,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("featureEnvelopeToPolygon", json!({"input": "Countries"})),
         ("splitLineAtVertices", json!({"input": "Rivers"})),
         ("unsplitLine", json!({"input": "Rivers"})),
+        ("exportFeatures", json!({"input": "Cities", "where": "pop_max > 0"})),
     ];
     for (tool, params) in &tools {
         run_case(&s, tool, params, Kind::Tool);

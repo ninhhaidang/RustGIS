@@ -8937,17 +8937,34 @@ fn export_features(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let w = s(p, "where").trim();
     if !w.is_empty() {
         let e = rustgis_data::query::parse(w, ds)?;
-        rs.retain(|r| rustgis_data::query::eval(&e, ds, *r));
+        crate::control::begin(rs.len());
+        let mut kept = Vec::new();
+        for (i, &r) in rs.iter().enumerate() {
+            if i % 4096 == 0 {
+                crate::control::reached(i);
+                crate::control::check()?;
+            }
+            if rustgis_data::query::eval(&e, ds, r) {
+                kept.push(r);
+            }
+        }
+        rs = kept;
     }
     let mut out = copy_schema(ds, out_name(p, format!("{}_Export", ds.name)), ds.geometry_type);
     // Its features as they are: in the input's system, which exports use by default, with what it
     // lost on reading.
     (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
-    for r in rs {
-        if let Some(f) = ds.features.row(r) {
-            out.push(f.geometry().cloned(), f.values().cloned().collect());
-        }
-    }
+    // Shares the input's storage where it keeps every row of a part, rather than a second copy of them.
+    crate::control::begin(rs.len());
+    out.features = ds.features.subset(&rs, |n| {
+        crate::control::check()?;
+        crate::control::advance(n);
+        Ok::<(), crate::control::Cancelled>(())
+    })?;
+    crate::control::finish();
+    // `copy_schema` gave the output the input's fields, so the rows fit them and this changes nothing,
+    // except to give a layer with no rows its (empty) columns.
+    out.features.fit_values(out.fields.len());
     let n = out.features.len();
     result(out, format!("Export Features: {n} features"))
 }

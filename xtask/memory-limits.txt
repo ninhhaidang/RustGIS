@@ -8,7 +8,7 @@
 load_mib = 200.00
 join = 1.30
 calculate = 1.25
-export = 1.65
+export = 1.45
 edits_2 = 1.20
 edits_24 = 1.20
 edits_32 = 1.20

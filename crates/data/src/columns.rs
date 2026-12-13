@@ -637,6 +637,37 @@ impl Part {
     }
 }
 
+/// Rows [`Table::subset`] copies out of parts it can't share, gathered into a part of their own.
+struct Copied {
+    ids: Vec<u64>,
+    geoms: Vec<Option<Geometry>>,
+    cols: Vec<Vec<Value>>,
+}
+
+impl Copied {
+    fn new(ncols: usize) -> Copied {
+        Copied { ids: Vec::new(), geoms: Vec::new(), cols: (0..ncols).map(|_| Vec::new()).collect() }
+    }
+
+    /// Adds the rows gathered so far to `parts` as one part, its columns encoded where that saves memory.
+    fn flush(&mut self, parts: &mut Vec<Part>) {
+        if self.ids.is_empty() {
+            return;
+        }
+        let mut ids = std::mem::take(&mut self.ids);
+        let mut geoms = std::mem::take(&mut self.geoms);
+        ids.shrink_to_fit();
+        geoms.shrink_to_fit();
+        let mut cols = Vec::with_capacity(self.cols.len());
+        for col in &mut self.cols {
+            let mut values = std::mem::take(col);
+            values.shrink_to_fit();
+            cols.push(Arc::new(Col::from_values(values)));
+        }
+        parts.push(Part { ids: Arc::new(ids), geoms: Arc::new(geoms), cols });
+    }
+}
+
 fn column_buffer_bytes(len: usize) -> usize {
     allocation_block(len.saturating_mul(size_of::<Value>())).saturating_add(allocation_block(size_of::<Col>() + 2 * size_of::<usize>()))
 }
@@ -1344,6 +1375,60 @@ impl Table {
         Ok(Table { starts: self.starts.clone(), uniform: self.uniform, ncols: self.ncols, parts, ..Table::default() })
     }
 
+    /// The rows `rows` lists as new rows with ids numbered from 1, or None unless they are in
+    /// ascending order, each once and each a row of this table. A part whose rows are all listed is
+    /// shared, its geometry and columns not copied; the listed rows of the other parts are copied
+    /// into new parts, their columns encoded as a reader's are, so a copy takes no more than its
+    /// rows did. `step` is told how many listed rows each part of this table gave, and stops the
+    /// copy with its error.
+    pub(crate) fn subset<E>(&self, rows: &[usize], step: &mut dyn FnMut(usize) -> Result<(), E>) -> Option<Result<Table, E>> {
+        if !rows.windows(2).all(|w| w.first() < w.get(1)) || rows.last().is_some_and(|&r| r >= self.len()) {
+            return None;
+        }
+        let mut out = Table { ncols: self.ncols, ..Table::default() };
+        let mut copied = Copied::new(self.ncols);
+        let mut id = 0u64;
+        let mut next_id = || {
+            id = id.saturating_add(1);
+            id
+        };
+        let mut at = 0usize;
+        for (part, bounds) in self.parts.iter().zip(self.starts.windows(2)) {
+            let (start, end) = (bounds.first().copied().unwrap_or(0), bounds.get(1).copied().unwrap_or(0));
+            let from = at;
+            while rows.get(at).is_some_and(|&r| r < end) {
+                at += 1;
+            }
+            let listed = rows.get(from..at).unwrap_or(&[]);
+            if listed.is_empty() {
+                continue;
+            }
+            if let Err(e) = step(listed.len()) {
+                return Some(Err(e));
+            }
+            if listed.len() == part.len() && part.cols.len() == self.ncols {
+                copied.flush(&mut out.parts);
+                let ids = (0..part.len()).map(|_| next_id()).collect();
+                out.parts.push(Part { ids: Arc::new(ids), geoms: Arc::clone(&part.geoms), cols: part.cols.clone() });
+                continue;
+            }
+            for &r in listed {
+                let i = r.saturating_sub(start);
+                copied.ids.push(next_id());
+                copied.geoms.push(part.geoms.get(i).cloned().flatten());
+                for (k, col) in copied.cols.iter_mut().enumerate() {
+                    col.push(part.cols.get(k).and_then(|c| c.get(i)).cloned().unwrap_or(Value::Null));
+                }
+                if copied.ids.len() == PART {
+                    copied.flush(&mut out.parts);
+                }
+            }
+        }
+        copied.flush(&mut out.parts);
+        out.restart();
+        Some(Ok(out))
+    }
+
     /// Adds one column holding `values` in row order; `values` must have one per row.
     pub(crate) fn push_column(&mut self, values: Vec<Value>) -> Result<(), Vec<Value>> {
         if values.len() != self.len() {
@@ -1833,6 +1918,43 @@ mod tests {
         assert!(Arc::ptr_eq(&t.parts()[1].cols[0], &before.parts()[2].cols[0]));
         assert_eq!(t.locate(PART), Some((1, 0)));
         assert_eq!(t.part_of(1).and_then(|(p, i)| p.ids.get(i).copied()), Some(3));
+    }
+
+    #[test]
+    fn a_subset_shares_whole_parts_and_encodes_the_rows_it_copies() {
+        // A low-cardinality column, so the copied rows can be encoded as a reader's are.
+        let source: Vec<Feature> = rows(PART * 3 + 10)
+            .into_iter()
+            .map(|mut f| {
+                f.attrs.push(Value::Text(format!("class {}", f.id % 3)));
+                f
+            })
+            .collect();
+        let t = Table::from_rows(source.clone());
+        // Half the first part, all of the second, then the third's last row and the tail.
+        let listed: Vec<usize> = (0..PART).step_by(2).chain(PART..PART * 2).chain(PART * 3 - 1..PART * 3 + 10).collect();
+        let s = t.subset(&listed, &mut |_| Ok::<(), ()>(())).unwrap().unwrap();
+        // Rows out of order, repeated or past the last are refused.
+        for bad in [&[2, 1][..], &[1, 1], &[PART * 3 + 10]] {
+            assert!(t.subset(bad, &mut |_| Ok::<(), ()>(())).is_none(), "{bad:?}");
+        }
+        assert_eq!(s.len(), listed.len());
+        // Half a part copied, a part shared, one row copied, the short tail shared.
+        assert_eq!(s.parts().iter().map(Part::len).collect::<Vec<_>>(), [PART / 2, PART, 1, 10]);
+        // A whole part is shared, geometry and columns, and given new ids.
+        for (whole, from) in [(&s.parts()[1], &t.parts()[1]), (&s.parts()[3], &t.parts()[3])] {
+            assert!(Arc::ptr_eq(&whole.geoms, &from.geoms));
+            assert!(whole.cols.iter().zip(&from.cols).all(|(a, b)| Arc::ptr_eq(a, b)));
+            assert!(!Arc::ptr_eq(&whole.ids, &from.ids));
+        }
+        // The copied rows keep the low-cardinality column encoded.
+        assert!(s.parts()[0].cols[2].is_encoded());
+        let ids: Vec<u64> = Rows::new(&s).filter_map(|(p, i)| p.ids.get(i).copied()).collect();
+        assert_eq!(ids, (1..=listed.len() as u64).collect::<Vec<_>>());
+        for (row, &from) in listed.iter().enumerate() {
+            let (p, i) = s.part_of(row).unwrap();
+            assert_eq!(p.feature(i).unwrap().attrs, source[from].attrs, "row {row}");
+        }
     }
 
     #[test]

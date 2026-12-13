@@ -428,6 +428,38 @@ impl Features {
         Ok(Features { table: Arc::new(table), shapes: Default::default(), max_id: Some(n as u64), id_floor: 0 })
     }
 
+    /// New rows holding the rows `rows` lists, in that order, with ids numbered from 1: a tool's
+    /// output that keeps some of a layer's rows as they are (Export Features). When `rows` is in
+    /// ascending order, each part whose rows are all listed is shared with these rows rather than
+    /// copied; any other listed row is copied, as compactly as a reader holds it. A row past the
+    /// last is left out. `step` is told, a part at a time, how many listed rows were handled, and
+    /// stops the copy with its error (Cancel).
+    pub fn subset<E>(&self, rows: &[usize], mut step: impl FnMut(usize) -> Result<(), E>) -> Result<Features, E> {
+        if let Some(table) = self.table.subset(rows, &mut step) {
+            let table = table?;
+            let n = table.len() as u64;
+            return Ok(Features { table: Arc::new(table), shapes: Default::default(), max_id: Some(n), id_floor: 0 });
+        }
+        // A part at a time, so no more than a part's rows are held as rows, and each full part is
+        // added whole (encoded) rather than row by row onto a short one.
+        let mut out = Features::default();
+        let mut id = 0u64;
+        let mut batch: Vec<Feature> = Vec::new();
+        for chunk in rows.chunks(crate::columns::PART) {
+            step(chunk.len())?;
+            for row in chunk.iter().filter_map(|&r| self.row(r)) {
+                id = id.saturating_add(1);
+                batch.push(Feature::new(id, row.geometry().cloned(), row.values().cloned().collect()));
+                if batch.len() == crate::columns::PART {
+                    out.extend_rows(std::mem::take(&mut batch));
+                }
+            }
+        }
+        out.extend_rows(batch);
+        out.max_id = Some(id);
+        Ok(out)
+    }
+
     /// Adds a column after the last holding `values`, one per row in order; gives `values` back,
     /// and nothing changes, when there isn't one per row (Join Field's new columns).
     pub fn push_column(&mut self, values: Vec<Value>) -> Result<(), Vec<Value>> {
@@ -655,6 +687,12 @@ impl Features {
 mod tests {
     use crate::{Dataset, Feature, Features, Field, FieldType, Geometry, GeometryType, RowRef, Value};
 
+    impl Features {
+        fn subset_all(&self, rows: &[usize]) -> Features {
+            self.subset(rows, |_| Ok::<(), ()>(())).unwrap()
+        }
+    }
+
     fn layer() -> Dataset {
         let fields = vec![Field::new("name", FieldType::Text), Field::new("n", FieldType::Integer)];
         let mut ds = Dataset::new("t", GeometryType::Point, fields);
@@ -662,6 +700,61 @@ mod tests {
         ds.push(None, vec![Value::Text("b".into()), Value::Int(2)]);
         ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(3.0, 4.0))), vec![Value::Text("c".into())]);
         ds
+    }
+
+    #[test]
+    fn a_subset_keeps_the_order_it_is_given_and_numbers_its_rows() {
+        let ds = layer();
+        let names = |f: &Features| f.rows().map(|r| (r.id(), r.value(0).clone())).collect::<Vec<_>>();
+        let t = |s: &str| Value::Text(s.into());
+        assert_eq!(names(&ds.features.subset_all(&[0, 2])), [(1, t("a")), (2, t("c"))]);
+        // Out of order, as a selection made by clicking can be, and with a row past the last.
+        assert_eq!(names(&ds.features.subset_all(&[2, 0, 9])), [(1, t("c")), (2, t("a"))]);
+        // Out of order across more than one part: built a part at a time, each row where it was listed.
+        let n = crate::columns::PART + 3;
+        let class = |i: usize| Value::Text(format!("class {}", i % 3));
+        let many =
+            Features::from((0..n).map(|i| Feature::new(i as u64 + 1, None, vec![Value::Int(i as i64), class(i)])).collect::<Vec<_>>());
+        // A row past the last first, which mustn't leave a short part for the rest to be added to row by row.
+        let reversed: Vec<usize> = std::iter::once(n).chain((0..n).rev()).collect();
+        let back = many.subset_all(&reversed);
+        assert_eq!(back.len(), n);
+        // A step's error stops either way of copying.
+        assert!(many.subset(&reversed, |_| Err(())).is_err());
+        assert!(many.subset(&[0, 1], |_| Err(())).is_err());
+        assert!(back.rows().enumerate().all(|(i, r)| r.id() == i as u64 + 1 && r.value(0) == &Value::Int((n - 1 - i) as i64)));
+        // The full part keeps its few distinct values encoded.
+        assert!(back.table.parts().first().and_then(|p| p.cols.get(1)).is_some_and(|c| c.is_encoded()));
+        // A row added afterwards takes the next id.
+        let mut out = Dataset::new("out", GeometryType::Point, ds.fields.clone());
+        out.features = ds.features.subset_all(&[2, 0]);
+        out.push(None, vec![]);
+        assert_eq!(out.features.row(2).map(RowRef::id), Some(3));
+    }
+
+    #[test]
+    fn a_subset_and_its_source_change_apart() {
+        let point = |x: f64| Some(Geometry::Point(rustgis_geom::Coord::new(x, 0.0)));
+        let n = crate::columns::PART + 10;
+        let mut source =
+            Features::from((0..n).map(|i| Feature::new(i as u64 + 1, point(i as f64), vec![Value::Int(i as i64)])).collect::<Vec<_>>());
+        // The first part whole, so it is shared, and two rows of the second.
+        let listed: Vec<usize> = (0..crate::columns::PART).chain([n - 5, n - 1]).collect();
+        let mut subset = source.subset_all(&listed);
+        let other = source.subset_all(&listed);
+        assert_eq!(subset.geometry(listed.len() - 1), point((n - 1) as f64).as_ref());
+        // A change to either copies the shared part first, telling the hook, and leaves the others as they were.
+        let ((), fired) = crate::before_rows_copy(Box::new(|| {}), || {
+            subset.set_value(2, 0, Value::Int(-2));
+        });
+        assert!(fired);
+        assert_eq!((source.value(2, 0), other.value(2, 0)), (&Value::Int(2), &Value::Int(2)));
+        let ((), fired) = crate::before_rows_copy(Box::new(|| {}), || {
+            source.set_value(0, 0, Value::Int(-1));
+            source.set_geometry(1, None);
+        });
+        assert!(fired);
+        assert_eq!((other.value(0, 0), other.geometry(1)), (&Value::Int(0), point(1.0).as_ref()));
     }
 
     #[test]
