@@ -11087,10 +11087,8 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
                 out.push_next(tf.geometry().cloned(), attrs);
                 written_features += 1;
             };
-            let values_of = |jr: usize| -> Vec<Value> {
-                let f = join.features.row(jr);
-                join_field_indices.iter().map(|&ji| f.map(|f| f.value(ji).clone()).unwrap_or(Value::Null)).collect()
-            };
+            let values_of =
+                |jr: usize| -> Vec<Value> { join_field_indices.iter().map(|&ji| join.features.value(jr, ji).clone()).collect() };
 
             if m_count == 0 {
                 if keep_all {
@@ -18924,6 +18922,10 @@ mod tests {
         let zones: Vec<Zone> = zones.iter().map(|g| Zone { row: 0, ext: g.extent(), poly: to_multipolygon(g).unwrap() }).collect();
         let geo_whole = geo::Geometry::MultiPolygon(whole.clone());
         let at = |hits: Vec<&Zone>| hits.iter().map(|h| zones.iter().position(|z| std::ptr::eq(z, *h)).unwrap()).collect::<Vec<_>>();
+        // What sends it down the prepared path, so the comparison is known to test that path.
+        let coords = whole.coords_count();
+        assert!(zones.len() >= PREPARE_ERASE_MASKS && PREPARE_ERASE_COORDS.contains(&coords));
+        assert!(crate::validity::check(Some(&in_plane(&whole)), coords as u64 * PREPARE_ERASE_CHECK_WORK).problems.is_empty());
         let picked = at(polygon_zone_hits(zones.iter().collect(), &geo_whole, &whole));
         let unprepared = at(zones.iter().filter(|z| polygon_zone_cuts(z, &geo_whole)).collect());
         assert_eq!(picked, unprepared);
@@ -20569,8 +20571,8 @@ mod tests {
         }
     }
 
-    /// A sliver of an overlap along a diagonal is kept and said; a diagonal only shared is no overlap.
-    /// Count kept features once, across workers, without changing their geometry; an ordinary
+    /// A sliver of an overlap along a diagonal is kept and said, its features counted once across
+    /// workers and their geometry unchanged; a diagonal only shared is no overlap, and an ordinary
     /// partial clip needs no notice.
     #[test]
     fn clip_reports_kept_boundary_slivers_but_not_ordinary_pieces() {

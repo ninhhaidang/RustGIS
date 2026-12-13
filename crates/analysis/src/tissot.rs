@@ -20,9 +20,6 @@ const MAX_CIRCLES: usize = 10_000;
 /// How close to a pole a circle may reach (degrees of latitude): a longitude/latitude polygon
 /// can't wrap around one.
 const POLE_MARGIN: f64 = 0.5;
-/// WGS 84, the datum of the longitudes and latitudes the projection is given.
-const WGS84_A: f64 = 6_378_137.0;
-const WGS84_E2: f64 = 0.006_694_379_990_141_317;
 
 /// Tissot's parameters at a point: scale along the meridian (`h`) and the parallel (`k`), the
 /// ellipse's semi-axes (`a` ≥ `b`), the area scale (`a·b`) and the largest angular distortion
@@ -64,8 +61,10 @@ pub fn distortion(project: &dyn Fn(Coord) -> Option<Coord>, c: Coord) -> Option<
     if cos_phi < 1e-9 {
         return None;
     }
-    let w = (1.0 - WGS84_E2 * phi.sin().powi(2)).sqrt();
-    let (n, m) = (WGS84_A / w, WGS84_A * (1.0 - WGS84_E2) / w.powi(3));
+    // WGS 84, the datum of the longitudes and latitudes the projection is given.
+    let (a, e2) = (rustgis_geom::body::EARTH.a, rustgis_geom::body::EARTH.e2());
+    let w = (1.0 - e2 * phi.sin().powi(2)).sqrt();
+    let (n, m) = (a / w, a * (1.0 - e2) / w.powi(3));
     let h = x_phi.hypot(y_phi) / m;
     let k = x_lam.hypot(y_lam) / (n * cos_phi);
     let area = ((y_phi * x_lam - x_phi * y_lam) / (m * n * cos_phi)).abs();

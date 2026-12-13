@@ -1202,7 +1202,14 @@ impl BigIndex {
     /// Splitting at the midpoint bounds recursion depth to `ceil(log2(len))` (at most 32).
     fn build_node(entries: &mut [BigEntry], nodes: &mut Vec<BigNode>, start: usize, end: usize) -> u32 {
         let len = end - start;
-        let Some(slice) = entries.get_mut(start..end) else { return 0 };
+        let Some(slice) = entries.get_mut(start..end) else {
+            // Can't happen (the range lies inside `entries`); if it did, a node that holds nothing
+            // and that every search passes over, rather than an index that points at the root.
+            let idx = nodes.len() as u32;
+            let empty = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            nodes.push(BigNode { bounds: empty, min_rank: u32::MAX, left: 0, right: 0, count: 0 });
+            return idx;
+        };
         let (bounds, min_rank) =
             slice.iter().fold(([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], u32::MAX), |(b, r), e| {
                 (bounds_union(b, e.bounds), r.min(e.rank))
@@ -1659,7 +1666,7 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     }
     if outside > 0 {
         messages.push(format!(
-            "{outside} of the levels given lie outside the values of band {} ({lowest} to {highest}) and make nothing",
+            "{outside} of the levels given lie outside the values of band {} ({lowest} to {highest}), or at its lowest value, and make nothing",
             plan.band + 1
         ));
     }

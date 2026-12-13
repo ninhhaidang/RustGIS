@@ -26,7 +26,7 @@ impl Passes for ToolPasses {
         let n = blocks.len();
         let threads = self.0.unwrap_or_else(|| crate::parallel::threads_for_rows(n, work, scratch_bytes));
         crate::control::begin(n);
-        Ok(crate::parallel::for_each_row(blocks, threads, scratch, f)?)
+        crate::parallel::for_each_row(blocks, threads, scratch, f).map_err(String::from)
     }
 }
 

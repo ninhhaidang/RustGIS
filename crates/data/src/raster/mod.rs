@@ -89,6 +89,10 @@ fn no_memory(w: usize, h: usize) -> DataError {
 /// million. The parts of a GeoTIFF the web app saves are read with it anywhere, so that the same
 /// overview is chosen.
 pub const BROWSER_SAMPLES: usize = 32_000_000;
+
+/// The most points a profile reads along its path: a raster profile in `rustgis-analysis` and a
+/// layout's section profile in `rustgis-map` (the `profile.*` commands) both take this one.
+pub const MAX_PROFILE_SAMPLES: usize = 10_000;
 /// The fewest samples [`max_samples`] allows: 120 million (480 MB) on the desktop, and
 /// [`BROWSER_SAMPLES`] (its limit) in the browser. A phone takes the browser's ([`samples_floor`]).
 #[cfg(not(target_arch = "wasm32"))]

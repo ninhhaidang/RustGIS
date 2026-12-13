@@ -61,6 +61,16 @@ impl Body {
         if self.inv_f > 0.0 { self.a * (1.0 - 1.0 / self.inv_f) } else { self.a }
     }
 
+    /// First eccentricity squared, `f(2 − f)`: 0 for a sphere.
+    pub fn e2(&self) -> f64 {
+        if self.inv_f > 0.0 {
+            let f = 1.0 / self.inv_f;
+            f * (2.0 - f)
+        } else {
+            0.0
+        }
+    }
+
     /// Mean radius `(2a + b) / 3`, metres.
     pub fn mean_radius_m(&self) -> f64 {
         (2.0 * self.a + self.b()) / 3.0
@@ -102,6 +112,9 @@ mod tests {
         let mars = Body::get("mars");
         assert!((mars.mean_radius_m() - 3_389_526.7).abs() < 0.1, "{}", mars.mean_radius_m());
         assert!((mars.area(1.0) - mars.ratio().powi(2)).abs() < 1e-12);
+        // WGS 84's first eccentricity squared, and none for a sphere.
+        assert!((EARTH.e2() - 0.006_694_379_990_141_317).abs() < 1e-17, "{}", EARTH.e2());
+        assert_eq!(moon.e2(), 0.0);
         // Every id is distinct and every body is real.
         for (i, b) in BODIES.iter().enumerate() {
             assert!(b.a > 0.0 && b.ratio() > 0.0 && b.ratio().is_finite());

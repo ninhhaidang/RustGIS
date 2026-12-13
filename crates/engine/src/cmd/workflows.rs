@@ -2516,7 +2516,7 @@ fn line_of_sight(s: &mut Session, p: &Value) -> CmdResult {
         if cells >= cap as u64 {
             let apart = prof.last().map_or(0.0, |p| p.0) / prof.len().saturating_sub(1).max(1) as f64;
             Some(format!(
-                "{dem_name}: the line is {cells} cells long, but Line Of Sight reads the ground at no more than {cap} points along it: they are {} m apart, so a ridge narrower than that can be missed",
+                "{dem_name}: the line is {cells} cells long, but Line Of Sight reads the ground at no more than {cap} points along it, one for each {} m of its length, so a ridge narrower than that can be missed",
                 metres_apart(apart)
             ))
         } else {

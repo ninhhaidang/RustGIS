@@ -36,6 +36,7 @@ thread_local! {
 /// The trainings this thread runs take `work` as their limit in place of [`MAX_WORK`] until it is
 /// dropped: for tests of what the limit does, which needn't do that much work to reach it.
 #[cfg(any(test, feature = "testing"))]
+#[must_use = "the limit holds only while this guard is kept"]
 pub struct WorkLimit(Option<f64>);
 
 #[cfg(any(test, feature = "testing"))]

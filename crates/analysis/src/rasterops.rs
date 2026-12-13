@@ -479,7 +479,8 @@ pub enum Undefined {
     AtMost(usize, f64),
     /// The band (from 1, as in the expression) is at or above the limit.
     AtLeast(usize, f64),
-    /// The two bands (from 1, as in the expression) add up to exactly the value.
+    /// The two bands (from 1, as in the expression) add up to the value, within the rounding of
+    /// their stored 32-bit values: 0.1 and -0.6 as stored add to -0.5000000224, not -0.5.
     SumIs(usize, usize, f64),
 }
 
@@ -489,7 +490,12 @@ impl Undefined {
         match self {
             Undefined::AtMost(b, limit) => band(b).is_some_and(|v| v <= limit),
             Undefined::AtLeast(b, limit) => band(b).is_some_and(|v| v >= limit),
-            Undefined::SumIs(a, b, sum) => band(a).zip(band(b)).is_some_and(|(x, y)| x + y == sum),
+            Undefined::SumIs(a, b, sum) => band(a).zip(band(b)).is_some_and(|(x, y)| {
+                // Each stored value is within half an f32 step of the one meant, so their sum is
+                // within a step of the larger of them.
+                let rounding = f64::from(f32::EPSILON) * x.abs().max(y.abs()).max(sum.abs());
+                (x + y - sum).abs() <= rounding
+            }),
         }
     }
 }
@@ -678,8 +684,8 @@ fn dist_m(a: Coord, b: Coord) -> f64 {
     rustgis_geom::haversine_m(a, b)
 }
 
-/// The most points a [`profile`] reads along its path.
-pub const MAX_PROFILE_SAMPLES: usize = 10_000;
+/// The most points a [`profile`] reads along its path, as a layout's section profile.
+pub use rustgis_data::raster::MAX_PROFILE_SAMPLES;
 
 /// How many cells long a straight line from `a` to `b` (longitude/latitude) is on the raster's
 /// grid: the larger of its column and row offsets, rounded up, as a viewshed's ray steps a cell at
@@ -1404,11 +1410,18 @@ fn idw_on(
             crate::parallel::UNCAPPED_HINT
         ));
     }
-    let every = every_point.then(|| IdwColumns::new(points));
-    let index = (!every_point).then(|| crate::knn::KnnIndex::build_with_budget(points, budget)).transpose()?;
+    // Every point weighed at each cell, or the nearest `k` found through an index.
+    let (every, index) = if every_point {
+        (Some(IdwColumns::new(points)), None)
+    } else {
+        (None, Some(crate::knn::KnnIndex::build_with_budget(points, budget)?))
+    };
     let mut data = new_band(w, h, NODATA)?;
     crate::control::begin(h);
     let past = std::sync::atomic::AtomicUsize::new(0);
+    // Neighbours the index named that `points` doesn't hold: none, as it was built on them, but
+    // one would make the result wrong, so it fails the run rather than weighing a stand-in.
+    let unfound = std::sync::atomic::AtomicUsize::new(0);
     let stored = |v: f64| stored_counting(v, &past);
     crate::parallel::for_each_row(
         data.chunks_mut(w),
@@ -1441,28 +1454,40 @@ fn idw_on(
             }
             for (col, o) in out.iter_mut().enumerate() {
                 let c = Coord::new(x(col), y);
-                if let Some(every) = &every {
-                    if pace.stop(points.len()) {
+                let index = match (&every, &index) {
+                    (Some(every), _) => {
+                        if pace.stop(points.len()) {
+                            return;
+                        }
+                        *o = stored(every.by_nearest(c, kx, power));
+                        continue;
+                    }
+                    (None, Some(index)) => index,
+                    (None, None) => {
+                        unfound.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         return;
                     }
-                    *o = stored(every.by_nearest(c, kx, power));
-                    continue;
-                }
-                let Some(index) = &index else { continue };
+                };
                 let visited = index.nearest(c, kx, k, near);
                 if pace.stop(visited.saturating_add(k)) {
                     return;
                 }
                 // `near` is sorted by `(d2, index)`, so `near[0]` is the nearest point.
                 let nearest_d = near.first().map_or(f64::INFINITY, |cand| if squared { cand.d2 } else { cand.d2.sqrt() });
+                let value_of = |cand: &crate::knn::Candidate| {
+                    points.get(cand.index).map(|(_, v)| *v).unwrap_or_else(|| {
+                        unfound.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        f64::NAN
+                    })
+                };
                 let v = if nearest_d < exact {
-                    near.first().and_then(|cand| points.get(cand.index)).map_or(f64::NAN, |(_, v)| *v)
+                    near.first().map_or(f64::NAN, value_of)
                 } else {
                     // Weights relative to the nearest point's: the same ratios as 1/dᵖ, without
                     // overflowing for a high power.
                     let (num, den) = near.iter().fold((0.0, 0.0), |(n, d), cand| {
                         let dist = if squared { cand.d2 } else { cand.d2.sqrt() };
-                        let val = points.get(cand.index).map_or(0.0, |(_, v)| *v);
+                        let val = value_of(cand);
                         let wgt = if squared { nearest_d / dist } else { (nearest_d / dist).powf(power) };
                         (n + wgt * val, d + wgt)
                     });
@@ -1472,6 +1497,9 @@ fn idw_on(
             }
         },
     )?;
+    if let n @ 1.. = unfound.into_inner() {
+        return Err(format!("IDW: {n} nearest-point lookups found no point; nothing was made"));
+    }
     let gt = GeoTransform { origin_x: extent.min_x, origin_y: extent.max_y, pixel_width: cell, pixel_height: -cell };
     let mut r = Raster::new(name, w as u32, h as u32, vec![data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
         .map_err(|e| e.to_string())?;
@@ -5010,6 +5038,14 @@ mod tests {
         // Any of several conditions: 1 + 0.5 is the sum, and band 1 is 3.5 or more in the last cell.
         let either = [Undefined::SumIs(1, 2, 1.5), Undefined::AtLeast(1, 3.5)];
         assert_eq!(band_math_guarded(&r, "b1 + b2", &either).unwrap(), (vec![NODATA, 2.0, 2.0, NODATA], 0, 2));
+        // A sum met only within the rounding of the stored values counts too (0.1 and -0.6 add to
+        // -0.5000000224 as stored); one a little further off doesn't.
+        let near = vec![0.1, 0.1, 0.1];
+        let other = vec![-0.6, -0.6001, -0.4];
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("s", 3, 1, vec![near, other], gt, Crs::LonLat, Some(NODATA as f64), ColorHint::Gray, "Float32").unwrap();
+        let (cells, _, skipped) = band_math_guarded(&r, "b1", &[Undefined::SumIs(1, 2, -0.5)]).unwrap();
+        assert_eq!((cells, skipped), (vec![NODATA, 0.1, 0.1], 1));
     }
 
     #[test]

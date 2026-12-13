@@ -1967,7 +1967,9 @@ out from its sun alone, so it is close to the drawn one, not equal; with dynamic
 the map stretches the pixels in view, while the histogram reads the whole raster): drag a point to move it,
 double-click to add one, right-click a point to remove it. **Channel** picks the composite (**All**,
 every colour channel) or **Red**, **Green** or **Blue** alone; each channel's own curve applies
-first, then the composite. **Reset** puts the channel back to a straight line, **Reset All** every
+first, then the composite. **All** plots each colour's brightness (its luma), while **Red**,
+**Green** and **Blue** plot the values their own curves take: a pure red shows at 76 under **All**,
+though the composite curve takes its red at 255 and its green and blue at 0. **Reset** puts the channel back to a straight line, **Reset All** every
 channel.
 
 The points are joined by a monotone cubic (Fritsch and Carlson, 1980), so between two points the

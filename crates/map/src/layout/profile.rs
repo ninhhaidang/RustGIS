@@ -114,8 +114,9 @@ pub const PROFILE_FILL: Rgba = Rgba::rgb(0xD8, 0xC8, 0xA8);
 /// The longest title and unit (characters), and the highest band a profile names.
 pub const MAX_PROFILE_TEXT: usize = 100;
 pub const MAX_PROFILE_BAND: u32 = 65_535;
-/// The most samples a profile reads along its section, as the `profile.*` commands.
-pub const MAX_PROFILE_SAMPLES: usize = 10_000;
+/// The most samples a profile reads along its section, as the `profile.*` commands and a raster
+/// profile in `rustgis-analysis`.
+pub use rustgis_data::raster::MAX_PROFILE_SAMPLES;
 
 fn first_band() -> u32 {
     1

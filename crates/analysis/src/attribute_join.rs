@@ -211,10 +211,39 @@ pub struct NearMiss {
 }
 
 /// Whether a note must not show `c` as written: control characters (including line and paragraph
-/// separators) and bidi controls, which would split the line or reorder the text around the key.
+/// separators) and bidi controls, which would split the line or reorder the text around the key,
+/// and invisible format characters (zero-width spaces and joiners, the word joiner, the byte order
+/// mark, the soft hyphen), which would make a key print like another it doesn't match.
 fn is_unsafe_in_note(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{061c}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{00ad}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200d}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{feff}'
+        )
+}
+
+/// The most characters of a key a report keeps to show, so a pathological key (megabytes of
+/// spaces, say) isn't copied whole into its samples and notes.
+pub const SAMPLE_KEY_CHARS: usize = 200;
+
+/// `key` as a report keeps it: whole up to [`SAMPLE_KEY_CHARS`], otherwise its start and how
+/// long it is.
+fn sample_key(key: &str) -> String {
+    match key.char_indices().nth(SAMPLE_KEY_CHARS) {
+        Some((cut, _)) => format!("{}… ({} characters)", key.get(..cut).unwrap_or_default(), key.chars().count()),
+        None => key.to_string(),
+    }
 }
 
 /// A key as a note shows it: quoted, or `(empty)` for a null or empty key. Quotes, backslashes,
@@ -347,10 +376,14 @@ fn written(v: &Value) -> String {
     JoinKey::from_value(v).map(|k| k.display()).unwrap_or_default()
 }
 
-/// A key value as a note lists it: the text itself, a number written out, "" for no key.
+/// A key value as a note lists it: the text itself (cut by [`sample_key`] past
+/// [`SAMPLE_KEY_CHARS`]), a number written out, "" for no key.
 fn key_label(v: &Value) -> String {
+    if let Value::Text(text) = v {
+        return sample_key(text);
+    }
     match JoinKey::from_value(v) {
-        Some(JoinKey::Text(s)) => s,
+        Some(JoinKey::Text(s)) => sample_key(&s),
         Some(other) => other.display(),
         None => String::new(),
     }
@@ -688,8 +721,8 @@ pub(crate) fn join_field_prepared(
                     near_misses += 1;
                     if near_miss_pairs.len() < KEY_LIST_CAP {
                         near_miss_pairs.push(NearMiss {
-                            join_key: text.clone(),
-                            target_key: target_key.clone(),
+                            join_key: sample_key(text),
+                            target_key: sample_key(target_key),
                             reason: loose_reason(text, target_key),
                         });
                     }
@@ -1789,6 +1822,23 @@ mod tests {
             assert_eq!(quoted(&format!("a{c}b")), format!("'a{shown}b'"));
         }
         assert!(quoted("a\u{2067}\u{2028}b").is_ascii());
+        // Invisible format characters show, so 'Delta' with a zero-width space doesn't read as 'Delta'.
+        for (c, shown) in [('\u{200b}', "\\u{200b}"), ('\u{2060}', "\\u{2060}"), ('\u{feff}', "\\u{feff}"), ('\u{ad}', "\\u{ad}")] {
+            assert_eq!(quoted(&format!("Delta{c}")), format!("'Delta{shown}'"));
+        }
+        // Accents written as two characters are text, not format characters.
+        assert_eq!(quoted("e\u{301}"), "'e\u{301}'");
+    }
+
+    /// A long key is kept as its start and its length; a short one whole.
+    #[test]
+    fn sample_keys_are_bounded() {
+        let long = format!("{}A", " ".repeat(1 << 20));
+        let kept = key_label(&Value::Text(long));
+        assert!(kept.ends_with(&format!("… ({} characters)", (1 << 20) + 1)), "{}", kept.len());
+        assert!(kept.chars().count() < SAMPLE_KEY_CHARS + 40);
+        assert_eq!(key_label(&Value::Text("Delta".into())), "Delta");
+        assert_eq!(sample_key(&"é".repeat(SAMPLE_KEY_CHARS)), "é".repeat(SAMPLE_KEY_CHARS));
     }
 
     #[test]

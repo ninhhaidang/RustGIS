@@ -533,7 +533,7 @@ fn staging_note(crs: Crs, e: &Extent, tf: &Transformer) -> Option<Note> {
             "{said}; the zone's scale where the data reach farthest from its central meridian couldn't be measured, so a tool that measures on the plane may measure them too large"
         )));
     };
-    let (semi_major, ecc2) = (6_378_137.0, 0.006_694_379_990_14);
+    let (semi_major, ecc2) = (rustgis_geom::body::EARTH.a, rustgis_geom::body::EARTH.e2());
     let along = semi_major / (1.0 - ecc2 * lat.to_radians().sin().powi(2)).sqrt() * lat.to_radians().cos() * (2.0 * step).to_radians();
     let k = (b.x - a.x).hypot(b.y - a.y) / along;
     if k - 1.0 <= STAGING_SCALE_WARN {
@@ -672,7 +672,7 @@ pub fn arg_text(v: &Value) -> String {
 /// Whether [`stage`] writes layer `ds`, given as `data`, as a table (CSV, in longitude/latitude)
 /// rather than as features in the working system.
 fn as_table(ds: &Dataset, data: Data) -> bool {
-    data == Data::Table || (ds.features.rows().all(|f| f.geometry().is_none()) && data != Data::Vector)
+    data == Data::Table || (data != Data::Vector && ds.features.rows().all(|f| f.geometry().is_none()))
 }
 
 /// Stages one input (a layer by name, or a file path) for `job`.

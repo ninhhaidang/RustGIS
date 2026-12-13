@@ -140,6 +140,22 @@ fn ascii_grid_file_with_explicit_wkt_reports_datum_loss_but_clean_wkt_does_not()
     }
 }
 
+/// The same read ahead and landed, as the desktop runs a local file.
+#[test]
+fn ascii_grid_file_read_ahead_with_explicit_wkt_reports_datum_loss_but_clean_wkt_does_not() {
+    let grid = GRID.replace("500000", "0").replace("4500000", "0");
+    for (i, (wkt, count)) in DATUM_CASES.into_iter().enumerate() {
+        let file = GridFile::new(&format!("ahead-datum-{i}"), &grid);
+        let mut s = Session::new(Project::default());
+        let p = json!({"path": file.0, "crs": wkt});
+        let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap();
+        assert!(ahead.reads());
+        let read = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+        crate::cmd::reads::read_land(&mut s, read).unwrap();
+        datum_said(&s, count);
+    }
+}
+
 #[test]
 fn ascii_grid_uploaded_bytes_are_read_ahead_with_their_crs() {
     use base64::Engine;

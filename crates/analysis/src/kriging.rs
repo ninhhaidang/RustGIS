@@ -116,9 +116,13 @@ impl Default for KrigingBuffers {
 }
 
 impl KrigingBuffers {
+    /// The largest system solved: 32 neighbours and the Lagrange multiplier.
+    const MAX_M: usize = 33;
+    /// What one holds on the heap: the `MAX_M` × `MAX_M` matrix and two vectors of `MAX_M`.
+    pub const HEAP_BYTES: usize = (Self::MAX_M * Self::MAX_M + 2 * Self::MAX_M) * std::mem::size_of::<f64>();
+
     pub fn new() -> Self {
-        const MAX_M: usize = 33;
-        Self { a_mat: vec![0.0; MAX_M * MAX_M], b_vec: vec![0.0; MAX_M], solution: vec![0.0; MAX_M] }
+        Self { a_mat: vec![0.0; Self::MAX_M * Self::MAX_M], b_vec: vec![0.0; Self::MAX_M], solution: vec![0.0; Self::MAX_M] }
     }
 }
 
@@ -367,7 +371,7 @@ fn kriging_on(
     let index_bytes = crate::knn::index_bytes(points.len()).saturating_add(finite.retained_bytes());
     let per_thread_scratch = k
         .saturating_mul(std::mem::size_of::<crate::knn::Candidate>().saturating_add(std::mem::size_of::<(f64, f64, Coord)>()))
-        .saturating_add(std::mem::size_of::<KrigingBuffers>() + 33 * 35 * std::mem::size_of::<f64>());
+        .saturating_add(std::mem::size_of::<KrigingBuffers>() + KrigingBuffers::HEAP_BYTES);
     let budget = crate::parallel::scratch_budget();
     if index_bytes.saturating_add(per_thread_scratch) > budget {
         return Err(format!(
@@ -401,6 +405,9 @@ fn kriging_on(
     let (mut pred_data, mut var_data) = (crate::rasterops::new_band(w, h, NODATA)?, crate::rasterops::new_band(w, h, NODATA)?);
     let rows = pred_data.chunks_mut(w).zip(var_data.chunks_mut(w));
     let (past_pred, past_var) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    // Neighbours the index named that `points` doesn't hold: none, as it was built on them, but
+    // one would leave a cell short of a neighbour, so it fails the run.
+    let unfound = std::sync::atomic::AtomicUsize::new(0);
     crate::control::begin(h);
     crate::parallel::for_each_row(
         rows,
@@ -417,7 +424,13 @@ fn kriging_on(
                     return;
                 }
                 near.clear();
-                near.extend(candidates.iter().filter_map(|cand| points.get(cand.index).map(|(p, v)| (cand.d2.sqrt(), *v, *p))));
+                near.extend(candidates.iter().filter_map(|cand| {
+                    let found = points.get(cand.index).map(|(p, v)| (cand.d2.sqrt(), *v, *p));
+                    if found.is_none() {
+                        unfound.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    found
+                }));
 
                 let (val, var_est) = ordinary_kriging_point(c, near, params, kx, buffers);
                 // Each band counted on its own, so its note says which output lost the values.
@@ -426,6 +439,9 @@ fn kriging_on(
             }
         },
     )?;
+    if let n @ 1.. = unfound.into_inner() {
+        return Err(format!("Kriging: {n} nearest-point lookups found no point; nothing was made"));
+    }
 
     let gt = GeoTransform { origin_x: extent.min_x, origin_y: extent.max_y, pixel_width: cell, pixel_height: -cell };
     let mut r = Raster::new(name, w as u32, h as u32, vec![pred_data, var_data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")

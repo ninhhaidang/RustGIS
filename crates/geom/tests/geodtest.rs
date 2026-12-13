@@ -32,7 +32,7 @@ fn geodesics() -> Vec<Geodesic> {
         .collect()
 }
 
-/// The difference between two azimuths or longitudes, in degrees, across ±180°.
+/// The difference between two azimuths, in degrees, across ±180°.
 fn angle_off(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(360.0);
     d.min(360.0 - d)
