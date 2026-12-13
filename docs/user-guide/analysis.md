@@ -659,10 +659,15 @@ features a layer's definition query keeps (with the selection cut to them): a Cl
 filtered to one country uses that country, and a Buffer of a filtered layer buffers the features
 the filter keeps. Tools go by the definition query alone: the time slider's window and display
 filters, which follow the map's time and scale, don't change what a tool reads. A feature tool
-refuses a layer whose definition query hides every feature it would read. Selection tools instead
-replace the input's selection with features the map draws, leaving out the ones its definition
-query, time window or display filters hide and saying how many (none, if they hide every match);
-Select Layer By Location honours the selecting layer's selection. Summarize Within counts the
+refuses a layer whose definition query hides every feature it would read. Selection tools apply their matching drawn features to the input's selection, leaving out the ones its definition
+query, time window or display filters hide and saying how many (none, if they hide every match).
+**Select Layer By Location** (`selectByLocation`) honours the selecting layer's selection, takes a
+`relationship` (**Intersects** by default, **Contains**, **Within**, **Have their center in**, or
+**Within a distance**, using the same predicates and ground/projected distance as Spatial Join),
+an optional `invert` (`"No"` or `"Yes"`), and a `mode` (**new** by default, **add**, **remove**,
+or **subset**, as in `select.byAttributes`; the notice and `selected` count report the resulting
+selection, which, as with `select.byAttributes`, keeps and counts a feature selected before the
+layer's definition query hid it under add and remove, and drops it under subset). Summarize Within counts the
 selected points against **all** input polygons, and Calculate Geometry Attributes updates **all**
 rows, including the ones a definition query hides: the run says how many. For tools that create a map layer, `output` is the layer name; `vectorToPmtiles`
 uses it as a file destination.
@@ -691,13 +696,14 @@ batches, in input order. Many small buffers can therefore exceed 2,000,000 verti
 Dissolve All retains the shared 2,000,000-vertex limit before union and checks the dissolved
 result too. Multipoint discs count before their union even when they overlap; for Dissolve All
 their charges also accumulate across features.
-Distance-based Select Layer By Location uses the same per-selector complexity limit and
+Distance-based Select Layer By Location (**Intersects** with a positive `distance`) uses the same per-selector complexity limit and
 memory budget for retained selector geometries, row capacity and a conservative spatial-index
 storage allowance. With more than 16 distance selectors, selection stops with an error after
 50,000,000 actual candidate checks across all target features, on both the grid and fallback
 paths. Early matches stop their scan, so large input counts alone do not refuse a request.
-Smaller selector sets keep their bounded-width linear scan. Selection at zero distance keeps
-its existing behavior without these buffer limits. An excessive request fails with an error, never partial output; select fewer features
+Smaller selector sets keep their bounded-width linear scan. Selection at zero distance, and
+**Within a distance** (which measures nearest-point distance on the WGS 84 ellipsoid, or flat in a
+projected system, as Spatial Join does), run without these buffer limits. An excessive request fails with an error, never partial output; select fewer features
 or split complex features. These budgets cover retained results, not total process memory:
 the input layers, temporary geometry on active workers and polygon-overlay scratch are additional.
 **Calculate Geometry Attributes** measures polygon areas and perimeters, and line lengths,

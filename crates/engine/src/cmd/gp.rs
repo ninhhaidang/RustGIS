@@ -4809,10 +4809,17 @@ fn apply_with(
             json!({"layer": id})
         }
         Output::Selection { layer, rows } => {
-            let id = s.map().layer_by_name(&layer).map(|l| l.id).ok_or("the input layer disappeared")?;
-            let n = rows.len();
-            super::select::set(s, id, rows, super::select::Mode::New);
-            json!({"selected": n})
+            let layer_id = s.map().layer_by_name(&layer).map(|l| l.id).ok_or("the input layer disappeared")?;
+            let sel_mode = if id == "selectByLocation" { super::select::mode(&params) } else { super::select::Mode::New };
+            super::select::set(s, layer_id, rows, sel_mode);
+            let selected = s.map().layer(layer_id).map_or(0, |l| l.selection.len());
+            if id == "selectByLocation"
+                && let Some(first) = result.messages.first_mut()
+                && first.starts_with("Selected ")
+            {
+                *first = format!("Selected {selected} features in {layer}");
+            }
+            json!({"selected": selected})
         }
         Output::Update { layer, dataset } => {
             let l = s.map_mut().layers.iter_mut().find(|l| l.name.eq_ignore_ascii_case(&layer)).ok_or("the input layer disappeared")?;
@@ -9157,6 +9164,127 @@ mod raster_input_tests {
             let refused = s.run("gp.run", &json!({"tool": tool, "params": params})).unwrap_err();
             assert_eq!(refused, format!("'{raster}' is a raster layer, and '{key}' doesn't take rasters"), "{tool} {params}");
             assert_eq!(s.map().layers.len(), layers, "{tool} {params} added a layer");
+        }
+    }
+
+    #[test]
+    fn select_by_location_modes_relationships_and_counts() {
+        use rustgis_data::{Field, FieldType, Geometry, GeometryType, Value as Cell};
+        use rustgis_geom::Coord;
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            Geometry::Polygon(vec![vec![vec![
+                Coord::new(x0, y0),
+                Coord::new(x1, y0),
+                Coord::new(x1, y1),
+                Coord::new(x0, y1),
+                Coord::new(x0, y0),
+            ]]])
+        };
+        let mut s = Session::new(crate::Project::default());
+        let mut pts = Dataset::new("pts", GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
+        // 0: (0.5, 0.5) in west; 1: (1.5, 0.5) in both; 2: (2.5, 0.5) in east; 3: (5.0, 5.0) outside both.
+        for (i, (x, y)) in [(0.5, 0.5), (1.5, 0.5), (2.5, 0.5), (5.0, 5.0)].into_iter().enumerate() {
+            pts.push(Some(Geometry::Point(Coord::new(x, y))), vec![Cell::Int(i as i64 + 1)]);
+        }
+        let mut west = Dataset::new("west", GeometryType::Polygon, vec![]);
+        west.push(Some(rect(0.0, 0.0, 2.0, 1.0)), vec![]);
+        let mut east = Dataset::new("east", GeometryType::Polygon, vec![]);
+        east.push(Some(rect(1.0, 0.0, 3.0, 1.0)), vec![]);
+        let mut other = Dataset::new("other", GeometryType::Point, vec![]);
+        other.push(Some(Geometry::Point(Coord::new(9.0, 9.0))), vec![]);
+
+        let pts_id = s.map_mut().add_dataset(pts);
+        s.map_mut().add_dataset(west);
+        s.map_mut().add_dataset(east);
+        let other_id = s.map_mut().add_dataset(other);
+
+        let run_loc = |s: &mut Session, params: Value| -> (Value, Vec<String>) {
+            let mark = s.notice_mark();
+            let out = s.run("gp.run", &json!({"tool": "selectByLocation", "params": params})).unwrap();
+            let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+            (out, said)
+        };
+        let sel = |s: &Session, id: u32| s.map().layer(id).unwrap().selection.clone();
+
+        // Default (no mode, no relationship): behaves as Intersects + new, clearing other layers.
+        super::super::select::set(&mut s, other_id, vec![0], super::super::select::Mode::New);
+        let (out, said) = run_loc(&mut s, json!({"input": "pts", "select": "west"}));
+        assert_eq!(out, json!({"selected": 2}));
+        assert_eq!(said, vec!["Selected 2 features in pts"]);
+        assert_eq!(sel(&s, pts_id), vec![0, 1]);
+        assert!(sel(&s, other_id).is_empty(), "new mode clears other layers' selections");
+
+        // Add: appends row 2 without clearing other layers' selections; reports resulting count (3).
+        super::super::select::set(&mut s, other_id, vec![0], super::super::select::Mode::Add);
+        let (out, said) = run_loc(&mut s, json!({"input": "pts", "select": "east", "relationship": "within", "mode": "add"}));
+        assert_eq!(out, json!({"selected": 3}));
+        assert_eq!(said, vec!["Selected 3 features in pts"]);
+        assert_eq!(sel(&s, pts_id), vec![0, 1, 2]);
+        assert_eq!(sel(&s, other_id), vec![0], "add preserves other layers' selections");
+
+        // Remove: drops rows 0 and 1, leaving row 2; reports resulting count (1).
+        let (out, said) = run_loc(&mut s, json!({"input": "pts", "select": "west", "relationship": "Within", "mode": "remove"}));
+        assert_eq!(out, json!({"selected": 1}));
+        assert_eq!(said, vec!["Selected 1 features in pts"]);
+        assert_eq!(sel(&s, pts_id), vec![2]);
+        assert_eq!(sel(&s, other_id), vec![0]);
+
+        // Add row 0 back (via Within a distance), then Subset against east keeps only row 2.
+        let (out, _) = run_loc(
+            &mut s,
+            json!({"input": "pts", "select": "west", "relationship": "Within a distance", "distance": 0, "units": "Meters", "mode": "add"}),
+        );
+        assert_eq!(out, json!({"selected": 3}));
+        assert_eq!(sel(&s, pts_id), vec![0, 1, 2]);
+        let (out, said) = run_loc(&mut s, json!({"input": "pts", "select": "east", "mode": "subset"}));
+        assert_eq!(out, json!({"selected": 2}));
+        assert_eq!(said, vec!["Selected 2 features in pts"]);
+        assert_eq!(sel(&s, pts_id), vec![1, 2]);
+        assert_eq!(sel(&s, other_id), vec![0]);
+
+        // Undo restores the prior selection; Redo reapplies Subset.
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(sel(&s, pts_id), vec![0, 1, 2]);
+        s.run("edit.redo", &json!({})).unwrap();
+        assert_eq!(sel(&s, pts_id), vec![1, 2]);
+
+        // Explicit "new" replaces the selection and clears other layers.
+        let (out, said) = run_loc(&mut s, json!({"input": "pts", "select": "west", "mode": "new"}));
+        assert_eq!(out, json!({"selected": 2}));
+        assert_eq!(said, vec!["Selected 2 features in pts"]);
+        assert_eq!(sel(&s, pts_id), vec![0, 1]);
+        assert!(sel(&s, other_id).is_empty());
+
+        // Bad mode or relationship is refused and leaves the existing selection intact.
+        let bad_mode =
+            s.run("gp.run", &json!({"tool": "selectByLocation", "params": {"input": "pts", "select": "west", "mode": "xor"}})).unwrap_err();
+        assert!(bad_mode.contains("new") && bad_mode.contains("subset"), "{bad_mode}");
+        let bad_rel = s
+            .run("gp.run", &json!({"tool": "selectByLocation", "params": {"input": "pts", "select": "west", "relationship": "bogus"}}))
+            .unwrap_err();
+        assert!(bad_rel.contains("Intersects") && bad_rel.contains("Within a distance"), "{bad_rel}");
+        assert_eq!(sel(&s, pts_id), vec![0, 1]);
+
+        // Definition query: previously selected hidden row stays on add/remove, drops on subset.
+        s.run("layer.definitionQuery", &json!({"layer": "pts", "where": "id >= 2"})).unwrap();
+        let (out, _) = run_loc(&mut s, json!({"input": "pts", "select": "east", "mode": "add"}));
+        assert_eq!(out, json!({"selected": 3}));
+        assert_eq!(sel(&s, pts_id), vec![0, 1, 2]);
+        let (out, _) = run_loc(&mut s, json!({"input": "pts", "select": "east", "mode": "subset"}));
+        assert_eq!(out, json!({"selected": 2}));
+        assert_eq!(sel(&s, pts_id), vec![1, 2]);
+
+        // Background execution (tool_start -> tool_complete -> gp.finish) honours mode too.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            s.run("layer.definitionQuery", &json!({"layer": "pts", "where": ""})).unwrap();
+            let job = tool_start(&mut s, "selectByLocation", &json!({"input": "pts", "select": "west", "mode": "remove"})).unwrap();
+            let pending_id = job.id;
+            let done = job.run(&rustgis_analysis::control::Control::new());
+            tool_complete(&mut s, pending_id, done).unwrap();
+            let out = s.run("gp.finish", &json!({"id": pending_id})).unwrap();
+            assert_eq!(out, json!({"selected": 1}));
+            assert_eq!(sel(&s, pts_id), vec![2]);
         }
     }
 }

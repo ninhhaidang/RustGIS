@@ -32,6 +32,10 @@ const UNITS: &[&str] = &["Kilometers", "Meters", "Miles", "Feet"];
 const KRIGING_MODELS: &[&str] = &["Spherical", "Exponential", "Gaussian"];
 const MATCH_OPTIONS: &[&str] =
     &["Intersects", "Contains", "Within", "Have their center in", "Largest overlap", "Closest", "Within a distance"];
+/// The spatial relationships Select Layer By Location accepts, sharing Spatial Join's names.
+const SELECT_RELATIONSHIPS: &[&str] = &["Intersects", "Contains", "Within", "Have their center in", "Within a distance"];
+/// The selection modes Select Layer By Location accepts, sharing `select.byAttributes`'s names.
+const SELECTION_MODES: &[&str] = &["new", "add", "remove", "subset"];
 /// The match options that measure a distance, for which `distance`, `units` and `distanceField` apply.
 const DISTANCE_MATCHES: &[&str] = &["Closest", "Within a distance"];
 const JOIN_OPERATIONS: &[&str] = &["Join one to one", "Join one to many"];
@@ -670,20 +674,36 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "selectByLocation",
         name: "Select Layer By Location",
         toolbox: "Data Management › Layers and Table Views",
-        summary: "Selects features that intersect features in another layer.",
+        summary: "Selects features by their spatial relationship to features in another layer.",
         params: &[
             P { name: "input", label: "Input Features", kind: K::Layer, required: true, default: "", help: "" },
             P { name: "select", label: "Selecting Features", kind: K::Layer, required: true, default: "", help: "" },
+            P {
+                name: "relationship",
+                label: "Relationship",
+                kind: K::Choice(SELECT_RELATIONSHIPS),
+                required: false,
+                default: "\"Intersects\"",
+                help: "The spatial relationship between input and selecting features. Have their center in uses the point Feature To Point gives; Within a distance selects features within the search distance.",
+            },
             P {
                 name: "distance",
                 label: "Search Distance",
                 kind: K::Number,
                 required: false,
-                default: "0",
-                help: "Measured on the ground, or flat for a layer in a projected system.",
+                default: "",
+                help: "Within a distance: required. Intersects: optional buffer distance (0 when empty). Measured on the ground, or flat for a layer in a projected system.",
             },
             P { name: "units", label: "Units", kind: K::Choice(UNITS), required: false, default: "\"Kilometers\"", help: "" },
             P { name: "invert", label: "Invert", kind: K::Choice(&["No", "Yes"]), required: false, default: "\"No\"", help: "" },
+            P {
+                name: "mode",
+                label: "Selection Type",
+                kind: K::Choice(SELECTION_MODES),
+                required: false,
+                default: "\"new\"",
+                help: "How matching features combine with the layer's current selection: new replaces it, add appends to it, remove takes them out, subset keeps only selected features that match.",
+            },
         ],
         run: select_by_location,
     },
@@ -6096,88 +6116,195 @@ fn select_by_location_with_limits(inp: &dyn Inputs, p: &Json, limit: usize, byte
     select_by_location_with_work_limit(inp, p, limit, bytes, MAX_SELECTOR_CHECKS)
 }
 
+/// Parses Select Layer By Location's `relationship` parameter (empty/absent means Intersects).
+fn parse_select_relationship(raw: &str) -> Result<JoinMatch, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(JoinMatch::Intersects);
+    }
+    if let Some(m) = JoinMatch::try_parse(trimmed)
+        && matches!(m, JoinMatch::Intersects | JoinMatch::Contains | JoinMatch::Within | JoinMatch::CentreIn | JoinMatch::WithinDistance)
+    {
+        return Ok(m);
+    }
+    Err(format!("Relationship must be one of {} (not '{raw}')", SELECT_RELATIONSHIPS.join(", ")))
+}
+
+/// Validates Select Layer By Location's `mode` parameter (empty/absent means `new`).
+fn validate_select_mode(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || SELECTION_MODES.iter().any(|m| m.eq_ignore_ascii_case(trimmed)) {
+        return Ok(());
+    }
+    Err(format!("Selection Type must be one of {} (not '{raw}')", SELECTION_MODES.join(", ")))
+}
+
 /// Injects the large-selector candidate allowance for deterministic work-exhaustion regressions.
 fn select_by_location_with_work_limit(inp: &dyn Inputs, p: &Json, limit: usize, bytes: usize, checks: usize) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
     let sel_ds = input(inp, p, "select")?;
-    let dist = to_metres(num(p, "distance").unwrap_or(0.0).max(0.0), s(p, "units"))?;
-    if dist > 5_000_000.0 {
-        return Err("Distance is too large (limit 5000 km)".into());
-    }
+    let rel = parse_select_relationship(s(p, "relationship"))?;
+    validate_select_mode(s(p, "mode"))?;
+    let given_dist = p.get("distance").filter(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()));
+    let dist = match rel {
+        JoinMatch::Intersects => {
+            // Empty means 0; a value given that isn't a number is refused rather than taken as 0,
+            // which add, remove and subset would then apply.
+            let d = match (given_dist, num(p, "distance")) {
+                (Some(_), None) => return Err("Search Distance must be a number".into()),
+                (_, d) => d.unwrap_or(0.0),
+            };
+            if d < 0.0 {
+                return Err("Search Distance can't be negative".into());
+            }
+            let d = to_metres(d, s(p, "units"))?;
+            if d > 5_000_000.0 {
+                return Err("Distance is too large (limit 5000 km)".into());
+            }
+            d
+        }
+        JoinMatch::WithinDistance => {
+            if given_dist.is_none() {
+                return Err("Within a distance needs a Search Distance".into());
+            }
+            let d = num(p, "distance").ok_or("Search Distance must be a number")?;
+            if d < 0.0 {
+                return Err("Search Distance can't be negative".into());
+            }
+            let d = to_metres(d, s(p, "units"))?;
+            // The Intersects limit: past it (or past what a number holds once in metres) the
+            // search would look at every selecting feature for every input feature.
+            if !d.is_finite() || d > 5_000_000.0 {
+                return Err("Distance is too large (limit 5000 km)".into());
+            }
+            d
+        }
+        JoinMatch::Contains | JoinMatch::Within | JoinMatch::CentreIn => {
+            if given_dist.is_some() {
+                return Err("Search Distance applies only to Intersects and Within a distance".into());
+            }
+            0.0
+        }
+        // `parse_select_relationship` yields only the five selection relationships above.
+        JoinMatch::LargestOverlap | JoinMatch::Closest => 0.0,
+    };
     let chosen = rows(inp, p, "select", sel_ds);
     let picked: Vec<&Geometry> = chosen.iter().filter_map(|r| sel_ds.features.geometry(*r)).collect();
-    // Each selector has its own complexity limit. Retained selectors share a separate byte
-    // budget; zero-distance selection keeps its existing unbuffered behavior.
-    let storage = BufferStorage::new(if dist > 0.0 { bytes } else { usize::MAX });
-    let mut selectors: Vec<Selector> = Vec::new();
-    crate::control::begin(picked.len());
+    let invert = s(p, "invert") == "Yes";
+    let mut hits = Vec::new();
     // Selecting features whose buffers kept edges coarser than their outline allows.
     let coarse = std::sync::atomic::AtomicUsize::new(0);
-    for batch in picked.chunks(BUFFER_BATCH) {
-        let made = crate::parallel::try_map(
-            batch,
-            PARALLEL_FEATURES,
-            || (),
-            |_, _, g| {
-                let b = if dist > 0.0 {
+    if rel == JoinMatch::Intersects && dist > 0.0 {
+        // Each selector has its own complexity limit. Retained selectors share a separate byte
+        // budget; zero-distance selection keeps its existing unbuffered behavior.
+        let storage = BufferStorage::new(bytes);
+        let mut selectors: Vec<Selector> = Vec::new();
+        crate::control::begin(picked.len());
+        for batch in picked.chunks(BUFFER_BATCH) {
+            let made = crate::parallel::try_map(
+                batch,
+                PARALLEL_FEATURES,
+                || (),
+                |_, _, g| {
                     let buffered = geodesic_buffer_with_limit(g, dist, limit)?;
                     coarse.fetch_add(usize::from(buffered.coarse), std::sync::atomic::Ordering::Relaxed);
-                    buffered.geometry
-                } else {
-                    None
-                };
-                let g = b.as_ref().unwrap_or(g);
-                let gg = to_geo(g);
-                if dist > 0.0 {
+                    let g = buffered.geometry.as_ref().unwrap_or(g);
+                    let gg = to_geo(g);
                     storage.charge(selector_heap_bytes(&gg))?;
-                }
-                let ext = merc_extent(&gg);
-                Ok::<_, &'static str>((gg, ext, poles(&g.extent())))
-            },
-        )?;
-        storage.reserve(&mut selectors, made.len())?;
-        selectors.extend(made);
-    }
-    // The index also has an independent one-million-reference construction limit. Charge its
-    // temporary extent array before building and its retained allocations before selection.
-    if dist > 0.0 {
-        storage.charge(selectors.len().saturating_mul(std::mem::size_of::<Extent>()))?;
-    }
-    let index = ExtentIndex::new(selectors.iter().map(|(_, ext, _)| *ext));
-    // The selectors reaching each pole, where they meet whatever else reaches it (#1033).
-    let at_poles = AtPoles::new(selectors.iter().map(|(_, _, at)| *at));
-    if dist > 0.0 {
-        storage.charge(index.storage_bytes().saturating_add(at_poles.storage_bytes()))?;
-    }
-    let invert = s(p, "invert") == "Yes";
-    let bounded_checks = dist > 0.0 && selectors.len() > ExtentIndex::MAX_LINEAR_FEATURES;
-    let mut remaining_checks = checks;
-    let mut hits = Vec::new();
-    crate::control::begin(ds.features.len());
-    for (r, feature) in ds.features.rows().enumerate() {
-        crate::control::check()?;
-        crate::control::reached(r);
-        let Some(g) = feature.geometry() else { continue };
-        let gg = to_geo(g);
-        let ext = merc_extent(&gg);
-        let mut exhausted = false;
-        let hit = at_poles.any(poles(&g.extent()))
-            || index.any_candidate(&ext, |i| {
-                if bounded_checks {
-                    if remaining_checks == 0 {
-                        exhausted = true;
-                        // Stop the candidate traversal; this sentinel is never used as a match.
-                        return true;
-                    }
-                    remaining_checks -= 1;
-                }
-                selectors.get(i).is_some_and(|(s, e, _)| e.intersects(&ext) && s.intersects(&gg))
-            });
-        if exhausted {
-            return Err(format!("Distance selection exceeds its limit of {checks} selector checks; select fewer features or selectors"));
+                    let ext = merc_extent(&gg);
+                    Ok::<_, &'static str>((gg, ext, poles(&g.extent())))
+                },
+            )?;
+            storage.reserve(&mut selectors, made.len())?;
+            selectors.extend(made);
         }
-        if hit != invert {
-            hits.push(r);
+        // The index also has an independent one-million-reference construction limit. Charge its
+        // temporary extent array before building and its retained allocations before selection.
+        storage.charge(selectors.len().saturating_mul(std::mem::size_of::<Extent>()))?;
+        let index = ExtentIndex::new(selectors.iter().map(|(_, ext, _)| *ext));
+        // The selectors reaching each pole, where they meet whatever else reaches it (#1033).
+        let at_poles = AtPoles::new(selectors.iter().map(|(_, _, at)| *at));
+        storage.charge(index.storage_bytes().saturating_add(at_poles.storage_bytes()))?;
+        let bounded_checks = selectors.len() > ExtentIndex::MAX_LINEAR_FEATURES;
+        let mut remaining_checks = checks;
+        crate::control::begin(ds.features.len());
+        for (r, feature) in ds.features.rows().enumerate() {
+            crate::control::check()?;
+            crate::control::reached(r);
+            let Some(g) = feature.geometry() else { continue };
+            let gg = to_geo(g);
+            let ext = merc_extent(&gg);
+            let mut exhausted = false;
+            let hit = at_poles.any(poles(&g.extent()))
+                || index.any_candidate(&ext, |i| {
+                    if bounded_checks {
+                        if remaining_checks == 0 {
+                            exhausted = true;
+                            // Stop the candidate traversal; this sentinel is never used as a match.
+                            return true;
+                        }
+                        remaining_checks -= 1;
+                    }
+                    selectors.get(i).is_some_and(|(s, e, _)| e.intersects(&ext) && s.intersects(&gg))
+                });
+            if exhausted {
+                return Err(format!(
+                    "Distance selection exceeds its limit of {checks} selector checks; select fewer features or selectors"
+                ));
+            }
+            if hit != invert {
+                hits.push(r);
+            }
+        }
+    } else {
+        // Shared predicates with Spatial Join: same plane, pole handling and geodesic distance.
+        crate::control::begin(picked.len());
+        let selectors: Vec<Located<'_>> = crate::parallel::try_map(
+            &picked,
+            PARALLEL_FEATURES,
+            || (),
+            |_, _, &g| Ok::<_, String>(Located { row: 0, ext: g.extent(), geo: to_geo(g), geom: g }),
+        )?;
+        let index = ExtentIndex::new(selectors.iter().map(|s| s.ext));
+        let at_poles = if matches!(rel, JoinMatch::Intersects | JoinMatch::CentreIn) {
+            AtPoles::new(selectors.iter().map(|s| poles(&s.ext)))
+        } else {
+            AtPoles::default()
+        };
+        let nearby = Nearby { feats: &selectors, index: &index };
+        crate::control::begin(ds.features.len());
+        for (r, feature) in ds.features.rows().enumerate() {
+            crate::control::check()?;
+            crate::control::reached(r);
+            let Some(g) = feature.geometry() else { continue };
+            let hit = match rel {
+                JoinMatch::Intersects | JoinMatch::Contains | JoinMatch::Within => {
+                    let t_ext = g.extent();
+                    let t_geo = to_geo(g);
+                    let t_poles = poles(&t_ext);
+                    (rel == JoinMatch::Intersects && at_poles.any(t_poles))
+                        || index.any_candidate(&t_ext, |i| {
+                            selectors.get(i).is_some_and(|j| spatial_match(rel, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, poles(&j.ext)))
+                        })
+                }
+                JoinMatch::CentreIn => interior_point(g).is_some_and(|pt| {
+                    let (p_ext, p_geo) = (pt.extent(), to_geo(&pt));
+                    let p_poles = poles(&p_ext);
+                    at_poles.any(p_poles)
+                        || index.any_candidate(&p_ext, |i| {
+                            selectors.get(i).is_some_and(|j| j.ext.intersects(&p_ext) && j.geo.intersects(&p_geo))
+                        })
+                }),
+                JoinMatch::WithinDistance => {
+                    let t_ext = g.extent();
+                    let t_geo = to_geo(g);
+                    nearby.any_within(g, &t_ext, &t_geo, dist)?
+                }
+                JoinMatch::LargestOverlap | JoinMatch::Closest => false,
+            };
+            if hit != invert {
+                hits.push(r);
+            }
         }
     }
     let n = hits.len();
@@ -8813,6 +8940,11 @@ fn extent_contains(a: &Extent, b: &Extent) -> bool {
 /// CONCATENATE statistic.
 pub fn param_applies(tool: &str, param: &str, value: &dyn Fn(&str) -> String) -> bool {
     match (tool, param) {
+        ("selectByLocation", "distance" | "units") => {
+            let r = value("relationship");
+            let r = r.trim();
+            r.is_empty() || r.eq_ignore_ascii_case("Intersects") || r.eq_ignore_ascii_case("Within a distance")
+        }
         ("spatialJoin", "distance" | "units" | "distanceField") => {
             let m = value("match");
             DISTANCE_MATCHES.iter().any(|d| d.eq_ignore_ascii_case(m.trim()))
@@ -8851,9 +8983,10 @@ enum JoinMatch {
 }
 
 impl JoinMatch {
-    /// A match option by name, in any case (as `param_applies` reads it); Intersects otherwise.
-    fn parse(s: &str) -> Self {
+    /// A match option by name, in any case, or `None` when unknown.
+    fn try_parse(s: &str) -> Option<Self> {
         const NAMED: &[(&str, JoinMatch)] = &[
+            ("Intersects", JoinMatch::Intersects),
             ("Contains", JoinMatch::Contains),
             ("Within", JoinMatch::Within),
             ("Have their center in", JoinMatch::CentreIn),
@@ -8861,7 +8994,31 @@ impl JoinMatch {
             ("Closest", JoinMatch::Closest),
             ("Within a distance", JoinMatch::WithinDistance),
         ];
-        NAMED.iter().find(|(n, _)| n.eq_ignore_ascii_case(s.trim())).map_or(JoinMatch::Intersects, |(_, m)| *m)
+        NAMED.iter().find(|(n, _)| n.eq_ignore_ascii_case(s.trim())).map(|(_, m)| *m)
+    }
+
+    /// A match option by name, in any case (as `param_applies` reads it); Intersects otherwise.
+    fn parse(s: &str) -> Self {
+        Self::try_parse(s).unwrap_or(JoinMatch::Intersects)
+    }
+}
+
+/// Whether two features satisfy a spatial predicate (`Intersects`, `Contains`, or `Within`),
+/// given their extents, plane geometries, and reached poles. Shared by Spatial Join and Select
+/// Layer By Location so both tools agree.
+fn spatial_match(
+    mode: JoinMatch,
+    t_ext: &Extent,
+    t_geo: &geo::Geometry<f64>,
+    t_poles: (bool, bool),
+    j_ext: &Extent,
+    j_geo: &geo::Geometry<f64>,
+    j_poles: (bool, bool),
+) -> bool {
+    match mode {
+        JoinMatch::Contains => extent_contains(t_ext, j_ext) && Contains::contains(t_geo, j_geo),
+        JoinMatch::Within => extent_contains(j_ext, t_ext) && Contains::contains(j_geo, t_geo),
+        _ => meet_at_a_pole(t_poles, j_poles) || (t_ext.intersects(j_ext) && t_geo.intersects(j_geo)),
     }
 }
 
@@ -9274,6 +9431,9 @@ struct Located<'a> {
     geom: &'a Geometry,
 }
 
+/// How many features [`Nearby::any_within`] measures between looks at Cancel.
+const ANY_WITHIN_CHECK_EVERY: usize = 4096;
+
 /// Features to measure ground distances to (Spatial Join's join features, Near's near features),
 /// looked up through an index of their extents. Features are named by their place in `feats`.
 struct Nearby<'a, 'b> {
@@ -9337,6 +9497,37 @@ impl Nearby<'_, '_> {
         let mut near = self.within(t, t_ext, t_geo, reach, false, None, &mut std::collections::HashMap::new());
         near.sort_by(|a, b| a.1.total_cmp(&b.1));
         near
+    }
+
+    /// Whether any feature lies within `reach` metres of a target, stopping at the first match.
+    /// Cancel is looked at every [`ANY_WITHIN_CHECK_EVERY`] features measured, as many may be
+    /// near enough to look at and none near enough to match.
+    fn any_within(&self, t: &Geometry, t_ext: &Extent, t_geo: &geo::Geometry<f64>, reach: f64) -> Result<bool, String> {
+        let mut measured = 0usize;
+        let mut stopped = None;
+        let test = |idx: usize| {
+            let Some(j) = self.feats.get(idx) else { return false };
+            if !crate::join::may_be_within(t_ext, &j.ext, reach) {
+                return false;
+            }
+            measured += 1;
+            if measured.is_multiple_of(ANY_WITHIN_CHECK_EVERY)
+                && let Err(e) = crate::control::check()
+            {
+                // Ends the search; the error, not this answer, is what is returned.
+                stopped = Some(e);
+                return true;
+            }
+            ground_distance(t, t_geo, j.geom, &j.geo).is_some_and(|d| d <= reach * (1.0 + 1e-9) + 1e-6)
+        };
+        let hit = match crate::join::search_box(t_ext, reach) {
+            Some(b) => self.index.any_candidate(&b, test),
+            None => (0..self.feats.len()).any(test),
+        };
+        match stopped {
+            Some(e) => Err(e.into()),
+            None => Ok(hit),
+        }
     }
 
     /// The feature nearest a target, within `limit` metres when there is one, and its distance;
@@ -9770,12 +9961,7 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
                         let t_poles = poles(&t_ext);
                         joins_at_poles.add_to(t_poles, cand_buf);
                         for j in cand_buf.iter().copied().filter_map(at) {
-                            let hit = match mode {
-                                JoinMatch::Contains => extent_contains(&t_ext, &j.ext) && Contains::contains(&t_geo, &j.geo),
-                                JoinMatch::Within => extent_contains(&j.ext, &t_ext) && Contains::contains(&j.geo, &t_geo),
-                                _ => meet_at_a_pole(t_poles, poles(&j.ext)) || (t_ext.intersects(&j.ext) && t_geo.intersects(&j.geo)),
-                            };
-                            if hit {
+                            if spatial_match(mode, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, poles(&j.ext)) {
                                 matches.push((j.row, None));
                             }
                         }
@@ -15730,6 +15916,8 @@ mod tests {
             serde_json::json!({"input": 5, "distance": "x"}),
             serde_json::json!({"input": "polys", "distance": 1e308, "tolerance": -1, "field": "nope", "where": "(((", "clip": "pts"}),
             serde_json::json!({"input": "pts", "polygons": "pts", "points": "polys", "select": "pts", "distance": -5}),
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Within a distance", "distance": 1e308, "mode": "add"}),
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Have their center in", "mode": "subset"}),
             serde_json::json!({"target": "pts", "join": "polys", "match": "Closest", "distance": -1, "merge": 5, "distanceField": 3}),
             serde_json::json!({"target": "polys", "join": "pts", "match": "Within a distance", "distance": 1e308, "units": "Feet", "merge": "[{\"field\": 7}]"}),
             serde_json::json!({"target": "pts", "join": "polys", "match": "Largest overlap", "merge": [{"field": "k", "rule": "sum"}, null, "x"]}),
@@ -19267,6 +19455,285 @@ mod tests {
             }
             _ => panic!("expected selection"),
         }
+    }
+
+    #[test]
+    fn select_by_location_within_a_distance_limits() {
+        let mut pts = Dataset::new("pts", GeometryType::Point, vec![]);
+        pts.push(Some(Geometry::Point(Coord::new(-160.0, 0.0))), vec![]);
+        let mut stops = Dataset::new("stops", GeometryType::Point, vec![]);
+        for i in 0..20 {
+            stops.push(Some(Geometry::Point(Coord::new(10.0 + i as f64, 40.0))), vec![]);
+        }
+        let m = Map(HashMap::from([("pts".to_string(), pts), ("stops".to_string(), stops)]));
+        for (distance, units) in [(5_001.0, "Kilometers"), (1e308, "Kilometers")] {
+            let p = serde_json::json!({"input": "pts", "select": "stops", "relationship": "Within a distance", "distance": distance, "units": units});
+            let e = crate::run("selectByLocation", &m, &p).err().unwrap_or_default();
+            assert!(e.contains("too large"), "{distance} {units}: {e}");
+        }
+        let far = serde_json::json!({"input": "pts", "select": "stops", "distance": "far", "mode": "remove"});
+        let e = crate::run("selectByLocation", &m, &far).err().unwrap_or_default();
+        assert!(e.contains("must be a number"), "{e}");
+        let negative =
+            serde_json::json!({"input": "pts", "select": "stops", "relationship": "Intersects", "distance": -1, "mode": "remove"});
+        let e = crate::run("selectByLocation", &m, &negative).err().unwrap_or_default();
+        assert!(e.contains("can't be negative"), "{e}");
+    }
+
+    #[test]
+    fn select_by_location_relationships() {
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            Geometry::Polygon(vec![vec![vec![
+                Coord::new(x0, y0),
+                Coord::new(x1, y0),
+                Coord::new(x1, y1),
+                Coord::new(x0, y1),
+                Coord::new(x0, y0),
+            ]]])
+        };
+        let mut zones = Dataset::new("zones", GeometryType::Polygon, vec![]);
+        zones.push(Some(rect(0.0, 0.0, 2.0, 2.0)), vec![]);
+
+        let mut polys = Dataset::new("polys", GeometryType::Polygon, vec![]);
+        // 0: strictly inside zone (0..2, 0..2).
+        polys.push(Some(rect(0.2, 0.2, 0.8, 0.8)), vec![]);
+        // 1: straddles east edge of zone, center at (1.5, 1.0) inside zone.
+        polys.push(Some(rect(0.5, 0.5, 2.5, 1.5)), vec![]);
+        // 2: straddles east edge of zone, center at (2.5, 1.0) outside zone.
+        polys.push(Some(rect(1.8, 0.5, 3.2, 1.5)), vec![]);
+        // 3: touches east edge only, center outside zone.
+        polys.push(Some(rect(2.0, 0.2, 3.0, 0.8)), vec![]);
+        // 4: completely surrounds zone.
+        polys.push(Some(rect(-1.0, -1.0, 3.0, 3.0)), vec![]);
+        // 5: completely disjoint.
+        polys.push(Some(rect(10.0, 10.0, 11.0, 11.0)), vec![]);
+
+        let mut pts = Dataset::new("pts", GeometryType::Point, vec![]);
+        pts.push(Some(Geometry::Point(Coord::new(0.5, 0.5))), vec![]); // 0: inside zone
+        pts.push(Some(Geometry::Point(Coord::new(0.0, 0.090_436_9))), vec![]); // 1: 9,999.995 m north of (0,0) on WGS 84
+        pts.push(Some(Geometry::Point(Coord::new(0.0, -0.090_436_9))), vec![]); // 2: 9,999.995 m south of zone
+        pts.push(Some(Geometry::Point(Coord::new(0.0, -0.0905))), vec![]); // 3: 10,006.97 m south of zone
+        pts.push(Some(Geometry::Point(Coord::new(179.999, 0.0))), vec![]); // 4: ~222 m across antimeridian from (-179.999, 0)
+
+        let mut stops = Dataset::new("stops", GeometryType::Point, vec![]);
+        stops.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+        stops.push(Some(Geometry::Point(Coord::new(-179.999, 0.0))), vec![]);
+
+        let m = Map(HashMap::from([
+            ("zones".to_string(), zones),
+            ("polys".to_string(), polys),
+            ("pts".to_string(), pts),
+            ("stops".to_string(), stops),
+        ]));
+        let select = |p: serde_json::Value| -> Vec<usize> {
+            match crate::run("selectByLocation", &m, &p).unwrap_or_else(|e| panic!("{p}: {e}")).output {
+                Output::Selection { rows, .. } => rows,
+                _ => panic!("expected selection"),
+            }
+        };
+
+        // Intersects (default and explicit, case-insensitive): all except disjoint row 5.
+        assert_eq!(select(serde_json::json!({"input": "polys", "select": "zones"})), vec![0, 1, 2, 3, 4]);
+        assert_eq!(select(serde_json::json!({"input": "polys", "select": "zones", "relationship": "intersects"})), vec![0, 1, 2, 3, 4]);
+        assert_eq!(
+            select(serde_json::json!({"input": "polys", "select": "zones", "relationship": "Intersects", "invert": "Yes"})),
+            vec![5]
+        );
+
+        // Within: only row 0 lies wholly within the zone.
+        assert_eq!(select(serde_json::json!({"input": "polys", "select": "zones", "relationship": "Within"})), vec![0]);
+        assert_eq!(
+            select(serde_json::json!({"input": "polys", "select": "zones", "relationship": "within", "invert": "Yes"})),
+            vec![1, 2, 3, 4, 5]
+        );
+
+        // Contains: only row 4 contains the zone; and zones contains point 0 (not 2..4).
+        assert_eq!(select(serde_json::json!({"input": "polys", "select": "zones", "relationship": "Contains"})), vec![4]);
+        assert_eq!(
+            select(serde_json::json!({"input": "polys", "select": "zones", "relationship": "Contains", "invert": "Yes"})),
+            vec![0, 1, 2, 3, 5]
+        );
+
+        // Have their center in: rows 0, 1 (straddles with center inside), and 4 (center at 1,1).
+        // Row 2 (overlaps, center outside) and row 3 (touches edge, center outside) must not match.
+        assert_eq!(select(serde_json::json!({"input": "polys", "select": "zones", "relationship": "Have their center in"})), vec![0, 1, 4]);
+        assert_eq!(
+            select(serde_json::json!({"input": "polys", "select": "zones", "relationship": "have their center in", "invert": "Yes"})),
+            vec![2, 3, 5]
+        );
+
+        // Within a distance: exact WGS 84 geodesic distance, including across the antimeridian.
+        assert_eq!(
+            select(serde_json::json!({
+                "input": "pts",
+                "select": "stops",
+                "relationship": "Within a distance",
+                "distance": 10_000,
+                "units": "Meters"
+            })),
+            vec![1, 2, 4]
+        );
+        // Zero distance matches only intersecting features (point 0 inside zone, plus point 1 on its edge).
+        assert_eq!(
+            select(serde_json::json!({
+                "input": "pts",
+                "select": "zones",
+                "relationship": "Within a distance",
+                "distance": 0,
+                "units": "Meters"
+            })),
+            vec![0, 1]
+        );
+        // Invert with Within a distance selects only features farther than the distance.
+        assert_eq!(
+            select(serde_json::json!({
+                "input": "pts",
+                "select": "stops",
+                "relationship": "Within a distance",
+                "distance": 10_000,
+                "units": "Meters",
+                "invert": "Yes"
+            })),
+            vec![0, 3]
+        );
+
+        // Every shared relationship agrees with Spatial Join's matching rows.
+        for (rel, extra) in [
+            ("Intersects", serde_json::json!({})),
+            ("Contains", serde_json::json!({})),
+            ("Within", serde_json::json!({})),
+            ("Have their center in", serde_json::json!({})),
+        ] {
+            let mut sp = serde_json::json!({"input": "polys", "select": "zones", "relationship": rel});
+            let mut jp = serde_json::json!({"target": "polys", "join": "zones", "match": rel});
+            if let (Some(a), Some(b), Some(e)) = (sp.as_object_mut(), jp.as_object_mut(), extra.as_object()) {
+                for (k, v) in e {
+                    a.insert(k.clone(), v.clone());
+                    b.insert(k.clone(), v.clone());
+                }
+            }
+            let joined = layer(crate::run("spatialJoin", &m, &jp).unwrap());
+            let jc = joined.field_index("join_count").unwrap();
+            let join_hits: Vec<usize> =
+                (0..joined.features.len()).filter(|&r| matches!(joined.value(r, jc), Value::Int(n) if *n > 0)).collect();
+            assert_eq!(select(sp), join_hits, "relationship {rel} diverged from Spatial Join");
+        }
+        let joined_dist = layer(
+            crate::run(
+                "spatialJoin",
+                &m,
+                &serde_json::json!({"target": "pts", "join": "stops", "match": "Within a distance", "distance": 10_000, "units": "Meters"}),
+            )
+            .unwrap(),
+        );
+        let jc = joined_dist.field_index("join_count").unwrap();
+        let join_dist_hits: Vec<usize> =
+            (0..joined_dist.features.len()).filter(|&r| matches!(joined_dist.value(r, jc), Value::Int(n) if *n > 0)).collect();
+        assert_eq!(
+            select(serde_json::json!({
+                "input": "pts",
+                "select": "stops",
+                "relationship": "Within a distance",
+                "distance": 10_000,
+                "units": "Meters"
+            })),
+            join_dist_hits
+        );
+    }
+
+    #[test]
+    fn select_by_location_defaults_and_param_applies() {
+        let mut polys = Dataset::new("polys", GeometryType::Polygon, vec![]);
+        polys.push(Some(sq(0.0, 0.0, 1.0)), vec![]);
+        let mut pts = Dataset::new("pts", GeometryType::Point, vec![]);
+        pts.push(Some(Geometry::Point(Coord::new(0.5, 0.5))), vec![]);
+        pts.push(Some(Geometry::Point(Coord::new(1.01, 0.5))), vec![]);
+        pts.push(Some(Geometry::Point(Coord::new(5.0, 5.0))), vec![]);
+        let m = Map(HashMap::from([("polys".to_string(), polys), ("pts".to_string(), pts)]));
+        let rows_of = |p: serde_json::Value| match crate::run("selectByLocation", &m, &p).unwrap().output {
+            Output::Selection { rows, .. } => rows,
+            _ => panic!("expected selection"),
+        };
+        // Default call matches explicit Intersects + new, both with and without distance.
+        assert_eq!(
+            rows_of(serde_json::json!({"input": "pts", "select": "polys"})),
+            rows_of(serde_json::json!({"input": "pts", "select": "polys", "relationship": "Intersects", "mode": "new"}))
+        );
+        assert_eq!(
+            rows_of(serde_json::json!({"input": "pts", "select": "polys", "distance": 5, "units": "Kilometers"})),
+            rows_of(
+                serde_json::json!({"input": "pts", "select": "polys", "relationship": "Intersects", "distance": 5, "units": "Kilometers", "mode": "new"})
+            )
+        );
+
+        let with = |rel: &str| {
+            let rel = rel.to_string();
+            move |name: &str| if name == "relationship" { rel.clone() } else { String::new() }
+        };
+        for p in ["distance", "units"] {
+            assert!(crate::param_applies("selectByLocation", p, &with("")));
+            assert!(crate::param_applies("selectByLocation", p, &with("Intersects")));
+            assert!(crate::param_applies("selectByLocation", p, &with("Within a distance")));
+            assert!(!crate::param_applies("selectByLocation", p, &with("Contains")));
+            assert!(!crate::param_applies("selectByLocation", p, &with("Within")));
+            assert!(!crate::param_applies("selectByLocation", p, &with("Have their center in")));
+        }
+    }
+
+    #[test]
+    fn select_by_location_refuses_bad_values() {
+        let mut polys = Dataset::new("polys", GeometryType::Polygon, vec![]);
+        polys.push(Some(sq(0.0, 0.0, 1.0)), vec![]);
+        let mut pts = Dataset::new("pts", GeometryType::Point, vec![]);
+        pts.push(Some(Geometry::Point(Coord::new(0.5, 0.5))), vec![]);
+        let m = Map(HashMap::from([("polys".to_string(), polys), ("pts".to_string(), pts)]));
+
+        for bad_rel in ["Nowhere", "Closest", "Largest overlap"] {
+            let err = crate::run("selectByLocation", &m, &serde_json::json!({"input": "pts", "select": "polys", "relationship": bad_rel}))
+                .unwrap_err();
+            assert!(
+                err.contains("Intersects") && err.contains("Within a distance") && err.contains("Have their center in"),
+                "bad relationship {bad_rel}: {err}"
+            );
+        }
+        for bad_mode in ["replace", "xor", "invalid"] {
+            let err =
+                crate::run("selectByLocation", &m, &serde_json::json!({"input": "pts", "select": "polys", "mode": bad_mode})).unwrap_err();
+            assert!(
+                err.contains("new") && err.contains("add") && err.contains("remove") && err.contains("subset"),
+                "bad mode {bad_mode}: {err}"
+            );
+        }
+        for bad_dist in [
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Within a distance"}),
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Within a distance", "distance": " "}),
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Within a distance", "distance": -1}),
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Within a distance", "distance": "far"}),
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Within", "distance": 5}),
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Contains", "distance": 5}),
+            serde_json::json!({"input": "pts", "select": "polys", "relationship": "Have their center in", "distance": 5}),
+        ] {
+            assert!(crate::run("selectByLocation", &m, &bad_dist).is_err(), "{bad_dist}");
+        }
+        // Direct calls bypassing `resolve_params` still refuse unknown relationships and modes.
+        assert!(
+            select_by_location_with_limits(
+                &m,
+                &serde_json::json!({"input": "pts", "select": "polys", "relationship": "Closest"}),
+                MAX_BUFFER_VERTICES,
+                MAX_BUFFER_BYTES
+            )
+            .is_err()
+        );
+        assert!(
+            select_by_location_with_limits(
+                &m,
+                &serde_json::json!({"input": "pts", "select": "polys", "mode": "bogus"}),
+                MAX_BUFFER_VERTICES,
+                MAX_BUFFER_BYTES
+            )
+            .is_err()
+        );
     }
 
     #[test]

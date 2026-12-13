@@ -120,8 +120,8 @@ pub enum Mode {
     Subset,
 }
 
-fn mode(p: &Value) -> Mode {
-    match ps(p, "mode").unwrap_or("new").to_ascii_lowercase().as_str() {
+pub(super) fn mode(p: &Value) -> Mode {
+    match ps(p, "mode").unwrap_or("new").trim().to_ascii_lowercase().as_str() {
         "add" => Mode::Add,
         "remove" => Mode::Remove,
         "subset" => Mode::Subset,
