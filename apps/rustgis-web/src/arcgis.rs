@@ -127,7 +127,7 @@ pub fn sign_in(portal: String, client_id: String, slot: Slot<Result<String, Stri
         ctx.request_repaint();
     };
     if SIGNING_IN.get() {
-        return put(Err("a sign-in is already open: finish it in its window, or close that window".into()));
+        return put(Err(crate::signin_text::already_open()));
     }
     let started = (|| {
         let flow = arcgis_auth::web_sign_in(&portal, &client_id, &redirect()?, &random()?, &random()?)?;
@@ -135,7 +135,7 @@ pub fn sign_in(portal: String, client_id: String, slot: Slot<Result<String, Stri
         let popup = window
             .open_with_url_and_target_and_features(&flow.url, "rustgis-arcgis", "popup,width=520,height=720")
             .map_err(err)?
-            .ok_or("the browser blocked the sign-in window: allow pop-ups for this site, then Sign in again")?;
+            .ok_or_else(crate::signin_text::blocked)?;
         Ok::<_, String>((flow, popup))
     })();
     let (flow, popup) = match started {
