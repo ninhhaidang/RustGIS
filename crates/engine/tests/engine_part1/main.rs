@@ -34,7 +34,7 @@ fn cached_sample_projects_have_distinct_instance_ids() {
 
 #[test]
 fn worldview_swaps_only_untouched_sample_countries() {
-    sample::keep_downloads(false);
+    isolate();
     use sample::{Detail, View, Worldview, swap_countries};
     let countries = |s: &Session| s.map().layer_by_name("Countries").unwrap().dataset.features.len();
     // Japan's view, which no other test uses, given countries that differ from the built-in ones
@@ -80,7 +80,7 @@ fn worldview_swaps_only_untouched_sample_countries() {
 
 #[test]
 fn a_worldview_download_that_isnt_countries_is_refused() {
-    sample::keep_downloads(false);
+    isolate();
     use sample::{Detail, View, Worldview};
     let korea = View::new(Worldview::from_code("kor").unwrap(), Detail::Simplified);
     for bad in [b"\xff\xfe".to_vec(), b"<html>404</html>".to_vec(), sample::CITIES.as_bytes().to_vec()] {
@@ -100,7 +100,7 @@ fn a_worldview_download_that_isnt_countries_is_refused() {
 
 #[test]
 fn an_original_worldview_downloads_gzipped() {
-    sample::keep_downloads(false);
+    isolate();
     use sample::{Detail, View, Worldview};
     let gzip = |text: &[u8]| {
         let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
@@ -5241,8 +5241,10 @@ fn a_texture_outside_its_range_in_a_file_is_set_and_said() {
         let path = std::env::temp_dir().join(format!("rustgis-relief-range-{}-{nanos}.rgis", std::process::id()));
         std::fs::write(&path, fixture.to_string()).unwrap();
         let mut s = new_session(Project::default());
-        let _ = s.run("project.open", &json!({"path": path.display().to_string()}));
+        let done = s.run("project.open", &json!({"path": path.display().to_string()}));
         let _ = std::fs::remove_file(&path);
+        // A fixture that fails to open says why, rather than a NaN texture and no notice.
+        done.unwrap();
         let texture = match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
             Some(rustgis_map::RasterRenderer::ShadedRelief { texture, .. }) => *texture,
             _ => f64::NAN,

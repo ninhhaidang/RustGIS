@@ -406,6 +406,7 @@ fn world_samples_are_copies_of_the_one_built() {
     let layer = first.maps.first_mut().and_then(|m| m.layers.iter_mut().find(|l| l.name == "Cities")).unwrap();
     assert!(layer.dataset.features.set_value(0, 0, changed.clone()).is_some());
     assert_eq!(*cities(&first).value(0, 0), changed);
+    assert_eq!(*cities(&second).value(0, 0), built, "a sample copied before the change keeps the built value");
     assert_eq!(*cities(&sample::world_project()).value(0, 0), built);
 }
 
@@ -6414,7 +6415,8 @@ pub(crate) type Panics = std::collections::BTreeMap<(String, String), (usize, St
 pub(crate) fn assert_no_panics(panics: &Panics) {
     let list: Vec<String> =
         panics.iter().map(|((id, caught), (n, first))| format!("{id}: {caught}\n    {n} run(s), first {first}")).collect();
-    assert!(list.is_empty(), "{} panic(s) caught:\n{}", list.len(), list.join("\n"));
+    let runs: usize = panics.values().map(|(n, _)| n).sum();
+    assert!(list.is_empty(), "{runs} panic(s) caught, {} distinct by command:\n{}", list.len(), list.join("\n"));
 }
 
 /// Every command with junk parameters returns Ok or Err, never panics, and leaves a usable session.
@@ -37602,9 +37604,16 @@ fn the_rows_of_a_box_keep_their_address_range_and_box() {
     let mut k = Session::new(Project::default());
     let keyed = format!("{url}?api_key=RGSYNTH_rows");
     k.run("layer.addUrl", &json!({"url": keyed, "bytes": [88, 4971], "bbox": bbox})).unwrap();
-    let dir = std::env::temp_dir().join(format!("rustgis-grib-rows-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("rows.rgis");
+    // Removed however the test ends.
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Dir(std::env::temp_dir().join(format!("rustgis-grib-rows-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("rows.rgis");
     // Copy Path gives it without the key too.
     let copied = k.run("layer.copyPath", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
     assert!(copied.contains("PREC.grb") && !copied.contains("RGSYNTH_rows"), "{copied}");
@@ -37615,10 +37624,9 @@ fn the_rows_of_a_box_keep_their_address_range_and_box() {
     let mut o = Session::new(Project::default());
     o.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
     assert_eq!(rows(&o).map(|g| (g.bytes, g.bbox)), Some(([88, 4971], bbox)));
-    let again = dir.join("again.rgis");
+    let again = dir.0.join("again.rgis");
     o.run("project.saveAs", &json!({"path": again.display().to_string()})).unwrap();
     let file = std::fs::read_to_string(&again).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(file.contains("PREC.grb") && file.contains("grib-rows-source") && !file.contains("RGSYNTH_rows"), "{file}");
 }
 
@@ -41180,6 +41188,15 @@ macro_rules! cancel_shard_tests {
                 cancellation::long_commands(true, $idx, CANCEL_SHARDS);
             }
         )+
+
+        /// Each shard of [`CANCEL_SHARDS`] has its pair of tests, in order: one left out would
+        /// never run its commands, and every test that does run would still pass.
+        #[cfg(not(target_arch = "wasm32"))]
+        #[test]
+        fn cancel_shards_are_all_wired() {
+            let wired: &[usize] = &[$($idx),+];
+            assert_eq!(wired, (0..CANCEL_SHARDS).collect::<Vec<_>>(), "one `_N` pair per shard in cancel_shard_tests!");
+        }
     };
 }
 
@@ -45193,7 +45210,7 @@ fn line_of_sight_sees_the_wall_a_viewshed_sees_on_a_long_line() {
         s.run("analysis.viewshed", &json!({"layer": "wall", "lon": eye.get(0), "lat": eye.get(1), "height": 60, "name": "vs"})).unwrap();
     let vs = s.map().layer(vs["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
     assert_eq!(vs.bands.first().unwrap().data.get(10 * 2001 + 2000), Some(&0.0));
-    // 10,000 cells: one more point than Line Of Sight reads; 9,999: as many as it reads.
+    // 10,000 cells: the cap, a point a cell and no more, so the notice; 9,999 cells: none.
     let (eye, far) = add(&mut s, "long", (10_001, 3), None);
     let mark = s.notice_mark();
     let los = s.run("analysis.lineOfSight", &json!({"layer": "long", "from": eye, "to": far, "observerHeight": 1000})).unwrap();

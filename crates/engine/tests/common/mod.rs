@@ -52,12 +52,6 @@ pub fn map_layout(s: &mut Session) {
     assert_eq!(dropped, 1, "the `map` template's credit no longer ends ` · {{date}}`");
 }
 
-/// `name` in the temporary folder, in full: an agent's relative path is refused while the
-/// project isn't saved (#3390).
-pub fn temp_path(name: &str) -> String {
-    std::env::temp_dir().join(name).display().to_string()
-}
-
 /// 64-bit FNV-1a over one byte slice.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fnv_bytes(b: &[u8]) -> u64 {

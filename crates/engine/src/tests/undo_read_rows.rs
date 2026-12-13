@@ -161,7 +161,10 @@ fn undoing_a_definition_query_shows_the_rows_it_let_through() {
     assert_eq!(shown(&s, id), (4, 4));
     history(&mut s, "edit.redo");
     assert_eq!(shown(&s, id), (2, 4));
-    // The query is applied to the rows as they are drawn: none needed reading again.
+    // This source is read whole, and a whole read is kept unfiltered, so the query is applied to
+    // the rows as they are drawn: none needed reading again. A sampled window of a chunked source
+    // holds only the matches of its query; it is read again when the query changes
+    // (`SourceLayer::set_query`), which this test doesn't reach.
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
 

@@ -397,14 +397,14 @@ fn scatter_rejects_bar_options_and_requires_numeric_axes() {
     for (key, value) in [("group", json!("region")), ("statistic", json!("mean")), ("bars", json!(10)), ("field", json!("n"))] {
         let mut p = request.clone();
         p[key] = value;
-        assert!(s.run("info.chart", &p).unwrap_err().contains(key));
+        assert_eq!(s.run("info.chart", &p).unwrap_err(), format!("scatter takes x and y, not {key}"));
     }
     for key in ["x", "y"] {
         let mut p = request.clone();
         p[key] = json!("region");
-        assert!(s.run("info.chart", &p).unwrap_err().contains("numeric"));
+        assert_eq!(s.run("info.chart", &p).unwrap_err(), "Shops: region is not numeric");
         p[key] = Value::Null;
-        assert!(s.run("info.chart", &p).unwrap_err().contains(key));
+        assert_eq!(s.run("info.chart", &p).unwrap_err(), format!("give a numeric {key} field"));
     }
 }
 
@@ -434,8 +434,8 @@ fn bar_charts_reject_scatter_axes_even_when_form_is_omitted() {
     for key in ["x", "y"] {
         let mut p = json!({"layer":"Shops","group":"region"});
         p[key] = json!("n");
-        assert!(s.run("info.chart", &p).unwrap_err().contains(key));
+        assert_eq!(s.run("info.chart", &p).unwrap_err(), format!("{key} requires form \"scatter\""));
         p["form"] = json!("bar");
-        assert!(s.run("info.chart", &p).unwrap_err().contains(key));
+        assert_eq!(s.run("info.chart", &p).unwrap_err(), format!("{key} requires form \"scatter\""));
     }
 }

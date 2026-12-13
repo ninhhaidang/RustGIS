@@ -171,8 +171,11 @@ fn maps_imported_from_a_project_say_nothing_of_its_layouts() {
     element_of(&mut layout, "Legend")["w"] = json!(99999);
     let project = project_with(&s, vec![layout]);
     let mark = s.notice_mark();
-    s.run("map.import", &json!({"text": project})).unwrap();
+    s.run("map.import", &json!({"text": project.clone()})).unwrap();
     assert_eq!(losses(s.notices_since(mark)), []);
+    // The same text does say its repair when it opens, so the silence above is the import's.
+    let opened = Session::new(Project::from_json(&project).unwrap());
+    assert_eq!(codes(&losses(&opened.notices)), ["changed.repaired"]);
 }
 
 #[test]

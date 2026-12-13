@@ -101,8 +101,12 @@ fn longer_cells_say_slopes_come_out_too_steep() {
 
 #[test]
 fn the_dead_band_holds_on_both_sides() {
-    let crs = Crs::parse("+proj=merc +k_0=0.998 +datum=WGS84 +units=m +no_defs").unwrap();
-    assert!(cell_scale_notes(&said(mercator_at(crs, 0.0), json!({"layer": "dem", "function": "slope", "name": "out"}))).is_empty());
+    // Scales of 1/0.998 (cells 0.2% longer than stored) and 1/1.002 (0.2% shorter): both inside the band.
+    for k_0 in ["0.998", "1.002"] {
+        let crs = Crs::parse(&format!("+proj=merc +k_0={k_0} +datum=WGS84 +units=m +no_defs")).unwrap();
+        let all = said(mercator_at(crs, 0.0), json!({"layer": "dem", "function": "slope", "name": "out"}));
+        assert!(cell_scale_notes(&all).is_empty(), "{k_0}: {all:?}");
+    }
 }
 
 #[test]

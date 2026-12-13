@@ -5319,6 +5319,30 @@ mod tests {
         }
     }
 
+    /// The same for adapting the light to the landforms (#3149): a saved import whose inline
+    /// project, map or layer adapts a Shaded Relief requires `shaded-relief-adapt`, in a script
+    /// too; one at 0, or with no `adapt`, needs nothing (#3790 review).
+    #[test]
+    fn a_saved_import_of_an_adapted_relief_requires_it() {
+        let text = include_str!("../../../schema/fixtures/shaded_relief_adapt.rgis");
+        let project: Value = serde_json::from_str(text).unwrap();
+        let (layer, map) = (project["maps"][0]["layers"][0].to_string(), project["maps"][0].to_string());
+        let needs = |tool: &str, params: Value| model_capabilities(&[ModelStep { tool: tool.into(), params }], None);
+        let off = |text: &str| text.replace("\"adapt\":30.0", "\"adapt\":0.0");
+        let gone = |text: &str| text.replace("\"adapt\":30.0,", "").replace(",\"adapt\":30.0", "");
+        let steps = [("style.import", layer.as_str()), ("layer.addLayerFile", &layer), ("map.import", &map), ("project.openText", text)];
+        for (tool, text) in steps {
+            assert_eq!(needs(tool, json!({"text": text})), ["shaded-relief-adapt"], "{tool}");
+            for quiet in [off(text), gone(text)] {
+                assert_ne!(quiet, text);
+                let quiet = quiet.replace("\"requires\":[\"shaded-relief-adapt\"]", "\"requires\":[]");
+                assert!(needs(tool, json!({"text": quiet})).is_empty(), "{tool}: {quiet}");
+            }
+            let line = format!("{tool} {}", json!({"text": text}));
+            assert_eq!(needs("script.run", json!({"script": line})), ["shaded-relief-adapt"], "script.run {tool}");
+        }
+    }
+
     /// An inline project requires `shaded-relief-generalize` as the same project saved does: for a
     /// saved step in it that adds a generalised layer from base64 `data`, and for a code cell of its
     /// own notebook that sets one; at 0, in a Markdown cell or in a Python notebook, nothing (#3434

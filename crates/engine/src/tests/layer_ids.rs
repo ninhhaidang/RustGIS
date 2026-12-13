@@ -75,6 +75,14 @@ fn a_report_takes_its_layer_by_id() {
 }
 
 #[test]
+fn a_report_is_moved_to_a_layer_given_by_id() {
+    let report = [("report.new", json!({"name": "Atlas", "layer": "Cities", "fields": ["name"]}))];
+    let [named, by_id] = by_name_and_id(countries, &report, "report.update", json!({}));
+    assert_eq!(named["reports"][0]["layer"], "Countries");
+    assert_eq!(named, by_id);
+}
+
+#[test]
 fn an_unknown_id_is_said_as_such() {
     let (mut s, _) = with_dem();
     s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();

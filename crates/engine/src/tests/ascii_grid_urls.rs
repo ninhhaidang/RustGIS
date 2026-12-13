@@ -24,28 +24,44 @@ fn reopen(s: &Session) {
     check(&Session::new(restored));
 }
 
+/// A grid written to a file of its own, removed however the test ends.
+struct GridFile(std::path::PathBuf);
+
+impl GridFile {
+    fn new(tag: &str, text: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("rustgis-2285-{tag}-{}-{:?}.asc", std::process::id(), std::thread::current().id()));
+        std::fs::write(&path, text).unwrap();
+        GridFile(path)
+    }
+}
+
+impl Drop for GridFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[test]
 fn ascii_grid_local_file_uses_supplied_crs_and_reopens() {
-    let path = std::env::temp_dir().join(format!("rustgis-2285-{}.asc", std::process::id()));
-    std::fs::write(&path, GRID).unwrap();
+    let file = GridFile::new("local", GRID);
+    let path = &file.0;
     let mut s = Session::new(Project::default());
     let result = s.run("layer.addData", &json!({"path": path, "crs": "EPSG:32630"}));
     assert!(result.is_ok(), "{result:?}");
     check(&s);
     reopen(&s);
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn ascii_grid_local_file_is_read_ahead_in_the_supplied_crs() {
-    let path = std::env::temp_dir().join(format!("rustgis-2285-ahead-{}.asc", std::process::id()));
-    std::fs::write(&path, GRID).unwrap();
+    let file = GridFile::new("ahead", GRID);
     let mut s = Session::new(Project::default());
-    let p = json!({"path": path, "crs": "EPSG:32630"});
+    let p = json!({"path": file.0, "crs": "EPSG:32630"});
     let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap();
     assert!(ahead.reads());
     let read = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
-    std::fs::remove_file(&path).unwrap();
+    // The read is done: the file is no longer needed to land it.
+    drop(file);
     crate::cmd::reads::read_land(&mut s, read).unwrap();
     check(&s);
 }
@@ -77,30 +93,50 @@ fn ascii_grid_text_uses_supplied_crs_and_reopens() {
     reopen(&s);
 }
 
+/// A local datum given as the CRS: one loss with its code; WGS 84: none.
+const DATUM_CASES: [(&str, usize); 2] = [
+    (
+        r#"GEOGCS["GCS_Local",DATUM["D_Local_Survey",SPHEROID["Clarke_1866",6378206.4,294.9786982]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#,
+        1,
+    ),
+    (
+        r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#,
+        0,
+    ),
+];
+
+/// The datum losses `s` said, `count` of them, and the grid placed in the CRS given.
+fn datum_said(s: &Session, count: usize) {
+    let losses = s.notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedDatum)).collect::<Vec<_>>();
+    assert_eq!(losses.len(), count, "{:?}", s.notices);
+    assert!(losses.iter().all(|n| n.text.contains("has no conversion to WGS 84")));
+    assert!(!s.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().crs_assumed);
+}
+
 #[test]
 fn ascii_grid_explicit_wkt_reports_datum_loss_but_clean_wkt_does_not() {
     use base64::Engine;
     let grid = GRID.replace("500000", "0").replace("4500000", "0");
-    for (wkt, count) in [
-        (
-            r#"GEOGCS["GCS_Local",DATUM["D_Local_Survey",SPHEROID["Clarke_1866",6378206.4,294.9786982]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#,
-            1,
-        ),
-        (
-            r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#,
-            0,
-        ),
-    ] {
+    for (wkt, count) in DATUM_CASES {
         let mut s = Session::new(Project::default());
         s.run(
             "layer.addDataBytes",
             &json!({"fileName":"grid.asc", "data":base64::engine::general_purpose::STANDARD.encode(&grid), "crs":wkt}),
         )
         .unwrap();
-        let losses = s.notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedDatum)).collect::<Vec<_>>();
-        assert_eq!(losses.len(), count, "{:?}", s.notices);
-        assert!(losses.iter().all(|n| n.text.contains("has no conversion to WGS 84")));
-        assert!(!s.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().crs_assumed);
+        datum_said(&s, count);
+    }
+}
+
+/// The same through a grid file on disk, which has a reader path of its own (#3834 review).
+#[test]
+fn ascii_grid_file_with_explicit_wkt_reports_datum_loss_but_clean_wkt_does_not() {
+    let grid = GRID.replace("500000", "0").replace("4500000", "0");
+    for (i, (wkt, count)) in DATUM_CASES.into_iter().enumerate() {
+        let file = GridFile::new(&format!("datum-{i}"), &grid);
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": file.0, "crs": wkt})).unwrap();
+        datum_said(&s, count);
     }
 }
 
