@@ -334,8 +334,13 @@ fn kriging_on(
     name: &str,
     crs: Crs,
 ) -> Result<Raster, String> {
+    let finite = crate::knn::filter_finite_points(points, crate::parallel::scratch_budget())?;
+    let points: &[(Coord, f64)] = &finite.points;
     if points.len() < 2 {
-        return Err("kriging needs at least two points with values".into());
+        return Err(match finite.left_out_summary() {
+            Some(why) => format!("kriging needs at least two points with values ({why})"),
+            None => "kriging needs at least two points with values".into(),
+        });
     }
     if !(cell.is_finite() && cell > 0.0) {
         return Err("the cell size must be positive".into());
@@ -350,13 +355,32 @@ fn kriging_on(
     let geographic = crs.is_geographic();
     let k = if neighbours == 0 { 12.min(points.len()) } else { neighbours.clamp(2, points.len().min(32)) };
     let k3 = (k * k * k) / 3;
-    let work_per_cell = points.len().saturating_add(k3);
+    let work_per_cell = crate::knn::query_work(points.len(), k).saturating_add(k3);
+    // The cells' work: the index build is the same at any cell size, so the cap (and the larger
+    // cell size it suggests) and the automatic cell size count only this.
     let work = w.saturating_mul(h).saturating_mul(work_per_cell);
 
     // Each row on its own, on several threads when the work is large (#1252), and as many times
-    // the work (#1291); a thread has its own distances and system buffers.
-    let scratch_bytes = points.len().saturating_mul(std::mem::size_of::<(f64, f64, Coord)>());
-    let threads = threads.unwrap_or_else(|| crate::parallel::threads_for_rows(h, work, scratch_bytes));
+    // the work (#1291); the spatial index is built once and shared across threads, so each thread
+    // only holds k candidates and its small linear-system buffers.
+    // The filtered copy of the points, when there is one, stays alive with the index.
+    let index_bytes = crate::knn::index_bytes(points.len()).saturating_add(finite.retained_bytes());
+    let per_thread_scratch = k
+        .saturating_mul(std::mem::size_of::<crate::knn::Candidate>().saturating_add(std::mem::size_of::<(f64, f64, Coord)>()))
+        .saturating_add(std::mem::size_of::<KrigingBuffers>() + 33 * 35 * std::mem::size_of::<f64>());
+    let budget = crate::parallel::scratch_budget();
+    if index_bytes.saturating_add(per_thread_scratch) > budget {
+        return Err(format!(
+            "not enough memory to index {} points (needs about {} MiB, more than this computer's {} MiB scratch budget); filter or clip the points first",
+            points.len(),
+            index_bytes.saturating_add(per_thread_scratch).div_ceil(1 << 20),
+            budget / (1 << 20),
+        ));
+    }
+    let remaining_budget = budget.saturating_sub(index_bytes);
+    let threads = threads.unwrap_or_else(|| {
+        crate::parallel::threads_for_rows(h, work, per_thread_scratch).min(1 + remaining_budget / per_thread_scratch.max(1))
+    });
     let cap = crate::parallel::work_cap(MAX_KRIGING_WORK, threads);
     if work > cap {
         return Err(format!(
@@ -365,43 +389,48 @@ fn kriging_on(
             crate::parallel::UNCAPPED_HINT
         ));
     }
-    let scratch = || (Vec::<(f64, f64, Coord)>::with_capacity(points.len()), KrigingBuffers::new(), crate::control::Pace::default());
+    let index = crate::knn::KnnIndex::build_with_budget(points, budget)?;
+    let scratch = || {
+        (
+            Vec::<crate::knn::Candidate>::with_capacity(k),
+            Vec::<(f64, f64, Coord)>::with_capacity(k),
+            KrigingBuffers::new(),
+            crate::control::Pace::default(),
+        )
+    };
     let (mut pred_data, mut var_data) = (crate::rasterops::new_band(w, h, NODATA)?, crate::rasterops::new_band(w, h, NODATA)?);
     let rows = pred_data.chunks_mut(w).zip(var_data.chunks_mut(w));
     let (past_pred, past_var) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     crate::control::begin(h);
-    crate::parallel::for_each_row(rows, threads, scratch, |(near, buffers, pace), row, (pred, var): (&mut [f32], &mut [f32])| {
-        // East-west degrees shrink with latitude; a projected system's units don't.
-        let kx = if geographic { (extent.max_y - (row as f64 + 0.5) * cell).to_radians().cos().abs().max(1e-6) } else { 1.0 };
-        for (col, (pred, var)) in pred.iter_mut().zip(var.iter_mut()).enumerate() {
-            // A wide row of many points takes long without a cap: Cancel is looked at within it.
-            if pace.stop(work_per_cell) {
-                return;
-            }
-            let c = Coord::new(extent.min_x + (col as f64 + 0.5) * cell, extent.max_y - (row as f64 + 0.5) * cell);
-            near.clear();
-            near.extend(points.iter().map(|(p, v)| {
-                let dx = (p.x - c.x) * kx;
-                let dy = p.y - c.y;
-                let dist = (dx * dx + dy * dy).sqrt();
-                (dist, *v, *p)
-            }));
+    crate::parallel::for_each_row(
+        rows,
+        threads,
+        scratch,
+        |(candidates, near, buffers, pace), row, (pred, var): (&mut [f32], &mut [f32])| {
+            // East-west degrees shrink with latitude; a projected system's units don't.
+            let kx = if geographic { (extent.max_y - (row as f64 + 0.5) * cell).to_radians().cos().abs().max(1e-6) } else { 1.0 };
+            for (col, (pred, var)) in pred.iter_mut().zip(var.iter_mut()).enumerate() {
+                let c = Coord::new(extent.min_x + (col as f64 + 0.5) * cell, extent.max_y - (row as f64 + 0.5) * cell);
+                let visited = index.nearest(c, kx, k, candidates);
+                // A wide row of many points takes long without a cap: Cancel is looked at within it.
+                if pace.stop(visited.saturating_add(k3)) {
+                    return;
+                }
+                near.clear();
+                near.extend(candidates.iter().filter_map(|cand| points.get(cand.index).map(|(p, v)| (cand.d2.sqrt(), *v, *p))));
 
-            if k < near.len() {
-                near.select_nth_unstable_by(k - 1, |a, b| a.0.total_cmp(&b.0));
-                near.truncate(k);
+                let (val, var_est) = ordinary_kriging_point(c, near, params, kx, buffers);
+                // Each band counted on its own, so its note says which output lost the values.
+                *pred = crate::rasterops::stored_counting(val, &past_pred);
+                *var = crate::rasterops::stored_counting(var_est, &past_var);
             }
-
-            let (val, var_est) = ordinary_kriging_point(c, near, params, kx, buffers);
-            // Each band counted on its own, so its note says which output lost the values.
-            *pred = crate::rasterops::stored_counting(val, &past_pred);
-            *var = crate::rasterops::stored_counting(var_est, &past_var);
-        }
-    })?;
+        },
+    )?;
 
     let gt = GeoTransform { origin_x: extent.min_x, origin_y: extent.max_y, pixel_width: cell, pixel_height: -cell };
     let mut r = Raster::new(name, w as u32, h as u32, vec![pred_data, var_data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
         .map_err(|e| e.to_string())?;
+    finite.push_losses(&mut r);
     // Named as the tool names its two outputs: the prediction, and `{name}_variance`.
     for (band, past) in [(name.to_string(), past_pred), (format!("{name}_variance"), past_var)] {
         if let Some(note) = crate::rasterops::past_f32_note(past.into_inner()) {
@@ -449,7 +478,7 @@ mod tests {
         for (pt, expected_val) in &sample_pts {
             let mut near: Vec<(f64, f64, Coord)> =
                 sample_pts.iter().map(|(p, v)| (((p.x - pt.x).powi(2) + (p.y - pt.y).powi(2)).sqrt(), *v, *p)).collect();
-            near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
 
             let (val, var) = ordinary_kriging_point(*pt, &near, &params, 1.0, &mut buffers);
             assert!((val - expected_val).abs() < 1e-6, "Kriging at sample point {:?} gave {}, expected {}", pt, val, expected_val);
@@ -480,7 +509,7 @@ mod tests {
         for query in test_coords {
             let mut near: Vec<(f64, f64, Coord)> =
                 pts.iter().map(|(p, v)| (((p.x - query.x).powi(2) + (p.y - query.y).powi(2)).sqrt(), *v, *p)).collect();
-            near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
 
             // With the 4 closest symmetric neighbors, Ordinary Kriging reproduces the plane with sub-millimeter precision
             let mut near_4 = near.clone();
@@ -604,5 +633,133 @@ mod tests {
             let expected = *v_orig * scale_sq;
             assert!((*v_scaled - expected).abs() <= 1e-12, "variance {v_scaled} vs expected {expected}");
         }
+    }
+
+    /// Brute-force reference for `kriging_on` with the same `(d2, index)` tie-breaking.
+    fn kriging_brute_force(
+        points: &[(Coord, f64)],
+        extent: &Extent,
+        cell: f64,
+        params: &VariogramParams,
+        neighbours: usize,
+        crs: Crs,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let (w, h) = ((extent.width() / cell).ceil().max(1.0) as usize, (extent.height() / cell).ceil().max(1.0) as usize);
+        let k = if neighbours == 0 { 12.min(points.len()) } else { neighbours.clamp(2, points.len().min(32)) };
+        let geographic = crs.is_geographic();
+        let (mut pred, mut var) = (vec![NODATA; w * h], vec![NODATA; w * h]);
+        let mut buffers = KrigingBuffers::new();
+        let mut dists: Vec<(f64, usize)> = Vec::with_capacity(points.len());
+        let mut near: Vec<(f64, f64, Coord)> = Vec::with_capacity(k);
+        let dummy = std::sync::atomic::AtomicUsize::new(0);
+        for row in 0..h {
+            let kx = if geographic { (extent.max_y - (row as f64 + 0.5) * cell).to_radians().cos().abs().max(1e-6) } else { 1.0 };
+            for col in 0..w {
+                let c = Coord::new(extent.min_x + (col as f64 + 0.5) * cell, extent.max_y - (row as f64 + 0.5) * cell);
+                dists.clear();
+                dists.extend(points.iter().enumerate().map(|(i, (p, _))| {
+                    let dx = (p.x - c.x) * kx;
+                    let dy = p.y - c.y;
+                    (dx * dx + dy * dy, i)
+                }));
+                if k < dists.len() {
+                    dists.select_nth_unstable_by(k - 1, |a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    dists.truncate(k);
+                }
+                dists.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                near.clear();
+                near.extend(dists.iter().take(k).map(|&(d2, i)| (d2.sqrt(), points[i].1, points[i].0)));
+                let (v, vr) = ordinary_kriging_point(c, &near, params, kx, &mut buffers);
+                pred[row * w + col] = crate::rasterops::stored_counting(v, &dummy);
+                var[row * w + col] = crate::rasterops::stored_counting(vr, &dummy);
+            }
+        }
+        (pred, var)
+    }
+
+    #[test]
+    fn kriging_indexed_matches_brute_force_bit_for_bit() {
+        let mut seed = 0xCAFE_BABE_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let pts: Vec<(Coord, f64)> = (0..350).map(|_| (Coord::new(next() * 10.0, 50.0 + next() * 10.0), next() * 100.0 - 50.0)).collect();
+        let extent = Extent::new(0.0, 50.0, 10.0, 60.0);
+        let params = auto_variogram(&pts, &extent, VariogramModel::Spherical);
+        for crs in [Crs::LonLat, Crs::Epsg(3857)] {
+            let got = kriging_on(Some(1), &pts, &extent, 0.25, &params, 12, "k", crs).unwrap();
+            let (want_pred, want_var) = kriging_brute_force(&pts, &extent, 0.25, &params, 12, crs);
+            assert!(got.bands[0].data.iter().map(|v| v.to_bits()).eq(want_pred.iter().map(|v| v.to_bits())), "{crs:?} pred");
+            assert!(got.bands[1].data.iter().map(|v| v.to_bits()).eq(want_var.iter().map(|v| v.to_bits())), "{crs:?} var");
+        }
+    }
+
+    #[test]
+    fn kriging_filters_and_reports_non_finite_points() {
+        use rustgis_data::loss::LossCode;
+
+        let clean =
+            vec![(Coord::new(0.0, 0.0), 10.0), (Coord::new(2.0, 0.0), 20.0), (Coord::new(0.0, 2.0), 15.0), (Coord::new(2.0, 2.0), 25.0)];
+        let mut dirty = clean.clone();
+        dirty.push((Coord::new(f64::NAN, 1.0), 12.0));
+        dirty.push((Coord::new(1.0, f64::INFINITY), 14.0));
+        dirty.push((Coord::new(1.0, 1.0), f64::NAN));
+        dirty.push((Coord::new(1.0, 1.0), f64::NEG_INFINITY));
+
+        let extent = Extent::new(0.0, 0.0, 2.0, 2.0);
+        let params = auto_variogram(&clean, &extent, VariogramModel::Spherical);
+
+        let r_clean = kriging(&clean, &extent, 0.5, &params, 4, "clean", Crs::LonLat).unwrap();
+        assert!(r_clean.lost.is_empty(), "{:?}", r_clean.lost);
+
+        let r_dirty = kriging(&dirty, &extent, 0.5, &params, 4, "dirty", Crs::LonLat).unwrap();
+        for (a, b) in r_clean.bands.iter().zip(&r_dirty.bands) {
+            assert!(a.data.iter().map(|v| v.to_bits()).eq(b.data.iter().map(|v| v.to_bits())));
+        }
+        assert!(r_dirty.lost.iter().any(|n| n.loss == Some(LossCode::DroppedFeature) && n.text.contains("2 of 8")));
+        assert!(r_dirty.lost.iter().any(|n| n.loss == Some(LossCode::DroppedGeometry) && n.text.contains("2 of 8")));
+
+        let too_few = vec![(Coord::new(0.0, 0.0), 1.0), (Coord::new(f64::NAN, 0.0), 2.0), (Coord::new(1.0, 1.0), f64::NAN)];
+        let err = kriging(&too_few, &extent, 0.5, &params, 4, "few", Crs::LonLat).unwrap_err();
+        assert!(err.contains("at least two points") && err.contains("left out"), "{err}");
+    }
+
+    #[test]
+    #[ignore = "timing benchmark comparing indexed kriging against brute force"]
+    fn bench_kriging_20k_points_200x200_k12() {
+        let mut seed = 0x1234_5678_9ABC_DEF0_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let pts: Vec<(Coord, f64)> = (0..20_000).map(|_| (Coord::new(next() * 10.0, 40.0 + next() * 10.0), next() * 100.0)).collect();
+        let extent = Extent::new(0.0, 40.0, 10.0, 50.0);
+        let params = auto_variogram(&pts, &extent, VariogramModel::Spherical);
+        let cell = 10.0 / 200.0;
+
+        let t0 = std::time::Instant::now();
+        let (bf_pred, bf_var) = kriging_brute_force(&pts, &extent, cell, &params, 12, Crs::LonLat);
+        let bf_elapsed = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let idx_one = kriging_on(Some(1), &pts, &extent, cell, &params, 12, "k", Crs::LonLat).unwrap();
+        let idx_one_elapsed = t1.elapsed();
+
+        let t2 = std::time::Instant::now();
+        let idx_auto = kriging(&pts, &extent, cell, &params, 12, "k", Crs::LonLat).unwrap();
+        let idx_auto_elapsed = t2.elapsed();
+
+        assert!(idx_one.bands[0].data.iter().map(|v| v.to_bits()).eq(bf_pred.iter().map(|v| v.to_bits())));
+        assert!(idx_one.bands[1].data.iter().map(|v| v.to_bits()).eq(bf_var.iter().map(|v| v.to_bits())));
+        assert!(idx_auto.bands[0].data.iter().map(|v| v.to_bits()).eq(bf_pred.iter().map(|v| v.to_bits())));
+        eprintln!(
+            "kriging 20,000 pts, 200x200 cells, k=12: brute-force 1T = {:.3}s, indexed 1T = {:.3}s ({:.1}x), indexed multiT = {:.3}s ({:.1}x)",
+            bf_elapsed.as_secs_f64(),
+            idx_one_elapsed.as_secs_f64(),
+            bf_elapsed.as_secs_f64() / idx_one_elapsed.as_secs_f64(),
+            idx_auto_elapsed.as_secs_f64(),
+            bf_elapsed.as_secs_f64() / idx_auto_elapsed.as_secs_f64(),
+        );
     }
 }

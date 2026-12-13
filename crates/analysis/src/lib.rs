@@ -22,6 +22,7 @@ pub mod dggs;
 pub mod geodesic;
 pub mod georef;
 mod join;
+mod knn;
 pub mod kriging;
 mod merge;
 pub mod network;

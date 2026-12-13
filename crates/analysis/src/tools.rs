@@ -7056,7 +7056,9 @@ fn with_note(e: String, note: Option<&str>) -> String {
 
 fn kriging_auto_cell(extent: &Extent, n: usize, neighbours: usize) -> f64 {
     let k = if neighbours == 0 { 12.min(n) } else { neighbours.clamp(2, n.clamp(2, 32)) };
-    let work_per_cell = n.saturating_add((k * k * k) / 3);
+    // Only the cells' work, as `kriging_on` caps it: building the index costs the same at any
+    // cell size.
+    let work_per_cell = crate::knn::query_work(n, k).saturating_add((k * k * k) / 3);
     let mut cell = (extent.width().max(extent.height()) / 250.0).max(1e-5);
     let cells = |c: f64| ((extent.width() / c).ceil().max(1.0) * (extent.height() / c).ceil().max(1.0)) as usize;
     for _ in 0..200 {
@@ -14399,6 +14401,19 @@ mod tests {
             p["field"] = "v".into();
             assert!(crate::run("idwInterpolation", &m, &p).is_err(), "{p}");
         }
+    }
+
+    #[test]
+    fn kriging_auto_cell_keeps_a_grid_when_the_index_build_alone_passes_the_limit() {
+        // Three million points take more steps to index than the limit, which no cell size can
+        // change: the grid is sized for the cells' work, as `kriging_on` caps it, not coarsened to
+        // one cell.
+        let e = Extent::new(0.0, 0.0, 3_000.0, 3_000.0);
+        let c = kriging_auto_cell(&e, 3_000_000, 12);
+        let cells = ((3_000.0 / c).ceil() * (3_000.0 / c).ceil()) as usize;
+        assert!(c < 100.0, "a cell of {c} leaves {} across", (3_000.0 / c).ceil());
+        let per_cell = crate::knn::query_work(3_000_000, 12) + 12 * 12 * 12 / 3;
+        assert!(cells * per_cell <= crate::kriging::MAX_KRIGING_WORK, "{cells} cells of {c}");
     }
 
     #[test]

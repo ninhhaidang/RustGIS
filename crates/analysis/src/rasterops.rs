@@ -1338,8 +1338,13 @@ fn idw_on(
     name: &str,
     crs: Crs,
 ) -> Result<Raster, String> {
+    let finite = crate::knn::filter_finite_points(points, crate::parallel::scratch_budget())?;
+    let points: &[(Coord, f64)] = &finite.points;
     if points.len() < 2 {
-        return Err("interpolation needs at least two points with values".into());
+        return Err(match finite.left_out_summary() {
+            Some(why) => format!("interpolation needs at least two points with values ({why})"),
+            None => "interpolation needs at least two points with values".into(),
+        });
     }
     if !(cell.is_finite() && cell > 0.0) {
         return Err("the cell size must be positive".into());
@@ -1363,12 +1368,34 @@ fn idw_on(
     let exact = if squared { IDW_EXACT_D2 } else { 1e-12 };
     // With every point weighed, the cells pass over them as columns, with no buffer of distances.
     let every_point = k == points.len();
-    // Each row on its own, on several threads when the work is large (#1252); a thread's
-    // distances for the nearest few go into its own buffer.
-    let scratch_bytes = if every_point { 0 } else { points.len().saturating_mul(std::mem::size_of::<(f64, f64)>()) };
-    // Every cell weighs every point: as many times the work as there are threads (#1291).
-    let work = w.saturating_mul(h).saturating_mul(points.len());
-    let threads = threads.unwrap_or_else(|| crate::parallel::threads_for_rows(h, work, scratch_bytes));
+    let budget = crate::parallel::scratch_budget();
+    let (index_bytes, scratch_bytes, work) = if every_point {
+        // Every cell weighs every point: as many times the work as there are threads (#1291).
+        (0, 0, w.saturating_mul(h).saturating_mul(points.len()))
+    } else {
+        // The spatial index is built once and shared read-only across row threads; each thread
+        // keeps only its k nearest candidates.
+        // The filtered copy of the points, when there is one, stays alive with the index.
+        let index_bytes = crate::knn::index_bytes(points.len()).saturating_add(finite.retained_bytes());
+        let per_thread = k.saturating_mul(std::mem::size_of::<crate::knn::Candidate>());
+        if index_bytes.saturating_add(per_thread) > budget {
+            return Err(format!(
+                "not enough memory to index {} points (needs about {} MiB, more than this computer's {} MiB scratch budget); filter or clip the points first",
+                points.len(),
+                index_bytes.saturating_add(per_thread).div_ceil(1 << 20),
+                budget / (1 << 20),
+            ));
+        }
+        let work_per_cell = crate::knn::query_work(points.len(), k).saturating_add(k);
+        // The cells' work only: the index build is the same at any cell size.
+        let work = w.saturating_mul(h).saturating_mul(work_per_cell);
+        (index_bytes, per_thread, work)
+    };
+    let remaining_budget = budget.saturating_sub(index_bytes);
+    let threads = threads.unwrap_or_else(|| {
+        let t = crate::parallel::threads_for_rows(h, work, scratch_bytes);
+        remaining_budget.checked_div(scratch_bytes).map_or(t, |extra| t.min(1 + extra))
+    });
     let cap = crate::parallel::work_cap(MAX_IDW_WORK, threads);
     if work > cap {
         return Err(format!(
@@ -1378,6 +1405,7 @@ fn idw_on(
         ));
     }
     let every = every_point.then(|| IdwColumns::new(points));
+    let index = (!every_point).then(|| crate::knn::KnnIndex::build_with_budget(points, budget)).transpose()?;
     let mut data = new_band(w, h, NODATA)?;
     crate::control::begin(h);
     let past = std::sync::atomic::AtomicUsize::new(0);
@@ -1385,8 +1413,14 @@ fn idw_on(
     crate::parallel::for_each_row(
         data.chunks_mut(w),
         threads,
-        || (Vec::with_capacity(if every_point { 0 } else { points.len() }), crate::control::Pace::default(), [0.0; IDW_BLOCK]),
-        |(near, pace, dy2): &mut (Vec<(f64, f64)>, crate::control::Pace, [f64; IDW_BLOCK]), row, out: &mut [f32]| {
+        || {
+            (
+                Vec::<crate::knn::Candidate>::with_capacity(if every_point { 0 } else { k }),
+                crate::control::Pace::default(),
+                [0.0; IDW_BLOCK],
+            )
+        },
+        |(near, pace, dy2): &mut (Vec<crate::knn::Candidate>, crate::control::Pace, [f64; IDW_BLOCK]), row, out: &mut [f32]| {
             let y = extent.max_y - (row as f64 + 0.5) * cell;
             let x = |col: usize| extent.min_x + (col as f64 + 0.5) * cell;
             // East-west degrees shrink with latitude, which only changes by row; a projected
@@ -1406,34 +1440,31 @@ fn idw_on(
                 return;
             }
             for (col, o) in out.iter_mut().enumerate() {
-                if pace.stop(points.len()) {
-                    return;
-                }
                 let c = Coord::new(x(col), y);
                 if let Some(every) = &every {
+                    if pace.stop(points.len()) {
+                        return;
+                    }
                     *o = stored(every.by_nearest(c, kx, power));
                     continue;
                 }
-                near.clear();
-                // One loop or the other, each kept tight.
-                if squared {
-                    near.extend(points.iter().map(|(p, v)| (d2(c, kx, p.x, p.y), *v)));
-                } else {
-                    near.extend(points.iter().map(|(p, v)| (d2(c, kx, p.x, p.y).sqrt(), *v)));
+                let Some(index) = &index else { continue };
+                let visited = index.nearest(c, kx, k, near);
+                if pace.stop(visited.saturating_add(k)) {
+                    return;
                 }
-                if k < near.len() {
-                    near.select_nth_unstable_by(k - 1, |a, b| a.0.total_cmp(&b.0));
-                    near.truncate(k);
-                }
-                let v = if let Some(on) = near.iter().find(|(d, _)| *d < exact) {
-                    on.1
+                // `near` is sorted by `(d2, index)`, so `near[0]` is the nearest point.
+                let nearest_d = near.first().map_or(f64::INFINITY, |cand| if squared { cand.d2 } else { cand.d2.sqrt() });
+                let v = if nearest_d < exact {
+                    near.first().and_then(|cand| points.get(cand.index)).map_or(f64::NAN, |(_, v)| *v)
                 } else {
                     // Weights relative to the nearest point's: the same ratios as 1/dᵖ, without
                     // overflowing for a high power.
-                    let nearest = near.iter().map(|(d, _)| *d).fold(f64::INFINITY, f64::min);
-                    let (num, den) = near.iter().fold((0.0, 0.0), |(n, d), (dist, v)| {
-                        let wgt = if squared { nearest / dist } else { (nearest / dist).powf(power) };
-                        (n + wgt * v, d + wgt)
+                    let (num, den) = near.iter().fold((0.0, 0.0), |(n, d), cand| {
+                        let dist = if squared { cand.d2 } else { cand.d2.sqrt() };
+                        let val = points.get(cand.index).map_or(0.0, |(_, v)| *v);
+                        let wgt = if squared { nearest_d / dist } else { (nearest_d / dist).powf(power) };
+                        (n + wgt * val, d + wgt)
                     });
                     num / den
                 };
@@ -1444,6 +1475,7 @@ fn idw_on(
     let gt = GeoTransform { origin_x: extent.min_x, origin_y: extent.max_y, pixel_width: cell, pixel_height: -cell };
     let mut r = Raster::new(name, w as u32, h as u32, vec![data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
         .map_err(|e| e.to_string())?;
+    finite.push_losses(&mut r);
     if let Some(note) = past_f32_note(past.into_inner()) {
         r.lost.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, note));
     }
@@ -4083,6 +4115,137 @@ mod tests {
             // The cell centred on the last point takes its value.
             assert_eq!(fast.bands[0].data[0], 1234.5, "{neighbours} neighbours");
         }
+    }
+
+    /// Brute-force k-NN IDW reference with the same `(d2, index)` tie-breaking.
+    fn idw_knn_brute_force(points: &[(Coord, f64)], extent: &Extent, cell: f64, power: f64, k: usize, crs: Crs) -> Vec<f32> {
+        let (w, h) = ((extent.width() / cell).ceil().max(1.0) as usize, (extent.height() / cell).ceil().max(1.0) as usize);
+        let squared = power == 2.0;
+        let geographic = crs.is_geographic();
+        let exact = if squared { IDW_EXACT_D2 } else { 1e-12 };
+        let mut out = vec![NODATA; w * h];
+        let mut dists: Vec<(f64, usize)> = Vec::with_capacity(points.len());
+        let dummy = std::sync::atomic::AtomicUsize::new(0);
+        for row in 0..h {
+            let y = extent.max_y - (row as f64 + 0.5) * cell;
+            let kx = if geographic { y.to_radians().cos() } else { 1.0 };
+            for col in 0..w {
+                let c = Coord::new(extent.min_x + (col as f64 + 0.5) * cell, y);
+                dists.clear();
+                dists.extend(points.iter().enumerate().map(|(i, (p, _))| (d2(c, kx, p.x, p.y), i)));
+                if k < dists.len() {
+                    dists.select_nth_unstable_by(k - 1, |a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    dists.truncate(k);
+                }
+                dists.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                let nearest_d = if squared { dists[0].0 } else { dists[0].0.sqrt() };
+                let v = if nearest_d < exact {
+                    points[dists[0].1].1
+                } else {
+                    let (num, den) = dists.iter().fold((0.0, 0.0), |(n, d), &(d2v, idx)| {
+                        let dist = if squared { d2v } else { d2v.sqrt() };
+                        let wgt = if squared { nearest_d / dist } else { (nearest_d / dist).powf(power) };
+                        (n + wgt * points[idx].1, d + wgt)
+                    });
+                    num / den
+                };
+                out[row * w + col] = stored_counting(v, &dummy);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn idw_indexed_matches_brute_force_bit_for_bit() {
+        let mut seed = 0xFEED_FACE_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let pts: Vec<(Coord, f64)> = (0..400).map(|_| (Coord::new(next() * 10.0, 50.0 + next() * 10.0), next() * 200.0 - 100.0)).collect();
+        let extent = Extent::new(0.0, 50.0, 10.0, 60.0);
+        for crs in [Crs::LonLat, Crs::Epsg(3857)] {
+            for (power, k) in [(2.0, 1), (2.0, 8), (2.0, 12), (3.0, 12)] {
+                let got = idw_on(Some(1), &pts, &extent, 0.25, power, k, "idw", crs).unwrap();
+                let want = idw_knn_brute_force(&pts, &extent, 0.25, power, k, crs);
+                assert!(got.bands[0].data.iter().map(|v| v.to_bits()).eq(want.iter().map(|v| v.to_bits())), "{crs:?} power={power} k={k}");
+            }
+        }
+    }
+
+    #[test]
+    fn idw_filters_and_reports_non_finite_points() {
+        use rustgis_data::loss::LossCode;
+
+        let clean =
+            vec![(Coord::new(0.0, 0.0), 10.0), (Coord::new(2.0, 0.0), 20.0), (Coord::new(0.0, 2.0), 15.0), (Coord::new(2.0, 2.0), 25.0)];
+        let mut dirty = clean.clone();
+        dirty.push((Coord::new(f64::NAN, 1.0), 12.0));
+        dirty.push((Coord::new(1.0, f64::NEG_INFINITY), 14.0));
+        dirty.push((Coord::new(1.0, 1.0), f64::NAN));
+        dirty.push((Coord::new(1.0, 1.0), f64::INFINITY));
+
+        let extent = Extent::new(0.0, 0.0, 2.0, 2.0);
+        for neighbours in [0, 3] {
+            let r_clean = idw(&clean, &extent, 0.5, 2.0, neighbours, "clean", Crs::LonLat).unwrap();
+            assert!(r_clean.lost.is_empty(), "neighbours={neighbours}: {:?}", r_clean.lost);
+
+            let r_dirty = idw(&dirty, &extent, 0.5, 2.0, neighbours, "dirty", Crs::LonLat).unwrap();
+            assert!(
+                r_clean.bands[0].data.iter().map(|v| v.to_bits()).eq(r_dirty.bands[0].data.iter().map(|v| v.to_bits())),
+                "neighbours={neighbours}"
+            );
+            assert!(
+                r_dirty.lost.iter().any(|n| n.loss == Some(LossCode::DroppedFeature) && n.text.contains("2 of 8")),
+                "neighbours={neighbours}: {:?}",
+                r_dirty.lost
+            );
+            assert!(
+                r_dirty.lost.iter().any(|n| n.loss == Some(LossCode::DroppedGeometry) && n.text.contains("2 of 8")),
+                "neighbours={neighbours}: {:?}",
+                r_dirty.lost
+            );
+        }
+
+        let too_few = vec![(Coord::new(0.0, 0.0), 1.0), (Coord::new(f64::NAN, 0.0), 2.0), (Coord::new(1.0, 1.0), f64::NAN)];
+        let err = idw(&too_few, &extent, 0.5, 2.0, 3, "few", Crs::LonLat).unwrap_err();
+        assert!(err.contains("at least two points") && err.contains("left out"), "{err}");
+    }
+
+    #[test]
+    #[ignore = "timing benchmark comparing indexed IDW against brute force"]
+    fn bench_idw_20k_points_200x200_k12() {
+        let mut seed = 0x1234_5678_9ABC_DEF0_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let pts: Vec<(Coord, f64)> = (0..20_000).map(|_| (Coord::new(next() * 10.0, 40.0 + next() * 10.0), next() * 100.0)).collect();
+        let extent = Extent::new(0.0, 40.0, 10.0, 50.0);
+        let cell = 10.0 / 200.0;
+
+        let t0 = std::time::Instant::now();
+        let bf = idw_knn_brute_force(&pts, &extent, cell, 2.0, 12, Crs::LonLat);
+        let bf_elapsed = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let idx_one = idw_on(Some(1), &pts, &extent, cell, 2.0, 12, "idw", Crs::LonLat).unwrap();
+        let idx_one_elapsed = t1.elapsed();
+
+        let t2 = std::time::Instant::now();
+        let idx_auto = idw(&pts, &extent, cell, 2.0, 12, "idw", Crs::LonLat).unwrap();
+        let idx_auto_elapsed = t2.elapsed();
+
+        assert!(idx_one.bands[0].data.iter().map(|v| v.to_bits()).eq(bf.iter().map(|v| v.to_bits())));
+        assert!(idx_auto.bands[0].data.iter().map(|v| v.to_bits()).eq(bf.iter().map(|v| v.to_bits())));
+        eprintln!(
+            "idw 20,000 pts, 200x200 cells, k=12: brute-force 1T = {:.3}s, indexed 1T = {:.3}s ({:.1}x), indexed multiT = {:.3}s ({:.1}x)",
+            bf_elapsed.as_secs_f64(),
+            idx_one_elapsed.as_secs_f64(),
+            bf_elapsed.as_secs_f64() / idx_one_elapsed.as_secs_f64(),
+            idx_auto_elapsed.as_secs_f64(),
+            bf_elapsed.as_secs_f64() / idx_auto_elapsed.as_secs_f64(),
+        );
     }
 
     /// Counts belong to valid outputs in the kept rectangle, including at most one of each
