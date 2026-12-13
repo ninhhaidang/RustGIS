@@ -4530,6 +4530,8 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
     crate::pluginpanel::paint(app, p, t, |c| lonlat_to_screen(app, rect, c));
     // The spectral profile's points, while its section shows.
     crate::spectralui::paint(app, p, t, |c| lonlat_to_screen(app, rect, c));
+    // The place of the profile sample the pointer is over on the Profile pane's chart.
+    crate::workspacepanes::paint_cursor(app, p, t, |c| lonlat_to_screen(app, rect, c));
     // Points picked for a workflow.
     if let Some(pick) = &app.workflow.pick {
         let pts = pick.points.clone();

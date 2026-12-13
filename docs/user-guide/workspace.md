@@ -930,7 +930,9 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
 - **Time Series**: a Zarr variable's values through time at points clicked on the map, as lines on
   one chart; see [Zarr stores](data.md#zarr-stores).
 - **Profile**: elevation profiles along clicked points or selected lines, auto-completed to the
-  raster's edge, or across a line (a cross section), with gain, loss and a chart.
+  raster's edge, or across a line (a cross section), with gain, loss and a chart. Move the pointer
+  along the chart to read the distance and elevation there and see that place marked on the map; a
+  place with no elevation reads *no data*.
 - **Infographics** (Home tab) summarise what's in view: counts, totals and top categories.
   **Chart this layer…** on a layer's card makes a bar chart of that layer: a bar per value of a
   field, counting its features or taking the sum, mean, minimum or maximum of a numeric field,
