@@ -1,5 +1,5 @@
 //! The Infographics pane's charts (#3678): **Chart this layer…** on a layer's card makes a chart
-//! of that layer with a field to group by, a value and a scope given, never guessed: the whole
+//! of that layer using grouped bars or pairs of numeric fields. The scope is the whole
 //! layer, or the features in view. A chart stays in the pane's Charts section, above the overview,
 //! until its own close button removes it: panning, or the overview working itself out again,
 //! leaves it. Charts last for the session and aren't saved with the project.
@@ -46,6 +46,7 @@ struct Asked {
     instance: u64,
     /// The layer's name when the chart was made, shown once the layer is gone.
     name: String,
+    axes: Option<(String, String)>,
     group: String,
     statistic: &'static str,
     /// The numeric field the statistic is of; not read by a count.
@@ -55,6 +56,9 @@ struct Asked {
 
 impl Asked {
     fn params(&self) -> Value {
+        if let Some((x, y)) = &self.axes {
+            return json!({"form":"scatter","layer":self.layer,"x":x,"y":y,"scope":if self.in_view {"view"} else {"layer"}});
+        }
         let field = (self.statistic != "count").then_some(self.field.as_str());
         json!({"layer": self.layer, "group": self.group, "statistic": self.statistic, "field": field,
             "scope": if self.in_view { "view" } else { "layer" }, "bars": BARS})
@@ -62,6 +66,9 @@ impl Asked {
 
     /// Its title, of the layer as it is named now (`name`).
     fn title(&self, name: &str) -> String {
+        if let Some((x, y)) = &self.axes {
+            return crate::i18n::fmt("{layer}: {y} vs {x}", &[("layer", name), ("x", x), ("y", y)]);
+        }
         if self.statistic == "count" {
             crate::i18n::fmt("{layer}: count by {group}", &[("layer", name), ("group", &self.group)])
         } else {
@@ -182,6 +189,13 @@ fn live<'a>(app: &'a RustGisApp, asked: &Asked) -> Option<&'a rustgis_engine::ma
 /// Whether `answer` is `info.chart`'s for `asked`: an answer to another request (a read that
 /// outlived what it was asked for, say) is not this chart's.
 fn answers(answer: &Value, asked: &Asked) -> bool {
+    if let Some((x, y)) = &asked.axes {
+        return answer["form"] == "scatter"
+            && answer["layerId"] == asked.layer
+            && answer["x"] == x.as_str()
+            && answer["y"] == y.as_str()
+            && answer["scope"] == if asked.in_view { "view" } else { "layer" };
+    }
     let field = (asked.statistic != "count").then_some(asked.field.as_str());
     answer["layerId"].as_u64() == Some(u64::from(asked.layer))
         && answer["group"].as_str() == Some(asked.group.as_str())
@@ -259,7 +273,9 @@ fn refresh(app: &mut RustGisApp, ui: &Ui) {
     let answer = app.run("info.chart", params);
     app.ws.charts.asking = None;
     match answer {
-        Ok(answer) if answer.get("bars").is_some() => landed(app, request, crate::Landed::Ran(Ok(answer))),
+        Ok(answer) if answer.get("bars").is_some() || answer.get("points").is_some() => {
+            landed(app, request, crate::Landed::Ran(Ok(answer)))
+        }
         Ok(_) => {}
         Err(e) => landed(app, request, crate::Landed::Ran(Err(e))),
     }
@@ -289,13 +305,13 @@ pub fn section(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let (mut edit, mut close, mut again) = (None, None, None);
     let editing = app.ws.charts.form.as_ref().and_then(|f| f.editing);
     for at in 0..app.ws.charts.charts.len() {
-        // Its own copy (at most a few bars), as its form changes the app while its card is drawn.
-        let Some(chart) = app.ws.charts.charts.get(at).cloned() else { break };
-        let (chart, id) = (&chart, chart.id);
+        let Some(chart) = app.ws.charts.charts.get(at) else { break };
         if chart.asked.map != map {
             continue;
         }
         egui::Frame::NONE.fill(t.canvas).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            let Some(chart) = app.ws.charts.charts.get(at) else { return };
+            let id = chart.id;
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 let name = live(app, &chart.asked).map_or(chart.asked.name.as_str(), |l| l.name.as_str());
@@ -356,6 +372,10 @@ fn body(app: &RustGisApp, ui: &mut Ui, t: &Tokens, chart: &Chart) -> bool {
         crate::i18n::fmt("Whole layer · {n} features", &[("n", &features)])
     };
     dim(ui, scope);
+    if let Some((x, y)) = &chart.asked.axes {
+        scatter(ui, t, answer, x, y);
+        return false;
+    }
     let bars = answer["bars"].as_array().map(Vec::as_slice).unwrap_or_default();
     if bars.is_empty() {
         dim(ui, if chart.asked.in_view { tl!("No features in view.") } else { tl!("No features to chart.") }.to_string());
@@ -387,6 +407,71 @@ fn body(app: &RustGisApp, ui: &mut Ui, t: &Tokens, chart: &Chart) -> bool {
     false
 }
 
+/// Draws finite pairs in increasing X and upward Y, with constant axes centered.
+fn scatter(ui: &mut Ui, t: &Tokens, answer: &Value, x: &str, y: &str) {
+    let pairs = answer["points"].as_array().into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)));
+    if let Some(n) = answer["skipped"].as_u64().filter(|v| *v > 0) {
+        ui.small(crate::i18n::fmt("Skipped rows with missing or non-finite values: {n}", &[("n", &n.to_string())]));
+    }
+    let Some((a, b)) = pairs.clone().next() else {
+        ui.small(tl!("No numeric pairs to chart."));
+        return;
+    };
+    let (xmin, xmax, ymin, ymax) =
+        pairs.clone().fold((a, a, b, b), |(lo, hi, low, high), (x, y)| (lo.min(x), hi.max(x), low.min(y), high.max(y)));
+    let axis = |v: f64, lo: f64, hi: f64| -> f32 {
+        if lo == hi {
+            0.5
+        } else if (hi - lo).is_finite() {
+            ((v - lo) / (hi - lo)) as f32
+        } else {
+            ((v * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)) as f32
+        }
+    };
+    ui.small(crate::i18n::fmt("Y · {field}", &[("field", y)]));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 124.0), Sense::hover());
+    let plot = egui::Rect::from_min_max(rect.min + vec2(36.0, 7.0), rect.max - vec2(15.0, 18.0));
+    if !plot.is_positive() {
+        ui.small(crate::i18n::fmt("X · {field}", &[("field", x)]));
+        return;
+    }
+    let paint = ui.painter();
+    let font = egui::FontId::proportional(10.0);
+    for frac in [0.0_f32, 0.5, 1.0] {
+        let f = f64::from(frac);
+        let fmt = rustgis_engine::map::symbology::fmt_num;
+        if ymin != ymax || frac == 0.5 {
+            paint.text(
+                egui::pos2(plot.left() - 4.0, plot.bottom() - frac * plot.height()),
+                egui::Align2::RIGHT_CENTER,
+                fmt(ymin * (1.0 - f) + ymax * f),
+                font.clone(),
+                t.text_dim,
+            );
+        }
+        if xmin != xmax || frac == 0.5 {
+            paint.text(
+                egui::pos2(plot.left() + frac * plot.width(), plot.bottom() + 3.0),
+                egui::Align2::CENTER_TOP,
+                fmt(xmin * (1.0 - f) + xmax * f),
+                font.clone(),
+                t.text_dim,
+            );
+        }
+        let yy = egui::lerp(plot.y_range(), frac);
+        paint.line_segment([egui::pos2(plot.left(), yy), egui::pos2(plot.right(), yy)], (0.5, t.text_dim));
+    }
+    paint.line_segment([plot.left_top(), plot.left_bottom()], (1.0, t.text_dim));
+    for (a, b) in pairs {
+        paint.circle_filled(
+            egui::pos2(plot.left() + axis(a, xmin, xmax) * plot.width(), plot.bottom() - axis(b, ymin, ymax) * plot.height()),
+            3.5,
+            t.accent,
+        );
+    }
+    ui.small(crate::i18n::fmt("X · {field}", &[("field", x)]));
+}
+
 /// On the overview's card of layer `id`: **Chart this layer…**, and the form it opens there to
 /// make a chart. (A chart is edited in its own card.)
 pub fn offer(app: &mut RustGisApp, ui: &mut Ui, id: u32) {
@@ -407,7 +492,8 @@ pub fn offer(app: &mut RustGisApp, ui: &mut Ui, id: u32) {
                 app.session.notify(crate::i18n::fmt("{layer} has no fields to chart", &[("layer", name)]), true);
                 return;
             };
-            let asked = Asked { map, layer: id, instance, name: name.to_string(), group, statistic: "count", field, in_view: false };
+            let asked =
+                Asked { map, layer: id, instance, name: name.to_string(), axes: None, group, statistic: "count", field, in_view: false };
             app.ws.charts.form = Some(Form { asked, editing: None });
         }
         return;
@@ -439,34 +525,58 @@ fn form(app: &mut RustGisApp, ui: &mut Ui) {
     ui.separator();
     ui.label(egui::RichText::new(crate::i18n::fmt("Chart {layer}", &[("layer", name)])).font(semibold(12.5)));
     ui.horizontal_wrapped(|ui| {
-        ui.label(tl!("Group by"));
-        egui::ComboBox::from_id_salt("info_chart_group").selected_text(asked.group.as_str()).show_ui(ui, |ui| {
-            for g in &groups {
-                ui.selectable_value(&mut asked.group, g.clone(), g.as_str());
-            }
-        });
+        if ui.selectable_label(asked.axes.is_none(), tl!("Bar")).clicked() {
+            asked.axes = None;
+        }
+        if ui.add_enabled(!numbers.is_empty(), egui::Button::selectable(asked.axes.is_some(), tl!("Scatter"))).clicked()
+            && asked.axes.is_none()
+            && let Some(first) = numbers.first()
+        {
+            asked.axes = Some((first.clone(), numbers.get(1).unwrap_or(first).clone()));
+        }
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(tl!("Value"));
-        let shown = crate::i18n::display(statistic_name(asked.statistic));
-        egui::ComboBox::from_id_salt("info_chart_statistic").selected_text(shown).show_ui(ui, |ui| {
-            for code in STATISTICS {
-                // Only a count reads no number.
-                ui.add_enabled_ui(code == "count" || !numbers.is_empty(), |ui| {
-                    ui.selectable_value(&mut asked.statistic, code, crate::i18n::display(statistic_name(code)))
-                        .on_disabled_hover_text(tl!("This layer has no numeric field"));
+    if let Some((x, y)) = &mut asked.axes {
+        for (id, label, axis) in [("info_chart_x", tl!("X field"), x), ("info_chart_y", tl!("Y field"), y)] {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label);
+                egui::ComboBox::from_id_salt(id).selected_text(axis.as_str()).show_ui(ui, |ui| {
+                    for n in &numbers {
+                        ui.selectable_value(axis, n.clone(), n.as_str());
+                    }
+                });
+            });
+        }
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tl!("Group by"));
+            egui::ComboBox::from_id_salt("info_chart_group").selected_text(asked.group.as_str()).show_ui(ui, |ui| {
+                for g in &groups {
+                    ui.selectable_value(&mut asked.group, g.clone(), g.as_str());
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tl!("Value"));
+            let shown = crate::i18n::display(statistic_name(asked.statistic));
+            egui::ComboBox::from_id_salt("info_chart_statistic").selected_text(shown).show_ui(ui, |ui| {
+                for code in STATISTICS {
+                    // Only a count reads no number.
+                    ui.add_enabled_ui(code == "count" || !numbers.is_empty(), |ui| {
+                        ui.selectable_value(&mut asked.statistic, code, crate::i18n::display(statistic_name(code)))
+                            .on_disabled_hover_text(tl!("This layer has no numeric field"));
+                    });
+                }
+            });
+            if asked.statistic != "count" {
+                ui.label(tl!("of"));
+                egui::ComboBox::from_id_salt("info_chart_field").selected_text(asked.field.as_str()).show_ui(ui, |ui| {
+                    for n in &numbers {
+                        ui.selectable_value(&mut asked.field, n.clone(), n.as_str());
+                    }
                 });
             }
         });
-        if asked.statistic != "count" {
-            ui.label(tl!("of"));
-            egui::ComboBox::from_id_salt("info_chart_field").selected_text(asked.field.as_str()).show_ui(ui, |ui| {
-                for n in &numbers {
-                    ui.selectable_value(&mut asked.field, n.clone(), n.as_str());
-                }
-            });
-        }
-    });
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label(tl!("Scope"));
         ui.selectable_value(&mut asked.in_view, false, tl!("Whole layer"));
@@ -549,6 +659,17 @@ mod tests {
     fn zoom(h: &mut Window, extent: [f64; 4]) {
         h.state_mut().session.run("map.zoomToExtent", &json!({"extent": extent})).unwrap();
         h.run_steps(3);
+    }
+
+    #[test]
+    fn adding_scatter_displays_the_completed_point_read() {
+        let mut h = window();
+        click(&mut h, "Chart this layer…");
+        click(&mut h, "Scatter");
+        click(&mut h, "Add chart");
+        let answer = h.state().ws.charts.charts[0].shown.as_ref().expect("completed read").as_ref().unwrap();
+        assert!(answer["points"].as_array().is_some_and(|p| !p.is_empty()));
+        assert!(h.state().ws.charts.reading.is_none());
     }
 
     #[test]

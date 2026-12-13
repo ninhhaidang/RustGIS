@@ -349,3 +349,93 @@ fn a_chart_in_view_is_refused_when_the_view_cannot_be_given_in_the_layers_coordi
     let whole = s.run("info.chart", &json!({"layer": "Shops", "group": "region"})).unwrap();
     assert_eq!(whole["features"].as_u64(), Some(6));
 }
+
+#[test]
+fn scatter_pairs_follow_query_and_scope_and_leave_invalid_coordinates_out() {
+    let mut s = world();
+    let mut ds = Dataset::new(
+        "Stations",
+        GeometryType::Point,
+        vec![Field::new("x", FieldType::Double), Field::new("y", FieldType::Double), Field::new("keep", FieldType::Integer)],
+    );
+    for (lon, x, y, keep) in [
+        (0., Some(10.), Some(20.), 1),
+        (0., Some(10.), Some(35.), 1),
+        (0., Some(0.), Some(0.), 1),
+        (0., None, Some(22.), 1),
+        (0., Some(5.), None, 1),
+        (0., Some(f64::NAN), Some(1.), 1),
+        (0., Some(5.), Some(f64::INFINITY), 1),
+        (0., Some(800.), Some(900.), 0),
+        (100., Some(30.), Some(55.), 1),
+    ] {
+        ds.push(
+            Some(Geometry::Point(rustgis_data::Coord::new(lon, 0.))),
+            vec![x.map_or(Data::Null, Data::Float), y.map_or(Data::Null, Data::Float), Data::Int(keep)],
+        );
+    }
+    s.map_mut().add_dataset(ds);
+    s.run("layer.definitionQuery", &json!({"layer":"Stations","where":"keep = 1"})).unwrap();
+    s.run("map.zoomToExtent", &json!({"extent":[-1,-1,1,1]})).unwrap();
+    let mut p = json!({"layer":"Stations","form":"scatter","x":"x","y":"y","scope":"view"});
+    let mark = s.notice_mark();
+    let view = s.run("info.chart", &p).unwrap();
+    assert_eq!(view["points"], json!([[10., 20.], [10., 35.], [0., 0.]]));
+    assert_eq!(view["skipped"], 4);
+    assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedValue)).count(), 1);
+    p["scope"] = json!("layer");
+    let whole = s.run("info.chart", &p).unwrap();
+    assert_eq!(whole["points"], json!([[10., 20.], [10., 35.], [0., 0.], [30., 55.]]));
+    s.run("layer.definitionQuery", &json!({"layer":"Stations","where":"x = 10"})).unwrap();
+    assert!(said(&mut s, p).is_empty());
+}
+
+#[test]
+fn scatter_rejects_bar_options_and_requires_numeric_axes() {
+    let mut s = shops();
+    let request = json!({"layer":"Shops","form":"scatter","x":"n","y":"n"});
+    for (key, value) in [("group", json!("region")), ("statistic", json!("mean")), ("bars", json!(10)), ("field", json!("n"))] {
+        let mut p = request.clone();
+        p[key] = value;
+        assert!(s.run("info.chart", &p).unwrap_err().contains(key));
+    }
+    for key in ["x", "y"] {
+        let mut p = request.clone();
+        p[key] = json!("region");
+        assert!(s.run("info.chart", &p).unwrap_err().contains("numeric"));
+        p[key] = Value::Null;
+        assert!(s.run("info.chart", &p).unwrap_err().contains(key));
+    }
+}
+
+#[test]
+fn scatter_refuses_an_extra_point_but_accepts_the_limit() {
+    let mut s = world();
+    let mut ds = Dataset::new("Samples", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    for i in 0..=4096 {
+        ds.push(Some(Geometry::Point(rustgis_data::Coord::new(0., 0.))), vec![Data::Int(i)]);
+    }
+    s.map_mut().add_dataset(ds);
+    let p = json!({"layer":"Samples","form":"scatter","x":"n","y":"n"});
+    assert!(s.run("info.chart", &p).unwrap_err().contains("In view"));
+    let mut view = p.clone();
+    view["scope"] = json!("view");
+    s.run("map.zoomToExtent", &json!({"extent":[-1,-1,1,1]})).unwrap();
+    assert!(s.run("info.chart", &view).unwrap_err().contains("zoom in"));
+    s.run("layer.definitionQuery", &json!({"layer":"Samples","where":"n < 4096"})).unwrap();
+    let result = s.run("info.chart", &p).unwrap();
+    assert_eq!(result["form"], "scatter");
+    assert_eq!(result["points"].as_array().unwrap().len(), 4096);
+}
+
+#[test]
+fn bar_charts_reject_scatter_axes_even_when_form_is_omitted() {
+    let mut s = shops();
+    for key in ["x", "y"] {
+        let mut p = json!({"layer":"Shops","group":"region"});
+        p[key] = json!("n");
+        assert!(s.run("info.chart", &p).unwrap_err().contains(key));
+        p["form"] = json!("bar");
+        assert!(s.run("info.chart", &p).unwrap_err().contains(key));
+    }
+}

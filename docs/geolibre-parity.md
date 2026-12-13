@@ -169,7 +169,7 @@ _GeoLibre: docs/features.md › Attribute data and expressions; docs/arcgis-edit
   (_Roadmap: style and map_).
 - [x] **Selection gestures**: polygon, freehand, radius.
 - [ ] **Charts panel and dashboards**: histogram, scatter, bar, line, box and pie charts,
-  indicators, cross-filtering. Partial: Exploratory Analysis, Infographics, layout/report charts
+  indicators, cross-filtering. Partial: Exploratory Analysis, Infographics (grouped bars and scatter plots), layout/report charts
   (_Roadmap: analyse_ for charts linked to the selection).
 
 ## Analysis

@@ -934,15 +934,19 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   along the chart to read the distance and elevation there and see that place marked on the map; a
   place with no elevation reads *no data*.
 - **Infographics** (Home tab) summarise what's in view: counts, totals and top categories.
-  **Chart this layer…** on a layer's card makes a bar chart of that layer: a bar per value of a
-  field, counting its features or taking the sum, mean, minimum or maximum of a numeric field,
+  **Chart this layer…** on a layer's card offers **Bar** and **Scatter**. For a scatter plot,
+  choose numeric X and Y fields. Each feature with two finite values adds one point, including
+  zeros. The chart reports how many features it skipped. Above 4,096 points, filter the layer
+  or choose **In view** and zoom in. Both charts respect the layer's definition query.
+  The default bar chart shows one bar per group. Each bar counts features or shows
+  the sum, mean, minimum or maximum of a numeric field,
   over the **Whole layer** or only the features **In view**. A chart shows up to ten bars, the
   largest first; with more values than that, the tenth is one **Other** bar for the rest. A field
   with more distinct values than this computer can tally is refused: group by a field with fewer
   values, or filter first. A chart belongs to its map: it stays in the pane's Charts section while
   that map moves, hides while another map is shown, and goes when its own close button removes it
   or another project opens; **Edit chart** changes one. They aren't saved with the project
-  (`info.chart` reads one chart's bars).
+  (`info.chart` reads bars by default or points with `{"form":"scatter","x":"PM2.5","y":"AQI"}`).
 - **Offline**: Download Map takes the data in view into an offline area; open it to edit, then
   Sync sends changed, new and deleted features back and refreshes it. A feature changed in the
   map since the last sync and also edited or deleted offline takes the offline version, with a

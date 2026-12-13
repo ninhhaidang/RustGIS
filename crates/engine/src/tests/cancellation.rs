@@ -410,6 +410,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         zoom.run("layout.new", &json!({"width": 50, "height": 50, "template": "map"})).unwrap();
         read(&zoom, "layout.frameZoom", &json!({"to": "layer", "layer": id}));
     }
+    read(&s, "info.chart", &json!({"layer": "Cities", "form": "scatter", "x": "pop_max", "y": "pop_max", "scope": "view"}));
     // Scoped to the view, so it marks its rows (with progress) before it tallies them.
     read(&s, "info.chart", &json!({"layer": "Cities", "group": "adm0name", "statistic": "sum", "field": "pop_max", "scope": "view"}));
     // The whole layer, with no rows to mark: it looks at Cancel as it tallies them.

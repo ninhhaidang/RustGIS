@@ -1,5 +1,5 @@
-//! `info.chart`: the bars of a chart of one layer for the Infographics pane (#3678), one per value
-//! of a field, counting its features or taking a statistic of a numeric field over them.
+//! `info.chart` reads a layer for the Infographics pane (#3678). Scatter plots keep each row's
+//! pair of numeric values together. Bars count features or aggregate a field by group.
 //!
 //! Its scope is given, never guessed: the whole layer, or only the features in view. Either way it
 //! reads the features the layer's definition query keeps, as the map draws them. The bars are a
@@ -39,6 +39,7 @@ const CANCELLED: &str = "the chart was cancelled";
 struct Target {
     id: u32,
     layer: String,
+    axes: Option<(String, String)>,
     group: String,
     /// The numeric field its statistic reads; none for a count, which reads no number.
     field: Option<String>,
@@ -70,21 +71,51 @@ fn resolve(s: &Session, p: &Value) -> Result<Target, String> {
             .and_then(|i| ds.fields.get(i))
             .ok_or_else(|| format!("{}: no field named '{}'", l.name, name.trim()))
     };
-    let group = field_of(named("group").ok_or("give the field to group by (\"group\")")?)?.name.clone();
-    let statistic = match p.get("statistic").filter(|v| !v.is_null()) {
-        None => StatKind::Count,
-        Some(v) => v.as_str().and_then(StatKind::from_code).ok_or("statistic is count, sum, mean, min or max")?,
-    };
-    let field = match (statistic, named("field")) {
-        (StatKind::Count, _) => None,
-        (_, None) => return Err(format!("give the numeric field to take the {} of (\"field\")", statistic.code())),
-        (_, Some(name)) => {
-            let f = field_of(name)?;
-            if !f.ty.is_numeric() {
-                return Err(format!("{}: '{}' isn't a numeric field, so it has no {}", l.name, f.name, statistic.code()));
+    let axes = match p.get("form").and_then(Value::as_str) {
+        Some("scatter") => {
+            for key in ["group", "statistic", "bars", "field"] {
+                if p.get(key).is_some_and(|v| !v.is_null()) {
+                    return Err(format!("scatter takes x and y, not {key}"));
+                }
             }
-            Some(f.name.clone())
+            let axis = |key: &str| -> Result<String, String> {
+                let field = field_of(named(key).ok_or_else(|| format!("give a numeric {key} field"))?)?;
+                if !field.ty.is_numeric() {
+                    return Err(format!("{}: {} is not numeric", l.name, field.name));
+                }
+                Ok(field.name.clone())
+            };
+            Some((axis("x")?, axis("y")?))
         }
+        Some("bar") => None,
+        None if p.get("form").is_none_or(Value::is_null) => None,
+        _ => return Err("form is bar or scatter".into()),
+    };
+    let (group, statistic, field) = if axes.is_some() {
+        (String::new(), StatKind::Count, None)
+    } else {
+        for key in ["x", "y"] {
+            if p.get(key).is_some_and(|v| !v.is_null()) {
+                return Err(format!("{key} requires form \"scatter\""));
+            }
+        }
+        let group = field_of(named("group").ok_or("give the field to group by (\"group\")")?)?.name.clone();
+        let statistic = match p.get("statistic").filter(|v| !v.is_null()) {
+            None => StatKind::Count,
+            Some(v) => v.as_str().and_then(StatKind::from_code).ok_or("statistic is count, sum, mean, min or max")?,
+        };
+        let field = match (statistic, named("field")) {
+            (StatKind::Count, _) => None,
+            (_, None) => return Err(format!("give the numeric field to take the {} of (\"field\")", statistic.code())),
+            (_, Some(name)) => {
+                let f = field_of(name)?;
+                if !f.ty.is_numeric() {
+                    return Err(format!("{}: '{}' isn't a numeric field, so it has no {}", l.name, f.name, statistic.code()));
+                }
+                Some(f.name.clone())
+            }
+        };
+        (group, statistic, field)
     };
     let view = match p.get("scope").filter(|v| !v.is_null()).map(Value::as_str) {
         None | Some(Some("layer")) => None,
@@ -107,7 +138,7 @@ fn resolve(s: &Session, p: &Value) -> Result<Target, String> {
             .filter(|n| (1..=MAX_CHART_BARS).contains(n))
             .ok_or_else(|| format!("bars is a whole number from 1 to {MAX_CHART_BARS}"))?,
     };
-    Ok(Target { id, layer: l.name.clone(), group, field, statistic, bars, view, query: l.definition_query.clone() })
+    Ok(Target { id, layer: l.name.clone(), axes, group, field, statistic, bars, view, query: l.definition_query.clone() })
 }
 
 /// An answer, and what it says to the user.
@@ -136,20 +167,60 @@ fn gather_within(ds: &Dataset, t: &Target, tally_cap: Option<usize>) -> Result<D
         Ok(query) => (Some(query).filter(rustgis_data::rows::Query::is_filtered), None),
         Err(e) => (None, Some(e)),
     };
+    let env = rustgis_data::query::Env::default();
+    let in_scope = |row: usize| {
+        query.as_ref().is_none_or(|q| q.matches(ds, row, &env))
+            && t.view.as_ref().is_none_or(|(view, _)| ds.features.geometry(row).is_some_and(|g| g.extent().intersects(view)))
+    };
+    if let Some((x, y)) = &t.axes {
+        let xi = ds.field_index(x).ok_or("missing X field")?;
+        let yi = ds.field_index(y).ok_or("missing Y field")?;
+        // Bound both the JSON reply and the work to paint it on each frame.
+        const LIMIT: usize = 4096;
+        let mut points = Vec::new();
+        let mut skipped = 0usize;
+        rustgis_data::progress::begin(rows);
+        for row in 0..rows {
+            if row % 1024 == 0 {
+                rustgis_data::progress::step((rows - row).min(1024)).map_err(|_| CANCELLED.to_string())?;
+            }
+            if !in_scope(row) {
+                continue;
+            }
+            let number = |i| ds.value(row, i).as_f64().filter(|v| v.is_finite());
+            if let (Some(a), Some(b)) = (number(xi), number(yi)) {
+                if points.len() >= LIMIT {
+                    let action = if t.view.is_some() { "zoom in" } else { "choose In view" };
+                    return Err(format!("Scatter chart exceeds {LIMIT} points. Filter the layer or {action}."));
+                }
+                points.push(json!([a, b]));
+            } else {
+                skipped += 1;
+            }
+        }
+        let mut notices = Vec::new();
+        if skipped > 0 {
+            notices.push(Note::loss(
+                LossCode::DroppedValue,
+                format!("{}: {skipped} features without a finite pair in '{x}' and '{y}' left out of the chart", t.layer),
+            ));
+        }
+        let features = points.len() + skipped;
+        let mut answer = json!({"layer":t.layer,"layerId":t.id,"form":"scatter","x":x,"y":y,"features":features,"skipped":skipped,
+            "scope":if t.view.is_some() {"view"} else {"layer"}, "extent":t.view.as_ref().map(|(_,e)| [e.min_x,e.min_y,e.max_x,e.max_y])});
+        answer["points"] = Value::Array(points);
+        return Ok(Done { answer, notices, query_error });
+    }
     let kept: Option<Vec<bool>> = if query.is_none() && t.view.is_none() {
         None
     } else {
-        let env = rustgis_data::query::Env::default();
         let mut kept = Vec::with_capacity(rows);
         rustgis_data::progress::begin(rows);
         for row in 0..rows {
             if row % 1024 == 0 {
                 rustgis_data::progress::step((rows - row).min(1024)).map_err(|_| CANCELLED.to_string())?;
             }
-            kept.push(
-                query.as_ref().is_none_or(|q| q.matches(ds, row, &env))
-                    && t.view.as_ref().is_none_or(|(view, _)| ds.features.geometry(row).is_some_and(|g| g.extent().intersects(view))),
-            );
+            kept.push(in_scope(row));
         }
         Some(kept)
     };
@@ -214,6 +285,7 @@ impl ChartAhead {
         let asked = &self.target;
         (asked.id, &asked.layer, &asked.group, &asked.field) == (t.id, &t.layer, &t.group, &t.field)
             && (asked.statistic, asked.bars, &asked.query) == (t.statistic, t.bars, &t.query)
+            && asked.axes == t.axes
             && asked.view.is_some() == t.view.is_some()
             && (asked.view.is_none() || l.dataset.coord_crs() == self.dataset.coord_crs())
             && l.dataset.features.shares(&self.dataset.features)
@@ -282,6 +354,7 @@ mod tests {
         Target {
             id: 1,
             layer: "Parcels".into(),
+            axes: None,
             group: group.into(),
             field: None,
             statistic: StatKind::Count,
