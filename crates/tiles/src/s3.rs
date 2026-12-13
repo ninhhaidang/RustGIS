@@ -509,7 +509,15 @@ pub fn region_in(text: &str) -> Option<String> {
 /// global endpoint, else the bucket's region, when AWS
 /// answers that the bucket is in a region the global endpoint doesn't reach. A bucket that refuses
 /// anonymous reads (a private or requester-pays one, such as Landsat's) is refused, naming it.
-pub fn public_region(url: &str, probe: impl Fn(&str) -> Result<(), crate::failure::Failure>) -> Result<Option<String>, String> {
+/// `cancelled` is asked before each probe, the retry and the region's included: once it answers
+/// `true`, no other probe starts and the answer is the error "cancelled" (#3883). A probe under
+/// way ends first.
+pub fn public_region(
+    url: &str,
+    probe: impl Fn(&str) -> Result<(), crate::failure::Failure>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<String>, String> {
+    const CANCELLED: &str = "cancelled";
     let (bucket, _) = parse(url)?;
     let refused = |f: &crate::failure::Failure| match f.status() {
         Some(401 | 403) => format!(
@@ -517,13 +525,18 @@ pub fn public_region(url: &str, probe: impl Fn(&str) -> Result<(), crate::failur
         ),
         _ => format!("s3://{bucket}: {}", f.message),
     };
+    // Each probe is `Ok(Err(..))` when it fails and `Err("cancelled")` when it isn't started.
+    let once = |u: &str| if cancelled() { Err(CANCELLED.to_string()) } else { Ok(probe(u)) };
     // One timeout doesn't fail the cube's thousands of files.
-    let probe = |u: &str| probe(u).or_else(|f| if f.status().is_none() && f.excerpt().is_none() { probe(u) } else { Err(f) });
-    match probe(&public_url(url, None)?) {
+    let probe = |u: &str| match once(u)? {
+        Err(f) if f.status().is_none() && f.excerpt().is_none() => once(u),
+        r => Ok(r),
+    };
+    match probe(&public_url(url, None)?)? {
         Ok(()) => Ok(None),
         Err(f) => {
             let Some(region) = f.excerpt().and_then(region_in) else { return Err(refused(&f)) };
-            probe(&public_url(url, Some(&region))?).map_err(|f| refused(&f))?;
+            probe(&public_url(url, Some(&region))?)?.map_err(|f| refused(&f))?;
             Ok(Some(region))
         }
     }
@@ -1235,28 +1248,83 @@ mod tests {
         }
         let refusal = |status: u16, text: &str| Failure::answered("", status, &[], text.as_bytes());
         // Read at the global endpoint: no region.
-        assert_eq!(public_region(url, |_| Ok(())).unwrap(), None);
+        assert_eq!(public_region(url, |_| Ok(()), || false).unwrap(), None);
         // Refused there with the region named: read again there, once.
         let asked = std::sync::Mutex::new(Vec::new());
-        let r = public_region(url, |u| {
-            asked.lock().unwrap().push(u.to_string());
-            if u.contains(".s3.amazonaws.com") { Err(refusal(400, &format!("<Error>{constraint}</Error>"))) } else { Ok(()) }
-        });
+        let r = public_region(
+            url,
+            |u| {
+                asked.lock().unwrap().push(u.to_string());
+                if u.contains(".s3.amazonaws.com") { Err(refusal(400, &format!("<Error>{constraint}</Error>"))) } else { Ok(()) }
+            },
+            || false,
+        );
         assert_eq!(r.unwrap().as_deref(), Some("af-south-1"));
         assert_eq!(asked.lock().unwrap().len(), 2);
         // A read that got no answer (a timeout) is tried once more.
         let tries = std::sync::atomic::AtomicUsize::new(0);
-        let r = public_region(url, |u| match tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
-            0 => Err(Failure::new(u, "timed out")),
-            _ => Ok(()),
-        });
+        let r = public_region(
+            url,
+            |u| match tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => Err(Failure::new(u, "timed out")),
+                _ => Ok(()),
+            },
+            || false,
+        );
         assert_eq!((r.unwrap(), tries.into_inner()), (None, 2));
         // Requester pays (Landsat's) or private: refused, naming the bucket.
-        let e = public_region("s3://usgs-landsat/a.tif", |_| Err(refusal(403, "AccessDenied Access Denied"))).unwrap_err();
+        let e = public_region("s3://usgs-landsat/a.tif", |_| Err(refusal(403, "AccessDenied Access Denied")), || false).unwrap_err();
         assert!(e.contains("s3://usgs-landsat") && e.contains("anonymously"), "{e}");
         // The region named, but refused there too.
-        let e = public_region(url, |u| Err(refusal(if u.contains("af-south-1") { 403 } else { 400 }, constraint))).unwrap_err();
+        let e = public_region(url, |u| Err(refusal(if u.contains("af-south-1") { 403 } else { 400 }, constraint)), || false).unwrap_err();
         assert!(e.contains("anonymously"), "{e}");
+    }
+
+    /// Cancel is asked before each probe (#3883): one given while the first probe times out
+    /// starts no retry, one given while it answers with the bucket's region starts no probe
+    /// there, and one given before any starts none. Each ends as "cancelled".
+    #[test]
+    fn a_cancelled_region_search_starts_no_other_probe() {
+        use crate::failure::Failure;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let url = "s3://deafrica-sentinel-2/a.tif";
+        let constraint = "IllegalLocationConstraintException The af-south-1 location constraint is incompatible for the region specific endpoint this request was sent to.";
+        let failures: [&dyn Fn(&str) -> Failure; 2] =
+            [&|u| Failure::new(u, "timed out"), &|u| Failure::answered(u, 400, &[], constraint.as_bytes())];
+        for failure in failures {
+            let (probes, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+            let r = public_region(
+                url,
+                |u| {
+                    probes.fetch_add(1, Ordering::SeqCst);
+                    stop.store(true, Ordering::SeqCst);
+                    Err(failure(u))
+                },
+                || stop.load(Ordering::SeqCst),
+            );
+            assert_eq!((r, probes.load(Ordering::SeqCst)), (Err("cancelled".to_string()), 1));
+            // Not cancelled, the same failure is followed by a second probe.
+            let probes = AtomicUsize::new(0);
+            let _ = public_region(
+                url,
+                |u| {
+                    probes.fetch_add(1, Ordering::SeqCst);
+                    Err(failure(u))
+                },
+                || false,
+            );
+            assert_eq!(probes.load(Ordering::SeqCst), 2);
+        }
+        let probes = AtomicUsize::new(0);
+        let r = public_region(
+            url,
+            |_| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            || true,
+        );
+        assert_eq!((r, probes.into_inner()), (Err("cancelled".to_string()), 0));
     }
 
     #[test]

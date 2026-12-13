@@ -724,6 +724,8 @@ async fn fetch_reached(
     use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{cache::RequestDiagnostics, failure::Failure};
     let mut diagnostics = RequestDiagnostics::with_capture(url, "GET", capture);
     diagnostics.omit_statuses(omit);
+    // Whether it failed at its read's overall time limit: what it answers is then recorded as such.
+    let past = std::cell::Cell::new(false);
     let answer = async {
         use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{address, cache, copernicus, earthdata, logins};
         let (promise, abort, range, tail, max, url, bound, authenticated, follows, carries) = crate::request::prepare_and_send(
@@ -796,8 +798,17 @@ async fn fetch_reached(
                     (None, None) => None,
                 };
                 let init = web_sys::RequestInit::new();
-                // A tile, document or picture that stalls is given up (see `STALL_MS`).
-                let abort = if gives_up { web_sys::AbortController::new().ok() } else { None };
+                // A tile, document or picture that stalls is given up (see `STALL_MS`), and so is a
+                // read held to an overall time limit (a data cube summary's) past it.
+                let limited = cache::read_time_limit(&still).is_some();
+                // A limited read can't be held to its limit without one: refused, not read unlimited.
+                let abort = match (limited, gives_up) {
+                    (true, _) => Some(
+                        web_sys::AbortController::new().map_err(|_| "the browser couldn't make a request it can stop, so this read, which is held to a time limit, isn't sent")?,
+                    ),
+                    (false, true) => web_sys::AbortController::new().ok(),
+                    (false, false) => None,
+                };
                 if let Some(a) = &abort {
                     init.set_signal(Some(&a.signal()));
                 }
@@ -845,14 +856,24 @@ async fn fetch_reached(
         // Harmony makes its file before it answers: its answer is waited for longer.
         let answer_ms = if earthdata::answers_pages(&url) { HARMONY_ANSWER_MS } else { STALL_MS };
         let stalled = |ms: i32| format!("{STALLED} {} seconds", ms / 1000);
+        // A data cube summary's read (#3883) is held to an overall time limit from when it is
+        // sent: its answer and its whole body come in by then, or it fails, naming the file and
+        // the limit, and nothing of it is kept.
+        let limit = cache::read_time_limit(&still);
+        let deadline = limit.map(|limit| web_time::Instant::now() + limit);
+        let past_limit = || {
+            past.set(true);
+            limit.map_or_else(String::new, |limit| message_with_address(&url, &cache::past_read_limit(limit)))
+        };
         let result = async {
             // A refused fetch is an opaque TypeError ("Failed to fetch") by design. Keep its message
             // only on requests without a login: even a browser's error may repeat credentials.
-            let resp: web_sys::Response = unless_stalled(promise, abort.as_ref(), answer_ms)
+            let (wait, limited) = body::step_ms(answer_ms, deadline, web_time::Instant::now()).unwrap_or((1, true));
+            let resp: web_sys::Response = unless_stalled(promise, abort.as_ref(), wait)
                 .await
                 .ok_or_else(|| {
                     diagnostics.timed_out();
-                    stalled(answer_ms)
+                    if limited { past_limit() } else { stalled(answer_ms) }
                 })?
                 .map_err(|e| {
                     // A NASA file server that refuses every web page: where to read it instead.
@@ -909,13 +930,17 @@ async fn fetch_reached(
                 }
                 return Err(why);
             }
-            let bytes = body::read(&resp, max, range, tail, abort.as_ref(), err).await.map_err(|error| match error {
+            let bytes = body::read(&resp, max, range, tail, abort.as_ref(), deadline, err).await.map_err(|error| match error {
                 body::Error::Range => message_with_address(&url, cache::NO_RANGES),
                 body::Error::TooLarge(limit) => format!("{LARGER_THAN} {limit} bytes"),
                 body::Error::HeaderTooLarge(len) => format!("{len} bytes is too large"),
                 body::Error::Stalled => {
                     diagnostics.timed_out();
                     stalled(STALL_MS)
+                }
+                body::Error::PastLimit => {
+                    diagnostics.timed_out();
+                    past_limit()
                 }
                 body::Error::Read(why) => why,
             })?;
@@ -936,7 +961,12 @@ async fn fetch_reached(
         result.map_err(|error| crate::request::fetch_error(&url, error, authenticated))
     }
     .await;
-    diagnostics.record(answer.map_err(|e| Failure::new(url, e))).map_err(|failure| failure.message)
+    let answer = diagnostics.record(answer.map_err(|e| Failure::new(url, e))).map_err(|failure| failure.message);
+    // Recorded as it is answered, so a reader knows it by what it is (`cache::is_past_read_limit`).
+    if let (true, Err(message)) = (past.get(), &answer) {
+        rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::note_past_read_limit(message);
+    }
+    answer
 }
 
 /// POSTs a request body as its content type and reads the answer (at most the request's
@@ -1066,6 +1096,8 @@ async fn head(
 ) -> Result<rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::Head, String> {
     use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{cache::RequestDiagnostics, failure::Failure};
     let mut diagnostics = RequestDiagnostics::with_capture(url, "HEAD", capture);
+    // Whether it failed at its read's overall time limit, as `fetch_reached` records it.
+    let past = std::cell::Cell::new(false);
     let answer = async {
         use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{cache, earthdata, logins, s3};
         let sent = crate::request::prepare_and_send(
@@ -1098,6 +1130,17 @@ async fn head(
                 let init = web_sys::RequestInit::new();
                 init.set_method("HEAD");
                 init.set_redirect(redirect_mode(redirects));
+                // A read held to an overall time limit (a data cube summary's, #3883) can be
+                // stopped at it, as `fetch_reached` does; refused when the browser can't.
+                let abort = match cache::read_time_limit(&still) {
+                    Some(_) => Some(web_sys::AbortController::new().map_err(
+                        |_| "the browser couldn't make a request it can stop, so this read, which is held to a time limit, isn't sent",
+                    )?),
+                    None => None,
+                };
+                if let Some(a) = &abort {
+                    init.set_signal(Some(&a.signal()));
+                }
                 let login_header = login.as_ref().and_then(|applied| applied.header.as_ref());
                 if !prepared.headers.is_empty() || login_header.is_some() || earthdata.is_some() {
                     let headers = web_sys::Headers::new().map_err(err)?;
@@ -1120,22 +1163,36 @@ async fn head(
                     init.set_credentials(web_sys::RequestCredentials::Omit);
                 }
                 let follows = redirects == crate::request::Redirects::Follow;
-                Ok(Some((window, request, init, destination, authenticated, follows, !prepared.anonymous && login.is_none())))
+                Ok(Some((window, request, init, abort, destination, authenticated, follows, !prepared.anonymous && login.is_none())))
             },
             |request| {
-                request.map(|(window, request, init, url, authenticated, follows, carries)| {
-                    (window.fetch_with_str_and_init(&request, &init), url, authenticated, follows, carries)
+                request.map(|(window, request, init, abort, url, authenticated, follows, carries)| {
+                    (window.fetch_with_str_and_init(&request, &init), abort, url, authenticated, follows, carries)
                 })
             },
         )
         .await?;
-        let Some((promise, reached, authenticated, follows, carries)) = sent else { return Ok(cache::Head::default()) };
+        let Some((promise, abort, reached, authenticated, follows, carries)) = sent else { return Ok(cache::Head::default()) };
+        // Held to the read's overall time limit from when it is sent: past it, aborted and failed,
+        // naming the file and the limit, as `fetch_reached` does.
+        let limit = cache::read_time_limit(&still);
+        let deadline = limit.map(|limit| web_time::Instant::now() + limit);
         let err = |e: wasm_bindgen::JsValue| {
             if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
         };
         let result = async {
-            let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(promise)
-                .await
+            let answered = match (limit, deadline) {
+                (Some(limit), Some(deadline)) => {
+                    let (wait, _) = body::step_ms(i32::MAX, Some(deadline), web_time::Instant::now()).unwrap_or((1, true));
+                    unless_stalled(promise, abort.as_ref(), wait).await.ok_or_else(|| {
+                        diagnostics.timed_out();
+                        past.set(true);
+                        message_with_address(url, &cache::past_read_limit(limit))
+                    })?
+                }
+                _ => wasm_bindgen_futures::JsFuture::from(promise).await,
+            };
+            let resp: web_sys::Response = answered
                 .map_err(|_| {
                     // A NASA file server that refuses every web page: where to read it instead.
                     crate::request::page_refused(&reached)
@@ -1182,7 +1239,11 @@ async fn head(
         result.map_err(|error| crate::request::fetch_error(&reached, error, authenticated))
     }
     .await;
-    diagnostics.record(answer.map_err(|e| Failure::new(url, e))).map_err(|failure| failure.message)
+    let answer = diagnostics.record(answer.map_err(|e| Failure::new(url, e))).map_err(|failure| failure.message);
+    if let (true, Err(message)) = (past.get(), &answer) {
+        rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::note_past_read_limit(message);
+    }
+    answer
 }
 
 /// Checks the URL as the browser parses it, before any request or login renewal is sent.

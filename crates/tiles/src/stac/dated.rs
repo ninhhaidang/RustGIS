@@ -301,6 +301,13 @@ pub fn search_async<'a>(root: &str, filter: &Filter, period: (&str, &str), max_i
                     Box::new(move |answers| {
                         let mut dates: Vec<(String, String)> = Vec::new();
                         for (month, answer) in folders.iter().zip(answers) {
+                            // A document given up at a summary's time limit ends the search, saying
+                            // so (#3883); another that can't be read is counted.
+                            if let Err(e) = &answer
+                                && crate::cache::is_past_read_limit(e)
+                            {
+                                return done(Err(e.clone()));
+                            }
                             let Some(days) = answer.ok().as_deref().and_then(catalog) else {
                                 unread += 1;
                                 continue;
@@ -356,8 +363,9 @@ fn try_dates<'a>(
         Box::new(move |r| match r {
             Ok((tiles, refused)) if !tiles.is_empty() => items_of(next, &dates, tiles, unread + refused, done),
             Ok((_, refused)) => try_dates(next, dates, tried, k + 1, last_error, unread + refused, done),
-            // Too many is the answer however many dates are tried.
-            Err(e) if e.starts_with("more than") => done(Err(e)),
+            // Too many is the answer however many dates are tried, and a read given up at a
+            // summary's time limit ends it (#3883).
+            Err(e) if e.starts_with("more than") || crate::cache::is_past_read_limit(&e) => done(Err(e)),
             // A date whose folders can't be read: an earlier one may give the area's items, but
             // tiles only this one has are missing then, so it is counted.
             Err(e) => try_dates(next, dates, tried, k + 1, Some(e), unread + 1, done),
@@ -401,6 +409,8 @@ fn items_of<'a>(search: Arc<Search<'a>>, dates: &[(String, String)], tiles: Vec<
                         items.push(item);
                     }
                     Ok(_) => {}
+                    // Given up at a summary's time limit: the search ends, saying so (#3883).
+                    Err(e) if crate::cache::is_past_read_limit(&e) => return done(Err(e)),
                     Err(e) => {
                         unread += 1;
                         last_error = Some(e);
@@ -589,6 +599,35 @@ mod tests {
         docs.retain(|k, _| !k.ends_with("S90.00-N00.00.json"));
         let (r, _) = run(&docs, area, period, 100);
         assert!(r.unwrap_err().contains("404"));
+    }
+
+    /// A document given up at a data cube summary's overall time limit (#3883) ends the search
+    /// with its error, which names the file and the limit, wherever it is met: an item, a date's
+    /// level, a month's days. Other failures there are counted as unread, as before.
+    #[test]
+    fn a_document_past_a_summarys_time_limit_ends_the_search() {
+        let slow = |docs: &HashMap<String, Vec<u8>>, late: &str, period: (&str, &str)| {
+            let late = late.to_string();
+            let filter = Filter { bbox: Some([-50.0, -20.0, -40.0, -10.0]), ..Default::default() };
+            search(ROOT, &filter, period, 100, &|u| {
+                if u == late {
+                    let e = format!("{u}: {}", crate::cache::past_read_limit(crate::cache::SUMMARY_READ_LIMIT));
+                    crate::cache::note_past_read_limit(&e);
+                    return Err(e);
+                }
+                docs.get(u).cloned().ok_or_else(|| format!("{u}: 404"))
+            })
+        };
+        let months = tree("YYYY-MM", &["2024-01", "2024-02", "2024-03"]);
+        let period = ("2024-01-01", "2024-03-31");
+        for late in ["https://x.org/c/2024-02/1/W090.00-E000.00/S90.00-N00.00.json", "https://x.org/c/2024-03/1/catalog.json"] {
+            let e = slow(&months, late, period).unwrap_err();
+            assert!(e.starts_with(late) && e.contains("5 minutes"), "{e}");
+        }
+        let days = tree("YYYY-MM/DD", &["2024-01/30", "2024-01/31", "2024-02/01"]);
+        let late = "https://x.org/c/2024-02/catalog.json";
+        let e = slow(&days, late, ("2024-01-30", "2024-02-01")).unwrap_err();
+        assert!(e.starts_with(late) && e.contains("5 minutes"), "{e}");
     }
 
     #[test]

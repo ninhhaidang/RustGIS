@@ -862,18 +862,14 @@ fn public_web(
 /// Where a bucket's files are read on the desktop: AWS's global endpoint, or the bucket's region's
 /// when the global one doesn't reach it (Digital Earth Africa's af-south-1), found by reading one
 /// byte of the bucket's first file with `probe`. A build with callbacks gives its `stop`: once it
-/// is cancelled, no other bucket is probed (#3883); a probe under way ends first.
+/// is cancelled, no other bucket is probed, nor another probe of the same bucket (its retry or
+/// its region's, #3883); a probe under way ends first.
 #[cfg(not(target_arch = "wasm32"))]
 fn region_finder<'a>(
     stop: Option<&'a Stop>,
     probe: impl Fn(&str) -> Result<(), crate::render::rustgis_tiles::failure::Failure> + 'a,
 ) -> impl Fn(&str) -> Result<Option<String>, String> + 'a {
-    move |href| {
-        if stop.is_some_and(Stop::is_stopped) {
-            return Err("cancelled".into());
-        }
-        s3::public_region(href, &probe)
-    }
+    move |href| s3::public_region(href, &probe, || stop.is_some_and(Stop::is_stopped))
 }
 
 /// Where a bucket's files are read in the browser, which can't wait for a probe (#3883): the region
@@ -3053,8 +3049,8 @@ mod tests {
     }
 
     /// A build with callbacks cancelled while its files' buckets are being placed probes no other
-    /// bucket (#3883): the first probe's, as it cancels, is the last; with no Cancel each bucket is
-    /// probed once.
+    /// bucket, nor the same bucket again (#3883): the first probe, cancelling as it times out, is
+    /// the last, its retry not started; with no Cancel each bucket is probed once.
     #[test]
     fn a_cancel_while_buckets_are_placed_probes_no_other() {
         use crate::render::rustgis_tiles::stac;
@@ -3082,10 +3078,11 @@ mod tests {
         };
         let probes = AtomicUsize::new(0);
         let stop = super::Stop::default();
-        let cancelling = |_: &str| {
+        // Cancelled while its first probe times out: the probe's retry isn't started either.
+        let cancelling = |u: &str| {
             probes.fetch_add(1, Ordering::SeqCst);
             stop.cancel();
-            Ok(())
+            Err(crate::render::rustgis_tiles::failure::Failure::new(u, "timed out"))
         };
         let e = search().files(Ok((items.clone(), 0)), &mut |_| {}, &super::region_finder(Some(&stop), cancelling)).err();
         assert_eq!((e.as_deref(), probes.load(Ordering::SeqCst)), (Some("cancelled"), 1));

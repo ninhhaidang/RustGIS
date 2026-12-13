@@ -569,15 +569,20 @@ impl super::fetch::UrlWaits {
         // summary failed, so its turn goes to the next. In the browser (wasm32, where a panic
         // aborts) neither can help: this keeps the desktop's and the tests' runs the same.
         // `answer` goes with the closure as a panic unwinds, answering already.
+        // Each of its reads is held to an overall time limit where the fetcher keeps one (the
+        // browser's, [`cache::SUMMARY_READ_LIMIT`]): one that comes in slowly but steadily fails
+        // past it, ending the summary as failed, rather than holding the turn until its size cap.
         let _caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             cache::with_optional_still(still, || {
-                let _diagnostics = capture.enter();
-                start(
-                    stop,
-                    done,
-                    planned,
-                    Box::new(move |out| answer.give(if heard.is_stopped() { Err(cancelled(command)) } else { out })),
-                );
+                cache::with_summary_read_limit(|| {
+                    let _diagnostics = capture.enter();
+                    start(
+                        stop,
+                        done,
+                        planned,
+                        Box::new(move |out| answer.give(if heard.is_stopped() { Err(cancelled(command)) } else { out })),
+                    );
+                })
             })
         }));
     }
@@ -809,6 +814,47 @@ mod tests {
             |n: u64| waits.landed.iter().find(|(m, ..)| *m == n).map(|(_, _, answer, added)| (answer.clone(), added.summary.is_some()));
         assert_eq!(landed(4), Some((Err("cube.reduce was cancelled".to_string()), false)), "its late answer lands nothing");
         assert_eq!(*started.lock().unwrap(), vec![1, 2, 4, 5], "the next starts once it has landed");
+    }
+
+    /// A summary run with callbacks asks for its reads held to the browser's overall time limit
+    /// per read (#3883), and one past it ends the summary as failed with the read's error (the
+    /// file and the limit), keeping nothing: its planned bytes are no longer counted, and the next
+    /// takes its turn. Requests made outside a summary are held to no such limit.
+    #[test]
+    fn a_read_past_its_time_limit_fails_its_summary_and_gives_up_its_turn() {
+        type Answer = super::super::super::cube::Then<super::super::super::cube::Ran>;
+        assert_eq!(cache::read_time_limit(&cache::current_still()), None);
+        let mut waits = super::super::fetch::UrlWaits::default();
+        let limits: Arc<Mutex<Vec<(u64, Option<web_time::Duration>)>>> = Arc::default();
+        let answers: Arc<Mutex<Vec<Answer>>> = Arc::default();
+        let left = |n: u64| {
+            let (limits, answers) = (limits.clone(), answers.clone());
+            let work = Work::with_callbacks(move |_, _, planned, done| {
+                planned.total.store(2, Ordering::Relaxed);
+                planned.bytes.store(if n == 1 { 1 << 20 } else { 0 }, Ordering::Relaxed);
+                // What a read asked for now carries to the fetcher.
+                limits.lock().unwrap().push((n, cache::read_time_limit(&cache::current_still())));
+                answers.lock().unwrap().push(done);
+            });
+            Left { n, command: "cube.reduce", work, still: None, capture: rustgis_data::diagnostics::Capture::current() }
+        };
+        for n in 1..=2 {
+            waits.wait(n, asked("cube.reduce", &json!({"n": n})));
+            waits.read_summary(left(n), "plugin:p/f");
+        }
+        assert_eq!(*limits.lock().unwrap(), vec![(1, Some(cache::SUMMARY_READ_LIMIT))]);
+        assert_eq!(waits.reading_and_held().0, 1 << 20);
+        let error = format!("https://x.org/a.tif: {}", cache::past_read_limit(cache::SUMMARY_READ_LIMIT));
+        assert!(error.contains("5 minutes"), "{error}");
+        let first = answers.lock().unwrap().pop().unwrap();
+        first(Err(error.clone()));
+        waits.summaries_in();
+        let landed =
+            |n: u64| waits.landed.iter().find(|(m, ..)| *m == n).map(|(_, _, answer, added)| (answer.clone(), added.summary.is_some()));
+        assert_eq!(landed(1), Some((Err(error), false)), "it fails with the read's error, keeping nothing");
+        assert_eq!(*limits.lock().unwrap(), vec![(1, Some(cache::SUMMARY_READ_LIMIT)), (2, Some(cache::SUMMARY_READ_LIMIT))]);
+        assert_eq!(waits.reading_and_held().0, 0, "its planned bytes are no longer counted");
+        assert_eq!(cache::read_time_limit(&cache::current_still()), None);
     }
 
     /// A panic in a summary run with callbacks, as it starts or in a later step run from a read's

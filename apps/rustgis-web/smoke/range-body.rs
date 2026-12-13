@@ -13,6 +13,19 @@ export async function response(kind) {
     if (kind === 'empty') return new Response(null);
     if (kind === 'partial') return new Response(new Uint8Array(4), {status: 206});
     if (kind === 'partial-header') return new Response(new Uint8Array(5), {status: 206, headers: {'Content-Length': '5'}});
+    if (kind.startsWith('steady')) {
+        // A byte every 20 ms, never stalling: 'steady' never ends, 'steady-5' ends after five.
+        // Counted by its own stream: a cancelled one's pull under way still ends after this starts.
+        let sent = 0;
+        return new Response(new ReadableStream({
+            async pull(c) {
+                await new Promise(ok => setTimeout(ok, 20));
+                c.enqueue(new Uint8Array(1));
+                if (kind === 'steady-5' && ++sent === 5) c.close();
+            },
+            cancel() { globalThis.rangeCancelled = true; }
+        }, {highWaterMark: 0}));
+    }
     const stream = new ReadableStream({
         pull(c) {
             globalThis.rangeReads++;
@@ -28,6 +41,7 @@ export async function response(kind) {
     return new Response(stream, kind === 'header' ? {headers: {'Content-Length': '5'}} : {});
 }
 export function cancelledAfter(reads) { return globalThis.rangeCancelled && globalThis.rangeReads === reads; }
+export function cancelled() { return globalThis.rangeCancelled; }
 export function report(text) { document.body.textContent = text; }
 // Let the browser deliver unhandled-rejection events before reporting success.
 export function turn() { return new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok))); }
@@ -37,6 +51,7 @@ extern "C" {
     async fn response(kind: &str) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
     #[wasm_bindgen(js_name = cancelledAfter)]
     fn cancelled_after(reads: u32) -> bool;
+    fn cancelled() -> bool;
     fn report(text: &str);
     async fn turn();
 }
@@ -77,7 +92,7 @@ async fn run() -> Result<usize, String> {
     let count = cases.len();
     for (kind, max, range, tail, expected) in cases {
         let resp = response(kind).await.map_err(|e| format!("{e:?}"))?.dyn_into::<web_sys::Response>().map_err(|e| format!("{e:?}"))?;
-        let actual = body::read(&resp, max, range, tail, None, |e| format!("{e:?}")).await.map(|v| v.len());
+        let actual = body::read(&resp, max, range, tail, None, None, |e| format!("{e:?}")).await.map(|v| v.len());
         if actual != expected {
             return Err(format!("{kind}: range {range:?}, tail {tail:?}, budget {max}: expected {expected:?}, got {actual:?}"));
         }
@@ -90,6 +105,24 @@ async fn run() -> Result<usize, String> {
             && !cancelled_after(pulls)
         {
             return Err(format!("{kind}: did not cancel after {pulls} overflowing chunk(s)"));
+        }
+    }
+    // A body coming in steadily, never stalling, past its overall time limit (a data cube
+    // summary's read, #3883): given up, its stream cancelled and nothing of it kept. One that
+    // ends within its limit is read whole.
+    let limited = [("steady", Err(body::Error::PastLimit)), ("steady-5", Ok(5))];
+    let count = count + limited.len();
+    for (kind, expected) in limited {
+        let resp = response(kind).await.map_err(|e| format!("{e:?}"))?.dyn_into::<web_sys::Response>().map_err(|e| format!("{e:?}"))?;
+        let abort = web_sys::AbortController::new().map_err(|e| format!("{e:?}"))?;
+        let limit = if expected.is_ok() { 5_000 } else { 300 };
+        let deadline = web_time::Instant::now() + web_time::Duration::from_millis(limit);
+        let actual = body::read(&resp, 1 << 20, None, None, Some(&abort), Some(deadline), |e| format!("{e:?}")).await.map(|v| v.len());
+        if actual != expected {
+            return Err(format!("{kind}: limit {limit} ms: expected {expected:?}, got {actual:?}"));
+        }
+        if expected.is_err() && !(cancelled() && abort.signal().aborted()) {
+            return Err(format!("{kind}: past its limit, the read wasn't aborted and its body cancelled"));
         }
     }
     turn().await;

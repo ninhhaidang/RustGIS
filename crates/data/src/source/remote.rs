@@ -148,9 +148,11 @@ pub fn with_captured_still<T>(still: Option<Still>, f: impl FnOnce() -> T) -> T 
 }
 
 /// The marks a request context may carry: its requests reach only the internet ([`held_still`]),
-/// or are never signed with the session's implicit S3 connections ([`unsigned_still`]).
+/// are never signed with the session's implicit S3 connections ([`unsigned_still`]), or are each
+/// held to an overall time limit ([`time_limited_still`]).
 const HELD: u8 = 1;
 const UNSIGNED: u8 = 2;
+const TIME_LIMITED: u8 = 4;
 
 /// The request contexts that carry marks, with the marks ([`HELD`], [`UNSIGNED`]).
 static MARKED: std::sync::Mutex<Vec<(std::sync::Weak<dyn Fn() -> bool + Send + Sync>, u8)>> = std::sync::Mutex::new(Vec::new());
@@ -199,6 +201,19 @@ pub fn unsigned_still(still: Still) -> Still {
 /// its request context was marked by [`unsigned_still`].
 pub fn requests_unsigned() -> bool {
     current_still().is_some_and(|still| marks_of(&still) & UNSIGNED != 0)
+}
+
+/// Marks `still` as holding each of its requests to an overall time limit, from when it is sent
+/// to the last byte of its answer (a data cube summary's reads in the browser, #3883): where the
+/// fetcher keeps it, a read past it fails. The mark goes wherever the context does, as
+/// [`held_still`]'s does.
+pub fn time_limited_still(still: Still) -> Still {
+    mark(still, TIME_LIMITED)
+}
+
+/// Whether the requests of `still` are each held to an overall time limit ([`time_limited_still`]).
+pub fn is_time_limited(still: &Option<Still>) -> bool {
+    still.as_ref().is_some_and(|still| marks_of(still) & TIME_LIMITED != 0)
 }
 
 /// Checked immediately before a request-producing stage, without suspension before sending.

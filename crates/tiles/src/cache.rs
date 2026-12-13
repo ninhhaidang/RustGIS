@@ -144,8 +144,43 @@ fn current_progress() -> Option<Arc<Progress>> {
 
 /// Only a live request's failure describes the shared resource. A dropped or retired read
 /// must let the next caller retry immediately under its own authority, without classifying cancellation by error text.
+/// So must a read given up at a data cube summary's overall time limit, known by its fetcher's
+/// record ([`is_past_read_limit`]), not its words: that limit is the summary's, not the file's, so a read without it (the map's) isn't refused
+/// with the summary's error for a cooldown (#3883).
 pub(crate) fn keep_failure(message: &str, still: &Option<Still>) -> bool {
-    message != DROPPED && check_still(still).is_ok()
+    message != DROPPED && !(read_time_limit(still).is_some() && is_past_read_limit(message)) && check_still(still).is_ok()
+}
+
+/// The failures given at a read's overall time limit, as the fetcher gave them
+/// ([`note_past_read_limit`]): at most this many, the oldest let go first.
+const PAST_LIMIT_KEPT: usize = 64;
+
+fn past_limit_failures() -> &'static Mutex<std::collections::VecDeque<String>> {
+    static F: OnceLock<Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+    F.get_or_init(Mutex::default)
+}
+
+/// Records `message`, exactly as the fetcher answers it (redacted, its address named), as a read's
+/// failure at its overall time limit ([`past_read_limit`]). The failure is then known by what it
+/// is, not by its words, which redaction may have changed (a login's password that is also a
+/// word of the reason) (#3883).
+pub fn note_past_read_limit(message: &str) {
+    let mut kept = past_limit_failures().lock().unwrap_or_else(|e| e.into_inner());
+    if kept.iter().any(|m| m == message) {
+        return;
+    }
+    if kept.len() >= PAST_LIMIT_KEPT {
+        kept.pop_front();
+    }
+    kept.push_back(message.to_string());
+}
+
+/// Whether `message` is a read's failure at its overall time limit, as its fetcher recorded it
+/// ([`note_past_read_limit`]), or that failure with more said around it: one the readers that go
+/// on past a failed document (counting it unread) or a failed `HEAD` (reading the file anyway)
+/// give as the read's error instead, as the summary's limit is reached (#3883).
+pub(crate) fn is_past_read_limit(message: &str) -> bool {
+    past_limit_failures().lock().unwrap_or_else(|e| e.into_inner()).iter().any(|m| message.contains(m.as_str()))
 }
 
 /// Shared cache callbacks retain their caller across ready hits and loading waiters. A loader
@@ -629,6 +664,39 @@ pub fn held_to_public<T>(held: bool, f: impl FnOnce() -> T) -> T {
     }
     let still = rustgis_data::source::remote::held_still(Arc::new(|| true));
     with_optional_still(Some(still), f)
+}
+
+/// The longest one read of a data cube summary in the browser may take, from when it is sent to
+/// the last byte of its answer (#3883). Summaries take one turn in the browser, so a read that
+/// comes in slowly but steadily, which the stall guard never gives up, would otherwise hold every
+/// other summary back until its size cap (a search document's [`MAX_DOWNLOAD`], 256 MB: over an
+/// hour at 64 KB/s). Five minutes is ample for what a summary reads: a window is at most a few
+/// megabytes, and a search page a few, where 256 MB would need about 0.9 MB/s throughout.
+pub const SUMMARY_READ_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// Runs `f` with every request made in it held to [`SUMMARY_READ_LIMIT`], where the fetcher keeps
+/// a limit (the browser's): the limit is part of the request context
+/// ([`rustgis_data::source::remote::time_limited_still`]), so the reads asked for from answers
+/// that carry the context on are held too.
+pub fn with_summary_read_limit<T>(f: impl FnOnce() -> T) -> T {
+    let still = rustgis_data::source::remote::time_limited_still(Arc::new(|| true));
+    with_optional_still(Some(still), f)
+}
+
+/// The overall time limit a request made in `still` is held to ([`with_summary_read_limit`]).
+pub fn read_time_limit(still: &Option<Still>) -> Option<Duration> {
+    rustgis_data::source::remote::is_time_limited(still).then_some(SUMMARY_READ_LIMIT)
+}
+
+/// Why a read past its overall time `limit` ([`read_time_limit`]) failed, saying the limit: the
+/// fetcher names the file in front ([`rustgis_data::diagnostics::message_with_address`]) and
+/// records what it answers ([`note_past_read_limit`]).
+pub fn past_read_limit(limit: Duration) -> String {
+    let secs = limit.as_secs();
+    let limit = if secs >= 60 && secs.is_multiple_of(60) { format!("{} minutes", secs / 60) } else { format!("{secs} seconds") };
+    format!(
+        "not read in full within {limit}, the most one read of a data cube summary may take in the browser; the server answers too slowly from here: try again later, or use the desktop app"
+    )
 }
 
 /// Runs `f` with every request made in it never signed with the session's implicit S3
@@ -8264,6 +8332,29 @@ Connection: close
         let e = with_still(still, || native::get(&agent, &format!("{base}/a{RANGE}0-3"), &[])).unwrap_err();
         assert!(!connection_dropped(&e), "{e}");
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A read's failure at its overall time limit is known by its fetcher's record, not by its
+    /// words (#3883): one whose words a login's redaction changed is still known, and other text
+    /// with the same words isn't taken for one. Recorded, it is never kept for a cooldown when a
+    /// time-limited read gave it.
+    #[test]
+    fn a_failure_past_a_read_limit_is_known_by_its_record() {
+        let limit = past_read_limit(SUMMARY_READ_LIMIT);
+        // As redaction of a password "full" would leave it.
+        let redacted = format!("https://limit-record.example/a.tif: {}", limit.replace("full", "[redacted]"));
+        let other = format!("https://limit-record.example/b.tif: {limit}");
+        assert!(!is_past_read_limit(&redacted) && !is_past_read_limit(&other));
+        note_past_read_limit(&redacted);
+        assert!(is_past_read_limit(&redacted) && is_past_read_limit(&format!("summary: {redacted}")));
+        assert!(!is_past_read_limit(&other), "known by its words");
+        let limited = rustgis_data::source::remote::time_limited_still(Arc::new(|| true));
+        assert!(!keep_failure(&redacted, &Some(limited.clone())));
+        assert!(keep_failure(&other, &Some(limited)) && keep_failure(&redacted, &None));
+        for n in 0..PAST_LIMIT_KEPT {
+            note_past_read_limit(&format!("https://limit-record.example/{n}.tif: {limit}"));
+        }
+        assert!(!is_past_read_limit(&redacted), "the oldest is let go");
     }
 
     #[test]

@@ -9,6 +9,8 @@ pub(crate) enum Error {
     TooLarge(u64),
     HeaderTooLarge(u64),
     Stalled,
+    /// Past the read's overall time limit (`cache::read_time_limit`), however steadily it came in.
+    PastLimit,
     Read(String),
 }
 
@@ -60,12 +62,29 @@ pub(crate) async fn unless_stalled(
     Some(raced)
 }
 
+/// How long a step of a fetch may wait: `stall` ms, or what is left before its `deadline` (its
+/// overall time limit) when that comes first, with `true`. `None` once the deadline has passed.
+pub(crate) fn step_ms(stall: i32, deadline: Option<web_time::Instant>, now: web_time::Instant) -> Option<(i32, bool)> {
+    let Some(deadline) = deadline else { return Some((stall, false)) };
+    let left = deadline.saturating_duration_since(now);
+    if left.is_zero() {
+        return None;
+    }
+    // At least a millisecond: what is left is waited for, never a zero-length timer.
+    let left = i32::try_from(left.as_millis()).unwrap_or(i32::MAX).max(1);
+    Some(if left < stall { (left, true) } else { (stall, false) })
+}
+
+/// Reads `resp`'s body, at most `max` bytes. Each chunk may take [`STALL_MS`]; with a `deadline`
+/// (the read's overall time limit), the whole body must have come in by then, however steadily it
+/// comes, or it is given up as [`Error::PastLimit`], the fetch aborted and nothing of it kept.
 pub(crate) async fn read(
     resp: &web_sys::Response,
     max: u64,
     range: Option<(u64, u64)>,
     tail: Option<u64>,
     abort: Option<&web_sys::AbortController>,
+    deadline: Option<web_time::Instant>,
     err: impl Fn(wasm_bindgen::JsValue) -> String,
 ) -> Result<Vec<u8>, Error> {
     // The last bytes asked for and the whole file answered: fine when it is no longer.
@@ -109,8 +128,19 @@ pub(crate) async fn read(
         loop {
             // Headers came and then the body stalled: given up as a fetch that doesn't answer.
             // (Aborting the fetch has cancelled its body too.)
-            let Some(chunk) = unless_stalled(reader.read(), abort, STALL_MS).await else {
-                return Err(Error::Stalled);
+            // Past the overall limit: given up, the fetch aborted and its body cancelled.
+            let past = |reader: &web_sys::ReadableStreamDefaultReader| {
+                if let Some(a) = abort {
+                    a.abort();
+                }
+                cancel(reader.cancel());
+                Error::PastLimit
+            };
+            let Some((wait, limited)) = step_ms(STALL_MS, deadline, web_time::Instant::now()) else {
+                return Err(past(&reader));
+            };
+            let Some(chunk) = unless_stalled(reader.read(), abort, wait).await else {
+                return Err(if limited { past(&reader) } else { Error::Stalled });
             };
             let chunk = chunk.map_err(|e| Error::Read(err(e)))?;
             if js_sys::Reflect::get(&chunk, &"done".into()).ok().and_then(|d| d.as_bool()).unwrap_or(true) {
@@ -142,4 +172,32 @@ pub(crate) async fn read(
         return Err(Error::Range);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_ms;
+    use web_time::{Duration, Instant};
+
+    /// A body coming in steadily, a chunk each second, waits the stall guard's 30 s for each
+    /// chunk without an overall limit, however long it goes on; with one, each wait shrinks to
+    /// what is left and the read is given up once it has passed (#3883).
+    #[test]
+    fn a_steady_body_is_given_up_at_its_overall_limit() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(5);
+        let mut at = start;
+        let mut waits = Vec::new();
+        // A chunk a second: never stalled, so only the overall limit ends it.
+        while let Some(step) = step_ms(30_000, Some(deadline), at) {
+            waits.push(step);
+            at += Duration::from_secs(1);
+        }
+        assert_eq!(waits, [(5000, true), (4000, true), (3000, true), (2000, true), (1000, true)]);
+        assert_eq!(step_ms(30_000, None, start + Duration::from_secs(3600)), Some((30_000, false)));
+        // Far from its limit, the stall guard is what a step waits for.
+        assert_eq!(step_ms(30_000, Some(start + Duration::from_secs(300)), start), Some((30_000, false)));
+        // Less than a millisecond left is still a wait, not a zero-length timer.
+        assert_eq!(step_ms(30_000, Some(start + Duration::from_micros(10)), start), Some((1, true)));
+    }
 }

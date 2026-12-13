@@ -794,7 +794,12 @@ each read is held to its command's own limits: a summary's outputs to 8 million 
 trend's pairs of dates to 50 million, refused once its cube is found, before its slices are read;
 and a categorical summary's classes, met as each slice is placed, to 8 million cells × classes for
 frequency and 16 million for the others. Past one, the read fails, saying to take a smaller area,
-a coarser cell size or fewer dates. The summaries read or landed are also held together to 512 MB,
+a coarser cell size or fewer dates. In the web app each of the read's requests (a search page, a
+file's header or window) is also given up when nothing comes in for 30 seconds (for the answer of
+NASA's Harmony, which makes its file first, 3 minutes), and held to 5 minutes in all from when it is sent, however steadily its answer comes in: the reads take one turn
+there, and a server that answers slowly would otherwise hold every other summary back. Past
+either, the read fails, naming the file and the limit, keeps nothing of what came in, and the next
+summary starts. The summaries read or landed are also held together to 512 MB,
 each counted at the most its command can make (a trend's four outputs at its cap count for about
 254 MB, a summary's for 61 MB): a call that would take them past it is refused, saying to run the
 plugin commands waiting for their summaries first, which adds their layers and lets them go. A project opened meanwhile stops the reads of the one before. A cube of layers, bands or a Zarr store is read in the call, as before, and
