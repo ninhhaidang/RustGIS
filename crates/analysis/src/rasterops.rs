@@ -458,9 +458,39 @@ pub(crate) fn stored_counting(v: f64, past: &std::sync::atomic::AtomicUsize) -> 
     }
 }
 
-/// A band arithmetic expression over `b1`, `b2`… (+ - * / and parentheses, numbers). Discards how
-/// many cells were stored as no-data past the f32 range: a caller that reports losses uses
-/// [`band_math_reported`].
+/// A reference to a band of a quoted raster layer (`'cover'` or `'cover'.b2`) found in a band-math
+/// expression ([`band_math_refs`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BandRef {
+    pub layer: String,
+    /// 0-based band index (0 for `'cover'` or `'cover'.b1`).
+    pub band: usize,
+}
+
+/// One band of another raster layer, already aligned to the primary raster's grid, supplied to
+/// [`band_math_with_extras`].
+pub struct ExtraBand<'a> {
+    pub layer: &'a str,
+    /// 0-based band index in `layer`.
+    pub band: usize,
+    pub data: &'a [f32],
+    pub nodata: Option<f64>,
+}
+
+/// Parses a band-math expression and returns every distinct quoted layer/band reference (`'cover'`,
+/// `'cover'.b2`) in order of appearance. Syntax errors, unknown names and wrong function arities
+/// are refused here.
+pub fn band_math_refs(expr: &str) -> Result<Vec<BandRef>, String> {
+    let mut refs = Vec::new();
+    let _ = Expr::parse_collecting(expr, &mut refs)?;
+    Ok(refs)
+}
+
+/// A band arithmetic expression over `b1`, `b2`… with arithmetic, comparisons, logic, functions
+/// (`sqrt`, `pow`, `abs`, `exp`, `ln`, `log10`, `round`, `floor`, `ceil`, `int`, `min`, `max`,
+/// `con`, `setnull`, `isnull`), `nodata` and quoted layer variables (`'layer'`, `'layer'.b2`).
+/// Discards how many cells were stored as no-data past the f32 range: a caller that reports losses
+/// uses [`band_math_reported`].
 pub fn band_math(r: &Raster, expr: &str) -> Result<Vec<f32>, String> {
     band_math_reported(r, expr).map(|(cells, _)| cells)
 }
@@ -468,7 +498,12 @@ pub fn band_math(r: &Raster, expr: &str) -> Result<Vec<f32>, String> {
 /// [`band_math`], with how many cells came out finite but past the range of 32-bit floats and
 /// were stored as no-data ([`past_f32_note`]).
 pub fn band_math_reported(r: &Raster, expr: &str) -> Result<(Vec<f32>, usize), String> {
-    band_math_on(None, r, expr, &[]).map(|(cells, past, _)| (cells, past))
+    band_math_extras_on(None, r, expr, &[], &[]).map(|(cells, past, _)| (cells, past))
+}
+
+/// [`band_math_reported`] with extra bands from other raster layers already aligned to `r`'s grid.
+pub fn band_math_with_extras(r: &Raster, expr: &str, extras: &[ExtraBand<'_>]) -> Result<(Vec<f32>, usize), String> {
+    band_math_extras_on(None, r, expr, &[], extras).map(|(cells, past, _)| (cells, past))
 }
 
 /// Where an expression can't be worked out: the cells where it holds are no-data, and are counted
@@ -504,28 +539,42 @@ impl Undefined {
 /// index that divides by a band, say): those cells are no-data, and their number is the third of
 /// the answer.
 pub fn band_math_guarded(r: &Raster, expr: &str, undefined: &[Undefined]) -> Result<(Vec<f32>, usize, usize), String> {
-    band_math_on(None, r, expr, undefined)
+    band_math_extras_on(None, r, expr, undefined, &[])
 }
 
-/// [`band_math_guarded`] on `threads` threads (none: as many as pay off): each cell on its own,
-/// so rows go on several threads (#1252), each with its own band values.
-fn band_math_on(threads: Option<usize>, r: &Raster, expr: &str, undefined: &[Undefined]) -> Result<(Vec<f32>, usize, usize), String> {
-    let e = Expr::parse(expr, r.band_count())?;
+/// [`band_math_guarded`] with extra aligned bands on `threads` threads (none: as many as pay off):
+/// each cell on its own, so rows go on several threads (#1252), each with its own band values.
+fn band_math_extras_on(
+    threads: Option<usize>,
+    r: &Raster,
+    expr: &str,
+    undefined: &[Undefined],
+    extras: &[ExtraBand<'_>],
+) -> Result<(Vec<f32>, usize, usize), String> {
+    let primary_bands = r.band_count();
+    let e = Expr::parse_with_extras(expr, &r.name, primary_bands, extras)?;
     let (w, h) = (r.width as usize, r.height as usize);
+    let expected = w.checked_mul(h).ok_or_else(|| format!("not enough memory for a {w} × {h} raster"))?;
+    for extra in extras {
+        if extra.data.len() != expected {
+            return Err(format!("layer '{}' does not match the output grid", extra.layer));
+        }
+    }
     let mut out = new_band(w, h, NODATA)?;
     if w == 0 {
         return Ok((out, 0, 0));
     }
     let past = std::sync::atomic::AtomicUsize::new(0);
     let skipped = std::sync::atomic::AtomicUsize::new(0);
+    let total_slots = primary_bands.saturating_add(extras.len());
     // A cell reads every band and evaluates the expression: about a unit a band.
-    let work = w.saturating_mul(h).saturating_mul(r.band_count().max(1));
+    let work = w.saturating_mul(h).saturating_mul(total_slots.max(1));
     let threads = threads.unwrap_or_else(|| crate::parallel::threads_for_rows(h, work, 0));
     crate::control::begin(h);
     crate::parallel::for_each_row(
         out.chunks_mut(w),
         threads,
-        || vec![0.0f64; r.band_count()],
+        || vec![0.0f64; total_slots],
         |vals, row, line: &mut [f32]| {
             for (col, slot) in line.iter_mut().enumerate() {
                 let i = row * w + col;
@@ -533,6 +582,13 @@ fn band_math_on(threads: Option<usize>, r: &Raster, expr: &str, undefined: &[Und
                     let v = b.data.get(i).copied().unwrap_or(NODATA);
                     if let Some(val) = vals.get_mut(bi) {
                         *val = if r.is_valid(v) { f64::from(v) } else { f64::NAN };
+                    }
+                }
+                for (ei, extra) in extras.iter().enumerate() {
+                    let v = extra.data.get(i).copied().unwrap_or(NODATA);
+                    let valid = v.is_finite() && extra.nodata.is_none_or(|d| v != d as f32);
+                    if let Some(val) = vals.get_mut(primary_bands + ei) {
+                        *val = if valid { f64::from(v) } else { f64::NAN };
                     }
                 }
                 if undefined.iter().any(|u| u.holds(vals)) {
@@ -3093,99 +3149,772 @@ pub(crate) fn zonal_statistics_from(
     Ok(accs.into_iter().map(|acc| acc.stats()).collect())
 }
 
-/// A tiny arithmetic expression over band values.
-enum Expr {
-    Num(f64),
-    Band(usize),
-    Neg(Box<Expr>),
-    Bin(Box<Expr>, char, Box<Expr>),
+const KNOWN_BAND_MATH_FUNCTIONS: &str = "sqrt, pow, abs, exp, ln, log10, round, floor, ceil, int, min, max, con, setnull, isnull";
+const KNOWN_BAND_MATH_VARIABLES: &str = "b1, b2…, 'layer', 'layer'.b2, nodata";
+
+fn unknown_band_math_name(name: &str) -> String {
+    format!("unknown '{name}' in the expression; known functions: {KNOWN_BAND_MATH_FUNCTIONS}; variables: {KNOWN_BAND_MATH_VARIABLES}")
 }
 
-impl Expr {
-    fn parse(s: &str, bands: usize) -> Result<Expr, String> {
-        let toks: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
-        if toks.len() > 2000 {
+fn is_known_band_math_fn(lower: &str) -> bool {
+    matches!(
+        lower,
+        "sqrt" | "pow" | "abs" | "exp" | "ln" | "log10" | "round" | "floor" | "ceil" | "int" | "min" | "max" | "con" | "setnull" | "isnull"
+    )
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Num(f64),
+    Ident(String),
+    Layer(String),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Caret,
+    LParen,
+    RParen,
+    Comma,
+    Dot,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+
+impl Tok {
+    fn display(&self) -> String {
+        match self {
+            Tok::Num(n) => n.to_string(),
+            Tok::Ident(s) => s.clone(),
+            Tok::Layer(s) => format!("'{s}'"),
+            Tok::Plus => "+".into(),
+            Tok::Minus => "-".into(),
+            Tok::Star => "*".into(),
+            Tok::Slash => "/".into(),
+            Tok::Caret => "^".into(),
+            Tok::LParen => "(".into(),
+            Tok::RParen => ")".into(),
+            Tok::Comma => ",".into(),
+            Tok::Dot => ".".into(),
+            Tok::Lt => "<".into(),
+            Tok::Le => "<=".into(),
+            Tok::Gt => ">".into(),
+            Tok::Ge => ">=".into(),
+            Tok::Eq => "==".into(),
+            Tok::Ne => "!=".into(),
+        }
+    }
+}
+
+fn tokenize_expr(s: &str) -> Result<Vec<Tok>, String> {
+    if s.len() > 4000 {
+        return Err("the expression is too long".into());
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if toks.len() >= 2000 {
             return Err("the expression is too long".into());
         }
-        let mut pos = 0;
-        let e = Self::sum(&toks, &mut pos, bands, 0)?;
-        if pos != toks.len() {
-            return Err(format!("unexpected '{}' in the expression", toks.get(pos).copied().unwrap_or(' ')));
+        match c {
+            '\'' => {
+                i += 1;
+                let mut name = String::new();
+                let mut closed = false;
+                while let Some(&ch) = chars.get(i) {
+                    if ch == '\'' {
+                        if chars.get(i + 1) == Some(&'\'') {
+                            name.push('\'');
+                            i += 2;
+                        } else {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                    } else {
+                        name.push(ch);
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return Err("unclosed layer name in the expression".into());
+                }
+                if name.is_empty() {
+                    return Err("empty layer name in the expression".into());
+                }
+                toks.push(Tok::Layer(name));
+            }
+            '+' => {
+                toks.push(Tok::Plus);
+                i += 1;
+            }
+            '-' => {
+                toks.push(Tok::Minus);
+                i += 1;
+            }
+            '*' => {
+                toks.push(Tok::Star);
+                i += 1;
+            }
+            '/' => {
+                toks.push(Tok::Slash);
+                i += 1;
+            }
+            '^' => {
+                toks.push(Tok::Caret);
+                i += 1;
+            }
+            '(' => {
+                toks.push(Tok::LParen);
+                i += 1;
+            }
+            ')' => {
+                toks.push(Tok::RParen);
+                i += 1;
+            }
+            ',' => {
+                toks.push(Tok::Comma);
+                i += 1;
+            }
+            '<' => {
+                if chars.get(i + 1) == Some(&'=') {
+                    toks.push(Tok::Le);
+                    i += 2;
+                } else {
+                    toks.push(Tok::Lt);
+                    i += 1;
+                }
+            }
+            '>' => {
+                if chars.get(i + 1) == Some(&'=') {
+                    toks.push(Tok::Ge);
+                    i += 2;
+                } else {
+                    toks.push(Tok::Gt);
+                    i += 1;
+                }
+            }
+            '=' => {
+                if chars.get(i + 1) == Some(&'=') {
+                    toks.push(Tok::Eq);
+                    i += 2;
+                } else {
+                    return Err("unexpected '=' in the expression (use '==' to compare)".into());
+                }
+            }
+            '!' => {
+                if chars.get(i + 1) == Some(&'=') {
+                    toks.push(Tok::Ne);
+                    i += 2;
+                } else {
+                    return Err("unexpected '!' in the expression (use 'not' or '!=')".into());
+                }
+            }
+            '.' if !chars.get(i + 1).is_some_and(char::is_ascii_digit) => {
+                toks.push(Tok::Dot);
+                i += 1;
+            }
+            c if c.is_ascii_digit() || c == '.' => {
+                let start = i;
+                while chars.get(i).is_some_and(|ch| ch.is_ascii_digit() || *ch == '.') {
+                    i += 1;
+                }
+                if chars.get(i).is_some_and(|ch| matches!(ch, 'e' | 'E')) {
+                    let after_e = i + 1;
+                    let exp_digits = if chars.get(after_e).is_some_and(|ch| matches!(ch, '+' | '-')) { after_e + 1 } else { after_e };
+                    if chars.get(exp_digits).is_some_and(char::is_ascii_digit) {
+                        i = exp_digits;
+                        while chars.get(i).is_some_and(char::is_ascii_digit) {
+                            i += 1;
+                        }
+                    }
+                }
+                let num: String = chars.get(start..i).unwrap_or(&[]).iter().collect();
+                let parsed: f64 = num.parse().map_err(|_| format!("'{num}' isn't a number"))?;
+                if !parsed.is_finite() {
+                    return Err(format!("'{num}' isn't a number"));
+                }
+                toks.push(Tok::Num(parsed));
+            }
+            c if c.is_ascii_alphabetic() || c == '_' => {
+                let start = i;
+                while chars.get(i).is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_') {
+                    i += 1;
+                }
+                let word: String = chars.get(start..i).unwrap_or(&[]).iter().collect();
+                toks.push(Tok::Ident(word));
+            }
+            other => return Err(format!("unexpected '{other}' in the expression")),
+        }
+    }
+    Ok(toks)
+}
+
+#[derive(Clone, Copy)]
+enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Pow,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    And,
+    Or,
+}
+
+#[derive(Clone, Copy)]
+enum UnaryFn {
+    Sqrt,
+    Abs,
+    Exp,
+    Ln,
+    Log10,
+    Round,
+    Floor,
+    Ceil,
+    Int,
+}
+
+/// An arithmetic, conditional and multi-raster expression over band values.
+enum Expr {
+    Num(f64),
+    NoData,
+    Band(usize),
+    Neg(Box<Expr>),
+    Not(Box<Expr>),
+    Bin(Box<Expr>, BinOp, Box<Expr>),
+    Unary(UnaryFn, Box<Expr>),
+    Min(Vec<Expr>),
+    Max(Vec<Expr>),
+    IsNull(Box<Expr>),
+    Con(Box<Expr>, Box<Expr>, Option<Box<Expr>>),
+    SetNull(Box<Expr>, Box<Expr>),
+}
+
+enum LayerBind<'a, 'b> {
+    Collect(&'b mut Vec<BandRef>),
+    Resolve { primary_name: &'a str, primary_bands: usize, extras: &'a [ExtraBand<'a>] },
+}
+
+struct Parser<'a, 'b> {
+    toks: Vec<Tok>,
+    pos: usize,
+    primary_bands: usize,
+    bind: LayerBind<'a, 'b>,
+}
+
+impl<'a, 'b> Parser<'a, 'b> {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn parse_all(mut self) -> Result<Expr, String> {
+        if self.toks.is_empty() {
+            return Err("the expression is empty".into());
+        }
+        let e = self.or_expr(0)?;
+        if let Some(tok) = self.peek() {
+            return Err(format!("unexpected '{}' in the expression", tok.display()));
         }
         Ok(e)
     }
-    fn sum(t: &[char], p: &mut usize, n: usize, depth: usize) -> Result<Expr, String> {
-        let mut e = Self::product(t, p, n, depth)?;
-        while let Some(op) = t.get(*p).copied().filter(|c| matches!(c, '+' | '-')) {
-            *p += 1;
-            e = Expr::Bin(Box::new(e), op, Box::new(Self::product(t, p, n, depth)?));
+
+    fn or_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut e = self.and_expr(depth)?;
+        while matches!(self.peek(), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("or")) {
+            self.pos += 1;
+            let rhs = self.and_expr(depth)?;
+            e = Expr::Bin(Box::new(e), BinOp::Or, Box::new(rhs));
         }
         Ok(e)
     }
-    fn product(t: &[char], p: &mut usize, n: usize, depth: usize) -> Result<Expr, String> {
-        let mut e = Self::atom(t, p, n, depth)?;
-        while let Some(op) = t.get(*p).copied().filter(|c| matches!(c, '*' | '/')) {
-            *p += 1;
-            e = Expr::Bin(Box::new(e), op, Box::new(Self::atom(t, p, n, depth)?));
+
+    fn and_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut e = self.not_expr(depth)?;
+        while matches!(self.peek(), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("and")) {
+            self.pos += 1;
+            let rhs = self.not_expr(depth)?;
+            e = Expr::Bin(Box::new(e), BinOp::And, Box::new(rhs));
         }
         Ok(e)
     }
-    fn atom(t: &[char], p: &mut usize, n: usize, depth: usize) -> Result<Expr, String> {
+
+    fn not_expr(&mut self, depth: usize) -> Result<Expr, String> {
         if depth > 50 {
             return Err("the expression nests too deeply".into());
         }
-        match t.get(*p).copied() {
-            Some('(') => {
-                *p += 1;
-                let e = Self::sum(t, p, n, depth + 1)?;
-                if t.get(*p) != Some(&')') {
-                    return Err("a parenthesis isn't closed".into());
-                }
-                *p += 1;
-                Ok(e)
+        if matches!(self.peek(), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("not")) {
+            self.pos += 1;
+            return Ok(Expr::Not(Box::new(self.not_expr(depth + 1)?)));
+        }
+        self.cmp_expr(depth)
+    }
+
+    fn cmp_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut e = self.sum_expr(depth)?;
+        while let Some(op) = match self.peek() {
+            Some(Tok::Lt) => Some(BinOp::Lt),
+            Some(Tok::Le) => Some(BinOp::Le),
+            Some(Tok::Gt) => Some(BinOp::Gt),
+            Some(Tok::Ge) => Some(BinOp::Ge),
+            Some(Tok::Eq) => Some(BinOp::Eq),
+            Some(Tok::Ne) => Some(BinOp::Ne),
+            _ => None,
+        } {
+            self.pos += 1;
+            let rhs = self.sum_expr(depth)?;
+            e = Expr::Bin(Box::new(e), op, Box::new(rhs));
+        }
+        Ok(e)
+    }
+
+    fn sum_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut e = self.prod_expr(depth)?;
+        while let Some(op) = match self.peek() {
+            Some(Tok::Plus) => Some(BinOp::Add),
+            Some(Tok::Minus) => Some(BinOp::Sub),
+            _ => None,
+        } {
+            self.pos += 1;
+            let rhs = self.prod_expr(depth)?;
+            e = Expr::Bin(Box::new(e), op, Box::new(rhs));
+        }
+        Ok(e)
+    }
+
+    fn prod_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut e = self.unary_expr(depth)?;
+        while let Some(op) = match self.peek() {
+            Some(Tok::Star) => Some(BinOp::Mul),
+            Some(Tok::Slash) => Some(BinOp::Div),
+            _ => None,
+        } {
+            self.pos += 1;
+            let rhs = self.unary_expr(depth)?;
+            e = Expr::Bin(Box::new(e), op, Box::new(rhs));
+        }
+        Ok(e)
+    }
+
+    /// Unary minus/plus binds looser than `^` on its left (`-2^2 = -(2^2) = -4`), while `^` allows
+    /// unary operators in its exponent (`2^-3 = 2^(-3)`).
+    fn unary_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        if depth > 50 {
+            return Err("the expression nests too deeply".into());
+        }
+        match self.peek() {
+            Some(Tok::Minus) => {
+                self.pos += 1;
+                Ok(Expr::Neg(Box::new(self.unary_expr(depth + 1)?)))
             }
-            Some('-') => {
-                *p += 1;
-                Ok(Expr::Neg(Box::new(Self::atom(t, p, n, depth + 1)?)))
+            Some(Tok::Plus) => {
+                self.pos += 1;
+                self.unary_expr(depth + 1)
             }
-            Some('b' | 'B') => {
-                *p += 1;
-                let start = *p;
-                while t.get(*p).is_some_and(char::is_ascii_digit) {
-                    *p += 1;
-                }
-                let num: String = t.get(start..*p).unwrap_or(&[]).iter().collect();
-                let i: usize = num.parse().map_err(|_| "bands are written b1, b2…".to_string())?;
-                if i == 0 || i > n {
-                    return Err(format!("the raster has no band {i}"));
-                }
-                Ok(Expr::Band(i - 1))
-            }
-            Some(c) if c.is_ascii_digit() || c == '.' => {
-                let start = *p;
-                while t.get(*p).is_some_and(|c| c.is_ascii_digit() || *c == '.') {
-                    *p += 1;
-                }
-                let num: String = t.get(start..*p).unwrap_or(&[]).iter().collect();
-                num.parse().map(Expr::Num).map_err(|_| format!("'{num}' isn't a number"))
-            }
-            other => Err(format!("unexpected '{}' in the expression", other.unwrap_or(' '))),
+            _ => self.power_expr(depth),
         }
     }
+
+    fn power_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        if depth > 50 {
+            return Err("the expression nests too deeply".into());
+        }
+        let base = self.primary(depth)?;
+        if matches!(self.peek(), Some(Tok::Caret)) {
+            self.pos += 1;
+            let exp = self.unary_expr(depth + 1)?;
+            return Ok(Expr::Bin(Box::new(base), BinOp::Pow, Box::new(exp)));
+        }
+        Ok(base)
+    }
+
+    fn primary(&mut self, depth: usize) -> Result<Expr, String> {
+        if depth > 50 {
+            return Err("the expression nests too deeply".into());
+        }
+        match self.peek().cloned() {
+            Some(Tok::LParen) => {
+                self.pos += 1;
+                let e = self.or_expr(depth + 1)?;
+                if !matches!(self.peek(), Some(Tok::RParen)) {
+                    return Err("a parenthesis isn't closed".into());
+                }
+                self.pos += 1;
+                Ok(e)
+            }
+            Some(Tok::Num(n)) => {
+                self.pos += 1;
+                Ok(Expr::Num(n))
+            }
+            Some(Tok::Layer(layer_name)) => {
+                self.pos += 1;
+                let band_idx = if matches!(self.peek(), Some(Tok::Dot)) {
+                    self.pos += 1;
+                    match self.peek().cloned() {
+                        Some(Tok::Ident(word)) => {
+                            self.pos += 1;
+                            let rest = word.strip_prefix(['b', 'B']).filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()));
+                            let Some(digits) = rest else {
+                                return Err("bands are written b1, b2… (e.g. 'cover'.b2)".into());
+                            };
+                            let i: usize = digits.parse().map_err(|_| "bands are written b1, b2… (e.g. 'cover'.b2)".to_string())?;
+                            if i == 0 {
+                                return Err(format!("layer '{layer_name}' has no band 0"));
+                            }
+                            i - 1
+                        }
+                        _ => return Err("bands are written b1, b2… (e.g. 'cover'.b2)".into()),
+                    }
+                } else {
+                    0
+                };
+                self.bind_layer(&layer_name, band_idx)
+            }
+            Some(Tok::Ident(name)) => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(Tok::LParen)) {
+                    return self.call(&name, depth + 1);
+                }
+                let lower = name.to_ascii_lowercase();
+                if lower == "nodata" {
+                    return Ok(Expr::NoData);
+                }
+                if matches!(lower.as_str(), "and" | "or" | "not") {
+                    return Err(format!("unexpected '{name}' in the expression"));
+                }
+                if let Some(digits) = name.strip_prefix(['b', 'B']) {
+                    if digits.is_empty() {
+                        return Err("bands are written b1, b2…".into());
+                    }
+                    if digits.bytes().all(|b| b.is_ascii_digit()) {
+                        let i: usize = digits.parse().map_err(|_| "bands are written b1, b2…".to_string())?;
+                        if i == 0 || i > self.primary_bands {
+                            return Err(format!("the raster has no band {i}"));
+                        }
+                        return Ok(Expr::Band(i - 1));
+                    }
+                }
+                if is_known_band_math_fn(&lower) {
+                    return Err(format!("{lower} is a function: write {lower}(…)"));
+                }
+                Err(unknown_band_math_name(&name))
+            }
+            Some(tok) => Err(format!("unexpected '{}' in the expression", tok.display())),
+            None => Err("unexpected end of expression".into()),
+        }
+    }
+
+    fn bind_layer(&mut self, layer: &str, band: usize) -> Result<Expr, String> {
+        match &mut self.bind {
+            LayerBind::Collect(refs) => {
+                if !refs.iter().any(|r| r.layer.eq_ignore_ascii_case(layer) && r.band == band) {
+                    refs.push(BandRef { layer: layer.to_string(), band });
+                }
+                Ok(Expr::Band(0))
+            }
+            LayerBind::Resolve { primary_name, primary_bands, extras } => {
+                if let Some(idx) = extras.iter().position(|e| e.layer.eq_ignore_ascii_case(layer) && e.band == band) {
+                    return Ok(Expr::Band(*primary_bands + idx));
+                }
+                if extras.iter().any(|e| e.layer.eq_ignore_ascii_case(layer)) {
+                    return Err(format!("layer '{layer}' has no band {}", band + 1));
+                }
+                if primary_name.eq_ignore_ascii_case(layer) {
+                    if band < *primary_bands {
+                        return Ok(Expr::Band(band));
+                    }
+                    return Err(format!("layer '{layer}' has no band {}", band + 1));
+                }
+                Err(format!("no raster layer '{layer}'"))
+            }
+        }
+    }
+
+    fn call(&mut self, name: &str, depth: usize) -> Result<Expr, String> {
+        let lower = name.to_ascii_lowercase();
+        if lower == "nodata" {
+            return Err("nodata takes no arguments".into());
+        }
+        if !is_known_band_math_fn(&lower) {
+            return Err(unknown_band_math_name(name));
+        }
+        // Consume '('.
+        self.pos += 1;
+        let mut args = Vec::new();
+        if !matches!(self.peek(), Some(Tok::RParen)) {
+            loop {
+                args.push(self.or_expr(depth)?);
+                match self.peek() {
+                    Some(Tok::Comma) => {
+                        self.pos += 1;
+                    }
+                    Some(Tok::RParen) => break,
+                    Some(tok) => return Err(format!("unexpected '{}' in the expression", tok.display())),
+                    None => return Err("a parenthesis isn't closed".into()),
+                }
+            }
+        }
+        // Consume ')'.
+        self.pos += 1;
+
+        let unary = |f: UnaryFn, mut args: Vec<Expr>| -> Result<Expr, String> {
+            if args.len() != 1 {
+                return Err(format!("{lower} takes 1 argument, got {}", args.len()));
+            }
+            let Some(arg) = args.pop() else {
+                return Err(format!("{lower} takes 1 argument, got 0"));
+            };
+            Ok(Expr::Unary(f, Box::new(arg)))
+        };
+
+        match lower.as_str() {
+            "sqrt" => unary(UnaryFn::Sqrt, args),
+            "abs" => unary(UnaryFn::Abs, args),
+            "exp" => unary(UnaryFn::Exp, args),
+            "ln" => unary(UnaryFn::Ln, args),
+            "log10" => unary(UnaryFn::Log10, args),
+            "round" => unary(UnaryFn::Round, args),
+            "floor" => unary(UnaryFn::Floor, args),
+            "ceil" => unary(UnaryFn::Ceil, args),
+            "int" => unary(UnaryFn::Int, args),
+            "isnull" => {
+                if args.len() != 1 {
+                    return Err(format!("isnull takes 1 argument, got {}", args.len()));
+                }
+                let Some(arg) = args.pop() else {
+                    return Err("isnull takes 1 argument, got 0".into());
+                };
+                Ok(Expr::IsNull(Box::new(arg)))
+            }
+            "pow" => {
+                if args.len() != 2 {
+                    return Err(format!("pow takes 2 arguments, got {}", args.len()));
+                }
+                let mut it = args.into_iter();
+                match (it.next(), it.next()) {
+                    (Some(a), Some(b)) => Ok(Expr::Bin(Box::new(a), BinOp::Pow, Box::new(b))),
+                    _ => Err("pow takes 2 arguments".into()),
+                }
+            }
+            "setnull" => {
+                if args.len() != 2 {
+                    return Err(format!("setnull takes 2 arguments, got {}", args.len()));
+                }
+                let mut it = args.into_iter();
+                match (it.next(), it.next()) {
+                    (Some(c), Some(a)) => Ok(Expr::SetNull(Box::new(c), Box::new(a))),
+                    _ => Err("setnull takes 2 arguments".into()),
+                }
+            }
+            "con" => {
+                if !(args.len() == 2 || args.len() == 3) {
+                    return Err(format!("con takes 2 or 3 arguments, got {}", args.len()));
+                }
+                let mut it = args.into_iter();
+                match (it.next(), it.next(), it.next()) {
+                    (Some(c), Some(a), b) => Ok(Expr::Con(Box::new(c), Box::new(a), b.map(Box::new))),
+                    _ => Err("con takes 2 or 3 arguments".into()),
+                }
+            }
+            "min" => {
+                if args.len() < 2 {
+                    return Err(format!("min takes at least 2 arguments, got {}", args.len()));
+                }
+                Ok(Expr::Min(args))
+            }
+            "max" => {
+                if args.len() < 2 {
+                    return Err(format!("max takes at least 2 arguments, got {}", args.len()));
+                }
+                Ok(Expr::Max(args))
+            }
+            _ => Err(unknown_band_math_name(name)),
+        }
+    }
+}
+
+impl Expr {
+    fn parse_collecting(s: &str, refs: &mut Vec<BandRef>) -> Result<Expr, String> {
+        let toks = tokenize_expr(s)?;
+        Parser { toks, pos: 0, primary_bands: usize::MAX, bind: LayerBind::Collect(refs) }.parse_all()
+    }
+
+    fn parse_with_extras<'a>(s: &str, primary_name: &'a str, bands: usize, extras: &'a [ExtraBand<'a>]) -> Result<Expr, String> {
+        let toks = tokenize_expr(s)?;
+        Parser { toks, pos: 0, primary_bands: bands, bind: LayerBind::Resolve { primary_name, primary_bands: bands, extras } }.parse_all()
+    }
+
     fn eval(&self, v: &[f64]) -> f64 {
         match self {
             Expr::Num(x) => *x,
+            Expr::NoData => f64::NAN,
             Expr::Band(i) => v.get(*i).copied().unwrap_or(f64::NAN),
-            Expr::Neg(e) => -e.eval(v),
+            Expr::Neg(e) => {
+                let x = e.eval(v);
+                if x.is_finite() { -x } else { f64::NAN }
+            }
+            Expr::Not(e) => {
+                let x = e.eval(v);
+                if !x.is_finite() {
+                    f64::NAN
+                } else if x == 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             Expr::Bin(a, op, b) => {
                 let (a, b) = (a.eval(v), b.eval(v));
-                match op {
-                    '+' => a + b,
-                    '-' => a - b,
-                    '*' => a * b,
-                    _ if b != 0.0 => a / b,
-                    _ => f64::NAN,
+                if !a.is_finite() || !b.is_finite() {
+                    return f64::NAN;
                 }
+                match op {
+                    BinOp::Add => a + b,
+                    BinOp::Sub => a - b,
+                    BinOp::Mul => a * b,
+                    BinOp::Div => {
+                        if b != 0.0 {
+                            a / b
+                        } else {
+                            f64::NAN
+                        }
+                    }
+                    BinOp::Pow => a.powf(b),
+                    BinOp::Lt => {
+                        if a < b {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinOp::Le => {
+                        if a <= b {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinOp::Gt => {
+                        if a > b {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinOp::Ge => {
+                        if a >= b {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinOp::Eq => {
+                        if a == b {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinOp::Ne => {
+                        if a != b {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinOp::And => {
+                        if a != 0.0 && b != 0.0 {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinOp::Or => {
+                        if a != 0.0 || b != 0.0 {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                }
+            }
+            Expr::Unary(f, e) => {
+                let x = e.eval(v);
+                if !x.is_finite() {
+                    return f64::NAN;
+                }
+                match f {
+                    UnaryFn::Sqrt => x.sqrt(),
+                    UnaryFn::Abs => x.abs(),
+                    UnaryFn::Exp => x.exp(),
+                    UnaryFn::Ln => x.ln(),
+                    UnaryFn::Log10 => x.log10(),
+                    UnaryFn::Round => x.round(),
+                    UnaryFn::Floor => x.floor(),
+                    UnaryFn::Ceil => x.ceil(),
+                    UnaryFn::Int => x.trunc(),
+                }
+            }
+            Expr::Min(args) => {
+                let mut best = f64::INFINITY;
+                for arg in args {
+                    let x = arg.eval(v);
+                    if !x.is_finite() {
+                        return f64::NAN;
+                    }
+                    if x < best {
+                        best = x;
+                    }
+                }
+                best
+            }
+            Expr::Max(args) => {
+                let mut best = f64::NEG_INFINITY;
+                for arg in args {
+                    let x = arg.eval(v);
+                    if !x.is_finite() {
+                        return f64::NAN;
+                    }
+                    if x > best {
+                        best = x;
+                    }
+                }
+                best
+            }
+            Expr::IsNull(e) => {
+                if e.eval(v).is_finite() {
+                    0.0
+                } else {
+                    1.0
+                }
+            }
+            Expr::Con(cond, a, b) => {
+                let c = cond.eval(v);
+                if !c.is_finite() {
+                    f64::NAN
+                } else if c != 0.0 {
+                    a.eval(v)
+                } else {
+                    b.as_ref().map_or(f64::NAN, |e| e.eval(v))
+                }
+            }
+            Expr::SetNull(cond, a) => {
+                let c = cond.eval(v);
+                if !c.is_finite() || c != 0.0 { f64::NAN } else { a.eval(v) }
             }
         }
     }
@@ -3194,6 +3923,11 @@ impl Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`band_math_guarded`] on `threads` threads (none: as many as pay off).
+    fn band_math_on(threads: Option<usize>, r: &Raster, expr: &str, undefined: &[Undefined]) -> Result<(Vec<f32>, usize, usize), String> {
+        band_math_extras_on(threads, r, expr, undefined, &[])
+    }
 
     /// Uncounted traversal used by the scalar/parallel equivalence regressions.
     fn terrain_on(
@@ -5201,5 +5935,155 @@ mod tests {
         assert_eq!(in_feet, in_metres);
         let circle = std::f64::consts::PI * (300.0 / (10.0 * metre)).powi(2);
         assert!((in_feet as f64 / circle - 1.0).abs() < 0.02, "{in_feet} cells, {circle} in the circle");
+    }
+
+    #[test]
+    fn band_math_parser_functions_precedence_and_errors() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("dem", 1, 1, vec![vec![4.0]], gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+        let eval1 = |expr: &str| band_math(&r, expr).unwrap()[0];
+
+        // Precedence: ^ right-associative and binds tighter than unary minus on its left.
+        assert_eq!(eval1("-2^2"), -4.0);
+        assert_eq!(eval1("(-2)^2"), 4.0);
+        assert_eq!(eval1("2^3^2"), 512.0);
+        assert_eq!(eval1("2^-3"), 0.125);
+        assert_eq!(eval1("-2^-3"), -0.125);
+        assert_eq!(eval1("1 + 2 < 4 and 0"), 0.0);
+        assert_eq!(eval1("1 + 2 < 4 AND 1"), 1.0);
+        assert_eq!(eval1("1 or 0 and 0"), 1.0);
+        assert_eq!(eval1("NOT 0 and 0"), 0.0);
+        assert_eq!(eval1("not 1 + 2 < 3"), 1.0);
+
+        // Every comparison operator.
+        assert_eq!(eval1("b1 < 5"), 1.0);
+        assert_eq!(eval1("b1 <= 4"), 1.0);
+        assert_eq!(eval1("b1 > 4"), 0.0);
+        assert_eq!(eval1("b1 >= 4"), 1.0);
+        assert_eq!(eval1("b1 == 4"), 1.0);
+        assert_eq!(eval1("b1 != 4"), 0.0);
+
+        // Every math function (and case insensitivity).
+        assert_eq!(eval1("sqrt(b1)"), 2.0);
+        assert_eq!(eval1("SQRT(9)"), 3.0);
+        assert_eq!(eval1("pow(2, 5)"), 32.0);
+        assert_eq!(eval1("abs(-b1)"), 4.0);
+        assert!((eval1("exp(1)") - std::f32::consts::E).abs() < 1e-6);
+        assert!((eval1("ln(exp(2))") - 2.0).abs() < 1e-6);
+        assert!((eval1("log10(1000)") - 3.0).abs() < 1e-6);
+        // round: half away from zero.
+        assert_eq!(eval1("round(2.5)"), 3.0);
+        assert_eq!(eval1("round(-2.5)"), -3.0);
+        assert_eq!(eval1("round(2.4)"), 2.0);
+        // floor, ceil, int (toward zero).
+        assert_eq!(eval1("floor(2.9)"), 2.0);
+        assert_eq!(eval1("floor(-2.1)"), -3.0);
+        assert_eq!(eval1("ceil(2.1)"), 3.0);
+        assert_eq!(eval1("ceil(-2.9)"), -2.0);
+        assert_eq!(eval1("int(2.9)"), 2.0);
+        assert_eq!(eval1("int(-2.9)"), -2.0);
+        // min and max with 2+ arguments.
+        assert_eq!(eval1("min(3, b1, -1, 10)"), -1.0);
+        assert_eq!(eval1("max(3, b1, -1, 10)"), 10.0);
+
+        // Unknown names refused at parse time with the list of known functions and variables.
+        let err = band_math(&r, "bogus(b1)").unwrap_err();
+        assert!(
+            err.contains("bogus") && err.contains("sqrt") && err.contains("con") && err.contains("nodata") && err.contains("'layer'"),
+            "{err}"
+        );
+        let err = band_math(&r, "b1 + cover").unwrap_err();
+        assert!(err.contains("cover") && err.contains("sqrt") && err.contains("'layer'"), "{err}");
+
+        // Wrong argument counts refused with the function's arity.
+        assert!(band_math(&r, "sqrt()").unwrap_err().contains("1 argument"));
+        assert!(band_math(&r, "sqrt(1, 2)").unwrap_err().contains("1 argument"));
+        assert!(band_math(&r, "pow(2)").unwrap_err().contains("2 arguments"));
+        assert!(band_math(&r, "min(1)").unwrap_err().contains("at least 2 arguments"));
+        assert!(band_math(&r, "max()").unwrap_err().contains("at least 2 arguments"));
+        assert!(band_math(&r, "con(1)").unwrap_err().contains("2 or 3 arguments"));
+        assert!(band_math(&r, "con(1, 2, 3, 4)").unwrap_err().contains("2 or 3 arguments"));
+        assert!(band_math(&r, "setnull(1)").unwrap_err().contains("2 arguments"));
+        assert!(band_math(&r, "isnull(1, 2)").unwrap_err().contains("1 argument"));
+        assert!(band_math(&r, "nodata()").unwrap_err().contains("no arguments"));
+
+        // Layer ref extraction and escaping.
+        let refs = band_math_refs("'Land Cover' + 'a''b'.b2 + 'land cover'").unwrap();
+        assert_eq!(refs, vec![BandRef { layer: "Land Cover".into(), band: 0 }, BandRef { layer: "a'b".into(), band: 1 }]);
+    }
+
+    #[test]
+    fn band_math_nodata_propagation_and_conditionals() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("r", 4, 1, vec![vec![-5.0, 0.0, 10.0, -9999.0]], gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Float32")
+            .unwrap();
+
+        // NoData literal & isnull.
+        assert_eq!(band_math(&r, "nodata").unwrap(), vec![NODATA; 4]);
+        assert_eq!(band_math(&r, "isnull(b1)").unwrap(), vec![0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(band_math(&r, "isnull(nodata)").unwrap(), vec![1.0; 4]);
+        assert_eq!(band_math(&r, "isnull(sqrt(b1))").unwrap(), vec![1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(band_math(&r, "isnull(ln(b1))").unwrap(), vec![1.0, 1.0, 0.0, 1.0]);
+
+        // Strict NoData propagation through pow, min, max, comparisons, and, or, not.
+        assert_eq!(band_math(&r, "pow(nodata, 0)").unwrap(), vec![NODATA; 4]);
+        assert_eq!(band_math(&r, "pow(1, nodata)").unwrap(), vec![NODATA; 4]);
+        assert_eq!(band_math(&r, "min(1, b1)").unwrap(), vec![-5.0, 0.0, 1.0, NODATA]);
+        assert_eq!(band_math(&r, "max(1, b1)").unwrap(), vec![1.0, 1.0, 10.0, NODATA]);
+        assert_eq!(band_math(&r, "0 and b1").unwrap(), vec![0.0, 0.0, 0.0, NODATA]);
+        assert_eq!(band_math(&r, "1 or b1").unwrap(), vec![1.0, 1.0, 1.0, NODATA]);
+        assert_eq!(band_math(&r, "not b1").unwrap(), vec![0.0, 1.0, 0.0, NODATA]);
+        assert_eq!(band_math(&r, "b1 == nodata").unwrap(), vec![NODATA; 4]);
+
+        // con: optional b (false -> NoData), lazy branch evaluation, NoData condition -> NoData.
+        assert_eq!(band_math(&r, "con(b1 > 0, b1 * 2)").unwrap(), vec![NODATA, NODATA, 20.0, NODATA]);
+        assert_eq!(band_math(&r, "con(b1 > 0, b1, nodata)").unwrap(), vec![NODATA, NODATA, 10.0, NODATA]);
+        assert_eq!(band_math(&r, "con(b1 >= 0, b1, 99)").unwrap(), vec![99.0, 0.0, 10.0, NODATA]);
+        assert_eq!(band_math(&r, "con(isnull(b1), -1, b1)").unwrap(), vec![-5.0, 0.0, 10.0, -1.0]);
+        // Unchosen branch holding NoData does not contaminate chosen branch.
+        assert_eq!(band_math(&r, "con(b1 < 0, 1, sqrt(b1))").unwrap(), vec![1.0, 0.0, 10.0f32.sqrt(), NODATA]);
+
+        // setnull: true -> NoData, false -> a, NoData cond -> NoData.
+        assert_eq!(band_math(&r, "setnull(b1 <= 0, b1)").unwrap(), vec![NODATA, NODATA, 10.0, NODATA]);
+        assert_eq!(band_math(&r, "setnull(b1 == 0, 1 / b1)").unwrap(), vec![-0.2, NODATA, 0.1, NODATA]);
+    }
+
+    #[test]
+    fn band_math_issue_4257_data_and_parallel_equivalence() {
+        let gt = GeoTransform { origin_x: 500_000.0, origin_y: 3_000_000.0, pixel_width: 1000.0, pixel_height: -1000.0 };
+        let dem = Raster::new(
+            "dem",
+            4,
+            2,
+            vec![vec![-4000.0, -1000.0, -250.0, -10.0, -100.0, -1.0, 5.0, 120.0]],
+            gt,
+            Crs::Epsg(32628),
+            Some(-9999.0),
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        let cover_vals = vec![1.0, 1.0, 2.0, 2.0, 1.0, 2.0, 2.0, 3.0];
+
+        let wave_int = band_math(&dem, "con('dem' < 0, int(sqrt(9.80665 * -b1)), 0)").unwrap();
+        assert_eq!(wave_int, vec![198.0, 99.0, 49.0, 9.0, 31.0, 3.0, 0.0, 0.0]);
+
+        let wave_raw = band_math(&dem, "sqrt(9.80665 * -b1)").unwrap();
+        let expected_sea = [198.05707f32, 99.028534, 49.514267, 9.902853, 31.31557, 3.131557];
+        for (got, want) in wave_raw.iter().take(6).zip(expected_sea) {
+            assert!((got - want).abs() < 1e-3, "got {got}, want {want}");
+        }
+        assert_eq!(wave_raw[6], NODATA);
+        assert_eq!(wave_raw[7], NODATA);
+
+        let extras = [ExtraBand { layer: "cover", band: 0, data: &cover_vals, nodata: Some(0.0) }];
+        let (prod, past) = band_math_with_extras(&dem, "b1 * 'cover'", &extras).unwrap();
+        assert_eq!(past, 0);
+        assert_eq!(prod, vec![-4000.0, -1000.0, -500.0, -20.0, -100.0, -2.0, 10.0, 360.0]);
+
+        // Parallel vs single-thread bit-exactness on new operations.
+        let one = band_math_extras_on(Some(1), &dem, "con('dem' < 0, int(sqrt(9.80665 * -b1)), 0)", &[], &[]).unwrap().0;
+        let par = band_math_extras_on(Some(4), &dem, "con('dem' < 0, int(sqrt(9.80665 * -b1)), 0)", &[], &[]).unwrap().0;
+        assert_eq!(one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), par.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     }
 }

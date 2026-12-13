@@ -46475,3 +46475,182 @@ fn a_database_layer_back_with_undo_after_its_open_was_said_waits_for_a_login() {
     assert!(back.reconnect_required() && !back.is_pending());
     assert!(t.notices.iter().any(|n| n.text.contains("1 database layer(s)") && n.text.contains("came back with Undo")), "{:?}", t.notices);
 }
+
+#[test]
+fn band_math_functions_conditions_and_other_rasters() {
+    use rustgis_analysis::rasterops::NODATA;
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+
+    let utm = Crs::Epsg(32628);
+    let gt = GeoTransform { origin_x: 500_000.0, origin_y: 3_000_000.0, pixel_width: 1000.0, pixel_height: -1000.0 };
+    let dem = Raster::new(
+        "dem",
+        4,
+        2,
+        vec![vec![-4000.0, -1000.0, -250.0, -10.0, -100.0, -1.0, 5.0, 120.0]],
+        gt,
+        utm,
+        Some(-9999.0),
+        ColorHint::Gray,
+        "Float32",
+    )
+    .unwrap();
+    let cover =
+        Raster::new("cover", 4, 2, vec![vec![1.0, 1.0, 2.0, 2.0, 1.0, 2.0, 2.0, 3.0]], gt, utm, Some(0.0), ColorHint::Gray, "UInt8")
+            .unwrap();
+    let multi = Raster::new(
+        "multi",
+        4,
+        2,
+        vec![vec![10.0; 8], vec![2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]],
+        gt,
+        utm,
+        Some(-9999.0),
+        ColorHint::Gray,
+        "Float32",
+    )
+    .unwrap();
+    // Half-resolution rasters covering the same 4000 × 2000 m footprint.
+    let gt_half = GeoTransform { origin_x: 500_000.0, origin_y: 3_000_000.0, pixel_width: 2000.0, pixel_height: -2000.0 };
+    let cover_coarse =
+        Raster::new("cover_coarse", 2, 1, vec![vec![10.0, 20.0]], gt_half, utm, Some(0.0), ColorHint::Gray, "UInt8").unwrap();
+    let float_coarse =
+        Raster::new("float_coarse", 2, 1, vec![vec![10.0, 20.0]], gt_half, utm, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+    // A raster in another CRS (WGS 84 lon/lat) covering the UTM 28N area (~-15° lon, ~27° lat).
+    let ll_gt = GeoTransform { origin_x: -16.0, origin_y: 28.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let ll_cover =
+        Raster::new("ll_cover", 2, 2, vec![vec![5.0, 5.0, 5.0, 5.0]], ll_gt, Crs::LonLat, Some(0.0), ColorHint::Gray, "UInt8").unwrap();
+
+    let mut s = Session::new(Project::default());
+    for (name, r) in [
+        ("dem", dem),
+        ("cover", cover),
+        ("multi", multi),
+        ("cover_coarse", cover_coarse),
+        ("float_coarse", float_coarse),
+        ("ll_cover", ll_cover),
+    ] {
+        s.map_mut().add_raster(name.to_string(), rustgis_map::raster::RasterLayer::from_path(r, format!("{name}.tif")));
+    }
+
+    let pixels = |s: &Session, res: &Value| -> Vec<f32> {
+        let id = res["layer"].as_u64().unwrap() as u32;
+        s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data.clone()
+    };
+    let resampled_notes = |s: &Session, mark: u64| -> Vec<String> {
+        s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::ApproximatedResampled)).map(|n| n.text.clone()).collect()
+    };
+
+    // Issue #4257: wave speed formula with condition, sqrt, int and quoted primary layer.
+    let mark = s.notice_mark();
+    let res = s
+        .run(
+            "raster.function",
+            &json!({"layer": "dem", "function": "bandMath", "expression": "con('dem' < 0, int(sqrt(9.80665 * -b1)), 0)", "name": "speed"}),
+        )
+        .unwrap();
+    assert_eq!(pixels(&s, &res), vec![198.0, 99.0, 49.0, 9.0, 31.0, 3.0, 0.0, 0.0]);
+    assert!(resampled_notes(&s, mark).is_empty(), "{:?}", resampled_notes(&s, mark));
+
+    // Issue #4257: raw sqrt gives sea values and NoData on land.
+    let res = s
+        .run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "sqrt(9.80665 * -b1)", "name": "speed_raw"}))
+        .unwrap();
+    let raw = pixels(&s, &res);
+    let expected_sea = [198.05707f32, 99.028534, 49.514267, 9.902853, 31.31557, 3.131557];
+    for (got, want) in raw.iter().take(6).zip(expected_sea) {
+        assert!((got - want).abs() < 1e-3, "got {got}, want {want}");
+    }
+    assert_eq!(raw[6], NODATA);
+    assert_eq!(raw[7], NODATA);
+
+    // Same grid second layer: read directly, no resampling notice.
+    let mark = s.notice_mark();
+    let res =
+        s.run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "b1 * 'cover'", "name": "masked"})).unwrap();
+    assert_eq!(pixels(&s, &res), vec![-4000.0, -1000.0, -500.0, -20.0, -100.0, -2.0, 10.0, 360.0]);
+    assert!(resampled_notes(&s, mark).is_empty(), "{:?}", resampled_notes(&s, mark));
+
+    // Multi-band second layer with explicit band (.b2) on same grid: no notice.
+    let mark = s.notice_mark();
+    let res = s
+        .run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "'multi' + 'multi'.b2", "name": "mb"}))
+        .unwrap();
+    assert_eq!(pixels(&s, &res), vec![12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0]);
+    assert!(resampled_notes(&s, mark).is_empty(), "{:?}", resampled_notes(&s, mark));
+
+    // Different grid (integer): resampled with nearest by default, one LossCode notice even when referenced twice.
+    let mark = s.notice_mark();
+    let res = s
+        .run(
+            "raster.function",
+            &json!({"layer": "dem", "function": "bandMath", "expression": "'cover_coarse' + 'cover_coarse'", "name": "coarse_int"}),
+        )
+        .unwrap();
+    assert_eq!(pixels(&s, &res), vec![20.0, 20.0, 40.0, 40.0, 20.0, 20.0, 40.0, 40.0]);
+    assert_eq!(resampled_notes(&s, mark), vec!["cover_coarse resampled onto dem's grid, nearest"]);
+
+    // Different grid (float): resampled with bilinear by default, notice names bilinear.
+    let mark = s.notice_mark();
+    let res = s
+        .run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "'float_coarse'", "name": "coarse_float"}))
+        .unwrap();
+    assert_eq!(pixels(&s, &res), vec![10.0, 12.5, 17.5, 20.0, 10.0, 12.5, 17.5, 20.0]);
+    assert_eq!(resampled_notes(&s, mark), vec!["float_coarse resampled onto dem's grid, bilinear"]);
+
+    // Explicit resampling override on float raster.
+    let mark = s.notice_mark();
+    let res = s
+        .run(
+            "raster.function",
+            &json!({"layer": "dem", "function": "bandMath", "expression": "'float_coarse'", "resampling": "nearest", "name": "coarse_override"}),
+        )
+        .unwrap();
+    assert_eq!(pixels(&s, &res), vec![10.0, 10.0, 20.0, 20.0, 10.0, 10.0, 20.0, 20.0]);
+    assert_eq!(resampled_notes(&s, mark), vec!["float_coarse resampled onto dem's grid, nearest"]);
+
+    // Different CRS: projected and resampled onto dem's grid with one notice.
+    let mark = s.notice_mark();
+    let res = s
+        .run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "'ll_cover'", "name": "reprojected"}))
+        .unwrap();
+    assert_eq!(pixels(&s, &res), vec![5.0; 8]);
+    assert_eq!(resampled_notes(&s, mark), vec!["ll_cover resampled onto dem's grid, nearest"]);
+
+    // Two layers resampled: one notice for the kind, naming each.
+    let mark = s.notice_mark();
+    s.run(
+        "raster.function",
+        &json!({"layer": "dem", "function": "bandMath", "expression": "'cover_coarse' + 'float_coarse'", "name": "two"}),
+    )
+    .unwrap();
+    assert_eq!(
+        resampled_notes(&s, mark),
+        vec!["2 layers resampled: cover_coarse resampled onto dem's grid, nearest; float_coarse resampled onto dem's grid, bilinear"]
+    );
+
+    // Error handling: unknown layer, missing band, invalid resampling, unknown function, wrong arity.
+    assert!(
+        s.run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "'missing'"}))
+            .unwrap_err()
+            .contains("no raster layer 'missing'")
+    );
+    assert!(
+        s.run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "'cover'.b2"}))
+            .unwrap_err()
+            .contains("has no band 2")
+    );
+    assert!(
+        s.run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "b1", "resampling": "lanczos"}))
+            .unwrap_err()
+            .contains("resampling is")
+    );
+    let err = s.run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "unknown_fn(b1)"})).unwrap_err();
+    assert!(err.contains("unknown_fn") && err.contains("sqrt") && err.contains("nodata"), "{err}");
+    assert!(
+        s.run("raster.function", &json!({"layer": "dem", "function": "bandMath", "expression": "pow(b1)"}))
+            .unwrap_err()
+            .contains("2 arguments")
+    );
+}

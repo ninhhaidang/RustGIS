@@ -739,6 +739,36 @@ impl Drop for BlocksPast {
     }
 }
 
+/// Band math that reads another layer reads its own layer whole: over a file too large for that
+/// at its full size, it is refused with what to do, rather than run on an overview's coarser grid.
+/// So is one whose other layers, read whole, don't fit together.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn band_math_reading_another_layer_refuses_a_file_too_large_to_read_whole() {
+    let d = dir("bandmath-extras");
+    let path = thousandths(&d);
+    let _held = HeldWhole::at(1_000_000);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    s.run("layer.addData", &json!({"path": path, "name": "other"})).unwrap();
+    let _blocks = BlocksPast::at(900_000);
+    let p = json!({"layer": "checks", "function": "bandMath", "expression": "b1 + 'other'", "name": "out"});
+    let e = s.run("raster.function", &p).unwrap_err();
+    assert!(e.contains("too large to read whole") && e.contains("clip"), "{e}");
+    assert!(s.map().layer_by_name("out").is_none());
+    drop(_blocks);
+    // The other layers, read whole and kept for the run, must fit together before the first is
+    // read: one file layer fits, three of them don't, each refused before reading.
+    let _blocks = BlocksPast::at(6_000_000);
+    s.run("layer.addData", &json!({"path": path, "name": "third"})).unwrap();
+    s.run("layer.addData", &json!({"path": path, "name": "fourth"})).unwrap();
+    let p = json!({"layer": "checks", "function": "bandMath", "expression": "'other' + 'third' + 'fourth'", "name": "out"});
+    let e = s.run("raster.function", &p).unwrap_err();
+    assert!(e.contains("the other layers this expression reads") && e.contains("clip"), "{e}");
+    s.run("raster.function", &json!({"layer": "checks", "function": "bandMath", "expression": "b1 + 'other'", "name": "one"})).unwrap();
+    assert!(s.map().layer_by_name("one").is_some());
+}
+
 /// Indices over a layer read in place whose file is too large to read whole at its full size run
 /// a block at a time (#2865): the result is the index of the file held whole, pixel for pixel, at
 /// its full size. One too large to hold is written to a tiled GeoTIFF in the project's results

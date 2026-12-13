@@ -1897,7 +1897,7 @@ click them on the map:
 
 | Workflow | What it does |
 | --- | --- |
-| Raster Functions | Slope in degrees or percent, aspect, hillshade (8-bit shades from 1 to 255, with 0 for no data), NDVI, band math (`(b4-b3)/(b4+b3)`), remapping, thresholds, resampling |
+| Raster Functions | Slope in degrees or percent, aspect, hillshade (8-bit shades from 1 to 255, with 0 for no data), NDVI, band math (functions, conditions and other raster layers, e.g. `con('dem' < 0, int(sqrt(9.80665 * -b1)), 0)`), remapping, thresholds, resampling |
 | Function Editor | Chains raster functions, each on the previous output |
 | Process | Clips a raster to the view or to a polygon layer, or resamples it ([below](#zonal-statistics-and-polygon-clipping)) |
 | Mosaic Rasters | Joins tiles of one grid into one raster, in the order listed, and can write it to a GeoTIFF ([under Imagery](#imagery)) |
@@ -1991,6 +1991,37 @@ from its low end up to, but not including, its high end: `[21, 22, 1]` maps clas
 `[21, 21, 1]` matches nothing. The first range that matches a cell wins. One notice lists the
 ranges that can match nothing, and another says when a remap, or a suitability whose criteria
 score no cell in common, leaves no cells with values.
+
+**Band Math** (`raster.function` with `"function": "bandMath"`) evaluates a cell-by-cell expression
+on the primary raster (`layer`), whose grid sets the output grid:
+
+- **Variables:** `b1`, `b2`, … for bands of `layer`, or a quoted raster layer name (`'cover'` for
+  band 1, `'cover'.b2` for band 2; write `''` inside single quotes for a literal apostrophe).
+  `nodata` is a NoData literal.
+- **Arithmetic & power:** `+`, `-`, `*`, `/`, unary `-`/`+`, parentheses, and `^` (right-associative,
+  binding tighter than unary minus on its left: `-2^2 = -4`, `2^3^2 = 512`, `2^-3 = 0.125`).
+- **Functions** (case-insensitive): `sqrt(x)`, `pow(a, b)`, `abs(x)`, `exp(x)`, `ln(x)`, `log10(x)`,
+  `round(x)` (half away from zero), `floor(x)`, `ceil(x)`, `int(x)` (truncate toward zero),
+  `min(a, b, …)`, `max(a, b, …)`.
+- **Comparisons & logic** (case-insensitive, returning `1` for true and `0` for false):
+  `<`, `<=`, `>`, `>=`, `==`, `!=`, and `not`, `and`, `or`, with precedence
+  arithmetic > comparison > `not` > `and` > `or`.
+- **Conditions & NoData:** `con(cond, a, b)` (where `b` is optional and defaults to NoData when
+  `cond` is false), `setnull(cond, a)` (NoData when `cond` is true, else `a`), and `isnull(x)` (`1`
+  when `x` is NoData, else `0`). Any NoData operand makes the result NoData, except `isnull` (which
+  tests for it) and `con`/`setnull` (which only evaluate the chosen branch; a NoData condition
+  produces NoData). Non-finite results (division by zero, `sqrt` of a negative number, `ln` of zero)
+  become NoData, and finite results past the 32-bit float range are stored as NoData with a notice.
+  Unknown names are refused before running with the list of known functions and variables.
+- **Other raster layers:** Another layer already on `layer`'s grid (same size, transform and
+  coordinate system) is read directly with no notice. A layer on another grid or coordinate system
+  is resampled onto `layer`'s grid using the same projection code as `raster.project` (`nearest` by
+  default for integer rasters, `bilinear` otherwise, or an explicit `"resampling"` parameter:
+  `nearest`, `bilinear`, `cubic`, `average`, or `mode`), with one
+  [`approximated.resampled`](loss-codes.md#approximated.resampled) notice naming each resampled
+  layer (for example, `"cover resampled onto dem's grid, nearest"`). Cells outside a resampled
+  layer are NoData. Resampled bands and the output must fit within this computer's `rasterSamples`
+  memory budget, and a `layer` too large to read whole at its full size is refused: clip it first.
 
 Network routing solves each edge length on WGS 84 and reuses the most recent network graph
 across repeated routes, including command, model and script loops. Editing the network, changing

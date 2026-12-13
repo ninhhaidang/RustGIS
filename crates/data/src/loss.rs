@@ -539,6 +539,12 @@ loss_codes! {
         "A terrain result measured a Mercator elevation model's cells as they are stored, not as long as they are on the ground, so its slopes or shading come out too flat (cells shorter on the ground) or too steep (cells longer on the ground), unless a zFactor already makes up for it.",
         "Project the elevation model to a local system (a UTM zone) before running slope or hillshade; when the zFactor is 1 the notice also gives a zFactor that fits the model's centre latitude, right only near it, unless the zFactor already makes up for it."
     ),
+    ApproximatedResampled => (
+        "approximated.resampled",
+        Approximated,
+        "A raster on another grid or coordinate system was resampled onto the output grid so its cells could be combined with the primary raster.",
+        "Project the raster onto the output grid beforehand (`raster.project` with `grid`), or pass `resampling` to choose how it is sampled."
+    ),
     ApproximatedStagingScale => (
         "approximated.staging-scale",
         Approximated,
