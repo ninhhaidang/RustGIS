@@ -282,7 +282,12 @@ pub(in crate::cmd::layout) fn added_frame_map<'a>(
 /// Records the map whose current view initializes the new frame.
 pub(in crate::cmd::layout) fn add_frame_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     let mut inputs = object_inputs(input, p)?;
-    inputs.maps.push(added_frame_map(input, p)?.instance_id());
+    let map = added_frame_map(input, p)?;
+    inputs.maps.push(map.instance_id());
+    // The polygon layer that shapes it (#3457), which its notices read.
+    if let Ok(rustgis_map::layout::FrameShape::Layer { layer, .. }) = super::frame::frame_shape(p) {
+        inputs.extend(crate::cmd::Inputs::named(map, [layer.as_str()])?);
+    }
     Ok(inputs)
 }
 /// Records only stored references actually validated by this element update.
@@ -318,6 +323,13 @@ fn update_reads(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate
             _ => return Ok(inputs),
         };
         inputs.extend(crate::cmd::Inputs::named(frame_map(input, l, frame)?, [name.as_str()])?);
+    }
+    // A map frame's new shape from a layer's polygons (#3457), in its new map or its own.
+    if let Some(ElementKind::MapFrame { .. }) = l.element(id).map(|e| &e.kind)
+        && let Ok(rustgis_map::layout::FrameShape::Layer { layer, .. }) = super::frame::frame_shape(p)
+    {
+        let map = if ps(p, "map").is_some() { added_frame_map(input, p)? } else { frame_map(input, l, id)? };
+        inputs.extend(crate::cmd::Inputs::named(map, [layer.as_str()])?);
     }
     match l.element(id).map(|e| &e.kind) {
         Some(ElementKind::MapFrame { .. }) if ps(p, "map").is_some() => inputs.maps.push(added_frame_map(input, p)?.instance_id()),

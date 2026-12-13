@@ -3,6 +3,7 @@ use super::*;
 mod colorbar_labels;
 mod element_rotation;
 mod extent_fill;
+mod frame_shape_layer;
 mod grid_fine_step;
 mod grid_halo;
 mod grid_labels_outside;
@@ -7212,10 +7213,10 @@ fn credit_pixels((w, h): (f32, f32), credit: &str, shape: &FrameShape) -> Vec<(u
         recorded: None,
         label_layers: Default::default(),
     };
-    let framed = finish_frame(img, &Map::new("Map"), f64::from(ppp), None, &[], None, Some(shape)).0;
+    let framed = finish_frame(img, &Map::new("Map"), f64::from(ppp), None, &[], None, Some(shape.into())).0;
     let pm = framed.pixmap();
     let mut mask = Mask::new(pm.width(), pm.height()).unwrap();
-    let path = shape_path(shape, Rect::from_xywh(0.0, 0.0, w * ppp, h * ppp).unwrap()).unwrap();
+    let path = shape_path(shape.into(), Rect::from_xywh(0.0, 0.0, w * ppp, h * ppp).unwrap()).unwrap();
     mask.fill_path(&path, FillRule::Winding, true, tiny_skia::Transform::identity());
     (0..pm.height())
         .flat_map(|y| (0..pm.width()).map(move |x| (x, y)))
@@ -7255,7 +7256,7 @@ fn a_shaped_frames_attribution_stays_inside_its_shape() {
 fn a_shaped_frames_attribution_takes_the_lowest_row_that_holds_it() {
     let size = crate::ATTRIBUTION_SIZE;
     let place = |(w, h): (f32, f32), tw: f32, shape: &FrameShape, labels: &[(Edge, [f32; 4])]| {
-        let (bottom, right) = attribution_in_shape((w, h), tw, shape, labels);
+        let (bottom, right) = attribution_in_shape((w, h), tw, shape.into(), labels);
         (crate::attribution_center(w, tw, right), h - bottom - size * 0.9)
     };
     let (_, circle) = place((142.0, 142.0), 100.0, &FrameShape::Circle, &[]);
@@ -7309,7 +7310,7 @@ fn a_huge_shaped_frames_attribution_is_placed_within_the_cell_budget() {
     assert!((side * scale).ceil().powi(2) <= 1.01 * ATTRIBUTION_MASK_CELLS, "{scale}");
     assert_eq!(attribution_mask_scale((227.0, 227.0)), 1.0, "a point a cell on an ordinary frame");
     let (tw, size) = (175.0, crate::ATTRIBUTION_SIZE);
-    let (bottom, right) = attribution_in_shape((side, side), tw, &FrameShape::Circle, &[]);
+    let (bottom, right) = attribution_in_shape((side, side), tw, (&FrameShape::Circle).into(), &[]);
     let (cx, cy) = (crate::attribution_center(side, tw, right), side - bottom - size * 0.9);
     let r = side / 2.0;
     for (dx, dy) in [(-0.5, -0.8), (0.5, -0.8), (-0.5, 0.8), (0.5, 0.8)] {
@@ -7339,7 +7340,7 @@ fn credit_is_cut((w, h): (f32, f32), credit: &[String], shape: Option<&FrameShap
         recorded: None,
         label_layers: Default::default(),
     };
-    finish_frame(img, &Map::new("Map"), f64::from(ppp), None, &[], None, shape).1
+    finish_frame(img, &Map::new("Map"), f64::from(ppp), None, &[], None, shape.map(Drawn::from)).1
 }
 
 /// A frame says its credit is cut off exactly when no place in it holds all of it (#3474): a
@@ -7375,8 +7376,8 @@ fn a_frame_says_when_its_attribution_is_cut_off() {
 /// Whether the credit of `tw` points placed on a `w` × `h` point frame of `shape` with `labels`
 /// (as [`attribution_in_shape`] places it) is cut off, at 2 pixels a point (#3474).
 fn placed_credit_is_cut((w, h): (f32, f32), tw: f32, shape: &FrameShape, labels: &[(Edge, [f32; 4])]) -> bool {
-    let inset = attribution_in_shape((w, h), tw, shape, labels);
-    credit_leaves_frame((w, h), tw, inset, Some(shape))
+    let inset = attribution_in_shape((w, h), tw, shape.into(), labels);
+    credit_leaves_frame((w, h), tw, inset, Some(shape.into()))
 }
 
 /// The verdict is on the credit as drawn: cut when its box leaves the shape, however the search
@@ -7435,7 +7436,7 @@ fn a_slanted_shapes_verdict_is_the_boxs_against_its_edges() {
     for i in 0..400 {
         let w = tw + 1.0 + i as f32 * 0.15;
         let h = 150.0;
-        let (bottom, right) = attribution_in_shape((w, h), tw, &trapezoid, &[]);
+        let (bottom, right) = attribution_in_shape((w, h), tw, (&trapezoid).into(), &[]);
         let (x0, x1) = (crate::attribution_center(w, tw, right) - tw / 2.0, crate::attribution_center(w, tw, right) + tw / 2.0);
         let foot = h - bottom - crate::ATTRIBUTION_SIZE * 0.9 + crate::ATTRIBUTION_SIZE * 0.8;
         // The edges at the box's foot, the narrowest row it spans.

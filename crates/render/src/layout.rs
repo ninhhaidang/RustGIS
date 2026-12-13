@@ -874,12 +874,22 @@ fn draw_page(
                 // A frame larger than the page budget is drawn at a lower resolution and scaled up.
                 let fppp = ppp.min((MAX_PIXELS / (fw * fh).max(1.0)).sqrt()).max(0.01);
                 let view = View { width: fw, height: fh, pixels_per_point: fppp, camera: cam, sky: false };
+                // A frame shaped by a layer's polygons is cut to them as they lie on it (#3457);
+                // when they can't shape it, it is drawn as its rectangle, and that is said.
+                let rings = layer_rings(map, &view, shape)
+                    .and_then(|placed| placed.map_err(|why| crate::approximations::frame_shape_unmet(&why)).ok());
+                let outline = match (&rings, shape) {
+                    (Some(rings), _) => Drawn::Rings(rings),
+                    (None, FrameShape::Layer { .. }) => Drawn::Shape(&FrameShape::Rectangle),
+                    (None, shape) => Drawn::Shape(shape),
+                };
                 // The grid is drawn with the frame's map, before its attribution, which keeps
                 // clear of the grid's labels.
                 let grids: Vec<Grid> = drawn_grids(e).cloned().collect();
                 let sections: Vec<_> =
                     sections.iter().filter_map(|s| Some((s, section_ends(map, &cam, (fw, fh), shape, s.line).ok()?))).collect();
-                let over = FrameOver { grids: &grids, comma: layout.decimal_comma, sections: &sections, fills: &fills, shape: Some(shape) };
+                let over =
+                    FrameOver { grids: &grids, comma: layout.decimal_comma, sections: &sections, fills: &fills, shape: Some(outline) };
                 let mut failed_source = None;
                 let mut cut_here = false;
                 let drawn = match frame_canvas(
@@ -946,11 +956,11 @@ fn draw_page(
                 // Whole pixels, so the clipped image and its outline line up.
                 let (x0, y0) = (x.round(), y.round());
                 let r = Rect::from_xywh(x0, y0, ew.max(1.0), eh.max(1.0)).unwrap_or(r);
-                let path = shape_path(shape, r);
+                let path = shape_path(outline, r);
                 let up = (ppp / fppp) as f32;
                 // A shaped frame's mask, of the frame's own size: it cuts a frame drawn as pixels,
                 // and says which numbers are on the frame.
-                let mask = if !matches!(shape, FrameShape::Rectangle)
+                let mask = if !outline.is_box()
                     && (!frame_pm.is_recording() || !numbers.is_empty())
                     && let Some(p) =
                         path.as_ref().and_then(|p| p.clone().transform(Transform::from_translate(-x0, -y0).post_scale(1.0 / up, 1.0 / up)))
@@ -1000,7 +1010,12 @@ fn draw_page(
                     );
                 }
                 // Its border along its shape (#2557); a width of 0 or a clear colour draws none.
-                if let Some(p) = &path
+                // Polygons' rings have none along the box, where they go on past it (#3457).
+                let border = match outline {
+                    Drawn::Rings(rings) => rings_border(rings, r),
+                    _ => path,
+                };
+                if let Some(p) = &border
                     && *border_width > 0.0
                     && border_color.0[3] > 0
                 {

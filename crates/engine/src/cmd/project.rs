@@ -604,7 +604,7 @@ fn say_terrain_blocks(s: &mut Session) {
             uncut.push(format!("{} ('{layer}')", m.name));
             continue;
         };
-        simplified.extend(super::view::outline_simplified(layer, &o).map(|said| format!("{}: {said}", m.name)));
+        simplified.extend(super::view::outline_simplified(layer, &o, "block").map(|said| format!("{}: {said}", m.name)));
     }
     match simplified.as_slice() {
         [] => {}

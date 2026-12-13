@@ -9786,6 +9786,12 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
                 }
                 ElementKind::Colorbar { frame, layer: Some(layer), .. } if frames.contains(frame) => replace(layer),
                 ElementKind::Profile(p) if frames.contains(&p.frame) => replace(&mut p.layer),
+                // A frame of this map shaped by its layer (#3457).
+                ElementKind::MapFrame { shape: rustgis_map::layout::FrameShape::Layer { layer, .. }, .. }
+                    if frames.contains(&element.id) =>
+                {
+                    replace(layer)
+                }
                 ElementKind::Text { text, .. } if texts_read_this_map => {
                     match renamed_statistics(text, rustgis_map::layout::MAX_TEXT_CHARS, braces, &mut replace) {
                         Renamed::To(renamed) => *text = renamed,
@@ -9971,6 +9977,12 @@ fn layouts_follow_removal(s: &mut Session, names: &[String]) {
                 ElementKind::Profile(p) if frames.contains(&p.frame) => vec![&p.layer],
                 ElementKind::Text { text, .. } if texts_read_this_map => {
                     rustgis_map::layout::stat_tokens(text).iter().map(|t| t.layer).collect()
+                }
+                // A frame shaped by its polygons (#3457), drawn as its rectangle without them.
+                ElementKind::MapFrame { shape: rustgis_map::layout::FrameShape::Layer { layer, .. }, .. }
+                    if frames.contains(&element.id) =>
+                {
+                    vec![layer]
                 }
                 _ => continue,
             };

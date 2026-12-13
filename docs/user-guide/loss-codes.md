@@ -525,6 +525,22 @@ A map frame's graticule was drawn at a wider step than asked, because its step w
 
 **What to do:** Give the graticule a larger step, or draw it over a smaller frame, to keep the step asked.
 
+### `changed.frame-shape` { #changed.frame-shape }
+
+A map frame shaped by a layer's polygons was drawn as its rectangle, because the polygons couldn't shape it: its map has no polygon layer of that name (or more than one), the layer is read in place, the filter doesn't read or picks none of its polygons, they lie wholly outside the frame, the frame's map can't place all of them (a tilted frame whose polygons reach past its horizon, or a polygon across the edge of a world projection's map), or the frame is on a globe.
+
+**Where you see it:** adding a map frame shaped by a layer (`"shape": {"layer": …}`) or changing its shape or map (`layout.addFrame`, `layout.update`), and drawing or exporting its layout. The notice names the frame and the reason.
+
+**What to do:** Name one polygon layer of the frame's map, held whole, give a filter that picks some of its polygons, or move or untilt the frame's map over them.
+
+### `approximated.frame-shape` { #approximated.frame-shape }
+
+A map frame shaped by a layer's polygons was cut to a thinned outline of them, as a block diagram cut to polygons is: rings narrower than the outline's spacing were left out, or corners close together were merged to stay under 65535 sides.
+
+**Where you see it:** adding a map frame shaped by a layer's polygons, or changing its shape or map (`layout.addFrame`, `layout.update`), and drawing or exporting its layout. The notice names the frame, the layer and what was left out.
+
+**What to do:** Shape the frame by fewer or larger polygons, with a filter, or by a layer of simpler polygons.
+
 ### `changed.grid-type-step` { #changed.grid-type-step }
 
 A map frame's grid changed type, between a graticule and a measured grid, so the step it had, and its step across, were cleared, as degrees and map units don't carry over: the grid picks its own step.

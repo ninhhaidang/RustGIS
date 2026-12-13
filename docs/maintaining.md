@@ -655,6 +655,14 @@ object, require it when they give `fill` (`null` doesn't); a saved `layout.impor
 `report.existingTemplate` requires it when the layout text it carries inline holds a filled
 indicator, and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a map frame shaped by a layer's polygons (`{"Layer": {"layer": …}}` as a map frame's
+`shape`) require `layout-frame-layer-shape`, so an older reader refuses them by name instead of failing on a
+shape it doesn't know (#3457). Saved `layout.addFrame` commands that give `shape` as an object
+require it too (a string shape needs nothing there), and so does a saved `layout.update` with any
+`shape`, which an older reader doesn't take at all. A saved `layout.import` or
+`report.existingTemplate` carrying such a frame requires it as well, and a layout file
+(`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that shows feature counts (`show_counts` on a legend element) require
 `layout-legend-counts`, so an older reader refuses them instead of drawing no numbers and saving
 the legend again without the setting (#3237). Saved `layout.addElement` and `layout.update`

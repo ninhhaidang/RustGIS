@@ -602,7 +602,8 @@ fn hides(e: &Element, (x, y): (f64, f64)) -> bool {
                 })
         }
         ElementKind::MapFrame { shape, .. } => match shape {
-            FrameShape::Rectangle => in_box,
+            // A shape from a layer's polygons (#3457) is placed only as the frame is drawn: its box.
+            FrameShape::Rectangle | FrameShape::Layer { .. } => in_box,
             FrameShape::Circle => dx.hypot(dy) <= e.w.min(e.h) / 2.0,
             FrameShape::Ellipse => (dx / e.w).hypot(dy / e.h) <= 0.5,
             FrameShape::Polygon(points) => winds_around(points, (u, v)),

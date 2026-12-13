@@ -236,6 +236,7 @@ mod layout_update_unchanged;
 
 #[path = "tests/layout_frame_scale.rs"]
 mod layout_frame_scale;
+mod layout_frame_shape_layer;
 
 #[path = "tests/layout_publication_moves.rs"]
 mod layout_publication_moves;

@@ -207,6 +207,9 @@ fn ink_reads_no_map_or_picture() {
     assert_eq!(boxed(Box::new(map(full, triangle(0.4)))), PAGE, "outside the polygon");
     let reversed = FrameShape::Polygon(vec![(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]);
     assert_eq!(boxed(Box::new(map(full, reversed))), INK, "inside a polygon wound the other way");
+    // A shape from a layer's polygons (#3457) is only placed as the frame is drawn: its box counts.
+    let shaped = FrameShape::Layer { layer: "Area".into(), filter: None };
+    assert_eq!(boxed(Box::new(map(corner, shaped))), INK, "a frame shaped by a layer, by its box");
     let hidden = |l: &mut Layout| {
         map(full, FrameShape::Rectangle)(l);
         l.elements.last_mut().unwrap().visible = false;

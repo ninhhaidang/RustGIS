@@ -417,6 +417,12 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     }
     // A new layer (tables and charts) or field (charts) must exist in the frame's map.
     let checked = checked_update(s, p, li, id)?;
+    // A map frame's new shape (#3457): any `layout.addFrame` takes.
+    let new_shape = match (current, p.get("shape").filter(|v| !v.is_null())) {
+        (_, None) => None,
+        (Some(ElementKind::MapFrame { .. }), Some(_)) => Some(super::frame::frame_shape(p)?),
+        (_, Some(_)) => return Err("only map frames have a shape".into()),
+    };
     // Only tables have rows: read before anything changes.
     let new_rows = match s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind) {
         Some(ElementKind::Table { .. }) => table_rows(p)?,
@@ -1175,7 +1181,10 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                 *reverse = v;
             }
         }
-        ElementKind::MapFrame { map, center, scale, bearing, pitch, border_color, border_width, sections, .. } => {
+        ElementKind::MapFrame { map, center, scale, bearing, pitch, border_color, border_width, sections, shape, .. } => {
+            if let Some(v) = new_shape {
+                *shape = v;
+            }
             if let Some((new, _)) = &new_sections {
                 sections.clone_from(new);
             }
@@ -1445,6 +1454,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         off.extend(now.filter(|o| !before.as_ref().is_some_and(|b| same_off_page(o, b))));
     }
     say_off_pages(s, &off);
+    // A frame given a layer's polygons as its shape, or another map, says when they can't shape
+    // it (#3457).
+    if gives(p, "shape") || gives(p, "map") {
+        super::frame::say_frame_shape(s, li, id);
+    }
     say_text_fits(s, li, &anchored_ids, false);
     say_held(s, "Element Properties", held);
     say_svg_arrow_keys_ignored(s, li, id, p, "Element Properties");

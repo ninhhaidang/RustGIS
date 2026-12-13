@@ -1,0 +1,24 @@
+{
+  "format": 2,
+  "name": "Frame shaped by a layer",
+  "requires": ["layout-frame-layer-shape"],
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "layouts": [
+    {
+      "name": "Massif",
+      "width": 200,
+      "height": 100,
+      "elements": [
+        {"id": 1, "name": "Massif", "x": 5, "y": 5, "w": 90, "h": 90, "kind": {"MapFrame": {"map": "Map", "center": {"x": 0, "y": 0}, "scale": 1000000, "shape": {"Layer": {"layer": "Massif", "where": "name = 'Caparaó'"}}}}}
+      ]
+    }
+  ]
+}

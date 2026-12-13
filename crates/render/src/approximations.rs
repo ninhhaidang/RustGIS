@@ -831,6 +831,32 @@ pub(crate) fn grid_step_widened(asked: f64, drawn: f64, most: usize) {
     );
 }
 
+/// A map frame shaped by a layer's polygons (#3457) was drawn as its rectangle, for `why`. One
+/// notice for each layout frame, named as the element drawing it.
+pub(crate) fn frame_shape_unmet(why: &str) {
+    let frame = ELEMENT.with_borrow(Clone::clone);
+    note_loss(
+        format!("\0frame shape unmet {}", frame.as_deref().unwrap_or_default()),
+        LossCode::ChangedFrameShape,
+        format!(
+            "{}the map frame is drawn as its rectangle, not shaped by the layer's polygons: {why}",
+            frame.map_or_else(String::new, |f| format!("{f}: "))
+        ),
+    );
+}
+
+/// A map frame shaped by a layer's polygons (#3457) was cut to their outline with some of them
+/// thinned away, `lost` saying what. One notice for each layout frame, named as the element
+/// drawing it.
+pub(crate) fn frame_shape_thinned(lost: &str) {
+    let frame = ELEMENT.with_borrow(Clone::clone);
+    note_loss(
+        format!("\0frame shape thinned {}", frame.as_deref().unwrap_or_default()),
+        LossCode::ApproximatedFrameShape,
+        format!("{}{lost}", frame.map_or_else(String::new, |f| format!("{f}: "))),
+    );
+}
+
 /// Layer `name`'s drop shadow (#3734) falls mostly outside a legend row of it: its offset moves
 /// more than half of the swatch's shape out of the room the row gives it. Said as a dropped effect
 /// (#4109): the rows cut off what they don't show of it.

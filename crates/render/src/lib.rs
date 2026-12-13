@@ -1972,7 +1972,7 @@ fn emit_run(pb: &mut PathBuilder, pts: impl ExactSizeIterator<Item = (f64, f64)>
 }
 
 /// A ring clipped to a box (Sutherland–Hodgman): the part inside it, closed along its edges.
-fn clip_ring(pts: &[(f64, f64)], b: &Extent) -> Vec<(f64, f64)> {
+pub(crate) fn clip_ring(pts: &[(f64, f64)], b: &Extent) -> Vec<(f64, f64)> {
     let mut cur: Vec<(f64, f64)> = pts.to_vec();
     // Each edge: is a point inside, and where a segment crosses it.
     for edge in 0..4 {

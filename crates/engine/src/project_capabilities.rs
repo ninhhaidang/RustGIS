@@ -544,6 +544,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-extent-indicators", command_uses_extent_indicators),
     ("layout-extent-numbers", command_numbers_extents),
     ("layout-extent-fill", command_fills_extents),
+    ("layout-frame-layer-shape", command_shapes_frames_by_layer),
     ("layout-legend-order", command_uses_legend_order),
     ("layout-legend-column-breaks", command_uses_legend_column_breaks),
     ("layout-legend-one-row", command_uses_legend_one_row),
@@ -1434,6 +1435,24 @@ fn command_fills_extents(id: &str, params: &Value) -> bool {
 /// Whether a layout element is a map frame with an extent indicator filled.
 fn extent_fill_features(e: &rustgis_map::layout::Element) -> bool {
     e.kind.has_extent_fill()
+}
+
+/// A layout command that shapes a map frame by a layer's polygons (#3457): an older reader
+/// refuses the shape, given as an object, and can't read a frame saved with it.
+fn command_shapes_frames_by_layer(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addFrame" => params.get("shape").is_some_and(Value::is_object),
+        // An older `layout.update` takes no shape at all: a string one would be lost too.
+        "layout.update" => params.get("shape").is_some_and(|v| !v.is_null()),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"Layer\""], frame_layer_shape_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_shapes_frames_by_layer)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a map frame shaped by a layer's polygons.
+fn frame_layer_shape_features(e: &rustgis_map::layout::Element) -> bool {
+    matches!(e.kind, rustgis_map::layout::ElementKind::MapFrame { shape: rustgis_map::layout::FrameShape::Layer { .. }, .. })
 }
 
 /// A layout command that nests a legend's sizes (#3347): an older reader ignores `sizes`, and a
@@ -3398,6 +3417,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(extent_indicators_features), "layout-extent-indicators"),
         (elements().any(extent_numbers_features), "layout-extent-numbers"),
         (elements().any(extent_fill_features), "layout-extent-fill"),
+        (elements().any(frame_layer_shape_features), "layout-frame-layer-shape"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
         (elements().any(legend_breaks_columns), "layout-legend-column-breaks"),
         (elements().any(legend_in_one_row), "layout-legend-one-row"),
@@ -4807,6 +4827,9 @@ mod tests {
                 "layout.addElement",
                 json!({"kind": "extentIndicator", "frame": 1, "of": 2, "fill": "#FF000040"}),
             ),
+            (&["layout-frame-layer-shape"], "layout.addFrame", json!({"shape": {"layer": "Area"}})),
+            (&["layout-frame-layer-shape"], "layout.update", json!({"element": 1, "shape": {"layer": "Area", "where": "n = 1"}})),
+            (&["layout-frame-layer-shape"], "layout.update", json!({"element": 1, "shape": "circle"})),
             (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-patch-size"], "layout.update", json!({"element": 1, "patchWidth": 20})),
             (&["layout-legend-patch-shape"], "layout.update", json!({"element": 1, "patchShape": "rounded"})),

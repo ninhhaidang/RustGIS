@@ -2,8 +2,21 @@
 
 use super::*;
 
-pub(in crate::cmd::layout) fn add_frame(s: &mut Session, p: &Value) -> CmdResult {
-    let shape = match given_name(p, "shape", "rectangle, circle, ellipse, polygon or lasso")?.unwrap_or("rectangle") {
+/// A map frame's `shape` as `p` gives it: a rectangle (none given), circle, ellipse, a polygon or
+/// lasso of `points` in the frame's unit square, or the polygons of a layer of the frame's map
+/// that a `where` picks (#3457), an object `{"layer", "where"?}`.
+pub(in crate::cmd::layout) fn frame_shape(p: &Value) -> Result<FrameShape, String> {
+    if let Some(o) = p.get("shape").and_then(Value::as_object) {
+        let layer = o.get("layer").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty());
+        let layer = layer.ok_or("shape is {\"layer\": name, \"where\"?: filter} when it is an object, and this one names no layer")?;
+        let filter = match o.get("where") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(w)) => Some(w.trim()).filter(|w| !w.is_empty()).map(str::to_string),
+            Some(_) => return Err("a frame shape's where is a filter's text".into()),
+        };
+        return Ok(FrameShape::Layer { layer: layer.to_string(), filter });
+    }
+    Ok(match given_name(p, "shape", "rectangle, circle, ellipse, polygon or lasso, or {\"layer\": name}")?.unwrap_or("rectangle") {
         "rectangle" => FrameShape::Rectangle,
         "circle" => FrameShape::Circle,
         "ellipse" => FrameShape::Ellipse,
@@ -26,7 +39,43 @@ pub(in crate::cmd::layout) fn add_frame(s: &mut Session, p: &Value) -> CmdResult
             FrameShape::Polygon(pts)
         }
         o => return Err(format!("unknown frame shape '{o}'")),
+    })
+}
+
+/// Says why the map frame `id` of the layout `li`, shaped by a layer's polygons (#3457), is drawn
+/// as its rectangle, when its map gives it none to take, as a draw of it notes
+/// ([`rustgis_render::layout::unshaped_reason`]); else what thinning their outline left out, as
+/// for a block cut to them. Polygons that lie outside the frame are said as it is drawn.
+///
+/// Runs on the UI thread with the command, as `map.terrain` reads a block's polygons: one pass
+/// over the layer's rows and each picked ring's corners once, with no progress or Cancel, kept
+/// (`Outline::of`) for the draws that follow, which read it again only after the layer is edited.
+pub(in crate::cmd::layout) fn say_frame_shape(s: &mut Session, li: usize, id: u32) {
+    let Some(e) = s.project.layouts.get(li).and_then(|l| l.element(id)) else { return };
+    let ElementKind::MapFrame { map, shape: FrameShape::Layer { layer, filter }, .. } = &e.kind else { return };
+    let Some(m) = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)) else { return };
+    let name = if e.name.trim().is_empty() { "Map Frame" } else { e.name.as_str() };
+    let said = if m.projection.is_globe() {
+        Err("a frame on a globe isn't shaped by polygons yet".to_string())
+    } else {
+        match rustgis_render::terrain::Outline::of(m, layer, filter.as_deref()) {
+            Some(o) => Ok(crate::cmd::view::outline_simplified(layer, &o, "map frame")),
+            None => Err(rustgis_render::layout::unshaped_reason(m, layer, filter.as_deref())),
+        }
     };
+    let (code, said) = match said {
+        Err(why) => (
+            rustgis_data::loss::LossCode::ChangedFrameShape,
+            format!("{name}: the map frame is drawn as its rectangle, not shaped by the layer's polygons: {why}"),
+        ),
+        Ok(Some(lost)) => (rustgis_data::loss::LossCode::ApproximatedFrameShape, format!("{name}: {lost}")),
+        Ok(None) => return,
+    };
+    s.notify_loss(code, said.into());
+}
+
+pub(in crate::cmd::layout) fn add_frame(s: &mut Session, p: &Value) -> CmdResult {
+    let shape = frame_shape(p)?;
     let map = added_frame_map(s, p)?.name.clone();
     let i = index(s, p)?;
     let l = s.project.layouts.get(i).ok_or("no layout")?;
@@ -38,6 +87,7 @@ pub(in crate::cmd::layout) fn add_frame(s: &mut Session, p: &Value) -> CmdResult
     let id = l.add("Map Frame", rect, kind);
     // Placed past the page's edge, it is said (#3389).
     say_off_page(s, i, id);
+    say_frame_shape(s, i, id);
     // The first frame decides the figures of the texts (#2853): a layout that had none reads them
     // from this one now, and what its map lacks is said.
     if first.is_none() {

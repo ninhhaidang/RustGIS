@@ -543,30 +543,9 @@ fn block_polygons(s: &Session, o: &serde_json::Map<String, Value>) -> Result<rus
 /// What simplifying a polygon block's outline lost: rings narrower than the spacing, and corners
 /// past a third of the finest mesh cell or its smallest rings, to stay under 65 535 sides (said
 /// when it is set and when a project opens), and holes left out as they lay outside their own
-/// polygon.
-pub(crate) fn outline_simplified(layer: &str, o: &rustgis_render::terrain::Outline) -> Option<String> {
-    let (spacing, coarsened) = o.spacing();
-    // Rings narrower than the spacing, with no area left once thinned (#2318), and the holes of
-    // those outer rings, which go with them: counted together.
-    let narrow = (o.narrow() > 0).then(|| {
-        format!(
-            "{} ring(s) of '{layer}' were left out of the block: those narrower than {spacing:.0} m and the holes of outer rings left out",
-            o.narrow()
-        )
-    });
-    let stray = (o.stray() > 0)
-        .then(|| format!("{} hole(s) of '{layer}' lying outside their own polygon's outer ring were left out (not cut)", o.stray()));
-    let merged = match o.dropped() {
-        0 if !coarsened => None,
-        n => {
-            let left = if n == 0 { String::new() } else { format!(", and its {n} smallest ring(s) were left out") };
-            Some(format!(
-                "the outline of '{layer}' the block is cut to has too many corners: corners up to {spacing:.0} m apart were merged (less in smaller rings){left}, to stay under 65535 sides"
-            ))
-        }
-    };
-    let said: Vec<String> = [merged, narrow, stray].into_iter().flatten().collect();
-    (!said.is_empty()).then(|| said.join("; "))
+/// polygon. `cut` is what the outline cuts: a block, or a map frame shaped by it (#3457).
+pub(crate) fn outline_simplified(layer: &str, o: &rustgis_render::terrain::Outline, cut: &str) -> Option<String> {
+    o.simplified(layer, cut)
 }
 
 /// The name of the polygon layer `name` for `what` (water, a block's walls), checked: a polygon
@@ -971,7 +950,7 @@ fn terrain(s: &mut Session, p: &Value) -> CmdResult {
     m.view.terrain = Some(t);
     // A polygon block's outline simplified past a third of the finest mesh cell, or short of its
     // smallest rings, to stay under 65 535 sides: said, with how far.
-    for said in outline.iter().flat_map(|(layer, o)| outline_simplified(layer, o)) {
+    for said in outline.iter().flat_map(|(layer, o)| outline_simplified(layer, o, "block")) {
         s.notify(format!("Terrain: {said}"), false);
     }
     if block_cut {

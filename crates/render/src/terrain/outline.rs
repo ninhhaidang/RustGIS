@@ -78,8 +78,9 @@ impl Outline {
         if let Some(o) = LAST.lock().ok().and_then(|last| last.iter().find(|k| same(k)).map(|k| k.4.clone())) {
             return o;
         }
-        let keep = l.query_rows(&l.dataset);
+        // A filter that doesn't read is turned away before the rows are looked at.
         let pick = rustgis_data::rows::Query::compile(filter, &l.dataset).ok()?;
+        let keep = l.query_rows(&l.dataset);
         let env = rustgis_data::query::Env::default();
         let mut polygons: Vec<Vec<Vec<Coord>>> = Vec::new();
         // In longitude/latitude whatever system the layer holds its coordinates in, as the walls
@@ -292,6 +293,42 @@ impl Outline {
 
     pub(crate) fn sides(&self) -> &[Side] {
         &self.sides
+    }
+
+    /// What thinning this outline lost, as said of `layer`'s polygons and the `cut` they shape (a
+    /// block, or a map frame, #3457): rings narrower than the spacing, corners merged or the
+    /// smallest rings left out to stay under 65 535 sides, and holes outside their own polygon.
+    /// `None` when it lost nothing.
+    pub fn simplified(&self, layer: &str, cut: &str) -> Option<String> {
+        let o = self;
+        let (spacing, coarsened) = o.spacing();
+        // Rings narrower than the spacing, with no area left once thinned (#2318), and the holes of
+        // those outer rings, which go with them: counted together.
+        let narrow = (o.narrow() > 0).then(|| {
+            format!(
+                "{} ring(s) of '{layer}' were left out of the {cut}: those narrower than {spacing:.0} m and the holes of outer rings left out",
+                o.narrow()
+            )
+        });
+        let stray = (o.stray() > 0)
+            .then(|| format!("{} hole(s) of '{layer}' lying outside their own polygon's outer ring were left out (not cut)", o.stray()));
+        let merged = match o.dropped() {
+            0 if !coarsened => None,
+            n => {
+                let left = if n == 0 { String::new() } else { format!(", and its {n} smallest ring(s) were left out") };
+                Some(format!(
+                    "the outline of '{layer}' the {cut} is cut to has too many corners: corners up to {spacing:.0} m apart were merged (less in smaller rings){left}, to stay under 65535 sides"
+                ))
+            }
+        };
+        let said: Vec<String> = [merged, narrow, stray].into_iter().flatten().collect();
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+
+    /// Each ring's corners in order (Web Mercator; outer rings anticlockwise, holes clockwise), as
+    /// a map frame shaped by the polygons draws them (#3457).
+    pub(crate) fn rings(&self) -> impl Iterator<Item = impl Iterator<Item = Coord> + '_> + '_ {
+        self.rings.iter().map(|&(first, count, _)| self.sides[first..first + count].iter().map(|s| s.a))
     }
 
     /// The sides before and after side `k` round its ring.
