@@ -63,7 +63,10 @@ first 16 KiB of the body and in the headers kept for the details (not in others)
 would be shown (spaces collapsed, parentheses dropped, a header as its `name: value` line); an HTML page's
 character references (`&amp;`) are decoded only in the excerpt shown, not in the rest of the body. A value of
 fewer than 4 characters counts only as a word of its own (a key `abc` is repeated by `key abc` and not
-by `abcdef`), and a value another program holds, or an echo spelled any other way, isn't found. Signed S3
+by `abcdef`), and a value another program holds, or an echo spelled any other way, isn't found. Of the
+address itself, its user, password and the values of query parameters named as secrets (`key`, `token`,
+`signature` and the like) are looked for; a key written into its path (`https://host/v1/<key>/tiles`)
+isn't, so an answer that repeats the path keeps its excerpt. Signed S3
 requests and Copernicus Data Space tokens keep only the status. On the desktop and the command line, a
 file opened by its address and read in parts (a cloud-optimized GeoTIFF, a PMTiles archive, a
 FlatGeobuf or GeoParquet file) says it for its first read, the part from its first byte (its

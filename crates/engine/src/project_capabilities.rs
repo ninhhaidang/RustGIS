@@ -7516,6 +7516,18 @@ mod tests {
         assert!(Project::from_json(&unknown.to_string()).unwrap_err().contains("future-paper"));
     }
 
+    /// The white-paper fixture (#3606) opens with its paper white, not the theme's default, and
+    /// saves again requiring both capabilities: its paper and its task that sets white paper.
+    #[test]
+    fn the_white_paper_fixture_keeps_its_white_paper() {
+        let p = Project::from_json(include_str!("../../../schema/fixtures/blank_paper_white.rgis")).unwrap();
+        assert_eq!(p.map().paper, Some(rustgis_map::Rgba::rgb(255, 255, 255)));
+        assert_eq!(p.map().blank_paper(), Some(rustgis_map::Rgba::rgb(255, 255, 255)));
+        let saved = serde_json::to_value(&p).unwrap();
+        assert_eq!(saved["requires"], json!(["blank-paper", "blank-paper-white"]));
+        assert_eq!(saved["maps"][0]["paper"], json!([255, 255, 255, 255]));
+    }
+
     /// A map frame's border other than the default (#2557) is required where it is saved, so an
     /// older reader refuses the project instead of drawing the default line and saving it so. The
     /// default border is not written and needs nothing.

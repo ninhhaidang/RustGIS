@@ -3,7 +3,8 @@
 #
 #   packaging/package.sh <version> [rust-target]
 #
-# Linux: a .tar.gz, a .deb, an .rpm (when rpmbuild is installed) and an AppImage.
+# Linux: a .tar.gz, a .deb, an .rpm (when rpmbuild is installed) and an AppImage (its tools are
+# downloaded with `curl --retry-all-errors`, which needs curl 7.71 or newer).
 # macOS: a .dmg holding RustGIS.app, plus a .tar.gz of the CLI
 # (signed and notarized when the MACOS_SIGN_IDENTITY / APPLE_API_* variables are set).
 # Windows (Git Bash): a portable .zip, an NSIS setup.exe (per user), a WiX .msi (all users) and

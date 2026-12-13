@@ -236,8 +236,8 @@ GeoTIFF added with `"whole": true` (for raster tools that need every pixel at fu
 The web app needs the server to allow range requests (CORS with the `Range` header).
 
 On the desktop, the command line and in the web app, `"bbox"` reads just an area of a
-cloud-optimised GeoTIFF as a raster layer, for files too large to download whole (a national land-cover map, a 1° elevation
-tile), without a STAC catalogue:
+cloud-optimised GeoTIFF as a raster layer, for files too large to download whole (a national
+land-cover map, a 1° elevation tile), without a STAC catalogue:
 
 ```json
 {"url": "https://…/mapbiomas_brazil_2024.tif", "bbox": [-42.971, -5.587, -42.599, -4.786], "name": "MapBiomas 2024"}
@@ -261,9 +261,9 @@ tile), without a STAC catalogue:
   16 GiB, on the desktop; 256 MiB in the web app), such as a narrow strip across very large tiles,
   is refused once the file's header is read, before any of its tiles are asked for, asking for a
   smaller box or a larger `"cellSize"`. The header and then each band's tiles are waited for up
-  to two minutes each. No
-  band is started after five minutes in all, the header's read counted (the last one started
-  may take two minutes more): past that the window is given up, saying how many bands were read.
+  to two minutes each. No band is started after five minutes in all, the header's read counted
+  (the last one started may take two minutes more): past that the window is given up, saying how
+  many bands were read.
   A read of more than 1 MiB (a large tile) is no longer cut at the 30 seconds of a map tile, but the
   transfer and the waits above still apply; a server that sends nothing is given up on after seven
   minutes.

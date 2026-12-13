@@ -196,7 +196,8 @@ lto = "thin"
 codegen-units = 16
 
 # The web app's build (Trunk, `data-cargo-profile` in apps/rustgis-web/index.html), as native
-# releases are built: thin LTO. Whole-program LTO in one codegen unit made the download about 5–8%
-# smaller, but took 15.5 GB at its peak (2.7 GB this way) and lost CI's 16 GB runners partway.
+# releases are built: thin LTO. Whole-program LTO in one codegen unit makes the download a little
+# smaller, but needs several times the memory to build, more than CI's runners have (#3590 has
+# the measurements).
 [profile.web]
 inherits = "release"

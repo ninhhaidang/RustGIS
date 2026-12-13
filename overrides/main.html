@@ -10,7 +10,7 @@
   <meta property="og:site_name" content="{{ config.site_name | e }}">
   <meta property="og:title" content="{{ title | striptags | e }}">
   <meta property="og:description" content="{{ description | e }}">
-  <meta property="og:url" content="{{ page.canonical_url }}">
+  <meta property="og:url" content="{{ page.canonical_url | e }}">
   <meta property="og:image" content="https://assets.rustgis.app/images/hero.webp">
   <meta property="og:image:type" content="image/webp">
   <meta property="og:image:width" content="1462">

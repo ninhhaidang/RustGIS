@@ -152,9 +152,10 @@ listeners.add(({ method, params }) => {
 });
 
 let session;
-const js = async (expression) => {
+// `label` names the script in an error in its place (one that holds a whole file, say).
+const js = async (expression, label = expression) => {
   const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, session);
-  if (r.exceptionDetails) throw new Error(`${expression}: ${r.exceptionDetails.text}`);
+  if (r.exceptionDetails) throw new Error(`${label}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
   return r.result.value;
 };
 // Two animation frames: the app has handled the input before and drawn the result.
@@ -341,7 +342,7 @@ const checkPng = async (bytes, width, height) => {
     bitmap.close();
     const pixels = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
     return { width, height, varied: pixels.some((pixel) => pixel !== pixels[0]) };
-  })()`).catch(() => { throw new Error("PNG download could not be decoded"); });
+  })()`, "PNG download could not be decoded");
   if (image.width !== width || image.height !== height) {
     throw new Error(`PNG dimensions: expected ${width}×${height}, got ${image.width}×${image.height}`);
   }
@@ -431,7 +432,7 @@ try {
   await js(`(() => {
     const clipboardData = new DataTransfer();
     clipboardData.setData("text/plain", ${JSON.stringify(script)});
-    document.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+    document.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
     return true;
   })()`);
   const begun = (name) => event("Browser.downloadWillBegin", `script download of ${name}`, (p) => p.suggestedFilename === name);

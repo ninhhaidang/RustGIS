@@ -5,11 +5,12 @@ name: Python package
 # every published release (wheels built, attached and uploaded to PyPI with trusted publishing).
 # The package's version is the workspace's, so each release's wheels carry its tag's version.
 #
-# Pull requests test on Linux only when they change the package, a Cargo manifest or this workflow
-# (CI's lint job compiles the bindings on every pull request touching crates; nightly.yml tests the
-# full 4-platform / 3-Python matrix and sdist daily). macOS and Windows test nightly, by hand and
-# for releases, and for a pull request labelled `ci:macos`, `ci:windows` or `ci:full` (adding the
-# label runs that platform straight away in ci-label.yml; later pushes include it here).
+# Pull requests test on Linux only when they change the package (or its licences), a Cargo manifest
+# or lock file, the Python workflows or .github/scripts/platforms.sh (CI's lint job compiles the
+# bindings on every pull request touching crates; nightly.yml tests the full 4-platform / 3-Python
+# matrix and sdist daily). macOS and Windows test nightly, by hand and for releases, and for a pull
+# request labelled `ci:macos`, `ci:windows` or `ci:full` (adding the label runs that platform
+# straight away in ci-label.yml; later pushes include it here).
 
 on:
   push:

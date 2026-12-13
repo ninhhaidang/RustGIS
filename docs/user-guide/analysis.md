@@ -70,11 +70,12 @@ fills the window rather than a strip under the map, with the same layer or table
 current cell and selected rows. It is the same table, not a copy: a row selected in it is selected
 on the map at once, and the other way round. **Attach**, or closing the window, puts it back under
 the map, and `ui.table.window` does either (`{"detached": true}` or `{"detached": false}`; the other
-of the two without it; with no table open, it only puts the window back). Closing the table (**×**) closes its window too, and the next table opened
-(++ctrl+t++) opens in a window again until it is attached. In the desktop window the shortcuts with
-Ctrl (⌘) work as in the app, acting on the table (++ctrl+a++ selects all its rows), the arrow keys
-and Enter move and open the current cell, and other keys stay in the window. A modal dialog, a
-question or the command search comes up in the main window, which comes forward; the table waits,
+of the two without it; with no table open, it only puts the window back). Closing the table (**×**)
+closes its window too, and the next table opened (++ctrl+t++) opens in a window again until it is
+attached. In the desktop window the shortcuts with Ctrl (⌘) work as in the app, acting on the
+table (++ctrl+a++ selects all its rows), the arrow keys and Enter move and open the current cell,
+and other keys stay in the window. A modal dialog, a question or the command search comes up in
+the main window, which comes forward; the table waits,
 greyed, and says why. Whether the table is in its window, and where the desktop window was and how
 large, are kept in your settings (not the project, as the monitors belong to the computer) and come
 back the next time the app starts; a window whose place is on a monitor no longer there opens over

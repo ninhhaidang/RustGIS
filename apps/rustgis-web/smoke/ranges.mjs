@@ -43,13 +43,15 @@ const server = createServer((req, res) => {
 await new Promise(ok => server.listen(0, '127.0.0.1', ok));
 const { send, listeners, stop } = startChrome(chrome, work, LIMIT_MS);
 
+// Page errors and panics, kept for the failure message: a panic stops the page's task, so the
+// status never says PASSED or FAILED and the wait below ends only at its limit.
+const exceptions = [];
 try {
   const {targetId} = await send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
   await send('Page.enable', {}, sessionId);
-  const exceptions = [];
   listeners.add(msg => {
-    if (msg.method === 'Runtime.exceptionThrown') exceptions.push(msg.params.exceptionDetails.text);
+    if (msg.method === 'Runtime.exceptionThrown') exceptions.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
     if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(msg.params.type)) {
       exceptions.push(msg.params.args.map(arg => arg.value ?? arg.description ?? '').join(' '));
     }
@@ -76,7 +78,8 @@ try {
   if (!text?.startsWith('PASSED:') || exceptions.length) throw new Error(JSON.stringify({text, exceptions}));
   console.log(text);
 } catch (e) {
-  console.error(`ranges: FAILED: ${e.message}`);
+  const thrown = exceptions.length && !e.message.includes('"exceptions"') ? ` (page errors: ${JSON.stringify(exceptions)})` : '';
+  console.error(`ranges: FAILED: ${e.message}${thrown}`);
   process.exitCode = 1;
 } finally {
   try {

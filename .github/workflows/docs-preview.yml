@@ -5,8 +5,9 @@
 # problem only it shows surfaces on main unless the label is added. This workflow runs the pull
 # request's code with no secrets and a read-only token, and hands its output over as artifacts:
 #
-#   preview-pr   - the pull request's number (every run, closed ones too)
-#   preview-site - the built site (open pull requests)
+#   preview-pr   - the pull request's number (runs that build the docs; docs-preview-label.yml
+#                  writes it when the pull request closes)
+#   preview-site - the built site (runs that build the docs)
 #
 # docs-preview-publish.yml, started when this workflow finishes, holds the deploy key and publishes
 # the site to https://preview.rustgis.app/pr-<N>/, or removes a closed pull request's preview. It
@@ -111,7 +112,7 @@ jobs:
         if: steps.scope.outputs.build_app == 'true'
         run: |
           # Pinned Trunk release, checksum-verified, installed outside root-owned directories.
-          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/trunk.tar.gz" https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz
+          curl -sSfL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o "$RUNNER_TEMP/trunk.tar.gz" https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz
           echo "f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b  $RUNNER_TEMP/trunk.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/bin" trunk
           export PATH="$RUNNER_TEMP/bin:$PATH"
