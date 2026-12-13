@@ -3639,3 +3639,30 @@ fn permission_policy_full_access_relative_and_home_paths_into_protected_folders_
         std::fs::remove_dir(&protected).unwrap();
     }
 }
+
+/// An approval of a call that names an element is of the element the name had then (#4352).
+#[test]
+fn an_approved_element_name_is_bound_to_its_element() {
+    for command in [r#"layout.removeElement {"element":"A"}"#, r#"layout.update {"element":"A","x":50}"#] {
+        let mut s = world();
+        s.run("layout.new", &json!({"name":"Named","template":"blank"})).unwrap();
+        let ids: Vec<Value> = ["A", "B"]
+            .iter()
+            .map(|name| {
+                let id = s.run("layout.addElement", &json!({"kind":"text","text":"x"})).unwrap()["element"].clone();
+                s.run("layout.update", &json!({"element":id,"name":name})).unwrap();
+                id
+            })
+            .collect();
+        let (scope, _) = assistant(4352);
+        let tiles = json!({"url":"https://names-review.invalid/{z}/{x}/{y}.png"});
+        let call = Call::script(&format!("{command}\nmap.addTiles {tiles}"));
+        let approved = pending(&s, &scope, &call);
+        // The name passes to the other element before the approved call runs.
+        s.run("layout.update", &json!({"element":ids[0],"name":"C"})).unwrap();
+        s.run("layout.update", &json!({"element":ids[1],"name":"A"})).unwrap();
+        let before = serde_json::to_value(&s.project.layouts).unwrap();
+        assert!(s.run_permitted(scope, approved.allow(), &call).is_err(), "{command}");
+        assert_eq!(serde_json::to_value(&s.project.layouts).unwrap(), before, "{command}");
+    }
+}

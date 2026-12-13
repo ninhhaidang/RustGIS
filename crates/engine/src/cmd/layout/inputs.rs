@@ -289,7 +289,7 @@ pub(in crate::cmd::layout) fn add_frame_inputs(input: &crate::cmd::InputContext<
 pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     let mut inputs = update_reads(input, p)?;
     let layout = input.project.layouts.get(index(input, p)?).ok_or("no layout")?;
-    let kind = layout.element(element_id(p)?).map(|e| &e.kind);
+    let kind = layout.element(element_id(input, p)?).map(|e| &e.kind);
     let unlisted = match kind {
         Some(ElementKind::Profile(_)) => true,
         Some(ElementKind::Legend { frame, .. }) => legend_may_read_source(input, layout, *frame),
@@ -309,7 +309,7 @@ pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>
 fn update_reads(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     let s = input;
     let li = index(input, p)?;
-    let id = element_id(p)?;
+    let id = element_id(input, p)?;
     let l = s.project.layouts.get(li).ok_or("no layout")?;
     let mut inputs = crate::cmd::Inputs::layers(std::iter::empty());
     if let Some((name, _)) = checked_update(input, p, li, id)? {
@@ -379,6 +379,10 @@ pub(in crate::cmd::layout) fn object_inputs(input: &crate::cmd::InputContext<'_>
     let layout = s.project.layouts.get(i).ok_or("no layout")?;
     let mut inputs = crate::cmd::Inputs::layers(std::iter::empty());
     inputs.state = json!({"layout":i,"name":layout.name});
+    // A name is approved as the element that has it then.
+    if p.get("element").is_some_and(Value::is_string) {
+        inputs.state["element"] = json!(element_id(input, p).ok());
+    }
     Ok(inputs)
 }
 /// Browser name-based actions use their existing name-to-layout parameter projection.

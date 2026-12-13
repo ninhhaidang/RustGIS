@@ -162,6 +162,7 @@ pub(super) struct Tally {
     own_crs: usize,
     turned_backgrounds: usize,
     cut_names: usize,
+    renamed: usize,
     date_formats: usize,
     /// Dates, times and map scales printed in RustGIS's format.
     formats: usize,
@@ -773,6 +774,8 @@ fn read_item(
     let given = item.attribute("id").map(str::trim).filter(|i| !i.is_empty());
     let id_cut = given.is_some_and(|i| i.chars().nth(MAX_ELEMENT_NAME).is_some());
     let id = given.map(|i| i.chars().take(MAX_ELEMENT_NAME).collect::<String>());
+    // `Layout::add` numbers it: said, as it is the user's own name that changes.
+    let id_taken = id.as_deref().is_some_and(|i| target.layout.named(i).next().is_some());
     match kind {
         MAP => map_item(item, &place, id, target, tally),
         LABEL => label_item(item, &place, (id, &pages.name), fade, target, tally),
@@ -812,6 +815,7 @@ fn read_item(
         (opacity < 1.0 && (kind == MAP || picture), &mut counted.translucent, "translucent pictures, drawn opaque"),
         (shown && !exported, &mut counted.not_exported, "pictures left out of exports, kept hidden"),
     ];
+    tally.renamed += usize::from(added && id_taken);
     for (set, count, picture_note) in counts {
         if !(added && set) {
             continue;
@@ -1592,6 +1596,7 @@ impl Tally {
             );
         }
         let approximated = [
+            (self.renamed, "items whose id another element's name had, numbered"),
             (self.groups, "item groups, their items kept on their own"),
             (self.north_arrows, "north arrows (pictures turned with a map), drawn as RustGIS's arrow"),
             (self.true_north, "north arrows to true north or offset from the map's, pointing to the map's north"),

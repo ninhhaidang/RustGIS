@@ -252,7 +252,7 @@ fn a_saved_svg_that_cant_be_drawn_is_said_by_every_export() {
         let said = said_of(&mut s, file);
         assert_eq!(said.len(), 1, "{file}: {said:?}");
         assert!(said[0].starts_with("1 north arrow(s) have an SVG that can't be drawn"), "{file}: {said:?}");
-        assert!(said[0].contains("are drawn as the built-in arrow: North Arrow ("), "{file}: {said:?}");
+        assert!(said[0].contains("are drawn as the built-in arrow: North Arrow 2 ("), "{file}: {said:?}");
         assert!(said[0].contains("take it away with \"svg\": null"), "{file}: {said:?}");
         // A locked arrow refuses that call, so the way back says to unlock it first.
         assert!(said[0].contains("unlock the arrow first"), "{file}: {said:?}");
@@ -348,7 +348,7 @@ fn a_pdf_or_svg_export_says_it_draws_the_arrows_svg_as_a_picture() {
         let said = said_of(&mut s, file);
         assert_eq!(said.len(), 1, "{file}: {said:?}");
         assert_eq!(said[0].1, Some(LossCode::ApproximatedNorthSvg), "{file}");
-        assert!(said[0].0.contains("\"North Arrow\" (") && said[0].0.contains("256 to 700 pixels"), "{file}: {said:?}");
+        assert!(said[0].0.contains("\"North Arrow 2\" (") && said[0].0.contains("256 to 700 pixels"), "{file}: {said:?}");
     }
     // Without an SVG the arrow is vectors: nothing to say in any format.
     s.run("layout.update", &json!({"element": id, "svg": null})).unwrap();
@@ -379,7 +379,7 @@ fn a_png_that_enlarges_the_arrows_svg_says_so_and_one_that_doesnt_does_not() {
     let said = said_at(&mut s, 300);
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(said[0].1, Some(LossCode::ApproximatedNorthSvg));
-    assert!(said[0].0.contains("\"North Arrow\" (") && said[0].0.contains("softer than the built-in arrow"), "{said:?}");
+    assert!(said[0].0.contains("\"North Arrow 2\" (") && said[0].0.contains("softer than the built-in arrow"), "{said:?}");
 }
 
 /// An arrow with no ink on the page says nothing of its SVG in any export, and one whose box is

@@ -422,9 +422,13 @@ pub(in crate::cmd::layout) fn refit_scale_box(s: &mut Session, li: usize, before
     let newly = l
         .elements
         .iter()
-        .filter(|e| PLACED_OVER_MAP.contains(&e.name.as_str()) && e.visible)
-        .find(|e| covers((x, w), e) && !covers((boxed.x, boxed.w), e))
-        .map(|e| e.name.to_lowercase().replace(" box", ""));
+        // A north arrow under any name: one added again is numbered (#4352).
+        .filter_map(|e| match &e.kind {
+            ElementKind::NorthArrow { .. } => Some((e, "north arrow".to_string())),
+            _ => PLACED_OVER_MAP.contains(&e.name.as_str()).then(|| (e, e.name.to_lowercase().replace(" box", ""))),
+        })
+        .find(|(e, _)| e.visible && covers((x, w), e) && !covers((boxed.x, boxed.w), e))
+        .map(|(_, what)| what);
     if let Some(what) = newly {
         s.notify(
             format!("the scale bar's box would now cover the {what}, so it is left as it was: move or widen it by hand, or make the layout again with layout.publication"),
@@ -538,8 +542,10 @@ pub(in crate::cmd::layout) fn frame_zoom(s: &mut Session, p: &Value) -> CmdResul
 
 /// An element key overrides frame even when null, using frame_of's existing fallback semantics.
 pub(in crate::cmd::layout) fn zoom_frame(l: &Layout, p: &Value) -> Result<u32, String> {
-    match p.get("element") {
-        Some(_) => frame_of(l, &json!({"frame":p.get("element")})),
+    let key = p.get("element").or_else(|| p.get("frame"));
+    match key {
+        Some(Value::String(name)) => frame_of(l, &json!({"frame": element_named(l, name)?})),
+        Some(_) => frame_of(l, &json!({"frame": key})),
         None => frame_of(l, p),
     }
 }

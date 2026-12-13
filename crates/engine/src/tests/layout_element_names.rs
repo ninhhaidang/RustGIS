@@ -1,0 +1,128 @@
+//! An element's name is its own within its layout, and `"element"` takes it as well as the id
+//! (#4352).
+
+use super::*;
+
+/// A blank layout with one text element per name, and each element's id.
+fn layout_with(names: &[&str]) -> (Session, Vec<u64>) {
+    let mut s = world();
+    s.run("layout.new", &json!({"template": "blank"})).unwrap();
+    let ids = names
+        .iter()
+        .map(|n| {
+            let id = s.run("layout.addElement", &json!({"kind": "text", "text": "x"})).unwrap()["element"].as_u64().unwrap();
+            s.run("layout.update", &json!({"element": id, "name": n})).unwrap();
+            id
+        })
+        .collect();
+    (s, ids)
+}
+
+fn names(s: &Session) -> Vec<String> {
+    s.project.layouts[s.active_layout.unwrap()].elements.iter().map(|e| e.name.clone()).collect()
+}
+
+/// Gives element `id` a name the commands would refuse, as a project saved before has it.
+fn force_name(s: &mut Session, id: u64, name: &str) {
+    let li = s.active_layout.unwrap();
+    s.project.layouts[li].element_mut(u32::try_from(id).unwrap()).unwrap().name = name.into();
+}
+
+#[test]
+fn a_new_or_duplicated_element_takes_a_name_of_its_own() {
+    let mut s = world();
+    s.run("layout.new", &json!({"template": "blank"})).unwrap();
+    let first = s.run("layout.addElement", &json!({"kind": "text", "text": "a"})).unwrap()["element"].clone();
+    s.run("layout.addElement", &json!({"kind": "text", "text": "b"})).unwrap();
+    assert_eq!(names(&s), ["Text", "Text 2"]);
+    s.run("layout.update", &json!({"element": first, "name": "TEXT 3"})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "text", "text": "c"})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "text", "text": "d"})).unwrap();
+    // "Text" is free again; "text 3" is taken whatever its case.
+    assert_eq!(names(&s), ["TEXT 3", "Text 2", "Text", "Text 4"]);
+    let copy = s.run("layout.duplicateElement", &json!({"element": "text 3"})).unwrap();
+    assert_eq!(copy["name"], "TEXT 3 2");
+}
+
+#[test]
+fn the_same_name_is_free_in_another_layout() {
+    let (mut s, _) = layout_with(&["North"]);
+    s.run("layout.new", &json!({"template": "blank"})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "text", "text": "x"})).unwrap();
+    s.run("layout.update", &json!({"element": "Text", "name": "North"})).unwrap();
+    assert_eq!(names(&s), ["North"]);
+}
+
+#[test]
+fn a_rename_to_a_name_in_use_is_refused_and_changes_nothing() {
+    let (mut s, ids) = layout_with(&["A", "B"]);
+    let before = serde_json::to_value(&s.project.layouts[0]).unwrap();
+    let why = s.run("layout.update", &json!({"element": ids[1], "name": "a", "x": 50})).unwrap_err();
+    assert_eq!(why, "another element is named 'a'");
+    assert_eq!(serde_json::to_value(&s.project.layouts[0]).unwrap(), before);
+    // Its own name in other letters is its own.
+    s.run("layout.update", &json!({"element": "A", "name": "a"})).unwrap();
+    assert_eq!(names(&s), ["a", "B"]);
+}
+
+#[test]
+fn a_profiles_rename_is_refused_too() {
+    let (mut s, _) = super::layer_ids::with_dem();
+    s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
+    let frame = s.project.layouts[0].first_frame().unwrap();
+    s.run("layout.update", &json!({"element": frame, "center": [10.02, 45.02], "scale": 1e5})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "section", "at": [10.02, 45.02]})).unwrap();
+    let id = s.run("layout.addElement", &json!({"kind": "profile"})).unwrap()["element"].clone();
+    let why = s.run("layout.update", &json!({"element": id, "name": "title"})).unwrap_err();
+    assert_eq!(why, "another element is named 'title'");
+}
+
+#[test]
+fn element_takes_an_id_or_a_name() {
+    let (mut s, ids) = layout_with(&["Vertex_1", "3"]);
+    s.run("layout.update", &json!({"element": "vertex_1", "x": 40})).unwrap();
+    assert_eq!(s.project.layouts[0].elements[0].x, 40.0);
+    // A string is a name, even one that reads as a number.
+    s.run("layout.arrange", &json!({"element": "3", "to": "back"})).unwrap();
+    assert_eq!(s.project.layouts[0].elements[0].id, u32::try_from(ids[1]).unwrap());
+    s.run("layout.removeElement", &json!({"element": "3"})).unwrap();
+    assert_eq!(names(&s), ["Vertex_1"]);
+    assert_eq!(s.run("layout.removeElement", &json!({"element": "3"})).unwrap_err(), "no element '3'");
+    assert_eq!(s.run("layout.removeElement", &json!({"element": true})).unwrap_err(), "element is required");
+}
+
+#[test]
+fn zoom_frame_takes_a_frames_name() {
+    let mut s = world();
+    s.run("layout.new", &json!({"template": "map"})).unwrap();
+    s.run("layout.frameZoom", &json!({"element": "Map Frame", "to": "full"})).unwrap();
+    let why = s.run("layout.frameZoom", &json!({"element": "Title", "to": "full"})).unwrap_err();
+    assert!(why.ends_with("isn't a map frame"), "{why}");
+    // "frame" is the same parameter under its other name.
+    let why = s.run("layout.frameZoom", &json!({"frame": "Title", "to": "full"})).unwrap_err();
+    assert!(why.ends_with("isn't a map frame"), "{why}");
+}
+
+#[test]
+fn a_repeated_name_of_a_saved_project_is_kept_and_asks_for_the_id() {
+    let (mut s, ids) = layout_with(&["A", "B"]);
+    force_name(&mut s, ids[1], "A");
+    let saved = serde_json::to_value(&s.project.layouts[0]).unwrap();
+    let mut loaded: rustgis_map::layout::Layout = serde_json::from_value(saved).unwrap();
+    loaded.clamp();
+    s.project.layouts[0] = loaded;
+    assert_eq!(names(&s), ["A", "A"]);
+    let why = s.run("layout.removeElement", &json!({"element": "A"})).unwrap_err();
+    assert_eq!(why, format!("2 elements are named 'A': give the id ({}, {})", ids[0], ids[1]));
+    // Sending its own name back with another change renames nothing.
+    s.run("layout.update", &json!({"element": ids[0], "name": "A", "x": 30})).unwrap();
+    s.run("layout.update", &json!({"element": ids[0], "name": "a"})).unwrap();
+}
+
+#[test]
+fn a_name_with_spaces_from_a_file_addresses_its_own_element() {
+    let (mut s, ids) = layout_with(&["A", "B"]);
+    force_name(&mut s, ids[1], " A ");
+    s.run("layout.removeElement", &json!({"element": " A "})).unwrap();
+    assert_eq!(names(&s), ["A"]);
+}

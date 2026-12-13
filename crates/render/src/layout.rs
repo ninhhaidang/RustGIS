@@ -1923,6 +1923,10 @@ pub(crate) fn picture_pin_pages() -> Vec<(Layout, Vec<Map>)> {
     if let Some(e) = hidden.elements.first_mut() {
         e.visible = false;
     }
+    // The pins are of two elements named alike, as an older project has them.
+    for e in &mut hidden.elements {
+        e.name = "Picture".into();
+    }
     [
         page(&[(png, wide)]),
         page(&[(png, (10.0, 10.0, 20.0, 60.0))]),

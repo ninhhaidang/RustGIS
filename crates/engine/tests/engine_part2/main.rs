@@ -3878,10 +3878,10 @@ fn layout_shapes_are_added_restyled_and_saved() {
     // Any part of a box makes a rectangle a shape, not the page's neatline.
     let partial = add(&mut s, json!({"kind": "rectangle", "x": 30, "y": 40, "h": 10}));
     let e = s.project.layouts[li].element(partial).unwrap();
-    assert_eq!((e.name.as_str(), e.x, e.y, e.h), ("Rectangle", 30.0, 40.0, 10.0));
-    for p in [json!({"kind": "rectangle"}), json!({"kind": "rectangle", "x": null, "w": null})] {
+    assert_eq!((e.name.as_str(), e.x, e.y, e.h), ("Rectangle 2", 30.0, 40.0, 10.0));
+    for (p, name) in [(json!({"kind": "rectangle"}), "Neatline"), (json!({"kind": "rectangle", "x": null, "w": null}), "Neatline 2")] {
         let neat = add(&mut s, p);
-        assert_eq!(s.project.layouts[li].element(neat).unwrap().name, "Neatline");
+        assert_eq!(s.project.layouts[li].element(neat).unwrap().name, name);
     }
     // Saved and read back.
     let back: rustgis_map::layout::Layout = serde_json::from_value(serde_json::to_value(&s.project.layouts[li]).unwrap()).unwrap();

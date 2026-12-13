@@ -258,6 +258,9 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
         unlocked(l, id)?;
     }
     let new_name = crate::cmd::name_given(p, "an element's name", 200)?;
+    if let Some(n) = &new_name {
+        name_free(l, id, n)?;
+    }
     let new_rotation = given_rotation(p)?;
     let new_background = match element_background(p, e.background)? {
         BackgroundParam::Set(b) => Some(Some(b)),

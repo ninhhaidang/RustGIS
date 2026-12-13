@@ -52,8 +52,8 @@ const PIN_JPEG: &str = concat!(
 /// What [`pictures_save_and_say_as_before`] saved before pictures remembered their file, in turn.
 #[cfg(not(target_arch = "wasm32"))]
 const PINNED_PICTURE_SAVES: [u64; 3] = [
-    0xa9fd_f881_3487_56d3, // the project's layouts
-    0x9595_ade9_9651_60a0, // the layout's own file
+    0xb09e_f8e6_4267_d510, // the project's layouts
+    0x8300_ef6b_68ff_30c9, // the layout's own file
     0xdf18_dc46_0b16_30e7, // what the project requires: ["layout-element-background"]
 ];
 /// What each export of its layout said, in the order of the routes: where it wrote the file, and

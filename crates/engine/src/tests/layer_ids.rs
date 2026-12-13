@@ -4,7 +4,7 @@
 use super::*;
 
 /// The sample world with the sample elevation raster added, and that raster's id as added.
-fn with_dem() -> (Session, u32) {
+pub(super) fn with_dem() -> (Session, u32) {
     let mut s = world();
     let added = s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
     let id = added["layer"].as_u64().unwrap() as u32;

@@ -298,18 +298,7 @@ pub(crate) fn numbered(base: &str, taken: impl Fn(&str) -> bool) -> String {
     numbered_within(base, MAX_NAME, taken)
 }
 
-/// [`numbered`] for names kept to `max` characters.
-pub(crate) fn numbered_within(base: &str, max: usize, taken: impl Fn(&str) -> bool) -> String {
-    let base: String = base.chars().take(max).collect();
-    let mut name = base.clone();
-    let mut k = 1u64;
-    while taken(&name) {
-        k += 1;
-        let suffix = format!(" {k}");
-        name = base.chars().take(max.saturating_sub(suffix.len())).chain(suffix.chars()).collect();
-    }
-    name
-}
+pub(crate) use rustgis_map::layout::numbered_within;
 
 /// [`numbered_within`] for an item's name, with the notice to give when the number that tells it
 /// apart cuts the name. It is the same notice `task.new` gives (#1888). `command` is the command's

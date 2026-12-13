@@ -507,6 +507,19 @@ impl Element {
     }
 }
 
+/// `base`, or `base 2`, `base 3`… while `taken`, kept to `max` characters.
+pub fn numbered_within(base: &str, max: usize, taken: impl Fn(&str) -> bool) -> String {
+    let base: String = base.chars().take(max).collect();
+    let mut name = base.clone();
+    let mut k = 1u64;
+    while taken(&name) {
+        k += 1;
+        let suffix = format!(" {k}");
+        name = base.chars().take(max.saturating_sub(suffix.len())).chain(suffix.chars()).collect();
+    }
+    name
+}
+
 /// A side of an element's box (mm) held within what one can be.
 fn element_side(mm: f64) -> f64 {
     finite_or(mm, 1.0).clamp(MIN_ELEMENT_MM, 5000.0)
@@ -702,15 +715,25 @@ impl Layout {
         }
     }
 
-    /// Adds an element and returns its id.
+    /// The ids of the elements named `name`, ignoring ASCII case: one, but for a project saved
+    /// before names were each element's own.
+    pub fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u32> + 'a {
+        self.elements.iter().filter(move |e| e.name.eq_ignore_ascii_case(name)).map(|e| e.id)
+    }
+
+    /// Adds an element and returns its id. A name another element has is numbered.
     pub fn add(&mut self, name: impl Into<String>, (x, y, w, h): (f64, f64, f64, f64), kind: ElementKind) -> u32 {
         let id = self.next_id.max(self.elements.iter().map(|e| e.id).max().unwrap_or(0).saturating_add(1));
         self.next_id = id.saturating_add(1);
         // Templates on tiny pages can compute sizes near zero.
         let (w, h) = (element_side(w), element_side(h));
+        // Read once, as a run of same-named adds tries as many numbers as there are elements.
+        let taken: std::collections::HashSet<String> = self.elements.iter().map(|e| e.name.to_ascii_lowercase()).collect();
+        // Kept within the length a load keeps.
+        let name = numbered_within(&name.into(), 200, |n| taken.contains(&n.to_ascii_lowercase()));
         self.elements.push(Element {
             id,
-            name: name.into(),
+            name,
             x,
             y,
             w,

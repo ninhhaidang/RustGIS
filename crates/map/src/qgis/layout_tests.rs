@@ -1069,3 +1069,26 @@ fn a_pages_fill_beyond_a_colour_is_said() {
     let gradient = layer("0,0,255,255", "solid").replace(r#"class="SimpleFill""#, r#"class="GradientFill""#);
     assert_eq!(page(&gradient), (Some(Rgba::rgb(0, 0, 255)), true));
 }
+
+/// An item id another item of the layout has is numbered and counted, whatever its kind or case;
+/// items without an id are numbered without a note.
+#[test]
+fn a_repeated_item_id_is_numbered_and_said() {
+    let label = |id: &str| format!(r#"<LayoutItem type="65641" {id} labelText="x" position="1,1,mm" size="50,10,mm"/>"#);
+    let qgs = |items: &str| {
+        format!(
+            r#"<qgis><Layouts><Layout name="L"><PageCollection><LayoutItem type="65638" position="0,0,mm" size="210,297,mm"/></PageCollection>{items}</Layout></Layouts></qgis>"#
+        )
+    };
+    let shape = r#"<LayoutItem type="65643" id="a" shapeType="1" position="1,30,mm" size="20,10,mm"/>"#;
+    let mut report = Report::default();
+    let p = read(&qgs(&format!(r#"{}{shape}{}"#, label(r#"id="A""#), label(r#"id="B""#))), &mut report);
+    let names: Vec<&str> = p.layouts[0].layout.elements.iter().map(|e| e.name.as_str()).collect();
+    // Read bottom up, so the one higher in the file is numbered.
+    assert_eq!(names, ["B", "a", "A 2"]);
+    assert!(said(&report, "items whose id another element's name had, numbered (1)"), "{:?}", report.notes);
+
+    let mut report = Report::default();
+    read(&qgs(&format!("{}{}", label(""), label(""))), &mut report);
+    assert!(!said(&report, "numbered"), "{:?}", report.notes);
+}

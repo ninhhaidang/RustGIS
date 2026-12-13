@@ -309,7 +309,7 @@ mod tests {
                 (5, PictureLoss::Undrawable, None),
             ]
         );
-        assert!(gaps.iter().all(|g| g.name == "Picture"));
+        assert_eq!(gaps.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Picture 2", "Picture 3", "Picture 4", "Picture 5"]);
     }
 
     /// Only a picture whose box has some of the page under it is listed: one partly on the page
@@ -415,11 +415,11 @@ mod tests {
         assert!(said[0].starts_with("2 north arrow(s) have an SVG that can't be drawn"), "{}", said[0]);
         // Each arrow says why its own SVG isn't drawn, not one reason for all.
         assert!(
-            said[0].contains("are drawn as the built-in arrow: North Arrow (3, its image isn't an SVG RustGIS reads); "),
+            said[0].contains("are drawn as the built-in arrow: North Arrow 3 (3, its image isn't an SVG RustGIS reads); "),
             "{}",
             said[0]
         );
-        assert!(said[0].contains("North Arrow (4, its image is an SVG with filters, text, images,"), "{}", said[0]);
+        assert!(said[0].contains("North Arrow 4 (4, its image is an SVG with filters, text, images,"), "{}", said[0]);
         assert!(said[0].contains("layout.update and \"svg\""), "{}", said[0]);
         assert_eq!(pictures_notices(&gaps)[0].loss, Some(LossCode::DroppedNorthSvg));
         // Clean side: nothing is said when every SVG draws or none is set.

@@ -343,7 +343,7 @@ pub fn commands() -> Vec<C> {
         C::new("layout.update", "Element Properties", "Publish › Element", update).inputs(update_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
             concat!(
                 r##"{"layout"?, "##,
-                r##""element": id, "##,
+                r##""element": id|name (a name is matched ignoring ASCII case; one that several elements of an older project share asks for the id), "##,
                 r##""x"?, "##,
                 r##""y"?, "##,
                 r##""w"?, "##,
@@ -467,13 +467,13 @@ pub fn commands() -> Vec<C> {
             r#"{"layout"?, "x"?: [mm] (vertical guides, from the page's left edge), "y"?: [mm] (horizontal guides, from its top edge), "clear"?: bool (remove every guide first)}"#,
         ),
         C::new("layout.duplicateElement", "Duplicate Element", "Publish › Element", duplicate_element).inputs(object_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layout"?, "element": id, "dx"?, "dy"?: mm (offset of the copy, default 5)}"#,
+            r#"{"layout"?, "element": id|name, "dx"?, "dy"?: mm (offset of the copy, default 5)}"#,
         ),
         C::new("layout.arrange", "Arrange Element", "Publish › Element", arrange).inputs(object_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layout"?, "element": id, "to": "front"|"forward"|"backward"|"back" (later elements are drawn over earlier ones: front puts it over every other, forward over the one above it, backward under the one below, back under every other)}"#,
+            r#"{"layout"?, "element": id|name, "to": "front"|"forward"|"backward"|"back" (later elements are drawn over earlier ones: front puts it over every other, forward over the one above it, backward under the one below, back under every other)}"#,
         ),
         C::new("layout.removeElement", "Delete Element", "Publish › Element", |s, p| {
-            let id = element_id(p)?;
+            let id = element_id(s, p)?;
             let named = maps_layouts_name(&s.project);
             let l = active(s, p)?;
             // A frame's surrounds go with it: a locked one keeps the frame too.
@@ -500,9 +500,9 @@ pub fn commands() -> Vec<C> {
             say_map_texts(s, &named);
             Ok(Value::Null)
         }).inputs(object_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
-        .params(r#"{"layout"?, "element": id}"#),
+        .params(r#"{"layout"?, "element": id|name}"#),
         C::new("layout.frameZoom", "Zoom Frame", "Publish › Map Frame", frame_zoom).inputs(frame_zoom_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layout"?, "element"?: frame id, "frame"?: (as element), "to"?: "view" (the map view's extent, bearing and pitch; the default)|"full"|"selection"|"layer", "layer"?: name|id}"#,
+            r#"{"layout"?, "element"?: frame id|name, "frame"?: (as element), "to"?: "view" (the map view's extent, bearing and pitch; the default)|"full"|"selection"|"layer", "layer"?: name|id}"#,
         )
         // A layer read in place measures the features its definition query shows.
         .read_ahead("Zoom Frame", true, |s, p, _| {
@@ -576,14 +576,45 @@ fn active<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Layout, String> {
     s.project.layouts.get_mut(i).ok_or_else(|| "open a layout first".to_string())
 }
 
-fn element_id(p: &Value) -> Result<u32, String> {
+/// The command's `element`: its id, or its name in the command's layout.
+fn element_id(input: &impl super::InputSource, p: &Value) -> Result<u32, String> {
+    if let Some(Value::String(name)) = p.get("element") {
+        let i = index(input, p)?;
+        let l = input.input_context().project.layouts.get(i).ok_or("open a layout first")?;
+        return element_named(l, name);
+    }
     p.get("element").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).ok_or_else(|| "element is required".to_string())
+}
+
+fn element_named(l: &Layout, name: &str) -> Result<u32, String> {
+    // As given: a loaded file's name keeps the spaces at its ends.
+    let ids: Vec<u32> = l.named(name).collect();
+    let shown = crate::project::short_name(name);
+    match ids.as_slice() {
+        [id] => Ok(*id),
+        [] => Err(format!("no element '{shown}'")),
+        _ => {
+            let list = ids.iter().take(10).map(u32::to_string).collect::<Vec<_>>().join(", ");
+            let more = if ids.len() > 10 { ", …" } else { "" };
+            Err(format!("{} elements are named '{shown}': give the id ({list}{more})", ids.len()))
+        }
+    }
+}
+
+/// Refuses to rename element `id` to a name another element of its layout has. Its own name, ignoring
+/// ASCII case, is its own, also where a saved project repeats it.
+fn name_free(l: &Layout, id: u32, name: &str) -> Result<(), String> {
+    let own = l.element(id).is_some_and(|e| e.name.eq_ignore_ascii_case(name));
+    if !own && l.named(name).next().is_some() {
+        return Err(format!("another element is named '{}'", crate::project::short_name(name)));
+    }
+    Ok(())
 }
 
 /// Moves an element in the layout's drawing order: a legend brought to the front is drawn over
 /// the map frame under it, and is the one a click there picks.
 fn arrange(s: &mut Session, p: &Value) -> CmdResult {
-    let id = element_id(p)?;
+    let id = element_id(s, p)?;
     let to = ps(p, "to").and_then(Arrange::from_name).ok_or("to is front, forward, backward or back")?;
     let named = maps_layouts_name(&s.project);
     let l = active(s, p)?;

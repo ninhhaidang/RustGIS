@@ -1552,6 +1552,8 @@ fn each_element_is_a_layer_with_its_id() {
     let mut layout = Layout::new("Layers", 120.0, 90.0);
     let text = |t: &str| ElementKind::text(t, 12.0, Rgba::rgb(0, 0, 0), false);
     let (a, b) = (layout.add("Texto", (10.0, 10.0, 60.0, 10.0), text("Um")), layout.add("Texto", (10.0, 30.0, 60.0, 10.0), text("Dois")));
+    // Named alike, as an older project has them.
+    layout.elements[1].name = "Texto".into();
     let layers = |layout: &Layout| {
         let (drawing, _) = render_drawing(layout, &mut [], 96.0, &PageInfo::default()).unwrap();
         let (_, _, items) = drawing.finish();

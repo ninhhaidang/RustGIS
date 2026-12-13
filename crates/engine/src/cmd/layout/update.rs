@@ -338,7 +338,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 fn update_element(s: &mut Session, p: &Value) -> CmdResult {
-    let id = element_id(p)?;
+    let id = element_id(s, p)?;
     // A profile reads its own keys (#2863 part 2), several of them other kinds' too.
     if let Ok(li) = index(s, p)
         && is_profile(s, li, id)
@@ -378,6 +378,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         ps(p, "text").map(|t| crate::cmd::within("text", "a text element's text", t, rustgis_map::layout::MAX_TEXT_CHARS)).transpose()?;
     let new_title = ps(p, "title").map(|t| crate::cmd::within("title", "a legend's, colorbar's or chart's title", t, 200)).transpose()?;
     let li = index(s, p)?;
+    if let (Some(n), Some(l)) = (&new_name, s.project.layouts.get(li)) {
+        name_free(l, id, n)?;
+    }
     // How the element and its frame's profiles run off the page before this change (#3389): said
     // after it only where that changed, so a move, a resize, a turn, a wider stroke or an element
     // shown again is told, and a colour picked step by step isn't told again.
