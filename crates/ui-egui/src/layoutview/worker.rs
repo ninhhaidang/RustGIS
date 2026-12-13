@@ -429,7 +429,7 @@ pub(super) fn pan_drawing(app: &RustGisApp) -> bool {
 
 /// Starts drawing the page for `key`. False when there is no thread to draw it on, which is said
 /// once: the caller draws it on its own. A page refused its thread is drawn on the interface's
-/// (holding the window, as `main` does) rather than ended with an error as other jobs are
+/// (holding the window) rather than ended with an error as other jobs are
 /// (AGENTS.md, «Use the threads»): the page is the view itself, and none would leave it blank.
 pub(super) fn start(
     app: &mut RustGisApp,

@@ -40,6 +40,8 @@ fn wait_for_frame(h: &mut egui_kittest::Harness<'_, RustGisApp>) {
         if !h.state().map.drawing() && cache::in_flight() == 0 && cache::generation() == tiles {
             break;
         }
+        // Each pass already paints and steps 40 frames (above), so a yield between passes is
+        // enough for the tile and frame workers: no timer wait is needed.
         std::thread::yield_now();
     }
 }
@@ -289,7 +291,10 @@ fn raster_tiles_move_with_the_camera_on_the_gpu() {
     let m = h.state_mut().session.map_mut();
     m.layers.clear();
     m.graticule = false;
-    // Leave room for a small zoom within level 2 and a larger one into level 3.
+    // Leave room for a small zoom within level 2 and a larger one into level 3. With 256-pixel
+    // tiles `zoom_for` gives level 2 for a resolution in (25,822, 51,644] and level 3 for
+    // (12,912, 25,822]: 30,000 / 1.05 is about 28,571 (level 2), and / 1.35 more about 21,164
+    // (level 3).
     m.camera.res = 30_000.0;
     let tiles = TileLayer::new("Tiles", TileKind::Raster, "https://flat.test/{z}/{x}/{y}.png");
     let (tile_size, max_zoom) = (tiles.tile_size, tiles.max_zoom);
@@ -300,6 +305,8 @@ fn raster_tiles_move_with_the_camera_on_the_gpu() {
     assert!(h.state().map.moves_on_gpu() && h.state().map.shows_live_tiles(), "the GPU scene places live tiles");
     let before = h.state().map.full_frame_camera();
 
+    // A pinch (`Event::Zoom`) for its exact factor; the wheel's zoom is covered by the other
+    // tests here.
     for (factor, level) in [(1.05, 2), (1.35, 3)] {
         let center = h.state().map.view_rect.expect("map rectangle").0.center();
         h.input_mut().events.extend([egui::Event::PointerMoved(center), egui::Event::Zoom(factor)]);

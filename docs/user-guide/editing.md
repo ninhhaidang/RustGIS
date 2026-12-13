@@ -345,6 +345,8 @@ Save Edits reports fields with no matching column and keeps their local values. 
 or export GeoJSON to preserve them, or create the database column before annotating.
 A point captures its class on click, a polygon at its first vertex, and a circle or rotated box when the drag starts;
 changing the default afterwards affects subsequent shapes. Other template defaults are kept.
+The default stays with the target layer after Annotate closes, so the Edit tab's Circle and Rotated Box
+tools on that layer use it too; choose **No class default** to stop it.
 **No class default** leaves the class to the normal template/default rules.
 
 Opening Annotate from Explore starts in **Select / Edit** instead of opening feature-information popups.

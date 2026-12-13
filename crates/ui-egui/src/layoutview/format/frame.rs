@@ -651,7 +651,7 @@ pub(super) fn frame_sections(
                         one(app, json!({"extentIndicator": {"fill": filled.then(|| start.hex())}}));
                     }
                     if let Some(fill) = i.fill {
-                        // Its hue kept at an opacity of 0.
+                        // The fill's colour; its alpha is the opacity, so a clear fill draws nothing.
                         let (resp, picked) = crate::widgets::rgba_button(ui, fill);
                         let resp = resp.labelled_by(check.id);
                         if let Some(c) = picked {

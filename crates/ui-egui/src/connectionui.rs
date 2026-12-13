@@ -230,7 +230,8 @@ pub(crate) const KINDS: [(&str, &str); 14] = [
     ("s3", "S3"),
 ];
 
-/// The icon of a connection kind, as the Data Sources pane shows its sources.
+/// The icon of a connection kind, as the Data Sources pane and the Add Data menu's New Connection rows
+/// show it.
 pub(crate) fn icon(kind: &str) -> &'static str {
     match kind {
         kind if DATABASE_KINDS.contains(&kind) => "database",

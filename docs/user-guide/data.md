@@ -2023,10 +2023,12 @@ offline area's map posts the same notice, and one whose model is downloaded whol
 together, or whose cells land at the same moment, share one notice, which counts them and names the
 first five with their values; downloads that finish at different moments each post their own.
 
-In the Symbology pane each of a Shaded Relief's settings is a slider with its value beside it, so you
-can see where the value sits between its ends: drag the slider, or type a value in the box. The map
-redraws, and one Undo step is made, when you let go of the slider or leave the box. Z factor and
-Generalise run on a logarithmic scale, so the small values take as much of the track as the large ones.
+In the Symbology pane each of a Shaded Relief's numeric lighting settings is a slider with its value
+beside it, so you can see where the value sits between its ends: drag the slider, or type a value in
+the box. The map redraws, and one Undo step is made, when you let go of the slider or leave the box.
+Z factor and Generalise run on a logarithmic scale, so the small values take as much of the track as
+the large ones. Balanced light and Coloured light are check boxes, and the Rock on steep slopes
+limits keep their number boxes.
 
 **Cast shadows**, on a Shaded Relief layer (`raster.symbology` `"shadow"`, 0 to 1), darkens the
 slopes the terrain hides from the sun as well as those facing away from it: a valley behind a ridge

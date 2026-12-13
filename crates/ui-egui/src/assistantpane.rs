@@ -1458,8 +1458,6 @@ fn share_widths(natural: &[f32], room: f32) -> Vec<f32> {
     widths
 }
 
-/// The TeX between `$…$` with its symbol commands as characters (`\rightarrow 3` → `→ 3`), or
-/// None when there is no command or one this doesn't know, so `$5 and $10` stays as written.
 /// A `$…$` span of known TeX symbols at the start of `s`: its characters and the text after it.
 /// As in Pandoc: no space just inside either `$`, no digit just after the closing one, so
 /// `$5 \times 3 and $10` is money, not TeX.
@@ -1473,6 +1471,8 @@ fn tex_span(s: &str) -> Option<(String, &str)> {
     Some((tex_symbols(tex)?, tail))
 }
 
+/// The TeX between `$…$` with its symbol commands as characters (`\rightarrow 3` → `→ 3`), or
+/// None when there is no command or one this doesn't know, so `$5 and $10` stays as written.
 fn tex_symbols(s: &str) -> Option<String> {
     let mut out = String::new();
     let mut any = false;
@@ -1717,12 +1717,13 @@ fn markdown_escape(s: &str) -> Option<(&str, &str)> {
 }
 
 fn has_strike_end(mut s: &str) -> bool {
-    let length = s.len();
+    let start_len = s.len();
     // Skips what the line takes whole (escapes, code, links, tags), as `inline` does.
     while let Some(i) = s.find(['~', '\\', '`', '[', '!', '<', '$']) {
         let Some(mark) = s.get(i..) else { break };
         if mark.starts_with("~~") {
-            return mark.len() < length;
+            // A `~~` at the very start is an empty strike (`~~~~`), not a close.
+            return mark.len() < start_len;
         }
         s = if let Some((_, tail)) = markdown_escape(mark) {
             tail
@@ -1760,8 +1761,9 @@ fn unescape_label(mut label: &str) -> std::borrow::Cow<'_, str> {
     text.into()
 }
 
-/// Flat links and images with bare, whitespace-free destinations. Parentheses within a destination
-/// may be balanced, as in a page name with a disambiguator.
+/// Flat links and images: a destination without whitespace, a `<…>` destination, or a quoted title
+/// after one. Parentheses within a destination may be balanced, as in a page name with a
+/// disambiguator.
 fn markdown_address(s: &str) -> Option<(bool, &str, &str, &str)> {
     let (image, s) = match s.strip_prefix('!') {
         Some(tail) => (true, tail),
@@ -2366,6 +2368,8 @@ pub(crate) mod tests {
         // room for it.
         h.get_by_label("AI provider").click();
         h.run_steps(4);
+        assert!(h.state().assistant.provider_closed);
+        assert!(h.query_by_label("Provider").is_none());
         h.get_by_label("Show the tokens each message uses").click();
         h.run_steps(4);
         assert!(h.query_by_label("Tokens for this message: 1 234 in, 5 out").is_none());

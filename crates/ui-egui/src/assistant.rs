@@ -297,6 +297,8 @@ fn remembered_access(app: &RustGisApp, key: &str) -> AssistantAccess {
     let saved = app.services.load_access_pref.as_ref().or(app.services.load_pref.as_ref()).and_then(|load| load(key));
     match saved.as_deref() {
         Some("project") if !cfg!(target_arch = "wasm32") => AssistantAccess::ProjectFolder,
+        // A touch chrome on a desktop build is the phone layout in tests: it keeps the phone's
+        // default, Ask.
         None if app.chrome.is_none() && !cfg!(any(target_arch = "wasm32", target_os = "android", target_os = "ios")) => {
             AssistantAccess::ProjectFolder
         }

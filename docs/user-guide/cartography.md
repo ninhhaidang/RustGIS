@@ -20,7 +20,9 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   expression keeps the number chosen. By command, `maxClasses` takes any number up to 1,000
   (`layer.symbology={"type": "unique", "field": "UnidMapFin", "maxClasses": 1000}`); other
   symbologies refuse it. The Symbology pane lists up to 1,000 classes, and says how many more an
-  imported style has. Past the colour scheme's own colours (Harbour has ten), a qualitative
+  imported style has. With more than 200 classes, only the rows in view are built, so Tab moves
+  through those and then on past the list: scroll to reach a class below them. Past the colour
+  scheme's own colours (Harbour has ten), a qualitative
   scheme gives the next classes its colours again, lighter or darker (by 12 % and then 24 % in
   OKLab lightness) and then with the hue turned, so a class and the one a round of colours later
   never share a colour. A field with hundreds of values, such as a soil map's units, often reads

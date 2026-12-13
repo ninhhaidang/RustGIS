@@ -482,7 +482,7 @@ fn profile_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let to = |(d, z): (f64, f64)| {
         pos2(
             rect.min.x + PROFILE_MARGIN + (d / plot_len) as f32 * (rect.width() - 2.0 * PROFILE_MARGIN),
-            rect.max.y - PROFILE_BASE - ((z - lo) / (hi - lo)) as f32 * (rect.height() - 30.0),
+            rect.max.y - PROFILE_BASE - ((z - lo) / (hi - lo)) as f32 * (rect.height() - PROFILE_TOP - PROFILE_BASE),
         )
     };
     let line: Vec<egui::Pos2> = pts.iter().map(|p| to(*p)).collect();
@@ -509,10 +509,10 @@ fn profile_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         current_text_value: readout.clone(),
         ..egui::WidgetInfo::labeled(egui::Role::Image, true, tl!("Elevation profile"))
     });
-    painter.text(rect.left_top() + vec2(6.0, 4.0), egui::Align2::LEFT_TOP, fmt(hi), regular(10.0), t.text_dim);
-    painter.text(rect.left_bottom() + vec2(6.0, -4.0), egui::Align2::LEFT_BOTTOM, fmt(lo), regular(10.0), t.text_dim);
+    painter.text(rect.left_top() + vec2(PROFILE_MARGIN, 4.0), egui::Align2::LEFT_TOP, fmt(hi), regular(10.0), t.text_dim);
+    painter.text(rect.left_bottom() + vec2(PROFILE_MARGIN, -4.0), egui::Align2::LEFT_BOTTOM, fmt(lo), regular(10.0), t.text_dim);
     painter.text(
-        rect.right_bottom() + vec2(-6.0, -4.0),
+        rect.right_bottom() + vec2(-PROFILE_MARGIN, -4.0),
         egui::Align2::RIGHT_BOTTOM,
         crate::measure_units::distance(len, app.ui.measurement_imperial),
         regular(10.0),
@@ -670,6 +670,8 @@ fn series_progress(app: &mut RustGisApp, ui: &mut Ui) -> bool {
 const PROFILE_MARGIN: f32 = 6.0;
 /// The room under the chart's baseline for the distance, and above it for the hover guide.
 const PROFILE_BASE: f32 = 16.0;
+/// The room above the line for the top label, in points.
+const PROFILE_TOP: f32 = 14.0;
 const PROFILE_GUIDE_TOP: f32 = 16.0;
 /// How far the readout stands from the chart's top, and the size of the dot on the curve.
 const PROFILE_TEXT_INSET: f32 = 4.0;

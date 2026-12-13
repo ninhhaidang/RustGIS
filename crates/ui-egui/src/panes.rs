@@ -5840,8 +5840,9 @@ const MAX_CLASSES_CHOICES: [usize; 5] = [MAX_UNIQUE, 128, 256, 512, MAX_UNIQUE_C
 
 /// What a Unique Values renderer classes by and the values of its classes, in any order, as one
 /// number: the classes a number of them was chosen for are these classes while it is the same.
-/// (Only within the run: the pane keeps it, never a file.) Bounded by its classes, at most a
-/// thousand short values.
+/// (Only within the run: the pane keeps it, never a file.) Over every class the layer has, an
+/// imported style's included, so it is worked out once per revision rather than once per frame
+/// ([`classes_fingerprint_cached`]).
 fn classes_fingerprint(r: &Renderer) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -9421,8 +9422,8 @@ fn relief_presets(app: &mut RustGisApp, ui: &mut Ui, layer: u32) {
 /// not as the pane read it at the start of the frame: a control that changes one setting then
 /// doesn't put back a value another applied earlier in the same frame, such as a typed value
 /// committed as the click on a check box takes its field's focus (#3919). The keys are those the
-/// command doesn't keep when they are left out (the band, the sun, the Z factor and the ramp),
-/// with the shadows, sky and fill light. None for a layer that isn't a Shaded Relief now.
+/// command doesn't keep when they are left out (the band, the azimuth and altitude, the Z factor
+/// and the ramp), with the shadows, sky and fill light; the sun colours are left out, so they stay. None for a layer that isn't a Shaded Relief now.
 fn relief_now(app: &RustGisApp, layer: u32) -> Option<Value> {
     let rl = app.session.map().layer(layer)?.raster.as_ref()?;
     let RasterRenderer::ShadedRelief { band, ramp, azimuth, altitude, z_factor, shadow, sky, fill, .. } = &rl.style.renderer else {
@@ -13853,7 +13854,7 @@ pub(crate) mod tests {
         let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         let rail = h.get_by_role_and_label(Role::Slider, "Ambient").rect();
         assert_eq!(ambient(&h), 0.25);
-        let undo_before = h.state().session.can_undo();
+        let undo_before = h.state().session.undo_depth();
         let (from, to) = (rail.lerp_inside(egui::vec2(0.25, 0.5)), rail.lerp_inside(egui::vec2(0.75, 0.5)));
         h.event(Event::PointerMoved(from));
         h.step();
@@ -13868,10 +13869,11 @@ pub(crate) mod tests {
         h.run_steps(3);
         let dragged = ambient(&h);
         assert!((0.6..=0.9).contains(&dragged), "the value dragged to: {dragged}");
+        assert_eq!(h.state().session.undo_depth(), undo_before + 1, "the drag is one step");
         h.state_mut().run("edit.undo", Value::Null).unwrap();
         h.run_steps(3);
         assert_eq!(ambient(&h), 0.25, "one Undo takes the whole drag back");
-        assert_eq!(h.state().session.can_undo(), undo_before, "and it was one step");
+        assert_eq!(h.state().session.undo_depth(), undo_before, "and it was one step");
         // A click on the rail, no move: one send, so one Undo step.
         let at = rail.lerp_inside(egui::vec2(0.5, 0.5));
         h.event(Event::PointerMoved(at));
@@ -13882,10 +13884,11 @@ pub(crate) mod tests {
         h.run_steps(3);
         let clicked = ambient(&h);
         assert!((0.4..=0.6).contains(&clicked), "the click sets its place: {clicked}");
+        assert_eq!(h.state().session.undo_depth(), undo_before + 1, "the click is one step");
         h.state_mut().run("edit.undo", Value::Null).unwrap();
         h.run_steps(3);
         assert_eq!(ambient(&h), 0.25, "one Undo takes the click back");
-        assert_eq!(h.state().session.can_undo(), undo_before, "a click is one step");
+        assert_eq!(h.state().session.undo_depth(), undo_before, "a click is one step");
     }
 
     /// A slider let go in the frame its pointer last moved takes the place it is let go at, not the
@@ -13930,7 +13933,7 @@ pub(crate) mod tests {
                 *z_factor = 0.0012345;
             }
         });
-        let undo = h.state().session.can_undo();
+        let undo = h.state().session.undo_depth();
         for label in ["Z factor", "Altitude"] {
             let (node, tree) = h.get_by_role_and_label(Role::SpinButton, label).accesskit_node().locate();
             h.event(egui::Event::AccessKitActionRequest(ActionRequest {
@@ -13942,7 +13945,7 @@ pub(crate) mod tests {
             h.run_steps(3);
         }
         assert_eq!(relief_of(&h, id).0, 0.0012345, "left as it was");
-        assert_eq!(h.state().session.can_undo(), undo, "no step made");
+        assert_eq!(h.state().session.undo_depth(), undo, "no step made");
     }
 
     /// Leaving a number box with no edit, on a value saved past an end of its range, sends nothing:
@@ -13958,7 +13961,7 @@ pub(crate) mod tests {
                 *z_factor = 2000.0;
             }
         });
-        let undo = h.state().session.can_undo();
+        let undo = h.state().session.undo_depth();
         let focus = |h: &mut egui_kittest::Harness<'_, RustGisApp>, label: &str| {
             let (node, tree) = h.get_by_role_and_label(Role::SpinButton, label).accesskit_node().locate();
             h.event(egui::Event::AccessKitActionRequest(ActionRequest {
@@ -13972,7 +13975,7 @@ pub(crate) mod tests {
         focus(&mut h, "Z factor");
         focus(&mut h, "Altitude");
         assert_eq!(relief_of(&h, id).0, 2000.0, "left as it was");
-        assert_eq!(h.state().session.can_undo(), undo, "no step made");
+        assert_eq!(h.state().session.undo_depth(), undo, "no step made");
         // Typing the very end the value would be clamped to is an edit, and sets it.
         focus(&mut h, "Z factor");
         let all = egui::Modifiers { command: true, ctrl: true, ..egui::Modifiers::NONE };
@@ -13981,7 +13984,7 @@ pub(crate) mod tests {
         h.run_steps(2);
         focus(&mut h, "Altitude");
         assert_eq!(relief_of(&h, id).0, 1000.0, "the end typed is sent");
-        assert!(h.state().session.can_undo(), "as one step");
+        assert_eq!(h.state().session.undo_depth(), undo + 1, "as one step");
         // A step of the arrow key and Enter in one frame is an edit too.
         focus(&mut h, "Altitude");
         let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
@@ -14063,11 +14066,11 @@ pub(crate) mod tests {
                 *generalize = 20_000.0;
             }
         });
-        let undo = h.state().session.can_undo();
+        let undo = h.state().session.undo_depth();
         h.run_steps(6);
         let (z, generalize, ..) = relief_of(&h, id);
         assert_eq!((z, generalize), (2000.0, 20_000.0), "left as they were");
-        assert_eq!(h.state().session.can_undo(), undo, "no step made");
+        assert_eq!(h.state().session.undo_depth(), undo, "no step made");
     }
 }
 
