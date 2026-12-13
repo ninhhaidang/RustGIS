@@ -117,6 +117,8 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     let mut unplaced = 0usize;
     // Planar measures more than `DISTORTED` off the ellipsoid's.
     let mut distorted = 0usize;
+    // Measured on the plane, so the notice that says so is said only when one was.
+    let mut on_plane_count = 0usize;
     // Made at the first feature with a geometry, once for the layer.
     let mut conversion = None;
     for row in &rows {
@@ -169,10 +171,10 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
                 // lies along a pole, a point on the plane as well.
                 let turns = match g {
                     Geometry::Polygon(polys) => polys.iter().flatten().any(|r| rustgis_geom::ring_turns_off_pole(r)),
-                    Geometry::Line(parts) => parts.iter().any(|p| {
+                    Geometry::Line(parts) => parts.iter().any(|part| {
                         // Ends at one place: whole turns apart, exactly (two places a few metres
                         // apart across ±180° are a short step).
-                        p.windows(2).any(|w| {
+                        part.windows(2).any(|w| {
                             let d = (w[1].x - w[0].x).abs();
                             d >= 360.0 && d.rem_euclid(360.0) == 0.0 && !w.iter().all(|c| c.y.abs() >= 90.0 - 1e-4)
                         })
@@ -193,6 +195,7 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
                 if g.wgs84_measure(m).is_some_and(|e| e > 0.0 && (on_plane / e - 1.0).abs() > DISTORTED) {
                     distorted += 1;
                 }
+                on_plane_count += 1;
                 Some(on_plane / divisor)
             } else {
                 measure.and_then(|m| g.wgs84_measure(m)).map(|v| v / divisor)
@@ -238,7 +241,7 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
         ));
     }
     // Said, as a task recorded before #4050 may carry the dialog's code with an area.
-    if let Some((_, _, label)) = &planar {
+    if let Some((_, _, label)) = planar.as_ref().filter(|_| on_plane_count > 0) {
         let name = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
         s.notify(format!("{name}: {property} in {written} measured planar in {label}, not on the WGS 84 ellipsoid"), false);
         if distorted > 0 {

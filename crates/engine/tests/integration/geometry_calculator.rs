@@ -316,6 +316,19 @@ fn planar_holes_and_open_rings_are_measured_and_said() {
     assert!(s.notices_since(mark).is_empty());
 }
 
+/// With no feature measured on the plane (every geometry empty), nothing says a measure was
+/// planar: the field is left empty and the answer counts the nulls.
+#[test]
+fn nothing_measured_on_the_plane_is_not_said_to_be_planar() {
+    let (mut s, id) = session(GeometryType::Polygon, vec![None]);
+    let mark = s.notice_mark();
+    let p = json!({"layer": id, "field": "result", "overwrite": true, "property": "area", "unit": "m2", "epsg": 31983, "scope": "all"});
+    let answer = s.run("edit.calculateGeometry", &p).unwrap();
+    assert_eq!(answer["nulls"], 1);
+    let texts: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(texts.iter().all(|t| !t.contains("measured planar")), "{texts:?}");
+}
+
 /// A system in feet gives its area in square metres: the same parcel in Tennessee State Plane
 /// (EPSG:2274, US survey feet) and UTM zone 16N (metres) differ only by their scale factors.
 #[test]

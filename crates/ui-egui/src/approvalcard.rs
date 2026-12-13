@@ -47,7 +47,7 @@ pub(crate) fn show(ui: &mut Ui, registry: &Registry, review: &Review) {
         }
         // Secrets are left out of what is shown (a CREATE SECRET's options, a key): said, so the
         // text isn't taken for the whole query.
-        if review.sql_hidden {
+        if review.secrets_hidden {
             ui.label(RichText::new(tl!("Secret values are hidden here, but the request runs with them.")).small().italics());
         }
         // These are starting defaults, not an exhaustive target list for a composite request.

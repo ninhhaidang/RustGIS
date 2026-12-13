@@ -406,6 +406,27 @@ fn open_guard_refuses_a_file_swapped_before_a_remembered_approval_runs() {
     refused(&swap, (ran, s.map().layers.len() - before), YOURSELF);
 }
 
+/// A remembered approval that doesn't cover the call (another file) isn't adopted: the call's own
+/// review stands, and approving it adds that file, not the remembered one.
+#[test]
+fn open_guard_keeps_the_review_of_a_call_a_remembered_approval_does_not_cover() {
+    if isolate_process_test("tests::open_guard::open_guard_keeps_the_review_of_a_call_a_remembered_approval_does_not_cover") {
+        return;
+    }
+    let mut s = world();
+    let first = Swap::fresh("remembered-first", "roads.geojson", GEOJSON.as_bytes());
+    let other = Swap::fresh("remembered-other", "roads.geojson", GEOJSON.as_bytes());
+    let scope = assistant(AssistantAccess::Ask);
+    let Outcome::NeedsApproval(approved) = s.review(&scope, &first.add()) else { panic!("a file asks at Ask access") };
+    let remembered = approved.remember().expect("a file's approval can be remembered at Ask access");
+    let call = other.add();
+    let Outcome::NeedsApproval(mut again) = s.review(&scope, &call) else { panic!("a file asks at Ask access") };
+    assert!(!again.adopt_remembered(&remembered), "an approval of another file doesn't cover this call");
+    let before = s.map().layers.len();
+    s.run_permitted(scope, again.allow(), &call).unwrap();
+    assert_eq!(s.map().layers.len() - before, 1, "the call's own file is added");
+}
+
 /// A guarded run approved at Ask access still adds a file nothing swapped.
 #[test]
 fn open_guard_adds_a_file_left_in_place_after_approval_at_ask_access() {

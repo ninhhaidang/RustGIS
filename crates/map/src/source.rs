@@ -1383,8 +1383,9 @@ impl SourceLayer {
     }
 
     /// Forgets which read notes were said, so the next view read says them again: the source was
-    /// opened anew or its file written. Call it from a command, so a page copy made before gives
-    /// none of its own back.
+    /// opened anew or its file written. A page copy made before the command gives none of its own
+    /// back, but not because of this: the engine lands a copy's notes only when it was made at the
+    /// project's current revision (`Session::land_noted`).
     pub fn forget_read_notes(&mut self) {
         self.read_notes.clear();
         self.read_note_kinds.clear();

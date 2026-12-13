@@ -1136,7 +1136,7 @@ fn an_sql_approval_says_when_its_text_has_secrets_taken_out() {
         assert_eq!(a.receive(a.generation(), ok(query), &mut s), Step::Confirm, "{sql}");
         let review = a.pending_review()?;
         shown.push(format!("{}\n{}", review.what, review.steps.join("\n")));
-        Some(review.sql_hidden)
+        Some(review.secrets_hidden)
     };
     assert_eq!(hidden("SET s3_secret_access_key = 'hunter2-secret'"), Some(true));
     assert_eq!(hidden("SET s3_secret_access_key TO 'hunter2-secret'"), Some(true));
@@ -1155,7 +1155,7 @@ fn an_sql_approval_says_when_its_text_has_secrets_taken_out() {
             let script = format!("# a query\nsql.query {}", json!({"sql": query}));
             assert_eq!(a.receive(a.generation(), ok(call("r", "run", json!({"script": script}))), &mut s), Step::Confirm, "{query}");
             let review = a.pending_review().unwrap();
-            assert!(review.sql_hidden && !review.what.contains("hunter2") && !review.steps.join(" ").contains("hunter2"), "{query}");
+            assert!(review.secrets_hidden && !review.what.contains("hunter2") && !review.steps.join(" ").contains("hunter2"), "{query}");
             assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
         }
     }
@@ -1164,7 +1164,7 @@ fn an_sql_approval_says_when_its_text_has_secrets_taken_out() {
         let mut a = Agent::new(cfg("openai"), &s);
         a.ask("script", &s);
         if a.receive(a.generation(), ok(call("c", "run", json!({"script": script}))), &mut s) == Step::Confirm {
-            assert!(!a.pending_review().unwrap().sql_hidden, "{script:?}");
+            assert!(!a.pending_review().unwrap().secrets_hidden, "{script:?}");
         }
     }
 }

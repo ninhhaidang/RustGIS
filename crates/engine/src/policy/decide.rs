@@ -36,6 +36,13 @@ impl DecisionContext {
         #[cfg(target_arch = "wasm32")]
         Held::No
     }
+
+    /// Checks `node`'s files only for the guard a run the user approves opens them under
+    /// ([`open_guard`] reads what was checked): the decision doesn't depend on what it finds, but
+    /// dropping the call leaves an approved run's files unguarded (#4128).
+    fn check_for_guard(&self, node: &Node) {
+        self.held(node);
+    }
 }
 
 /// The guard a run of `node` opens its files under (#4005): its files and the protected roots the
@@ -158,7 +165,7 @@ fn kind<'n>(s: &Session, k: &Kind, node: &'n Node, context: &DecisionContext) ->
                     // Its files are still checked, so a run the user approves opens them under
                     // the guard (#4128).
                     if e == Files {
-                        context.held(node);
+                        context.check_for_guard(node);
                     }
                     (Ask, Why::Level(e))
                 }
@@ -260,7 +267,7 @@ fn at_level<'n>(s: &Session, access: AssistantAccess, node: &'n Node, context: &
     if (full || folder.is_some()) && node.effects.contains(Files) && !node.effects.contains(Unreviewed) {
         if full_access_asks(node.id()) {
             // Its files are still checked, so a run the user approves keeps the guard on them (#4005).
-            context.held(node);
+            context.check_for_guard(node);
             return (Ask, Why::LogOrSql);
         }
         // Only Full access is told which file: below it every file it reads or writes may ask.
@@ -273,7 +280,7 @@ fn at_level<'n>(s: &Session, access: AssistantAccess, node: &'n Node, context: &
         // At Ask access, and at Project folder access with no project folder to use, every file
         // asks, so its decision doesn't hang on them. They are still checked, so a run the user approves,
         // or one remembered, opens them under the guard (#4128).
-        context.held(node);
+        context.check_for_guard(node);
     }
     by_effect
 }

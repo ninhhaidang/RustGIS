@@ -159,6 +159,10 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
             }
         }
     }
+    // Identify reads an in-place raster's pixel at full resolution. In `selectable` mode it does
+    // so only when the click finds no feature, which the policy can't know before the hit test,
+    // so the raster's reach is declared whenever one is among the inputs: a click on a feature
+    // may ask approval for a read it doesn't make, never the other way round.
     if spec.id == "identify"
         && params.get("defer").and_then(crate::cmd::bool_value) != Some(true)
         && !(params.get("mode").and_then(Value::as_str).and_then(rustgis_map::PopupMode::from_code).unwrap_or(s.map().popup_mode)

@@ -109,9 +109,9 @@ Undo takes the rename back. Scripts and the Assistant rename a column with `edit
 deviation of a number column in a small window, without making a table. With **Selected only** on
 it covers the selected rows, otherwise every row; the window says which. Rows the layer's
 definition query hides are left out, of the selection too, as the tools read a layer; the window
-and a notice say how many. A query that hides every row gives no numbers rather than an error, and
-a query that no longer reads isn't applied, with a notice. Empty values are counted
-apart, and numbers that aren't finite (NaN, infinity) are left out and counted in a notice. The
+and a notice say how many. A query that hides every row gives a count and sum of 0, with no
+mean, minimum, maximum or standard deviation, rather than an error, and a query that no longer
+reads isn't applied, with a notice. Empty values are counted apart, and numbers that aren't finite (NaN, infinity) are left out and counted in a notice. The
 standard deviation is the population one (divided by n), as in Summary Statistics. A column of
 whole numbers is added up exactly, so a sum, minimum or maximum past 2^53 keeps all its digits;
 when a column mixes whole numbers past 2^53 with decimals, a notice says how many were rounded. A

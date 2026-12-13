@@ -168,8 +168,11 @@ impl Context {
         if self.layer.is_some_and(|id| map.layer(id).is_none())
             || self.layers.iter().any(|id| map.layer(*id).is_none())
             || self.selected.iter().any(|(id, rows)| map.layer(*id).is_none_or(|l| rows.iter().any(|row| *row >= l.dataset.features.len())))
+            // A table's selection is kept ascending without repeats, which deleting rows relies on
+            // (`follow_deleted_rows`), so a record that breaks that is refused like a missing row.
             || self.table_selected.iter().any(|(id, rows)| {
                 s.project.tables.iter().find(|t| t.id == *id).is_none_or(|t| rows.iter().any(|row| *row >= t.dataset.features.len()))
+                    || rows.windows(2).any(|pair| pair.first() >= pair.get(1))
             })
         {
             return Err("the selection is missing");
@@ -806,6 +809,12 @@ mod tests {
         bad["context"]["table_selected"] = json!([[s.project.tables[0].id, [999]]]);
         let refusal = replay.step(&mut restored, &encode(&bad).unwrap()).err().unwrap();
         assert!(refusal.reason.contains("selection"), "{}", refusal.reason);
+        // So is one whose rows are out of order or repeated: deleting rows relies on the order.
+        for rows in [json!([1, 0]), json!([0, 0])] {
+            bad["context"]["table_selected"] = json!([[s.project.tables[0].id, rows]]);
+            let refusal = replay.step(&mut restored, &encode(&bad).unwrap()).err().unwrap();
+            assert!(refusal.reason.contains("selection"), "{}", refusal.reason);
+        }
         replay.step(&mut restored, &bytes).unwrap_or_else(|e| panic!("{}", e.reason));
         assert!(restored.map().layer_by_name("Sites").is_some());
         assert_eq!(restored.project.tables[0].selection, selected, "the replay sets the recorded rows, as it does for a layer");

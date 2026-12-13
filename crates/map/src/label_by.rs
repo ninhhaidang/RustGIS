@@ -42,9 +42,15 @@ impl LabelBy {
 /// Reads one expression leniently: text up to [`query::MAX_LEN`], blank or anything else none.
 fn de_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::String(s) if !s.trim().is_empty() && s.chars().count() <= query::MAX_LEN => Some(s),
+        serde_json::Value::String(s) if !s.trim().is_empty() && !over_bound(&s) => Some(s),
         _ => None,
     })
+}
+
+/// Whether an expression is longer than a label class reads ([`query::MAX_LEN`] characters), so
+/// it is read as none: the reader and the audit that says what it dropped share this rule.
+pub fn over_bound(expression: &str) -> bool {
+    expression.chars().count() > query::MAX_LEN
 }
 
 /// Reads a class's expressions leniently: a crafted file's that aren't are none, and the rest of

@@ -214,6 +214,8 @@ fn nothing_is_taken_from_a_copy_read_before_the_file_was_written() {
         source.reset();
     });
     let mark = s.notice_mark();
+    // Nothing lands because the command moved the project's revision on past the copy's; the
+    // notes forgotten above are what the next copy's read says again.
     s.land_noted(&mut copy);
     assert_eq!(said(&s, mark, "aren't dates"), 0);
 }

@@ -193,7 +193,7 @@ impl<'de> Visitor<'de> for ExpressionValue {
 
     fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
         let named = !s.trim().is_empty();
-        let over = named && s.chars().count() > rustgis_data::query::MAX_LEN;
+        let over = named && rustgis_map::label_by::over_bound(s);
         Ok(LongExpression { over, usable: named && !over })
     }
     fn visit_borrowed_str<E: serde::de::Error>(self, s: &'de str) -> Result<Self::Value, E> {

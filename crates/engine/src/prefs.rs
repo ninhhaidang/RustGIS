@@ -3,6 +3,11 @@
 //! `--use-saved-secrets` / `use_saved_secrets`.
 
 use crate::{READ_BUDGET_KEY, READ_BUDGET_VERSION};
+use rustgis_data::secrets::{Reporting, SecretStore};
+use serde_json::{Map, Value};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Settings › Zoom › Point Scale: `v1:auto` or `v1:` and a scale's denominator.
 pub const POINT_SCALE_KEY: &str = "point_zoom_scale";
@@ -12,11 +17,6 @@ pub const POINT_SCALE_VERSION: &str = "v1:";
 /// Keys whose text starts with their version: a write finding another version's stored, with the
 /// file locked, leaves it as it is.
 const VERSIONED: &[(&str, &str)] = &[(READ_BUDGET_KEY, READ_BUDGET_VERSION), (POINT_SCALE_KEY, POINT_SCALE_VERSION)];
-use rustgis_data::secrets::{Reporting, SecretStore};
-use serde_json::{Map, Value};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 pub const FILE: &str = "prefs.json";
 
@@ -77,19 +77,34 @@ fn write_in(path: &Path, key: &str, value: &str) -> Result<Updated, String> {
     // Take the retry's baseline before trying the lock. If its holder saves and releases
     // just after a Busy result, reading afterward would mistake that save for the baseline.
     let base = if DROPPED_WHEN_OVERTAKEN.contains(&key) { stored_value(path, key) } else { None };
-    let done = update_file(path, key, |_| Some(value.to_string()));
+    let replaced = std::cell::Cell::new(false);
+    let done = update_file_with(
+        path,
+        key,
+        |_| Some(value.to_string()),
+        |path| {
+            replaced.set(true);
+            sync_directory(path)
+        },
+    );
     let id = (path.to_path_buf(), key.to_string());
     let mut pending = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut refused = REFUSED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    pending.remove(&id);
+    let superseded = pending.remove(&id).is_some();
     refused.remove(&id);
     let mut bases = BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A value left to save that this one replaces, failing before the file was replaced: this
+    // one is left to save in its place (with the earlier one's baseline), so neither is lost.
+    let keep_left = superseded && done.is_err() && !replaced.get();
     // Written, refused or failing here, it is no longer a retry that failed.
-    if done != Ok(Updated::Busy) {
+    if done != Ok(Updated::Busy) && !keep_left {
         FAILED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
         bases.remove(&id);
     }
     match done {
+        Err(_) if keep_left => {
+            pending.insert(id, value.to_string());
+        }
         // The pre-lock baseline is used only on Busy. An unreadable baseline leaves the
         // retry without a comparison, as before.
         Ok(Updated::Busy) => {
@@ -259,8 +274,14 @@ fn newer_notice_once_in(path: &Path, key: &str) -> Option<String> {
 /// to let go of the lock: zero on the UI thread (it never waits there), a second or two at exit.
 /// Returns what each write tried came to (to report), and whether any is still left.
 pub fn retry_pending(wait: std::time::Duration) -> (Vec<Retried>, Option<Left>) {
-    let (said, left) = retry_pending_in(None, wait);
-    (said, left.then(left_why))
+    retry_pending_why_in(None, wait)
+}
+
+/// [`retry_pending`] of the file at `only` alone when given: busy when the last pass found the
+/// lock held, whatever error an earlier pass gave.
+fn retry_pending_why_in(only: Option<&Path>, wait: std::time::Duration) -> (Vec<Retried>, Option<Left>) {
+    let (said, left, busy) = retry_passes_in(only, wait);
+    (said, left.then(|| if busy { Left::Busy } else { left_why(only) }))
 }
 
 /// What a write [`retry_pending`] tried came to.
@@ -292,11 +313,13 @@ pub enum Left {
     Failed,
 }
 
-/// Why what is left to save is left: busy unless every value left failed its last retry.
-fn left_why() -> Left {
+/// Why what is left to save (of the file at `only` alone when given) is left: busy unless every
+/// value left failed its last retry.
+fn left_why(only: Option<&Path>) -> Left {
     let pending = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let failed = FAILED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !pending.is_empty() && pending.keys().all(|id| failed.contains_key(id)) { Left::Failed } else { Left::Busy }
+    let mut left = pending.keys().filter(|(path, _)| only.is_none_or(|o| o == path)).peekable();
+    if left.peek().is_some() && left.all(|id| failed.contains_key(id)) { Left::Failed } else { Left::Busy }
 }
 
 #[cfg(test)]
@@ -306,8 +329,16 @@ thread_local! {
     static AFTER_KEY: std::cell::RefCell<Option<Box<dyn FnMut(&str)>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// [`retry_pending`], of the file at `only` alone when given (a test folder in tests).
+/// [`retry_pending`], of the file at `only` alone when given (a test folder in tests): what each
+/// write tried came to, and whether any is still left.
+#[cfg(test)]
 fn retry_pending_in(only: Option<&Path>, wait: std::time::Duration) -> (Vec<Retried>, bool) {
+    let (said, left, _) = retry_passes_in(only, wait);
+    (said, left)
+}
+
+/// [`retry_pending_in`], with whether its last pass found the lock held.
+fn retry_passes_in(only: Option<&Path>, wait: std::time::Duration) -> (Vec<Retried>, bool, bool) {
     let todo = || -> Vec<((PathBuf, String), String)> {
         let pending = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         pending.iter().filter(|((path, _), _)| only.is_none_or(|o| o == path)).map(|(k, v)| (k.clone(), v.clone())).collect()
@@ -315,7 +346,7 @@ fn retry_pending_in(only: Option<&Path>, wait: std::time::Duration) -> (Vec<Retr
     let mut said = Vec::new();
     // Nothing left (the usual case): no lock taken, no file read.
     if todo().is_empty() {
-        return (said, false);
+        return (said, false, false);
     }
     let start = web_time::Instant::now();
     loop {
@@ -442,16 +473,18 @@ fn retry_pending_in(only: Option<&Path>, wait: std::time::Duration) -> (Vec<Retr
                 });
             }
         }
-        if busy && start.elapsed() < wait {
+        // What is left of `wait`: a pause never runs past it, so no pass starts after it.
+        let rest = wait.saturating_sub(start.elapsed());
+        if busy && !rest.is_zero() {
             // The browser keeps no preferences file, so nothing is ever left there to wait for
             // (nor a thread to wait on).
             #[cfg(not(target_arch = "wasm32"))]
             {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(rest.min(std::time::Duration::from_millis(50)));
                 continue;
             }
         }
-        return (said, busy || !todo().is_empty());
+        return (said, busy || !todo().is_empty(), busy);
     }
 }
 
@@ -1330,6 +1363,67 @@ mod tests {
         assert!(left && said.iter().any(Retried::is_failed), "said: it changed: {said:?}");
         let (said, _) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
         assert!(said.is_empty(), "the same again: not said: {said:?}");
+        std::fs::remove_dir(&path).unwrap();
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A value that replaces one left to save, and fails before the file is replaced, is left to
+    /// save in its place: neither the earlier value nor nothing is saved once the file is back.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_value_replacing_one_left_to_save_stays_left_when_it_fails() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-superseded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        forget_values(&path);
+        std::fs::write(&path, "{}").unwrap();
+        let held = lock(&path).unwrap();
+        assert_eq!(write_in(&path, "theme", "Light").unwrap(), Updated::Busy);
+        drop(held);
+        // A folder in the file's place: the read fails before anything is replaced.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_in(&path, "theme", "Dark").is_err());
+        assert_eq!(pending_in(&path, "theme").as_deref(), Some("Dark"));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        let (said, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+        assert_eq!((said.len(), left), (1, false), "{said:?}");
+        assert_eq!(read_at(&path).unwrap().get("theme").and_then(Value::as_str), Some("Dark"));
+        // With nothing left to save, a failing write leaves nothing behind, as before.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_in(&path, "theme", "Blue").is_err());
+        assert_eq!(pending_in(&path, "theme"), None);
+        std::fs::remove_dir(&path).unwrap();
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Values left after a pass that found the lock held are said as busy, even when an earlier
+    /// pass's error is still recorded for them; with the lock free, the error is the reason.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn values_left_while_another_copy_holds_the_lock_are_busy_despite_an_earlier_error() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-left-why-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        forget_values(&path);
+        std::fs::write(&path, "{}").unwrap();
+        let held = lock(&path).unwrap();
+        assert_eq!(write_in(&path, "theme", "dark").unwrap(), Updated::Busy);
+        FAILED.lock().unwrap().insert((path.clone(), "theme".to_string()), "an earlier error".into());
+        let (_, left) = retry_pending_why_in(Some(&path), std::time::Duration::ZERO);
+        assert_eq!(left, Some(Left::Busy));
+        drop(held);
+        // A folder in the file's place: the retry fails with the lock free.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let (_, left) = retry_pending_why_in(Some(&path), std::time::Duration::ZERO);
+        assert_eq!(left, Some(Left::Failed));
         std::fs::remove_dir(&path).unwrap();
         forget_values(&path);
         std::fs::remove_dir_all(dir).unwrap();
