@@ -1087,9 +1087,11 @@ impl Table {
         let mut fields = Vec::with_capacity(count);
         let mut geometry = None;
         for _ in 0..count {
-            let field = (|| -> Option<(FieldDef, Option<GeomDef>)> {
-                let n = usize::from(c.u8()?);
-                let (name, name_unreadable) = crate::io::utf16_text(c.bytes(n * 2)?, false);
+            let Some((name, name_unreadable)) = c.u8().and_then(|n| c.bytes(usize::from(n) * 2)).map(|b| crate::io::utf16_text(b, false))
+            else {
+                return Err(DataError::Unsupported("a field this reader doesn't know (a raster field?)".into()));
+            };
+            let field = (|| -> Option<(String, usize, Kind, bool, Option<GeomDef>)> {
                 let n = usize::from(c.u8()?);
                 let (alias, alias_unreadable) = crate::io::utf16_text(c.bytes(n * 2)?, false);
                 let code = c.u8()?;
@@ -1099,10 +1101,9 @@ impl Table {
                     Kind::Text => {
                         c.skip(4)?;
                         let flag = c.u8()?;
+                        // Default bytes follow whenever length > 0, even without the editable bit (0x04).
                         let default = usize::try_from(c.varuint()?).ok()?;
-                        if flag & 4 != 0 {
-                            c.skip(default)?;
-                        }
+                        c.skip(default)?;
                         flag
                     }
                     Kind::ObjectId => {
@@ -1150,24 +1151,27 @@ impl Table {
                     _ => {
                         c.skip(1)?;
                         let flag = c.u8()?;
+                        // Default bytes follow whenever length > 0, even without the editable bit (0x04).
                         let default = usize::from(c.u8()?);
-                        if flag & 4 != 0 {
-                            c.skip(default)?;
-                        }
+                        c.skip(default)?;
                         flag
                     }
                 };
                 let nullable = kind != Kind::ObjectId && flag & 1 != 0;
-                let def = FieldDef { name, alias, kind, null_bit: nullable.then_some(0), name_unreadable, alias_unreadable };
-                Some((def, geom))
+                Some((alias, alias_unreadable, kind, nullable, geom))
             })();
-            let Some((f, g)) = field else {
-                return Err(DataError::Unsupported("a field this reader doesn't know (a raster field?)".into()));
+            let Some((alias, alias_unreadable, kind, nullable, g)) = field else {
+                let why = if name.is_empty() {
+                    "a field this reader doesn't know (a raster field?)".into()
+                } else {
+                    format!("a field this reader doesn't know ('{}'; a raster field?)", crate::loss::shown(&name))
+                };
+                return Err(DataError::Unsupported(why));
             };
             if g.is_some() && geometry.is_none() {
                 geometry = g;
             }
-            fields.push(f);
+            fields.push(FieldDef { name, alias, kind, null_bit: nullable.then_some(0), name_unreadable, alias_unreadable });
         }
         // The null flags have a bit for each field that can be null, in order.
         let mut nullable = 0usize;
