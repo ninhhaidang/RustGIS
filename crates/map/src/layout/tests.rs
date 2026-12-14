@@ -1343,7 +1343,7 @@ fn a_frame_centred_on_a_pole_is_drawn_there_on_a_polar_map() {
     for (lon, lat) in [(300.0, 40.0), (-500.0, -60.0)] {
         let at = merc.to_lonlat(frame_camera(&merc, Coord::new(lon, lat), 60_000_000.0, 0.0, 0.0).center).unwrap();
         let turns = (at.x - lon).rem_euclid(360.0);
-        assert!((turns < 1e-6 || turns > 360.0 - 1e-6) && (at.y - lat).abs() < 1e-6, "({lon}, {lat}) drawn at {at:?}");
+        assert!(!(1e-6..=360.0 - 1e-6).contains(&turns) && (at.y - lat).abs() < 1e-6, "({lon}, {lat}) drawn at {at:?}");
     }
     let cam = frame_camera(&merc, south, 60_000_000.0, 0.0, 0.0);
     let at = merc.to_lonlat(cam.center).unwrap();

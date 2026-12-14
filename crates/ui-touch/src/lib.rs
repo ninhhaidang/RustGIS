@@ -849,7 +849,7 @@ fn follow_capture(app: &mut RustGisApp, ctx: &egui::Context) {
     let answer = {
         let mut pending = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let answer = pending.as_ref().and_then(|p| p.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
-        answer.and_then(|answer| pending.take().map(|pending| (pending, answer)))
+        if answer.is_some() { pending.take().zip(answer) } else { None }
     };
     let Some((write, answer)) = answer else {
         return;

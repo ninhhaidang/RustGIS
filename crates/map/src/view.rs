@@ -481,6 +481,36 @@ pub struct Keyframe {
     pub scale: f64,
     #[serde(default = "two")]
     pub seconds: f64,
+    /// The view's bearing (degrees clockwise from north, as [`crate::camera::Camera::bearing`]),
+    /// `None` in a keyframe saved before keyframes kept it (#4497): the animation then keeps the
+    /// camera's own bearing there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearing: Option<f64>,
+    /// The view's pitch (degrees from looking straight down, as
+    /// [`crate::camera::Camera::pitch`]), `None` as for [`Keyframe::bearing`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<f64>,
+}
+
+impl Keyframe {
+    /// Whether the keyframe keeps a bearing or a pitch: what a release before keyframes kept them
+    /// would play at the camera's own and save without, even north-up and untilted (0), which
+    /// this release would then read back as following the camera.
+    pub fn keeps_turn(&self) -> bool {
+        self.bearing.is_some() || self.pitch.is_some()
+    }
+
+    /// The bearing and pitch `e` (0 to 1, already eased) of the way from keyframe `a` to `b`,
+    /// a keyframe without one taking `camera`'s (bearing, pitch). The bearing turns the short way
+    /// round: from 350° to 10° is 20° clockwise, not 340° back.
+    pub fn turn_between(a: &Keyframe, b: &Keyframe, e: f64, camera: (f64, f64)) -> (f64, f64) {
+        use crate::camera::{normalize_bearing, normalize_pitch};
+        let e = if e.is_finite() { e.clamp(0.0, 1.0) } else { 0.0 };
+        let (from, to) = (normalize_bearing(a.bearing.unwrap_or(camera.0)), normalize_bearing(b.bearing.unwrap_or(camera.0)));
+        let bearing = normalize_bearing(from + normalize_bearing(to - from) * e);
+        let (from, to) = (normalize_pitch(a.pitch.unwrap_or(camera.1)), normalize_pitch(b.pitch.unwrap_or(camera.1)));
+        (bearing, normalize_pitch(from + (to - from) * e))
+    }
 }
 
 fn two() -> f64 {

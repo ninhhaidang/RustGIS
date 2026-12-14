@@ -141,7 +141,15 @@ pub fn commands() -> Vec<C> {
         // Animation.
         C::new("animation.add", "Add Keyframe", "View › Animation", |s, p| {
             let c = s.map().center_lonlat();
-            let k = Keyframe { center: c, scale: s.scale(), seconds: f(p, "seconds").unwrap_or(2.0).clamp(0.1, 600.0) };
+            // The view's bearing and pitch too, which the animation turns and tilts between (#4497).
+            let cam = s.map().camera;
+            let k = Keyframe {
+                center: c,
+                scale: s.scale(),
+                seconds: f(p, "seconds").unwrap_or(2.0).clamp(0.1, 600.0),
+                bearing: Some(cam.bearing),
+                pitch: Some(cam.pitch),
+            };
             let m = s.map_mut();
             if m.animation.len() >= 500 {
                 return Err("an animation has at most 500 keyframes".into());
@@ -182,7 +190,7 @@ pub fn commands() -> Vec<C> {
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }).inputs(map_render_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
         .view()
-        .params(r#"{"path": "*.zip", "fps"?: 1..30, "width"?: px (64 to 1920, 640 by default), "height"?: px (64 to 1080, 400 by default)} (the map view at its current size, at each keyframe's centre and scale, is fitted into each frame, as share.exportMap does)"#),
+        .params(r#"{"path": "*.zip", "fps"?: 1..30, "width"?: px (64 to 1920, 640 by default), "height"?: px (64 to 1080, 400 by default)} (the map view at its current size, at each keyframe's centre, scale, bearing and pitch, is fitted into each frame, as share.exportMap does)"#),
         // Profiles.
         C::new("profile.create", "Create Profile", "View › Profile Viewing", |s, p| {
             let pts = points(p)?;
@@ -662,7 +670,8 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
         return Err(format!("the animation would have {count} frames at {w:.0} × {h:.0}; lower the fps, the durations or the size"));
     }
     let saved = s.map().camera;
-    // Each frame is the map view at its current size, at the keyframe's centre and scale, fitted
+    // Each frame is the map view at its current size, at the keyframe's centre, scale, bearing
+    // and pitch, fitted
     // into the frame (as an exported map is: `share::map_png_unsaid`), not the middle of the view
     // at the keyframe's scale (#4225).
     let mut frames = Vec::new();
@@ -673,12 +682,14 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
     let (vw, vh) = s.view_size;
     let fit = (vw / w).max(vh / h);
     let (mut least_wide, mut least_high) = (1.0f64, 1.0f64);
-    let mut render = |s: &mut Session, c: Coord, scale: f64| -> Result<(), String> {
+    let mut render = |s: &mut Session, c: Coord, scale: f64, (bearing, pitch): (f64, f64)| -> Result<(), String> {
         let m = s.map_mut();
         if let Some(mc) = m.to_map(c) {
             m.camera.center = mc;
         }
         m.set_scale(scale);
+        m.camera.set_bearing(bearing);
+        m.camera.set_pitch(pitch);
         if m.camera.res * fit > rustgis_map::camera::MAX_RES {
             let held = |frame: f64, view: f64| frame * rustgis_map::camera::MAX_RES / (view * m.camera.res);
             least_wide = least_wide.min(held(w, vw));
@@ -701,7 +712,10 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
                 let e = t * t * (3.0 - 2.0 * t);
                 let c = Coord::new(a.center.x + (b2.center.x - a.center.x) * e, a.center.y + (b2.center.y - a.center.y) * e);
                 let sc = rustgis_map::camera::scale_between(a.scale, b2.scale, e);
-                if let Err(e) = render(s, c, sc) {
+                // Bearing and pitch eased as the centre is; a keyframe saved without them keeps
+                // the camera's (#4497).
+                let turn = Keyframe::turn_between(a, b2, e, (saved.bearing, saved.pitch));
+                if let Err(e) = render(s, c, sc, turn) {
                     result = Err(e);
                     break 'frames;
                 }
@@ -710,7 +724,7 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
         if result.is_ok()
             && let Some(last) = keys.last()
         {
-            result = render(s, last.center, last.scale);
+            result = render(s, last.center, last.scale, Keyframe::turn_between(last, last, 1.0, (saved.bearing, saved.pitch)));
         }
         result
     });

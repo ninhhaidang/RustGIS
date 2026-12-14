@@ -1400,7 +1400,8 @@
           "raster-class-style",
           "raster-classify-manual",
           "layout-element-shadow",
-          "layout-ellipse-shadow"
+          "layout-ellipse-shadow",
+          "keyframe-turn"
         ],
         "type": "string"
       },
@@ -1612,7 +1613,8 @@
     "raster-class-style",
     "raster-classify-manual",
     "layout-element-shadow",
-    "layout-ellipse-shadow"
+    "layout-ellipse-shadow",
+    "keyframe-turn"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

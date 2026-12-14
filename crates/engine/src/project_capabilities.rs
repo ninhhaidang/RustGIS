@@ -3204,7 +3204,11 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut displacing = false;
     let mut texture = false;
     let mut raster_class_style = false;
+    let mut keyframe_turn = false;
     for map in maps {
+        // A keyframe keeping a bearing or pitch (#4497), 0 included: an older reader would play
+        // and export it at the camera's own and save it without, so it would follow the camera.
+        keyframe_turn |= map.animation.iter().any(rustgis_map::view::Keyframe::keeps_turn);
         style_file |= map.tiles.iter().any(|t| t.kind == rustgis_map::tiles::TileKind::Style && t.local_file().is_some());
         offline_area_id |= map.offline_area_id.is_some();
         // A blank basemap's paper colour (#2532), which an older reader would draw and save white.
@@ -3347,6 +3351,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (grid_color, "graticule-color"),
         (shared, "raster-shared-files"),
         (ascii_crs, "ascii-grid-crs"),
+        (keyframe_turn, super::KEYFRAME_TURN),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))

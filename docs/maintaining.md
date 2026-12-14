@@ -487,6 +487,14 @@ import, since a reader whose rectangles alone cast one would drop it. A saved `l
 doesn't say which kind it changes, and needs no more: that reader refuses the shadow there, saying
 so.
 
+Projects with an animation keyframe keeping the view's bearing or pitch (`bearing` or `pitch` on
+a keyframe, which `animation.add` always sets) require `keyframe-turn`, so an older reader refuses
+them instead of playing and exporting the animation at the camera's own bearing and pitch and
+saving the keyframes again without (#4497). A north-up, untilted keyframe (0) requires it too:
+saved again without its fields, it would follow the camera when read back. A keyframe without the
+fields (one saved before them) needs nothing and follows the camera, as it did. A saved
+`animation.add` needs nothing: it takes no new parameter, and the keyframe it adds is the view.
+
 Projects with a layout element other than a text turned (`rotation` on the element) require
 `layout-element-rotation`, so an older reader refuses them instead of drawing it upright and
 saving it again without. Saved commands require it as for a scale bar's halo, and a saved

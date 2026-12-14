@@ -230,7 +230,13 @@ pub const CAPABILITIES: &[&str] = &[
     "raster-classify-manual",
     "layout-element-shadow",
     "layout-ellipse-shadow",
+    KEYFRAME_TURN,
 ];
+/// An animation keyframe keeping the view's bearing or pitch (`Keyframe::bearing`,
+/// `Keyframe::pitch`, #4497), north-up and untilted too: an older reader would play and export it
+/// at the camera's own bearing and pitch, and save the project without them, so that it would
+/// follow the camera from then on.
+pub(crate) const KEYFRAME_TURN: &str = "keyframe-turn";
 /// An offline area keeping the versions that lost a sync or a Bring Back
 /// (`OfflineArea::conflicts`, #2468): an older reader would save it again without them.
 pub(crate) const FIELD_CONFLICTS: &str = "field-conflicts";
