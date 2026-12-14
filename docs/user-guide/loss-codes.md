@@ -456,6 +456,17 @@ is a saved layout that holds one: a file written by another version, or edited b
 
 **What to do:** Give the north arrow another SVG with layout.update and svg (or path, in the app and on the command line), or take it away with svg set to null (unlock the arrow first if it is locked) to keep the built-in arrow.
 
+### `dropped.element` { #dropped.element }
+
+An element of an XML file that this reader doesn't keep was left out, such as the extensions, links and satellite counts of GPX points.
+
+**Where you see it:** opening a GPX file whose waypoints, routes, tracks or their points carry
+elements other than the name, elevation, time, description, comment, symbol, type and number
+RustGIS reads, such as a fitness device's heart rate and cadence in `extensions`, or route points
+with details of their own (a route is read as a line, without its points' names or times).
+
+**What to do:** Keep the source file. Export the details you need to another format before importing, or read them with a tool that keeps them.
+
 ## Changed
 
 Changed means data is still there but was altered, such as cut short or rounded.
