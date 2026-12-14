@@ -2628,7 +2628,7 @@ and a **Mann–Kendall** test of whether the trend is significant.
   - a raster of several bands, a date each, as Earth Engine and openEO export, dated by the bands'
     names (the descriptions GDAL writes in the file, or in an `.aux.xml` next to it: `NDVI
     2024-06-01`) or `dates`: `{"layer": "ndvi_2015_2024", "dates": ["2015", "2016", …]}`;
-  - a STAC collection's band (desktop), read in place from its cloud-optimised GeoTIFFs over an
+  - a STAC collection's band, read in place from its cloud-optimised GeoTIFFs over an
     area, as Add as Time Series finds them (see [Web data](web-data.md)): `{"url":
     "https://data.inpe.br/bdc/stac/v1", "collection": "mod13q1-6.1", "asset": "NDVI", "bbox": [-46,
     -10.95, -40.35, -2.7], "start": "2001", "end": "2025"}`. Each date's files (a grid tile each,
@@ -2644,9 +2644,10 @@ and a **Mann–Kendall** test of whether the trend is significant.
     (`raster:bands` `nodata`). Where two tiles' files overlap on a date (items without a tile
     name are told apart by footprint), a cell is the mean of their values, while the data cube on
     the map shows one of them. This source is given as parameters (a script, the assistant, the
-    command line); `cube.trend` waits for the search and the reads with no Cancel, the app with
-    it, as for a Zarr store's address, so keep the area and period small there, or run a large
-    one from the command line (see **Long runs** below).
+    command line); on the desktop, `cube.trend` waits for the search and the reads with no Cancel,
+    the app with it, as for a Zarr store's address, so keep the area and period small there, or
+    run a large one from the command line (see **Long runs** below). The web app reads it too
+    (see **In the web app** below).
   - an entry of the catalog of data cubes (see [Web data](web-data.md)), by its id: `{"cube":
     "bdc-mod13q1-ndvi", "bbox": [-46, -10.95, -40.35, -2.7], "start": "2001", "end": "2025"}`
     fills in the collection's API, band, cell size and cloud cap, or a Zarr entry's store and
@@ -2682,7 +2683,21 @@ and a **Mann–Kendall** test of whether the trend is significant.
   16-day composites (645 × 984 cells × 576 dates) is six pieces. Its area is up to 25 million
   cells. The seasonal test compares only pairs within a season, so its time limit counts those.
   It runs in the background with progress and Cancel.
-- **Long runs:** in the app, a trend run from the Script pane or the assistant waits with no
+- **In the web app:** a STAC collection's trend or summary (`cube.trend`, `cube.reduce`) runs in
+  the browser too, from Trend Analysis, Command Search, a script or the assistant. The call
+  answers `{"pending": true, "summary": n}` at once, the dates are read one after another while
+  the status bar shows the progress and Cancel, and the layers are added once read, as one step of
+  Undo (a script's later lines run before they are added; a failure or a Cancel is said). They are
+  added to the map they were asked for on: with another map shown when they land, nothing is
+  added and that is said, and so is a caller (the assistant, a plugin) stopped since. Items
+  whose files are reached through signed addresses (the Planetary Computer's) are refused, as on
+  the desktop. A public bucket's region isn't probed there: an `s3://` file is read at the region
+  its address names, else at AWS's global endpoint, and a bucket that endpoint doesn't reach
+  (Digital Earth Africa's) fails when its file is read, naming it. The browser's limits apply (16
+  million values a piece, 50 million pairs of dates for a trend), the summaries waiting to be
+  added hold at most 512 MB together, and the files' servers have to allow the browser's requests
+  (CORS). A layer, a raster's bands or a Zarr variable is worked out in the call, as before.
+- **Long runs:** in the desktop app, a trend run from the Script pane or the assistant waits with no
   Cancel, so it takes a tenth of the panes' limit on pairs compared (2 billion), as Python does.
   `rustgis-cli run`, where nothing but a shell waits on it, takes the panes' limit (20 billion):
   Piauí's 576 composites at about 1 km with the seasonal test (about 4.4 billion pairs)
@@ -2788,7 +2803,8 @@ and firstDate is the data cube summary's only.
   **modeCount**, **variety**, **changes**, **longestRunLength** and **frequency** give 0 where a cell
   never had a value, and **mode** and **longestRun** give none.
 - **Size:** the slices are folded into running totals as they are read, so a long period takes no
-  more memory than a short one; a STAC collection's area is read in pieces, as for a trend. The
+  more memory than a short one; a STAC collection's area is read in pieces, as for a trend (the
+  web app reads it as it reads a trend's: see **In the web app** under Trend analysis). The
   outputs hold up to 32 million values (cells times groups; 8 million in the web app). A summary by
   month keeps every month's totals while it reads, up to five times the outputs' memory for
   **std** (three for mean, min, max, sum and countAbove), so a large area by month may need a

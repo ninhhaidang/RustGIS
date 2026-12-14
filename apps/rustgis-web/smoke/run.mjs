@@ -5,13 +5,20 @@
 // Check the downloaded rows and image pixels. A last page defines a stub `window.rustgisHost`
 // (see docs/installation.md) that supplies one GeoJSON to Add Data and records the saves, and
 // checks that nothing was downloaded, that `onReady`'s handle adds a web address, and that a save
-// the stub answers `false` still downloads.
+// the stub answers `false` still downloads. Before it, the script's page summarises a STAC collection
+// served here (`cube.reduce`), which the browser reads with callbacks after the call answers
+// pending (#3883): one of its band files is held until the test has seen it asked for, then the
+// layer is waited for in a saved copy.
 // It fails on any page error, console error or panic, and on files that don't reflect what was done.
 // CI compiles the browser build; this runs it, where a clock or blocking call that only
 // fails at run time shows (AGENTS.md › Never break wasm).
 //
 //   cd apps/rustgis-web && trunk build --release && cargo xtask web-pwa ../../dist/web
-//   node smoke/run.mjs [--dist ../../dist/web] [--chrome /path/to/chrome] [--limit ms] [--shot failure.png] [--keep]
+//   node smoke/run.mjs [--dist ../../dist/web] [--chrome /path/to/chrome] [--limit ms] [--shot failure.png]
+//     [--summary-shot reading.png] [--keep]
+//
+// --summary-shot saves a screenshot of the page while the summary's held file is being read, its
+// progress and Cancel in the status bar.
 //
 // (CI packages its dev build instead; see the `wasm` job in .github/workflows/ci.yml.)
 //
@@ -27,6 +34,7 @@ import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, truncateSync, write
 import { tmpdir } from "node:os";
 import { join, resolve, normalize, extname, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -45,6 +53,7 @@ if (!Number.isFinite(LIMIT_MS) || LIMIT_MS <= 0) {
   process.exit(2);
 }
 const shot = opt("shot", null);
+const summaryShot = opt("summary-shot", null);
 if (!existsSync(join(dist, "index.html"))) throw new Error(`${dist}: no index.html; build the app with trunk first`);
 
 const work = mkdtempSync(join(tmpdir(), "rustgis-smoke-"));
@@ -85,6 +94,83 @@ truncateSync(oversizedShapefile, (256 << 20) + 1);
 copyFileSync(join(here, "../../../crates/engine/testdata/reading-losses/shp-row.dbf"), shapeTable);
 writeFileSync(independentTable, "id,value\n1,2\n");
 
+// A STAC collection "s2" of three dates over [10, 11] × [45, 46], each a 4 × 4 band of 0.25°
+// cells, date k's cells all 10 (k + 1): its mean is 20 everywhere. Served on the app's origin (the
+// browser is offline but for it) at /stac/v1/search and /stac/b{k}.tif, with byte ranges.
+const DATES = 3;
+const geotiff = (value) => {
+  // A little-endian GeoTIFF of one strip of Float32 values, in WGS 84 (EPSG:4326).
+  const [w, h] = [4, 4];
+  const pixels = Buffer.alloc(w * h * 4);
+  for (let i = 0; i < w * h; i++) pixels.writeFloatLE(value, i * 4);
+  const doubles = (xs) => { const b = Buffer.alloc(xs.length * 8); xs.forEach((x, i) => b.writeDoubleLE(x, i * 8)); return b; };
+  const shorts = (xs) => { const b = Buffer.alloc(xs.length * 2); xs.forEach((x, i) => b.writeUInt16LE(x, i * 2)); return b; };
+  const scale = doubles([0.25, 0.25, 0]);
+  const tie = doubles([0, 0, 0, 10, 46, 0]);
+  const keys = shorts([1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326]);
+  // [tag, type (3 SHORT, 4 LONG, 12 DOUBLE), count, value or the bytes it points at]
+  const entries = [[256, 3, 1, w], [257, 3, 1, h], [258, 3, 1, 32], [259, 3, 1, 1], [262, 3, 1, 1], [273, 4, 1, "pixels"],
+    [277, 3, 1, 1], [278, 3, 1, h], [279, 4, 1, pixels.length], [284, 3, 1, 1], [339, 3, 1, 3],
+    [33550, 12, 3, scale], [33922, 12, 6, tie], [34735, 3, 16, keys]];
+  const ifdSize = 2 + entries.length * 12 + 4;
+  let at = 8 + ifdSize;
+  const extra = [];
+  const ifd = Buffer.alloc(ifdSize);
+  ifd.writeUInt16LE(entries.length, 0);
+  entries.forEach(([tag, type, count, v], i) => {
+    const o = 2 + i * 12;
+    ifd.writeUInt16LE(tag, o);
+    ifd.writeUInt16LE(type, o + 2);
+    ifd.writeUInt32LE(count, o + 4);
+    if (Buffer.isBuffer(v)) {
+      ifd.writeUInt32LE(at, o + 8);
+      extra.push(v);
+      at += v.length;
+    } else if (v === "pixels") {
+      ifd.writeUInt32LE(8 + ifdSize + scale.length + tie.length + keys.length, o + 8);
+    } else if (type === 3) ifd.writeUInt16LE(v, o + 8);
+    else ifd.writeUInt32LE(v, o + 8);
+  });
+  const head = Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0]);
+  return Buffer.concat([head, ifd, ...extra, pixels]);
+};
+const bands = [...Array(DATES).keys()].map((k) => geotiff(10 * (k + 1)));
+// The second date's file is held, its first request, until the test lets it go.
+let heldAsked = false;
+let letGo;
+const held = new Promise((ok) => (letGo = ok));
+const stac = async (path, req, res) => {
+  if (path.startsWith("stac/v1/search")) {
+    const features = [...Array(DATES).keys()].map((k) => ({
+      type: "Feature", id: `s${k}`, collection: "s2", bbox: [10, 45, 11, 46], geometry: null,
+      properties: { datetime: `2024-0${k + 1}-01T00:00:00Z` },
+      assets: { B04: { href: `${origin}/stac/b${k}.tif` } },
+    }));
+    res.writeHead(200, { "content-type": "application/geo+json", "cache-control": "no-store" });
+    res.end(JSON.stringify({ type: "FeatureCollection", features }));
+    return;
+  }
+  const k = /^stac\/b(\d)\.tif$/.exec(path)?.[1];
+  const body = k === undefined ? undefined : bands[Number(k)];
+  if (!body) {
+    res.writeHead(404).end();
+    return;
+  }
+  if (k === "1" && !heldAsked) {
+    heldAsked = true;
+    await held;
+  }
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+  const headers = { "content-type": "image/tiff", "accept-ranges": "bytes", "cache-control": "no-store" };
+  if (!range) {
+    res.writeHead(200, headers).end(body);
+    return;
+  }
+  const [from, to] = range[1] === "" ? [Math.max(0, body.length - Number(range[2])), body.length - 1]
+    : [Number(range[1]), Math.min(body.length - 1, range[2] === "" ? body.length - 1 : Number(range[2]))];
+  res.writeHead(206, { ...headers, "content-range": `bytes ${from}-${to}/${body.length}` }).end(body.subarray(from, to + 1));
+};
+
 // The build, served as a web server would: on the loopback, so the page is a secure context and
 // its service worker installs.
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json",
@@ -102,6 +188,10 @@ const server = createServer((req, res) => {
   if (path === "host/addurl.geojson") {
     res.writeHead(200, { "content-type": "application/geo+json", "cache-control": "no-store" });
     res.end(hostGeojson);
+    return;
+  }
+  if (path.startsWith("stac/")) {
+    stac(path, req, res).catch((e) => failures.push(`the STAC collection's server: ${e.message}`));
     return;
   }
   const file = join(dist, path || "index.html");
@@ -460,6 +550,8 @@ try {
     `share.exportTable ${JSON.stringify({ table: "assessments", path: csv })}`,
     "map.zoomFull {}",
     `share.exportMap ${JSON.stringify({ path: png, width, height })}`,
+    `cube.reduce ${JSON.stringify({ url: `${origin}/stac/v1`, collection: "s2", asset: "B04", bbox: [10, 45, 11, 46],
+      start: "2024-01-01", end: "2024-12-31", stat: "mean", name: "smoke mean" })}`,
   ].join("\n");
   await search("Script");
   await typing("the Script editor after Command Search");
@@ -476,6 +568,50 @@ try {
   await shortcut("Enter", "the pasted script", typing);
   checkCsv((await download(csvStarted, csv)).bytes);
   await checkPng((await download(pngStarted, png)).bytes, width, height);
+
+  step("cube.reduce on a STAC collection: read in the browser, then its layer added");
+  {
+    const deadline = Date.now() + LIMIT_MS;
+    while (!heldAsked) {
+      if (crashed) throw new Error("the summary: the page stopped with an error");
+      if (Date.now() > deadline) throw new Error(`the summary didn't read its second date's file within ${LIMIT_MS / 1000} s`);
+      await frames();
+    }
+  }
+  if (summaryShot) {
+    await frames();
+    const { data } = await send("Page.captureScreenshot", { format: "png" }, session);
+    writeFileSync(summaryShot, Buffer.from(data, "base64"));
+    step(`screenshot while the summary is read: ${summaryShot}`);
+  }
+  letGo();
+  // The script's editor has the keys: a click on the map gives them back to it, for Ctrl+S.
+  {
+    const { x, y } = await js(`(() => {
+      const bounds = document.getElementById("rustgis_canvas").getBoundingClientRect();
+      return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    })()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, session);
+    }
+    await frames();
+  }
+  const summarised = await saveUntil("the summary's layer", (p) => (p.maps?.[0]?.layers ?? []).some((l) => l.name === "smoke mean"));
+  // Its GeoTIFF, kept in the project: one strip of Float32, deflated or not, all 20.
+  const tif = Buffer.from(summarised.project.maps[0].layers.find((l) => l.name === "smoke mean").raster?.embedded ?? "", "base64");
+  const tag = (id) => {
+    const at = tif.length > 8 ? tif.readUInt32LE(4) : 0;
+    for (let i = 0; at && i < tif.readUInt16LE(at); i++) {
+      const o = at + 2 + i * 12;
+      if (tif.readUInt16LE(o) === id) return tif.readUInt16LE(o + 2) === 3 ? tif.readUInt16LE(o + 8) : tif.readUInt32LE(o + 8);
+    }
+    return undefined;
+  };
+  const strip = tif.subarray(tag(273) ?? 0, (tag(273) ?? 0) + (tag(279) ?? 0));
+  const cells = tag(259) === 8 ? inflateSync(strip) : strip;
+  const means = [...Array(cells.length / 4).keys()].map((i) => cells.readFloatLE(i * 4));
+  if (means.length !== 16 || means.some((v) => v !== 20)) throw new Error(`the summary's cells aren't the mean of 10, 20 and 30: ${means}`);
+  step(`summary added, its 16 cells 20: layers ${layerNames(summarised.project)}`);
 
   step("a hosting page supplies Open and Save: nothing is downloaded, the handle adds an address, false falls through");
   await start(HOST_STUB);
@@ -534,6 +670,7 @@ try {
     }
   }
 } finally {
+  letGo();
   try {
     await stop();
   } catch (e) {

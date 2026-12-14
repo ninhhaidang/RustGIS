@@ -582,6 +582,15 @@ fn non_user_scopes_cannot_consume_internal_ran_handoffs() {
     assert!(err.contains("reserved for the app"), "cube.trend plugin: {err}");
     assert!(s.trend_results.iter().any(|(k, ..)| *k == trend_id), "trend_results entry must remain intact");
 
+    // cube.reduce with "ran" (a summary the web app read, #3883)
+    let reduce_id = crate::cmd::cube::land_for(&mut s, "cube.reduce", Vec::new(), 4);
+    let reduce_p = json!({"ran": reduce_id});
+    let err = s.run_scoped(agent.clone(), &Call::command("cube.reduce", reduce_p.clone())).unwrap_err();
+    assert!(err.contains("reserved for the app"), "cube.reduce agent: {err}");
+    let err = forward(&mut s, plug_id, "cube.reduce", reduce_p).unwrap_err();
+    assert!(err.contains("reserved for the app"), "cube.reduce plugin: {err}");
+    assert!(s.trend_results.iter().any(|(k, ..)| *k == reduce_id), "the summary's entry must remain intact");
+
     // layer.addSql with "ran"
     let sql_p = json!({"sql": "SELECT 1", "ran": sql_id});
     let err = s.run_scoped(agent, &Call::command("layer.addSql", sql_p.clone())).unwrap_err();

@@ -269,6 +269,13 @@ fn made(rasters: Vec<Raster>) -> Result<(Vec<(String, RasterLayer)>, u64), Strin
     Ok((layers, bytes))
 }
 
+impl Summary {
+    /// Adds its layers, sharing their pixels, as its command does.
+    pub(crate) fn add(&self, s: &mut Session) -> CmdResult {
+        super::super::cube::add_output_layers(s, &self.0.layers, self.0.dates)
+    }
+}
+
 impl PartialEq for Summary {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -279,7 +286,8 @@ impl PartialEq for Summary {
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnderWay {
     pub id: u64,
-    /// The plugin command it is read for (`plugin:<plugin>/<command>`).
+    /// The plugin command it is read for (`plugin:<plugin>/<command>`), or the app's own command
+    /// (`cube.reduce`, `cube.trend`) for a summary asked for directly in the web app (#3883).
     pub command: String,
     /// The slices read, and how many there are: 0 for a summary read with callbacks until its
     /// cube's files are found (#3883).
@@ -321,6 +329,72 @@ pub(crate) fn left(
     defers(s, p).then(|| s.left_summary(command, p, start))
 }
 
+/// Whether `p` asks for a STAC collection's cube, by itself or through a catalogue's entry, and no
+/// layers.
+fn of_collection(p: &Value) -> bool {
+    let given = |p: &Value, k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    crate::cmd::cube_catalog::with_entry(p).is_ok_and(|p| given(&p, "collection") && !given(&p, "layers"))
+}
+
+/// `command` with `p` asked for directly where the app has no thread to wait on (the web app,
+/// #3883): a STAC collection's summary or trend, which can't be read while the call waits, is left
+/// to read with callbacks, prepared by `start`, and the call answers `{"pending": true, "summary":
+/// n}`. Once it lands the app adds its layers with `{"ran"}` ([`Session::cube_summaries_landed`]).
+/// `None` when it is read here.
+pub(crate) fn direct(
+    s: &mut Session,
+    command: &'static str,
+    p: &Value,
+    start: impl FnOnce(&mut Session) -> Result<Work, String>,
+) -> Option<CmdResult> {
+    (s.cubes_with_callbacks && of_collection(p)).then(|| s.start_direct_summary(command, p, start))
+}
+
+/// A summary asked for directly that has landed, in [`UrlWaits::direct_landed`]: its number,
+/// command, parameters, whose it is, and what it made.
+pub(crate) type DirectLanded = (u64, &'static str, Value, DirectOwner, Result<Summary, String>);
+
+/// Whose a summary asked for directly is, kept with it until its layers are added (#4510): the
+/// authority of the call that asked for it (none for a test's) and the map it was asked on.
+#[derive(Clone)]
+pub(crate) struct DirectOwner {
+    pub(crate) caller: Option<crate::policy::Continuation>,
+    pub(crate) map: u64,
+}
+
+impl DirectOwner {
+    /// Whether its layers may be added now: its caller's authority lasts (an Assistant not stopped,
+    /// a plugin not removed, the project not replaced) and its map is the one shown, which its
+    /// layers are added to. Else why not.
+    pub(crate) fn check(&self, s: &Session) -> Result<(), String> {
+        if let Some(c) = &self.caller {
+            s.check_continuation_accounts(c).map_err(|why| format!("its layers weren't added: {why}"))?;
+        }
+        if s.map().instance_id() != self.map {
+            return Err(
+                "its layers weren't added: another map is shown than the one it was asked for on; show that map and run it again".into()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A summary asked for directly in the web app that has landed ([`Session::cube_summaries_landed`]).
+#[derive(Debug)]
+pub struct CubeSummaryLanded {
+    /// The number its call answered (`{"pending": true, "summary": n}`).
+    pub id: u64,
+    /// `cube.reduce` or `cube.trend`.
+    pub command: &'static str,
+    /// The parameters it was asked with.
+    pub params: Value,
+    /// The number its command takes as `"ran"` to add its layers, or why there are none (its
+    /// error, or that it was cancelled).
+    pub ran: Result<u64, String>,
+    /// Whether it was cancelled.
+    pub cancelled: bool,
+}
+
 /// The cancelled read's error, which its command's call answers.
 fn cancelled(command: &str) -> String {
     format!("{command} was cancelled")
@@ -359,32 +433,7 @@ impl Session {
         let number = match known {
             Some(n) => n,
             None => {
-                // Those being read, those landed whose commands haven't run again, and this call's
-                // new ones: each counted once.
-                let waiting = self.url_waits.summaries.len() + self.url_waits.held_summaries() + self.call_summaries.len();
-                if waiting >= MAX_SUMMARIES {
-                    return Err(format!(
-                        "{MAX_SUMMARIES} data cube summaries are already being read for plugin commands; try again when they have come"
-                    ));
-                }
-                // In the browser, which can't tell how much memory there is: those read or landed and
-                // this one, each at the most its command can make, within its room for them.
-                if self.cubes_with_callbacks {
-                    let (room, most) = browser_room(command);
-                    // Those made, wherever they are kept (landed, or answering a command waiting to
-                    // run again), by what they hold; those still to make, at their command's most.
-                    let held = self.url_waits.summary_bytes.load(Ordering::Relaxed)
-                        + self.url_waits.summaries.iter().filter(|r| !r.made()).map(|r| browser_room(r.command).1).sum::<u64>()
-                        + self.call_summaries.iter().map(|l| browser_room(l.command).1).sum::<u64>();
-                    if held.saturating_add(most) > room {
-                        let mb = |b: u64| b.div_ceil(1 << 20);
-                        return Err(format!(
-                            "{command}: with the data cube summaries plugin commands have read or are reading, which are held until their commands run again, this one could hold up to about {} MB, more than the {} MB the web app keeps for them: run the plugin commands waiting for their summaries first (their layers are then added), or try again once the reads under way have come",
-                            mb(held.saturating_add(most)),
-                            mb(room)
-                        ));
-                    }
-                }
+                self.summary_room(command, false)?;
                 let work = start(self)?;
                 // What those still being read will hold, with this one: those made or landed are
                 // counted in what the app holds already.
@@ -413,6 +462,115 @@ impl Session {
             asked_now.push((number, asked));
         }
         Ok(json!({"pending": true}))
+    }
+
+    /// The room for one more summary of `command`, read or landed: past [`MAX_SUMMARIES`], or in
+    /// the browser past its room for their layers ([`BROWSER_SUMMARY_BYTES`]), an error.
+    fn summary_room(&self, command: &'static str, direct: bool) -> Result<(), String> {
+        // Those being read, those landed whose commands haven't run again, and this call's new
+        // ones: each counted once.
+        // Those asked for directly count until they are added or let go: landed, or kept to add.
+        let direct_landed = self.url_waits.direct_landed.len()
+            + self.trend_results.iter().filter(|(.., k)| matches!(k, super::super::cube::Kept::Made(..))).count();
+        let waiting = self.url_waits.summaries.len() + self.url_waits.held_summaries() + self.call_summaries.len() + direct_landed;
+        if waiting >= MAX_SUMMARIES {
+            return Err(if direct {
+                format!("{MAX_SUMMARIES} data cube summaries are already being read; try again when they have come")
+            } else {
+                format!("{MAX_SUMMARIES} data cube summaries are already being read for plugin commands; try again when they have come")
+            });
+        }
+        // In the browser, which can't tell how much memory there is: those read or landed and this
+        // one, each at the most its command can make, within its room for them.
+        if self.cubes_with_callbacks {
+            let (room, most) = browser_room(command);
+            // Those made, wherever they are kept (landed, or answering a command waiting to run
+            // again), by what they hold; those still to make, at their command's most.
+            let held = self.url_waits.summary_bytes.load(Ordering::Relaxed)
+                + self.url_waits.summaries.iter().filter(|r| !r.made()).map(|r| browser_room(r.command).1).sum::<u64>()
+                + self.call_summaries.iter().map(|l| browser_room(l.command).1).sum::<u64>();
+            if held.saturating_add(most) > room {
+                let mb = |b: u64| b.div_ceil(1 << 20);
+                return Err(if direct {
+                    format!(
+                        "{command}: with the data cube summaries being read or waiting for plugin commands, this one could hold up to about {} MB, more than the {} MB the web app keeps for them: try again once the reads under way have come, or run the plugin commands waiting for their summaries first",
+                        mb(held.saturating_add(most)),
+                        mb(room)
+                    )
+                } else {
+                    format!(
+                        "{command}: with the data cube summaries plugin commands have read or are reading, which are held until their commands run again, this one could hold up to about {} MB, more than the {} MB the web app keeps for them: run the plugin commands waiting for their summaries first (their layers are then added), or try again once the reads under way have come",
+                        mb(held.saturating_add(most)),
+                        mb(room)
+                    )
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// [`direct`]: `command` with `p` read with callbacks, once those before it have been.
+    fn start_direct_summary(
+        &mut self,
+        command: &'static str,
+        p: &Value,
+        start: impl FnOnce(&mut Session) -> Result<Work, String>,
+    ) -> CmdResult {
+        self.summary_room(command, true)?;
+        // Its layers are added only while the call's authority lasts (an Assistant stopped, a
+        // plugin removed or the project replaced since adds nothing): an authority that can't be
+        // captured starts nothing, as for the app's other late work (#4510).
+        let owner = DirectOwner { caller: Some(self.continuation()?), map: self.map().instance_id() };
+        let work = start(self)?;
+        self.next_request += 1;
+        let n = self.next_request;
+        let (still, capture) = (cache::current_still(), rustgis_data::diagnostics::Capture::current());
+        let mut params = p.clone();
+        if let Some(o) = params.as_object_mut() {
+            o.remove("ran");
+        }
+        self.url_waits.direct.push((n, params, owner));
+        self.url_waits.read_summary(Left { n, command, work, still, capture }, command);
+        // It changed nothing yet: no Undo step, as a download left to the app takes none.
+        self.request_only = true;
+        Ok(json!({"pending": true, "summary": n}))
+    }
+
+    /// What building the summaries' cubes has said since, said: a warning or a notice each.
+    pub(crate) fn summaries_said(&mut self) {
+        for (text, warning) in self.url_waits.summaries_in() {
+            if warning {
+                self.warn(text);
+            } else {
+                self.notify(text, false);
+            }
+        }
+    }
+
+    /// The summaries asked for directly in the web app that have landed (#3883), for the app to add
+    /// each with its command and `"ran"` (a step of Undo, as any command's), or to say why it
+    /// can't. Their cubes' notices are said here, as they land.
+    /// Each one this returns is kept until it is added (or the next call, which lets go of those an
+    /// earlier call returned and nobody added). One whose caller's authority has ended since it was
+    /// asked for (an Assistant stopped, a plugin removed, the project replaced) is let go, its
+    /// error saying why.
+    pub fn cube_summaries_landed(&mut self) -> Vec<CubeSummaryLanded> {
+        self.summaries_said();
+        // Those an earlier call returned are added by now, or never will be.
+        self.trend_results.retain(|(.., kept)| !matches!(kept, super::super::cube::Kept::Made(..)));
+        std::mem::take(&mut self.url_waits.direct_landed)
+            .into_iter()
+            .map(|(id, command, params, owner, out)| {
+                let cancelled = matches!(&out, Err(e) if *e == cancelled(command));
+                let out = match owner.check(self) {
+                    // Said by the app with the command's name.
+                    Err(why) if out.is_ok() => Err(why),
+                    _ => out,
+                };
+                let ran = out.map(|summary| super::super::cube::keep_made(self, command, summary, owner));
+                CubeSummaryLanded { id, command, params, ran, cancelled }
+            })
+            .collect()
     }
 
     /// The summaries plugin commands left to read off the frame, under way.
@@ -456,6 +614,34 @@ impl Session {
             Left { n, command: "cube.reduce", work, still: None, capture: rustgis_data::diagnostics::Capture::current() },
             owner,
         );
+        n
+    }
+}
+
+impl Session {
+    /// Tests in other crates: `command` with `params` as if asked for directly in the web app
+    /// (#3883), its read on a thread: given `made`, it ends with it at once (rasters of 4 dates,
+    /// or an error); with none, it reads until it is cancelled (one of its 4 slices read). The
+    /// number its call would answer. Only in a test build.
+    #[cfg(any(test, all(feature = "testing", debug_assertions)))]
+    #[doc(hidden)]
+    pub fn start_test_direct_summary(&mut self, command: &'static str, params: Value, made: Option<Result<Vec<Raster>, String>>) -> u64 {
+        let work = Work::new(4, 4, 0, move |cancel: &AtomicBool, done: &AtomicUsize| {
+            done.store(1, Ordering::Relaxed);
+            if let Some(made) = made {
+                return made;
+            }
+            while !cancel.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: a read that lasts until it is cancelled
+            }
+            Ok(Vec::new())
+        });
+        self.next_request += 1;
+        let n = self.next_request;
+        let owner = DirectOwner { caller: None, map: self.map().instance_id() };
+        self.url_waits.direct.push((n, params, owner));
+        self.url_waits
+            .read_summary(Left { n, command, work, still: None, capture: rustgis_data::diagnostics::Capture::current() }, command);
         n
     }
 }
@@ -610,6 +796,12 @@ impl super::fetch::UrlWaits {
             };
             // Cancelled after its thread had finished, it is cancelled all the same.
             let out = if r.stop.is_stopped() { Err(cancelled(r.command)) } else { out };
+            // Asked for directly (the web app's, #3883): left for the app to add.
+            if let Some(at) = self.direct.iter().position(|(n, ..)| *n == r.n) {
+                let (n, params, owner) = self.direct.remove(at);
+                self.direct_landed.push((n, r.command, params, owner, out.map(|held| Summary(Arc::new(held)))));
+                continue;
+            }
             match out {
                 Ok(held) => {
                     self.land(r.n, Ok(json!({})), super::fetch::Added::of_summary(Summary(Arc::new(held))));
@@ -647,10 +839,28 @@ impl super::fetch::UrlWaits {
 
     /// Stops the summaries being read that `kept` doesn't have: a failed command's, as its waits
     /// go back to `kept`, from before it.
-    pub(crate) fn stop_summaries_beside(&self, kept: &Self) {
-        for r in self.summaries.iter().filter(|r| !kept.summarising(r.n)) {
+    /// A run with callbacks stopped while its read is under way goes on in `kept`'s `draining`,
+    /// keeping its turn until that read answers ([`UrlWaits::start_next_summary`]), as do those
+    /// draining already: a retry of the command never reads beside it (#4510). How many of those
+    /// stopped were asked for directly (no plugin command's call answers for them), to be said.
+    pub(crate) fn stop_summaries_beside(&self, kept: &mut Self) -> usize {
+        let stopped: Vec<&Reading> = self.summaries.iter().filter(|r| !kept.summarising(r.n)).collect();
+        for r in &stopped {
             r.stop.cancel();
         }
+        let under_way = stopped.into_iter().chain(&self.draining).filter(|r| r.under_way_with_callbacks());
+        for r in under_way {
+            if !kept.draining.iter().any(|d| d.n == r.n) {
+                kept.draining.push(r.clone());
+            }
+        }
+        self.direct.iter().filter(|(n, ..)| !kept.direct.iter().any(|(m, ..)| m == n)).count()
+    }
+
+    /// Tests: how many runs with callbacks have a read under way, being read or draining.
+    #[cfg(test)]
+    pub(crate) fn under_way_with_callbacks(&self) -> usize {
+        self.summaries.iter().chain(&self.draining).filter(|r| r.under_way_with_callbacks()).count()
     }
 
     /// Tests: how many summaries being read have answered, not landed yet.
@@ -667,10 +877,12 @@ impl super::fetch::UrlWaits {
     /// Stops and forgets the summaries no command waits for any more (`wanted`).
     /// One run with callbacks whose read is under way keeps its turn until it answers
     /// ([`UrlWaits::start_next_summary`]), landing nothing.
+    /// Those asked for directly ([`UrlWaits::direct`]) are no command's, and are kept.
     pub(super) fn stop_summaries(&mut self, wanted: impl Fn(u64) -> bool) {
         let mut draining = Vec::new();
+        let direct: Vec<u64> = self.direct.iter().map(|(n, ..)| *n).collect();
         self.summaries.retain(|r| {
-            let keep = wanted(r.n);
+            let keep = wanted(r.n) || direct.contains(&r.n);
             if !keep {
                 r.stop.cancel();
                 if r.under_way_with_callbacks() {

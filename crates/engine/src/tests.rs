@@ -86,6 +86,9 @@ mod cube_rgb;
 #[path = "tests/cube_strips.rs"]
 mod cube_strips;
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/cube_web.rs"]
+mod cube_web;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/plugin_summaries.rs"]
 mod plugin_summaries;
 
@@ -42779,6 +42782,16 @@ fn output_names_over_their_limit_are_refused() {
 /// and range (empty for a whole file).
 #[cfg(not(target_arch = "wasm32"))]
 fn serve_ranged_files(files: Vec<(String, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+    serve_ranged_files_with(files, std::sync::Arc::new(|_: &str| {}))
+}
+
+/// [`serve_ranged_files`], `before` called with each request's path before it is answered (on
+/// the request's own thread), so a test can hold one.
+#[cfg(not(target_arch = "wasm32"))]
+fn serve_ranged_files_with(
+    files: Vec<(String, Vec<u8>)>,
+    before: std::sync::Arc<dyn Fn(&str) + Send + Sync>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -42788,7 +42801,7 @@ fn serve_ranged_files(files: Vec<(String, Vec<u8>)>) -> (String, std::sync::Arc<
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { continue };
-            let (files, log) = (files.clone(), log.clone());
+            let (files, log, before) = (files.clone(), log.clone(), before.clone());
             std::thread::spawn(move || {
                 // The request's whole head (to its blank line, at most 16 KB), however it arrives.
                 let (mut head, mut buf) = (Vec::new(), [0u8; 4096]);
@@ -42802,7 +42815,11 @@ fn serve_ranged_files(files: Vec<(String, Vec<u8>)>) -> (String, std::sync::Arc<
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let range = req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(|r| r.trim().to_string()));
                 log.lock().unwrap().push((path.clone(), range.clone().unwrap_or_default()));
-                let Some((_, body)) = files.iter().find(|(p, _)| *p == path) else {
+                before(&path);
+                // A path not listed is looked for without its query (`/v1/search?…`).
+                let bare = path.split('?').next().unwrap_or_default();
+                let found = files.iter().find(|(p, _)| *p == path).or_else(|| files.iter().find(|(p, _)| p == bare));
+                let Some((_, body)) = found else {
                     let missing = if files.iter().any(|(p, _)| p == "/!403") { "403 Forbidden" } else { "404 Not Found" };
                     let _ = write!(s, "HTTP/1.1 {missing}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     return;

@@ -918,7 +918,7 @@ struct PutAside {
     style_view: Option<(rustgis_map::TileLayer, Camera, u64)>,
     #[cfg(not(target_arch = "wasm32"))]
     sql_results: Vec<(u64, String, Option<String>, rustgis_data::source::duckdb::Output)>,
-    trend_results: Vec<(u64, Vec<rustgis_data::raster::Raster>, usize)>,
+    trend_results: Vec<(u64, &'static str, cmd::cube::Kept)>,
     raster_results: Vec<(u64, cmd::workflows::Made)>,
     raster_runs: Vec<(u64, policy::Continuation)>,
     edit_counts: std::collections::HashMap<u32, cmd::design::EditCounts>,
@@ -1385,9 +1385,10 @@ pub struct Session {
     /// the id, the query and database (label) they came from, and the result.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sql_results: Vec<(u64, String, Option<String>, rustgis_data::source::duckdb::Output)>,
-    /// Trends the app worked out on a thread, waiting for `cube.trend {"ran"}`: the id, the
-    /// layers and how many dates (see [`cmd::cube::land`]).
-    pub(crate) trend_results: Vec<(u64, Vec<rustgis_data::raster::Raster>, usize)>,
+    /// Trends and summaries the app worked out off the frame, waiting for `cube.trend {"ran"}` or
+    /// `cube.reduce {"ran"}`: the id, the command, the layers and how many dates (see
+    /// [`cmd::cube::land_for`]).
+    pub(crate) trend_results: Vec<(u64, &'static str, cmd::cube::Kept)>,
     /// Rasters the app made on a thread for an Analysis workflow, waiting for its command with
     /// `{"ran"}` (see [`cmd::workflows::raster_land`]).
     pub(crate) raster_results: Vec<(u64, cmd::workflows::Made)>,
@@ -2984,7 +2985,7 @@ impl Session {
         self.quiet_failure = false;
         // Requests a failed command left for the front end go with its other changes.
         let requests = self.url_request_checkpoint();
-        let retry_state = (self.plugin_retries.clone(), self.url_waits.clone());
+        let mut retry_state = (self.plugin_retries.clone(), self.url_waits.clone());
         let file_outputs: Vec<_> = self.file_outputs.iter().map(|file| file.id).collect();
         let said = self.notices_given;
         // The reliefs waiting to land, and those said as they landed: its own account, added to
@@ -3168,8 +3169,18 @@ impl Session {
         if res.is_err() {
             self.restore_url_request_checkpoint(requests);
             // The summaries it started stop: those before it are kept, and nothing waits for the others.
-            self.url_waits.stop_summaries_beside(&retry_state.1);
+            let stopped = self.url_waits.stop_summaries_beside(&mut retry_state.1);
             (self.plugin_retries, self.url_waits) = retry_state;
+            // Those asked for directly answered pending: their status rows go, and this says why.
+            match stopped {
+                0 => {}
+                1 => self
+                    .notify("1 data cube summary asked for by the command was stopped as the command failed, so it adds no layers", true),
+                n => self.notify(
+                    format!("{n} data cube summaries asked for by the command were stopped as the command failed, so they add no layers"),
+                    true,
+                ),
+            }
             // Keep only still-present old identities: drained bytes and terminal refusals stay consumed.
             let (kept, mut dropped): (Vec<_>, Vec<_>) =
                 std::mem::take(&mut self.file_outputs).into_iter().partition(|file| file_outputs.contains(&file.id));

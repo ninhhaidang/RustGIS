@@ -232,7 +232,11 @@ and band, such as INPE's [Brazil Data Cube](https://data.inpe.br/bdc/) or Sentin
   layers can draw in the web app when their servers allow browser requests (CORS).
 - **Its trend:** the same search, given to Trend Analysis (`cube.trend` with `collection`,
   `asset`, `bbox`, `start` and `end`), reads the values over the area and works out each cell's
-  trend: see [Trend analysis](analysis.md#trend-analysis).
+  trend: see [Trend analysis](analysis.md#trend-analysis). A summary over time (`cube.reduce`)
+  takes it too. Both run in the web app: the dates are read in the browser, with progress and
+  Cancel in the status bar, and the layers are added once read. There, items whose files need
+  signed addresses are refused, as on the desktop, and a public bucket's region isn't probed (an
+  `s3://` file is read at the region its address names, else at AWS's global endpoint).
 
 ```sh
 rustgis-cli run --cmd 'stac.addCube={"url":"https://data.inpe.br/bdc/stac/v1","collection":"S2-16D-2","asset":"NDVI","bbox":[-55.9,-12.6,-55.5,-12.35],"start":"2024-08-01","end":"2025-06-30","range":[0,0.9]}' --cmd 'time.export={"path":"ndvi.gif"}'
@@ -251,9 +255,9 @@ resolution, source and licence, with a link to the provider's page, and two butt
 - **Add to Time Slider** (desktop) adds it as `cube.open` does (below): a STAC cube where the map
   is, a Zarr cube whole. It is added over the period typed in **From** and **To**, or its last
   full calendar year when both are empty.
-- **Trend Analysis…** (desktop) opens Trend Analysis on it, with the period typed: a STAC cube is
-  read where the map is, a Zarr cube whole, and **Use layers instead** goes back to the map's
-  layers. A trend over a cube needs its period.
+- **Trend Analysis…** opens Trend Analysis on it, with the period typed: a STAC cube is read where
+  the map is, a Zarr cube whole (on the desktop; the web app works out a STAC cube's), and **Use
+  layers instead** goes back to the map's layers. A trend over a cube needs its period.
 
 The list is kept up to date between releases with the app's other assets, so a cube can be added,
 or an address fixed, without a new version: the app reads it the first time the pane opens, and

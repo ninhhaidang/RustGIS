@@ -783,9 +783,10 @@ fn source_open_status(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
 }
 
-/// The data cubes' summaries plugin commands left to read off the frame (#3183), each naming its
-/// command, with its progress and Cancel: the command runs again once its summary has landed, or
-/// says it was cancelled. In the browser they are read with callbacks, the bar moving as they come.
+/// The data cubes' summaries plugin commands left to read off the frame (#3183), and those asked
+/// for directly in the web app (#3883), each naming its command, with its progress and Cancel: the
+/// command runs again (or its layers are added) once its summary has landed, or says it was
+/// cancelled. In the browser they are read with callbacks, the bar moving as they come.
 fn summaries_status(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let under_way = app.session.plugin_summaries();
     if under_way.is_empty() {
@@ -799,8 +800,6 @@ fn summaries_status(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         if size.cancel_first(ui, !summary.cancelled) {
             cancel = Some(summary.id);
         }
-        let reading = crate::i18n::fmt("Reading for {command}…", &[("command", &crate::pluginstart::title(app, &summary.command))]);
-        ui.label(egui::RichText::new(reading).size(size.text).color(t.text_dim));
         // A summary read with callbacks knows its steps once its cube's files are found: until
         // then only the spinner shows it is running.
         if summary.total > 0 {
@@ -809,6 +808,16 @@ fn summaries_status(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         if size.cancel_last(ui, !summary.cancelled) {
             cancel = Some(summary.id);
         }
+        // Its words last, cut short where the bar has no room for them, so its progress and
+        // Cancel always show: a plugin command's, or one asked for directly in the web app
+        // (#3883), by its label.
+        let title = crate::pluginstart::title(app, &summary.command);
+        let reading = if rustgis_engine::plugins::split_id(&summary.command).is_some() {
+            crate::i18n::fmt("Reading for {command}…", &[("command", &title)])
+        } else {
+            crate::i18n::fmt("{command}…", &[("command", &title)])
+        };
+        ui.add(egui::Label::new(egui::RichText::new(reading).size(size.text).color(t.text_dim)).truncate());
     }
     if let Some(id) = cancel {
         app.session.cancel_plugin_summary(id);

@@ -27,7 +27,7 @@ fn red(k: usize, col: usize, row: usize) -> f32 {
 /// mask of twice the band's cells (4 × 4, read onto it by nearest neighbour: 0.75), the third
 /// only in the two east columns, no-data elsewhere (0.25). A fourth item, the earliest, has no
 /// mask and is left out. The cells no date has clear (two north rows, columns 4 and 5) are empty.
-fn collection() -> (String, String) {
+pub(super) fn collection() -> (String, String) {
     let band = |k: usize| cog((0..64).map(|c| red(k, c % 8, c / 8)).collect(), 8, None);
     let masks = [
         cog((0..64).map(|c| if c % 8 < 4 { 4.0 } else { 9.0 }).collect(), 8, Some(0.0)),
@@ -633,7 +633,7 @@ fn run_with_callbacks<R: Send + 'static>(
 }
 
 /// Whether two runs' outputs are the same, bit for bit (NaN for no value).
-fn same_outputs(a: &[rustgis_data::raster::Raster], b: &[rustgis_data::raster::Raster], what: &str) {
+pub(super) fn same_outputs(a: &[rustgis_data::raster::Raster], b: &[rustgis_data::raster::Raster], what: &str) {
     assert_eq!(a.len(), b.len(), "{what}: outputs");
     for (x, y) in a.iter().zip(b) {
         assert_eq!((&x.name, x.width, x.height, x.bands.len()), (&y.name, y.width, y.height, y.bands.len()), "{what}");

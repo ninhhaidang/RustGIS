@@ -905,6 +905,14 @@ pub(crate) struct UrlWaits {
     /// What building the summaries' cubes said, put here as each cube is built, said by the
     /// session once each whatever becomes of the summary ([`super::summary`], #4465).
     pub(crate) build_said: super::super::cube::Said,
+    /// Summaries asked for directly in the web app (#3883), not by a plugin command: their numbers,
+    /// parameters and the authority of the call that asked (none outside a command). No command
+    /// waits for them; the app adds each once it lands, while that authority lasts
+    /// ([`Session::cube_summaries_landed`]).
+    pub(super) direct: Vec<(u64, Value, super::summary::DirectOwner)>,
+    /// Those of [`UrlWaits::direct`] that have landed, for the app to add: their numbers, commands,
+    /// parameters, callers' authority and what they made.
+    pub(super) direct_landed: Vec<super::summary::DirectLanded>,
 }
 
 /// What adding a landed download added, to tell when its command runs again whether it is still
@@ -1553,13 +1561,7 @@ impl Session {
     /// by then are given up (a test passes a later time instead of backdating the waits).
     fn poll_plugin_retries_at(&mut self, now: Instant) -> Vec<(String, CmdResult)> {
         self.url_waits.documents_in();
-        for (text, warning) in self.url_waits.summaries_in() {
-            if warning {
-                self.warn(text);
-            } else {
-                self.notify(text, false);
-            }
-        }
+        self.summaries_said();
         if self.plugin_retries.is_empty() {
             self.url_waits.prune_views();
             return Vec::new();

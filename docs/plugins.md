@@ -803,7 +803,10 @@ summary starts. The summaries read or landed are also held together to 512 MB,
 each counted at the most its command can make (a trend's four outputs at its cap count for about
 254 MB, a summary's for 61 MB): a call that would take them past it is refused, saying to run the
 plugin commands waiting for their summaries first, which adds their layers and lets them go. A project opened meanwhile stops the reads of the one before. A cube of layers, bands or a Zarr store is read in the call, as before, and
-`rustgis-cli`, a script or a task waits for the read.
+`rustgis-cli`, a script or a task waits for the read. In the web app a call made directly (Command
+Search, a script, the assistant) answers `{"pending": true, "summary": n}` instead and its layers
+are added once read ([In the web app](user-guide/analysis.md#trend-analysis)); those reads take
+their turns with the plugins' and count toward the same limits of 4 and 512 MB.
 
 While a command waits the window answers, so the user can work and the project can change. The
 status bar says the command is running, and asking for it again with the same parameters does

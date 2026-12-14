@@ -296,6 +296,9 @@ pub struct TrendForm {
     pub dates: String,
     #[cfg(not(target_arch = "wasm32"))]
     pub running: Option<Trending>,
+    /// A trend of a STAC collection the web app is reading (#3883): the number its call answered,
+    /// its progress and Cancel in the status bar, its result shown here once it lands.
+    pub web_summary: Option<u64>,
 }
 
 /// A trend running on a thread of its own: Cancel, the work done, and the result.
@@ -421,6 +424,30 @@ fn show(app: &mut RustGisApp, r: Result<Value, String>) {
         }
     }
     app.map.invalidate();
+}
+
+/// What `cube.trend` answered when Trend Analysis ran it: a STAC collection's in the web app is
+/// pending (#3883), shown as running until it lands ([`trend_landed`]); anything else at once.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), expect(dead_code, reason = "the desktop runs a trend on a thread"))]
+pub(crate) fn trend_started(app: &mut RustGisApp, r: Result<Value, String>) {
+    match &r {
+        Ok(v) if v["pending"] == true && v["summary"].is_u64() => {
+            app.workflow.trend.web_summary = v["summary"].as_u64();
+            app.workflow.error = None;
+            app.workflow.result = None;
+        }
+        _ => show(app, r),
+    }
+}
+
+/// A trend Trend Analysis started in the web app has landed: what adding it answered, or `None`
+/// when it was cancelled. A failure or a Cancel is said already, so it is only shown in the
+/// section, while it is open.
+pub(crate) fn trend_landed(app: &mut RustGisApp, r: Option<Result<Value, String>>) {
+    match r {
+        Some(r) if app.workflow.section == "trend" => show(app, r),
+        _ => app.map.invalidate(),
+    }
 }
 
 /// A background workflow changes only its own section's output. Its applied data redraws the
@@ -1854,6 +1881,16 @@ fn trend(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
     if trend_running(app, ui) {
         return;
     }
+    // A collection's trend the web app is reading (#3883): its progress and Cancel are the status
+    // bar's, and its result comes here once it lands.
+    if app.workflow.trend.web_summary.is_some_and(|n| app.session.plugin_summaries().iter().any(|r| r.id == n)) {
+        heading(ui, "Trend over a series of rasters");
+        ui.horizontal_wrapped(|ui| {
+            ui.spinner();
+            ui.label(tl!("Reading the collection's dates: the status bar shows the progress and Cancel."));
+        });
+        return;
+    }
     heading(ui, "Trend over a series of rasters");
     let f = &mut app.workflow.trend;
     if f.test.is_empty() {
@@ -2043,9 +2080,13 @@ fn trend(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
     if !months.is_empty() {
         p["months"] = Value::Array(months);
     }
-    // The web app has no threads: the run is made here.
+    // The web app has no threads: the run is made here, or a STAC collection's read with
+    // callbacks, its layers added once it lands (#3883).
     #[cfg(target_arch = "wasm32")]
-    run(app, "cube.trend", p);
+    {
+        let r = app.run("cube.trend", p);
+        trend_started(app, r);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     match rustgis_engine::cmd::cube::trend_start(&mut app.session, &p) {
         Ok(job) => {

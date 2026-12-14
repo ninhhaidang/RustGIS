@@ -122,12 +122,14 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
                 if e.credit.is_empty() { e.license.clone() } else { crate::i18n::fmt("Credit: {credit}", &[("credit", &e.credit)]) };
             ui.label(egui::RichText::new(format!("{source} · {terms}")).small().color(t.text_dim));
             ui.horizontal_wrapped(|ui| {
-                // A cube is read on the desktop: the browser can't add one yet, nor work out a
-                // trend over a collection.
+                // A cube is added to the time slider on the desktop: the browser can't add one
+                // yet. It works out a STAC cube's trend (#3883), not a Zarr variable's.
                 let desktop = !cfg!(target_arch = "wasm32");
                 let why = tl!("The desktop app adds data cubes");
                 // A STAC cube is read where the map is; a Zarr variable whole.
                 let stac = matches!(e.source, Source::Stac { .. });
+                let trends = desktop || stac;
+                let trend_why = tl!("The desktop app works out a Zarr cube's trend");
                 let (add_tip, trend_tip) = if stac {
                     (
                         tl!("Adds the cube where the map is, following the time slider through its dates"),
@@ -148,9 +150,9 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
                     action = Some((false, (*e).clone()));
                 }
                 if ui
-                    .add_enabled(desktop, egui::Button::new(tl!("Trend Analysis…")))
+                    .add_enabled(trends, egui::Button::new(tl!("Trend Analysis…")))
                     .on_hover_text(trend_tip)
-                    .on_disabled_hover_text(why)
+                    .on_disabled_hover_text(trend_why)
                     .clicked()
                 {
                     action = Some((true, (*e).clone()));

@@ -26,10 +26,10 @@ use crate::{CmdResult, CommandSpec as C, Session};
 
 pub fn commands() -> Vec<C> {
     vec![C::new("cube.trend", "Trend Analysis", "Analyze › Workflows", trend_cmd).inputs(cube_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network).with(crate::policy::Effect::Files)).params(
-        r#"{"cube"?: an entry of cube.catalog (its STAC API, collection, band, cell size and cloud cap, or its Zarr store and variable) | "layers"?: [raster layers, a date each; one on another grid is resampled (nearest) onto the first's] | "layer"?: a Zarr layer (or "path" | "url", "variable", "index", "crs" as for zarr.reduce) or a raster of several bands, a date each (default: the active layer) | "collection": a STAC collection (desktop; read in place over an area, in pieces when large; with url, asset, bbox, maxCloud, cellSize and resampling below, and "start", "end"), "url"?: the collection's STAC API (as for stac.addCube), "asset"?: the collection's band, such as NDVI ("assets", several bands, is cube.reduce's: a trend refuses it), "mask"?: a collection's quality band (as for cube.reduce), "bbox"?: [w, s, e, n] | "view" (the collection's area), "maxCloud"?: a collection's cloud cover cap, "cellSize"?: a collection's cell size in the files' units (the overview level nearest it is read; a GeoTIFF in strips without one near it takes it with "resampling": "average"), "resampling"?: "nearest" (default: that overview's pixels as stored) | "average" (each cell the mean of the full images' pixels in it, which reads them), "band"?: 1-based (a stack's band), "dates"?: [dates] (a stack's or the bands' dates, in their order; default: read from the layers' names or files, or the bands' names), "start"?, "end"?: dates (a whole number from 1000 to 9999 is a year; an end given as a year or a month takes all of it), "months"?: [1–12] (one season across years), "test"?: "hamedRao" (default) | "yueWang" | "seasonal" | "original", "seasons"?: parts of a year for the seasonal test (default 12), "alpha"?: 0.05 (above 0, below 0.5), "minValid"?: dates a cell needs (default: half of them, at least 4; the seasonal test also needs 4 in seasons of two or more), "per"?: "year" (default) | "decade", "name"?: text, "ran"?: (internal: a trend the app has worked out), "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → four raster layers: Sen's slope, the test's Z and p-value, and the slope where p < alpha"#,
+        r#"{"cube"?: an entry of cube.catalog (its STAC API, collection, band, cell size and cloud cap, or its Zarr store and variable) | "layers"?: [raster layers, a date each; one on another grid is resampled (nearest) onto the first's] | "layer"?: a Zarr layer (or "path" | "url", "variable", "index", "crs" as for zarr.reduce) or a raster of several bands, a date each (default: the active layer) | "collection": a STAC collection (read in place over an area, in pieces when large; with url, asset, bbox, maxCloud, cellSize and resampling below, and "start", "end"; in the web app the call answers {"pending": true, "summary": n} and the layers are added once read, with progress and Cancel in the status bar; there, items whose files need signed addresses are refused and a public bucket's region is the one its address names, never probed), "url"?: the collection's STAC API (as for stac.addCube), "asset"?: the collection's band, such as NDVI ("assets", several bands, is cube.reduce's: a trend refuses it), "mask"?: a collection's quality band (as for cube.reduce), "bbox"?: [w, s, e, n] | "view" (the collection's area), "maxCloud"?: a collection's cloud cover cap, "cellSize"?: a collection's cell size in the files' units (the overview level nearest it is read; a GeoTIFF in strips without one near it takes it with "resampling": "average"), "resampling"?: "nearest" (default: that overview's pixels as stored) | "average" (each cell the mean of the full images' pixels in it, which reads them), "band"?: 1-based (a stack's band), "dates"?: [dates] (a stack's or the bands' dates, in their order; default: read from the layers' names or files, or the bands' names), "start"?, "end"?: dates (a whole number from 1000 to 9999 is a year; an end given as a year or a month takes all of it), "months"?: [1–12] (one season across years), "test"?: "hamedRao" (default) | "yueWang" | "seasonal" | "original", "seasons"?: parts of a year for the seasonal test (default 12), "alpha"?: 0.05 (above 0, below 0.5), "minValid"?: dates a cell needs (default: half of them, at least 4; the seasonal test also needs 4 in seasons of two or more), "per"?: "year" (default) | "decade", "name"?: text, "ran"?: (internal: a trend the app has worked out), "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → four raster layers: Sen's slope, the test's Z and p-value, and the slope where p < alpha"#,
     ),
     C::new("cube.reduce", "Summarise a Data Cube over Time", "Analyze › Workflows", reduce_cmd).inputs(cube_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network).with(crate::policy::Effect::Files)).params(
-        r#"{"cube"?: an entry of cube.catalog (as for cube.trend) | "layers"?: [raster layers, a date each; one on another grid is resampled (nearest) onto the first's] | "layer"?: a Zarr layer or a raster of several bands, a date each (default: the active layer) | "path"?: a Zarr store's folder | "url"?: a Zarr store's address, or a STAC collection's API (as for stac.addCube) | "collection": a STAC collection (desktop; read in place over an area, in pieces when large; with url, asset, bbox, maxCloud, cellSize and resampling below, and "start", "end"), "variable"?, "index"?, "crs"?: a Zarr variable's (as for zarr.reduce), "asset"?: the collection's band, such as NDVI, "assets"?: [2–16 of the collection's bands, such as ["B04", "B03", "B02"]] (instead of asset, for mean, median, first or firstDate: one layer a group with a band for each, drawn as RGB when three (firstDate: one band, the date all of them were taken at); a cell goes in at a date only with a value in every band, and median takes each cell's bands from one date, the one whose bands' sum is the middle (the lower of two); items without all of them are left out), "mask"?: {"asset": the items' quality band, such as SCL, Fmask, qa_pixel or CMASK, and one of "keep": [classes] | "drop": [classes] | "bits": {"set"?: [bits on], "unset"?: [bits off]} (bits 0–63)} (a collection's: a cell is taken at a date only where the same item's quality band lets it through, read onto the band's grid by nearest neighbour; items without it are left out), "bbox"?: [w, s, e, n] | "view" (the collection's area), "maxCloud"?: a collection's cloud cover cap, "cellSize"?: a collection's cell size in the files' units (the overview level nearest it is read; a GeoTIFF in strips without one near it takes it with "resampling": "average"), "resampling"?: "nearest" (default) | "average" (as for cube.trend), "band"?: 1-based (a stack's band), "dates"?: [dates] (a stack's or the bands' dates, in their order; default: read from the layers' names or files, or the bands' names), "stat": "mean"|"median"|"min"|"max"|"sum"|"std" (the population standard deviation, n)|"count"|"countAbove"|"first" (the value at the cell's first date with one, in "order": the best pixel)|"firstDate" (the date of the value first takes, as days since 1970-01-01, its legend the dates)|"mode" or "majority" (a categorical cube's most frequent class; the least of those tied)|"modeCount" (how many dates had the mode)|"variety" (how many classes)|"changes" (how many times the class changed from one valued date to the next)|"longestRun" (the class of the longest run of dates in one class; the least of those tied)|"longestRunLength" (how many dates that run lasted)|"frequency" (a layer for each class met: its count of dates)|"countIn" (how many dates in the classes given), "order"?: first's and firstDate's order of the dates: "clear" (the default with a mask: by the share of the area the mask lets through, the clearest first) | "date" (the default without one: the earliest first) | "-date" (the latest first), "above"?: number (countAbove's threshold), "classes"?: [whole numbers 0–255, at most 256] (countIn's classes), "by"?: "all" (default: one layer) | "year" (a layer for each calendar year) | "month" (a layer for each month of the year, across years), "start"?, "end"?: dates (as for cube.trend), "months"?: [1–12] (a season across years), "minValid"?: 0–1 (a cell with a smaller share of its group's dates is left empty; default 0), "name"?: text, "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → raster layers of the statistic, one for each group (frequency: one for each class of each group)"#,
+        r#"{"cube"?: an entry of cube.catalog (as for cube.trend) | "layers"?: [raster layers, a date each; one on another grid is resampled (nearest) onto the first's] | "layer"?: a Zarr layer or a raster of several bands, a date each (default: the active layer) | "path"?: a Zarr store's folder | "url"?: a Zarr store's address, or a STAC collection's API (as for stac.addCube) | "collection": a STAC collection (read in place over an area, in pieces when large; with url, asset, bbox, maxCloud, cellSize and resampling below, and "start", "end"; in the web app the call answers {"pending": true, "summary": n} and the layers are added once read, with progress and Cancel in the status bar; there, items whose files need signed addresses are refused and a public bucket's region is the one its address names, never probed), "variable"?, "index"?, "crs"?: a Zarr variable's (as for zarr.reduce), "asset"?: the collection's band, such as NDVI, "assets"?: [2–16 of the collection's bands, such as ["B04", "B03", "B02"]] (instead of asset, for mean, median, first or firstDate: one layer a group with a band for each, drawn as RGB when three (firstDate: one band, the date all of them were taken at); a cell goes in at a date only with a value in every band, and median takes each cell's bands from one date, the one whose bands' sum is the middle (the lower of two); items without all of them are left out), "mask"?: {"asset": the items' quality band, such as SCL, Fmask, qa_pixel or CMASK, and one of "keep": [classes] | "drop": [classes] | "bits": {"set"?: [bits on], "unset"?: [bits off]} (bits 0–63)} (a collection's: a cell is taken at a date only where the same item's quality band lets it through, read onto the band's grid by nearest neighbour; items without it are left out), "bbox"?: [w, s, e, n] | "view" (the collection's area), "maxCloud"?: a collection's cloud cover cap, "cellSize"?: a collection's cell size in the files' units (the overview level nearest it is read; a GeoTIFF in strips without one near it takes it with "resampling": "average"), "resampling"?: "nearest" (default) | "average" (as for cube.trend), "band"?: 1-based (a stack's band), "dates"?: [dates] (a stack's or the bands' dates, in their order; default: read from the layers' names or files, or the bands' names), "stat": "mean"|"median"|"min"|"max"|"sum"|"std" (the population standard deviation, n)|"count"|"countAbove"|"first" (the value at the cell's first date with one, in "order": the best pixel)|"firstDate" (the date of the value first takes, as days since 1970-01-01, its legend the dates)|"mode" or "majority" (a categorical cube's most frequent class; the least of those tied)|"modeCount" (how many dates had the mode)|"variety" (how many classes)|"changes" (how many times the class changed from one valued date to the next)|"longestRun" (the class of the longest run of dates in one class; the least of those tied)|"longestRunLength" (how many dates that run lasted)|"frequency" (a layer for each class met: its count of dates)|"countIn" (how many dates in the classes given), "order"?: first's and firstDate's order of the dates: "clear" (the default with a mask: by the share of the area the mask lets through, the clearest first) | "date" (the default without one: the earliest first) | "-date" (the latest first), "above"?: number (countAbove's threshold), "classes"?: [whole numbers 0–255, at most 256] (countIn's classes), "by"?: "all" (default: one layer) | "year" (a layer for each calendar year) | "month" (a layer for each month of the year, across years), "start"?, "end"?: dates (as for cube.trend), "months"?: [1–12] (a season across years), "minValid"?: 0–1 (a cell with a smaller share of its group's dates is left empty; default 0), "name"?: text, "ran"?: (internal: a summary the app has worked out), "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → raster layers of the statistic, one for each group (frequency: one for each class of each group)"#,
     )]
 }
 
@@ -1550,15 +1550,74 @@ pub(crate) fn same_grid(a: &rustgis_data::raster::GeoTransform, b: &rustgis_data
 }
 
 /// Keeps a trend worked out elsewhere (its layers and how many dates) in this session, for
-/// `cube.trend` with `"ran"`: the id returned. The last two are kept (each is four full rasters),
-/// and another project opened doesn't see them.
+/// `cube.trend` with `"ran"`: the id returned ([`land_for`]).
 pub fn land(s: &mut Session, rasters: Vec<Raster>, dates: usize) -> u64 {
+    land_for(s, "cube.trend", rasters, dates)
+}
+
+/// Keeps what `command` (`cube.trend` or `cube.reduce`) worked out elsewhere (its layers and how
+/// many dates) in this session, for that command with `"ran"`: the id returned. Only that command
+/// takes it. The last two are kept (a trend's are four full rasters), and another project opened
+/// doesn't see them. Summaries the web app read ([`keep_made`]) aren't counted among them.
+pub fn land_for(s: &mut Session, command: &'static str, rasters: Vec<Raster>, dates: usize) -> u64 {
     s.next_pending = s.next_pending.wrapping_add(1);
-    if s.trend_results.len() >= 2 {
-        s.trend_results.remove(0);
+    let rasters_kept = s.trend_results.iter().filter(|(.., k)| matches!(k, Kept::Rasters(..))).count();
+    if rasters_kept >= 2
+        && let Some(at) = s.trend_results.iter().position(|(.., k)| matches!(k, Kept::Rasters(..)))
+    {
+        s.trend_results.remove(at);
     }
-    s.trend_results.push((s.next_pending, rasters, dates));
+    s.trend_results.push((s.next_pending, command, Kept::Rasters(rasters, dates)));
     s.next_pending
+}
+
+/// What `command` with `"ran"` adds: rasters worked out elsewhere and how many dates, or a summary
+/// read off the frame whose layers are made ([`plugins::summary`](super::plugins::summary)).
+pub(crate) enum Kept {
+    Rasters(Vec<Raster>, usize),
+    Made(super::plugins::summary::Summary, Box<super::plugins::summary::DirectOwner>),
+}
+
+/// Keeps a summary the web app read for `command` ([`Session::cube_summaries_landed`]), for that
+/// command with `"ran"`: the id returned, as [`land_for`] gives. Every one a poll returns is kept
+/// until it is added, or until the next poll lets go of those nobody added; none pushes out
+/// another.
+/// It keeps whose it is (`owner`), checked again when it is added.
+pub(crate) fn keep_made(
+    s: &mut Session,
+    command: &'static str,
+    made: super::plugins::summary::Summary,
+    owner: super::plugins::summary::DirectOwner,
+) -> u64 {
+    s.next_pending = s.next_pending.wrapping_add(1);
+    s.trend_results.push((s.next_pending, command, Kept::Made(made, Box::new(owner))));
+    s.next_pending
+}
+
+/// `command` with `"ran"` (`p`'s, not null): the layers the app worked out for it added, if they
+/// are still kept, never worked out again here, which would block. `None` without `"ran"`.
+fn ran_added(s: &mut Session, command: &str, p: &Value) -> Option<CmdResult> {
+    let ran = p.get("ran").filter(|v| !v.is_null())?;
+    let what = if command == "cube.trend" { "trend" } else { "summary" };
+    Some((|| {
+        if !s.policy_user() {
+            return Err(format!("internal {what} results are reserved for the app"));
+        }
+        let id = ran.as_u64().ok_or("ran is the number of a run the app worked out")?;
+        let at = s
+            .trend_results
+            .iter()
+            .position(|(k, c, ..)| *k == id && *c == command)
+            .ok_or_else(|| format!("that {what} is no longer kept: run it again"))?;
+        match s.trend_results.remove(at).2 {
+            Kept::Rasters(rasters, dates) => add_outputs(s, rasters, dates),
+            // Its caller's authority and its map checked again as it is added (#4510).
+            Kept::Made(made, owner) => {
+                owner.check(s).map_err(|why| format!("{command}: {why}"))?;
+                made.add(s)
+            }
+        }
+    })())
 }
 
 /// `cube.trend`: the trend computed here (blocking), or the one the app worked out (`ran`), and
@@ -1566,14 +1625,8 @@ pub fn land(s: &mut Session, rasters: Vec<Raster>, dates: usize) -> u64 {
 fn trend_cmd(s: &mut Session, p: &Value) -> CmdResult {
     // A run the app worked out: added if it is still kept (the last few are), never worked out
     // again here, which would block.
-    if let Some(ran) = p.get("ran").filter(|v| !v.is_null()) {
-        if !s.policy_user() {
-            return Err("internal trend results are reserved for the app".into());
-        }
-        let id = ran.as_u64().ok_or("ran is the number of a run the app worked out")?;
-        let at = s.trend_results.iter().position(|(k, ..)| *k == id).ok_or("that trend is no longer kept: run it again")?;
-        let (_, rasters, dates) = s.trend_results.remove(at);
-        return add_outputs(s, rasters, dates);
+    if let Some(added) = ran_added(s, "cube.trend", p) {
+        return added;
     }
     // A plugin's command the app runs reads a STAC collection off the frame (#3183), with the
     // panes' bound, as the Workflows pane's thread does.
@@ -1589,6 +1642,16 @@ fn trend_cmd(s: &mut Session, p: &Value) -> CmdResult {
         Ok(super::plugins::summary::Work::new(run.total(), run.dates(), run.output_bytes(), move |cancel, done| run.run(cancel, done)))
     }) {
         return left;
+    }
+    // Asked for directly in the web app, a collection's is read with callbacks, the call answering
+    // that it is pending (#3883).
+    if let Some(pending) = super::plugins::summary::direct(s, "cube.trend", p, |s| {
+        let asked = trend_asked(s, p)?;
+        Ok(super::plugins::summary::Work::with_callbacks(move |stop, progress, planned, done| {
+            asked.run_with_callbacks(stop, progress, planned, done)
+        }))
+    }) {
+        return pending;
     }
     // Worked out here, waited for with no Cancel: in the app (a script, the assistant) and Python a
     // run of seconds, not minutes; where only a shell waits on it (`rustgis-cli run`), the panes'
@@ -3323,6 +3386,11 @@ impl ReduceAsk {
 /// `cube.reduce`: the summary computed here (blocking), its progress told where only a shell waits
 /// on it (`rustgis-cli run`), its layers added, each kept in the project as a GeoTIFF.
 fn reduce_cmd(s: &mut Session, p: &Value) -> CmdResult {
+    // A summary the app worked out off the frame (the web app's, #3883): added if it is still
+    // kept, never worked out again here.
+    if let Some(added) = ran_added(s, "cube.reduce", p) {
+        return added;
+    }
     // A plugin's command the app runs reads a STAC collection off the frame (#3183).
     if let Some(left) = super::plugins::summary::left(s, "cube.reduce", p, |s| {
         // Where the app has no thread to wait on (the browser), run with callbacks once kept.
@@ -3336,6 +3404,16 @@ fn reduce_cmd(s: &mut Session, p: &Value) -> CmdResult {
         Ok(super::plugins::summary::Work::new(run.total(), run.dates(), run.output_bytes(), move |cancel, done| run.run(cancel, done)))
     }) {
         return left;
+    }
+    // Asked for directly in the web app, a collection's is read with callbacks, the call answering
+    // that it is pending (#3883).
+    if let Some(pending) = super::plugins::summary::direct(s, "cube.reduce", p, |s| {
+        let asked = reduce_asked(s, p)?;
+        Ok(super::plugins::summary::Work::with_callbacks(move |stop, progress, planned, done| {
+            asked.run_with_callbacks(stop, progress, planned, done)
+        }))
+    }) {
+        return pending;
     }
     let run = reduce_start(s, p)?;
     let rasters = run_here(s.long_runs, "cube.reduce", run.total(), |cancel, done| run.run(cancel, done))?;

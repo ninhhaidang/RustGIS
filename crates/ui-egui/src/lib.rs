@@ -36,6 +36,7 @@ mod copernicusui;
 mod crsexplorer;
 mod crspicker;
 mod cswui;
+mod cubeland;
 mod cubesui;
 mod detach;
 mod diagnosticlog;
@@ -1517,6 +1518,9 @@ pub struct UiState {
     pub plugin_dialog: plugindialog::State,
     /// Plugin commands the user asked for, waiting for the window to show they started.
     plugin_start: pluginstart::State,
+    /// A data cube summary the web app read is being added (#3883): its starting call is the
+    /// task's step, so adding it records none.
+    landing_summary: bool,
     /// The search box at the foot of the left pane.
     pub search: searchbox::State,
     /// The Data Sources pane's boxes, and the sources' generation last kept in the preferences.
@@ -1741,6 +1745,7 @@ impl Default for UiState {
             plugin_panel: Default::default(),
             plugin_dialog: Default::default(),
             plugin_start: Default::default(),
+            landing_summary: false,
             search: Default::default(),
             sources: Default::default(),
             sources_saved: 0,
@@ -4867,6 +4872,14 @@ impl RustGisApp {
         {
             return None;
         }
+        // A data cube's trend or summary reads the active layer only when nothing else names its
+        // data: a catalogue's entry (`cube`, which refuses a `layer` beside it when it runs again),
+        // layers, a STAC collection or a Zarr store (#4510).
+        if matches!(id, "cube.trend" | "cube.reduce")
+            && ["cube", "layers", "collection", "path", "url"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()))
+        {
+            return None;
+        }
         // An edit of a standalone table acts on the table, not the active layer: a step naming
         // both would be refused when it runs again.
         if id.starts_with("edit.") && params.get("table").is_some_and(|t| !t.is_null()) {
@@ -5058,11 +5071,19 @@ impl RustGisApp {
             self.session.notify(tl!("Shape conversion isn't recorded: its preview belongs to this session. Convert the polygon explicitly after reopening the project."), false);
             return;
         }
+        // A summary the web app read, added once it landed (#3883): the call that started it is
+        // the step (when it was made here), and a replay reads it again, so adding it records
+        // nothing and says nothing.
+        if self.ui.landing_summary && matches!(id, "cube.trend" | "cube.reduce") {
+            return;
+        }
         // Downloaded data is kept for this session only, and adding it uses it up: a task
         // couldn't add it again.
         // A result handed over by the app (`ran`: a summary worked out on a thread) is used up
         // the same way.
-        if id == "layer.addDownload" || (matches!(id, "layer.addZarr" | "cube.trend") && params.get("ran").is_some_and(|r| !r.is_null())) {
+        if id == "layer.addDownload"
+            || (matches!(id, "layer.addZarr" | "cube.trend" | "cube.reduce") && params.get("ran").is_some_and(|r| !r.is_null()))
+        {
             let text = crate::i18n::fmt(
                 "{command} isn't recorded: the downloaded data is kept for this session only, so a task couldn't add it again.",
                 &[("command", tl_raw!(spec.label))],
@@ -8736,6 +8757,8 @@ impl RustGisApp {
         // Plugin commands that waited for `host.fetch` answers (the browser) run again once
         // they are in; their errors are notices already.
         pluginstart::run_again(self, ctx);
+        // Data cube summaries asked for directly in the browser add their layers once read.
+        cubeland::land(self);
         // A raster read in place whose overview couldn't be read is read again once its wait is over.
         self.session.read_in_place_again();
         // Started just now, or by a command since the last frame.
@@ -10411,6 +10434,28 @@ mod record_tests {
         let layers: Vec<Option<&serde_json::Value>> =
             steps.iter().filter(|s| s.command == "map.terrain").map(|s| s.params.get("layer")).collect();
         assert_eq!(layers, [Some(&json!(dem.1)), None]);
+    }
+
+    /// A data cube's trend or summary records the active layer only when nothing else names its
+    /// data (#4510): a step naming a catalogue's entry and a layer would be refused when it runs
+    /// again, and one naming a collection, layers or a store doesn't read the layer.
+    #[test]
+    fn a_cube_step_names_the_active_layer_only_when_it_reads_it() {
+        let mut app = RustGisApp::with_sample();
+        let layer = app.session.map().layers.first().map(|l| l.id);
+        app.session.active_layer = layer;
+        for id in ["cube.reduce", "cube.trend"] {
+            for (params, names) in [
+                (json!({"cube": "bdc-mod13q1-ndvi", "bbox": "view", "start": "2024", "end": "2024"}), false),
+                (json!({"collection": "s2", "url": "https://example.org/v1"}), false),
+                (json!({"layers": ["a", "b"]}), false),
+                (json!({"path": "air.zarr", "variable": "t2m"}), false),
+                (json!({"stat": "mean"}), true),
+                (json!({"cube": null, "test": "original"}), true),
+            ] {
+                assert_eq!(app.layer_acted_on(id, &params).is_some(), names, "{id} {params}");
+            }
+        }
     }
 
     /// A STAC search records the active layer only when its search area is that layer's selection.
