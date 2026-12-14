@@ -71,6 +71,7 @@ mod inuse;
 mod keymap;
 mod labelfonts;
 mod labelpane;
+mod labelweights;
 mod layerchooser;
 mod layerprops;
 mod layoutview;
@@ -1337,6 +1338,8 @@ pub struct UiState {
     /// The keyboard shortcuts.
     pub keymap: keymap::Keymap,
     pub(crate) shortcut_editor: shortcutui::Editor,
+    /// Whether the Label Weights window is open.
+    pub(crate) label_weights: bool,
     /// Preserve unreadable saved shortcuts until the user explicitly resets them.
     pub(crate) shortcut_preferences_blocked: bool,
     /// The shortcut changes are too many to save: they apply only to this session.
@@ -1674,6 +1677,7 @@ impl Default for UiState {
             shortcuts: false,
             keymap: keymap::Keymap::default(),
             shortcut_editor: shortcutui::Editor::default(),
+            label_weights: false,
             shortcut_preferences_blocked: false,
             shortcut_preferences_full: false,
             tab_strip_rect: None,
@@ -4977,32 +4981,29 @@ impl RustGisApp {
             }
             finished = again;
             (id, &finished)
-        } else if id == "raster.reliefPreset" {
-            // A preset is named: a saved one lives in this app's preferences, and a built-in one
-            // may change between versions. The step holds the settings it applied (those given
-            // with it, as they are), so a replay elsewhere lights the layer the same.
+        } else if matches!(id, "raster.reliefPreset" | "labels.placement") {
+            // A relief preset is named: a saved one lives in this app's preferences, and a
+            // built-in one may change between versions. The step holds the settings it applied (those
+            // given with it, as they are), so a replay elsewhere lights the layer the same.
             let mut again = params.clone();
-            if params.get("settings").is_none_or(Value::is_null) {
+            if id == "raster.reliefPreset" && params.get("settings").is_none_or(Value::is_null) {
                 let name = params.get("preset").and_then(Value::as_str).unwrap_or_default();
                 let settings = rustgis_engine::cmd::relief_presets::settings_of(&self.session, name);
                 if let (Some(o), Some(settings)) = (again.as_object_mut(), settings) {
                     o.insert("settings".into(), Value::Object(settings));
                 }
             }
-            // The pane names the layer by its id, which another map's layer can have: the step
-            // names it by its name, unless another layer of the map shares that name (case aside).
-            // Then a name would replay on the first of them, so the id is kept and that is said,
-            // once a recording for each name (on another map the id may be another layer's).
-            let map = self.session.map();
-            let named = params.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).and_then(|id| map.layer(id));
-            let shared = named.filter(|l| map.layers.iter().filter(|o| o.name.eq_ignore_ascii_case(&l.name)).count() > 1);
-            match (named.map(|l| l.name.clone()), shared.is_some()) {
-                (Some(name), false) => {
+            // The Label Weights window names its layer by id, which another map's layer can have: the
+            // step names it by its name, unless another layer of the map shares that name (case aside).
+            // Then a name would replay on the first of them, so the id is kept and that is said, once a
+            // recording for each name (on another map the id may be another layer's).
+            match Self::layer_named_in(self.session.map(), params) {
+                Some((name, false)) => {
                     if let Some(o) = again.as_object_mut() {
                         o.insert("layer".into(), json!(name));
                     }
                 }
-                (Some(name), true) if !self.ws.recording_shared_said.contains(&name) => {
+                Some((name, true)) if !self.ws.recording_shared_said.contains(&name) => {
                     let text = crate::i18n::fmt(
                         "Two layers are named {name}: the step names this one by its number, which may be another layer's when it replays on another map. Rename one to tell them apart.",
                         &[("name", &name)],
@@ -5863,6 +5864,7 @@ impl RustGisApp {
             }
             "ui.shortcuts" => self.ui.shortcuts = true,
             "ui.customizeShortcuts" => self.ui.shortcut_editor.open = true,
+            "ui.labelWeights" => self.ui.label_weights = true,
             // Copy, cut and copy path also put their text on the system clipboard.
             "ui.copy" | "ui.cut" | "ui.copyPath" => {
                 let cmd = match id {
@@ -9267,6 +9269,7 @@ impl RustGisApp {
         #[cfg(not(target_arch = "wasm32"))]
         stacformula::dialog(self, &ctx);
         layerchooser::show(self, &ctx);
+        labelweights::show(self, &ctx);
         if !scriptwindow::owns_details(self, &ctx) {
             analysispane::script_details(self, &ctx);
         }

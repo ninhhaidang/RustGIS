@@ -848,6 +848,10 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   the layer, and a command sets it too (`labels.placement={"layer": "Hospitals", "obstacleWeight":
   5}`; a fraction is rounded and a number past 0 or 10 brought to it, with a notice; `0` or `null`
   turns it off).
+- **Label Weights** (Labeling pane › Position › **All weights…**): every weight of the map in one
+  window: the **Weight** of each class of each layer with labels on, and the obstacle weight of
+  each layer that can be an obstacle, listed as in the Layers pane. A weight changed there is the
+  same setting as in that layer's Labeling pane.
 - **Clearance** (Labeling pane › Position): the room, in points, a class's labels keep free of
   other labels (0 to 100, 2 to start with, the room every label kept before). Two labels keep
   both their clearances apart: a river's name with 10 keeps a town's with 2 at least 12 points
