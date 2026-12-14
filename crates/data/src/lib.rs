@@ -645,56 +645,62 @@ impl schemars::JsonSchema for Features {
 
 impl<'de> Deserialize<'de> for Features {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Features, D::Error> {
-        let rows = d.deserialize_seq(RowsVisitor)?;
-        let width = rows.iter().map(|row| row.attrs.len()).max().unwrap_or(0);
-        let padding = rows.iter().fold(0usize, |n, row| n.saturating_add(width - row.attrs.len()));
-        // One anomalously wide row can otherwise multiply a small saved layer into a huge
-        // dense table before project repair has a chance to report excess attributes.
-        const PADDING_FLOOR: usize = 64 << 20;
-        const PADDING_CEILING: usize = 512 << 20;
-        let bytes = padding.saturating_mul(size_of::<Value>());
-        if bytes > PADDING_FLOOR && bytes > memory::planned(PADDING_FLOOR, PADDING_CEILING, 1) {
-            return Err(serde::de::Error::custom(
-                "row widths would add too much attribute padding: repair the layer's extra attributes before opening it",
-            ));
-        }
-        // Made columns a part at a time, stopping between parts once the run was cancelled.
-        let mut features = Features::default();
-        let mut rows = rows.into_iter();
-        loop {
-            let part: Vec<Feature> = rows.by_ref().take(columns::PART).collect();
-            if part.is_empty() {
-                break;
-            }
-            features.try_extend_read(part, width).map_err(|_| serde::de::Error::custom("not enough memory to store the layer's rows"))?;
-            progress::check().map_err(serde::de::Error::custom)?;
-        }
-        Ok(features)
+        d.deserialize_seq(RowsVisitor)
     }
 }
 
-/// A layer's saved rows, read one at a time, stopping between them once the run reading them was
-/// cancelled ([`progress::check`]): a project opened on the desktop's thread for reading can hold
-/// a layer of millions of rows.
+/// Fill columns one part at a time, checking Cancel between parts. A large layer never needs
+/// a second copy of all its cells in row form.
 struct RowsVisitor;
 
 impl<'de> serde::de::Visitor<'de> for RowsVisitor {
-    type Value = Vec<Feature>;
+    type Value = Features;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("a list of features")
     }
 
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Vec<Feature>, A::Error> {
-        // As serde's own `Vec` reads a list: room for what it says it holds, up to a cap.
-        let mut rows = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
-        while let Some(row) = seq.next_element::<Feature>()? {
-            if rows.len() % 4096 == 4095 {
-                progress::check().map_err(serde::de::Error::custom)?;
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Features, A::Error> {
+        use serde::de::Error as _;
+
+        // One anomalously wide row can otherwise multiply a small saved layer into a huge
+        // dense table before project repair has a chance to report excess attributes.
+        const PADDING_FLOOR: usize = 64 << 20;
+        const PADDING_CEILING: usize = 512 << 20;
+
+        let mut features = Features::default();
+        let mut width = 0;
+        let mut padding = 0usize;
+        // Worked out once per read, the first time the padding passes the floor.
+        let mut limit = None;
+        loop {
+            let mut part = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(columns::PART));
+            while part.len() < columns::PART {
+                let Some(row) = seq.next_element::<Feature>()? else { break };
+                part.push(row);
             }
-            rows.push(row);
+            if part.is_empty() {
+                return Ok(features);
+            }
+            let last = part.len() < columns::PART;
+            let next_width = part.iter().map(|row| row.attrs.len()).max().unwrap_or(0).max(width);
+            // Widening pads the columns already built as well as the incoming rows. The total
+            // missing-cell count can only grow, so bound it before reserving each part.
+            padding = padding.saturating_add(features.len().saturating_mul(next_width - width));
+            padding = part.iter().fold(padding, |n, row| n.saturating_add(next_width - row.attrs.len()));
+            let bytes = padding.saturating_mul(size_of::<Value>());
+            if bytes > PADDING_FLOOR && bytes > *limit.get_or_insert_with(|| memory::planned(PADDING_FLOOR, PADDING_CEILING, 1)) {
+                return Err(A::Error::custom(
+                    "row widths would add too much attribute padding: repair the layer's extra attributes before opening it",
+                ));
+            }
+            features.try_extend_read(part, next_width).map_err(|_| A::Error::custom("not enough memory to store the layer's rows"))?;
+            progress::check().map_err(A::Error::custom)?;
+            if last {
+                return Ok(features);
+            }
+            width = next_width;
         }
-        Ok(rows)
     }
 }
 
@@ -2115,6 +2121,34 @@ mod tests {
             let kept = read.features.kept_lonlat_extent(read.coord_crs());
             assert_eq!(kept, Some(fresh_lonlat_extent(&read)), "{name}");
         }
+    }
+
+    #[test]
+    fn saved_rows_widen_an_earlier_part_without_changing_its_values() {
+        let mut rows: Vec<_> = (0..columns::PART)
+            .map(|i| Feature::new(i as u64 + 1, Some(Geometry::Point(Coord::new(i as f64, 2.0))), vec![Value::Int(-3)]))
+            .collect();
+        rows.push(Feature::new(100_000, None, vec![Value::Null, Value::Text("late".into())]));
+        rows.push(Feature::new(100_001, None, vec![]));
+
+        let saved = serde_json::to_string(&rows).unwrap();
+        let features: Features = serde_json::from_str(&saved).unwrap();
+        assert_eq!(features.table.parts().iter().map(|p| p.len()).collect::<Vec<_>>(), [columns::PART, 2]);
+        for row in &mut rows {
+            row.attrs.resize(2, Value::Null);
+        }
+        assert_eq!(serde_json::to_string(&features).unwrap(), serde_json::to_string(&rows).unwrap());
+    }
+
+    #[test]
+    fn saved_rows_bound_padding_when_a_late_row_widens_the_table() {
+        let mut rows = vec![Feature::new(1, None, vec![]); columns::PART];
+        let width = (512 << 20) / (columns::PART * size_of::<Value>()) + 1;
+        rows.push(Feature::new(2, None, vec![Value::Null; width]));
+
+        let saved = serde_json::to_string(&rows).unwrap();
+        let err = serde_json::from_str::<Features>(&saved).unwrap_err();
+        assert!(err.to_string().starts_with("row widths would add too much attribute padding"), "{err}");
     }
 
     /// A dataset held in another system saves its features there, exactly, with the system

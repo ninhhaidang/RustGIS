@@ -59,7 +59,7 @@ fn unit(name: &str) -> &'static str {
 /// The file of limits, from the workspace root.
 pub(crate) const LIMITS: &str = "xtask/memory-limits.txt";
 
-/// One workflow, run in its own process: the commands after loading the table.
+/// One workflow, run in its own process: the commands and whether to save their project.
 struct Scenario {
     name: &'static str,
     what: &'static str,
@@ -80,7 +80,7 @@ fn quoted(path: &Path) -> String {
 fn scenarios(dir: &Path) -> Vec<Scenario> {
     let path = |f: &str| quoted(&dir.join(f));
     let join = format!(r#"layer.addData={{"path":{},"name":"j"}}"#, path("join.csv"));
-    vec![
+    let mut scenarios = vec![
         Scenario { name: "load", what: "load the table (the baseline)", cmds: vec![], save: false },
         Scenario {
             name: "join",
@@ -113,7 +113,19 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
         Scenario { name: "edits_24", what: "24 one-cell edits: Undo holds as much as its budget", cmds: edits(24), save: false },
         Scenario { name: "edits_32", what: "32 one-cell edits", cmds: edits(32), save: false },
         Scenario { name: "save", what: "1 one-cell edit, then save the project", cmds: edits(1), save: true },
-    ]
+    ];
+    let load = format!(r#"layer.addData={{"path":{},"name":"rows"}}"#, path("rows.fgb"));
+    for scenario in &mut scenarios {
+        scenario.cmds.insert(0, load.clone());
+    }
+    // The preceding save scenario writes this project with the generated table embedded.
+    scenarios.push(Scenario {
+        name: "project_open_embedded",
+        what: "open the saved project with its embedded table",
+        cmds: vec![format!(r#"project.open={{"path":{}}}"#, path("saved.rgis"))],
+        save: false,
+    });
+    scenarios
 }
 
 /// A small deterministic generator (SplitMix64), so every run writes the same tables.
@@ -198,12 +210,15 @@ fn peak_kib(cli: &Path, dir: &Path, s: &Scenario) -> Result<u64, String> {
     let mut cmd = Command::new("/usr/bin/time");
     cmd.args(["-f", "%M", "-o"]).arg(&report).arg(cli).args(RUN);
     isolate(&mut cmd, dir)?;
-    cmd.arg("--cmd").arg(format!(r#"layer.addData={{"path":{},"name":"rows"}}"#, quoted(&dir.join("rows.fgb"))));
+    let saved = dir.join("saved.rgis");
+    if s.name == "project_open_embedded" && !saved.exists() {
+        return Err(format!("scenario {} opens {}, which the save scenario writes: run save before it", s.name, saved.display()));
+    }
     for c in &s.cmds {
         cmd.arg("--cmd").arg(c);
     }
     if s.save {
-        cmd.arg("--save").arg(dir.join("saved.rgis"));
+        cmd.arg("--save").arg(&saved);
     }
     let out = cmd
         .stdin(Stdio::null())
