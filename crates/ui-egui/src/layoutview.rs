@@ -8,6 +8,7 @@ use crate::RustGisApp;
 use crate::theme::{Tokens, regular, semibold};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rustgis_engine::map::layout::{ElementKind, FrameShape, Layout, PT_PER_MM, frame_camera, line_length};
+use rustgis_engine::render::layout::{frame_map_preview_with, without_graticule};
 use serde_json::json;
 
 mod actions;
@@ -375,11 +376,12 @@ fn pan_pixmap(
     id: u32,
     (w, h, ppp): (f64, f64, f64),
 ) -> Option<rustgis_engine::render::Pixmap> {
-    let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = &layout.element(id)?.kind else { return None };
+    let kind = &layout.element(id)?.kind;
+    let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = kind else { return None };
     let env = rustgis_engine::render::layout::series_env(layout, maps).ok()?;
     let m = maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(map))?;
     let cam = frame_camera(m, *center, *scale, *bearing, *pitch);
-    rustgis_engine::render::layout::frame_map_preview_with(m, cam, w, h, ppp, &env)
+    without_graticule(m, kind.hides_graticule(), |m| frame_map_preview_with(m, cam, w, h, ppp, &env))
 }
 
 fn pan_texture(ctx: &egui::Context, pm: &rustgis_engine::render::Pixmap) -> egui::TextureHandle {

@@ -112,9 +112,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     will be, a globe, an inset, an inset and a globe, or none), the north arrow (auto, always or
     none) and its style, the legend or not and its title, the colorbar, the scale bar with its units
     and style, and the frame
-    grid or not (without it the default reference leaves the graticule out; the map's own graticule
-    is still drawn when on). **Advanced**, closed at first, holds the finer settings, its header
-    counting those changed: the legend always on a box, its context layers listed, its columns
+    grid or not (without it the default reference leaves the graticule out), and, apart from it,
+    **Map graticule**, the map's own graticule where the map view has it on.
+    **Advanced**, closed at first, holds the finer settings, its header counting those
+    changed: the legend always on a box, its context layers listed, its columns
     (Auto, or 1 to 6) and the layers ticked to be left out of it (every layer of that name, in a
     list that scrolls), whether the map may be veiled for the legend's room, and the decimal mark. A
     choice the sheet can't use is off and isn't sent. The
@@ -412,8 +413,12 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   and 2:1 (a scale of 1:0.5).
   A frame can be turned and tilted like the map view: a new frame, or one matched to the view,
   takes the view's bearing and pitch, and **Bearing** and **Pitch** in its properties (or
-  `layout.update` with `bearing` and `pitch`) set them. Its north arrows turn with it. **Grid** draws a labelled graticule over a frame; **Section Lines** draws the traces of cross-sections; **Extent Indicator** outlines another frame's
-  extent (an overview map).
+  `layout.update` with `bearing` and `pitch`) set them. A frame draws the map's own graticule
+  where the map view has it on; untick **Map graticule** in its properties to leave it out of the
+  frame, the map view keeping it (`"mapGraticule": false` on `layout.addFrame` or
+  `layout.update`, and on `layout.publication` for every frame of the sheet). Its north arrows turn
+  with it. **Grid** draws a labelled graticule over a frame; **Section Lines** draws the traces of
+  cross-sections; **Extent Indicator** outlines another frame's extent (an overview map).
 - **Frame borders**: the **Border** section of a frame's properties sets the line drawn round it,
   along its shape for a round or polygon frame: its **Color** and **Line width** (dark grey and
   0.8 pt to begin with, up to 20 pt). The line is centred on the frame's edge, as a rectangle's

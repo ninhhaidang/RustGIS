@@ -59,6 +59,7 @@ fn page(map: Map, center: Coord, shape: FrameShape, (border_color, border_width)
         extent_fill: None,
         more_extents: Vec::new(),
         extent_numbers: false,
+        hide_graticule: false,
         border_color,
         border_width,
         bearing: 0.0,

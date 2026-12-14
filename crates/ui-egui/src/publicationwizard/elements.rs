@@ -55,8 +55,10 @@ pub struct Elements {
     pub scale_bar: bool,
     /// Whether the map outside the extent may be veiled for the legend's room.
     pub veil: bool,
-    /// Whether the map frame has its grid; the map's own graticule is drawn either way.
+    /// Whether the map frame has its grid.
     pub frame_grid: bool,
+    /// Whether the map's own graticule is drawn in the frames, where the map view has it on.
+    pub map_graticule: bool,
     /// A decimal comma rather than a point.
     pub comma: bool,
     /// Whether the decimal mark was picked here, rather than left at the sheet language's.
@@ -86,6 +88,7 @@ impl Default for Elements {
             scale_bar: true,
             veil: true,
             frame_grid: true,
+            map_graticule: true,
             // The decimal mark the sheet's language writes (#3740).
             comma: sheet_language().comma,
             comma_chosen: false,
@@ -292,6 +295,7 @@ impl Draft {
             ("colorbar", (!e.colorbar && self.usable(Control::Colorbar, s)).then(|| "none".into())),
             ("scaleBar", scale_bar),
             ("grid", (!e.frame_grid).then(|| "none".into())),
+            ("mapGraticule", (!e.map_graticule).then(|| false.into())),
             ("veil", (!e.veil && self.usable(Control::Veil, s)).then(|| false.into())),
             // Given where it isn't the language's own (#3740).
             ("decimal", (e.comma != sheet_language().comma).then(|| if e.comma { ",".into() } else { ".".into() })),
@@ -409,6 +413,7 @@ pub(super) fn elements_value(s: &Session, d: &Draft) -> String {
     push_if(d.draws_colorbar(s), tl!("Colorbar"));
     push_if(d.draws_scale_bar(s), &scale);
     push_if(!e.frame_grid, tl!("No frame grid"));
+    push_if(!e.map_graticule, tl!("No map graticule"));
     push_if(!e.veil && d.usable(Control::Veil, s), tl!("No veil"));
     push_if(true, if e.comma { tl!("Decimal comma") } else { tl!("Decimal point") });
     on.join("\n")
@@ -464,6 +469,8 @@ pub(super) fn elements_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
         });
     });
     ui.checkbox(&mut d.elements.frame_grid, tl!("Frame grid"));
+    ui.checkbox(&mut d.elements.map_graticule, tl!("Map graticule"))
+        .on_hover_text(tl!("The map's own graticule, where the map view has it on."));
     ui.add_space(4.0);
     // Counted before the section is drawn, so a change shows in its header the next frame.
     let header = match d.advanced_changed(s) {
@@ -648,8 +655,19 @@ mod tests {
     type Wizard = egui_kittest::Harness<'static, RustGisApp>;
 
     /// The keys the step may send.
-    const KEYS: [&str; 10] =
-        ["grid", "locator", "northArrow", "legend", "legendBox", "contextInLegend", "colorbar", "scaleBar", "veil", "decimal"];
+    const KEYS: [&str; 11] = [
+        "grid",
+        "mapGraticule",
+        "locator",
+        "northArrow",
+        "legend",
+        "legendBox",
+        "contextInLegend",
+        "colorbar",
+        "scaleBar",
+        "veil",
+        "decimal",
+    ];
 
     /// What the step adds to the command's parameters, by key.
     fn added(s: &Session, d: &Draft) -> Value {
@@ -752,8 +770,9 @@ mod tests {
         let mut app = app();
         raster(&mut app);
         type Set = fn(&mut Elements);
-        let cases: [(Set, Value); 14] = [
+        let cases: [(Set, Value); 15] = [
             (|e| e.frame_grid = false, json!({"grid": "none"})),
+            (|e| e.map_graticule = false, json!({"mapGraticule": false})),
             (|e| e.locator = LocatorChoice::Globe, json!({"locator": "globe"})),
             (|e| e.locator = LocatorChoice::Inset, json!({"locator": "inset"})),
             (|e| e.locator = LocatorChoice::None, json!({"locator": "none"})),

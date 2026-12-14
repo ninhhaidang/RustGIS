@@ -547,6 +547,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-nested-sizes", command_uses_legend_nested_sizes),
     ("layout-extent-indicators", command_uses_extent_indicators),
     ("layout-extent-numbers", command_numbers_extents),
+    ("layout-map-graticule", command_hides_graticule),
     ("layout-extent-fill", command_fills_extents),
     ("layout-frame-layer-shape", command_shapes_frames_by_layer),
     ("layout-legend-order", command_uses_legend_order),
@@ -1429,6 +1430,23 @@ fn command_numbers_extents(id: &str, params: &Value) -> bool {
 /// Whether a layout element is a map frame that numbers its extent indicators.
 fn extent_numbers_features(e: &rustgis_map::layout::Element) -> bool {
     e.kind.numbers_extents()
+}
+
+/// A layout command that leaves the map's graticule out of a frame (#3261): an older reader
+/// ignores `mapGraticule`, and a frame saved with it off, drawing the graticule. `true` and `null`
+/// ask for what it draws.
+fn command_hides_graticule(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addFrame" | "layout.update" | "layout.publication" => params.get("mapGraticule") == Some(&Value::Bool(false)),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"hide_graticule\""], hide_graticule_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_hides_graticule)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a map frame that leaves out its map's graticule.
+fn hide_graticule_features(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.hides_graticule()
 }
 
 /// A layout command that fills an extent indicator (#4019): an older reader refuses the key (on
@@ -3489,6 +3507,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_nested_sizes_features), "layout-legend-nested-sizes"),
         (elements().any(extent_indicators_features), "layout-extent-indicators"),
         (elements().any(extent_numbers_features), "layout-extent-numbers"),
+        (elements().any(hide_graticule_features), "layout-map-graticule"),
         (elements().any(extent_fill_features), "layout-extent-fill"),
         (elements().any(frame_layer_shape_features), "layout-frame-layer-shape"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
@@ -4900,6 +4919,7 @@ mod tests {
             (&["layout-legend-nested-sizes"], "layout.update", json!({"element": 1, "sizes": "nested"})),
             (&["layout-extent-indicators"], "layout.addElement", json!({"kind": "extentIndicator", "frame": 1, "of": 2})),
             (&["layout-extent-numbers"], "layout.update", json!({"element": 1, "extentNumbers": true})),
+            (&["layout-map-graticule"], "layout.update", json!({"element": 1, "mapGraticule": false})),
             (
                 &["layout-extent-indicators", "layout-extent-fill"],
                 "layout.addElement",
@@ -5415,6 +5435,25 @@ mod tests {
         let needs =
             |id: &str, params: Value| model_capabilities(&[ModelStep { tool: id.into(), params }], None).contains(&"layout-extent-numbers");
         for (text, wanted) in [(&on, true), (&off, false), (&on.replace("extent_numbers", "extent\\u005fnumbers"), true)] {
+            assert_eq!(needs("project.openText", json!({"text": text})), wanted, "{text}");
+            let line = format!("project.openText {}", json!({"text": text}));
+            assert_eq!(needs("script.run", json!({"script": line})), wanted, "in a script: {text}");
+        }
+    }
+
+    /// A saved step that opens a project from its text requires `layout-map-graticule` when that
+    /// project hides a frame's map graticule, header or not, in a script too.
+    #[test]
+    fn an_opened_project_that_hides_a_map_graticule_requires_it() {
+        let text = include_str!("../../../schema/fixtures/layout_map_graticule.rgis");
+        let mut project: Value = serde_json::from_str(text).unwrap();
+        project.as_object_mut().unwrap().remove("requires");
+        let on = project.to_string();
+        let off = on.replace("\"hide_graticule\":true", "\"hide_graticule\":false");
+        assert_ne!(on, off);
+        let needs =
+            |id: &str, params: Value| model_capabilities(&[ModelStep { tool: id.into(), params }], None).contains(&"layout-map-graticule");
+        for (text, wanted) in [(&on, true), (&off, false)] {
             assert_eq!(needs("project.openText", json!({"text": text})), wanted, "{text}");
             let line = format!("project.openText {}", json!({"text": text}));
             assert_eq!(needs("script.run", json!({"script": line})), wanted, "in a script: {text}");

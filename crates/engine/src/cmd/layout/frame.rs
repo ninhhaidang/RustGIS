@@ -74,14 +74,27 @@ pub(in crate::cmd::layout) fn say_frame_shape(s: &mut Session, li: usize, id: u3
     s.notify_loss(code, said.into());
 }
 
+/// `"mapGraticule"`: `false` leaves the map's own graticule out of a frame (#3261), so this is
+/// whether it is hidden; none when not given.
+pub(in crate::cmd::layout) fn map_graticule_off(p: &Value) -> Result<Option<bool>, String> {
+    match p.get("mapGraticule").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v.as_bool().map(|on| Some(!on)).ok_or_else(|| "mapGraticule is true or false".into()),
+    }
+}
+
 pub(in crate::cmd::layout) fn add_frame(s: &mut Session, p: &Value) -> CmdResult {
     let shape = frame_shape(p)?;
+    let hide = map_graticule_off(p)?.unwrap_or(false);
     let map = added_frame_map(s, p)?.name.clone();
     let i = index(s, p)?;
     let l = s.project.layouts.get(i).ok_or("no layout")?;
     let n = l.elements.len() as f64;
     let rect = place(p, l, (15.0 + n * 5.0, 25.0 + n * 5.0, l.width * 0.5, l.height * 0.5))?;
-    let kind = frame_kind(s, &map, rect.2, shape);
+    let mut kind = frame_kind(s, &map, rect.2, shape);
+    if let ElementKind::MapFrame { hide_graticule, .. } = &mut kind {
+        *hide_graticule = hide;
+    }
     let l = s.project.layouts.get_mut(i).ok_or("no layout")?;
     let first = l.first_frame();
     let id = l.add("Map Frame", rect, kind);

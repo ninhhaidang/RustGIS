@@ -157,6 +157,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let locator_map = publication_locator_map(s, p, &locators)?;
     let colorbar = publication_colorbar(p)?;
     let may_veil = publication_veil(p)?;
+    // Whether every map frame of the sheet leaves out its map's own graticule (#3261).
+    let hide = crate::cmd::layout::frame::map_graticule_off(p)?.unwrap_or(false);
     let context_in_legend = publication_flag(p, "contextInLegend")?.unwrap_or(false);
     let (north_arrow, mut arrow_kind) = publication_north_arrow(p)?;
     let legend = publication_legend(p, s.map())?;
@@ -1235,6 +1237,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             extent_fill: None,
             more_extents: Vec::new(),
             extent_numbers: false,
+            hide_graticule: false,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             // A map that runs to the page's edges has no border.
             border_width: if edge { 0.0 } else { rustgis_map::layout::FRAME_BORDER_WIDTH },
@@ -2168,6 +2171,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     extent_fill: None,
                     more_extents: Vec::new(),
                     extent_numbers: false,
+                    hide_graticule: false,
                     border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
                     border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
                     bearing: 0.0,
@@ -2228,7 +2232,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                 && grid.as_ref().is_none_or(|_| {
                     step.is_some_and(|step| !graticule_crosses(s, center, scale, (fw, fh), (r.0 - fx, r.1 - fy, r.2, r.3), step))
                 })
-                && crate::render::layout::frame_plain_under(s.map_mut(), center, scale, (fw, fh), (r.0 - fx, r.1 - fy, r.2, r.3), 384)
+                && crate::render::layout::without_graticule(s.map_mut(), hide, |map| {
+                    crate::render::layout::frame_plain_under(map, center, scale, (fw, fh), (r.0 - fx, r.1 - fy, r.2, r.3), 384)
+                })
         });
     // A bare legend was proved to lie over a light, plain map colour, so it uses dark ink.
     let legend_ink = if legend_bare { None } else { surround_ink };
@@ -2410,6 +2416,11 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         match png.and_then(|bytes| rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| format!("{path}: {e}"))) {
             Ok(()) => coverage_written = json!(path),
             Err(why) => warnings.push(format!("the coverage image isn't written: {why}")),
+        }
+    }
+    for e in &mut l.elements {
+        if let ElementKind::MapFrame { hide_graticule, .. } = &mut e.kind {
+            *hide_graticule = hide;
         }
     }
     // Every element by name and id, for `layout.update`.

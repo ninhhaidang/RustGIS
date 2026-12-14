@@ -474,7 +474,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     let held;
     // The steps a change of grid type clears, said once the update is made (#4067).
     let mut cleared = None;
-    let (restyled, new_grid, new_indicator, new_numbers, new_border, new_sections) = {
+    let (restyled, new_grid, new_indicator, new_numbers, new_hidden, new_border, new_sections) = {
         let l = s.project.layouts.get(li).ok_or("no layout")?;
         let kind = &l.element(id).ok_or_else(|| format!("no element {id}"))?.kind;
         // `"extentIndicator": false` takes the frame's indicators away; an object restyles or
@@ -493,6 +493,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             (_, Some(_)) => return Err("only map frames number their extent indicators".into()),
             _ => None,
         };
+        // Whether the frame leaves out its map's graticule (#3261).
+        let hidden = map_graticule_off(p)?;
+        if hidden.is_some() && !matches!(kind, ElementKind::MapFrame { .. }) {
+            return Err("only map frames take mapGraticule".into());
+        }
         // `"border": null` gives the frame the default border back; an object changes the colour
         // and width it names, a width of 0 drawing none (#2557).
         let border = match (kind, p.get("border")) {
@@ -544,7 +549,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             said.extend(held_width(v, "border width", (0.0, rustgis_map::layout::MAX_FRAME_BORDER_WIDTH)));
         }
         held = said;
-        (restyle(kind, p)?, grid, indicator, numbers, border, sections)
+        (restyle(kind, p)?, grid, indicator, numbers, hidden, border, sections)
     };
     // A line turned to an "angle" or made a "length" long, about its centre: its new box,
     // direction and heads.
@@ -1014,6 +1019,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     }
     if let Some(indicators) = new_indicator {
         e.kind.set_extent_indicators(indicators);
+    }
+    if let Some(on) = new_hidden
+        && let ElementKind::MapFrame { hide_graticule, .. } = &mut e.kind
+    {
+        *hide_graticule = on;
     }
     if let Some(on) = new_numbers
         && let ElementKind::MapFrame { extent_numbers, .. } = &mut e.kind

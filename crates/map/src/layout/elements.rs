@@ -50,6 +50,10 @@ pub enum ElementKind {
         /// Left out when not, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         extent_numbers: bool,
+        /// Whether the frame leaves out its map's own graticule (#3261), the map view keeping it.
+        /// Left out when not, so layouts saved before keep their bytes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hide_graticule: bool,
         /// The outline drawn round the frame, along its shape: its colour and width (points), 0
         /// for none (#2557). Dark grey and 0.8 unless set, and left out then, so layouts saved
         /// before keep their bytes.
@@ -1110,6 +1114,11 @@ impl ElementKind {
     /// Whether it is a map frame that outlines more than one other frame (#3394).
     pub fn has_more_extents(&self) -> bool {
         matches!(self, ElementKind::MapFrame { more_extents, .. } if !more_extents.is_empty())
+    }
+
+    /// Whether a map frame leaves out its map's own graticule (#3261).
+    pub fn hides_graticule(&self) -> bool {
+        matches!(self, ElementKind::MapFrame { hide_graticule: true, .. })
     }
 
     /// Whether it is a map frame that numbers its extent indicators (#3394).

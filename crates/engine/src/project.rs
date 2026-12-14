@@ -167,6 +167,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-legend-nested-sizes",
     "layout-extent-indicators",
     "layout-extent-numbers",
+    "layout-map-graticule",
     "layout-extent-fill",
     "layout-frame-layer-shape",
     "layout-legend-order",

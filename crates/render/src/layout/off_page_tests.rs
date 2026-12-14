@@ -28,6 +28,7 @@ fn frame() -> ElementKind {
         extent_fill: None,
         more_extents: Vec::new(),
         extent_numbers: false,
+        hide_graticule: false,
         border_color: FRAME_BORDER_COLOR,
         border_width: FRAME_BORDER_WIDTH,
         bearing: 0.0,

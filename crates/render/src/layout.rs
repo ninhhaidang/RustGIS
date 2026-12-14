@@ -893,8 +893,14 @@ fn draw_page(
                 let grids: Vec<Grid> = drawn_grids(e).cloned().collect();
                 let sections: Vec<_> =
                     sections.iter().filter_map(|s| Some((s, section_ends(map, &cam, (fw, fh), shape, s.line).ok()?))).collect();
-                let over =
-                    FrameOver { grids: &grids, comma: layout.decimal_comma, sections: &sections, fills: &fills, shape: Some(outline) };
+                let over = FrameOver {
+                    grids: &grids,
+                    comma: layout.decimal_comma,
+                    sections: &sections,
+                    fills: &fills,
+                    shape: Some(outline),
+                    hide_graticule: e.kind.hides_graticule(),
+                };
                 let mut failed_source = None;
                 let mut cut_here = false;
                 let drawn = match frame_canvas(

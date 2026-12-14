@@ -663,6 +663,14 @@ nothing. A saved `layout.import` or `report.existingTemplate` carrying such a fr
 well, as does a saved `project.openText` whose project has one, and a layout file (`.rgislayout`)
 with one lists it in its header.
 
+Projects with a map frame that leaves out its map's graticule (`hide_graticule` on a map frame
+element) require `layout-map-graticule`, so an older reader refuses them instead of drawing the
+graticule and saving the frame again without the setting (#3261). Saved `layout.addFrame`,
+`layout.update` and `layout.publication` commands whose `mapGraticule` is `false` require it too;
+`true` and `null` need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a
+frame requires it as well, as does a saved `project.openText` whose project has one, and a layout
+file (`.rgislayout`) with one lists it in its header.
+
 Projects with a map frame whose extent indicator is filled (`extent_fill` on a map frame element, or
 `fill` on one of its `more_extents`) require `layout-extent-fill`, so an older reader refuses them
 instead of drawing the outlines unfilled and saving the frame again without the fill (#4019). A saved

@@ -192,6 +192,7 @@ pub(super) fn add_panels(
                     extent_fill: None,
                     more_extents: Vec::new(),
                     extent_numbers: false,
+                    hide_graticule: false,
                     border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
                     border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
                     bearing: 0.0,

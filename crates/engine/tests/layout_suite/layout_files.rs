@@ -156,6 +156,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("legend-nested-sizes", include_str!("../../../../schema/fixtures/layout_legend_nested_sizes.rgis")),
         ("extent-indicators", include_str!("../../../../schema/fixtures/layout_extent_indicators.rgis")),
         ("extent-numbers", include_str!("../../../../schema/fixtures/layout_extent_numbers.rgis")),
+        ("map-graticule", include_str!("../../../../schema/fixtures/layout_map_graticule.rgis")),
         ("extent-fill", include_str!("../../../../schema/fixtures/layout_extent_fill.rgis")),
         ("legend-order", include_str!("../../../../schema/fixtures/layout_legend_order.rgis")),
         ("legend-column-breaks", include_str!("../../../../schema/fixtures/layout_legend_column_breaks.rgis")),
