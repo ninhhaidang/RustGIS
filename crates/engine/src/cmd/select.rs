@@ -263,6 +263,7 @@ fn by_attributes(s: &mut Session, p: &Value) -> CmdResult {
     // Hidden matches the selection holds (Add or Remove leave one selected before it was hidden)
     // aren't counted as "aren't selected".
     let unselected = hidden.iter().filter(|r| layer.selection.binary_search(r).is_err()).count();
+    let searched = layer.is_streamed().then(|| (layer.dataset.features.len() as u64, layer.feature_count()));
     // Templates, so a translated interface says them in its language (the CLI keeps English).
     s.notify_text(NoticeText::format("{n} features selected", [("n", selected.to_string().into())]), false);
     if unselected > 0 {
@@ -273,6 +274,26 @@ fn by_attributes(s: &mut Session, p: &Value) -> CmdResult {
             ),
             false,
         );
+    }
+    // A layer read in place holds only the part read for the view, and that is all the clause was
+    // tried on: "0 selected" would read as "none match" (#4498). The unread part is said, with
+    // the way to search it.
+    match searched {
+        Some((read, Some(total))) if total > read => s.notify_text(
+            NoticeText::format(
+                "Only the {read} of the layer's {total} features read for the view were searched: Load All Features (layer.loadAll) to search them all",
+                [("read", read.to_string().into()), ("total", total.to_string().into())],
+            ),
+            false,
+        ),
+        Some((read, None)) => s.notify_text(
+            NoticeText::format(
+                "{read} features read for the view were searched; the layer's total isn't known, so there may be more: Load All Features (layer.loadAll) to search them all",
+                [("read", read.to_string().into())],
+            ),
+            false,
+        ),
+        _ => {}
     }
     Ok(json!({"selected": selected, "matched": applied}))
 }

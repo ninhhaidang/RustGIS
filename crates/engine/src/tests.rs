@@ -16223,6 +16223,34 @@ fn view_of(s: &mut Session, e: rustgis_geom::Extent) -> crate::render::View {
     crate::render::View { width: 800.0, height: 600.0, pixels_per_point: 1.0, camera: s.map().camera, sky: false }
 }
 
+/// Select By Attributes on a layer read in place tried the clause on the part read for the view
+/// only, and says so, instead of "0 features selected" alone (#4498).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn select_by_attributes_on_a_streamed_layer_says_how_much_it_searched() {
+    let path = grid_fgb("bysearched", 50);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    // Nothing is read yet: the clause saw no feature.
+    let mark = s.notice_mark();
+    let r = s.run("select.byAttributes", &json!({"layer": "bysearched", "where": "x > 0"})).unwrap();
+    assert_eq!(r, json!({"selected": 0, "matched": 0}));
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    let first = said;
+    // A corner in view: the count of those read is said.
+    let v = view_of(&mut s, rustgis_geom::Extent::new(0.0, 0.0, 20.0, 20.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
+    let read = s.map().layers[0].dataset.features.len();
+    assert!(read > 0 && read < 2500, "{read}");
+    let mark = s.notice_mark();
+    s.run("select.byAttributes", &json!({"layer": "bysearched", "where": "x > 0"})).unwrap();
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    // Removed before the checks, so a failure leaves no file.
+    let _ = std::fs::remove_file(path);
+    assert!(first.iter().any(|m| m.starts_with("Only the 0 of the layer's 2500 features read for the view were searched")), "{first:?}");
+    assert!(said.iter().any(|m| m.starts_with(&format!("Only the {read} of the layer's 2500 features"))), "{said:?}");
+}
+
 #[test]
 fn a_refused_edit_of_a_streamed_layer_says_why() {
     use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
