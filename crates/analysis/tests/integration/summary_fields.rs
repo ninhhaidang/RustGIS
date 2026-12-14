@@ -560,10 +560,20 @@ fn summarize_within_refuses_bad_statistics_and_clashing_names() {
         err("zones", json!([{"field": "val", "statistic": "LAST"}, {"field": "val", "statistic": "last"}])),
         "LAST of 'val' is listed twice"
     );
-    // The polygons' existing point_count is reused, as without statistics, and other names pass.
-    let out = layer(run_with("counted", json!([{"field": "val", "statistic": "MAX"}])).unwrap());
-    assert_eq!(names(&out), ["point_count", "sum_VAL", "MAX_val"]);
-    assert_eq!(column(&out, "point_count"), [&int(4)]);
+    // The polygons' existing point_count is kept, the new count goes to point_count_2 with a
+    // notice, and non-clashing statistic names pass.
+    let res = run_with("counted", json!([{"field": "val", "statistic": "MAX"}])).unwrap();
+    assert!(
+        res.messages
+            .iter()
+            .any(|m| m == "Summarize Within: 1 output field was renamed because that name already exists: 'point_count' → 'point_count_2'"),
+        "{:?}",
+        res.messages
+    );
+    let out = layer(res);
+    assert_eq!(names(&out), ["point_count", "sum_VAL", "point_count_2", "MAX_val"]);
+    assert_eq!(column(&out, "point_count"), [&int(9)]);
+    assert_eq!(column(&out, "point_count_2"), [&int(4)]);
     assert_eq!(column(&out, "MAX_val"), [&float(8.0)]);
 }
 

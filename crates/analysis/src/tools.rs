@@ -7566,7 +7566,9 @@ fn merc_extent(g: &impl geo::CoordsIter<Scalar = f64>) -> Extent {
 /// which goes on past 85.05° to the poles (#1033), or a projected layer's own coordinates; ground
 /// area and length are always measured on the WGS 84 ellipsoid. A feature of the summary layer with
 /// no geometry, non-finite coordinates, zero area/length, or another geometry kind is left out with
-/// its values, and the loss says how many.
+/// its values, and the loss says how many. When an added count or area/length field name already
+/// exists on the zones (ignoring case), the existing field is kept and the new field gets a `_2`,
+/// `_3`, … suffix, reported in the result messages.
 fn count_points(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     count_points_on(inp, p, None)
 }
@@ -7668,34 +7670,34 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
     // Validate field names before doing geometry work. Build a lightweight schema prototype so
     // `keepAll: false` does not copy dropped rows.
     let mut schema = copy_schema(polys, out_layer_name.clone(), polys.geometry_type);
-    let count_field_idx = match kind {
-        SummaryKind::Points => schema.ensure_field("point_count", FieldType::Integer),
-        SummaryKind::Lines => {
-            let name = unique_field(&schema, "line_count");
-            schema.fields.push(Field::new(name, FieldType::Integer));
-            schema.fields.len() - 1
-        }
-        SummaryKind::Polygons => {
-            let name = unique_field(&schema, "polygon_count");
-            schema.fields.push(Field::new(name, FieldType::Integer));
-            schema.fields.len() - 1
-        }
+    let mut renamed_fields: Vec<(String, String)> = Vec::new();
+    let count_base = match kind {
+        SummaryKind::Points => "point_count",
+        SummaryKind::Lines => "line_count",
+        SummaryKind::Polygons => "polygon_count",
     };
-    let count_field_name = schema.fields.get(count_field_idx).map(|f| f.name.clone()).unwrap_or_default();
-    let measure_field_idx = match kind {
+    let count_field_name = unique_field(&schema, count_base);
+    if count_field_name != count_base {
+        renamed_fields.push((count_base.to_string(), count_field_name.clone()));
+    }
+    schema.fields.push(Field::new(count_field_name.clone(), FieldType::Integer));
+    let count_field_idx = schema.fields.len() - 1;
+    let measure_base = match kind {
         SummaryKind::Points => None,
-        SummaryKind::Lines => {
-            let name = unique_field(&schema, &format!("length_{length_unit}"));
-            schema.fields.push(Field::new(name, FieldType::Double));
-            Some(schema.fields.len() - 1)
-        }
-        SummaryKind::Polygons => {
-            let name = unique_field(&schema, &format!("area_{area_unit}"));
-            schema.fields.push(Field::new(name, FieldType::Double));
-            Some(schema.fields.len() - 1)
+        SummaryKind::Lines => Some(format!("length_{length_unit}")),
+        SummaryKind::Polygons => Some(format!("area_{area_unit}")),
+    };
+    let (measure_field_idx, measure_field_name) = match measure_base {
+        None => (None, String::new()),
+        Some(base) => {
+            let name = unique_field(&schema, &base);
+            if name != base {
+                renamed_fields.push((base, name.clone()));
+            }
+            schema.fields.push(Field::new(name.clone(), FieldType::Double));
+            (Some(schema.fields.len() - 1), name)
         }
     };
-    let measure_field_name = measure_field_idx.and_then(|i| schema.fields.get(i)).map(|f| f.name.clone()).unwrap_or_default();
     let added = statistic_fields(pts, &requests, false, &schema.fields)?;
 
     let feature_rows = each_once(rows(inp, p, "points", pts));
@@ -8002,14 +8004,9 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
         let mut out = polys.clone();
         out.name = out_layer_name;
         out.source = None;
-        match kind {
-            SummaryKind::Points => {
-                out.ensure_field("point_count", FieldType::Integer);
-            }
-            SummaryKind::Lines | SummaryKind::Polygons => {
-                out.fields.push(Field::new(count_field_name.clone(), FieldType::Integer));
-                out.fields.push(Field::new(measure_field_name.clone(), FieldType::Double));
-            }
+        out.fields.push(Field::new(count_field_name.clone(), FieldType::Integer));
+        if kind != SummaryKind::Points {
+            out.fields.push(Field::new(measure_field_name.clone(), FieldType::Double));
         }
         out
     } else {
@@ -8018,14 +8015,9 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
         out.crs_incomplete = polys.crs_incomplete;
         out.zm_dropped = polys.zm_dropped;
         out.held_in = polys.held_in;
-        match kind {
-            SummaryKind::Points => {
-                out.ensure_field("point_count", FieldType::Integer);
-            }
-            SummaryKind::Lines | SummaryKind::Polygons => {
-                out.fields.push(Field::new(count_field_name.clone(), FieldType::Integer));
-                out.fields.push(Field::new(measure_field_name.clone(), FieldType::Double));
-            }
+        out.fields.push(Field::new(count_field_name.clone(), FieldType::Integer));
+        if kind != SummaryKind::Points {
+            out.fields.push(Field::new(measure_field_name.clone(), FieldType::Double));
         }
         out
     };
@@ -8231,6 +8223,15 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
             if zones_met == 1 { "zone" } else { "zones" }
         ),
     }];
+    if !renamed_fields.is_empty() {
+        let listed: Vec<String> = renamed_fields.iter().map(|(old, new)| format!("'{old}' → '{new}'")).collect();
+        let count = if renamed_fields.len() == 1 {
+            "1 output field was renamed because that name already exists".to_string()
+        } else {
+            format!("{} output fields were renamed because those names already exist", renamed_fields.len())
+        };
+        messages.push(format!("Summarize Within: {count}: {}", listed.join(", ")));
+    }
     if let Some(table) = &group_table {
         messages.push(format!("Summarize Within: group table '{}' has {} rows", table.name, table.features.len()));
     }
@@ -8239,7 +8240,7 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
     if no_polygon > 0 {
         match kind {
             SummaryKind::Points if keep_all => messages.push(format!(
-                "Summarize Within: {no_polygon} feature(s) of '{}' hold no point, with a point_count of 0: no geometry, or a point or line rather than a polygon",
+                "Summarize Within: {no_polygon} feature(s) of '{}' hold no point, with a {count_field_name} of 0: no geometry, or a point or line rather than a polygon",
                 polys.name
             )),
             _ if keep_all => messages.push(format!(
@@ -17675,6 +17676,207 @@ mod tests {
         let t_fields: Vec<&str> = t_out.fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(t_fields, ["zone_row", "kind", "point_count"]);
         assert_eq!(t_out.features.len(), 3);
+    }
+
+    /// Issue #4513: chaining Summarize Within runs on points keeps existing `point_count` intact,
+    /// writes the new count field with `_2`, `_3`, … suffixes (for both `keepAll: true` and
+    /// `keepAll: false`), and reports the renamed field in `messages` while clean runs emit no
+    /// rename notice; statistic-field clashes with existing zone fields are still refused.
+    #[test]
+    fn summarize_within_chained_points_keeps_existing_counts() {
+        let mut zones = Dataset::new("zones", GeometryType::Polygon, vec![Field::new("zone", FieldType::Text)]);
+        zones.push(Some(sq(0.0, 0.0, 1.0)), vec![Value::Text("A".into())]);
+        zones.push(Some(sq(2.0, 0.0, 1.0)), vec![Value::Text("B".into())]);
+        let mut schools = Dataset::new("schools", GeometryType::Point, vec![Field::new("pupils", FieldType::Integer)]);
+        for i in 0..4 {
+            schools.push(Some(Geometry::Point(Coord::new(0.1 + 0.2 * i as f64, 0.5))), vec![Value::Int(10)]);
+        }
+        let mut clinics = Dataset::new("clinics", GeometryType::Point, vec![Field::new("pupils", FieldType::Integer)]);
+        clinics.push(Some(Geometry::Point(Coord::new(2.5, 0.5))), vec![Value::Int(0)]);
+
+        let col = |ds: &Dataset, name: &str| {
+            let i = ds.field_index(name).unwrap();
+            (0..ds.features.len()).map(|row| ds.value(row, i).clone()).collect::<Vec<_>>()
+        };
+
+        // Clean first run: count only -> `point_count` added, no rename notice, no losses.
+        let mut map = HashMap::from([("zones".into(), zones), ("schools".into(), schools), ("clinics".into(), clinics)]);
+        let r1 =
+            crate::run("countPoints", &Map(map.clone()), &serde_json::json!({"polygons": "zones", "points": "schools", "output": "z1"}))
+                .unwrap();
+        assert_eq!(r1.messages, ["Summarize Within: 4 points counted"]);
+        assert!(r1.losses.is_empty(), "{:?}", r1.losses);
+        let z1 = layer(r1);
+        assert_eq!(z1.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["zone", "point_count"]);
+        assert_eq!(col(&z1, "point_count"), [Value::Int(4), Value::Int(0)]);
+
+        // Second run (count only) on `z1`: keeps `point_count` (4, 0), adds `point_count_2` (0, 1).
+        map.insert("z1".into(), z1);
+        let r2 = crate::run("countPoints", &Map(map.clone()), &serde_json::json!({"polygons": "z1", "points": "clinics", "output": "z2"}))
+            .unwrap();
+        assert_eq!(
+            r2.messages,
+            [
+                "Summarize Within: 1 points counted",
+                "Summarize Within: 1 output field was renamed because that name already exists: 'point_count' → 'point_count_2'",
+            ]
+        );
+        assert!(r2.losses.is_empty(), "{:?}", r2.losses);
+        let z2 = layer(r2);
+        assert_eq!(z2.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["zone", "point_count", "point_count_2"]);
+        assert_eq!(col(&z2, "point_count"), [Value::Int(4), Value::Int(0)]);
+        assert_eq!(col(&z2, "point_count_2"), [Value::Int(0), Value::Int(1)]);
+
+        // Third run on `z2`: adds `point_count_3` while preserving both earlier columns.
+        map.insert("z2".into(), z2);
+        let r3 = crate::run("countPoints", &Map(map.clone()), &serde_json::json!({"polygons": "z2", "points": "schools", "output": "z3"}))
+            .unwrap();
+        assert_eq!(
+            r3.messages,
+            [
+                "Summarize Within: 4 points counted",
+                "Summarize Within: 1 output field was renamed because that name already exists: 'point_count' → 'point_count_3'",
+            ]
+        );
+        let z3 = layer(r3);
+        assert_eq!(
+            z3.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["zone", "point_count", "point_count_2", "point_count_3"]
+        );
+        assert_eq!(col(&z3, "point_count"), [Value::Int(4), Value::Int(0)]);
+        assert_eq!(col(&z3, "point_count_2"), [Value::Int(0), Value::Int(1)]);
+        assert_eq!(col(&z3, "point_count_3"), [Value::Int(4), Value::Int(0)]);
+
+        // Second run with `keepAll: false` on `z1`: drops zone A, keeps zone B's existing `point_count` (0) and adds `point_count_2` (1).
+        let r_keep =
+            crate::run("countPoints", &Map(map.clone()), &serde_json::json!({"polygons": "z1", "points": "clinics", "keepAll": false}))
+                .unwrap();
+        assert!(r_keep.messages.iter().any(|m| m.contains("'point_count' → 'point_count_2'")), "{:?}", r_keep.messages);
+        let out_keep = layer(r_keep);
+        assert_eq!(out_keep.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["zone", "point_count", "point_count_2"]);
+        assert_eq!(col(&out_keep, "zone"), [Value::Text("B".into())]);
+        assert_eq!(col(&out_keep, "point_count"), [Value::Int(0)]);
+        assert_eq!(col(&out_keep, "point_count_2"), [Value::Int(1)]);
+
+        // A second run asking for a statistic whose name already exists on the zones is still refused.
+        let stats = serde_json::json!([{"field": "pupils", "statistic": "SUM"}]);
+        let rs1 = crate::run(
+            "countPoints",
+            &Map(map.clone()),
+            &serde_json::json!({"polygons": "zones", "points": "schools", "statistics": stats, "output": "zs1"}),
+        )
+        .unwrap();
+        assert_eq!(rs1.messages, ["Summarize Within: 4 points counted"]);
+        map.insert("zs1".into(), layer(rs1));
+        let err = crate::run(
+            "countPoints",
+            &Map(map),
+            &serde_json::json!({"polygons": "zs1", "points": "clinics", "statistics": stats, "output": "zs2"}),
+        )
+        .unwrap_err();
+        assert_eq!(err, "the output would have two fields named 'SUM_pupils'");
+    }
+
+    /// Chaining Summarize Within on polygons and lines keeps existing count and measure fields with
+    /// rename notices; case-insensitive and type-mismatched `POINT_COUNT` clashes are kept intact
+    /// and reported in both the rename notice and the non-polygon zone notice; statistic clashes
+    /// with existing zone fields stay refused.
+    #[test]
+    fn summarize_within_chained_polygons_lines_and_case_clashes() {
+        let mut map = issue_4226_map().0;
+        let col = |ds: &Dataset, name: &str| {
+            let i = ds.field_index(name).unwrap();
+            (0..ds.features.len()).map(|row| ds.value(row, i).clone()).collect::<Vec<_>>()
+        };
+
+        // Chained polygons: polygon_count_2 and area_km2_2.
+        let rp1 =
+            crate::run("countPoints", &Map(map.clone()), &serde_json::json!({"polygons": "zones", "points": "lakes", "output": "zp1"}))
+                .unwrap();
+        assert_eq!(rp1.messages, ["Summarize Within: 2 polygons in 2 zones"]);
+        map.insert("zp1".into(), layer(rp1));
+        let rp2 = crate::run("countPoints", &Map(map.clone()), &serde_json::json!({"polygons": "zp1", "points": "lakes", "output": "zp2"}))
+            .unwrap();
+        assert_eq!(
+            rp2.messages,
+            [
+                "Summarize Within: 2 polygons in 2 zones",
+                "Summarize Within: 2 output fields were renamed because those names already exist: 'polygon_count' → 'polygon_count_2', 'area_km2' → 'area_km2_2'",
+            ]
+        );
+        assert!(rp2.losses.is_empty(), "{:?}", rp2.losses);
+        let zp2 = layer(rp2);
+        assert_eq!(
+            zp2.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["name", "polygon_count", "area_km2", "polygon_count_2", "area_km2_2"]
+        );
+        assert_eq!(col(&zp2, "polygon_count"), [Value::Int(2), Value::Int(1), Value::Int(0)]);
+        assert_eq!(col(&zp2, "polygon_count_2"), [Value::Int(2), Value::Int(1), Value::Int(0)]);
+
+        // Chained lines: line_count_2, length_km_2.
+        let rl1 =
+            crate::run("countPoints", &Map(map.clone()), &serde_json::json!({"polygons": "zones", "points": "roads", "output": "zl1"}))
+                .unwrap();
+        assert_eq!(rl1.messages, ["Summarize Within: 2 lines in 2 zones"]);
+        map.insert("zl1".into(), layer(rl1));
+        let rl2 = crate::run("countPoints", &Map(map.clone()), &serde_json::json!({"polygons": "zl1", "points": "roads", "output": "zl2"}))
+            .unwrap();
+        assert_eq!(
+            rl2.messages,
+            [
+                "Summarize Within: 2 lines in 2 zones",
+                "Summarize Within: 2 output fields were renamed because those names already exist: 'line_count' → 'line_count_2', 'length_km' → 'length_km_2'",
+            ]
+        );
+        let zl2 = layer(rl2);
+        assert_eq!(
+            zl2.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["name", "line_count", "length_km", "line_count_2", "length_km_2"]
+        );
+
+        // Case-insensitive and text-typed existing `POINT_COUNT` on zones + a non-polygon zone row:
+        // existing text stays untouched, new column is `point_count_2`, and the non-polygon notice
+        // names `point_count_2`. A clashing `sum_DEPTH` statistic is still refused.
+        let mut cased = Dataset::new(
+            "cased",
+            GeometryType::Polygon,
+            vec![Field::new("POINT_COUNT", FieldType::Text), Field::new("sum_DEPTH", FieldType::Text)],
+        );
+        cased.push(Some(sq(0.0, 0.0, 1.0)), vec![Value::Text("keep-count".into()), Value::Text("keep-sum".into())]);
+        cased.push(None, vec![Value::Text("empty-zone".into()), Value::Text("empty-sum".into())]);
+        map.insert("cased".into(), cased);
+        let rc = crate::run(
+            "countPoints",
+            &Map(map.clone()),
+            &serde_json::json!({"polygons": "cased", "points": "wells", "statistics": [{"field": "depth", "statistic": "MAX"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            rc.messages,
+            [
+                "Summarize Within: 2 points counted",
+                "Summarize Within: 1 output field was renamed because that name already exists: 'point_count' → 'point_count_2'",
+                "Summarize Within: 1 feature(s) of 'cased' hold no point, with a point_count_2 of 0: no geometry, or a point or line rather than a polygon",
+            ]
+        );
+        let out_c = layer(rc);
+        assert_eq!(
+            out_c.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["POINT_COUNT", "sum_DEPTH", "point_count_2", "MAX_depth"]
+        );
+        assert_eq!(out_c.value(0, 0), &Value::Text("keep-count".into()));
+        assert_eq!(out_c.value(0, 1), &Value::Text("keep-sum".into()));
+        assert_eq!(out_c.value(0, 2), &Value::Int(2));
+        assert_eq!(out_c.value(0, 3), &Value::Float(100.0));
+        assert_eq!(out_c.value(1, 2), &Value::Int(0));
+
+        let err = crate::run(
+            "countPoints",
+            &Map(map),
+            &serde_json::json!({"polygons": "cased", "points": "wells", "statistics": [{"field": "depth", "statistic": "SUM"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(err, "the output would have two fields named 'SUM_depth'");
     }
 
     /// Bad unit names are refused; mixed/invalid geometries in polygon and line summary layers are

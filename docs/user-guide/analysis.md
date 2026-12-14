@@ -1328,9 +1328,11 @@ saying so); for point input, `weighted: false` is ignored with a notice. A polyg
 only the selected records or summary features when there is a selection, taken in record order for
 `FIRST`, `LAST` and `CONCATENATE`. A summary field can't share a name, in any case, with another
 output field: Dissolve's dissolve field, `count`, `length_km` (on lines), a field of Summarize
-Within's polygons (or its count and area/length fields), or another summary field. In the Tools
-pane, use **Add statistic** as in Summary Statistics. Without `statistics`, neither tool adds
-summary fields.
+Within's polygons (or its count and area/length fields), or another summary field. Summarize
+Within's own count and area/length fields (`point_count`, `line_count`, `polygon_count`,
+`length_<unit>`, `area_<unit>`) get a `_2`, `_3`, … suffix when `polygons` already has a field of
+that name, keeping the existing field and noting the rename in the result. In the Tools pane, use
+**Add statistic** as in Summary Statistics. Without `statistics`, neither tool adds summary fields.
 
 **Pivot Table** (`pivotTable`) turns the values of one field into fields of their own. It makes a
 standalone table with a row for each combination of values of the row `fields` (one field, or
