@@ -7949,6 +7949,98 @@ fn terrain_is_set_from_a_dem_or_tiles() {
 }
 
 #[test]
+fn terrain_exaggeration_clamp_gives_a_notice() {
+    let mut s = world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().name.clone();
+    let max = rustgis_map::view::MAX_EXAGGERATION;
+
+    // Turning terrain on with an exaggeration above the limit clamps it and says what was given,
+    // the range and what is drawn (#4507).
+    let mark = s.notice_mark();
+    let v = s.run("map.terrain", &json!({"layer": dem, "exaggeration": 45})).unwrap();
+    assert_eq!(v["exaggeration"], max);
+    let clamped: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("exaggeration")).collect();
+    assert_eq!(clamped.len(), 1, "{:?}", s.notices_since(mark));
+    assert!(
+        clamped[0].text.contains("45")
+            && clamped[0].text.contains(&format!("0 to {max}"))
+            && clamped[0].text.contains(&format!("drawn at {max}")),
+        "{}",
+        clamped[0].text
+    );
+
+    // Clean cases within 0..=MAX_EXAGGERATION (including both bounds and -0.0) give no notice.
+    for (params, expected) in [
+        (json!({"exaggeration": max}), max),
+        (json!({"exaggeration": 1.5}), 1.5),
+        (json!({"exaggeration": 0}), 0.0),
+        (json!({"exaggeration": -0.0}), 0.0),
+    ] {
+        let mark = s.notice_mark();
+        let v = s.run("map.terrain", &params).unwrap();
+        assert_eq!(v["exaggeration"], expected, "params={params}");
+        assert!(s.notices_since(mark).is_empty(), "params={params}: {:?}", s.notices_since(mark));
+    }
+
+    // Null or omitted exaggeration keeps whatever was set and gives no notice.
+    for params in [json!({"exaggeration": null}), json!({})] {
+        s.run("map.terrain", &json!({"exaggeration": 2.5})).unwrap();
+        let mark = s.notice_mark();
+        let v = s.run("map.terrain", &params).unwrap();
+        assert_eq!(v["exaggeration"], 2.5, "params={params}");
+        assert!(s.notices_since(mark).is_empty(), "params={params}: {:?}", s.notices_since(mark));
+    }
+
+    // Above the limit on an already-on terrain gives one translatable notice.
+    let mark = s.notice_mark();
+    let v = s.run("map.terrain", &json!({"exaggeration": 45})).unwrap();
+    assert_eq!(v["exaggeration"], max);
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].text.contains("45")
+            && notices[0].text.contains(&format!("0 to {max}"))
+            && notices[0].text.contains(&format!("drawn at {max}")),
+        "{}",
+        notices[0].text
+    );
+    let translated = notices[0].translated(|key, args| {
+        assert!(key.contains("above the most") && key.contains("{asked}") && key.contains("{max}") && key.contains("{drawn}"), "{key}");
+        args.iter().fold(key.to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
+    });
+    assert_eq!(translated.as_deref(), Some(notices[0].text.as_str()));
+
+    // Below 0 clamps to 0 and gives one translatable notice naming the given value, the range and 0.
+    let mark = s.notice_mark();
+    let v = s.run("map.terrain", &json!({"exaggeration": -3})).unwrap();
+    assert_eq!(v["exaggeration"], 0.0);
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].text.contains("-3") && notices[0].text.contains(&format!("0 to {max}")) && notices[0].text.contains("drawn at 0"),
+        "{}",
+        notices[0].text
+    );
+    let translated = notices[0].translated(|key, args| {
+        assert!(key.contains("below the least") && key.contains("{asked}") && key.contains("{max}") && key.contains("{drawn}"), "{key}");
+        args.iter().fold(key.to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
+    });
+    assert_eq!(translated.as_deref(), Some(notices[0].text.as_str()));
+
+    // A refused call does not emit a clamp notice.
+    let mark = s.notice_mark();
+    assert!(s.run("map.terrain", &json!({"layer": "Nowhere", "exaggeration": 45})).is_err());
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("exaggeration")), "{:?}", s.notices_since(mark));
+
+    s.run("map.terrain", &json!({"off": true})).unwrap();
+    s.active_layer = s.map().layer_by_name("Countries").map(|l| l.id);
+    let mark = s.notice_mark();
+    assert!(s.run("map.terrain", &json!({"exaggeration": 45})).is_err());
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("exaggeration")), "{:?}", s.notices_since(mark));
+}
+
+#[test]
 fn symbology_classes_follow_the_definition_query() {
     let mut s = world();
     s.run("layer.definitionQuery", &json!({"layer": "Countries", "where": "continent = 'Europe'"})).unwrap();
