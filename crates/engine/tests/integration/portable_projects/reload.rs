@@ -590,7 +590,9 @@ fn wrong_geometry_missing_file_and_missing_chosen_table_leave_the_layer_unchange
     std::fs::rename(&next, &path).unwrap();
     reject_reload(&mut s, id, "Polygon");
     std::fs::remove_file(&path).unwrap();
-    reject_reload(&mut s, id, "file");
+    let missing = std::fs::File::open(&path).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    reject_reload(&mut s, id, &missing.to_string());
     replace_points(&path, &points(&[], Some(8.0)));
     s.run("layer.reloadData", &json!({"layer": id})).unwrap();
     let gpkg = f.file("tables.gpkg");
