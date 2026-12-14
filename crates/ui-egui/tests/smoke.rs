@@ -5311,15 +5311,21 @@ fn agents_on_this_computer_switches_tick_and_stick() {
     // key in the environment): open it after that.
     h.step();
     h.state_mut().assistant.settings = true;
-    h.step();
+    // Let the settings layout settle before targeting the checkbox. Its first-frame center can
+    // fall below the checkbox on the next frame.
+    h.run();
     h.get_by_label("Let the assistant hand tasks to agents on this computer").click();
     h.step();
     h.step();
+    {
+        let prefs = saved.lock().unwrap();
+        assert!(prefs.iter().any(|(k, v)| k == "assistant_local_agents" && v == "on"), "after enabling local agents: {prefs:?}");
+    }
     h.get_by_label("Full access").click();
     h.step();
     h.step();
     let s = saved.lock().unwrap().clone();
-    assert!(s.iter().any(|(k, v)| k == "assistant_local_agents" && v == "on"), "{s:?}");
+    assert_eq!(s.iter().rev().find(|(k, _)| k == "assistant_local_agents").map(|(_, v)| v.as_str()), Some("on"), "{s:?}");
     assert!(!s.iter().any(|(k, _)| k == "assistant_agent_windows_access"), "full access lasts until RustGIS closes: {s:?}");
     assert!(h.query_by_label("The agent's requests that offer a one-time approval are allowed automatically.").is_some());
 }
