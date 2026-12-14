@@ -177,7 +177,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             {
                 egui::Grid::new("repair_source_details").num_columns(2).spacing(egui::vec2(8.0, 8.0)).show(ui, |ui| {
                     ui.label(tl!("Layer"));
-                    ui.add(egui::Label::new(&f.name).wrap());
+                    ui.add(egui::Label::new(crate::i18n::shaped(&f.name)).wrap());
                     ui.end_row();
                     ui.label(tl!("Saved location"));
                     ui.add(egui::Label::new(egui::RichText::new(&f.saved).monospace()).wrap().selectable(true));

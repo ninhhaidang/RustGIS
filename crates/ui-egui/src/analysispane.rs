@@ -325,11 +325,11 @@ fn heading(ui: &mut Ui, text: &str) {
 
 fn combo(ui: &mut Ui, id: &str, name: &str, value: &mut String, options: &[String]) {
     egui::ComboBox::from_id_salt(id)
-        .selected_text(value.as_str())
+        .selected_text(crate::i18n::shaped(value))
         .width(180.0)
         .show_ui(ui, |ui| {
             for o in options {
-                ui.selectable_value(value, o.clone(), o.as_str());
+                ui.selectable_value(value, o.clone(), crate::i18n::shaped(o));
             }
         })
         .response
@@ -1754,7 +1754,7 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
     for (i, (name, file)) in m.inputs.iter().enumerate() {
         ui.horizontal(|ui| {
             let shown = if *file { std::path::Path::new(name).file_name().and_then(|f| f.to_str()).unwrap_or(name) } else { name };
-            ui.label(format!("{}. {shown}", i + 1)).on_hover_text(name.as_str());
+            ui.label(crate::i18n::shaped(&format!("{}. {shown}", i + 1))).on_hover_text(crate::i18n::shaped(name));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("×").on_hover_text(tl!("Remove")).clicked() {
                     change = Some((i, None));
@@ -1829,7 +1829,7 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
     });
     ui.horizontal(|ui| {
         let label = ui.label(tl!("Name"));
-        ui.add(egui::TextEdit::singleline(&mut m.name).hint_text(named.as_str()).desired_width(160.0)).labelled_by(label.id);
+        ui.add(egui::TextEdit::singleline(&mut m.name).hint_text(crate::i18n::shaped(&named)).desired_width(160.0)).labelled_by(label.id);
     });
     #[cfg(not(target_arch = "wasm32"))]
     ui.horizontal(|ui| {
@@ -1935,8 +1935,8 @@ fn trend(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
             for n in rasters {
                 let mut on = f.ticked.contains(n);
                 let date = rustgis_engine::cmd::cube::layer_date(&app.session, n)
-                    .map_or_else(|| tl!("no date in the name").to_string(), |d| rustgis_engine::data::time::format(d, "YYYY-MM-DD"));
-                if ui.checkbox(&mut on, format!("{n}  ({date})")).changed() {
+                    .map_or_else(|| tl_raw!("no date in the name").to_string(), |d| rustgis_engine::data::time::format(d, "YYYY-MM-DD"));
+                if ui.checkbox(&mut on, crate::i18n::shaped(&format!("{n}  ({date})"))).changed() {
                     if on {
                         f.ticked.push(n.clone());
                     } else {

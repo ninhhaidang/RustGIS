@@ -364,16 +364,16 @@ pub fn geocode(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     egui::Grid::new("geocode").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Table or layer"));
         egui::ComboBox::from_id_salt("geocode_source")
-            .selected_text(shown)
+            .selected_text(crate::i18n::shaped(&shown))
             .width(280.0)
             .show_ui(ui, |ui| {
                 for (id, n) in &tables {
-                    if ui.selectable_label(table == Some(*id), n).clicked() {
+                    if ui.selectable_label(table == Some(*id), crate::i18n::shaped(n)).clicked() {
                         (app.dialogs.layer, app.dialogs.flag) = (id.to_string(), true);
                     }
                 }
                 for n in &layers {
-                    if ui.selectable_label(table.is_none() && app.dialogs.layer == *n, n).clicked() {
+                    if ui.selectable_label(table.is_none() && app.dialogs.layer == *n, crate::i18n::shaped(n)).clicked() {
                         (app.dialogs.layer, app.dialogs.flag) = (n.clone(), false);
                     }
                 }

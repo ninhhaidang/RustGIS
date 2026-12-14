@@ -134,7 +134,7 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                 let room = right - qat_end;
                 let full_w = (text_w(ui, label, regular(12.0)) + text_w(ui, hint, regular(11.0)) + 70.0).clamp(200.0, 260.0);
                 // Room kept for the title next to the search box.
-                let reserve = (text_w(ui, &app.session.project.name, semibold(12.5)) + 16.0).min(160.0);
+                let reserve = (text_w(ui, &crate::i18n::shaped(&app.session.project.name), semibold(12.5)) + 16.0).min(160.0);
                 let sw = if room >= full_w + reserve + 24.0 {
                     full_w
                 } else if room >= 150.0 + reserve {
@@ -171,7 +171,7 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                 }
                 // Title: centred when it fits, otherwise in the free gap; the map name and then the
                 // project name drop out when there is no room.
-                let title = format!("{}{}", app.session.project.name, if app.session.dirty() { " •" } else { "" });
+                let title = crate::i18n::shaped(&format!("{}{}", app.session.project.name, if app.session.dirty() { " •" } else { "" }));
                 let sub = format!("  —  {}", app.session.map().name);
                 let (title_w, sub_w) = (text_w(ui, &title, semibold(12.5)), text_w(ui, &sub, regular(12.0)));
                 let (a, b) = (qat_end + 8.0, sr.min.x - 16.0);

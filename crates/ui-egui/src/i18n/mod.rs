@@ -29,7 +29,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use rustgis_engine::data::display_marks::{logical, unmarked};
+use rustgis_engine::data::display_marks::logical;
 
 mod rtl;
 
@@ -546,10 +546,10 @@ pub fn display(message: &str) -> String {
     rtl::visual(message)
 }
 
-/// Text the session keeps in logical order (a notice, a redacted error), as it is painted.
+/// Text kept in logical order (a notice, a redacted error, a layer's name), as it is painted.
 /// Only a right-to-left interface lays such a line out back to front with one face, and a
 /// display form already there (a translated message around the kept text) is left as it is.
-pub(crate) fn shaped(text: &str) -> String {
+pub fn shaped(text: &str) -> String {
     if current().script() != Script::Arabic || logical(text).is_some() {
         return text.to_owned();
     }
@@ -562,19 +562,18 @@ pub(crate) fn outgoing(s: &str) -> Cow<'_, str> {
     logical(s).map_or(Cow::Borrowed(s), Cow::Owned)
 }
 
-/// Takes the display marks out of every string of a command's parameters. What a command keeps
-/// (a layer's name) is painted as data, which nothing shapes again, so it stays as it was
-/// painted.
-pub(crate) fn unmark_params(value: &mut serde_json::Value) {
+/// Puts every display form in a command's parameters back in logical order: what a command keeps
+/// (a layer's name) is saved as typed, and [`shaped`] where it is painted.
+pub(crate) fn logical_params(value: &mut serde_json::Value) {
     use serde_json::Value;
     match value {
         Value::String(s) => {
-            if let Some(text) = unmarked(s) {
+            if let Some(text) = logical(s) {
                 *s = text;
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(unmark_params),
-        Value::Object(fields) => fields.values_mut().for_each(unmark_params),
+        Value::Array(items) => items.iter_mut().for_each(logical_params),
+        Value::Object(fields) => fields.values_mut().for_each(logical_params),
         _ => {}
     }
 }

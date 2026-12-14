@@ -1011,11 +1011,11 @@ pub fn ribbon_combo(ui: &mut Ui, id: &str, label: &str, current: &str, options: 
             ui.label(egui::RichText::new(tl!(label)).size(11.5));
         }
         egui::ComboBox::from_id_salt(id)
-            .selected_text(current)
+            .selected_text(crate::i18n::shaped(current))
             .width(width)
             .show_ui(ui, |ui| {
                 for o in options {
-                    if ui.selectable_label(o == current, o).clicked() {
+                    if ui.selectable_label(o == current, crate::i18n::shaped(o)).clicked() {
                         out = Some(o.clone());
                     }
                 }

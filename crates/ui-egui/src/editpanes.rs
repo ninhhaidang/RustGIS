@@ -97,11 +97,11 @@ fn layer_names(app: &RustGisApp, pred: impl Fn(&rustgis_engine::map::Layer) -> b
 /// A box choosing `value` from `options`, named `name` for its tooltip and screen readers.
 fn combo(ui: &mut Ui, id: &str, name: &str, value: &mut String, options: &[String]) -> egui::Response {
     egui::ComboBox::from_id_salt(id)
-        .selected_text(value.as_str())
+        .selected_text(crate::i18n::shaped(value))
         .width(crate::widgets::fit(ui, 170.0))
         .show_ui(ui, |ui| {
             for o in options {
-                ui.selectable_value(value, o.clone(), o.as_str());
+                ui.selectable_value(value, o.clone(), crate::i18n::shaped(o));
             }
         })
         .response
@@ -336,7 +336,7 @@ pub fn editing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let rules = app.session.map().editing.topology.clone();
     for (i, r) in rules.iter().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(format!("{} · {}", tl!(r.label()), r.layer()));
+            ui.label(crate::i18n::shaped(&format!("{} · {}", tl_raw!(r.label()), r.layer())));
             if ui.small_button("×").clicked() {
                 run(app, "topology.rules", json!({"remove": i}));
             }
@@ -372,11 +372,11 @@ pub fn editing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 let rows: Vec<String> = e.rows.iter().map(|r| r.to_string()).collect();
                 let text = format!(
                     "{} · {} {}",
-                    tl!(&e.rule),
+                    tl_raw!(&e.rule),
                     e.layer,
                     if rows.is_empty() { String::new() } else { format!("#{}", rows.join(", #")) }
                 );
-                if ui.link(text).on_hover_text(tl!("Zoom to the error")).clicked() {
+                if ui.link(crate::i18n::shaped(&text)).on_hover_text(tl!("Zoom to the error")).clicked() {
                     // An issue at a place that can't be given in longitude/latitude has none
                     // (NaN): its features are selected, with no zoom.
                     if e.lon.is_finite() && e.lat.is_finite() {
@@ -419,7 +419,7 @@ pub fn design(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         ui.label(egui::RichText::new(tl!("Select a feature layer in the Layers pane")).weak());
         return;
     };
-    ui.label(egui::RichText::new(&l.name).font(semibold(13.0)));
+    ui.label(egui::RichText::new(crate::i18n::shaped(&l.name)).font(semibold(13.0)));
     let fields: Vec<String> = l.dataset.fields.iter().map(|f| f.name.clone()).collect();
 
     heading(ui, "Domains");
@@ -596,7 +596,11 @@ pub fn design(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     for r in &rels {
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new(format!("{}: {}.{} → {}.{}", r.name, r.origin, r.origin_key, r.destination, r.destination_key)).small(),
+                egui::RichText::new(crate::i18n::shaped(&format!(
+                    "{}: {}.{} → {}.{}",
+                    r.name, r.origin, r.origin_key, r.destination, r.destination_key
+                )))
+                .small(),
             );
             if ui.small_button(tl!("Select Related")).clicked() {
                 run(app, "data.related", json!({"name": r.name}));

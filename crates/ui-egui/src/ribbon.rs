@@ -1079,7 +1079,8 @@ fn tile_layers(ui: &mut Ui, app: &mut RustGisApp, t: &Tokens) {
             if ui.checkbox(&mut vis, "").on_hover_text(tl!("Show or hide")).changed() {
                 action = Some(("map.setTiles", json!({"index": i, "visible": vis})));
             }
-            let name = if layer.overlay { format!("{} · {}", layer.name, tl!("overlay")) } else { layer.name.clone() };
+            let name = crate::i18n::shaped(&layer.name);
+            let name = if layer.overlay { format!("{name} · {}", tl!("overlay")) } else { name };
             ui.allocate_ui_with_layout(vec2(160.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_width(160.0);
                 ui.add(egui::Label::new(egui::RichText::new(name).color(t.text)).truncate()).on_hover_text(&layer.url);
@@ -2681,7 +2682,7 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
             let sets: Vec<String> = app.ui.pane_sets.iter().map(|x| x.0.clone()).collect();
             small_menu(ui, app, "pane", "Pane Sets", "Save the panes you have open, and switch back to them.", move |ui, app| {
                 for n in &sets {
-                    if ui.button(n.as_str()).clicked() {
+                    if ui.button(crate::i18n::shaped(n)).clicked() {
                         let _ = app.run("ui.paneSet", json!({"load": n}));
                         ui.close();
                     }
@@ -3627,7 +3628,7 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
                 .unwrap_or_default();
             small_menu(ui, app, "bookmark", "Map Series", "One page per feature of an index layer.", |ui, app| {
                 for n in &names {
-                    if ui.radio(layout.series.as_ref().is_some_and(|s| s.layer == *n), n.as_str()).clicked() {
+                    if ui.radio(layout.series.as_ref().is_some_and(|s| s.layer == *n), crate::i18n::shaped(n)).clicked() {
                         let _ = app.run("layout.series", json!({"layout": li, "layer": n, "frame": frame}));
                         ui.close();
                     }
@@ -4784,7 +4785,7 @@ fn mask_menu(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgis_engine::map::Lay
             ui.close();
         }
         for n in &polys {
-            if ui.radio(cur.as_deref() == Some(n.as_str()), n.as_str()).clicked() {
+            if ui.radio(cur.as_deref() == Some(n.as_str()), crate::i18n::shaped(n)).clicked() {
                 let _ = app.run("layer.mask", json!({"mask": n}));
                 ui.close();
             }
@@ -4860,10 +4861,10 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
     egui::Grid::new(("raster_mask_grid", layer.id)).num_columns(2).show(ui, |ui| {
         let label = ui.label(tl!("Raster"));
         egui::ComboBox::from_id_salt(("raster_mask_raster", layer.id))
-            .selected_text(f.raster.as_str())
+            .selected_text(crate::i18n::shaped(&f.raster))
             .show_ui(ui, |ui| {
                 for r in &rasters {
-                    ui.selectable_value(&mut f.raster, r.clone(), r.as_str());
+                    ui.selectable_value(&mut f.raster, r.clone(), crate::i18n::shaped(r));
                 }
             })
             .response

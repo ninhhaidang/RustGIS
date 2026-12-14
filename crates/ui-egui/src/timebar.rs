@@ -348,7 +348,7 @@ fn layers_menu(app: &mut RustGisApp, ui: &mut Ui) {
         for (id, name, bound, fields) in &layers {
             ui.horizontal(|ui| {
                 let mut on = bound.is_some();
-                if ui.checkbox(&mut on, name.as_str()).changed() {
+                if ui.checkbox(&mut on, crate::i18n::shaped(name)).changed() {
                     let _ = if on { app.run("time.bind", json!({"layer": id})) } else { app.run("time.unbind", json!({"layer": id})) };
                 }
                 let current = bound.clone().or_else(|| fields.first().map(|f| f.0.clone())).unwrap_or_default();

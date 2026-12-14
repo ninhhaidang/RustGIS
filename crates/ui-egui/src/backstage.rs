@@ -151,7 +151,7 @@ fn start(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.add_space(6.0);
     egui::Grid::new("proj_info").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
         ui.label(egui::RichText::new(tl!("Name")).color(t.text_dim));
-        ui.label(&app.session.project.name);
+        ui.label(crate::i18n::shaped(&app.session.project.name));
         ui.end_row();
         ui.label(egui::RichText::new(tl!("Location")).color(t.text_dim));
         ui.label(app.session.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| tl!("Not saved yet").into()));

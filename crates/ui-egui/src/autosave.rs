@@ -711,7 +711,7 @@ fn finish_replay(app: &mut RustGisApp) {
             });
         if save_as {
             session.path = None;
-            session.project.name = crate::i18n::fmt("{name} (recovered)", &[("name", &session.project.name)]);
+            session.project.name = crate::i18n::fmt_raw("{name} (recovered)", &[("name", &session.project.name)]);
         }
         let offset = app.session.adopt_recovery(session)?;
         app.reset_replaced_project();

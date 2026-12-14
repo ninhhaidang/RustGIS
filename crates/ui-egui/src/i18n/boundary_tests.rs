@@ -1,7 +1,7 @@
 //! Right-to-left display text paints rewritten, and leaves the screen in logical order.
 
 use egui::OutputCommand;
-use rustgis_engine::data::display_marks::{MARKS, RUN_END, logical, unmarked};
+use rustgis_engine::data::display_marks::{MARKS, RUN_END, logical};
 use serde_json::json;
 
 use super::*;
@@ -88,15 +88,13 @@ fn english_text_takes_no_marks() {
 }
 
 #[test]
-fn a_layer_buffered_from_the_map_menu_is_named_without_marks() {
+fn a_layer_buffered_from_the_map_menu_is_named_in_logical_order() {
     let mut app = persian();
     let args = &[("distance", "500 m")];
-    let shown = fmt("Buffer {distance}", args);
-    assert!(marked(&shown), "{shown:?}");
+    let (shown, text) = (fmt("Buffer {distance}", args), fmt_raw("Buffer {distance}", args));
+    assert_ne!(shown.replace(MARKS, ""), text, "the fixture must be rewritten for display");
     app.run("gp.bufferPoint", json!({"lon": 8.5, "lat": 47.4, "distance": 500.0, "units": "Meters", "name": shown})).unwrap();
-    // As painted, so that every pane shows it as before.
-    let kept = shown.replace(MARKS, "");
-    assert!(app.session.map().layers.iter().any(|l| l.name == kept), "no layer named {kept:?}");
+    assert!(app.session.map().layers.iter().any(|l| l.name == text), "no layer named {text:?}");
     let saved = serde_json::to_string(&app.session.project).unwrap();
     set_current(Lang::EN);
     assert!(!marked(&saved), "the saved project holds a display mark");
@@ -142,6 +140,8 @@ fn the_clipboard_and_the_window_title_get_logical_order() {
     let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui_state(
         |ui, app: &mut RustGisApp| {
             let ctx = ui.ctx().clone();
+            // No Persian font is needed to read what is painted.
+            ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             app.logic(&ctx);
             app.ui(ui);
         },
@@ -339,7 +339,6 @@ const FAKES: [&str; 3] = [
 fn a_pair_of_marks_in_data_is_left_as_it_is() {
     for data in FAKES {
         assert_eq!(logical(data), None, "{data:?}");
-        assert_eq!(unmarked(data), None, "{data:?}");
     }
 }
 
@@ -351,8 +350,6 @@ fn only_a_real_display_form_is_put_back_beside_pairs_in_data() {
     for fake in FAKES {
         assert_eq!(logical(&format!("{fake} {shown}")), Some(format!("{fake} {text}")));
         assert_eq!(logical(&format!("{shown}\n{fake}\nplain")), Some(format!("{text}\n{fake}\nplain")));
-        let painted = shown.replace(MARKS, "");
-        assert_eq!(unmarked(&format!("{shown} {fake}")), Some(format!("{painted} {fake}")));
     }
 }
 

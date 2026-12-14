@@ -90,17 +90,19 @@ pub fn stat_menu(ui: &mut Ui, layers: &[StatLayer], mut pick: impl FnMut(String)
 /// A submenu per layer: a count and, for each numeric field, its sum, mean, least and greatest.
 pub fn stat_layers(ui: &mut Ui, layers: &[StatLayer], pick: &mut impl FnMut(String)) {
     for layer in layers {
-        crate::widgets::submenu(ui, &layer.name, |ui| {
+        crate::widgets::submenu(ui, &crate::i18n::shaped(&layer.name), |ui| {
             let mut add = |ui: &mut Ui, what: &str, token: String| {
-                if ui.button(format!("{what}  {token}")).clicked() {
+                if ui.button(crate::i18n::shaped(&format!("{what}  {token}"))).clicked() {
                     pick(token);
                     ui.close();
                 }
             };
-            add(ui, tl!("Count"), format!("{{count:{}}}", layer.name));
+            add(ui, tl_raw!("Count"), format!("{{count:{}}}", layer.name));
             for field in &layer.fields {
-                crate::widgets::submenu(ui, field, |ui| {
-                    for (code, what) in [("sum", tl!("Sum")), ("mean", tl!("Mean")), ("min", tl!("Least")), ("max", tl!("Greatest"))] {
+                crate::widgets::submenu(ui, &crate::i18n::shaped(field), |ui| {
+                    for (code, what) in
+                        [("sum", tl_raw!("Sum")), ("mean", tl_raw!("Mean")), ("min", tl_raw!("Least")), ("max", tl_raw!("Greatest"))]
+                    {
                         add(ui, what, format!("{{{code}:{}:{field}}}", layer.name));
                     }
                 });

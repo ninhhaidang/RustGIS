@@ -3513,7 +3513,7 @@ impl RustGisApp {
     /// what is said once the host has taken it, else that it was offered.
     pub(crate) fn run_offering(&mut self, command: &str, name: &str, mut params: Value, offered: Option<String>) -> Result<Value, String> {
         // The file's name is offered in logical order; the parameters are a command's, as in `run`.
-        i18n::unmark_params(&mut params);
+        i18n::logical_params(&mut params);
         // A name is one file's: a `/` in a layer's isn't a folder.
         let name = i18n::outgoing(name).replace(['/', '\\'], "_");
         // Of something without a name: an extension alone isn't read as one.
@@ -4231,7 +4231,7 @@ impl RustGisApp {
         mut params: Value,
         completed: Slot<Landed>,
     ) -> Result<Value, String> {
-        i18n::unmark_params(&mut params);
+        i18n::logical_params(&mut params);
         if !rustgis_engine::cmd::surface::COMMANDS.contains(&command) {
             let error = tl!("This completion path needs a map feature creation command.").to_string();
             *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Landed::NotRun(error.clone()));
@@ -4329,8 +4329,8 @@ impl RustGisApp {
     /// Asks for plugin command `id`, which may wait for a server: the window says so first
     /// (#1319). Errors before it starts are notices too.
     pub(crate) fn ask_plugin(&mut self, id: &str, mut params: Value) -> Result<(), String> {
-        // Kept and run later, past `run`: its parameters lose the marks here.
-        i18n::unmark_params(&mut params);
+        // Kept and run later, past `run`: its parameters are put back in logical order here.
+        i18n::logical_params(&mut params);
         let notice_mark = self.session.notice_mark();
         pluginstart::ask(self, id, params).inspect_err(|e| self.command_failed(id, e, notice_mark))
     }
@@ -4489,7 +4489,7 @@ impl RustGisApp {
 
     fn run_inner(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         // Names and values made from interface text are data from here on.
-        i18n::unmark_params(&mut params);
+        i18n::logical_params(&mut params);
         // Opened again while it is in a window of its own, the table's window comes forward.
         if id == "table.open" {
             self.table.window.forward = true;

@@ -388,10 +388,10 @@ pub(crate) fn grid_controls(app: &mut RustGisApp, ui: &mut egui::Ui) {
     } else {
         tl!("No image").to_string()
     };
-    egui::ComboBox::from_label(tl!("Image")).selected_text(name).show_ui(ui, |ui| {
+    egui::ComboBox::from_label(tl!("Image")).selected_text(crate::i18n::shaped(&name)).show_ui(ui, |ui| {
         picked |= ui.selectable_value(&mut image, None, tl!("No image")).clicked();
         for l in app.session.map().layers.iter().filter(|l| l.raster.is_some()) {
-            picked |= ui.selectable_value(&mut image, Some(l.id), &l.name).clicked();
+            picked |= ui.selectable_value(&mut image, Some(l.id), crate::i18n::shaped(&l.name)).clicked();
         }
     });
     if picked {
@@ -442,9 +442,9 @@ fn target_picker(app: &mut RustGisApp, ui: &mut egui::Ui) {
     let name = layer
         .and_then(|id| app.session.map().layer(id))
         .map_or_else(|| tl!("Choose a point or polygon layer").to_string(), |l| l.name.clone());
-    egui::ComboBox::from_label(tl!("Target layer")).selected_text(name).show_ui(ui, |ui| {
+    egui::ComboBox::from_label(tl!("Target layer")).selected_text(crate::i18n::shaped(&name)).show_ui(ui, |ui| {
         for l in app.session.map().layers.iter().filter(|l| is_annotation_layer(l)) {
-            ui.selectable_value(&mut layer, Some(l.id), &l.name);
+            ui.selectable_value(&mut layer, Some(l.id), crate::i18n::shaped(&l.name));
         }
     });
     if layer != active

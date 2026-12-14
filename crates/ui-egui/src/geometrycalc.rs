@@ -107,7 +107,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             {
                 egui::Grid::new("geometry_form").num_columns(2).min_col_width(72.0).spacing(egui::vec2(8.0, 8.0)).show(ui, |ui| {
                     ui.label(tl!("Layer"));
-                    ui.label(&name);
+                    ui.label(crate::i18n::shaped(&name));
                     ui.end_row();
                     let previous = (f.property.clone(), f.unit.clone());
                     let property_label = ui.label(tl!("Property"));

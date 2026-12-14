@@ -553,10 +553,10 @@ pub(super) fn dash_picked(ui: &mut Ui, salt: (&str, u32), dash: Option<Dash>, wi
 pub(super) fn choice(ui: &mut Ui, salt: (&str, u32), label: egui::Id, current: &str, items: &[(String, bool, Value)]) -> Option<Value> {
     let mut picked = None;
     egui::ComboBox::from_id_salt(salt)
-        .selected_text(current)
+        .selected_text(crate::i18n::shaped(current))
         .show_ui(ui, |ui| {
             for (text, set, value) in items {
-                if ui.selectable_label(*set, text.as_str()).clicked() && !*set {
+                if ui.selectable_label(*set, crate::i18n::shaped(text)).clicked() && !*set {
                     picked = Some(value.clone());
                 }
             }

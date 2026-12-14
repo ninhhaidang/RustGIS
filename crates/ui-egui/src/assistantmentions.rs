@@ -26,7 +26,7 @@ pub fn pick(ui: &mut Ui, session: &Session, text: &mut String, cursor: usize, ro
             ui.horizontal(|ui| {
                 let mut picked = None;
                 for name in choices {
-                    let button = egui::Button::new(name.replace(['\n', '\r'], " "))
+                    let button = egui::Button::new(crate::i18n::shaped(&name.replace(['\n', '\r'], " ")))
                         .wrap_mode(egui::TextWrapMode::Extend)
                         .min_size(egui::vec2(row_height, row_height));
                     if ui.add(button).clicked() {

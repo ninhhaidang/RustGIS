@@ -735,10 +735,10 @@ fn layers(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         ui.painter().rect_filled(rect, CornerRadius::same(6), t.checked);
                     }
                     let ink = if visible { t.text } else { t.text_disabled };
-                    let text = ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(15.0), ink);
+                    let text = ui.painter().layout_no_wrap(rustgis_ui_egui::i18n::shaped(&name), egui::FontId::proportional(15.0), ink);
                     let clip = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(8.0, 0.0)));
                     clip.galley(egui::pos2(rect.min.x + 8.0, rect.center().y - text.size().y / 2.0), text, ink);
-                    if response.on_hover_text(name).clicked() {
+                    if response.on_hover_text(rustgis_ui_egui::i18n::shaped(&name)).clicked() {
                         match row {
                             Row::Layer(id) => run(app, "layer.select", json!({"layer": id})),
                             Row::Tile(index) => run(app, "map.selectTiles", json!({"index": index})),
@@ -1618,7 +1618,8 @@ fn capture_body(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, crowded: bool, sc
             ui.set_min_height(TARGET);
             for layer in &layers {
                 let on = layer.id == target.id;
-                let text = RichText::new(&layer.name).size(15.0).color(if on { t.accent_text } else { t.text });
+                let text =
+                    RichText::new(rustgis_ui_egui::i18n::shaped(&layer.name)).size(15.0).color(if on { t.accent_text } else { t.text });
                 let chip = egui::Button::new(text).fill(if on { t.checked } else { t.input }).min_size(Vec2::new(TARGET, TARGET - 8.0));
                 // The next frame shows the chosen layer's fields, empty (`Form::for_layer`).
                 if ui.add(chip).clicked() && !on {

@@ -5244,8 +5244,11 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                             }
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(egui::RichText::new(&title).font(semibold(14.0))).truncate()).on_hover_text(&title);
-                                ui.add(egui::Label::new(egui::RichText::new(&layer).size(11.0).color(t.text_dim)).truncate())
-                                    .on_hover_text(&layer);
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(crate::i18n::shaped(&layer)).size(11.0).color(t.text_dim))
+                                        .truncate(),
+                                )
+                                .on_hover_text(crate::i18n::shaped(&layer));
                             });
                         });
                     });

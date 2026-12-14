@@ -322,12 +322,12 @@ pub(super) fn map_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft) -> Vec<&'s
             }
             if let Some(picked) = picked {
                 egui::ComboBox::from_id_salt("publication_wizard_map_layer")
-                    .selected_text(picked.name.as_str())
+                    .selected_text(crate::i18n::shaped(&picked.name))
                     .width(ui.available_width().min(180.0))
                     .truncate()
                     .show_ui(ui, |ui| {
                         for l in framable() {
-                            if ui.selectable_label(l.instance_id() == picked.instance_id(), l.name.as_str()).clicked() {
+                            if ui.selectable_label(l.instance_id() == picked.instance_id(), crate::i18n::shaped(&l.name)).clicked() {
                                 picked_area = Some(Area::Layer { map: MapOwner::of(s), layer: l.instance_id() });
                             }
                         }

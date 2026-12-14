@@ -96,7 +96,7 @@ fn header(ui: &mut Ui, l: &Layer, lit: f32, t: &Tokens) {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
             crate::icons::paint(ui.painter(), r, icon, t.icon, t.accent);
-            ui.add(egui::Label::new(RichText::new(&l.name).font(semibold(14.0))).truncate());
+            ui.add(egui::Label::new(RichText::new(crate::i18n::shaped(&l.name)).font(semibold(14.0))).truncate());
         });
     });
 }
@@ -504,7 +504,7 @@ fn mask_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
             (None, None) => none.clone(),
         };
         egui::ComboBox::from_id_salt("layer_properties_mask")
-            .selected_text(shown)
+            .selected_text(crate::i18n::shaped(&shown))
             .width(130.0)
             .show_ui(ui, |ui| {
                 if ui.selectable_label(unmasked, none).clicked() && !unmasked {
@@ -512,7 +512,7 @@ fn mask_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
                 }
                 for n in &choices {
                     let on = l.mask.as_deref() == Some(n.as_str());
-                    if ui.selectable_label(on, n.as_str()).clicked() && !on {
+                    if ui.selectable_label(on, crate::i18n::shaped(n)).clicked() && !on {
                         run(app, "layer.mask", json!({"layer": l.id, "mask": n}));
                     }
                 }

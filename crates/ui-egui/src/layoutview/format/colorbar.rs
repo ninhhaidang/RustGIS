@@ -41,13 +41,13 @@ pub(super) fn colorbar_rows(
     };
     let top = tl!("Top raster with a colour scale, not drawn by classes");
     egui::ComboBox::from_id_salt(("colorbar_layer", id))
-        .selected_text(layer.as_deref().unwrap_or(top))
+        .selected_text(layer.as_deref().map_or_else(|| top.to_owned(), crate::i18n::shaped))
         .show_ui(ui, |ui| {
             if ui.selectable_label(layer.is_none(), top).clicked() {
                 update(app, json!({"layer": ""}));
             }
             for n in rasters {
-                if ui.selectable_label(layer.as_deref() == Some(n.as_str()), n.as_str()).clicked() {
+                if ui.selectable_label(layer.as_deref() == Some(n.as_str()), crate::i18n::shaped(&n)).clicked() {
                     update(app, json!({"layer": n}));
                 }
             }

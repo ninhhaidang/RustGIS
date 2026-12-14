@@ -106,7 +106,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     }
                     ui.end_row();
                     for (i, c) in conflicts.iter().enumerate().skip(first).take(PAGE) {
-                        ui.label(format!("{} #{}", c.layer_name, c.feature));
+                        ui.label(crate::i18n::shaped(&format!("{} #{}", c.layer_name, c.feature)));
                         ui.label(happened(c.kind));
                         ui.add(egui::Label::new(lost(c)).wrap());
                         // A feature the map kept; one deleted there has nothing to show.

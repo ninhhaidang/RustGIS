@@ -307,10 +307,10 @@ pub(crate) fn panel(app: &mut RustGisApp, ui: &mut egui::Ui) {
             .and_then(|id| app.session.map().layer(id))
             .map(|l| l.name.clone())
             .unwrap_or_else(|| crate::annotation::layer_grid_name(app));
-        egui::ComboBox::from_label(tl!("Construction Grid")).selected_text(title).show_ui(ui, |ui| {
+        egui::ComboBox::from_label(tl!("Construction Grid")).selected_text(crate::i18n::shaped(&title)).show_ui(ui, |ui| {
             changed |= ui.selectable_value(&mut f.image, None, crate::annotation::layer_grid_name(app)).changed();
             for l in app.session.map().layers.iter().filter(|l| l.raster.is_some()) {
-                changed |= ui.selectable_value(&mut f.image, Some(l.id), &l.name).changed();
+                changed |= ui.selectable_value(&mut f.image, Some(l.id), crate::i18n::shaped(&l.name)).changed();
             }
         });
     });

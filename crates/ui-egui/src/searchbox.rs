@@ -353,15 +353,19 @@ fn describe(st: &State, row: &Row) -> (String, &'static str, String, Option<Stri
                 crate::i18n::fmt("Go to {coordinate}", &[("coordinate", &search::format_lat_lon(*lat, *lon))]),
                 None,
             ),
-            Some(Hit::Layer { name, .. }) => (tl!("Layers").to_string(), "contents", name.clone(), None),
+            Some(Hit::Layer { name, .. }) => (tl!("Layers").to_string(), "contents", crate::i18n::shaped(name), None),
             Some(Hit::Tile { name, overlay, .. }) => {
-                (tl!("Layers").to_string(), "basemap", if *overlay { format!("{} · {}", name, tl!("overlay")) } else { name.clone() }, None)
+                let name = crate::i18n::shaped(name);
+                (tl!("Layers").to_string(), "basemap", if *overlay { format!("{name} · {}", tl!("overlay")) } else { name }, None)
             }
             Some(Hit::Bookmark { name }) => (tl!("Bookmarks").to_string(), "bookmark", name.clone(), None),
             Some(Hit::Feature { layer, layer_name, field, value, name, .. }) => {
                 let partial = st.results.partial.contains(layer);
-                let group =
-                    if partial { crate::i18n::fmt("{layer} (first rows only)", &[("layer", layer_name)]) } else { layer_name.clone() };
+                let group = if partial {
+                    crate::i18n::shaped(&crate::i18n::fmt_raw("{layer} (first rows only)", &[("layer", layer_name)]))
+                } else {
+                    crate::i18n::shaped(layer_name)
+                };
                 // A feature found by another field shows its name, with the value found under it.
                 match name {
                     Some(n) => (group, "table", n.clone(), Some(format!("{field}: {value}"))),

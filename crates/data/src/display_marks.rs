@@ -1,8 +1,7 @@
 //! Right-to-left display text and the marks it carries. An interface that lays a line out back
 //! to front rewrites it for painting ([`visual`]) and marks what it rewrote, so that
 //! text leaving the screen (a notice, a file name, the clipboard) can be put back in logical
-//! order ([`logical`]), and text kept to be painted as it is (a command's parameters) can lose
-//! the marks alone ([`unmarked`]).
+//! order ([`logical`]).
 
 use std::collections::HashMap;
 
@@ -44,28 +43,16 @@ pub fn mirror(c: char) -> char {
 /// reordered; text around it, and any other mark, stay as they are.
 #[must_use]
 pub fn logical(shown: &str) -> Option<String> {
-    unmark(shown, true)
-}
-
-/// `shown` without the marks [`logical`] would read, its characters left where they are: a
-/// display form kept as data that is painted as it is. `None` when no line holds one.
-#[must_use]
-pub fn unmarked(shown: &str) -> Option<String> {
-    unmark(shown, false)
-}
-
-/// [`logical`] when `reorder`, else [`unmarked`].
-fn unmark(shown: &str, reorder: bool) -> Option<String> {
     if !shown.contains(MARKS) {
         return None;
     }
-    let text = shown.split('\n').map(|line| unmark_line(line, reorder)).collect::<Vec<_>>().join("\n");
+    let text = shown.split('\n').map(unmark_line).collect::<Vec<_>>().join("\n");
     (text != shown).then_some(text)
 }
 
-/// One line of [`unmark`]: each pair of line marks around what [`shaped_line`] makes is
+/// One line of [`logical`]: each pair of line marks around what [`shaped_line`] makes is
 /// undone; everything else, a pair that data holds included, stays as it is.
-fn unmark_line(line: &str, reorder: bool) -> String {
+fn unmark_line(line: &str) -> String {
     if !line.contains(MARKS) {
         return line.to_owned();
     }
@@ -76,22 +63,22 @@ fn unmark_line(line: &str, reorder: bool) -> String {
         let (Some(before), Some(form), Some(inside)) = (chars.get(done..from), chars.get(from..=to), chars.get(from + 1..to)) else {
             continue;
         };
-        let logical = undone(inside, true);
+        let logical = undone(inside);
         if !shaped_line(&logical).chars().eq(form.iter().copied()) {
             continue;
         }
         out.extend(before);
-        out.push_str(&if reorder { logical } else { undone(inside, false) });
+        out.push_str(&logical);
         done = to + 1;
     }
     out.extend(chars.iter().skip(done));
     out
 }
 
-/// What stands between a line's marks, without its runs' marks: put back in logical order
-/// when `reorder` (each run reversed, every bracket mirrored), else left where it is.
-fn undone(inside: &[char], reorder: bool) -> String {
-    let flow = |c: &char| if reorder { mirror(*c) } else { *c };
+/// What stands between a line's marks, put back in logical order: each run reversed, every
+/// bracket mirrored, and the runs' marks gone.
+fn undone(inside: &[char]) -> String {
+    let flow = |c: &char| mirror(*c);
     let mut out = String::new();
     let mut done = 0;
     for (from, to) in pairs(inside, RUN_START, RUN_END) {
@@ -99,11 +86,7 @@ fn undone(inside: &[char], reorder: bool) -> String {
             continue;
         };
         out.extend(before.iter().map(flow));
-        if reorder {
-            out.extend(run.iter().rev().map(flow));
-        } else {
-            out.extend(run);
-        }
+        out.extend(run.iter().rev().map(flow));
         done = to + 1;
     }
     out.extend(inside.iter().skip(done).map(flow));
@@ -234,7 +217,7 @@ pub fn visual(s: &str) -> String {
 /// Arabic digits alone is back to front too.
 #[must_use]
 pub fn visual_line(line: &str) -> String {
-    let logical = unmark_line(line, true);
+    let logical = unmark_line(line);
     if !back_to_front(&logical) || logical.contains(MARKS) {
         return line.to_owned();
     }

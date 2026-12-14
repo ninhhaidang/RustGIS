@@ -612,7 +612,7 @@ fn legend_exclude_rows(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
         for l in listed {
             let mut out = l.left_out(&d.elements);
             let why = tl!("There is no legend to leave it out of.");
-            if tick(ui, d.elements.legend, &mut out, l.name, why).changed() {
+            if tick(ui, d.elements.legend, &mut out, &crate::i18n::shaped(l.name), why).changed() {
                 d.elements.legend_exclude.retain(|k| !l.layers.contains(k));
                 if out {
                     d.elements.legend_exclude.extend(l.layers);

@@ -792,7 +792,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                 crate::widgets::scrolling_row(ui, "table_toolbar", |ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                     icons::paint(ui.painter(), r, "table", t.icon, t.accent);
-                    ui.label(egui::RichText::new(&title).font(semibold(13.0)));
+                    ui.label(egui::RichText::new(crate::i18n::shaped(&title)).font(semibold(13.0)));
                     ui.label(
                         egui::RichText::new(crate::i18n::fmt(
                             "{n} of {total} selected",

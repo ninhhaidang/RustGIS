@@ -33,7 +33,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         ui.label(RichText::new(tl!("Select a layer in the Layers pane.")).color(t.text_dim));
         return;
     };
-    ui.label(RichText::new(&l.name).font(semibold(14.0)));
+    ui.label(RichText::new(crate::i18n::shaped(&l.name)).font(semibold(14.0)));
     if l.is_raster() {
         ui.add_space(6.0);
         ui.label(RichText::new(tl!("Labels are drawn for feature layers, not rasters.")).color(t.text_dim));
@@ -137,7 +137,7 @@ fn extras(l: &Layer) -> impl Iterator<Item = &LabelClass> {
 pub(crate) fn shown(c: &Class) -> String {
     match c.name {
         None if c.it.name == DEFAULT_LABEL_CLASS => tl!("Default").to_string(),
-        _ => c.it.name.clone(),
+        _ => crate::i18n::shaped(&c.it.name),
     }
 }
 
@@ -174,7 +174,7 @@ pub(crate) fn class_combo(app: &RustGisApp, ui: &mut Ui, l: &Layer, c: &Class, w
         .width(width)
         .show_ui(ui, |ui| {
             for k in extras(l) {
-                if ui.selectable_label(c.name == Some(k.name.as_str()), &k.name).clicked() {
+                if ui.selectable_label(c.name == Some(k.name.as_str()), crate::i18n::shaped(&k.name)).clicked() {
                     choose(ui, app, l, Some(&k.name));
                 }
             }
@@ -1046,11 +1046,11 @@ fn square_to(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
     grid(ui, "square_to", |ui| {
         let input_label = ui.label(tl!("Line layer"));
         egui::ComboBox::from_id_salt("label_pane_square_to")
-            .selected_text(cur.clone())
+            .selected_text(crate::i18n::shaped(&cur))
             .width(180.0)
             .show_ui(ui, |ui| {
                 for name in &lines {
-                    if ui.selectable_label(*name == cur, name).clicked() && *name != cur {
+                    if ui.selectable_label(*name == cur, crate::i18n::shaped(name)).clicked() && *name != cur {
                         let within = to.map(|t| t.within);
                         run(app, "labels.placement", c.params(json!({"to": {"layer": name, "within": within}})));
                     }

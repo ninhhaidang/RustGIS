@@ -1381,8 +1381,8 @@ fn paint_node(
         if s.chars().count() > n { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>()) } else { s.to_string() }
     };
     painter.text(pos2(r.min.x + pad, top), Align2::LEFT_CENTER, clip(&kind, max_chars + 4), regular(9.5 * z), color);
-    let shown = if n.kind == ModelNodeKind::Tool { tl!(title).to_string() } else { title.to_string() };
-    painter.text(pos2(r.min.x + pad, top + 15.0 * z), Align2::LEFT_CENTER, clip(&shown, max_chars), semibold(12.5 * z), t.text);
+    let shown = if n.kind == ModelNodeKind::Tool { clip(tl!(title), max_chars) } else { crate::i18n::shaped(&clip(title, max_chars)) };
+    painter.text(pos2(r.min.x + pad, top + 15.0 * z), Align2::LEFT_CENTER, shown, semibold(12.5 * z), t.text);
     // Status, top right.
     let badge = pos2(r.max.x - 14.0 * z, r.min.y + 14.0 * z);
     match (status, problem) {
@@ -1490,11 +1490,11 @@ fn input_settings(app: &mut RustGisApp, ui: &mut Ui, i: usize, n: &ModelNode) {
     let shown = if cur.is_empty() { tl!("Choose a layer…").to_string() } else { cur.clone() };
     let mut picked = None;
     egui::ComboBox::from_id_salt(("mb_layer", &n.id))
-        .selected_text(shown)
+        .selected_text(crate::i18n::shaped(&shown))
         .width(ui.available_width() - 4.0)
         .show_ui(ui, |ui| {
             for name in names {
-                if ui.selectable_label(name == cur, &name).clicked() {
+                if ui.selectable_label(name == cur, crate::i18n::shaped(&name)).clicked() {
                     picked = Some(name);
                 }
             }
@@ -1568,7 +1568,7 @@ fn tool_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, i: usize, n: &Mo
                 .collect();
             if !from.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("← {}", from.join(", "))).size(12.0).color(t.accent_text));
+                    ui.label(egui::RichText::new(crate::i18n::shaped(&format!("← {}", from.join(", ")))).size(12.0).color(t.accent_text));
                     if ui.small_button("×").on_hover_text(tl!("Disconnect")).clicked() {
                         unwire = Some(p.name);
                     }
@@ -1593,14 +1593,14 @@ fn tool_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, i: usize, n: &Mo
                 .collect();
             let shown = if text.is_empty() { tl!("Connect, or pick a layer").to_string() } else { text.clone() };
             egui::ComboBox::from_id_salt(("mb_p", &n.id, p.name))
-                .selected_text(shown)
+                .selected_text(crate::i18n::shaped(&shown))
                 .width(ui.available_width() - 4.0)
                 .show_ui(ui, |ui| {
                     if ui.selectable_label(text.is_empty(), "—").clicked() {
                         set = Some((p.name, Value::Null));
                     }
                     for name in names {
-                        if ui.selectable_label(name == text, &name).clicked() {
+                        if ui.selectable_label(name == text, crate::i18n::shaped(&name)).clicked() {
                             set = Some((p.name, json!(name)));
                         }
                     }
@@ -1872,7 +1872,8 @@ fn log_ui(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, problems: &[model::Prob
                     Some(n) => format!("{n}: {}", p.message),
                     None => p.message.clone(),
                 };
-                let r = ui.add(egui::Label::new(egui::RichText::new(line).size(11.5).color(t.red)).sense(Sense::click()));
+                let r =
+                    ui.add(egui::Label::new(egui::RichText::new(crate::i18n::shaped(&line)).size(11.5).color(t.red)).sense(Sense::click()));
                 if let Some(id) = &p.node
                     && r.on_hover_text(tl!("Click to select the node")).clicked()
                 {

@@ -546,7 +546,7 @@ fn field(
             .layers
             .iter()
             .filter(|l| crate::panes::takes_layer(kind, l))
-            .map(|l| (l.name.clone(), l.name.clone()))
+            .map(|l| (l.name.clone(), crate::i18n::shaped(&l.name)))
             .collect();
         // A `table` offers the standalone tables too, after the layers (#2334). It is sent by
         // name, which finds a layer before a table: a table named like a layer, or like a table
@@ -555,7 +555,7 @@ fn field(
             let tables = &app.session.project.tables;
             for (i, t) in tables.iter().enumerate() {
                 if app.session.map().layer_by_name(&t.name).is_none() && rustgis_engine::project::find_table(tables, &t.name) == Some(i) {
-                    options.push((t.name.clone(), t.name.clone()));
+                    options.push((t.name.clone(), crate::i18n::shaped(&t.name)));
                 }
             }
         }
@@ -987,6 +987,57 @@ mod tests {
         let echoed: Value = serde_json::from_str(answer).unwrap();
         assert_eq!(echoed["params"], json!({"events": table, "ev_route": "route_id", "routes": routes}));
         plugins::unload("ui-dialog-table");
+    }
+
+    /// A standalone table's name in a `table` field is painted in display form, like a layer's
+    /// (#3329).
+    #[test]
+    fn a_table_name_is_painted_in_display_form() {
+        let fa = crate::i18n::Lang::from_code("fa").unwrap();
+        let name = "بافر 500 m";
+        let mut m: Value = serde_json::from_str(&plugins::testing::manifest("ui-dialog-table-rtl", &["edit"])).unwrap();
+        m["commands"].as_array_mut().unwrap().push(json!({"id": "qt", "label": "Echo Table", "form": [
+            {"kind": "table", "name": "events", "label": "Events", "required": true}
+        ]}));
+        let manifest = m.to_string();
+        let zip = plugins::testing::zip_of(&[("plugin.json", manifest.as_bytes()), ("plugin.wasm", &plugins::testing::wasm())]);
+        plugins::load(plugins::Package::from_zip(&zip).unwrap(), "test").unwrap();
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.addDataText", json!({"fileName": format!("{name}.csv"), "text": "km\n1.5\n"})).unwrap();
+        app.run_by_user("plugin:ui-dialog-table-rtl/qt", Value::Null).unwrap();
+        app.ui.plugin_dialog.open.as_mut().unwrap().values.insert("events".into(), json!(name));
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 500.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                // No Persian font is needed to read what is painted.
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                crate::i18n::set_current(fa);
+                show(app, ui.ctx());
+                crate::i18n::set_current(crate::i18n::Lang::EN);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let painted: Vec<&str> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        crate::i18n::set_current(fa);
+        let shown = crate::i18n::shaped(name);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_ne!(shown, name, "the fixture must be rewritten for display");
+        assert!(painted.contains(&shown.as_str()), "{painted:?}");
+        plugins::unload("ui-dialog-table-rtl");
     }
 
     /// Run sends only the values the form has now, of its fields' kinds: a plugin replaced

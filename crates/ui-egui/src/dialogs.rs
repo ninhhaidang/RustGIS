@@ -684,7 +684,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 });
             }
             "defineProjection" => {
-                ui.label(egui::RichText::new(&app.dialogs.layer).strong());
+                ui.label(egui::RichText::new(crate::i18n::shaped(&app.dialogs.layer)).strong());
                 ui.label(tl!("Interpret the layer's native coordinates in this coordinate system. This changes where it draws; the source file is unchanged."));
                 let input_label = ui.label(tl!("Source coordinate system"));
                 let recent = app.ui.recent_crs.clone();
@@ -722,7 +722,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 });
             }
             "projectProperties" => {
-                ui.label(egui::RichText::new(&app.session.project.name).strong());
+                ui.label(egui::RichText::new(crate::i18n::shaped(&app.session.project.name)).strong());
                 ui.label(tl!("New maps are drawn in the project's coordinate system, and new empty layers hold their coordinates in it. Maps and layers already in the project keep theirs."));
                 let input_label = ui.label(tl!("Coordinate system"));
                 let recent = app.ui.recent_crs.clone();
@@ -1190,7 +1190,7 @@ fn table_label(tables: &[Table], id: u32) -> String {
         Some(k) if same.len() > 1 => {
             crate::i18n::fmt("{name} ({k} of {n})", &[("name", name), ("k", &(k + 1).to_string()), ("n", &same.len().to_string())])
         }
-        _ => name.to_string(),
+        _ => crate::i18n::shaped(name),
     }
 }
 
@@ -1204,7 +1204,7 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
             export_table_choice(app, ui);
         } else {
             ui.label(tl!("Layer"));
-            ui.label(&app.dialogs.layer);
+            ui.label(crate::i18n::shaped(&app.dialogs.layer));
         }
         ui.end_row();
         let geometry = !table
@@ -2808,7 +2808,7 @@ fn source_layer_edits(app: &mut RustGisApp, ui: &mut egui::Ui, prefix: &'static 
         let selected = layers
             .iter()
             .find(|(id, instance, _)| Some(*id) == app.dialogs.source_layer && Some(*instance) == app.dialogs.source_instance)
-            .map(|(id, _, name)| format!("{name} (#{id})"))
+            .map(|(id, _, name)| crate::i18n::shaped(&format!("{name} (#{id})")))
             .unwrap_or_else(|| tl!("Choose a layer").to_string());
         let previous = app.dialogs.source_layer.zip(app.dialogs.source_instance);
         let mut selected_instance = previous;
@@ -2817,7 +2817,7 @@ fn source_layer_edits(app: &mut RustGisApp, ui: &mut egui::Ui, prefix: &'static 
             .width(260.0)
             .show_ui(ui, |ui| {
                 for (id, instance, name) in &layers {
-                    ui.selectable_value(&mut selected_instance, Some((*id, *instance)), format!("{name} (#{id})"));
+                    ui.selectable_value(&mut selected_instance, Some((*id, *instance)), crate::i18n::shaped(&format!("{name} (#{id})")));
                 }
             })
             .response
@@ -3203,11 +3203,11 @@ fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> 
     egui::Grid::new("sba").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Input Rows"));
         egui::ComboBox::from_id_salt("sba_layer")
-            .selected_text(app.dialogs.layer.clone())
+            .selected_text(crate::i18n::shaped(&app.dialogs.layer))
             .width(260.0)
             .show_ui(ui, |ui| {
                 for l in &layers {
-                    ui.selectable_value(&mut app.dialogs.layer, l.clone(), l);
+                    ui.selectable_value(&mut app.dialogs.layer, l.clone(), crate::i18n::shaped(l));
                 }
             })
             .response

@@ -402,10 +402,10 @@ fn profile_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         return;
     }
     egui::ComboBox::from_id_salt("prof_layer")
-        .selected_text(app.ws.profile_layer.as_str())
+        .selected_text(crate::i18n::shaped(&app.ws.profile_layer))
         .show_ui(ui, |ui| {
             for r in &rasters {
-                ui.selectable_value(&mut app.ws.profile_layer, r.clone(), r.as_str());
+                ui.selectable_value(&mut app.ws.profile_layer, r.clone(), crate::i18n::shaped(r));
             }
         })
         .response
@@ -447,11 +447,11 @@ fn profile_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             app.ws.profile_lines = lines.first().cloned().unwrap_or_default();
         }
         egui::ComboBox::from_id_salt("prof_lines")
-            .selected_text(app.ws.profile_lines.as_str())
+            .selected_text(crate::i18n::shaped(&app.ws.profile_lines))
             .width(120.0)
             .show_ui(ui, |ui| {
                 for l in &lines {
-                    ui.selectable_value(&mut app.ws.profile_lines, l.clone(), l.as_str());
+                    ui.selectable_value(&mut app.ws.profile_lines, l.clone(), crate::i18n::shaped(l));
                 }
             })
             .response
@@ -927,10 +927,10 @@ pub fn time_series(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         app.ws.series_layer = layers.first().cloned().unwrap_or_default();
     }
     egui::ComboBox::from_id_salt("series_layer")
-        .selected_text(app.ws.series_layer.as_str())
+        .selected_text(crate::i18n::shaped(&app.ws.series_layer))
         .show_ui(ui, |ui| {
             for l in &layers {
-                ui.selectable_value(&mut app.ws.series_layer, l.clone(), l.as_str());
+                ui.selectable_value(&mut app.ws.series_layer, l.clone(), crate::i18n::shaped(l));
             }
         })
         .response
@@ -1152,7 +1152,7 @@ pub fn infographics(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     for card in v["layers"].as_array().cloned().unwrap_or_default() {
         egui::Frame::NONE.fill(t.canvas).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(card["layer"].as_str().unwrap_or("")).font(semibold(13.0)));
+            ui.label(egui::RichText::new(crate::i18n::shaped(card["layer"].as_str().unwrap_or(""))).font(semibold(13.0)));
             ui.label(
                 egui::RichText::new(crate::i18n::fmt("{n} features in view", &[("n", &card["count"].to_string())]))
                     .size(20.0)
@@ -1235,9 +1235,19 @@ pub fn catalog_view(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     t.accent,
                 );
                 let short: String = name.chars().take(20).collect();
-                ui.painter().text(pos2(r.center().x, r.min.y + 72.0), egui::Align2::CENTER_CENTER, short, semibold(12.0), t.text);
+                ui.painter().text(
+                    pos2(r.center().x, r.min.y + 72.0),
+                    egui::Align2::CENTER_CENTER,
+                    crate::i18n::shaped(&short),
+                    semibold(12.0),
+                    t.text,
+                );
                 ui.painter().text(pos2(r.center().x, r.min.y + 90.0), egui::Align2::CENTER_CENTER, tl!(*kind), regular(10.5), t.text_dim);
-                let resp = if app.ws.item_popups { resp.on_hover_text(format!("{} · {name}", tl!(*kind))) } else { resp };
+                let resp = if app.ws.item_popups {
+                    resp.on_hover_text(crate::i18n::shaped(&format!("{} · {name}", tl_raw!(*kind))))
+                } else {
+                    resp
+                };
                 if resp.double_clicked() {
                     open = action.clone();
                 }

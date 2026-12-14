@@ -651,11 +651,11 @@ pub fn section(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         };
     }
     egui::ComboBox::from_id_salt("wf_sp")
-        .selected_text(app.workflow.layer.as_str())
+        .selected_text(crate::i18n::shaped(&app.workflow.layer))
         .width(180.0)
         .show_ui(ui, |ui| {
             for o in &rasters {
-                ui.selectable_value(&mut app.workflow.layer, o.clone(), o.as_str());
+                ui.selectable_value(&mut app.workflow.layer, o.clone(), crate::i18n::shaped(o));
             }
         })
         .response
