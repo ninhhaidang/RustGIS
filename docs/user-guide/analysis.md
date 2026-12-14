@@ -1831,18 +1831,24 @@ For plural field parameters, each choice appends a name, separated by a comma (o
 text already uses that separator). Follow the parameter's help if its runner needs different
 list syntax, and check the tool's own help for what a weight field left blank means.
 
-- Raster inputs are passed as their own files; vector layers (or their selection) are written
-  in the first raster input's coordinate system, or, with no raster input, the UTM zone around
-  the data. The latter uses metres; data spanning more than 40° of longitude stays in degrees.
-  With no raster input, the run's messages name that system. A tool that measures on the plane
+- Raster inputs are passed as their own files; vector layers (or their selection) are written in
+  the first raster input's coordinate system, or, with no raster input, the UTM zone around the
+  data. The latter uses metres; data spanning more than 40° of longitude stays in degrees. With
+  no raster input, the run's messages name that system. A tool that measures on the plane
   measures in it, so a feature far from the zone's central meridian comes out too large. At 22°
   of latitude, lengths gain about 0.4% at 6° from the meridian, 1.9% at 12° and 5.4% at 20°, and
-  areas 0.9%, 3.8% and 11%. Where the data reach far enough that lengths gain more than 0.5%,
-  the message also says how far, and by how much at most. To measure such data, make a layer of
-  the part within a few degrees of one zone with **Make Layer From Selected Features**
-  (`select.layerFromSelection`) and run the tool on it, since a selection alone is staged in its
-  whole layer's zone; or measure lengths and areas on the ellipsoid with **Calculate Geometry**
-  (`edit.calculateGeometry`).
+  areas 0.9%, 3.8% and 11%. Where the data reach far enough that lengths would gain more than
+  0.5% (about 6° from the meridian at the equator, 6.4° at 22°), a run of any GeoLibre tool other
+  than **Reproject Vector**, which converts rather than measures, is refused, saying how far they
+  reach and by how much. RustGIS can't tell which tools measure, so tools that don't are refused
+  too. The zone is chosen around whole layers, but how far they reach is measured over what is
+  staged, so a selection near the zone's meridian runs. To run the tool on such data, make a
+  layer of the part in one zone with **Make Layer From Selected Features**
+  (`select.layerFromSelection`) and run it on that, one zone at a time (a selection alone is
+  staged in its whole layer's zone). Or, on the desktop or command line, export the layers in one
+  projected system that suits the whole area, such as an equal-area one for areas
+  (`share.exportLayer` with a `crs`), and run the tool on the exported files by their paths: a
+  file named by its path is passed as it is, in its own system.
 - The runner writes vector outputs as GeoJSON, usually in WGS 84 longitude/latitude.
   **Reproject Vector**'s output is then held in the system you asked for (its EPSG code, or an ESRI
   code EPSG lacks, as the coordinate system boxes read a number), so it exports in that system by
