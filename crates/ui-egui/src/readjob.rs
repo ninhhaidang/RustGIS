@@ -479,11 +479,6 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
 }
 
 fn not_run_asked(app: &mut RustGisApp, asked: &Asked, why: String) {
-    // A project's read that started set aside the open project's database logins: they come back.
-    // `start` takes `ahead` as the read starts, so none left means it started.
-    if asked.command == "project.open" && asked.ahead.is_none() {
-        rustgis_engine::cmd::project::open_not_landed(&mut app.session);
-    }
     service_result(app, asked, Err(why.clone()));
     if matches!(asked.command, "layer.reloadData" | "map.reloadTiles") {
         crate::diskwatch::not_read(app, asked.command, &asked.params);
@@ -859,11 +854,6 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
     // line, a file chosen from meanwhile) goes into the project it opened.
     if asked.command == "project.open" && r.is_ok() {
         follow_open(app, was);
-    }
-    // An open refused as it lands (or failed) gives the open project's logins back, as one that
-    // never ran does ([`not_run_asked`]).
-    if asked.command == "project.open" && r.is_err() {
-        rustgis_engine::cmd::project::open_not_landed(&mut app.session);
     }
     service_result(app, &asked, r.as_ref().map(|_| ()).map_err(Clone::clone));
     if r.is_ok() {

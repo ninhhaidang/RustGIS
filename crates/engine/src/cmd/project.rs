@@ -165,7 +165,7 @@ pub(crate) fn reset_to(s: &mut Session, p: Project) -> Result<(), String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn install_replayed_project(s: &mut Session, p: Project) -> Result<(), String> {
     // The replay session already reported opening-time view notices.
-    reset_with_reports(s, p, false)
+    reset_with_reports(s, p, false, true)
 }
 
 /// One kind of loss on opening, gathered over the layers that said it.
@@ -404,15 +404,28 @@ pub(crate) fn say_block_layers(s: &mut Session, range: std::ops::Range<usize>) {
 
 /// Replaces project authority, clearing the exchange record, item trust and active connections.
 fn reset(s: &mut Session, p: Project) -> Result<(), String> {
-    reset_with_reports(s, p, true)
+    reset_with_reports(s, p, true, true)
 }
 
-fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool) -> Result<(), String> {
+/// [`reset`] for Open Project, which leaves the open project's logins in place while it reads:
+/// nothing was set aside, so a landing that fails has nothing to give back, and a password
+/// typed meanwhile (the desktop reads on a thread) stays.
+fn reset_opened(s: &mut Session, p: Project) -> Result<(), String> {
+    reset_with_reports(s, p, true, false)
+}
+
+fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_aside: bool) -> Result<(), String> {
+    // A reader that set the open project's logins aside gives them back if the landing fails.
+    let give_back = |s: &mut Session| {
+        if set_aside {
+            super::connections::restore_active(s);
+        }
+    };
     // Complete the new project's point cloud opens under the authority that started them.
     let warnings = match Session::wait_in_place_point_clouds(&mut p, s.in_place_wait) {
         Ok(warnings) => warnings,
         Err(error) => {
-            super::connections::restore_active(s);
+            give_back(s);
             return Err(error);
         }
     };
@@ -426,7 +439,7 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool) -> Re
             use rustgis_data::source::remote::{check_still, current_still};
 
             if let Err(error) = check_still(&current_still()) {
-                super::connections::restore_active(s);
+                give_back(s);
                 return Err(error);
             }
             let still = s.replacement_still();
@@ -922,6 +935,17 @@ impl OpenRead {
 
     /// Reads and parses the file: the long part of an open, which needs no session.
     fn read(self) -> Result<Opened, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            rustgis_data::source::duckdb::with_isolated_passwords(|| self.read_file())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.read_file()
+        }
+    }
+
+    fn read_file(self) -> Result<Opened, String> {
         let Self {
             path,
             is_field,
@@ -960,13 +984,6 @@ impl OpenRead {
     }
 }
 
-/// A desktop open whose read started but whose command never ran (cancelled, left, or its read
-/// failed before it): the open project's database logins, set aside as the read started, are
-/// back in use.
-pub fn open_not_landed(s: &mut Session) {
-    super::connections::restore_active(s);
-}
-
 /// The key `project.open` takes its read by: the file as asked for.
 fn open_key(path: &std::path::Path) -> String {
     format!("project.open {}", path.display())
@@ -990,14 +1007,7 @@ fn open_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Resul
     std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let key = open_key(&path);
     let read = OpenRead::new(s, p, path, &place);
-    Ok(Some(super::reads::ahead("Open Project", key, move || {
-        // Nothing the file names is read with the open project's database logins: set aside as
-        // the read starts (not while it waits behind another), back if it never lands
-        // ([`open_not_landed`]), as an open here sets them aside before it reads.
-        super::connections::clear_active();
-        read.read()
-    }))
-    .into())
+    Ok(Some(super::reads::ahead("Open Project", key, move || read.read())).into())
 }
 
 /// `project.open`: a project file, or a package (`.rgispkg`, or a field package, `.rgisfield`)
@@ -1017,7 +1027,6 @@ fn open_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Resul
 fn open(s: &mut Session, p: &Value) -> CmdResult {
     let path = PathBuf::from(super::ps(p, "path").ok_or("path is required")?);
     let place = OpenPlace::of(&path)?;
-    super::connections::clear_active();
     let read = match super::reads::take::<Result<Opened, String>>(s, &open_key(&path)) {
         Some(read) => read,
         None => OpenRead::new(s, p, path.clone(), &place).read(),
@@ -1028,15 +1037,9 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
         notes,
         #[cfg(not(target_arch = "wasm32"))]
         stamp,
-    } = match read {
-        Ok(opened) => opened,
-        Err(error) => {
-            super::connections::restore_active(s);
-            return Err(error);
-        }
-    };
+    } = read?;
     let OpenPlace { is_field, is_package, origin } = place;
-    reset(s, proj)?;
+    reset_opened(s, proj)?;
     // The rows a package from home gave are kept on this device. The app keeps them on a thread of
     // its own (it runs `offline.keepRows` next); a script or the command line keeps them here.
     #[cfg(not(target_arch = "wasm32"))]
