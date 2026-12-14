@@ -1,17 +1,19 @@
 //! The legend: its rows, columns, sizes and the wait for service legend pictures.
 
 use super::*;
+use rustgis_map::ground::Ground;
 use rustgis_map::layout::{ClassLabels, HiddenClasses, LegendLevel, LegendSizes, LegendStyles};
 
 /// Each visible layer's legend for what it draws at a scale denominator (#207), by layer id; a
 /// layer that draws nothing there isn't listed. The scale is the one the renderer draws the frame
 /// at (the one its layers' scale ranges and display filters see), not the paper scale `{scale}`
-/// prints, so the legend follows what the frame actually shows.
-pub(super) fn shown_legends(map: &Map, scale: f64, show_no_data: bool, env: &Env) -> Vec<(u32, Vec<LegendEntry>)> {
+/// prints, so the legend follows what the frame actually shows. With `ground`, the ground the
+/// frame shows (#4495), only the features on it count.
+pub(super) fn shown_legends(map: &Map, scale: f64, show_no_data: bool, env: &Env, ground: Option<&Ground>) -> Vec<(u32, Vec<LegendEntry>)> {
     map.layers
         .iter()
         .filter(|l| map.draws_at(l, scale) && legend_lists(l))
-        .filter_map(|l| layer_shown(l, scale, show_no_data, env).map(|entries| (l.id, entries)))
+        .filter_map(|l| layer_shown(l, scale, show_no_data, env, ground).map(|entries| (l.id, entries)))
         .collect()
 }
 
@@ -29,17 +31,30 @@ pub fn legend_place(layer_order: &[String], name: &str) -> usize {
     layer_order.iter().position(|o| o.eq_ignore_ascii_case(name)).unwrap_or(usize::MAX)
 }
 
-/// What a layer a legend lists draws at 1:`scale` ([`rustgis_map::Layer::shown_legend`]); for a
-/// classified raster, the classes it holds ([`raster_classes`]). `None` when it draws nothing
-/// there.
-pub(super) fn layer_shown(l: &rustgis_map::Layer, scale: f64, show_no_data: bool, env: &Env) -> Option<Vec<LegendEntry>> {
+/// What a layer a legend lists draws at 1:`scale` ([`rustgis_map::Layer::shown_legend`]), on
+/// `ground` when given (#4495); for a classified raster, the classes it holds anywhere
+/// ([`raster_classes`]), when its extent meets the ground. `None` when it draws nothing there.
+pub(super) fn layer_shown(
+    l: &rustgis_map::Layer,
+    scale: f64,
+    show_no_data: bool,
+    env: &Env,
+    ground: Option<&Ground>,
+) -> Option<Vec<LegendEntry>> {
     if l.is_raster() {
-        return raster_classes(l, false).filter(|classes| l.in_scale_range(scale) && !classes.is_empty());
+        let on_ground = ground.is_none_or(|g| l.extent().intersects(&g.lonlat_extent()));
+        return raster_classes(l, false).filter(|classes| l.in_scale_range(scale) && on_ground && !classes.is_empty());
     }
-    let mut entries = l.shown_legend_with(scale, env)?;
-    if show_no_data {
-        entries.extend(l.renderer.no_data_legend(&l.dataset, Some(&l.drawn_rows_with(scale, env))));
+    if !show_no_data {
+        return l.shown_legend_on(scale, env, ground);
     }
+    if !l.in_scale_range(scale) {
+        return None;
+    }
+    // One walk of the rows for the classes and the no-data row.
+    let rows = l.drawn_rows_on(scale, env, ground);
+    let mut entries = l.legend_of_rows(scale, env, &rows)?;
+    entries.extend(l.renderer.no_data_legend(&l.dataset, Some(&rows)));
     Some(entries)
 }
 
@@ -61,18 +76,19 @@ pub(super) fn failed_source_error(map: &Map, failed_source: Option<u64>) -> Opti
 
 /// Complete-source legends walk each streamed layer once, counting its used classes without
 /// retaining feature geometry. A layer named in `exclude` isn't read from its source. A failed
-/// traversal returns its live layer identity for the page's source-error report.
+/// traversal returns its live layer identity for the page's source-error report. With `ground`,
+/// the ground the frame shows (#4495), only the features on it count, read whole or not.
 pub(super) fn complete_shown_legends(
     map: &mut Map,
     scale: f64,
     show_no_data: bool,
     exclude: &[String],
     failed_source: &mut Option<u64>,
-    env: &Env,
+    (env, ground): (&Env, Option<&Ground>),
 ) -> Option<Vec<(u32, Vec<LegendEntry>)>> {
     *failed_source = None;
     if !map.layers.iter().any(|l| l.source.as_ref().and_then(|s| s.chunk_source()).is_some()) {
-        return Some(shown_legends(map, scale, show_no_data, env));
+        return Some(shown_legends(map, scale, show_no_data, env, ground));
     }
     // A layer left out is not read: its rows aren't listed, and its failure doesn't stop the rest.
     let excluded = |name: &str| exclude.iter().any(|n| n.eq_ignore_ascii_case(name));
@@ -87,14 +103,14 @@ pub(super) fn complete_shown_legends(
     for index in wanted {
         let layer = map.layers.get_mut(index)?;
         let Some(source) = layer.source.as_ref().and_then(|s| s.chunk_source()) else {
-            if let Some(entries) = layer_shown(layer, scale, show_no_data, env) {
+            if let Some(entries) = layer_shown(layer, scale, show_no_data, env, ground) {
                 out.push((layer.id, entries));
             }
             continue;
         };
         let mut count = rustgis_map::LegendCount::default();
         read_whole(layer, source.as_ref(), failed_source, &mut |chunk, offset| {
-            chunk.count_for_legend(scale, &env.at_row_offset(offset), &mut count);
+            chunk.count_for_legend_on(scale, &env.at_row_offset(offset), ground, &mut count);
         })?;
         if count.total() > 0 {
             let (mut entries, _) = layer.legend_of_count(&count, false, show_no_data);
@@ -192,6 +208,10 @@ pub(super) fn complete_counted_legends(
 pub(super) struct Counts<'a> {
     pub(super) env: &'a Env,
     pub(super) streamed: &'a [StreamedCount],
+    /// Whether the classes the legend lists were read on its frame, its map synced to the frame's
+    /// view, as a page reads them (#4495): the counted rows are then only those classes'. A
+    /// measure made without that read lists every class counted.
+    pub(super) framed: bool,
 }
 
 /// What a legend leaves out: `<all other values>`, layers' names over their classes and pictures
@@ -1417,19 +1437,24 @@ pub(super) fn legend_rows_missing<'a>(
         if !(map.shows(l) && legend_lists(l) && !excluded(&l.name)) {
             continue;
         }
-        // A streamed layer read whole for its numbers lists what the whole source gives.
+        // What the frame draws of it, where the legend lists only that.
+        let listed = drawn.and_then(|d| d.iter().find(|(id, _)| *id == l.id)).map(|(_, entries)| entries);
+        // Whether its classes the frame draws were read from all its rows: a layer held whole, or
+        // read whole by chunks. A layer read in place otherwise has its view's alone.
+        let all_read = !l.dataset.windowed || l.source.as_ref().and_then(|s| s.chunk_source()).is_some();
+        // Counted on the page's read of its frame (#4495).
+        let framed = opts.counts.is_some_and(|c| c.framed);
         let streamed = opts.counts.and_then(|c| c.streamed.iter().find(|(id, _)| *id == l.id));
+        // A layer the frame draws nothing of is left out; a streamed layer counted from its whole
+        // source only where the frame's read covers all its rows, as a page's does.
+        if drawn.is_some() && listed.is_none() && (streamed.is_none() || (framed && all_read)) {
+            continue;
+        }
+        // A streamed layer read whole for its numbers counts what the whole source gives.
         let (mut entries, total) = if let Some((_, shown)) = streamed {
             let Some((entries, total)) = shown else { continue };
             (entries.clone(), Some(*total))
         } else {
-            let listed = match drawn {
-                Some(d) => match d.iter().find(|(id, _)| *id == l.id) {
-                    Some((_, entries)) => Some(entries),
-                    None => continue,
-                },
-                None => None,
-            };
             // Counted from the features themselves, so only a vector layer holding all of them: a
             // streamed one holds the view's (#3237).
             let counted = opts
@@ -1447,6 +1472,28 @@ pub(super) fn legend_rows_missing<'a>(
                 }
             }
         };
+        // Counted rows number the features wherever the frame looks, but only the Unique Values
+        // classes it draws are listed (#4495); other renderers list their classes as they are. Only
+        // where those classes were read from all the layer's rows: a layer read in place that can't
+        // be read whole by chunks has the view's alone, and lists the classes it counts. A row is
+        // the frame's by all that tells classes apart: two of one label but other symbols are two.
+        if total.is_some()
+            && all_read
+            && framed
+            && matches!(l.renderer, rustgis_map::Renderer::Unique { .. })
+            && let Some(listed) = listed
+        {
+            // Size rows are drawn like the first class listed: those of the whole layer's first
+            // class may not be the frame's, so they are made again for the classes kept.
+            let sized = entries.iter().any(|e| e.sized);
+            entries.retain(|e| !e.sized && listed.iter().any(|shown| shown.same_row(e)));
+            if entries.is_empty() {
+                continue;
+            }
+            if sized {
+                entries = l.with_size_legend(entries);
+            }
+        }
         // The fallback row only (a class that happens to bear its name stays).
         if opts.hide_other && entries.iter().any(|e| e.fallback) {
             entries.retain(|e| !e.fallback);
@@ -1917,6 +1964,7 @@ pub fn legend_sizes_in_columns_mm<const N: usize>(
         font: Default::default(),
         styles: Default::default(),
         wrap: None,
+        ground: None,
     };
     sizes_asked_mm(map, scale, &asked)
 }
@@ -1951,6 +1999,9 @@ pub struct LegendAsked<'a> {
     pub styles: LegendStyles,
     /// The width in mm its names and labels are broken to (#3854).
     pub wrap: Option<f64>,
+    /// The ground its frame shows ([`frame_ground`]), so it lists what the page draws there
+    /// (#4495); none, what the layers draw at the scale anywhere.
+    pub ground: Option<&'a Ground>,
 }
 
 impl LegendAsked<'_> {
@@ -1998,13 +2049,15 @@ fn asked_rows<T>(map: &mut Map, scale: f64, asked: &LegendAsked, with: impl FnOn
         font,
         styles,
         wrap,
+        ground,
     } = *asked;
     let env = Env::default();
-    let drawn = if all_classes { None } else { Some(complete_shown_legends(map, scale, show_no_data, exclude, &mut None, &env)?) };
+    let drawn =
+        if all_classes { None } else { Some(complete_shown_legends(map, scale, show_no_data, exclude, &mut None, (&env, ground))?) };
     let size = legend_size(text_size);
     let streamed =
         if show_counts { complete_counted_legends(map, scale, (all_classes, show_no_data), exclude, &mut None, &env)? } else { Vec::new() };
-    let counts = show_counts.then_some(Counts { env: &env, streamed: &streamed });
+    let counts = show_counts.then_some(Counts { env: &env, streamed: &streamed, framed: ground.is_some() });
     let opts = LegendOptions {
         show_no_data,
         hide_other,

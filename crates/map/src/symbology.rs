@@ -1335,6 +1335,18 @@ pub struct LegendEntry {
 }
 
 impl LegendEntry {
+    /// Whether `other` is this row, whatever it counts: the same label, symbol, stacked strokes
+    /// and fills, and the same kind of row (the fallback, a size), as [`merge_alike`] tells rows
+    /// apart.
+    pub fn same_row(&self, other: &LegendEntry) -> bool {
+        self.label == other.label
+            && self.symbol == other.symbol
+            && self.strokes == other.strokes
+            && self.fills == other.fills
+            && self.fallback == other.fallback
+            && self.sized == other.sized
+    }
+
     /// A class's row, with the stacked strokes and fills it has of its own, if any.
     fn class(label: String, symbol: Symbol, strokes: Option<&Vec<LineStroke>>, fills: Option<&Vec<FillLayer>>) -> Self {
         LegendEntry {

@@ -654,10 +654,17 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   older RustGIS, and a layout file (`.rgislayout`) with such a bar lists them in its header, so an
   older RustGIS refuses it as well. A legend's
   parts:
-  - **What a legend lists**: what its frame draws: only layers with a feature at the frame's
-    scale (through their definition query, display filters and scale range) and, for Unique
+  - **What a legend lists**: what its frame draws: only layers with a feature in the frame at
+    its scale (through their definition query, display filters and scale range) and, for Unique
     Values, only the classes those features have, with `<all other values>` only when some
-    feature falls in it and its symbol is not fully transparent. Graduated Colors and
+    feature falls in it and its symbol is not fully transparent. A feature counts when its shape
+    meets the ground the frame shows, its box at its centre, scale, size and rotation, so each
+    page of a map series lists its own classes and a frame zoomed in on part of a layer lists
+    that part's. A frame shaped as a circle, an ellipse, a polygon or a layer's shapes, one on
+    the globe that shows the edge of the Earth, or one across the antimeridian or past the edge
+    of the world counts every feature at its scale. A raster drawn
+    by classes is listed when its extent meets the frame, with the classes it holds anywhere.
+    Graduated Colors and
     Proportional Symbols list their classes as they are (they are taken from the kept features
     when the symbology is applied). A layer that draws nothing there, such as an empty one, is
     left out, in layouts saved before this too. Tick **All classes** in its properties
@@ -806,8 +813,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     `Highway (12)`: those the layer's definition query, display filters and time window keep (the
     page's in a map series), wherever the frame looks. A class with none shows `(0)` where every
     class is listed. A layer read in place from a Shapefile, GeoPackage, FlatGeobuf or GeoParquet
-    file on this computer is counted by reading the whole file each time the page is drawn; with
-    the classes limited to what the frame draws, it then lists those of the whole file. Rasters,
+    file on this computer is counted by reading the whole file each time the page is drawn. With
+    the classes limited to what the frame draws, the legend lists those, numbered with the
+    features of the whole layer; a file that can't be read a part at a time lists every class
+    it counts there. Rasters,
     web layers, size and diagram rows, layers read from a database, over the web or a view at a
     time from other files, and Unique Values by an expression over too many features and classes
     show no number.

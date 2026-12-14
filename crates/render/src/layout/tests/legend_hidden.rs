@@ -74,6 +74,7 @@ fn a_hidden_class_is_not_measured() {
             font: Default::default(),
             styles: Default::default(),
             wrap: None,
+            ground: None,
         };
         legend_sizes_asked_mm(&mut map.clone(), 1e6, &asked).map(|sizes| sizes[0].1).unwrap()
     };

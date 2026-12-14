@@ -503,6 +503,31 @@ pub(super) fn shape_path(shape: Drawn, r: Rect) -> Option<tiny_skia::Path> {
     }
 }
 
+/// The ground a map frame on `map` shows through camera `cam`, `w` by `h` points, for its legend to
+/// list only what lies on it (#4495): the outline of its box ([`frame_outline_lonlat`]). `None`, so
+/// its legend counts every feature at its scale as before, for a frame of another `shape` (a
+/// circle, an ellipse, a polygon or a layer's shapes), which shows less than its box, and where
+/// the outline can't stand for the ground ([`rustgis_map::ground::Ground::from_lonlat`]).
+pub(super) fn ground_at(
+    map: &Map,
+    cam: &rustgis_map::Camera,
+    (w, h): (f64, f64),
+    shape: &FrameShape,
+) -> Option<rustgis_map::ground::Ground> {
+    if !matches!(shape, FrameShape::Rectangle) {
+        return None;
+    }
+    rustgis_map::ground::Ground::from_lonlat(&frame_outline_lonlat(map, cam, w, h))
+}
+
+/// [`ground_at`] of the map frame element `frame`, on its map `map`, as the page draws it: what its
+/// legend lists ([`LegendAsked::ground`]). `None` for an element that isn't a map frame.
+pub fn frame_ground(map: &Map, frame: &rustgis_map::layout::Element) -> Option<rustgis_map::ground::Ground> {
+    let ElementKind::MapFrame { center, scale, bearing, pitch, shape, .. } = &frame.kind else { return None };
+    let cam = frame_camera(map, *center, *scale, *bearing, *pitch);
+    ground_at(map, &cam, (frame.w * PT_PER_MM, frame.h * PT_PER_MM), shape)
+}
+
 /// The lon/lat outline of what a frame shows, `None` where an edge has no place on the Earth (off
 /// the disc of a frame on the globe, or outside a custom projection's domain): the outline breaks
 /// there rather than cutting across the map it is drawn on, and reaches the place where the edge

@@ -177,6 +177,7 @@ impl PublicationLegend {
                     font: Default::default(),
                     styles: Default::default(),
                     wrap: None,
+                    ground: None,
                 };
                 [legend_size_asked_mm(map, scale, &asked, columns)?; PUBLICATION_LEGEND_COLUMNS]
             }
