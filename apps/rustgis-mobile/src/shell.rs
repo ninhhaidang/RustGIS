@@ -96,6 +96,7 @@ struct Kept {
     open: Option<&'static str>,
     picture: Option<Vec<rustgis_engine::geom::Coord>>,
     layout_picture: bool,
+    layout_picture_for: Option<(u64, u64)>,
 }
 
 impl Kept {
@@ -106,6 +107,7 @@ impl Kept {
             open: ui.pending_open,
             picture: ui.pending_picture.clone(),
             layout_picture: ui.pending_layout_picture,
+            layout_picture_for: ui.pending_layout_picture_for,
         }
     }
 
@@ -116,6 +118,7 @@ impl Kept {
         ui.pending_open = self.open;
         ui.pending_picture = self.picture;
         ui.pending_layout_picture = self.layout_picture;
+        ui.pending_layout_picture_for = self.layout_picture_for;
     }
 }
 

@@ -1054,6 +1054,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             app.enable_native_font_downloads(&cc.egui_ctx);
+            app.enable_desktop_file_pickers(&cc.egui_ctx);
             // The menu's choices wake the app: egui draws only on events.
             #[cfg(target_os = "macos")]
             menu::listen(menus.chosen.clone(), cc.egui_ctx.clone());

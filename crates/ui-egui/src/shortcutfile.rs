@@ -186,6 +186,9 @@ pub fn run(app: &mut RustGisApp, id: &str, p: &Value) -> Result<Value, String> {
             if p.is_null() || p.as_object().is_some_and(|o| o.is_empty()) {
                 if let Some(open) = &app.services.open_async {
                     app.ui.pending_open = None;
+                    if let Some(snapshot) = &app.services.open_options {
+                        snapshot(&app.ui);
+                    }
                     open("shortcuts");
                     return Ok(Value::Null);
                 }

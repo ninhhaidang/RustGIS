@@ -160,6 +160,9 @@ pub(crate) fn pick(app: &mut RustGisApp, mut marker: MarkerImage) {
         marker.layer = marker.live_layer(app);
         let purpose = format!("marker:{}", marker.request);
         app.ui.pending_marker_image = Some(marker);
+        if let Some(snapshot) = &app.services.open_options {
+            snapshot(&app.ui);
+        }
         open(&purpose);
     } else if let Some(path) = crate::dialogs::pick_open(crate::MARKER_EXTENSIONS, tl!("Pictures")) {
         match read_capped(&path) {
@@ -168,6 +171,23 @@ pub(crate) fn pick(app: &mut RustGisApp, mut marker: MarkerImage) {
             }
             Err(e) => app.session.notify(e, true),
         }
+    }
+}
+
+/// A marker image picked by the desktop's asynchronous picker for request `id`, applied to the
+/// marker still waiting for it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn picked_path(app: &mut RustGisApp, id: &str, path: &str) {
+    if app.ui.pending_marker_image.as_ref().is_none_or(|m| m.request.to_string() != id) {
+        app.session.notify(tl!("An image picked for an earlier Image… was dropped: pick it again for that marker"), true);
+        return;
+    }
+    let Some(marker) = app.ui.pending_marker_image.take() else { return };
+    match read_capped(path) {
+        Ok(bytes) => {
+            let _ = marker.apply(app, &bytes);
+        }
+        Err(e) => app.session.notify(e, true),
     }
 }
 

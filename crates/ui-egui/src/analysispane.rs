@@ -2348,6 +2348,11 @@ fn load_script(app: &mut RustGisApp, ctx: &egui::Context) {
         return;
     }
     let Some(path) = crate::dialogs::pick_open(&["txt"], tl!("Script")) else { return };
+    open_script_path(app, ctx, path);
+}
+
+/// Opens a script file picked from the system's asynchronous picker on the desktop.
+pub(crate) fn open_script_path(app: &mut RustGisApp, ctx: &egui::Context, path: String) {
     // One byte past the limit is enough to refuse it, whatever the file's size.
     let read = std::fs::File::open(&path).and_then(|file| {
         use std::io::Read;

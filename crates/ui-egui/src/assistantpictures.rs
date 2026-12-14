@@ -86,16 +86,19 @@ pub fn button(app: &mut RustGisApp, ui: &mut Ui) {
     }
     // Only as many files are read as the message has room for; the rest are named.
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut paths = pick_files().unwrap_or_default();
-        let room = attach::MAX_PER_MESSAGE.saturating_sub(app.assistant.pictures.count()).min(paths.len());
-        app.assistant.pictures.left_out.extend(paths.drain(room..).map(|p| file_name(&p)));
-        // Each file is read on the worker too: a slow disk doesn't hold the window.
-        for path in paths {
-            start(app, file_name(&path), move || attach::prepare(&path, &attach::read(&path).map_err(Note::text)?));
-        }
-        say_refused(app);
+    attach_paths(app, pick_files().unwrap_or_default());
+}
+
+/// Attaches the picture files at `paths`, as many as the message has room for; the rest are named.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn attach_paths(app: &mut RustGisApp, mut paths: Vec<String>) {
+    let room = attach::MAX_PER_MESSAGE.saturating_sub(app.assistant.pictures.count()).min(paths.len());
+    app.assistant.pictures.left_out.extend(paths.drain(room..).map(|p| file_name(&p)));
+    // Each file is read on the worker too: a slow disk doesn't hold the window.
+    for path in paths {
+        start(app, file_name(&path), move || attach::prepare(&path, &attach::read(&path).map_err(Note::text)?));
     }
+    say_refused(app);
 }
 
 /// The name of the file at `path`, as a picture is named.
