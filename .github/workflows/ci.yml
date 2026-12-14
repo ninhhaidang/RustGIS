@@ -62,6 +62,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      issues: read
     outputs:
       os: ${{ steps.os.outputs.os }}
       ios: ${{ steps.apps.outputs.ios }}

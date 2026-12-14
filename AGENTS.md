@@ -257,6 +257,10 @@ runs start the tests immediately; label-gated build jobs in `ci.yml` start from 
   a `bug`, `security` or `agents-md` finding, or one edited since it was posted. A maintainer
   overrides it for one finding by ending a reply in its thread with `<!-- deferral-approved -->`.
 
+The same check reports advisory missing review outcomes for categorized defects and human
+deferrals; record fixed evidence, a rejection reason, or a verified issue link as described in
+[Review outcomes](docs/maintaining.md#review-outcomes).
+
 ## Looking at the app
 - `cargo run --release -p rustgis` (opens the World Atlas sample).
 - Headless screenshots: `cargo run --release -p rustgis-ui-egui --example ui_shot -- script.jsonl`

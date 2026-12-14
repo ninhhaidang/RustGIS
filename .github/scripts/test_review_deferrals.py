@@ -1,6 +1,7 @@
 """Checks for review-deferrals.py on review threads recorded from pull requests, cut down to the fields it reads."""
 
 import importlib.util
+import io
 from pathlib import Path
 import unittest
 import unittest.mock
@@ -132,6 +133,141 @@ class ReviewDeferrals(unittest.TestCase):
             threads = MODULE.fetch("o/r", 1)
         self.assertEqual([t["id"] for t in threads], ["T1", "T2"])
         self.assertEqual(threads[0]["comments"], [first, second, third])
+
+
+class ReviewOutcomes(unittest.TestCase):
+    def advisory(self, *threads, existing=()):
+        return MODULE.dispositions(threads, "o/r", lambda repo, numbers: set(existing))
+
+    def test_known_defects_without_outcomes_are_advisory(self):
+        self.assertEqual(len(self.advisory(thread(finding(BUG, "bug")))), 1)
+        self.assertEqual(MODULE.check([thread(finding(BUG, "bug"))]), ([], []))
+
+    def test_human_outcomes_work_for_any_reviewer(self):
+        for opener in [finding(BUG, "bug"), comment(CODERABBIT, BUG), reply(BUG, author="reviewer")]:
+            for outcome in ["fixed d3eda9c78: checked the exported rows", "rejected deleted records are filtered before indexing"]:
+                self.assertEqual(self.advisory(thread(opener, reply("Review outcome: " + outcome))), [])
+
+    def test_unclassified_deferrals_are_flagged_without_classifying_the_finding(self):
+        for text in ["Out of scope", "A follow-up is drafted", "Will file a separate issue"]:
+            self.assertEqual(len(self.advisory(thread(comment(CODERABBIT, BUG), reply(text)))), 1)
+        self.assertEqual(self.advisory(thread(comment(CODERABBIT, BUG))), [])
+
+    def test_a_tracked_issue_is_verified_and_a_draft_is_not_tracking(self):
+        t = thread(finding(BUG, "bug"), reply("Review outcome: tracked https://github.com/o/r/issues/42"))
+        self.assertEqual(self.advisory(t, existing=[42]), [])
+        self.assertEqual(len(self.advisory(t)), 1)
+        for url in ["#42", "https://github.com/other/r/issues/42", "https://github.com/o/r/pull/42", "https://github.com/o/r/issues/42evil", "https://github.com/o/r/issues/2147483648", "https://github.com/o/r/issues/" + "9" * 5000]:
+            self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), reply("Review outcome: tracked " + url)))), 1)
+
+    def test_only_the_author_or_a_maintainer_can_supply_an_outcome(self):
+        t = thread(finding(BUG, "bug"), reply("Review outcome: fixed abc1234", association="CONTRIBUTOR"))
+        self.assertEqual(len(self.advisory(t)), 1)
+        t["pr_author"] = AUTHOR
+        self.assertEqual(self.advisory(t), [])
+        t["comments"][-1]["author"]["__typename"] = "Bot"
+        self.assertEqual(len(self.advisory(t)), 1)
+
+    def test_latest_outcome_wins_and_network_failure_is_advisory(self):
+        t = thread(finding(BUG, "bug"), reply("Review outcome: rejected old diagnosis"),
+                   reply("Review outcome: tracked https://github.com/o/r/issues/42"))
+        self.assertEqual(len(self.advisory(t)), 1)
+        def unavailable(*args):
+            raise MODULE.subprocess.TimeoutExpired("gh", 120)
+        self.assertIn("could not verify", MODULE.dispositions([t], "o/r", unavailable)[0])
+
+    def test_quoted_outcome_examples_are_not_decisions(self):
+        for body in ["> Review outcome: fixed abc1234", "```text\nReview outcome: fixed abc1234\n```", "~~~\nReview outcome: rejected example\n~~~"]:
+            self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), reply(body)))), 1)
+
+    def test_missing_issue_keeps_valid_partial_graphql_results(self):
+        response = {"data": {"repository": {"i42": {"number": 42}, "i999999": None}},
+                    "errors": [{"type": "NOT_FOUND", "path": ["repository", "i999999"]}]}
+        process = MODULE.subprocess.CompletedProcess([], 1, MODULE.json.dumps(response), "gh: Could not resolve to an Issue")
+        with unittest.mock.patch.object(MODULE.subprocess, "run", return_value=process):
+            self.assertEqual(MODULE.verify_issues("o/r", [42, 999999]), {42})
+        response["errors"][0]["type"] = "FORBIDDEN"
+        process.stdout = MODULE.json.dumps(response)
+        with unittest.mock.patch.object(MODULE.subprocess, "run", return_value=process):
+            with self.assertRaises(MODULE.subprocess.CalledProcessError):
+                MODULE.verify_issues("o/r", [42, 999999])
+
+    def test_private_security_reporting_needs_no_public_outcome(self):
+        self.assertEqual(self.advisory(thread(finding(BUG, "security"), reply("A separate issue is inappropriate"))), [])
+
+    def test_quality_pass_is_an_outcome_only_for_categorized_quality(self):
+        answer = reply("Out of scope; left for the release quality pass. <!-- quality-sweep -->")
+        self.assertEqual(self.advisory(thread(finding("An optional refactor", "quality"), answer)), [])
+        self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), answer))), 1)
+        self.assertEqual(len(self.advisory(thread(comment(CODERABBIT, BUG), answer))), 1)
+
+    def test_incomplete_latest_outcome_does_not_reuse_an_older_decision(self):
+        for kind in ["fixed", "rejected", "tracked"]:
+            t = thread(finding(BUG, "bug"), reply("Review outcome: fixed abc1234"), reply("Review outcome: " + kind))
+            self.assertEqual(len(self.advisory(t)), 1, kind)
+
+    def test_a_shorter_inner_fence_does_not_close_an_example(self):
+        body = "````text\n```\nReview outcome: fixed abc1234\n````"
+        self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), reply(body)))), 1)
+        self.assertEqual(self.advisory(thread(finding(BUG, "bug"), reply(body + "\nReview outcome: fixed abc1234"))), [])
+
+    def test_a_lazy_quoted_paragraph_ends_at_a_blank_line(self):
+        body = "> Example outcome:\nReview outcome: fixed abc1234"
+        self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), reply(body)))), 1)
+        self.assertEqual(self.advisory(thread(finding(BUG, "bug"), reply(body + "\n\nReview outcome: fixed abc1234"))), [])
+
+    def test_enterprise_accounts_can_record_outcomes_but_missing_authors_cannot(self):
+        answer = reply("Review outcome: fixed abc1234")
+        answer["author"]["__typename"] = "EnterpriseUserAccount"
+        self.assertEqual(self.advisory(thread(finding(BUG, "bug"), answer)), [])
+        answer["authorAssociation"] = "CONTRIBUTOR"
+        answer["author"]["login"] = None
+        self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), answer))), 1)
+
+    def test_an_edited_quality_finding_still_needs_an_outcome(self):
+        t = thread(finding("Changed finding", "quality", editor=AUTHOR), DEFER)
+        self.assertEqual(len(self.advisory(t)), 1)
+
+    def test_quote_markers_inside_a_fence_do_not_hide_a_later_decision(self):
+        body = "```text\n> Example\n```\nReview outcome: fixed abc1234"
+        self.assertEqual(self.advisory(thread(finding(BUG, "bug"), reply(body))), [])
+
+    def test_non_json_gh_failure_keeps_its_diagnostic(self):
+        process = MODULE.subprocess.CompletedProcess([], 1, "", "gh: connection failed\n")
+        with unittest.mock.patch.object(MODULE.subprocess, "run", return_value=process):
+            with unittest.mock.patch.object(MODULE.sys, "stderr") as stderr:
+                with self.assertRaises(MODULE.subprocess.CalledProcessError):
+                    MODULE.graphql("query {}")
+        stderr.write.assert_any_call("gh: connection failed\n")
+
+    def test_a_fence_interrupts_a_lazy_quote_paragraph(self):
+        example = "> bot\n```text\n\nReview outcome: fixed abc1234\n```"
+        self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), reply(example)))), 1)
+        decision = "> bot\n```text\nx\n```\nReview outcome: fixed abc1234"
+        self.assertEqual(self.advisory(thread(finding(BUG, "bug"), reply(decision))), [])
+
+    def test_a_quoted_blank_line_ends_the_lazy_paragraph(self):
+        for blank in [">", "> ", ">\t"]:
+            body = "> Example\n" + blank + "\nReview outcome: fixed abc1234"
+            self.assertEqual(self.advisory(thread(finding(BUG, "bug"), reply(body))), [])
+
+    def test_main_keeps_advisories_separate_from_blocking_deferrals(self):
+        for replies, status in [((), 0), ((DEFER,), 1)]:
+            output = io.StringIO()
+            with unittest.mock.patch.dict(MODULE.os.environ, {"PR_NUMBER": "1", "GITHUB_REPOSITORY": "o/r"}):
+                with unittest.mock.patch.object(MODULE, "fetch", return_value=[thread(finding(BUG, "bug"), *replies)]):
+                    with unittest.mock.patch.object(MODULE.sys, "stdout", output):
+                        self.assertEqual(MODULE.main(), status)
+            self.assertIn("::notice::Review outcome advisory:", output.getvalue())
+            self.assertEqual("::error::" in output.getvalue(), status == 1)
+
+    def test_issue_queries_are_batched(self):
+        numbers = list(range(1, 52))
+        def query(q, **variables):
+            return {"repository": {f"i{n}": {"number": n} if n % 2 else None for n in numbers}}
+        with unittest.mock.patch.object(MODULE, "graphql", side_effect=query) as mocked:
+            self.assertEqual(MODULE.verify_issues("o/r", numbers), set(numbers[::2]))
+        self.assertEqual(mocked.call_count, 2)
 
 
 if __name__ == "__main__":

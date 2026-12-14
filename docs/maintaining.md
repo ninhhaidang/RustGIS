@@ -821,3 +821,23 @@ A proposal for a dependency answers:
 One maintainer takes the [release quality pass](contributing.md#releases) for each release and
 says so in the version-bump pull request. Each point left for the pass is fixed, filed as an issue,
 or dropped with a reply on its comment; none carries into a second release unrecorded.
+
+## Review outcomes
+
+The review-deferral check also reports **advisory** missing outcomes for categorized defects
+and human replies deferring a finding (including other reviewers' findings). It does not decide
+whether an unclassified suggestion is a defect. A PR author or maintainer records the outcome
+on a line of its own in the review thread:
+
+- `Review outcome: fixed <commit or other verification evidence>`
+- `Review outcome: rejected <reason the finding does not apply>`
+- `Review outcome: tracked https://github.com/opengeos/RustGIS/issues/123`
+
+Resolved threads are checked too: resolving a thread alone does not record its disposition.
+The latest explicit outcome is used. Tracked links must name an accessible issue in this
+repository; a privately drafted issue is not tracking. Open and closed issues both count, so a
+follow-up already fixed stays linked. Fixed/rejected explanations are human evidence, not proof
+that CI independently validates. These advisories leave the existing release-quality deferral
+rule in force and do not block merging. Categorized security findings are excluded from these advisories; they stay in private
+reporting and need no public issue or sensitive explanation. Categorized quality points use the
+existing quality marker instead of a defect outcome. The check never creates issues or posts replies.
