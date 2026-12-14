@@ -141,15 +141,38 @@ fn place(item: &Node, lost_holes: &mut usize, excess_points: &mut usize) -> std:
 
 const FIELDS: [&str; 6] = ["title", "link", "description", "date", "id", "category"];
 
+/// A `link`'s address: Atom's `href`, or RSS's text. An empty one is no address.
+fn link_of(l: &Node) -> Option<String> {
+    l.attribute("href").map(|h| h.trim().to_string()).or_else(|| Some(text_of(l))).filter(|t| !t.is_empty())
+}
+
 /// An item's attributes, from RSS or Atom elements.
 fn attrs(item: &Node) -> Vec<Value> {
-    let link =
-        child(item, "link").and_then(|l| l.attribute("href").map(str::to_string).or_else(|| Some(text_of(&l)).filter(|t| !t.is_empty())));
+    // An Atom entry can list several links (`self`, `edit`, `enclosure`, `related`): its page is
+    // the `alternate` one, then a link without `rel`, which means the same; any link otherwise.
+    let links: Vec<Node> = item.children().filter(|c| c.is_element() && local(c) == "link").collect();
+    let alternate = |l: &&Node| l.attribute("rel").is_some_and(|r| r.trim().eq_ignore_ascii_case("alternate"));
+    let link = links
+        .iter()
+        .filter(alternate)
+        .find_map(link_of)
+        .or_else(|| links.iter().filter(|l| l.attribute("rel").is_none()).find_map(link_of))
+        .or_else(|| links.iter().find_map(link_of));
     let desc = child_text(item, "description").or_else(|| child_text(item, "summary")).or_else(|| child_text(item, "content"));
     let date = ["pubDate", "updated", "published", "date"].iter().find_map(|k| child_text(item, k));
     let id = child_text(item, "guid").or_else(|| child_text(item, "id"));
-    let category = child(item, "category")
-        .and_then(|c| c.attribute("term").map(str::to_string).or_else(|| Some(text_of(&c)).filter(|t| !t.is_empty())));
+    // Every category, in order and once each: an item filed under several keeps them all.
+    // The set answers "seen before?" in one lookup, so an item with many categories stays linear.
+    let mut categories: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for c in item.children().filter(|c| c.is_element() && local(c) == "category") {
+        if let Some(term) = c.attribute("term").map(|t| t.trim().to_string()).or_else(|| Some(text_of(&c))).filter(|t| !t.is_empty())
+            && seen.insert(term.clone())
+        {
+            categories.push(term);
+        }
+    }
+    let category = (!categories.is_empty()).then(|| categories.join("; "));
     [child_text(item, "title"), link, desc, date, id, category].into_iter().map(|v| v.map(Value::Text).unwrap_or_default()).collect()
 }
 
@@ -279,6 +302,37 @@ mod tests {
         let rep = &layers[0].1;
         assert_eq!(rep.skipped, 1);
         assert!(rep.messages.iter().any(|m| m.contains("1 items have no place")));
+    }
+
+    /// An Atom entry's page is its `alternate` link, not the first one listed (`self`, `edit`),
+    /// and an item filed under several categories keeps them all.
+    #[test]
+    fn the_page_link_and_every_category_are_kept() {
+        let atom = r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:georss="http://www.georss.org/georss">
+<entry><title>Quake</title><link rel="self" href="https://x.org/feed/1.atom"/><link rel="enclosure" href="https://x.org/1.kml"/>
+<link rel="alternate" href="https://x.org/event/1"/><category term="Past Hour"/><category term="Magnitude 4"/><category term="Past Hour"/>
+<georss:point>45 -110</georss:point></entry>
+<entry><title>Only self</title><link rel="self" href="https://x.org/feed/2.atom"/><georss:point>46 -110</georss:point></entry>
+<entry><title>Empty first</title><link rel="self" href="https://x.org/feed/3.atom"/><link rel="alternate" href=""/><link rel="alternate" href="https://x.org/event/3"/><georss:point>47 -110</georss:point></entry>
+<entry><title>Bare then alternate</title><link href="https://x.org/other/4"/><link rel="alternate" href="https://x.org/event/4"/><georss:point>48 -110</georss:point></entry>
+</feed>"#;
+        let layers = read("q.atom", atom.as_bytes()).unwrap();
+        let points = &layers[0].0;
+        assert_eq!(points.features[0].attrs[1], Value::Text("https://x.org/event/1".into()));
+        assert_eq!(points.features[0].attrs[5], Value::Text("Past Hour; Magnitude 4".into()));
+        // With no page link, the one link there is still kept.
+        assert_eq!(points.features[1].attrs[1], Value::Text("https://x.org/feed/2.atom".into()));
+        assert_eq!(points.features[1].attrs[5], Value::Null);
+        // An empty href is no address, so the search goes on to the next alternate link.
+        assert_eq!(points.features[2].attrs[1], Value::Text("https://x.org/event/3".into()));
+        // An explicit alternate link comes before a link without rel.
+        assert_eq!(points.features[3].attrs[1], Value::Text("https://x.org/event/4".into()));
+        // RSS: the link is the element's text, and a lone category is as before.
+        let rss = r#"<rss xmlns:georss="http://www.georss.org/georss"><channel><item><title>A</title><link>https://x.org/a</link>
+<category>Roads</category><georss:point>45 -110</georss:point></item></channel></rss>"#;
+        let layers = read("a.rss", rss.as_bytes()).unwrap();
+        assert_eq!(layers[0].0.features[0].attrs[1], Value::Text("https://x.org/a".into()));
+        assert_eq!(layers[0].0.features[0].attrs[5], Value::Text("Roads".into()));
     }
 
     #[test]
