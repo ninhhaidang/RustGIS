@@ -861,6 +861,17 @@ fn table_as_geojson(id: &str, name: &str) -> bool {
     )
 }
 
+/// CSV outputs the 1.8.3 manifest calls generic files (#4525), confirmed by that runner's
+/// manifests. Keep this keyed by tool and parameter: neither the category nor description text
+/// determines a file format. Only a `file` declaration uses it; explicit kinds still win.
+fn file_as_csv(id: &str, name: &str) -> bool {
+    matches!(
+        (id, name),
+        ("calculate_distance_band" | "band_collection_statistics" | "extract_spectra_from_image" | "storage_capacity", "output")
+            | ("presence_only_prediction", "report")
+    )
+}
+
 /// The extension an output of tool `id` is written with.
 fn output_ext(id: &str, p: &MetaParam, meta: &Meta) -> &'static str {
     let has_raster_input = meta.params.iter().any(|q| q.role == Role::Input && q.data == Data::Raster);
@@ -872,6 +883,7 @@ fn output_ext(id: &str, p: &MetaParam, meta: &Meta) -> &'static str {
         Data::Lidar => "las",
         Data::Text => "txt",
         Data::Json => "json",
+        Data::File if file_as_csv(id, &p.name) => "csv",
         _ if p.name.contains("html") => "html",
         _ if p.name.contains("csv") => "csv",
         _ if p.name.contains("json") => "json",

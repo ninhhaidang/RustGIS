@@ -1344,6 +1344,129 @@ fn a_vector_output_with_no_features_is_said_and_not_added_as_a_table() {
     assert!(r.messages.iter().all(|m| !m.contains("has no features")), "{:?}", r.messages);
 }
 
+/// Runner 1.8.3 calls these CSV outputs `file`, so category-based extension guesses are wrong
+/// (#4525). The keys, rather than a free-text description, define the compatibility exception.
+const FILE_CSV: [(&str, &str, &str); 5] = [
+    ("calculate_distance_band", "output", "Vector"),
+    ("band_collection_statistics", "output", "Raster"),
+    ("extract_spectra_from_image", "output", "Raster"),
+    ("presence_only_prediction", "report", "Raster"),
+    ("storage_capacity", "output", "Raster"),
+];
+
+fn file_output_manifest(id: &str, name: &str, category: &str) -> Value {
+    json!({"id": id, "display_name": label_of(id), "category": category, "params": [
+        {"name": name, "io_role": "output", "data_kind": "file", "required": false, "schema": {"kind": "output"}}
+    ]})
+}
+
+#[test]
+fn file_csv_outputs_use_explicit_tool_and_parameter_pairs() {
+    let f = Fixture::new();
+    let got: Vec<_> = FILE_CSV
+        .iter()
+        .map(|&(id, name, category)| {
+            let (spec, meta) = spec_of(&file_output_manifest(id, name, category)).unwrap();
+            prepare_with(&spec, &meta, &f, &json!({})).unwrap().argv("/work")
+        })
+        .collect();
+    let expected: Vec<_> = FILE_CSV.iter().map(|&(_, name, _)| vec![format!("--{name}=/work/{name}.csv")]).collect();
+    assert_eq!(got, expected);
+    // Other parameters and tools still follow their declared kind/category. Even these known
+    // names must respect an explicit raster declaration if a later runner changes its contract.
+    for (id, name, category) in FILE_CSV {
+        for (tool, param, kind, ext) in [
+            (id, "other", "file", if category == "Vector" { "geojson" } else { "tif" }),
+            ("another_tool", name, "file", if category == "Vector" { "geojson" } else { "tif" }),
+            (id, name, "raster", "tif"),
+        ] {
+            let mut manifest = file_output_manifest(tool, param, category);
+            manifest["params"][0]["data_kind"] = json!(kind);
+            let (spec, meta) = spec_of(&manifest).unwrap();
+            let job = prepare_with(&spec, &meta, &f, &json!({})).unwrap();
+            assert_eq!(job.argv("/work"), [format!("--{param}=/work/{param}.{ext}")], "{tool}.{param}");
+        }
+    }
+}
+
+#[test]
+fn file_csv_outputs_finish_as_tables_without_parse_errors() {
+    let f = Fixture::new();
+    // Synthetic CSV in the distance-band format, with 200 per-feature rows.
+    let mut csv = String::from("feature_id,kth_neighbor_distance\n");
+    for i in 0..200 {
+        csv.push_str(&format!("{i},{}\n", 100.5 + f64::from(i)));
+    }
+    for (id, name, category) in FILE_CSV {
+        let (spec, meta) = spec_of(&file_output_manifest(id, name, category)).unwrap();
+        let job = prepare_with(&spec, &meta, &f, &json!({"output": "Distances"})).unwrap();
+        let file = job.outputs[0].0.clone();
+        let result = finish(&job, &mut [(file, csv.as_bytes().to_vec())], &[], None);
+        assert!(result.messages.is_empty() && result.losses.is_empty(), "{id}.{name}: {:?} {:?}", result.messages, result.losses);
+        let Output::Layers(layers) = result.output else { panic!("{id}.{name}: expected a table") };
+        let [OutputLayer::Table(table)] = layers.as_slice() else { panic!("{id}.{name}: {layers:?}") };
+        assert_eq!(table.name, "Distances");
+        assert_eq!(table.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["feature_id", "kth_neighbor_distance"]);
+        assert_eq!(table.features.len(), 200);
+        assert_eq!(table.features.value(199, 0), &rustgis_data::Value::Int(199));
+        assert_eq!(table.features.value(199, 1), &rustgis_data::Value::Float(299.5));
+    }
+}
+
+/// End-to-end checks when a supported runner is installed, as for the other runner tests.
+#[test]
+fn file_csv_outputs_run_distance_band_and_band_statistics() {
+    if runner::find().is_none() {
+        eprintln!("skipped: no GeoLibre runner (set {})", runner::ENV);
+        return;
+    }
+    let mut f = Fixture::new();
+    f.dem = Raster::new("dem", 40, 40, vec![f.dem.bands[0].data.clone(); 2], f.dem.transform, f.dem.crs, None, ColorHint::Gray, "Float32")
+        .unwrap();
+    f.tiff = rustgis_data::raster::geotiff::write_all(&f.dem).unwrap();
+    f.points = Dataset::new("pts", rustgis_data::GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
+    let tf = f.dem.crs.transformer().unwrap();
+    for i in 0..200 {
+        let point = tf.to_lonlat(Coord::new(500_000.0 + f64::from(i % 20) * 100.0, 4_650_000.0 + f64::from(i / 20) * 100.0)).unwrap();
+        f.points.push(Some(Geometry::Point(point)), vec![rustgis_data::Value::Int(i64::from(i))]);
+    }
+    for (tool, params, rows, fields) in [
+        (
+            "geolibre:calculate_distance_band",
+            json!({"input":"pts", "neighbors":5, "output":"Distances"}),
+            200,
+            vec!["feature_id", "kth_neighbor_distance"],
+        ),
+        (
+            "geolibre:band_collection_statistics",
+            json!({"inputs":"embedded", "detail":"brief", "output":"Statistics"}),
+            2,
+            vec!["band", "count", "min", "max", "mean", "std"],
+        ),
+    ] {
+        // The relevant 1.8.3 manifest fields; avoid global discovery, whose full manifest list
+        // exceeds the deliberately small subprocess-output cap of this test build.
+        let id = tool.strip_prefix(PREFIX).unwrap();
+        let is_distance = id == "calculate_distance_band";
+        let mut manifest = file_output_manifest(id, "output", if is_distance { "Vector" } else { "Raster" });
+        manifest["params"].as_array_mut().unwrap().extend([
+            json!({"name": if is_distance { "input" } else { "inputs" }, "io_role":"input",
+                "data_kind": if is_distance { "vector" } else { "raster" }, "required":true, "schema":{"kind":"input"}}),
+            json!({"name":"neighbors", "data_kind":"number", "schema":{"kind":"scalar"}}),
+            json!({"name":"detail", "data_kind":"string", "schema":{"kind":"string"}}),
+        ]);
+        let (spec, meta) = spec_of(&manifest).unwrap();
+        let job = prepare_with(&spec, &meta, &f, &params).unwrap();
+        let result = native::run(&job).unwrap();
+        let Output::Layers(layers) = result.output else { panic!("{tool}: expected table, {:?}", result.messages) };
+        let [OutputLayer::Table(table)] = layers.as_slice() else { panic!("{tool}: {layers:?}, {:?}", result.messages) };
+        assert_eq!(table.name, params["output"].as_str().unwrap());
+        assert_eq!(table.features.len(), rows, "{tool}");
+        assert_eq!(table.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), fields, "{tool}");
+        assert!(result.losses.is_empty(), "{tool}: {:?}", result.losses);
+    }
+}
+
 /// The table outputs #4247 reports: the runner (1.8.3) writes each with its vector writer, which
 /// refuses a `.csv` path ("Unknown or unsupported vector format").
 const NOT_CSV: [(&str, &str); 10] = [
