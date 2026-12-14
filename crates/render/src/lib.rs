@@ -20,6 +20,7 @@ mod glyphs;
 pub mod gpu_scene;
 mod gradient_fill;
 mod guide_labels;
+mod held_selection;
 mod label_places;
 pub mod layout;
 mod line_labels;
@@ -2988,12 +2989,12 @@ fn covers_most(b: &Extent, layer: &Extent) -> bool {
 /// misses the frame's cull extent, so that it can read only the features near the view (#1065).
 /// The draw loop draws a polygon, a line without stacked strokes, and a point without marks or an
 /// image only when its box meets the cull extent (`marked_in`). Labels, diagrams, aggregation
-/// bins, extrusions, graphics, a shore band and a selection's outline, as wide as the layer's
-/// lines, reach in from beyond the view, so a layer with any of them reads every feature. The
-/// layer's geometry type stands for each feature's: the sources drawn this way
+/// bins, extrusions, graphics, a shore band and a selection drawn with the chunks (one not
+/// `apart`, [`selection_apart`]) reach in from beyond the view, so a layer with any of them reads
+/// every feature. The layer's geometry type stands for each feature's: the sources drawn this way
 /// ([`FeatureSource::streams_chunks`](rustgis_data::source::FeatureSource::streams_chunks),
 /// Shapefiles) hold one kind of shape.
-fn draws_in_view_only(layer: &rustgis_map::Layer, labels_drawn: bool, shore: bool) -> bool {
+fn draws_in_view_only(layer: &rustgis_map::Layer, labels_drawn: bool, shore: bool, apart: bool) -> bool {
     // (A layer with only an obstacle weight reads its view alone: its plain markers, the ones this
     // reads by, count as obstacles where the drawing's cull has their point.)
     let plain = !(labels_drawn && layer.labels.enabled)
@@ -3002,7 +3003,7 @@ fn draws_in_view_only(layer: &rustgis_map::Layer, labels_drawn: bool, shore: boo
         && layer.extrusion.is_none()
         && layer.diagram.is_none()
         && !layer.graphics
-        && layer.selection.is_empty()
+        && (layer.selection.is_empty() || apart)
         && !numbers_rows(layer);
     plain
         && match layer.geometry_type() {
@@ -3011,6 +3012,18 @@ fn draws_in_view_only(layer: &rustgis_map::Layer, labels_drawn: bool, shore: boo
             GeometryType::Point => !layer.has_strokes() && !layer.has_picture_markers() && layer.symbol_by.is_empty(),
             GeometryType::None => false,
         }
+}
+
+/// Whether a streamed layer's selection is drawn as a pass of its own over the layer, from the rows
+/// the layer holds ([`held_selection`]), so that the layer reads and draws as it would with nothing
+/// selected: a sample of a crowded view, only the features near the view and only the fields its
+/// drawing reads. Not where its chunks decide how a selected feature shows: points grouped into
+/// clusters or displaced show their selection there, a text graphic's frame is drawn with its
+/// label rather than as a highlight, and an expression reading `@row_number` numbers a chunk's
+/// rows as the source does, not as the rows held. Those read and draw every feature while
+/// something is selected, highlighted as each chunk draws it.
+fn selection_apart(layer: &rustgis_map::Layer) -> bool {
+    layer.clusters().is_none() && layer.displacement().is_none() && !layer.graphics && !numbers_rows(layer)
 }
 
 /// Whether an expression the layer is drawn by may read `@row_number`, a row's place among the
@@ -6865,6 +6878,16 @@ fn render_frame_attempt(
         }
         let source = layer.source.as_ref().and_then(|s| s.chunk_source());
         let complete_source = source.is_some();
+        // Whether its selection is drawn as a pass of its own ([`selection_apart`]): not once its
+        // file has changed since it was opened, when the rows it holds may be of another version
+        // than the frame reads, so that each chunk highlights what it draws, as it reads it. Nor in
+        // a layer drawn wholly transparent, whose chunks count the marks its selected lines leave
+        // out, the highlight drawing those lines alone.
+        let apart = complete_source
+            && opacity > 0.0
+            && !layer.selection.is_empty()
+            && selection_apart(layer)
+            && source.as_ref().is_some_and(|s| s.same_as_opened().is_ok_and(|same| same));
         // A complete chunk traversal can draw even if the window refused row numbering.
         // A window-only export must report that refusal.
         if full_res_rasters
@@ -6898,7 +6921,7 @@ fn render_frame_attempt(
             let view_only = globe.is_none()
                 && !gpu
                 && matches!(labels_to, Labels::Own | Labels::Turned(_))
-                && draws_in_view_only(layer, !display.paused, shore.is_some());
+                && draws_in_view_only(layer, !display.paused, shore.is_some(), apart);
             // On a map drawn in the file's own system.
             let own_map = globe.is_none()
                 && crs != rustgis_data::raster::Crs::LonLat
@@ -6959,7 +6982,7 @@ fn render_frame_attempt(
             let sampling = !full_res_rasters
                 && !record
                 && matches!(labels_to, Labels::Own)
-                && layer.selection.is_empty()
+                && (layer.selection.is_empty() || apart)
                 && layer.definition_query.is_none()
                 && layer.display_filters.is_empty()
                 && layer.time.is_none()
@@ -7111,9 +7134,12 @@ fn render_frame_attempt(
         // Or its points displaced around their groups' middles.
         let mut displaced = effects::DisplacedGroups::default();
         let mut cluster_base: Option<Rgba> = None;
-        // Only selected geometry is retained; paint directly after the whole layer to avoid
-        // a second full-size canvas and transparent-intermediate rounding differences.
-        let selected_order: std::collections::HashMap<u64, usize> = if complete_source {
+        // A streamed layer's selected features, by id, for its chunks to draw where its selection
+        // isn't a pass of its own ([`selection_apart`]). Highlights are painted directly after the
+        // whole layer, which avoids a second full-size canvas and transparent-intermediate
+        // rounding differences: from the rows the layer holds ([`held_selection`]), or from those
+        // its chunks kept.
+        let selected_order: std::collections::HashMap<u64, usize> = if complete_source && !apart {
             layer.selection.iter().enumerate().filter_map(|(rank, row)| layer.dataset.features.row(*row).map(|f| (f.id(), rank))).collect()
         } else {
             Default::default()
@@ -7969,8 +7995,10 @@ fn render_frame_attempt(
                 }
             }
             // An upright marker shows its own selection; non-point features in a mixed Point layer
-            // still show their ground selection highlight.
-            for row in selection.iter() {
+            // still show their ground selection highlight. A streamed layer's chunks leave theirs
+            // to its own pass, after the layer, where it is one ([`selection_apart`]): their
+            // selection is empty then, which this says outright.
+            for row in selection.iter().filter(|_| !apart) {
                 if let Some(Some(g)) = geoms.get(*row)
                     && rows.get(*row) == Some(&true)
                 {
@@ -9852,6 +9880,22 @@ fn render_frame_attempt(
                     composite(&mut pm, target.pixmap());
                 }
             }
+        }
+        if apart && !cancel::requested() {
+            let frame = held_selection::Frame {
+                flat: &flat,
+                key: &key,
+                globe: globe.is_some(),
+                scale,
+                env,
+                style_env: style_env.clone(),
+                clip,
+                upright: upright.contains(&layer.id),
+            };
+            held_selection::draw(layer, &frame, |g, symbol, strokes, turn| {
+                ctx.highlight(&mut pm, g, symbol, strokes, turn);
+                cpu_dirty = true;
+            });
         }
         highlights.sort_by_key(|(rank, ..)| *rank);
         for (_, geometry, symbol, strokes, turn) in highlights {

@@ -820,11 +820,11 @@ fn an_obstacle_only_point_layer_still_reads_its_view_only() {
     let mut m = Map::new("Map");
     let id = obstacle(&mut m, Coord::new(0.0, 0.0), 5);
     let layer = m.layer(id).unwrap();
-    assert!(draws_in_view_only(layer, true, false));
+    assert!(draws_in_view_only(layer, true, false, false));
     // With its labels on, labels reach in from beyond the view: all of it.
     let mut labelled = layer.clone();
     labelled.labels.enabled = true;
-    assert!(!draws_in_view_only(&labelled, true, false));
+    assert!(!draws_in_view_only(&labelled, true, false, false));
 }
 
 /// Bands that each fit the limit but not together leave points out at the sink they share, and

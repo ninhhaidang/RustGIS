@@ -2141,8 +2141,9 @@ fn a_streamed_layer_reads_only_the_view_when_nothing_it_draws_reaches_in() {
         (points.clone(), |_| {}, true),
         (squares.clone(), |l| l.labels.enabled = true, false),
         (points.clone(), |l| l.line_strokes = vec![LineStroke { offset: 3.0, width: Some(2.0), ..Default::default() }], false),
-        (points, |l| l.selection = vec![0], false),
-        (squares.clone(), |l| l.selection = vec![0], false),
+        // A selection is drawn from the rows the layer holds: the frame still reads only the view.
+        (points, |l| l.selection = vec![0], true),
+        (squares.clone(), |l| l.selection = vec![0], true),
         (squares.clone(), |l| l.definition_query = Some("@row_number > 0".into()), false),
     ];
     let views = [rustgis_map::Projection::default(), rustgis_map::Projection::Custom("robinson".into())].into_iter().flat_map(|p| {
@@ -2772,6 +2773,86 @@ fn shapefile_broad_draw_samples_only_above_the_view_limit() {
     let complete = render(&mut resident, &view).unwrap();
     assert_eq!(zoomed.pixmap.data(), complete.pixmap.data());
     assert!(approximations::take().iter().all(|note| note.loss != Some(LossCode::ApproximatedFeatureSample)));
+}
+
+/// A selection leaves a crowded view sampled, as it is with nothing selected, and is drawn as a
+/// pass of its own from the rows the layer holds: a selected feature the sample left out is
+/// highlighted as on the layer held in memory, and nothing else changes.
+#[test]
+fn a_selection_keeps_the_sample_and_draws_its_own_pass() {
+    use rustgis_data::loss::LossCode;
+    rustgis_data::source::shp::use_temporary_index_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selected.shp");
+    let mut ds = Dataset::new("selected", GeometryType::Point, vec![]);
+    for i in 0..24 {
+        ds.push(Some(Geometry::Point(Coord::new(i as f64 * 0.1 - 1.15, 0.0))), vec![]);
+    }
+    rustgis_data::io::write_path_in(&ds, &path, rustgis_data::raster::Crs::LonLat).unwrap();
+    let opened = rustgis_data::source::shp::ShpSource::open_path(&path, "selected").unwrap();
+    ds.fields = opened.info().fields.clone();
+    let mut resident = Map::new("selected");
+    resident.basemap = rustgis_map::Basemap::Blank;
+    resident.add_dataset(ds);
+    let mut linked = resident.clone();
+    let mut source = SourceLayer::from_path(path.to_string_lossy(), None, Box::new(opened));
+    source.limit = 4;
+    linked.layers[0].source = Some(source);
+    let view = View { width: 360.0, height: 120.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 1000.0), sky: false };
+    // Validate the file's boxes before a view can use its spatial index, and let the view's read
+    // land, so that no read replaces the rows held between the frames below.
+    render(&mut linked, &view).unwrap();
+    settle(&mut linked, &view);
+    approximations::take();
+    let plain = render(&mut linked, &view).unwrap();
+    approximations::take();
+    // The layer holds every feature, as a selection beyond the view's rows will: a point the
+    // sample left out (nothing drawn where it is), and the same point held in memory.
+    linked.layers[0].dataset.features = resident.layers[0].dataset.features.clone();
+    let px = |c: Coord| ((180.0 + c.x * 111_319.49 / 1000.0).floor() as u32, 60);
+    let background = plain.pixmap.pixel(2, 2).unwrap();
+    let held = &linked.layers[0].dataset.features;
+    let (row, c) = (0..held.len())
+        .filter_map(|r| match held.geometry(r) {
+            Some(Geometry::Point(c)) => Some((r, *c)),
+            _ => None,
+        })
+        .find(|(_, c)| plain.pixmap.pixel(px(*c).0, px(*c).1) == Some(background))
+        .expect("a held point the sample left out");
+    let same = resident.layers[0].dataset.features.rows().position(|f| f.geometry() == Some(&Geometry::Point(c))).unwrap();
+    let (x, y) = px(c);
+    linked.layers[0].selection = vec![row];
+    resident.layers[0].selection = vec![same];
+    let selected = render(&mut linked, &view).unwrap();
+    assert!(
+        approximations::take()
+            .iter()
+            .any(|note| note.loss == Some(LossCode::ApproximatedFeatureSample) && note.contains("4 of the 24 features")),
+        "a selection must leave the view sampled"
+    );
+    let complete = render(&mut resident, &view).unwrap();
+    let at = |p: &tiny_skia::Pixmap, x: u32, y: u32| p.pixel(x, y).unwrap();
+    let cyan = |p: &tiny_skia::Pixmap, x: u32, y: u32| {
+        let c = at(p, x, y);
+        (c.red(), c.green(), c.blue(), c.alpha()) == (SELECTION.r(), SELECTION.g(), SELECTION.b(), 255)
+    };
+    let near = |px: u32, py: u32| px.abs_diff(x) <= 12 && py.abs_diff(y) <= 12;
+    let (mut halo, mut halo_in_memory) = (0, 0);
+    for py in 0..120 {
+        for px in 0..360 {
+            // Only its highlight changed: the layer drew the same sample.
+            if at(&selected.pixmap, px, py) != at(&plain.pixmap, px, py) {
+                assert!(near(px, py), "pixel {px},{py} changed away from the selection");
+            }
+            if near(px, py) {
+                halo += usize::from(cyan(&selected.pixmap, px, py));
+                halo_in_memory += usize::from(cyan(&complete.pixmap, px, py));
+            }
+        }
+    }
+    // Highlighted as the layer held in memory highlights it.
+    assert!(halo > 0, "the selected point is highlighted");
+    assert_eq!(halo, halo_in_memory);
 }
 
 /// Complete Shapefile drawings must not clear the interaction window's numbering refusal.
