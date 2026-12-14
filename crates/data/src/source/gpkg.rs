@@ -957,6 +957,10 @@ impl GpkgSource {
                 Ok(state.limit.load(Relaxed))
             }
         };
+        // The statement's memory as SQLite last measured it, for an unguarded read whose
+        // measure holds from row to row ([`statement_memory_holds`]).
+        let holds = workspace.is_some() && !guarded && statement_memory_holds(&conn, &self.table)?;
+        let mut asked_statement: Option<usize> = None;
         loop {
             if let Some(budget) = &budget {
                 let room = room_for_row(budget, row_bound)?;
@@ -995,7 +999,6 @@ impl GpkgSource {
             crate::progress::step(1)?;
             let decoder = if let Some(check) = workspace {
                 let st = r.as_ref();
-                let statement = if guarded { prepared_bytes } else { statement_bytes(st) };
                 let cells = (0..st.column_count()).fold(0usize, |bytes, col| {
                     let held = match r.get_ref(col) {
                         Ok(ValueRef::Text(s) | ValueRef::Blob(s)) => block(s.len()),
@@ -1003,7 +1006,6 @@ impl GpkgSource {
                     };
                     bytes.saturating_add(held)
                 });
-                let decoder = cache_bytes.saturating_add(statement).saturating_add(cells).saturating_add(counts).saturating_add(lengths);
                 let geometry = match r.get_ref(1) {
                     Ok(ValueRef::Blob(blob)) if !is_whole_empty_blob(blob) => {
                         split_blob(blob).map_or(0, |(_, body)| wkb::decode_workspace(body))
@@ -1016,6 +1018,25 @@ impl GpkgSource {
                     _ => None,
                 });
                 let attrs = super::gpkg_blob::attrs_workspace(width, text);
+                let rest = cache_bytes.saturating_add(cells).saturating_add(counts).saturating_add(lengths);
+                let statement = if guarded {
+                    prepared_bytes
+                } else {
+                    // MEMUSED walks the statement's program: asked for every row, it took a
+                    // fourteenth of a whole read's time. Where it holds from row to row, the last
+                    // answer stands while the row's total with it is at most half the room left,
+                    // and is asked again nearer the limit.
+                    let row = rest.saturating_add(geometry).saturating_add(attrs);
+                    match (asked_statement, workspace_left) {
+                        (Some(asked), Some(left)) if holds && asked.saturating_add(row).saturating_mul(2) <= left() => asked,
+                        _ => {
+                            let asked = statement_bytes(st);
+                            asked_statement = Some(asked);
+                            asked
+                        }
+                    }
+                };
+                let decoder = rest.saturating_add(statement);
                 check(decoder.saturating_add(geometry).saturating_add(attrs))?;
                 decoder
             } else {
@@ -1033,6 +1054,25 @@ impl GpkgSource {
         sink.finish()?;
         Ok(out)
     }
+}
+
+/// Whether SQLite's measure of a whole read's statement (MEMUSED) holds from row to row, so its
+/// first answer can stand for the rest: for an ordinary table in a UTF-8 database. The select
+/// names stored columns and holds no text to convert, and while it runs MEMUSED measures its
+/// program and fixed blocks, not the values its registers hold, which the read counts per row
+/// (`a_whole_reads_statement_measures_the_same_on_every_row`). A UTF-16 database converts text
+/// as rows come and a view runs its own query, so their statements can grow after the first row:
+/// they are asked on every row.
+fn statement_memory_holds(conn: &Connection, table: &str) -> Result<bool> {
+    let utf8 = conn.pragma_query_value(None, "encoding", |row| row.get::<_, String>(0)).map_err(err)?.eq_ignore_ascii_case("utf-8");
+    let stored = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND name = ?1 COLLATE NOCASE AND type = 'table')",
+            [table],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    Ok(utf8 && stored)
 }
 
 /// Only guard ordinary tables whose selected columns can be sized from record
@@ -2110,6 +2150,41 @@ fn not_gpkg(e: rusqlite::Error) -> DataError {
 
 #[cfg(test)]
 mod tests {
+
+    /// A whole read's statement on an ordinary table of a UTF-8 database, with a REAL column, as
+    /// the reader selects it, measures the same on every row however long the row's text, so its
+    /// first answer can stand ([`statement_memory_holds`]). A UTF-16 database and a view are
+    /// asked on every row.
+    #[test]
+    fn a_whole_reads_statement_measures_the_same_on_every_row() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (fid INTEGER PRIMARY KEY, geom BLOB, name TEXT, v REAL); CREATE VIEW w AS SELECT * FROM t;")
+            .unwrap();
+        for i in 0..3000i64 {
+            let name = "x".repeat(usize::try_from(i % 997).unwrap() * 50);
+            conn.execute(
+                "INSERT INTO t VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![i, vec![1u8; usize::try_from(i % 300).unwrap()], name, i as f64 / 3.0],
+            )
+            .unwrap();
+        }
+        assert!(super::statement_memory_holds(&conn, "t").unwrap());
+        assert!(!super::statement_memory_holds(&conn, "w").unwrap());
+        let mut st = conn.prepare("SELECT \"fid\", \"geom\", \"name\", \"v\" FROM \"t\" ORDER BY \"fid\"").unwrap();
+        let mut first = None;
+        let mut rows = st.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            for col in 0..4 {
+                r.get_ref(col).unwrap();
+            }
+            let used = r.as_ref().get_status(rusqlite::StatementStatus::MemUsed);
+            assert_eq!(used, *first.get_or_insert(used));
+        }
+        assert!(first.is_some());
+        let utf16 = rusqlite::Connection::open_in_memory().unwrap();
+        utf16.execute_batch("PRAGMA encoding = 'UTF-16le'; CREATE TABLE t (fid INTEGER PRIMARY KEY, v REAL);").unwrap();
+        assert!(!super::statement_memory_holds(&utf16, "t").unwrap());
+    }
     use super::source_date_epoch;
     use std::ffi::OsStr;
 

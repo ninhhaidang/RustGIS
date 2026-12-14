@@ -613,7 +613,7 @@ const PIECE_FEATURES: usize = 512;
 
 /// The threads to convert `n` features on: one below [`PARALLEL_FEATURES`] and in the browser,
 /// else [`crate::threads::max`], no more than one per [`PARALLEL_FEATURES`] / 4 features.
-fn conversion_threads(n: usize) -> usize {
+pub(crate) fn conversion_threads(n: usize) -> usize {
     if cfg!(target_arch = "wasm32") || n < PARALLEL_FEATURES { 1 } else { crate::threads::max().min(n / (PARALLEL_FEATURES / 4)).max(1) }
 }
 

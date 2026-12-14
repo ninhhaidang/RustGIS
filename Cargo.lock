@@ -5345,6 +5345,7 @@ dependencies = [
  "flatbuffers",
  "flate2",
  "flatgeobuf",
+ "foldhash 0.2.0",
  "futures-core",
  "geo",
  "geozero",

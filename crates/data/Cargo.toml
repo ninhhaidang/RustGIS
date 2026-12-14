@@ -55,6 +55,8 @@ rustfft = "6.4"
 ruzstd = { workspace = true }
 lerc-reader = { workspace = true }
 lerc-core = { workspace = true }
+# A fast seeded hash for the dictionaries a read builds its text columns with (`columns`).
+foldhash = "0.2"
 
 # A Shapefile's `.dbf` header holds the day it was written, which `dbase` reads from `time`'s
 # clock. Without this feature that clock is std's, which panics in the browser, so a Shapefile

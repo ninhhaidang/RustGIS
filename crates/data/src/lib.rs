@@ -877,12 +877,8 @@ impl Dataset {
         if to.is_identity() {
             return Ok(Vec::new());
         }
-        let mut places = ReadPlaces::default();
         let generation = raster::crs::grid_generation();
-        for (i, g) in self.features.rows().filter_map(RowRef::geometry).enumerate() {
-            stop_when_asked(i)?;
-            places.count(g, &to);
-        }
+        let places = ReadPlaces::of(&self.features, &to)?;
         // The pass converted every place: the layer's box comes from it, not from another.
         self.features.keep_lonlat_extent(self.coord_crs(), generation, places.all);
         Ok(places.notes(self.coord_crs()).collect())
@@ -1386,6 +1382,9 @@ pub fn find_field(fields: &[Field], name: &str) -> std::result::Result<Option<us
     }
 }
 
+/// The rows a thread of [`ReadPlaces::of`] takes at a time.
+const PLACES_PIECE: usize = 512;
+
 /// Places a reader keeps in the source's system, counted across a whole read.
 #[derive(Default)]
 pub(crate) struct ReadPlaces {
@@ -1417,6 +1416,72 @@ impl ReadPlaces {
         } else {
             self.unplaced += 1;
         }
+    }
+
+    /// Every feature of `features` counted by `to`, on [`io::conversion_threads`] threads, this
+    /// one among them: each takes the next [`PLACES_PIECE`] rows until none are left, looking at
+    /// Cancel before each piece, and once more after they all finish. The counts and box don't
+    /// depend on which thread counted which row. A thread the OS refuses leaves its share to the
+    /// others; one that panics passes its panic on.
+    pub(crate) fn of(features: &Features, to: &raster::Reprojection) -> std::result::Result<Self, String> {
+        Self::on(features, to, io::conversion_threads(features.len()))
+    }
+
+    /// [`ReadPlaces::of`] on `threads` threads.
+    fn on(features: &Features, to: &raster::Reprojection, threads: usize) -> std::result::Result<Self, String> {
+        let n = features.len();
+        if threads <= 1 || cfg!(target_arch = "wasm32") {
+            let mut places = ReadPlaces::default();
+            for (i, g) in features.rows().filter_map(RowRef::geometry).enumerate() {
+                stop_when_asked(i)?;
+                places.count(g, to);
+            }
+            return Ok(places);
+        }
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+        let next = AtomicUsize::new(0);
+        let stopped = AtomicBool::new(false);
+        let probe = progress::current();
+        let work = || -> std::result::Result<ReadPlaces, String> {
+            let _probe = progress::install(probe.clone());
+            let mut places = ReadPlaces::default();
+            while !stopped.load(Relaxed) {
+                let start = next.fetch_add(PLACES_PIECE, Relaxed);
+                if start >= n {
+                    break;
+                }
+                if let Err(e) = progress::check() {
+                    stopped.store(true, Relaxed);
+                    return Err(e.to_string());
+                }
+                for g in (start..start.saturating_add(PLACES_PIECE).min(n)).filter_map(|i| features.geometry(i)) {
+                    places.count(g, to);
+                }
+            }
+            Ok(places)
+        };
+        let counted = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+            let mut counted = vec![work()];
+            for h in others {
+                match h.join() {
+                    Ok(r) => counted.push(r),
+                    Err(p) => std::panic::resume_unwind(p),
+                }
+            }
+            counted
+        });
+        // A Cancel that came after the last piece was taken, which no thread may have seen.
+        progress::check().map_err(|e| e.to_string())?;
+        counted.into_iter().try_fold(ReadPlaces::default(), |all, r| {
+            let r = r?;
+            Ok(ReadPlaces {
+                placed: all.placed + r.placed,
+                unplaced: all.unplaced + r.unplaced,
+                beyond: all.beyond + r.beyond,
+                all: all.all.union(&r.all),
+            })
+        })
     }
 
     pub(crate) fn notes(&self, crs: raster::Crs) -> impl Iterator<Item = loss::Note> {
@@ -2052,6 +2117,29 @@ mod tests {
         ds.push(line((400_000.0, 5_300_000.0), (1e9, 5_300_000.0)), vec![]);
         (ds.held_in, ds.crs) = (utm, Some(utm));
         ds
+    }
+
+    /// A read's pass over a large layer's places counts on several threads what one counts
+    /// alone: the same features placed, unplaced and past longitude/latitude, and the same box.
+    #[test]
+    fn a_large_reads_places_are_counted_as_on_one_thread() {
+        let utm = raster::Crs::from_epsg(32631).unwrap();
+        let mut ds = Dataset::new("points", GeometryType::Point, vec![]);
+        for i in 0..20_000u32 {
+            // Every 97th point lies where UTM can't place it.
+            let x = if i % 97 == 0 { 1e9 } else { 400_000.0 + f64::from(i) * 7.0 };
+            ds.push(Some(Geometry::Point(Coord::new(x, 5_300_000.0 + f64::from(i % 500) * 11.0))), vec![]);
+        }
+        (ds.held_in, ds.crs) = (utm, Some(utm));
+        let to = ds.lonlat_conversion().map(raster::Reprojection::unnoted).unwrap();
+        let threaded = ReadPlaces::on(&ds.features, &to, 4).unwrap();
+        let mut alone = ReadPlaces::default();
+        for g in ds.features.rows().filter_map(RowRef::geometry) {
+            alone.count(g, &to);
+        }
+        assert_eq!((threaded.placed, threaded.unplaced, threaded.beyond), (alone.placed, alone.unplaced, alone.beyond));
+        assert_eq!((threaded.placed, threaded.unplaced), (19_793, 207));
+        assert_eq!(threaded.all, alone.all);
     }
 
     /// The box in longitude/latitude a pass over every place finds now, keeping nothing.
