@@ -702,6 +702,8 @@ fn read_table_sharing(
     let (mut curves, mut wall_hulls, mut unmerged, mut unprojected, mut beyond) = (0usize, 0usize, 0usize, 0usize, 0usize);
     // Features with a place in longitude/latitude.
     let mut placed = 0usize;
+    // The layer's box in longitude/latitude, from the same pass, and the datum grids it began with.
+    let (mut all_lonlat, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
     // Multipatches with points but no footprint: too few, all on one line, or not finite numbers.
     let mut no_footprint = 0usize;
     // Shapes decoded, a multipatch's too (its M values go even when it has no footprint).
@@ -765,12 +767,13 @@ fn read_table_sharing(
         // Kept as the file holds it, in its own system; counted when it has no place in
         // longitude/latitude.
         if let (Some(g), Some(t)) = (&geometry, &to_lonlat) {
-            match crate::io::places_lonlat_extent(g, t) {
-                Some(e) => {
-                    placed += 1;
-                    beyond += usize::from(e.beyond_lonlat());
-                }
-                None => unprojected += 1,
+            let (e, ok) = crate::io::places_lonlat(g, t);
+            all_lonlat = all_lonlat.union(&e);
+            if ok {
+                placed += 1;
+                beyond += usize::from(e.beyond_lonlat());
+            } else {
+                unprojected += 1;
             }
         }
         ds.push_next(geometry, attrs);
@@ -792,6 +795,7 @@ fn read_table_sharing(
         report.messages.extend(crate::io::beyond_lonlat_note("features", beyond, c).map(|n| format!("{name}: {n}")));
     }
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
+        ds.features.keep_lonlat_extent(c, generation, all_lonlat);
         report.messages.extend(crate::io::kept_unplaced_note("features", unprojected, placed == 0, c).map(|n| n.prefixed(name)));
     }
     if zm {

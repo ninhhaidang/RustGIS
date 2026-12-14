@@ -2568,6 +2568,14 @@ pub(crate) fn is_epsg_or_crs84_name(name: &str) -> bool {
 /// ([`kept_unplaced_note`]) and those whose box comes out beyond longitude/latitude
 /// ([`beyond_lonlat_note`]). Each coordinate is converted to be checked, none is kept.
 pub(crate) fn places_lonlat_extent(g: &Geometry, t: &crate::raster::Transformer) -> Option<rustgis_geom::Extent> {
+    let (e, ok) = places_lonlat(g, t);
+    ok.then_some(e)
+}
+
+/// [`places_lonlat_extent`]'s pass, giving the box of the places that convert whether or not all
+/// of them do, and whether all of them do: a reader adds the boxes up into the layer's
+/// ([`crate::Features::keep_lonlat_extent`]), which takes every place that converts.
+pub(crate) fn places_lonlat(g: &Geometry, t: &crate::raster::Transformer) -> (rustgis_geom::Extent, bool) {
     let mut ok = true;
     let mut e = rustgis_geom::Extent::EMPTY;
     // A check, none kept: not a missing grid's loss ([`crate::raster::Transformer::to_lonlat_unnoted`]).
@@ -2575,7 +2583,7 @@ pub(crate) fn places_lonlat_extent(g: &Geometry, t: &crate::raster::Transformer)
         Some(l) => e.expand(l),
         None => ok = false,
     });
-    ok.then_some(e)
+    (e, ok)
 }
 
 /// What a reader says of the `n` of its `what` (features, shapes, rows) it keeps as the file holds
@@ -4104,18 +4112,21 @@ fn settle_geojson(
         // Count the places that the declared system cannot give in longitude/latitude.
         // The coordinates are kept in their declared system, as for linked reads.
         let (mut unconverted, mut placed, mut beyond) = (0usize, 0usize, 0usize);
+        let (mut all, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
         for geometry in ds.features.rows().filter_map(|row| row.geometry()) {
             crate::progress::check()?;
-            match places_lonlat_extent(geometry, t) {
-                Some(extent) => {
-                    placed += 1;
-                    beyond += usize::from(extent.beyond_lonlat());
-                }
-                None => unconverted += 1,
+            let (extent, ok) = places_lonlat(geometry, t);
+            all = all.union(&extent);
+            if ok {
+                placed += 1;
+                beyond += usize::from(extent.beyond_lonlat());
+            } else {
+                unconverted += 1;
             }
         }
         ds.crs = Some(*crs);
         ds.held_in = *crs;
+        ds.features.keep_lonlat_extent(*crs, generation, all);
         report.messages.extend(kept_unplaced_note("features", unconverted, placed == 0, *crs));
         report.messages.extend(beyond_lonlat_note("features", beyond, *crs));
     } else {
@@ -5826,15 +5837,19 @@ where
         // longitude/latitude.
         ds.held_in = c;
         let (mut lost, mut placed, mut beyond) = (0usize, 0usize, 0usize);
+        let (mut all, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
         for g in ds.features.rows().filter_map(|f| f.geometry()) {
-            match places_lonlat_extent(g, &t) {
-                Some(e) => {
-                    placed += 1;
-                    beyond += usize::from(e.beyond_lonlat());
-                }
-                None => lost += 1,
+            crate::progress::check()?;
+            let (e, ok) = places_lonlat(g, &t);
+            all = all.union(&e);
+            if ok {
+                placed += 1;
+                beyond += usize::from(e.beyond_lonlat());
+            } else {
+                lost += 1;
             }
         }
+        ds.features.keep_lonlat_extent(c, generation, all);
         report.messages.extend(kept_unplaced_note("rows", lost, placed == 0, c));
         report.messages.extend(beyond_lonlat_note("rows", beyond, c));
     }
@@ -7850,6 +7865,9 @@ pub(crate) fn read_shapefile_parts_with_encoding(
     // The box of the converted places in longitude/latitude, for the notice of a `.prj` that
     // doesn't match the coordinates.
     let mut beyond = 0usize;
+    // The layer's box in longitude/latitude, from the same pass ([`places_lonlat`]), and the datum
+    // grids it began with.
+    let (mut all_lonlat, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
     let mut counts = DbfCounts::new(ds.fields.len(), not_utf8, encoding);
     let mut builder = ReadBuilder::new(&ds.fields);
     let mut source_kind = GeometryType::None;
@@ -7959,12 +7977,11 @@ pub(crate) fn read_shapefile_parts_with_encoding(
         // Kept as the file holds it, in its own system; counted when it has no place in
         // longitude/latitude.
         if let (Some(t), Some(g)) = (&to_lonlat, &geom) {
-            let placed = places_lonlat_extent(g, t);
-            if let Some(e) = &placed {
-                beyond += usize::from(e.beyond_lonlat());
-            }
-            converted += usize::from(placed.is_some());
-            unconverted += usize::from(placed.is_none());
+            let (e, ok) = places_lonlat(g, t);
+            all_lonlat = all_lonlat.union(&e);
+            beyond += usize::from(ok && e.beyond_lonlat());
+            converted += usize::from(ok);
+            unconverted += usize::from(!ok);
         }
         let attrs = dbf_attrs(&mut record, &ds.fields, &mut counts, &take_text)?;
         drop(record);
@@ -8009,6 +8026,7 @@ pub(crate) fn read_shapefile_parts_with_encoding(
     // longitude/latitude are checked for being so.
     if let Some(c) = ds.crs.filter(|_| to_lonlat.is_some()) {
         ds.held_in = c;
+        ds.features.keep_lonlat_extent(c, generation, all_lonlat);
     }
     // Beyond longitude/latitude: as the file's shapes come out there from the `.prj`'s system
     // (one that doesn't match them), counted; or as they are without a system to convert from.

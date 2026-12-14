@@ -894,7 +894,13 @@ impl ReadBuilder {
         } else if let Some(tail) = self.table.parts.last_mut() {
             tail.encode_cols(Some(self.last_headroom));
         }
-        crate::Features { table: Arc::new(self.table), shapes: Default::default(), max_id: None, id_floor: 0 }
+        crate::Features {
+            table: Arc::new(self.table),
+            shapes: Default::default(),
+            lonlat_extent: Default::default(),
+            max_id: None,
+            id_floor: 0,
+        }
     }
 }
 

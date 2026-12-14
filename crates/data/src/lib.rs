@@ -374,6 +374,11 @@ pub struct Features {
     /// are, kept by changes to values and ids, so caches of projected or simplified shapes survive
     /// an attribute edit ([`Features::geometry_key`]).
     shapes: std::sync::Arc<()>,
+    /// The box in longitude/latitude around the geometry's places, with the system they are in
+    /// and the datum grids' generation it was found for, once a pass that converts each of them
+    /// has found it ([`Features::keep_lonlat_extent`]): dropped by any change to a row's geometry
+    /// or to which rows there are, as `shapes` is replaced, so it is never another geometry's.
+    lonlat_extent: std::sync::Arc<std::sync::RwLock<Option<(raster::Crs, u64, Extent)>>>,
     /// The largest id, kept by [`Dataset::push`] and [`Dataset::push_next`] so that building `n`
     /// rows doesn't search them `n` times; `None` (search once) after any other change to the rows.
     max_id: Option<u64>,
@@ -455,6 +460,28 @@ impl Features {
         std::sync::Arc::downgrade(&self.shapes)
     }
 
+    /// Keeps `e`, the box in longitude/latitude of every place of this geometry held in `crs` that
+    /// converts (as [`Dataset::lonlat_extent`] finds it), found by a pass that converted each of
+    /// them anyway (a reader's count of the places it can't give there) and began at datum grid
+    /// generation `generation` ([`raster::crs::grid_generation`]), so the layer's extent doesn't
+    /// convert them all again. Copies share it until one changes a geometry or which rows there
+    /// are, which drops it for that one.
+    pub(crate) fn keep_lonlat_extent(&self, crs: raster::Crs, generation: u64, e: Extent) {
+        // Longitude/latitude geometry is boxed as it is, which needs no keeping. One kept for
+        // another system or other grids is replaced: copies sharing it hold the same geometry.
+        if crs != raster::Crs::LonLat {
+            *self.lonlat_extent.write().unwrap_or_else(|e| e.into_inner()) = Some((crs, generation, e));
+        }
+    }
+
+    /// The box [`Features::keep_lonlat_extent`] kept for this geometry held in `crs`, if any, and
+    /// if no datum grid has arrived since (one changes where places convert to).
+    fn kept_lonlat_extent(&self, crs: raster::Crs) -> Option<Extent> {
+        let generation = raster::crs::grid_generation();
+        let kept = *self.lonlat_extent.read().unwrap_or_else(|e| e.into_inner());
+        kept.filter(|(kept, g, _)| (*kept, *g) == (crs, generation)).map(|(_, _, e)| e)
+    }
+
     /// Each piece of storage the rows hold, so that memory shared between snapshots is counted
     /// once ([`Piece::measure`]).
     pub fn pieces(&self) -> impl Iterator<Item = Piece> + '_ {
@@ -481,8 +508,11 @@ impl Features {
 
     fn table_for_change(&mut self, shapes: bool) -> (&mut Table, impl FnMut(usize) + use<>) {
         // Replaced only when something could tell: a cache's key or a copy holds it.
-        if shapes && std::sync::Arc::get_mut(&mut self.shapes).is_none() {
-            self.shapes = std::sync::Arc::new(());
+        if shapes {
+            if std::sync::Arc::get_mut(&mut self.shapes).is_none() {
+                self.shapes = std::sync::Arc::new(());
+            }
+            self.lonlat_extent = Default::default();
         }
         let t = std::sync::Arc::make_mut(&mut self.table);
         t.changing();
@@ -556,7 +586,13 @@ impl std::fmt::Debug for Features {
 
 impl From<Vec<Feature>> for Features {
     fn from(v: Vec<Feature>) -> Features {
-        Features { table: std::sync::Arc::new(Table::from_rows(v)), shapes: Default::default(), max_id: None, id_floor: 0 }
+        Features {
+            table: std::sync::Arc::new(Table::from_rows(v)),
+            shapes: Default::default(),
+            lonlat_extent: Default::default(),
+            max_id: None,
+            id_floor: 0,
+        }
     }
 }
 
@@ -788,9 +824,11 @@ impl Dataset {
     /// What a whole read of a source says of the features it kept as the source holds them
     /// ([`source::Reproject::place`]): how many have a place that can't be given in
     /// longitude/latitude, and whether those that convert come out beyond it, as a file read
-    /// whole says them (#2032 C2f-4b). One pass, each place converted to be checked and none kept,
-    /// looking at Cancel every 256 features; nothing while its coordinates are longitude/latitude
-    /// or its system can't be converted (the map says that).
+    /// whole says them (#2032 C2f-4b). One pass, each place converted to be checked and none kept
+    /// but the layer's box in longitude/latitude ([`Features::keep_lonlat_extent`]), so its extent
+    /// and the Web Mercator notice don't convert them again; looking at Cancel every 256 features;
+    /// nothing while its coordinates are longitude/latitude or its system can't be converted (the
+    /// map says that).
     pub fn kept_unplaced_notes(&self) -> std::result::Result<Vec<loss::Note>, String> {
         // A count, none kept: not a missing grid's loss ([`raster::Reprojection::unnoted`]).
         let Ok(to) = self.lonlat_conversion().map(raster::Reprojection::unnoted) else { return Ok(Vec::new()) };
@@ -798,10 +836,13 @@ impl Dataset {
             return Ok(Vec::new());
         }
         let mut places = ReadPlaces::default();
+        let generation = raster::crs::grid_generation();
         for (i, g) in self.features.rows().filter_map(RowRef::geometry).enumerate() {
             stop_when_asked(i)?;
             places.count(g, &to);
         }
+        // The pass converted every place: the layer's box comes from it, not from another.
+        self.features.keep_lonlat_extent(self.coord_crs(), generation, places.all);
         Ok(places.notes(self.coord_crs()).collect())
     }
 
@@ -1201,6 +1242,12 @@ fn web_mercator_note(layers: &[(&Dataset, rustgis_geom::Extent)], target: &str) 
                     Ok(t) => (!t.is_identity()).then_some(t),
                     Err(_) => return None,
                 };
+                // Converted, the places counted are those in its box in longitude/latitude, when
+                // one is kept (from its read, [`Features::keep_lonlat_extent`]): none is past
+                // 85.05° when the box isn't, and the pass converting each of them again is
+                // skipped. Without one, the pass itself is cheaper than finding the box first.
+                let within = |b: &Extent| b.is_empty() || (b.min_y >= -MAX_LAT && b.max_y <= MAX_LAT);
+                let none_past = to.is_some() && ds.features.kept_lonlat_extent(ds.coord_crs()).is_some_and(|b| within(&b));
                 let mut count = |c: Coord| {
                     let c = match &to {
                         Some(t) => t.point(c).unwrap_or(Coord::new(f64::NAN, f64::NAN)),
@@ -1208,11 +1255,13 @@ fn web_mercator_note(layers: &[(&Dataset, rustgis_geom::Extent)], target: &str) 
                     };
                     moved += usize::from(c.x.is_finite() && c.y.abs() > MAX_LAT)
                 };
-                for g in ds.features.rows().filter_map(|f| f.geometry()) {
-                    if shapefile {
-                        crate::io::shapefile_vertices(g, ds.geometry_type, &mut count);
-                    } else {
-                        g.for_each_coord(&mut count);
+                if !none_past {
+                    for g in ds.features.rows().filter_map(|f| f.geometry()) {
+                        if shapefile {
+                            crate::io::shapefile_vertices(g, ds.geometry_type, &mut count);
+                        } else {
+                            g.for_each_coord(&mut count);
+                        }
                     }
                 }
             }
@@ -1301,6 +1350,9 @@ pub(crate) struct ReadPlaces {
     placed: usize,
     unplaced: usize,
     beyond: usize,
+    /// The box in longitude/latitude of every place that converted, those of features with a
+    /// place that doesn't included, as [`Dataset::lonlat_extent`] finds it.
+    all: Extent,
 }
 
 impl ReadPlaces {
@@ -1314,7 +1366,9 @@ impl ReadPlaces {
         self.record(e, ok);
     }
 
+    /// Counts a feature whose converted places have the box `e`, `ok` when all of them converted.
     pub(crate) fn record(&mut self, e: Extent, ok: bool) {
+        self.all = self.all.union(&e);
         if ok {
             self.placed += 1;
             self.beyond += usize::from(e.beyond_lonlat());
@@ -1394,8 +1448,22 @@ impl Dataset {
 
     /// The box around its features' geometry in longitude/latitude: [`Dataset::extent`] through
     /// [`Dataset::extent_to_lonlat`].
+    ///
+    /// Found once for its geometry: kept by the reader's pass that converted each place
+    /// ([`Features::keep_lonlat_extent`]) or by the first call.
     pub fn lonlat_extent(&self) -> Extent {
-        self.lonlat_extent_of(self.features.rows().filter_map(RowRef::geometry))
+        let crs = self.coord_crs();
+        if let Some(e) = self.features.kept_lonlat_extent(crs) {
+            return e;
+        }
+        let generation = raster::crs::grid_generation();
+        let e = self.lonlat_extent_of(self.features.rows().filter_map(RowRef::geometry));
+        // Not kept when the system can't be converted (empty, as nothing converts), which a later
+        // look should try again.
+        if self.lonlat_conversion().is_ok() {
+            self.features.keep_lonlat_extent(crs, generation, e);
+        }
+        e
     }
 
     /// The box in longitude/latitude around `geometries` (its own): exactly that of their places
@@ -1932,6 +2000,87 @@ impl AreaAmbiguity {
 mod tests {
     use super::*;
 
+    /// Lines held in UTM zone 31N: one at Paris and one from 400 km east to 1e9 m east, whose
+    /// last place has no place in longitude/latitude.
+    fn utm_lines() -> Dataset {
+        let utm = raster::Crs::from_epsg(32631).unwrap();
+        let mut ds = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        let line = |a: (f64, f64), b: (f64, f64)| Some(Geometry::Line(vec![vec![Coord::new(a.0, a.1), Coord::new(b.0, b.1)]]));
+        ds.push(line((451_000.0, 5_411_000.0), (452_000.0, 5_412_000.0)), vec![]);
+        ds.push(line((400_000.0, 5_300_000.0), (1e9, 5_300_000.0)), vec![]);
+        (ds.held_in, ds.crs) = (utm, Some(utm));
+        ds
+    }
+
+    /// The box in longitude/latitude a pass over every place finds now, keeping nothing.
+    fn fresh_lonlat_extent(ds: &Dataset) -> Extent {
+        ds.lonlat_extent_of(ds.features.rows().filter_map(RowRef::geometry))
+    }
+
+    /// A whole read's pass over each place keeps the layer's box in longitude/latitude, so its
+    /// extent doesn't convert every place again: the box a fresh pass finds, the places of a
+    /// feature with one that can't be converted included. A copy shares it; a change to the
+    /// geometry, or the layer's system defined as another, finds it again.
+    #[test]
+    fn a_reads_pass_keeps_the_layers_lonlat_box_until_its_geometry_changes() {
+        let mut ds = utm_lines();
+        let utm = ds.coord_crs();
+        assert_eq!(ds.features.kept_lonlat_extent(utm), None);
+        assert_eq!(ds.kept_unplaced_notes().unwrap().len(), 1, "the far line is said");
+        let kept = ds.features.kept_lonlat_extent(utm).unwrap();
+        assert_eq!(kept, fresh_lonlat_extent(&ds));
+        // The far line's first place, 400 km east (about 1.65°E), is in the box; Paris is east of it.
+        assert!(kept.min_x < 1.7 && kept.max_x > 2.3, "{kept:?}");
+        let copy = ds.clone();
+        assert_eq!(copy.lonlat_extent(), kept);
+
+        ds.features.set_geometry(1, Some(Geometry::Point(Coord::new(500_000.0, 5_000_000.0))));
+        assert_eq!(ds.features.kept_lonlat_extent(utm), None, "a change to a geometry drops it");
+        assert_eq!(ds.lonlat_extent(), fresh_lonlat_extent(&ds));
+        assert_ne!(ds.lonlat_extent(), kept);
+        assert_eq!(copy.lonlat_extent(), kept, "a copy from before the change keeps its own");
+
+        // Another system for the same numbers (Define Projection): not the box kept for UTM.
+        let other = raster::Crs::from_epsg(32632).unwrap();
+        ds.held_in = other;
+        assert_eq!(ds.lonlat_extent(), fresh_lonlat_extent(&ds));
+        assert!(ds.lonlat_extent().min_x > 7.0, "zone 32's central meridian is 9°E");
+
+        // Found with other datum grids than there are now: not taken, and found again for these.
+        let stale = utm_lines();
+        stale.features.keep_lonlat_extent(utm, u64::MAX, Extent::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(stale.features.kept_lonlat_extent(utm), None);
+        assert_eq!(stale.lonlat_extent(), fresh_lonlat_extent(&stale));
+        assert_eq!(stale.features.kept_lonlat_extent(utm), Some(fresh_lonlat_extent(&stale)));
+
+        // Rows added or removed drop it too.
+        let mut rows = utm_lines();
+        rows.lonlat_extent();
+        rows.push(Some(Geometry::Point(Coord::new(600_000.0, 5_600_000.0))), vec![]);
+        assert_eq!(rows.features.kept_lonlat_extent(utm), None, "a row added drops it");
+        assert_eq!(rows.lonlat_extent(), fresh_lonlat_extent(&rows));
+        rows.features.remove_row(2);
+        assert_eq!(rows.features.kept_lonlat_extent(utm), None, "a row removed drops it");
+        assert_eq!(rows.lonlat_extent(), fresh_lonlat_extent(&rows));
+    }
+
+    /// A Shapefile and a GeoPackage read back held in UTM keep the box their read's pass found,
+    /// as a fresh pass finds it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_read_keeps_the_box_its_pass_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let ds = utm_lines();
+        for name in ["lines.shp", "lines.gpkg"] {
+            let path = dir.path().join(name);
+            io::write_path_to(&ds, &path, ds.coord_crs(), &Default::default()).unwrap();
+            let (read, _) = io::read_path(&path).unwrap();
+            assert_eq!(read.coord_crs(), ds.coord_crs(), "{name}");
+            let kept = read.features.kept_lonlat_extent(read.coord_crs());
+            assert_eq!(kept, Some(fresh_lonlat_extent(&read)), "{name}");
+        }
+    }
+
     /// A dataset held in another system saves its features there, exactly, with the system
     /// beside them, and reads back held as it was, bit for bit, with no conversion (#2032 C2d):
     /// in UTM, in Robinson and in a system given by its PROJ definition. A window onto a source
@@ -2228,6 +2377,12 @@ mod tests {
         let note = web_mercator_note(&[(&ds, ds.extent())], "out.gpkg");
         assert_eq!(note, web_mercator_said(&[("held", Some(1))], "out.gpkg"));
         assert_eq!(note.and_then(|n| n.loss), Some(loss::LossCode::ChangedPosition));
+        // Within 85.05°, as its kept box in longitude/latitude tells: nothing, though its
+        // northings are far past 85.05 read as degrees.
+        ds.features.remove_row(1);
+        ds.lonlat_extent();
+        assert!(ds.features.kept_lonlat_extent(utm).is_some());
+        assert_eq!(web_mercator_note(&[(&ds, ds.extent())], "out.gpkg"), None);
     }
 
     /// Analysis and measurement read a longitude/latitude dataset as it is: no copy, and the

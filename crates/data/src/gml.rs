@@ -786,7 +786,10 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
         {
             ds.held_in = c;
         }
+        // The layer's box in longitude/latitude, from the same pass, and the datum grids it began with.
+        let (mut all_lonlat, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
         for (g, attrs) in kind.rows {
+            crate::progress::check()?;
             let g = g.map(|g| match &transform {
                 Some((_, true)) => g.map_coords(&|c| Coord::new(c.y, c.x)),
                 _ => g,
@@ -817,6 +820,7 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
                     unplaced += usize::from(missing.get());
                     placed += usize::from(!missing.get());
                     e = lonlat.get();
+                    all_lonlat = all_lonlat.union(&e);
                     // Converted, but beyond longitude/latitude: it draws out of place.
                     beyond += usize::from(!missing.get() && e.beyond_lonlat());
                     Some(kept)
@@ -845,6 +849,11 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
                 })
                 .collect();
             ds.push_next(g, row);
+        }
+        if let Some((Some(_), _)) = &transform
+            && let Some((c, _)) = file_srs
+        {
+            ds.features.keep_lonlat_extent(c, generation, all_lonlat);
         }
         ds.geometry_type = crate::io::dominant_type(&ds);
         // The file's notices go with its first layer only.

@@ -425,7 +425,10 @@ pub fn read_page_within(bytes: &[u8], name: &str, limit: usize) -> Result<Page> 
     let mut ds = Dataset::new(name, GeometryType::None, fields);
     let width = ds.fields.len();
     let (mut any_geometry, mut with_zm, mut unprojected, mut beyond) = (false, 0usize, 0usize, 0usize);
+    // The layer's box in longitude/latitude, from the same pass, and the datum grids it began with.
+    let (mut all_lonlat, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
     for (n, bytes) in features.into_iter().enumerate() {
+        crate::progress::check()?;
         let (values, geometry) = feature(bytes, &columns, width, &shape, &mut tally).map_err(|e| match e {
             DataError::Format(m) => invalid(format!("feature {}: {}", n + 1, m.strip_prefix(PREFIX).unwrap_or(&m))),
             e => e,
@@ -435,9 +438,12 @@ pub fn read_page_within(bytes: &[u8], name: &str, limit: usize) -> Result<Page> 
         // Kept as the answer holds it, in its own system; counted when it has no place in
         // longitude/latitude.
         if let (Some(g), Some(t)) = (&geometry, &to_lonlat) {
-            match crate::io::places_lonlat_extent(g, t) {
-                Some(e) => beyond += usize::from(e.beyond_lonlat()),
-                None => unprojected += 1,
+            let (e, ok) = crate::io::places_lonlat(g, t);
+            all_lonlat = all_lonlat.union(&e);
+            if ok {
+                beyond += usize::from(e.beyond_lonlat());
+            } else {
+                unprojected += 1;
             }
         }
         ds.push_next(geometry, values);
@@ -449,6 +455,7 @@ pub fn read_page_within(bytes: &[u8], name: &str, limit: usize) -> Result<Page> 
     // Held as the answer gives its coordinates, in its own system, when RustGIS converts it.
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
         ds.held_in = c;
+        ds.features.keep_lonlat_extent(c, generation, all_lonlat);
     }
     // An answer without a geometry places nothing in the system it couldn't read: said, not as
     // assumed.

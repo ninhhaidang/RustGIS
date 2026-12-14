@@ -425,7 +425,13 @@ impl Features {
     pub fn with_geometry(&self, geometry: Vec<Option<Geometry>>) -> Result<Features, Vec<Option<Geometry>>> {
         let n = geometry.len();
         let table = self.table.with_geometry(geometry)?;
-        Ok(Features { table: Arc::new(table), shapes: Default::default(), max_id: Some(n as u64), id_floor: 0 })
+        Ok(Features {
+            table: Arc::new(table),
+            shapes: Default::default(),
+            lonlat_extent: Default::default(),
+            max_id: Some(n as u64),
+            id_floor: 0,
+        })
     }
 
     /// New rows holding the rows `rows` lists, in that order, with ids numbered from 1: a tool's
@@ -438,7 +444,13 @@ impl Features {
         if let Some(table) = self.table.subset(rows, &mut step) {
             let table = table?;
             let n = table.len() as u64;
-            return Ok(Features { table: Arc::new(table), shapes: Default::default(), max_id: Some(n), id_floor: 0 });
+            return Ok(Features {
+                table: Arc::new(table),
+                shapes: Default::default(),
+                lonlat_extent: Default::default(),
+                max_id: Some(n),
+                id_floor: 0,
+            });
         }
         // A part at a time, so no more than a part's rows are held as rows, and each full part is
         // added whole (encoded) rather than row by row onto a short one.

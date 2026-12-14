@@ -356,15 +356,19 @@ fn read_with_max_faces(file_name: &str, bytes: &[u8], crs: Option<Crs>, max_face
             // longitude/latitude.
             ds.held_in = *c;
             let (mut lost, mut placed, mut beyond) = (0usize, 0usize, 0usize);
+            let (mut all, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
             for g in ds.features.rows().filter_map(|f| f.geometry()) {
-                match crate::io::places_lonlat_extent(g, t) {
-                    Some(e) => {
-                        placed += 1;
-                        beyond += usize::from(e.beyond_lonlat());
-                    }
-                    None => lost += 1,
+                crate::progress::check()?;
+                let (e, ok) = crate::io::places_lonlat(g, t);
+                all = all.union(&e);
+                if ok {
+                    placed += 1;
+                    beyond += usize::from(e.beyond_lonlat());
+                } else {
+                    lost += 1;
                 }
             }
+            ds.features.keep_lonlat_extent(*c, generation, all);
             rep.messages.extend(crate::io::kept_unplaced_note("features", lost, placed == 0, *c));
             rep.messages.extend(crate::io::beyond_lonlat_note("features", beyond, *c));
         }
