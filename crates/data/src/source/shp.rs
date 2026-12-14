@@ -187,6 +187,9 @@ impl ShpSource {
         if be_i32(&header, 0) != Some(9994) {
             return Err(bad("not a .shp file"));
         }
+        if let Some(note) = crate::io::shp_header_length_note(&header, shp_len, false) {
+            notes.push(note);
+        }
         let shape_type = le_i32(&header, 32).unwrap_or(0);
         let geometry_type = match shape_type {
             1 | 11 | 21 | 8 | 18 | 28 => GeometryType::Point,

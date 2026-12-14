@@ -7826,6 +7826,56 @@ pub(crate) struct ShapefileParts {
     pub cpg: Option<Vec<u8>>,
 }
 
+/// Notice when a `.shp` header's declared file length (bytes 24–27, big-endian 16-bit words)
+/// disagrees with the file's actual byte size `actual_len`. Returns `None` when the header is
+/// shorter than 100 bytes, not a `.shp` (file code != 9994), or matches `actual_len`.
+pub(crate) fn shp_header_length_note(header: &[u8], actual_len: u64, by_shx: bool) -> Option<crate::loss::Note> {
+    if header.len() < 100 {
+        return None;
+    }
+    let file_code = i32::from_be_bytes(header.get(0..4)?.try_into().ok()?);
+    if file_code != 9994 {
+        return None;
+    }
+    let declared_words = i32::from_be_bytes(header.get(24..28)?.try_into().ok()?);
+    let declared_bytes = i64::from(declared_words) * 2;
+    if i64::try_from(actual_len).ok() == Some(declared_bytes) {
+        return None;
+    }
+    let how = if by_shx { "the shapes were read by the .shx" } else { "the shapes were read to the end of the file" };
+    let text = if declared_words < 0 {
+        format!("the .shp header gives an invalid file length ({declared_words} words), but the file holds {actual_len} bytes; {how}")
+    } else {
+        format!("the .shp header says the file is {declared_bytes} bytes, but it holds {actual_len}; {how}")
+    };
+    Some(crate::loss::Note::plain(text))
+}
+
+/// When `header` declares a different file length than `actual_len`, updates its file-length field
+/// (bytes 24–27, in 16-bit words) to `actual_len / 2` so `shapefile::ShapeReader` does not stop
+/// early at a stale header length (such as 50 words / 100 bytes) or try to read past EOF on an
+/// over-declared length. Returns `true` when the header was patched.
+pub(crate) fn patch_shp_header_length(header: &mut [u8], actual_len: usize) -> bool {
+    if shp_header_length_note(header, actual_len as u64, false).is_none() {
+        return false;
+    }
+    let words = i32::try_from(actual_len / 2).unwrap_or(i32::MAX);
+    if let Some(slot) = header.get_mut(24..28) {
+        slot.copy_from_slice(&words.to_be_bytes());
+    }
+    true
+}
+
+fn shapefile_header_geometry_type(shape_type: shapefile::ShapeType) -> GeometryType {
+    use shapefile::ShapeType as S;
+    match shape_type {
+        S::Point | S::PointM | S::PointZ | S::Multipoint | S::MultipointM | S::MultipointZ => GeometryType::Point,
+        S::Polyline | S::PolylineM | S::PolylineZ => GeometryType::Polyline,
+        S::Polygon | S::PolygonM | S::PolygonZ => GeometryType::Polygon,
+        S::NullShape | S::Multipatch => GeometryType::None,
+    }
+}
+
 /// Decodes attributes and shapes together, tracking geometry lost during CRS conversion so
 /// a later projection definition cannot silently repair an incomplete layer.
 pub(crate) fn read_shapefile_parts_with_encoding(
@@ -7836,16 +7886,51 @@ pub(crate) fn read_shapefile_parts_with_encoding(
 ) -> Result<(Dataset, ReadReport)> {
     use shapefile::Shape;
     use std::io::Cursor;
+    enum ShpShapes<'a, R: std::io::Read + std::io::Seek> {
+        /// Indexed by `.shx`: reads each shape at its `.shx` offset so neither a stale `.shp`
+        /// header length nor out-of-order `.shx` offsets stop iteration early.
+        Indexed { reader: &'a mut shapefile::ShapeReader<R>, next: usize, count: usize },
+        /// Sequential scan without a `.shx`: reads shapes in order up to the file's real length.
+        Sequential(shapefile::reader::ShapeIterator<'a, R, Shape>),
+    }
+    impl<R: std::io::Read + std::io::Seek> ShpShapes<'_, R> {
+        fn next(&mut self) -> Option<std::result::Result<Shape, shapefile::Error>> {
+            match self {
+                Self::Indexed { reader, next, count } => {
+                    if *next >= *count {
+                        return None;
+                    }
+                    let i = *next;
+                    *next += 1;
+                    reader.read_nth_shape(i)
+                }
+                Self::Sequential(iter) => iter.next(),
+            }
+        }
+    }
     let fmt = |e: shapefile::Error| DataError::Format(format!("Shapefile: {e}"));
     let DbfRead { reader: mut dbf, fields, decimals, mut report, not_utf8, deleted, encoding } =
         dbf_reader(parts.dbf, parts.cpg.as_deref(), name, override_name, usize::MAX, || {
             DataError::Format(format!("{name}: the Shapefile's deleted records are too large"))
         })?;
+    let mut shp_bytes = parts.shp;
+    let orig_header: Option<[u8; 100]> = shp_bytes.get(..100).and_then(|h| h.try_into().ok());
+    let actual_shp_len = shp_bytes.len();
+    let stale_header = patch_shp_header_length(&mut shp_bytes, actual_shp_len);
     let mut shapes = match parts.shx {
-        Some(shx) => shapefile::ShapeReader::with_shx(Cursor::new(parts.shp), Cursor::new(shx)),
-        None => shapefile::ShapeReader::new(Cursor::new(parts.shp)),
+        Some(shx) => shapefile::ShapeReader::with_shx(Cursor::new(shp_bytes), Cursor::new(shx)),
+        None => shapefile::ShapeReader::new(Cursor::new(shp_bytes)),
     }
     .map_err(fmt)?;
+    let indexed_count = shapes.shape_count().ok();
+    let indexed = indexed_count.is_some();
+    if stale_header
+        && let Some(header) = orig_header.as_ref()
+        && let Some(note) = shp_header_length_note(header, actual_shp_len as u64, indexed)
+    {
+        report.messages.push(note.prefixed(name));
+    }
+    let header_kind = shapefile_header_geometry_type(shapes.header().shape_type);
     let mut ds = Dataset::new(name, GeometryType::None, fields);
     ds.dbf_encoding = override_name.map(str::to_owned);
     // A system given or in a `.prj` (even one that can't be used, said on its own) isn't one
@@ -7887,9 +7972,12 @@ pub(crate) fn read_shapefile_parts_with_encoding(
     // Without a `.shx`, a shape that can't be read leaves the reader inside it: the shapes after it
     // can't be found, so the pairing stops there, and the records after it are said.
     let records = dbf.header().num_records as usize;
-    let indexed = shapes.shape_count().is_ok();
     let mut lost_extra = false;
-    let (mut shape_iter, mut record_iter) = (shapes.iter_shapes(), dbf.iter_records());
+    let mut shape_iter = match indexed_count {
+        Some(count) => ShpShapes::Indexed { reader: &mut shapes, next: 0, count },
+        None => ShpShapes::Sequential(shapes.iter_shapes()),
+    };
+    let mut record_iter = dbf.iter_records();
     let (mut pairs, mut extra_shapes, mut extra_unreadable, mut lost_track) = (0usize, 0usize, 0usize, false);
     while let Some(shape) = shape_iter.next() {
         let Some(record) = record_iter.next() else {
@@ -8009,17 +8097,20 @@ pub(crate) fn read_shapefile_parts_with_encoding(
             records.saturating_sub(pairs)
         )));
     } else if records > pairs && extra_shapes == 0 && !lost_track {
-        report.messages.push(crate::loss::Note::loss(
-            crate::loss::LossCode::DroppedFeature,
-            format!("{name}: {} dBASE record(s) past the .shp's last shape have no shape and were left out", records - pairs),
-        ));
+        let text = if pairs == 0 {
+            format!("{name}: no shapes were read or indexed; all {records} dBASE record(s) have no shape and were left out")
+        } else {
+            format!("{name}: {} dBASE record(s) past the .shp's last shape have no shape and were left out", records - pairs)
+        };
+        report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, text));
     }
     dbf_notices(&ds, &mut report, &counts);
     ds.geometry_type = dominant_type(&ds);
-    // Shapes whose coordinates aren't numbers must not turn a spatial layer into an
-    // attribute-only table.
-    if ds.geometry_type == GeometryType::None && not_numbers > 0 {
-        ds.geometry_type = source_kind;
+    // Shapes whose coordinates aren't numbers, or a Shapefile whose `.shp` header declares a
+    // geometry type (even when no shapes could be read), must not silently turn a spatial layer
+    // into an attribute-only table.
+    if ds.geometry_type == GeometryType::None {
+        ds.geometry_type = if not_numbers > 0 && source_kind != GeometryType::None { source_kind } else { header_kind };
     }
     integral_numeric_to_integer(&mut ds, &decimals);
     // Held in its own system when it has one RustGIS converts; only coordinates read as
@@ -15880,5 +15971,267 @@ mod tests {
         let (ds, report) = read_bytes("t.dbf", &unreadable).unwrap();
         assert_eq!(ds.features.iter().map(|f| f.attrs[0].clone()).collect::<Vec<_>>(), [Value::Text("a".into()), Value::Text("c".into())]);
         assert_eq!(notes(&report), ["t: 1 dBASE record was unreadable and left out"]);
+    }
+
+    /// Builds a 5-point Shapefile whose `.shp` header declares `header_words` 16-bit words
+    /// (50 words = 100 bytes reproduces #4516, 120 words = 240 bytes is clean).
+    fn five_points_with_header_words(dir: &Path, stem: &str, header_words: i32) -> std::path::PathBuf {
+        let pts: Vec<(f64, f64)> = (0..5).map(|i| (-45.0 + f64::from(i) * 0.1, -20.0 + f64::from(i) * 0.1)).collect();
+        let bbox = [pts[0].0, pts[0].1, pts[4].0, pts[4].1];
+        let header = |words: i32| {
+            let mut h = Vec::with_capacity(100);
+            for v in [9994i32, 0, 0, 0, 0, 0, words] {
+                h.extend_from_slice(&v.to_be_bytes());
+            }
+            for v in [1000i32, 1] {
+                h.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in bbox {
+                h.extend_from_slice(&v.to_le_bytes());
+            }
+            for _ in 0..4 {
+                h.extend_from_slice(&0.0f64.to_le_bytes());
+            }
+            h
+        };
+        let mut recs = Vec::new();
+        let mut index = Vec::new();
+        let mut off = 50i32;
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            recs.extend_from_slice(&((i + 1) as i32).to_be_bytes());
+            recs.extend_from_slice(&10i32.to_be_bytes());
+            recs.extend_from_slice(&1i32.to_le_bytes());
+            recs.extend_from_slice(&x.to_le_bytes());
+            recs.extend_from_slice(&y.to_le_bytes());
+            index.extend_from_slice(&off.to_be_bytes());
+            index.extend_from_slice(&10i32.to_be_bytes());
+            off += 4 + 10;
+        }
+        let mut shp = header(header_words);
+        shp.extend_from_slice(&recs);
+        let mut shx = header(50 + (index.len() / 2) as i32);
+        shx.extend_from_slice(&index);
+        // Minimal dBASE III table with one numeric column `ID` holding 1..=5.
+        let mut dbf = Vec::new();
+        dbf.extend_from_slice(&[3u8, 126, 1, 1]);
+        dbf.extend_from_slice(&5u32.to_le_bytes());
+        dbf.extend_from_slice(&65u16.to_le_bytes());
+        dbf.extend_from_slice(&6u16.to_le_bytes());
+        dbf.extend_from_slice(&[0u8; 20]);
+        let mut field = [0u8; 32];
+        field[..2].copy_from_slice(b"ID");
+        field[11] = b'N';
+        field[16] = 5;
+        dbf.extend_from_slice(&field);
+        dbf.push(0x0D);
+        for i in 1..=5 {
+            dbf.extend_from_slice(format!(" {i:>5}").as_bytes());
+        }
+        dbf.push(0x1A);
+        let path = dir.join(format!("{stem}.shp"));
+        std::fs::write(&path, &shp).unwrap();
+        std::fs::write(path.with_extension("shx"), &shx).unwrap();
+        std::fs::write(path.with_extension("dbf"), &dbf).unwrap();
+        path
+    }
+
+    /// A Shapefile whose `.shp` header declares 100 bytes (50 words) while holding 5 points
+    /// opens with all 5 points and their `ID` values — both with and without `.shx` — and emits
+    /// a notice describing the length mismatch; a clean file emits none (#4516).
+    #[test]
+    fn shapefile_with_stale_header_length_reads_all_shapes_and_reports_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let good_path = five_points_with_header_words(dir.path(), "good", 120);
+        let (good, good_report) = read_shapefile_in(&good_path, "good", None).unwrap();
+        assert_eq!(good.geometry_type, GeometryType::Point);
+        assert_eq!(good.features.len(), 5);
+        assert!(good_report.messages.is_empty(), "{:?}", good_report.messages);
+
+        let points_and_ids = |ds: &Dataset| -> Vec<(f64, f64, Value)> {
+            ds.features
+                .iter()
+                .map(|f| {
+                    let Some(Geometry::Point(p)) = f.geometry else { panic!("expected point") };
+                    (p.x, p.y, f.attrs[0].clone())
+                })
+                .collect()
+        };
+        let want = points_and_ids(&good);
+        assert_eq!(want.iter().map(|(_, _, id)| id.clone()).collect::<Vec<_>>(), (1..=5).map(Value::Int).collect::<Vec<_>>());
+
+        // With `.shx`: 100-byte header on a 240-byte `.shp`.
+        let bad_path = five_points_with_header_words(dir.path(), "bad", 50);
+        let (bad, bad_report) = read_shapefile_in(&bad_path, "bad", None).unwrap();
+        assert_eq!(bad.geometry_type, GeometryType::Point);
+        assert_eq!(points_and_ids(&bad), want);
+        assert_eq!(bad_report.skipped, 0);
+        assert!(
+            bad_report
+                .messages
+                .iter()
+                .any(|m| m == "bad: the .shp header says the file is 100 bytes, but it holds 240; the shapes were read by the .shx"),
+            "{:?}",
+            bad_report.messages
+        );
+        assert!(bad_report.messages.iter().all(|m| m.loss.is_none()), "{:?}", bad_report.messages);
+
+        // Without `.shx`: reads to the real file end and says so.
+        std::fs::remove_file(bad_path.with_extension("shx")).unwrap();
+        let (no_shx, no_shx_report) = read_shapefile_in(&bad_path, "bad", None).unwrap();
+        assert_eq!(no_shx.geometry_type, GeometryType::Point);
+        assert_eq!(points_and_ids(&no_shx), want);
+        assert_eq!(no_shx_report.skipped, 0);
+        assert!(
+            no_shx_report
+                .messages
+                .iter()
+                .any(|m| m
+                    == "bad: the .shp header says the file is 100 bytes, but it holds 240; the shapes were read to the end of the file"),
+            "{:?}",
+            no_shx_report.messages
+        );
+        assert!(no_shx_report.messages.iter().all(|m| m.loss.is_none()), "{:?}", no_shx_report.messages);
+    }
+
+    /// Out-of-order `.shx` offsets, over-declared headers, negative/hostile header lengths, and
+    /// empty/truncated `.shp` files with `.dbf` records are each handled without losing shapes
+    /// or silently turning a Shapefile into an empty table (#4516).
+    #[test]
+    fn shapefile_header_length_and_shx_edge_cases() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Out-of-order `.shx` offsets (first entry points to the last shape at byte 212)
+        //    under a 100-byte `.shp` header: all 5 shapes are read in `.shx` order.
+        let reordered = five_points_with_header_words(dir.path(), "reordered", 50);
+        let shx_path = reordered.with_extension("shx");
+        let mut shx = std::fs::read(&shx_path).unwrap();
+        let first = shx[100..108].to_vec();
+        let last = shx[132..140].to_vec();
+        shx[100..108].copy_from_slice(&last);
+        shx[132..140].copy_from_slice(&first);
+        std::fs::write(&shx_path, &shx).unwrap();
+        let (ds, report) = read_shapefile_in(&reordered, "reordered", None).unwrap();
+        assert_eq!(ds.geometry_type, GeometryType::Point);
+        assert_eq!(ds.features.len(), 5);
+        assert_eq!(report.skipped, 0);
+        let xs: Vec<f64> = ds
+            .features
+            .iter()
+            .map(|f| match f.geometry {
+                Some(Geometry::Point(p)) => p.x,
+                _ => panic!("expected point"),
+            })
+            .collect();
+        assert!((xs[0] - (-44.6)).abs() < 1e-12 && (xs[4] - (-45.0)).abs() < 1e-12, "{xs:?}");
+
+        // 2. Over-declared header (500 bytes on a 240-byte file): reads cleanly with and without `.shx`.
+        let over = five_points_with_header_words(dir.path(), "over", 250);
+        for remove_shx in [false, true] {
+            if remove_shx {
+                std::fs::remove_file(over.with_extension("shx")).unwrap();
+            }
+            let (ds, report) = read_shapefile_in(&over, "over", None).unwrap();
+            assert_eq!(ds.geometry_type, GeometryType::Point);
+            assert_eq!(ds.features.len(), 5);
+            assert_eq!(report.skipped, 0);
+            assert!(
+                report.messages.iter().any(|m| m.contains("header says the file is 500 bytes, but it holds 240")),
+                "{:?}",
+                report.messages
+            );
+            assert!(report.messages.iter().all(|m| m.loss.is_none()), "{:?}", report.messages);
+        }
+
+        // 3. Negative/hostile header lengths (`-5` and `i32::MIN`): never panic or overflow.
+        for (stem, words) in [("neg", -5i32), ("min", i32::MIN)] {
+            let p = five_points_with_header_words(dir.path(), stem, words);
+            let (ds, report) = read_shapefile_in(&p, stem, None).unwrap();
+            assert_eq!(ds.geometry_type, GeometryType::Point);
+            assert_eq!(ds.features.len(), 5);
+            assert!(report.messages.iter().any(|m| m.contains("invalid file length")), "{:?}", report.messages);
+        }
+
+        // 4. Truncated `.shp` (header-only 100 bytes) while `.shx` lists 5 shapes:
+        //    all 5 are counted as unreadable (`DroppedFeature`), never blamed as "past the last
+        //    shape", and the layer stays `GeometryType::Point` instead of becoming a table.
+        let trunc = five_points_with_header_words(dir.path(), "trunc", 50);
+        let mut shp = std::fs::read(&trunc).unwrap();
+        shp.truncate(100);
+        std::fs::write(&trunc, &shp).unwrap();
+        let (ds, report) = read_shapefile_in(&trunc, "trunc", None).unwrap();
+        assert_eq!(ds.geometry_type, GeometryType::Point);
+        assert_eq!(ds.features.len(), 0);
+        assert_eq!(report.skipped, 5);
+        assert!(
+            report.messages.iter().any(|m| m.loss == Some(crate::loss::LossCode::DroppedFeature) && m.contains("5 shapes were unreadable")),
+            "{:?}",
+            report.messages
+        );
+        assert!(report.messages.iter().all(|m| !m.contains("past the .shp's last shape")), "{:?}", report.messages);
+
+        // 5. Genuinely empty `.shp` (with empty `.shx` and without `.shx`) paired with a 5-record
+        //    `.dbf`: says no shapes were read or indexed (never "past the .shp's last shape") and
+        //    keeps `GeometryType::Point`.
+        let empty = five_points_with_header_words(dir.path(), "empty", 50);
+        for ext in ["shp", "shx"] {
+            let p = empty.with_extension(ext);
+            let mut b = std::fs::read(&p).unwrap();
+            b.truncate(100);
+            b[24..28].copy_from_slice(&50i32.to_be_bytes());
+            std::fs::write(&p, &b).unwrap();
+        }
+        for remove_shx in [false, true] {
+            if remove_shx {
+                std::fs::remove_file(empty.with_extension("shx")).unwrap();
+            }
+            let (ds, report) = read_shapefile_in(&empty, "empty", None).unwrap();
+            assert_eq!(ds.geometry_type, GeometryType::Point);
+            assert_eq!(ds.features.len(), 0);
+            assert!(
+                report.messages.iter().any(|m| {
+                    m.loss == Some(crate::loss::LossCode::DroppedFeature)
+                        && m.as_str() == "empty: no shapes were read or indexed; all 5 dBASE record(s) have no shape and were left out"
+                }),
+                "remove_shx={remove_shx}: {:?}",
+                report.messages
+            );
+            assert!(
+                report.messages.iter().all(|m| !m.contains("has no shapes") && !m.contains("past the .shp's last shape")),
+                "remove_shx={remove_shx}: {:?}",
+                report.messages
+            );
+        }
+
+        // 6. Populated `.shp` (5 points) paired with an empty `.shx` (0 entries) and a 5-record
+        //    `.dbf`: must not claim the `.shp` has no shapes; says no shapes were read or indexed
+        //    with `DroppedFeature` for the omitted records and keeps `GeometryType::Point`.
+        let empty_shx = five_points_with_header_words(dir.path(), "empty_shx", 120);
+        let shx_path = empty_shx.with_extension("shx");
+        let mut shx = std::fs::read(&shx_path).unwrap();
+        shx.truncate(100);
+        shx[24..28].copy_from_slice(&50i32.to_be_bytes());
+        std::fs::write(&shx_path, &shx).unwrap();
+        let (ds, report) = read_shapefile_in(&empty_shx, "empty_shx", None).unwrap();
+        assert_eq!(ds.geometry_type, GeometryType::Point);
+        assert_eq!(ds.features.len(), 0);
+        assert!(
+            report.messages.iter().any(|m| {
+                m.loss == Some(crate::loss::LossCode::DroppedFeature)
+                    && m.as_str() == "empty_shx: no shapes were read or indexed; all 5 dBASE record(s) have no shape and were left out"
+            }),
+            "{:?}",
+            report.messages
+        );
+        assert!(
+            report.messages.iter().all(|m| !m.contains("has no shapes") && !m.contains("past the .shp's last shape")),
+            "{:?}",
+            report.messages
+        );
+
+        // 7. Stale `.shp` header paired with a corrupt `.shx`: `ShapeReader::with_shx` rejects the
+        //    corrupt index with an error rather than panicking or claiming `.shx` read the shapes.
+        let corrupt_shx = five_points_with_header_words(dir.path(), "corrupt_shx", 50);
+        std::fs::write(corrupt_shx.with_extension("shx"), [0u8; 10]).unwrap();
+        assert!(read_shapefile_in(&corrupt_shx, "corrupt_shx", None).is_err());
     }
 }

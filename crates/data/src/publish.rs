@@ -729,9 +729,56 @@ fn same_coords(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>], tolerance: f64) -> 
 /// each, of the same kind, with the same coordinates within `tolerance`. Counts each kind of
 /// difference and names the first shape of it.
 fn same_shapes(a: &[u8], b: &[u8], tolerance: f64) -> Option<String> {
-    let read = |bytes: &[u8]| -> std::result::Result<Vec<shapefile::Shape>, String> {
-        let mut reader = shapefile::ShapeReader::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    /// Views a `.shp` slice with a patched 100-byte header without copying the rest of the file.
+    struct PatchedShp<'a> {
+        header: [u8; 100],
+        tail: &'a [u8],
+        pos: usize,
+    }
+    impl std::io::Read for PatchedShp<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let src = if let Some(rest) = self.header.get(self.pos..)
+                && !rest.is_empty()
+            {
+                rest
+            } else {
+                let tail_pos = self.pos.saturating_sub(self.header.len());
+                self.tail.get(tail_pos..).unwrap_or(&[])
+            };
+            let n = src.len().min(buf.len());
+            if let (Some(dst), Some(slice)) = (buf.get_mut(..n), src.get(..n)) {
+                dst.copy_from_slice(slice);
+            }
+            self.pos = self.pos.saturating_add(n);
+            Ok(n)
+        }
+    }
+    impl std::io::Seek for PatchedShp<'_> {
+        fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+            let len = self.header.len().saturating_add(self.tail.len());
+            let target: i128 = match from {
+                std::io::SeekFrom::Start(n) => i128::from(n),
+                std::io::SeekFrom::Current(d) => i128::try_from(self.pos).unwrap_or(i128::MAX) + i128::from(d),
+                std::io::SeekFrom::End(d) => i128::try_from(len).unwrap_or(i128::MAX) + i128::from(d),
+            };
+            if target < 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid seek to a negative position"));
+            }
+            self.pos = usize::try_from(target).unwrap_or(usize::MAX);
+            Ok(u64::try_from(target).unwrap_or(u64::MAX))
+        }
+    }
+    fn read_all<R: std::io::Read + std::io::Seek>(r: R) -> std::result::Result<Vec<shapefile::Shape>, String> {
+        let mut reader = shapefile::ShapeReader::new(r).map_err(|e| e.to_string())?;
         reader.iter_shapes().collect::<std::result::Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+    let read = |bytes: &[u8]| -> std::result::Result<Vec<shapefile::Shape>, String> {
+        if let (Some(mut header), Some(tail)) = (bytes.get(..100).and_then(|h| <[u8; 100]>::try_from(h).ok()), bytes.get(100..))
+            && crate::io::patch_shp_header_length(&mut header, bytes.len())
+        {
+            return read_all(PatchedShp { header, tail, pos: 0 });
+        }
+        read_all(std::io::Cursor::new(bytes))
     };
     let (a, b) = match (read(a), read(b)) {
         (Ok(a), Ok(b)) => (a, b),
@@ -3121,5 +3168,26 @@ mod tests {
              untested; a more exact projection can do this: try other moves",
             exact.len()
         );
+    }
+
+    /// `same_shapes` compares a stale-header `.shp` against a clean rewrite without copying the
+    /// whole `.shp`, matching identical shapes and still catching a moved coordinate.
+    #[test]
+    fn same_shapes_handles_stale_shp_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pts.shp");
+        let mut ds = Dataset::new("pts", GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
+        for i in 1..=5i32 {
+            ds.push(Some(Geometry::Point(Coord::new(f64::from(i), f64::from(i) * 2.0))), vec![Value::Int(i64::from(i))]);
+        }
+        crate::io::write_path(&ds, &path).unwrap();
+        let clean = std::fs::read(&path).unwrap();
+        let mut stale = clean.clone();
+        stale[24..28].copy_from_slice(&50i32.to_be_bytes());
+        assert!(same_shapes(&stale, &clean, 0.0).is_none());
+        let mut moved = clean.clone();
+        // First point's X coordinate (after 100-byte header + 8-byte record header + 4-byte shape type).
+        moved[112..120].copy_from_slice(&99.0f64.to_le_bytes());
+        assert!(same_shapes(&stale, &moved, 0.0).is_some());
     }
 }

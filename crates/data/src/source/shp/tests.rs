@@ -1135,3 +1135,34 @@ fn a_read_by_ids_gives_those_features_in_file_order() {
         assert!(!s.finds_all_by_area(), "a read by ids isn't the whole read that looks at the boxes");
     });
 }
+
+/// A streamed Shapefile whose `.shp` header declares a stale file length (such as 50 words / 100
+/// bytes) still reads all its shapes and reports the mismatch; a clean file says nothing (#4516).
+#[test]
+fn streamed_shapefile_reports_header_length_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("bad.shp");
+    let mut ds = Dataset::new("bad", GeometryType::Point, vec![Field::new("ID", FieldType::Integer)]);
+    for i in 1..=5i64 {
+        ds.push(Some(Geometry::Point(Coord::new(-45.0 + (i as f64 - 1.0) * 0.1, -20.0 + (i as f64 - 1.0) * 0.1))), vec![Value::Int(i)]);
+    }
+    write_shapefile(&ds, &path);
+    cache::with_index_dir(tmp.path().join("cache-clean"), || {
+        let clean = ShpSource::open_path(&path, "good").unwrap();
+        assert!(clean.info().notes.iter().all(|n| !n.contains("header says the file is")), "{:?}", clean.info().notes);
+    });
+    let mut shp = std::fs::read(&path).unwrap();
+    let actual_len = shp.len();
+    shp[24..28].copy_from_slice(&50i32.to_be_bytes());
+    std::fs::write(&path, &shp).unwrap();
+    cache::with_index_dir(tmp.path().join("cache-bad"), || {
+        let src = ShpSource::open_path(&path, "bad").unwrap();
+        assert_eq!(src.info().geometry_type, GeometryType::Point);
+        assert_eq!(src.info().count, Some(5));
+        let all = src.read(&Request::all()).unwrap();
+        assert_eq!(all.features.len(), 5);
+        let want =
+            format!("the .shp header says the file is 100 bytes, but it holds {actual_len}; the shapes were read to the end of the file");
+        assert!(src.info().notes.iter().any(|n| n == &want), "{:?}", src.info().notes);
+    });
+}
