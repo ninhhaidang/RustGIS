@@ -220,6 +220,21 @@ fn stroke_ink(
 ) -> Option<Rect> {
     let (c, w) = st.resolve(s);
     let w = if w.is_finite() { w.max(0.0) } else { 0.0 };
+    if let Some(a) = &st.arrow {
+        // An arrow the map skips (no fill, no outline) puts no ink; markers a file gives the
+        // stroke too put theirs.
+        let line: Vec<(f64, f64)> = pts.iter().map(|&(x, y)| (f64::from(x), f64::from(y))).collect();
+        let arrow = crate::line_arrows::ink(&line, a, w, st.offset, wppp)
+            .filter(|_| crate::line_arrows::shows(a, c, w))
+            .and_then(|e| Rect::from_ltrb(e.min_x as f32, e.min_y as f32, e.max_x as f32, e.max_y as f32));
+        let marks = st.markers.and_then(|_| stroke_ink(pts, path, s, &rustgis_map::LineStroke { arrow: None, ..*st }, wppp));
+        return match (arrow, marks) {
+            (Some(a), Some(m)) => {
+                Rect::from_ltrb(a.left().min(m.left()), a.top().min(m.top()), a.right().max(m.right()), a.bottom().max(m.bottom()))
+            }
+            (a, m) => a.or(m),
+        };
+    }
     if let Some(m) = &st.markers {
         // Marks the map skips (no colour, no outline) put no ink.
         if !crate::line_markers::shows(m, c, w) {
@@ -303,7 +318,8 @@ pub(super) fn shows_ink(
 /// puts ink: a plain one's line stroked as [`flat_swatch`] strokes it (its joins too); a stacked
 /// line's `strokes` the map draws, as it strokes them ([`crate::line_stroke`]), an offset one as
 /// wide as its width and twice its offset, mitred, as its shifted line's corners are
-/// (`offset_polyline`), a marked one as far as [`crate::line_markers::reach`]; a stacked polygon's
+/// (`offset_polyline`), a marked one as far as [`crate::line_markers::reach`], an arrow where it
+/// is drawn ([`crate::line_arrows::ink`]); a stacked polygon's
 /// box and its outline. `None` for no shape. [`swatch`] keeps it within its row and the room its
 /// row leaves empty.
 pub(super) fn swatch_ink(
@@ -324,11 +340,15 @@ pub(super) fn swatch_ink(
     }
     let path = swatch_line_path(cell, across)?;
     let b = path.bounds();
+    let pts = swatch_line(cell, across);
     strokes
         .iter()
         .filter_map(|st| {
             let (c, w) = st.resolve(s);
             let w = if w.is_finite() { w.max(0.0) } else { 0.0 };
+            if st.arrow.is_some() {
+                return stroke_ink(&pts, &path, s, st, wppp);
+            }
             if let Some(m) = &st.markers {
                 // Marks the map skips (no colour, no outline) put no ink.
                 if !crate::line_markers::shows(m, c, w) {
@@ -666,7 +686,7 @@ mod tests {
         };
         let none = Vec::<String>::new();
         assert_eq!(said(1_000.0, 1.0, (10.0, 10.0)), none);
-        let capped = "Lines outside any layer: 1 line(s) have more marks than are drawn, as a stroke draws at most 20,000 marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
+        let capped = "Lines outside any layer: 1 line(s) have more marks or arrows than are drawn, as a stroke draws at most 20,000 of them on a line (fewer arrows along huge curves), those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
         assert_eq!(said(100_000.0, 1.0, (10.0, 10.0)), vec![capped.to_string()]);
         assert_eq!(said(100_000.0, 0.0, (10.0, 10.0)), none);
         // Past the left edge, about 27,000 of its marks still on the canvas: said. Past the right

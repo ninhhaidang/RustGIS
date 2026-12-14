@@ -508,6 +508,34 @@ start, back from its end, on from its middle), `"averageAngle"` turns a mark at 
 the line over that stretch of it (smoother on a line of many short bends), `"rotate": false`
 keeps marks upright, and `"outline"` gives markers an outline as wide as the stroke.
 
+A stroke can also draw an arrow along the line, as flows, routes and annotations are drawn, as
+QGIS's arrow line draws it: **Draw** › **Arrow**. Its body runs from a **Start width** at its tail
+to an **End width** where it meets the head (with heads at both ends, its end width throughout).
+The head is **Head length** long and reaches **Head thickness** from the line on each side;
+**Heads** puts it at the line's end, its start or both, and **Drawn** draws the whole arrow or
+only its half left or right of the line's direction. With **Curved** off, an arrow runs straight
+from a part's first vertex to its last, leaving out the bends between; **Per segment** draws one
+along each segment instead, following the line.
+**Curved**, it bends along the circle through the part's first, middle and last vertex, or, per
+segment, through each two segments in turn (a last segment left alone is straight). One arrow
+per part of a closed line (its first vertex its last) isn't drawn, straight or curved, as in
+QGIS; per segment, it is. A line shorter than its heads is lengthened to hold them. The arrow
+is filled in the stroke's colour, shifted by its offset (a curved one away from its circle's
+centre, or towards it when negative), and **Outline** draws its outline as wide as the stroke.
+Lengths are in points, each from 0 to 100. By command, `"arrow"` on a stroke; what it leaves
+out takes a new QGIS arrow's (1 mm wide, a 1.5 mm head at its end, curved, per segment), and a
+key it doesn't read is said:
+
+```text
+layer.lineStrokes={"layer":"Flows","strokes":[{"color":"#1565C0","arrow":{"startWidth":2,"endWidth":6,"headLength":10,"headThickness":8,"curved":false,"perSegment":false}}]}
+layer.lineStrokes={"layer":"Ferries","strokes":[{"color":"#FFFFFF","width":0.8,"arrow":{"heads":"both","half":"left","outline":"#333333"}}]}
+```
+
+A stroke given markers and an arrow by command draws both, the arrow under the markers; on a
+point layer, which draws marks only, an arrow is kept but not drawn, and the command says so. A
+project with an arrow requires the `line-arrows` capability: an older RustGIS refuses to open it
+rather than drawing a plain line and saving it without the arrow.
+
 ### Fills
 
 A polygon layer fills with one colour by default. The **Fills** section of the Symbology pane

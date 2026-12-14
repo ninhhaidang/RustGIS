@@ -1243,7 +1243,7 @@ fn a_lines_reach_covers_its_markers_and_its_hairline() {
     let id = road(&mut m, Coord::new(0.0, 0.0), Coord::new(0.1, 0.0), 5);
     let sym = rustgis_map::Symbol { stroke_width: 0.0, ..m.layer(id).unwrap().symbol(0) };
     // Half a pixel, whatever the points in it.
-    assert_eq!(line_obstacle_lanes(&sym, &[], 2.0), [(0.0, 0.125)]);
+    assert_eq!(line_obstacle_lanes(&sym, &[], 2.0, false), [(0.0, 0.125)]);
     let marked: rustgis_map::LineStroke = serde_json::from_value(serde_json::json!({"markers": {"size": 20.0}})).unwrap();
     assert!(mark_obstacle_reach(&sym, &marked).unwrap() >= 12.0, "a 20 point circle reaches past half its size");
 }
@@ -1391,7 +1391,22 @@ fn a_stacked_stroke_of_no_width_is_no_obstacle() {
     let id = road(&mut m, Coord::new(0.0, 0.0), Coord::new(0.1, 0.0), 5);
     let sym = rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 255), ..m.layer(id).unwrap().symbol(0) };
     let flat: rustgis_map::LineStroke = serde_json::from_value(serde_json::json!({"width": 0.0})).unwrap();
-    assert!(line_obstacle_lanes(&sym, &[flat], 1.0).is_empty());
+    assert!(line_obstacle_lanes(&sym, &[flat], 1.0, false).is_empty());
+}
+
+/// An arrow per part on a line whose every part is closed draws none, so keeps nothing off; one
+/// per segment draws, and so does one per part on an open line.
+#[test]
+fn a_closed_lines_arrow_per_part_is_no_obstacle() {
+    let (mut m, _) = town();
+    let id = road(&mut m, Coord::new(0.0, 0.0), Coord::new(0.1, 0.0), 5);
+    let sym = m.layer(id).unwrap().symbol(0);
+    let arrow = |per_segment: bool| -> rustgis_map::LineStroke {
+        serde_json::from_value(serde_json::json!({"color": [0, 0, 0, 255], "width": 1.0, "arrow": {"perSegment": per_segment}})).unwrap()
+    };
+    assert!(line_obstacle_lanes(&sym, &[arrow(false)], 1.0, true).is_empty());
+    assert_eq!(line_obstacle_lanes(&sym, &[arrow(true)], 1.0, true).len(), 1);
+    assert_eq!(line_obstacle_lanes(&sym, &[arrow(false)], 1.0, false).len(), 1);
 }
 
 /// Marks that are a blank character draw nothing along a line, so keep nothing off.

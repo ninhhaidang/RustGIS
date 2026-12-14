@@ -1015,7 +1015,7 @@ mod tests {
         let said = |map: &mut Map| crate::shadows_said(|| crate::render_pixmap(map, &view).unwrap()).1.notices;
         assert!(said(&mut map).is_empty(), "without a shadow, the marks on the map all draw");
         map.layer_mut(id).unwrap().shadow = Some(DropShadow { dx: -40.0, dy: 0.0, blur: 0.0, opacity: 1.0, ..DropShadow::default() });
-        let capped = "line: 1 line(s) have more marks than are drawn, as a stroke draws at most 20,000 marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
+        let capped = "line: 1 line(s) have more marks or arrows than are drawn, as a stroke draws at most 20,000 of them on a line (fewer arrows along huge curves), those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
         assert_eq!(said(&mut map).into_iter().map(|n| n.text).collect::<Vec<_>>(), vec![capped.to_string()]);
         // An outer glow alone, reaching 40 points past every edge, places them the same way.
         let layer = map.layer_mut(id).unwrap();

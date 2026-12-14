@@ -1201,7 +1201,7 @@ mod tests {
         }
         assert!(!RECOMBINED.get(), "the layer with marks left out was kept");
         let said: Vec<String> = crate::approximations::take().into_iter().map(|n| n.text).collect();
-        let capped = "marked: 1 line(s) have more marks than are drawn, as a stroke draws at most 20,000 marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
+        let capped = "marked: 1 line(s) have more marks or arrows than are drawn, as a stroke draws at most 20,000 of them on a line (fewer arrows along huge curves), those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
         assert_eq!(said, vec![capped.to_string()]);
         for t in [50.0, 60.0, 70.0] {
             set(&mut map, t, 5.0);

@@ -49,6 +49,11 @@ impl Run {
         self.at.last().copied().unwrap_or(0.0)
     }
 
+    /// Its vertices, in device pixels.
+    pub(crate) fn points(&self) -> &[(f64, f64)] {
+        &self.pts
+    }
+
     /// The segment `d` along the line falls on (the first or the last past its ends).
     fn segment(&self, d: f64) -> usize {
         let i = self.at.partition_point(|a| *a <= d);
@@ -388,15 +393,19 @@ pub(crate) fn reach(strokes: &[LineStroke], width: f32) -> f32 {
         .map(|s| {
             let w = s.width.unwrap_or(width).max(0.0);
             let off = s.offset.abs();
-            match s.markers {
+            let arrow = s.arrow.map_or(0.0, |a| crate::line_arrows::reach(&a, w, s.offset));
+            let own = match s.markers {
                 Some(m) => match m.mark {
                     LineMark::Marker(shape) => {
                         off + m.size.max(1.0) * marker_reach(shape).max(crate::point_marks::turned_reach(shape)) + 2.0 * w
                     }
                     LineMark::Hash => off + m.size.max(0.0) / 2.0 + w,
                 },
+                // An arrow alone draws no line.
+                None if s.arrow.is_some() => 0.0,
                 None => 4.0 * off + 2.0 * w,
-            }
+            };
+            own.max(arrow)
         })
         .fold(0.0, f32::max)
 }
@@ -584,7 +593,7 @@ mod tests {
         let none = Vec::<String>::new();
         assert_eq!(said(&[5], false, false, true, &[]), none);
         // Two lines of 25,000 marks and one of 1,000: two lines said, in one notice.
-        let capped = "line: 2 line(s) have more marks than are drawn, as a stroke draws at most 20,000 marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
+        let capped = "line: 2 line(s) have more marks or arrows than are drawn, as a stroke draws at most 20,000 of them on a line (fewer arrows along huge curves), those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all";
         assert_eq!(said(&[125, 5, 125], false, false, true, &[]), vec![capped.to_string()]);
         // Still one each with two strokes of marks, drawn together or a level at a time with the
         // first line's highlight over it: not one a stroke, a level or a drawing.

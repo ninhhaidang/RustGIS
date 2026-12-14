@@ -11,9 +11,9 @@ use rustgis_engine::data::GeometryType;
 use rustgis_engine::map::fills::FillLayer;
 use rustgis_engine::map::raster::{Flats, GENERALIZE_MAX, Normalizer, RasterLegend, RasterStyle, Rock, relief_ambient};
 use rustgis_engine::map::symbology::{
-    ClassRef, ClassStyle, Dash, LegendEntry, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MAX_LABEL, MAX_LINE_MARKER_SIZE,
-    MAX_MARKER_INTERVAL, MAX_STROKE_OFFSET, MAX_STROKE_WIDTH, MAX_STROKES, MAX_UNIQUE, MAX_UNIQUE_CLASSES, MIN_MARKER_INTERVAL, OPEN_ABOVE,
-    OPEN_BELOW, OTHER_VALUES, Placements, fmt_num, normalize_label, range_label,
+    ArrowHalf, ArrowHeads, ClassRef, ClassStyle, Dash, LegendEntry, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke,
+    MAX_LABEL, MAX_LINE_MARKER_SIZE, MAX_MARKER_INTERVAL, MAX_STROKE_OFFSET, MAX_STROKE_WIDTH, MAX_STROKES, MAX_UNIQUE, MAX_UNIQUE_CLASSES,
+    MIN_MARKER_INTERVAL, OPEN_ABOVE, OPEN_BELOW, OTHER_VALUES, Placements, fmt_num, normalize_label, range_label,
 };
 use rustgis_engine::map::tiles::{TileKind, TileLayer};
 use rustgis_engine::map::{
@@ -6996,7 +6996,138 @@ fn stroke_json(st: &LineStroke) -> Value {
         "level": st.level,
         "dash": st.dash.map(|d| d.steps().to_vec()),
         "markers": st.markers.map(|m| markers_json(&m)),
+        "arrow": st.arrow.map(|a| arrow_json(&a)),
     })
+}
+
+/// A stroke's arrow as `layer.lineStrokes` takes it.
+fn arrow_json(a: &LineArrow) -> Value {
+    json!({
+        "startWidth": a.start_width,
+        "endWidth": a.end_width,
+        "headLength": a.head_length,
+        "headThickness": a.head_thickness,
+        "heads": a.heads.code(),
+        "half": a.half.code(),
+        "curved": a.curved,
+        "perSegment": a.per_segment,
+        "outline": a.outline.map(|c| c.hex8()),
+    })
+}
+
+/// `cur` with the fields `new` changes from `was` (the stroke a row was drawn from) laid over it.
+fn stroke_changes(cur: LineStroke, was: LineStroke, new: LineStroke) -> LineStroke {
+    fn pick<T: PartialEq>(cur: T, was: T, new: T) -> T {
+        if new != was { new } else { cur }
+    }
+    LineStroke {
+        color: pick(cur.color, was.color, new.color),
+        width: pick(cur.width, was.width, new.width),
+        offset: pick(cur.offset, was.offset, new.offset),
+        cap: pick(cur.cap, was.cap, new.cap),
+        join: pick(cur.join, was.join, new.join),
+        level: pick(cur.level, was.level, new.level),
+        dash: pick(cur.dash, was.dash, new.dash),
+        markers: pick(cur.markers, was.markers, new.markers),
+        arrow: pick(cur.arrow, was.arrow, new.arrow),
+    }
+}
+
+/// The rows of a stroke's arrow (`a`): its widths, its head, which ends and half, curved, and
+/// how often along the line, and its outline.
+fn arrow_rows(app: &mut RustGisApp, ui: &mut Ui, i: usize, st: LineStroke, a: LineArrow, set: &impl Fn(&mut RustGisApp, LineStroke)) {
+    use rustgis_engine::map::symbology::MAX_ARROW_SIZE;
+    // Every row's change this frame, sent once at the end: two rows changed in one frame (a
+    // typed width committed by a click on a checkbox) both keep theirs.
+    let mut cur = a;
+    // `used`: false greys the row out, said on hover (a body with a head at each end is as wide
+    // at both, so the start width isn't used).
+    let length = |app: &mut RustGisApp,
+                  ui: &mut Ui,
+                  cur: &mut LineArrow,
+                  label: &str,
+                  tip: &str,
+                  used: bool,
+                  field: fn(&mut LineArrow) -> &mut f32| {
+        ui.label(label);
+        let mut shown = a;
+        let v = *field(&mut shown);
+        let mut x = v;
+        let drag = egui::DragValue::new(&mut x).update_while_editing(false).range(0.0..=MAX_ARROW_SIZE).speed(0.05).suffix(" pt");
+        let resp = ui
+            .add_enabled(used, drag)
+            .on_hover_text(tip)
+            .on_disabled_hover_text(tl!("Not used with heads at both ends: the body is its end width throughout"));
+        // A key's step lands past the range (100.05 at the top), which the command refuses.
+        let x = if x.is_nan() { v } else { x.clamp(0.0, MAX_ARROW_SIZE) };
+        if crate::widgets::changed(&resp) && x != v {
+            crate::widgets::one_step_per_press(app, &resp);
+            *field(cur) = x;
+        }
+        ui.end_row();
+    };
+    let one_head = a.heads != ArrowHeads::Both;
+    length(app, ui, &mut cur, tl!("Start width"), tl!("The arrow's width at its tail"), one_head, |a| &mut a.start_width);
+    length(app, ui, &mut cur, tl!("End width"), tl!("The arrow's width where it meets the head"), true, |a| &mut a.end_width);
+    length(app, ui, &mut cur, tl!("Head length"), tl!("How long the head is, along the line"), true, |a| &mut a.head_length);
+    length(app, ui, &mut cur, tl!("Head thickness"), tl!("How far the head reaches from the line, on each side"), true, |a| {
+        &mut a.head_thickness
+    });
+    let input_label = ui.label(tl!("Heads"));
+    egui::ComboBox::from_id_salt(("stroke_arrow_heads", i))
+        .selected_text(tl!(a.heads.label()))
+        .show_ui(ui, |ui| {
+            for h in ArrowHeads::ALL {
+                if ui.selectable_label(h == a.heads, tl!(h.label())).clicked() {
+                    cur.heads = h;
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id);
+    ui.end_row();
+    let input_label = ui.label(tl!("Drawn"));
+    egui::ComboBox::from_id_salt(("stroke_arrow_half", i))
+        .selected_text(tl!(a.half.label()))
+        .show_ui(ui, |ui| {
+            for h in ArrowHalf::ALL {
+                if ui.selectable_label(h == a.half, tl!(h.label())).clicked() {
+                    cur.half = h;
+                }
+            }
+        })
+        .response
+        .on_hover_text(tl!("The whole arrow, or only its half left or right of the line's direction"))
+        .labelled_by(input_label.id);
+    ui.end_row();
+    ui.label("");
+    ui.horizontal(|ui| {
+        let tip = tl!("Bend the arrow along a circle through the line's vertices; otherwise it runs straight. The preview above draws it straight, on one segment");
+        ui.checkbox(&mut cur.curved, tl!("Curved")).on_hover_text(tip);
+        let tip = tl!("One arrow per segment (curved, per two segments); otherwise one per part of the line, from its start to its end");
+        ui.checkbox(&mut cur.per_segment, tl!("Per segment")).on_hover_text(tip);
+    });
+    ui.end_row();
+    let outline_label = ui.label(tl!("Outline"));
+    ui.horizontal(|ui| {
+        let mut on = a.outline.is_some();
+        let resp = ui.checkbox(&mut on, "").on_hover_text(tl!("Outline the arrow, as wide as the stroke")).labelled_by(outline_label.id);
+        if resp.changed() {
+            cur.outline = on.then_some(rustgis_engine::map::Rgba::rgb(0, 0, 0));
+        }
+        if let Some(o) = a.outline {
+            // Its hue kept at an opacity of 0, so turning it up again brings it back.
+            let (resp, picked) = crate::widgets::rgba_button(ui, o);
+            if let Some(picked) = picked.filter(|_| on) {
+                crate::widgets::one_step_per_press(app, &resp);
+                cur.outline = Some(picked);
+            }
+        }
+    });
+    ui.end_row();
+    if cur != a {
+        set(app, LineStroke { arrow: Some(cur), ..st });
+    }
 }
 
 /// A stroke's markers as `layer.lineStrokes` takes them: an image with its base64, sent again
@@ -7448,7 +7579,12 @@ fn marks_preview(p: &egui::Painter, centre: egui::Pos2, marks: &[LineStroke], ba
 /// How far a line's stacked `strokes` reach either side of it, in points (at least 1): their
 /// offsets and half widths (a marker's [`mark_reach`]).
 fn strokes_reach(strokes: &[LineStroke], base: &Symbol) -> f32 {
-    let reach = |st: &LineStroke| (st.resolve(base).1 / 2.0).max(st.markers.map_or(0.0, |m| mark_reach(st, &m, base)));
+    let reach = |st: &LineStroke| {
+        // An arrow's widest, and its outline past it (a stroke wide, for its mitred corners).
+        let outline = |a: &LineArrow| if a.outline.is_some_and(|o| o.a() > 0) { st.resolve(base).1.max(0.0) } else { 0.0 };
+        let arrow = st.arrow.map_or(0.0, |a| a.head_thickness.max(a.start_width / 2.0).max(a.end_width / 2.0) + outline(&a));
+        (st.resolve(base).1 / 2.0).max(st.markers.map_or(0.0, |m| mark_reach(st, &m, base))).max(arrow)
+    };
     strokes.iter().map(|st| st.offset.abs() + reach(st)).fold(1.0_f32, f32::max)
 }
 
@@ -7463,6 +7599,13 @@ fn strokes_preview(p: &egui::Painter, (x0, x1): (f32, f32), y: f32, strokes: &[L
     for (_, st) in &ordered {
         let (c, w) = st.resolve(base);
         let y = y + st.offset * k;
+        if let Some(a) = &st.arrow {
+            arrow_preview(p, a, (x0, x1), y, k, c32(c), a.outline.filter(|_| w > 0.0).map(|o| Stroke::new((w * k).max(0.5), c32(o))));
+            // Markers too are drawn over it, as on the map.
+            if st.markers.is_none() {
+                continue;
+            }
+        }
         if let Some(m) = &st.markers {
             // (Along a line, as on the map, hash marks of no width aren't drawn.)
             if !matches!(m.mark, LineMark::Hash) || w > 0.0 {
@@ -7504,6 +7647,68 @@ fn strokes_preview(p: &egui::Painter, (x0, x1): (f32, f32), y: f32, strokes: &[L
             p.line_segment([pos2(a, y), pos2(b, y)], Stroke::new(w, c32(c)));
         }
     }
+}
+
+/// A stroke's arrow along the preview's straight line from `x.0` to `x.1` at `y`, scaled by `k`: its
+/// body and head(s) as the map draws a straight arrow: filled a convex part at a time, outlined
+/// once round the whole, as the map outlines it.
+fn arrow_preview(p: &egui::Painter, a: &LineArrow, (x0, x1): (f32, f32), y: f32, k: f32, fill: egui::Color32, outline: Option<Stroke>) {
+    let (sw, w, hl, ht) = (a.start_width * k / 2.0, a.end_width * k / 2.0, (a.head_length * k).min((x1 - x0) / 2.0), a.head_thickness * k);
+    // Right of the direction is down on the screen; a half keeps its side and the line.
+    let (up, down) = match a.half {
+        ArrowHalf::Whole => (1.0, 1.0),
+        ArrowHalf::Right => (0.0, 1.0),
+        ArrowHalf::Left => (1.0, 0.0),
+    };
+    let quad = |xa: f32, ha: f32, xb: f32, hb: f32| {
+        vec![pos2(xa, y - ha * up), pos2(xb, y - hb * up), pos2(xb, y + hb * down), pos2(xa, y + ha * down)]
+    };
+    let head = |base: f32, tip: f32| vec![pos2(base, y - ht * up), pos2(tip, y), pos2(base, y + ht * down)];
+    let parts = match a.heads {
+        ArrowHeads::End => vec![quad(x0, sw, x1 - hl, w), head(x1 - hl, x1)],
+        ArrowHeads::Start => vec![head(x0 + hl, x0), quad(x0 + hl, w, x1, sw)],
+        ArrowHeads::Both => vec![head(x0 + hl, x0), quad(x0 + hl, w, x1 - hl, w), head(x1 - hl, x1)],
+    };
+    for pts in parts {
+        p.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
+    }
+    let Some(outline) = outline else { return };
+    // Round the whole: the upper side from the tail (or the start's tip) to the end's tip, the
+    // lower side back.
+    let (top, bottom) = (|h: f32| y - h * up, |h: f32| y + h * down);
+    let ring = match a.heads {
+        ArrowHeads::End => vec![
+            pos2(x0, top(sw)),
+            pos2(x1 - hl, top(w)),
+            pos2(x1 - hl, top(ht)),
+            pos2(x1, y),
+            pos2(x1 - hl, bottom(ht)),
+            pos2(x1 - hl, bottom(w)),
+            pos2(x0, bottom(sw)),
+        ],
+        ArrowHeads::Start => vec![
+            pos2(x0, y),
+            pos2(x0 + hl, top(ht)),
+            pos2(x0 + hl, top(w)),
+            pos2(x1, top(sw)),
+            pos2(x1, bottom(sw)),
+            pos2(x0 + hl, bottom(w)),
+            pos2(x0 + hl, bottom(ht)),
+        ],
+        ArrowHeads::Both => vec![
+            pos2(x0, y),
+            pos2(x0 + hl, top(ht)),
+            pos2(x0 + hl, top(w)),
+            pos2(x1 - hl, top(w)),
+            pos2(x1 - hl, top(ht)),
+            pos2(x1, y),
+            pos2(x1 - hl, bottom(ht)),
+            pos2(x1 - hl, bottom(w)),
+            pos2(x0 + hl, bottom(w)),
+            pos2(x0 + hl, bottom(ht)),
+        ],
+    };
+    p.add(egui::Shape::closed_line(ring, outline));
 }
 
 /// The field a point layer's markers turn by (`layer.markerRotation`): none, or one of its number
@@ -8060,10 +8265,16 @@ fn line_strokes_editor(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::ma
                     }
                 });
             });
+            // What the rows sent this frame: each row's change is the fields it changed from the
+            // frame's stroke, laid over what rows before it sent, so two rows committed in one
+            // frame (a typed width and a click on Curved) both keep theirs.
+            let sent = std::cell::Cell::new(st);
             let set = |app: &mut RustGisApp, new: LineStroke| {
+                let merged = stroke_changes(sent.get(), st, new);
+                sent.set(merged);
                 let mut next = strokes.clone();
                 if let Some(slot) = next.get_mut(i) {
-                    *slot = new;
+                    *slot = merged;
                 }
                 set_strokes(app, class, &next);
             };
@@ -8072,29 +8283,35 @@ fn line_strokes_editor(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::ma
                 // A point's marks are markers.
                 if !points {
                     let input_label = ui.label(tl!("Draw"));
-                    let kind = |st: &LineStroke| match st.markers.map(|m| m.mark) {
-                        None => tl!("Line"),
-                        Some(LineMark::Hash) => tl!("Hash marks"),
-                        Some(LineMark::Marker(_)) => tl!("Markers"),
+                    let kind = |st: &LineStroke| match (st.markers.map(|m| m.mark), st.arrow) {
+                        (None, Some(_)) => tl!("Arrow"),
+                        (None, None) => tl!("Line"),
+                        (Some(LineMark::Hash), _) => tl!("Hash marks"),
+                        (Some(LineMark::Marker(_)), _) => tl!("Markers"),
                     };
                     egui::ComboBox::from_id_salt(("stroke_draw", i))
                         .selected_text(kind(&st))
                         .show_ui(ui, |ui| {
-                            let line = LineStroke { markers: None, ..st };
+                            let line = LineStroke { markers: None, arrow: None, ..st };
                             let markers = LineStroke {
                                 markers: Some(LineMarkers { mark: LineMark::Marker(Marker::Circle), ..st.markers.unwrap_or_default() }),
+                                arrow: None,
                                 ..st
                             };
-                            let hash =
-                                LineStroke { markers: Some(LineMarkers { mark: LineMark::Hash, ..st.markers.unwrap_or_default() }), ..st };
-                            for option in [line, markers, hash] {
+                            let hash = LineStroke {
+                                markers: Some(LineMarkers { mark: LineMark::Hash, ..st.markers.unwrap_or_default() }),
+                                arrow: None,
+                                ..st
+                            };
+                            let arrow = LineStroke { markers: None, arrow: Some(st.arrow.unwrap_or_default()), ..st };
+                            for option in [line, markers, hash, arrow] {
                                 if ui.selectable_label(kind(&option) == kind(&st), kind(&option)).clicked() && kind(&option) != kind(&st) {
                                     set(app, option);
                                 }
                             }
                         })
                         .response
-                        .on_hover_text(tl!("A line, or markers or hash marks along it"))
+                        .on_hover_text(tl!("A line, markers or hash marks along it, or an arrow"))
                         .labelled_by(input_label.id);
                     ui.end_row();
                 }
@@ -8146,9 +8363,15 @@ fn line_strokes_editor(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::ma
                     set(app, LineStroke { offset: off, ..st });
                 }
                 ui.end_row();
-                if let Some(m) = st.markers {
-                    if marker_rows(app, ui, i, st, m, points, &set) {
+                if st.markers.is_some() || st.arrow.is_some() {
+                    if let Some(m) = st.markers
+                        && marker_rows(app, ui, i, st, m, points, &set)
+                    {
                         crate::markerpick::pick(app, stroke_image(l.id, class, &strokes, i));
+                    }
+                    // Beside markers too (a file or a command may give a stroke both).
+                    if let Some(a) = st.arrow {
+                        arrow_rows(app, ui, i, st, a, &set);
                     }
                 } else {
                     let input_label = ui.label(tl!("Cap"));
@@ -10033,6 +10256,19 @@ pub(crate) fn layout_menu(app: &mut RustGisApp, ui: &mut Ui, n: &str) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Two rows of the stroke editor committed in one frame both keep theirs: each change is the
+    /// fields it changed from the frame's stroke, laid over what was sent before it.
+    #[test]
+    fn a_strokes_rows_committed_in_one_frame_both_keep_theirs() {
+        let was = LineStroke { width: Some(1.0), arrow: Some(LineArrow::default()), ..LineStroke::default() };
+        let wider = LineStroke { width: Some(3.0), ..was };
+        let sent = stroke_changes(was, was, wider);
+        let curved = LineStroke { arrow: Some(LineArrow { curved: !LineArrow::default().curved, ..LineArrow::default() }), ..was };
+        let both = stroke_changes(sent, was, curved);
+        assert_eq!(both.width, Some(3.0));
+        assert_eq!(both.arrow.map(|a| a.curved), Some(!LineArrow::default().curved));
+    }
 
     /// Rock is stored as opaque RGB: its real picker must not expose an alpha control whose
     /// premultiplied channels would turn black at zero. RGB edits still use the command/Undo path.

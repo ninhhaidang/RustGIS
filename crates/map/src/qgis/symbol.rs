@@ -874,6 +874,7 @@ fn line(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
                         level: pass,
                         dash: dash(p, width, reference, layer, report),
                         markers: None,
+                        arrow: None,
                     }
                     .clamped(),
                 );

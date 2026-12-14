@@ -398,7 +398,7 @@ fn a_glowing_swatch_with_marks_left_out_is_said() {
     };
     assert!(said(1_000.0, (10.0, 10.0)).is_empty());
     let capped = [
-        "Lines outside any layer: 1 line(s) have more marks than are drawn, as a stroke draws at most 20,000 marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all",
+        "Lines outside any layer: 1 line(s) have more marks or arrows than are drawn, as a stroke draws at most 20,000 of them on a line (fewer arrows along huge curves), those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all",
     ];
     assert_eq!(said(100_000.0, (10.0, 10.0)), capped);
     // Partly past the left edge, more marks than the cap still showing: said. Mostly past the right

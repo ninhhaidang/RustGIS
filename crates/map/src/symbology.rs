@@ -545,6 +545,12 @@ pub struct LineStroke {
     /// and dash don't apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markers: Option<LineMarkers>,
+    /// An arrow along the line instead of the stroke, as QGIS's arrow line draws it: filled in the
+    /// stroke's colour, outlined as wide as the stroke, shifted sideways by its offset. Cap, join
+    /// and dash don't apply. With markers too, both are drawn, the arrow under them; on a point
+    /// layer, which draws marks only, it is kept but not drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow: Option<LineArrow>,
 }
 
 /// Whether a stack of fills (a polygon's) or strokes (a line's or a point's) hides the colors a
@@ -582,6 +588,7 @@ impl Default for LineStroke {
             level: None,
             dash: None,
             markers: None,
+            arrow: None,
         }
     }
 }
@@ -801,6 +808,163 @@ impl LineMarkers {
         self.angle = if self.angle.is_finite() { self.angle.rem_euclid(360.0) } else { 0.0 };
         self
     }
+}
+
+/// The widest an arrow is, the longest and thickest its head, in points.
+pub const MAX_ARROW_SIZE: f32 = 100.0;
+
+/// Which ends of an arrow have a head. Written to a project as its code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowHeads {
+    /// At the line's end, where it points (QGIS's single head).
+    #[default]
+    End,
+    /// At its start (QGIS's reversed head).
+    Start,
+    /// At both ends.
+    Both,
+}
+
+impl ArrowHeads {
+    pub const ALL: [ArrowHeads; 3] = [ArrowHeads::End, ArrowHeads::Start, ArrowHeads::Both];
+    pub fn code(self) -> &'static str {
+        match self {
+            ArrowHeads::End => "end",
+            ArrowHeads::Start => "start",
+            ArrowHeads::Both => "both",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ArrowHeads::End => "At the end",
+            ArrowHeads::Start => "At the start",
+            ArrowHeads::Both => "At both ends",
+        }
+    }
+    pub fn from_code(s: &str) -> Option<ArrowHeads> {
+        ArrowHeads::ALL.into_iter().find(|h| h.code().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+/// How much of an arrow is drawn: all of it, or only the half left or right of the line's
+/// direction (the order of its vertices). Written to a project as its code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowHalf {
+    #[default]
+    Whole,
+    Left,
+    Right,
+}
+
+impl ArrowHalf {
+    pub const ALL: [ArrowHalf; 3] = [ArrowHalf::Whole, ArrowHalf::Left, ArrowHalf::Right];
+    pub fn code(self) -> &'static str {
+        match self {
+            ArrowHalf::Whole => "whole",
+            ArrowHalf::Left => "left",
+            ArrowHalf::Right => "right",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ArrowHalf::Whole => "Whole",
+            ArrowHalf::Left => "Left half",
+            ArrowHalf::Right => "Right half",
+        }
+    }
+    pub fn from_code(s: &str) -> Option<ArrowHalf> {
+        ArrowHalf::ALL.into_iter().find(|h| h.code().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+/// An arrow drawn along a line (a [`LineStroke::arrow`]), as QGIS's arrow line draws it: a filled
+/// shape from a part's start to its end, or one per segment, its body narrowing or widening from
+/// `start_width` to `end_width` and its head(s) `head_length` long and reaching `head_thickness`
+/// from the line on each side. Lengths are in points.
+///
+/// Straight, an arrow runs straight from its first vertex to its last (between them, the line's
+/// shape is not followed); one per segment follows the line. Curved, it runs along the circle
+/// through its first, middle and last vertices; one per segment, along the circle through each
+/// two segments in turn (a last segment left alone is straight). Where the line is shorter than
+/// its heads, the arrow is lengthened round its middle to hold them, as QGIS does.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineArrow {
+    /// The body's width at the arrow's tail.
+    #[serde(default = "LineArrow::default_width", deserialize_with = "de_arrow_size")]
+    pub start_width: f32,
+    /// The body's width where it meets the head.
+    #[serde(default = "LineArrow::default_width", deserialize_with = "de_arrow_size")]
+    pub end_width: f32,
+    #[serde(default = "LineArrow::default_head", deserialize_with = "de_arrow_size")]
+    pub head_length: f32,
+    /// How far a head reaches from the line, on each side.
+    #[serde(default = "LineArrow::default_head", deserialize_with = "de_arrow_size")]
+    pub head_thickness: f32,
+    #[serde(default)]
+    pub heads: ArrowHeads,
+    #[serde(default)]
+    pub half: ArrowHalf,
+    /// Bent along a circle through the line's vertices, not straight.
+    #[serde(default = "LineArrow::yes")]
+    pub curved: bool,
+    /// One arrow per segment (curved, per two segments), not one per part of the line.
+    #[serde(default = "LineArrow::yes")]
+    pub per_segment: bool,
+    /// The outline's colour; `None` draws none. Its width is the stroke's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<Rgba>,
+}
+
+impl Default for LineArrow {
+    /// QGIS's new arrow line, in points: 1 mm wide with a 1.5 mm head, curved, one per segment.
+    fn default() -> Self {
+        LineArrow {
+            start_width: Self::default_width(),
+            end_width: Self::default_width(),
+            head_length: Self::default_head(),
+            head_thickness: Self::default_head(),
+            heads: ArrowHeads::End,
+            half: ArrowHalf::Whole,
+            curved: true,
+            per_segment: true,
+            outline: None,
+        }
+    }
+}
+
+impl LineArrow {
+    // Points are 1/96 inch, as everywhere in a symbol.
+    fn default_width() -> f32 {
+        96.0 / 25.4
+    }
+
+    fn default_head() -> f32 {
+        1.5 * 96.0 / 25.4
+    }
+
+    fn yes() -> bool {
+        true
+    }
+}
+
+/// One of an arrow's lengths read from a file: 0 to [`MAX_ARROW_SIZE`] points, as
+/// `layer.lineStrokes` takes it, kept as it is. Any other refuses the file, so a size isn't
+/// changed unsaid and the stroke editor can send back every arrow it was given.
+fn de_arrow_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let v = f64::deserialize(d)?;
+    if (0.0..=f64::from(MAX_ARROW_SIZE)).contains(&v) {
+        Ok(v as f32)
+    } else {
+        Err(serde::de::Error::custom(format!("an arrow's widths and head are lengths in points from 0 to {MAX_ARROW_SIZE}, not {v}")))
+    }
+}
+
+/// Whether any of `strokes` draws an arrow ([`LineStroke::arrow`]).
+pub fn strokes_have_arrows(strokes: &[LineStroke]) -> bool {
+    strokes.iter().any(|s| s.arrow.is_some())
 }
 
 impl LineStroke {
@@ -2023,12 +2187,19 @@ impl Renderer {
     /// Whether Unique Values' fallback draws something on `ds`; false for the other renderers.
     /// One that draws nothing has nothing to stand for in a legend: its own symbol as
     /// `Symbol::draws` has it (as a web style does), else its stacked strokes (on lines and
-    /// points) or stacked fills (on areas); a point of size 0 draws none of them.
+    /// points, a line's arrows too) or stacked fills (on areas); a point of size 0 draws none of
+    /// them.
     fn fallback_draws(&self, ds: &Dataset) -> bool {
         let Renderer::Unique { other, other_strokes, other_fills, .. } = self else { return false };
         let polygon = ds.geometry_type == GeometryType::Polygon;
+        let lines = ds.geometry_type == GeometryType::Polyline;
         let strokes = !polygon
-            && other_strokes.iter().any(|s| s.color.unwrap_or(other.stroke).a() > 0 && s.width.unwrap_or(other.stroke_width) > 0.0);
+            && other_strokes.iter().any(|s| {
+                let (c, w) = (s.color.unwrap_or(other.stroke), s.width.unwrap_or(other.stroke_width));
+                // An arrow (drawn on lines) shows by its fill, of no width too, or its outline.
+                let arrow = lines && s.arrow.is_some_and(|a| c.a() > 0 || a.outline.is_some_and(|o| o.a() > 0 && w > 0.0));
+                arrow || (c.a() > 0 && w > 0.0)
+            });
         let fills = polygon && other_fills.iter().any(|f| f.draws(other.fill));
         let sized = ds.geometry_type != GeometryType::Point || other.size > 0.0;
         other.draws(ds.geometry_type) || (sized && (strokes || fills))
@@ -2760,6 +2931,15 @@ impl Renderer {
             Renderer::Single(_) | Renderer::Proportional { .. } => false,
             Renderer::Unique { class_fills, other_fills, .. } => class_fills.values().chain([other_fills]).any(|fl| f(fl)),
             Renderer::Graduated { class_fills, .. } => class_fills.values().any(|fl| f(fl)),
+        }
+    }
+
+    /// Whether any class's own stacked strokes are ones `f` holds true for.
+    pub fn any_class_strokes(&self, f: impl Fn(&[LineStroke]) -> bool) -> bool {
+        match self {
+            Renderer::Single(_) | Renderer::Proportional { .. } => false,
+            Renderer::Unique { class_strokes, other_strokes, .. } => class_strokes.values().chain([other_strokes]).any(|s| f(s)),
+            Renderer::Graduated { class_strokes, .. } => class_strokes.values().any(|s| f(s)),
         }
     }
 
@@ -5168,6 +5348,30 @@ mod tests {
         assert!(!with_other(&r, dot).legend_for(&points, &[]).is_empty(), "a sized point shows");
         dot.size = 0.0;
         assert!(with_other(&r, dot).legend_for(&points, &[]).is_empty());
+        // An arrow of no width on a line shows by its fill, with its own symbol clear.
+        let arrow: LineStroke = serde_json::from_value(serde_json::json!({"color": [51, 102, 153, 255], "width": 0, "arrow": {}})).unwrap();
+        let arrowed = match with_other(&r, other) {
+            Renderer::Unique { field, classes, other, ramp, class_labels, other_label, class_strokes, class_fills, expression, .. } => {
+                Renderer::Unique {
+                    field,
+                    classes,
+                    other,
+                    ramp,
+                    class_labels,
+                    other_label,
+                    class_strokes,
+                    other_strokes: vec![arrow],
+                    class_fills,
+                    other_fills: Vec::new(),
+                    expression,
+                    keep_order: false,
+                    off: Default::default(),
+                    other_off: false,
+                }
+            }
+            r => r,
+        };
+        assert!(!arrowed.legend_for(&lines, &[]).is_empty(), "an arrow's fill shows");
         // The full legend (the symbology editor's list) keeps it.
         assert_eq!(r.legend().len(), 2);
     }

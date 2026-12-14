@@ -195,6 +195,7 @@ pub const CAPABILITIES: &[&str] = &[
     "unique-keep-order",
     CLASSES_OFF,
     FILL_LEVELS,
+    LINE_ARROWS,
     "tile-resampling",
     "layout-page-color",
     "layout-day-first-date",
@@ -256,6 +257,9 @@ pub(crate) const CLASSES_OFF: &str = "classes-switched-off";
 /// A polygon layer's fills or outlines kept at levels of their own (`FillLayer::level`,
 /// `Layer::fill_outline_level`, #882 piece 16b): an older reader would save the project without them.
 pub(crate) const FILL_LEVELS: &str = "fill-levels";
+/// A line drawn with an arrow along it (`LineStroke::arrow`, #882 piece 9b): an older reader
+/// would draw the stroke as a plain line and save the project without the arrow.
+pub(crate) const LINE_ARROWS: &str = "line-arrows";
 /// A point layer drawn displaced (`Aggregation::displacement`, #882 piece 8c): an older reader
 /// would draw it as bins and save it so.
 pub(crate) const POINT_DISPLACEMENT: &str = "point-displacement";

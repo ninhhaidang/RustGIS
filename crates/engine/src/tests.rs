@@ -99,6 +99,7 @@ mod label_convert_sites;
 mod label_obstacles;
 mod label_shrink;
 mod label_stack;
+mod line_arrows;
 #[path = "tests/point_clusters.rs"]
 mod point_clusters;
 #[path = "tests/point_displacement.rs"]

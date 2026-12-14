@@ -22,9 +22,13 @@ impl Paths {
         for part in parts {
             ctx.ring_path_at(&mut builder, part, false, &mut starts);
         }
-        let Some(path) = builder.finish() else { return false };
-        let capped = ctx.stacked_path(pm, &path, symbol, strokes, &starts, parts, Pass::Ink);
-        self.remember(path);
+        // A line with no path in the clip box still draws its arrows and marks, which may reach
+        // into it.
+        let path = builder.finish();
+        let capped = ctx.stacked_path(pm, path.as_ref(), symbol, strokes, &starts, parts, Pass::Ink);
+        if let Some(path) = path {
+            self.remember(path);
+        }
         capped
     }
     fn remember(&mut self, path: tiny_skia::Path) {

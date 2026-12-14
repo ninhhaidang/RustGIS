@@ -746,7 +746,7 @@ fn note_capped_marks(name: Option<&str>, n: u32) {
     note(
         key,
         format!(
-            "{name}: {n} line(s) have more marks than are drawn, as a stroke draws at most {},{:03} marks on a line, those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all",
+            "{name}: {n} line(s) have more marks or arrows than are drawn, as a stroke draws at most {},{:03} of them on a line (fewer arrows along huge curves), those past the map's edge for a drop shadow or outer glow included; zooming in, or a longer interval between marks placed at an interval, may draw them all",
             max / 1000,
             max % 1000
         ),
