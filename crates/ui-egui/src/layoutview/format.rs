@@ -266,6 +266,13 @@ pub(super) fn outline_rows(
 /// screen: in its own window, or in the view unless Model Designer is there. Otherwise it waits
 /// for a selection.
 pub fn format(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+    // Not changed while another project is read to open: what changed would keep it from landing,
+    // and an edit refused meanwhile would be left only in the field.
+    let frozen = crate::reading_a_project(app);
+    ui.add_enabled_ui(!frozen, |ui| element_format(app, ui, t));
+}
+
+fn element_format(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let on_screen = app.session.active_layout.filter(|_| !app.mb.shown() || super::window::detached(app));
     let layout = on_screen.and_then(|li| Some((li, shown_layout(app, li)?)));
     let selected = layout.as_ref().and_then(|(li, l)| Some((*li, app.layout.selected.filter(|id| l.element(*id).is_some())?)));

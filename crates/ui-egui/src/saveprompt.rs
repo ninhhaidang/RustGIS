@@ -958,6 +958,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A project dropped with data, the project read on its own thread: the data waits for it and
+    /// goes into it, not into the project it replaced.
+    #[test]
+    fn data_dropped_with_a_project_goes_into_it() {
+        let dir = folder("dropped-together");
+        let project = dir.join("other.rgis");
+        let mut h = launch();
+        frames(&mut h, 2);
+        h.state_mut().run("project.saveAs", json!({"path": project.display().to_string()})).unwrap();
+        h.state_mut().run("project.new", Value::Null).unwrap();
+        h.state_mut().reads_off_frame = true;
+        // A table of points (read without a question) and a GeoJSON file (Add Data asks whether to
+        // link it): both go into the project dropped with them.
+        let data = dir.join("sites.csv");
+        std::fs::write(&data, "name,lon,lat\nA,8.5,47.4\n").unwrap();
+        let linked = dir.join("towns.geojson");
+        std::fs::write(&linked, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+        for f in [data, linked.clone(), project.clone()] {
+            h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(f)));
+        }
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while h.state().session.map().layer_by_name("sites").is_none() {
+            assert!(std::time::Instant::now() < end, "the data never landed: {:?}", h.state().session.notices);
+            frames(&mut h, 1);
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the data's read to land
+        }
+        assert_eq!(h.state().session.path.as_deref(), Some(project.as_path()));
+        let linked = linked.display().to_string();
+        assert!(h.state().ui.choosing.iter().any(|c| c.path() == linked), "the linked file's question waits for the project it goes into");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A project clicked in Recent Projects asks first, as Open does: Cancel goes back to the Start
     /// page, Don't Save opens it.
     #[test]

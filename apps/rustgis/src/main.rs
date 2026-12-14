@@ -822,10 +822,15 @@ fn recovery_store(data: Option<std::path::PathBuf>) -> Result<Box<dyn rustgis_ui
 /// other file as data. Returns what didn't open, one message per file.
 fn open_files(app: &mut RustGisApp, files: &[&String]) -> Vec<String> {
     let mut errors = Vec::new();
+    // The project first, whatever the order given, so data named with it goes into it, as a drop does.
+    let mut files = files.to_vec();
+    files.sort_by_key(|f| rustgis_engine::project::open_command(f) != "project.open");
     for f in files {
         // Typed in a shell (or given by the system as a full path): read from its working folder,
         // not from the folder of a project named before it (#3390).
         let path = rustgis_engine::cmd::given_paths::from_working_folder(f);
+        // Read on their own threads once the window shows: data named after a project waits for it
+        // and goes into it.
         if let Err(e) = app.run(rustgis_engine::project::open_command(f), json!({"path": path})) {
             errors.push(format!("{f}: {e}"));
         }
@@ -1332,6 +1337,24 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(app.session.project.maps.len(), maps);
         assert!(app.session.path.is_none(), "a package opens unsaved, so Save asks where to write a project");
+    }
+
+    /// Data named before a project on the command line goes into the project, as data named after it does.
+    #[test]
+    fn data_named_before_a_project_goes_into_it() {
+        let dir = std::env::temp_dir().join(format!("rustgis-args-order-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let project = dir.join("other.rgis").display().to_string();
+        rustgis_engine::Session::new(rustgis_engine::Project::new("Other")).project.save(std::path::Path::new(&project)).unwrap();
+        let data = dir.join("sites.csv").display().to_string();
+        std::fs::write(&data, "name,lon,lat\nA,8.5,47.4\n").unwrap();
+        let mut app = super::RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let errors = super::open_files(&mut app, &[&data, &project]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(app.session.path.as_deref(), Some(std::path::Path::new(&project)));
+        assert!(app.session.map().layer_by_name("sites").is_some(), "the data went into the project opened");
     }
 
     /// A recovery folder that can't be made (a file in its way) or no app-data folder at all gives

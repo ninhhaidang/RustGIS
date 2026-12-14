@@ -499,6 +499,15 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         <LayoutItem type="65641" labelText="Sheet" position="10,10,mm" size="100,10,mm"/></Layout></Layouts></qgis>"#;
     std::fs::write(out("import.qgs"), project).unwrap();
     read(&s, "project.importQgis", &json!({"path": out("import.qgs")}));
+    // A project file: read and parsed on that queue, Cancel looked at between the file's chunks
+    // and a layer's rows; the project it replaces stays until it lands.
+    {
+        let mut saved = Session::new(Project::new("Saved"));
+        saved.map_mut().layers.clear();
+        saved.run("layer.addDataText", &json!({"fileName": "place.geojson", "text": place.to_string()})).unwrap();
+        saved.project.save(std::path::Path::new(&out("open.rgis"))).unwrap();
+    }
+    read(&s, "project.open", &json!({"path": out("open.rgis")}));
 
     s.run("layer.addDataText", &json!({"fileName": "calc.csv", "text": "n,day\n1,01/02/2024\n2,02/03/2024\n"})).unwrap();
     s.run("edit.enable", &json!({"on": true})).unwrap();
@@ -934,6 +943,18 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
             kind.run(&mut s, command, p, &Control::new()).unwrap_or_else(|e| panic!("{what}: retry after commit: {e}"));
             assert!(&contents(&s.project) == expected, "{what}: retry after commit changed completion");
             assert!(&comparable(files()) == complete_files, "{what}: retry after commit left incomplete files");
+        }
+        // An open starts the history of the project it opens: the fixture's steps are gone, once it
+        // ran or was retried after Cancel (which kept them, checked above). Undo can't take an open
+        // back, so it isn't tried.
+        if command == "project.open" {
+            assert_eq!(s.undo_depth(), 0, "{what}: the replaced project's history was kept");
+            restore(dir, &before_files);
+            fresh_bases();
+            if !control.is_cancelled() {
+                return;
+            }
+            continue;
         }
         // Retry directly on the cancelled session before doing anything that could reset it.
         // Then exercise Undo/Redo: an added step restores the pre-command map. A publication's

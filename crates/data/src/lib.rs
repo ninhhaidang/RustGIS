@@ -645,7 +645,7 @@ impl schemars::JsonSchema for Features {
 
 impl<'de> Deserialize<'de> for Features {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Features, D::Error> {
-        let rows = Vec::<Feature>::deserialize(d)?;
+        let rows = d.deserialize_seq(RowsVisitor)?;
         let width = rows.iter().map(|row| row.attrs.len()).max().unwrap_or(0);
         let padding = rows.iter().fold(0usize, |n, row| n.saturating_add(width - row.attrs.len()));
         // One anomalously wide row can otherwise multiply a small saved layer into a huge
@@ -658,9 +658,43 @@ impl<'de> Deserialize<'de> for Features {
                 "row widths would add too much attribute padding: repair the layer's extra attributes before opening it",
             ));
         }
+        // Made columns a part at a time, stopping between parts once the run was cancelled.
         let mut features = Features::default();
-        features.try_extend_read(rows, width).map_err(|_| serde::de::Error::custom("not enough memory to store the layer's rows"))?;
+        let mut rows = rows.into_iter();
+        loop {
+            let part: Vec<Feature> = rows.by_ref().take(columns::PART).collect();
+            if part.is_empty() {
+                break;
+            }
+            features.try_extend_read(part, width).map_err(|_| serde::de::Error::custom("not enough memory to store the layer's rows"))?;
+            progress::check().map_err(serde::de::Error::custom)?;
+        }
         Ok(features)
+    }
+}
+
+/// A layer's saved rows, read one at a time, stopping between them once the run reading them was
+/// cancelled ([`progress::check`]): a project opened on the desktop's thread for reading can hold
+/// a layer of millions of rows.
+struct RowsVisitor;
+
+impl<'de> serde::de::Visitor<'de> for RowsVisitor {
+    type Value = Vec<Feature>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a list of features")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Vec<Feature>, A::Error> {
+        // As serde's own `Vec` reads a list: room for what it says it holds, up to a cap.
+        let mut rows = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+        while let Some(row) = seq.next_element::<Feature>()? {
+            if rows.len() % 4096 == 4095 {
+                progress::check().map_err(serde::de::Error::custom)?;
+            }
+            rows.push(row);
+        }
+        Ok(rows)
     }
 }
 

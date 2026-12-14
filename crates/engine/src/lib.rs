@@ -4718,6 +4718,12 @@ impl Session {
         self.state
     }
 
+    /// The state last saved ([`Self::state`]), if the project was saved and not marked unsaved
+    /// since: a save changes it even where undo then returns to the state it had before.
+    pub fn saved_state(&self) -> Option<u64> {
+        self.saved
+    }
+
     /// The project as it is now is saved: written to its file. A browser download doesn't
     /// count, as the page can't tell whether the browser saved it.
     pub fn mark_saved(&mut self) {

@@ -223,6 +223,27 @@ fn complete_gp_file(result: Result<Value, String>, id: u64, completed: &Result<V
 /// in the window's `Ui` and draws the map with [`RustGisApp::map_view`] in what is left.
 pub type Chrome = fn(&mut RustGisApp, &mut egui::Ui);
 
+/// Whether running `spec` changes the open project in place: an edit, Undo or Redo. A command that
+/// replaces the project is not one.
+fn changes_project(spec: &rustgis_engine::CommandSpec) -> bool {
+    use rustgis_engine::policy::Effect;
+    !spec.effects.contains(Effect::Replaces)
+        && (spec.mutates || spec.effects.contains(Effect::Edits) || spec.effects.contains(Effect::History))
+}
+
+/// Whether a project is being read to open on its own thread (the desktop's read queue).
+fn reading_a_project(app: &RustGisApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        readjob::opening(app)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        false
+    }
+}
+
 /// Whether opening file `name` replaces the open project (a project, a package or a template),
 /// so a batch opens it before the data that came with it.
 fn replaces_project(name: &str) -> bool {
@@ -3972,21 +3993,60 @@ impl RustGisApp {
                 self.session.notify(text, true);
                 false
             }
-            (None, StartWith::Last) => match self.ui.last_project.clone() {
-                Some(path) => self.open_start_project(&path),
-                None => false,
-            },
-            (None, StartWith::File(path)) => self.open_start_project(&path),
+            (None, StartWith::Last) => self.ui.last_project.clone().is_some_and(|path| self.start_project(&path)),
+            (None, StartWith::File(path)) => self.start_project(&path),
         };
+        // Read on its own thread once the window shows, the start-up project's view and history set
+        // first: anything that changed it after the open was asked for would leave the open. The
+        // shell's own view is for the project opened, so it is set as that one lands. Read here
+        // (tests, the browser), it is opened first, as before.
+        let start_path = match (&self.ui.start_with, opened) {
+            (StartWith::Last, true) => self.ui.last_project.clone(),
+            (StartWith::File(path), true) => Some(path.clone()),
+            _ => None,
+        };
+        let queued = start_path.is_some() && self.reads_off_frame;
+        let opened = match &start_path {
+            Some(path) if !queued => self.open_start_project(path),
+            _ => opened,
+        };
+        let (mut result, deferred) = self.start_view(overrides, opened, queued);
+        if queued && let Some(path) = &start_path {
+            if self.open_start_project(path) {
+                #[cfg(not(target_arch = "wasm32"))]
+                for (command, p) in deferred {
+                    readjob::start_view_after_open(self, command, p);
+                }
+                #[cfg(target_arch = "wasm32")]
+                let _ = deferred;
+            } else {
+                // Refused as it was asked (moved, deleted): the start-up project's own view, then.
+                result = self.start_view(overrides, false, false).0;
+            }
+        }
+        result
+    }
+
+    /// Sets the start's projection and extent, those for a project `opened` at start or the
+    /// Start-up ones, and clears the history: the start is not an edit to undo. A shell's view
+    /// for a project still being read (`queued`) is given back to be set once it lands.
+    fn start_view(&mut self, overrides: &Start, opened: bool, queued: bool) -> (Result<(), String>, Vec<(&'static str, Value)>) {
+        let mut deferred: Vec<(&'static str, Value)> = Vec::new();
         // A project opened at start keeps its own projection and view: the Start-up projection and
         // extent are for the sample and a blank map. A shell's own still apply.
         let code = overrides.projection.clone().unwrap_or_else(|| if opened { String::new() } else { self.ui.start_projection.clone() });
         let mut result = Ok(());
         let mut projected = false;
         if !code.trim().is_empty() {
-            match self.run("map.projection", serde_json::json!({"type": code})) {
-                Ok(_) => projected = true,
-                Err(e) => result = Err(e),
+            let p = serde_json::json!({"type": code});
+            if queued {
+                deferred.push(("map.projection", p));
+                projected = true;
+            } else {
+                match self.run("map.projection", p) {
+                    Ok(_) => projected = true,
+                    Err(e) => result = Err(e),
+                }
             }
         }
         let extent = match &overrides.extent {
@@ -4001,25 +4061,41 @@ impl RustGisApp {
             None => self.ui.start_extent,
         };
         if let Some(e) = extent {
-            let _ = self.run("map.zoomToExtent", serde_json::json!({"extent": e}));
-            self.ui.start_view = Some(e);
+            deferred.push(("map.zoomToExtent", serde_json::json!({"extent": e})));
+            // The map view fits it to its size on its first draw: only for the project shown now,
+            // not one still being read, whose view is set as it lands.
+            if !queued {
+                self.ui.start_view = Some(e);
+            }
         } else if projected {
-            let _ = self.run("map.zoomFull", Value::Null);
+            deferred.push(("map.zoomFull", Value::Null));
+        }
+        if !queued {
+            for (command, p) in deferred.drain(..) {
+                let _ = self.run(command, p);
+            }
         }
         self.session.clear_history();
         self.map.invalidate();
-        result
+        (result, deferred)
+    }
+
+    /// Whether the Start With project at `path` is one to open: only a project file is (a
+    /// preference edited by hand can name anything), and one that isn't is said.
+    fn start_project(&mut self, path: &str) -> bool {
+        if rustgis_engine::project::is_project_file(path) {
+            return true;
+        }
+        let text = i18n::fmt("The start-up project {path} isn't a RustGIS project file.", &[("path", path)]);
+        self.session.notify(text, true);
+        false
     }
 
     /// Opens the Start With project. One that doesn't open (moved, deleted, unreadable) leaves
     /// what the app started with and says why; the next start tries again.
     fn open_start_project(&mut self, path: &str) -> bool {
-        // A preference edited by hand can name anything: only a project file is opened.
-        if !rustgis_engine::project::is_project_file(path) {
-            let text = i18n::fmt("The start-up project {path} isn't a RustGIS project file.", &[("path", path)]);
-            self.session.notify(text, true);
-            return false;
-        }
+        // Read on its own thread once the window shows, with progress and Cancel; a failure is said
+        // as it lands.
         match self.run("project.open", serde_json::json!({"path": path})) {
             Ok(_) => true,
             Err(e) => {
@@ -4449,6 +4525,22 @@ impl RustGisApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.reads_off_frame {
+            // Data asked for while a project opens waits for it, to go into it. Repairing a source,
+            // adding a service's layer or importing a QGIS project changes the project the open
+            // replaces: refused.
+            if readjob::opening(self) {
+                if matches!(id, "layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addDatabase") {
+                    return readjob::hold_for_open(self, id, params);
+                }
+                // Before the routes below start them (an export, a queued read or table edit, a
+                // workflow tool): each would change the project the open replaces. Selecting by
+                // radius is declared to change it but only selects, which is fine meanwhile.
+                if matches!(id, "service.add" | "layer.repairSource" | "project.importQgis")
+                    || (id != "select.byRadius" && rustgis_engine::cmd::spec(id).is_some_and(changes_project))
+                {
+                    return Err(self.refused_while_opening(id));
+                }
+            }
             if id == "raster.spectral" && rustgis_engine::cmd::imagery::spectral_reads_in_place(&self.session, &params) {
                 return spectralui::start(self, params, None);
             }
@@ -4538,6 +4630,11 @@ impl RustGisApp {
             if id == "project.importQgis" {
                 return readjob::run(self, "project.importQgis", params);
             }
+            // Opening a project reads and parses its file, up to a gigabyte, on a thread of its own,
+            // with progress and Cancel; the project is put in place as it lands.
+            if id == "project.open" {
+                return readjob::run(self, "project.open", params);
+            }
             // Publishing hashes, reads and writes the whole file: on a thread of its own, with
             // progress and Cancel, as an export is.
             if id == "source.publish" {
@@ -4576,6 +4673,12 @@ impl RustGisApp {
                 return readjob::run(self, "labels.convert", params);
             }
         }
+        // While a project is read to open, the one it replaces doesn't change: what changed would
+        // be lost, or keep the open from landing. Looking around, Add Data (which waits for the
+        // open and goes into its project) and replacing it again are fine.
+        if reading_a_project(self) && rustgis_engine::cmd::spec(id).is_some_and(changes_project) {
+            return Err(self.refused_while_opening(id));
+        }
         self.run_with_prepared(id, params, AppDispatch::Direct)
     }
 
@@ -4606,6 +4709,15 @@ impl RustGisApp {
             self.map.popup = None;
         }
         Ok(info)
+    }
+
+    /// `id` refused as it would change the project another replaces as it opens: said, as the
+    /// controls that ask for it (the Format pane's) don't say what they're answered.
+    fn refused_while_opening(&mut self, id: &str) -> String {
+        let error = tl!("A project is opening: wait for it, or cancel it, then try again.").to_string();
+        let mark = self.session.notice_mark();
+        self.command_failed(id, &error, mark);
+        error
     }
 
     /// Reports failures before engine dispatch as well as execution, without repeating its notice.
@@ -9102,6 +9214,8 @@ impl RustGisApp {
                     }
                     continue;
                 }
+                // A project is read on its own thread; the files dropped with it wait for it and go
+                // into it.
                 let _ = layerchooser::add_file(self, &p);
                 self.map.invalidate();
             }

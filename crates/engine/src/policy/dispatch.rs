@@ -304,7 +304,8 @@ impl Session {
         };
         // A project's import makes a map of its own: the user's own lands whichever map is shown by
         // then, as a tool's project-wide output does, with every other check of its owner (#3120).
-        let project_wide = command == "project.importQgis" && owner.native_tool_owner();
+        // An open replaces every map, so it lands whichever map is shown by then too.
+        let project_wide = matches!(command, "project.importQgis" | "project.open") && owner.native_tool_owner();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.with_deferred_downloads(|s| {
                 s.command_epilogue(command, &params, |s| {
