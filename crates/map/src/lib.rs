@@ -1280,6 +1280,20 @@ impl Layer {
         self.load_all_with_notices(limit).map(Self::counted_report)
     }
 
+    /// [`Layer::load_all_counted`] of only the fields at `keep` (places in the layer's fields, in
+    /// ascending order) and no geometry, for a tool that reads nothing else of the layer: the
+    /// fields keep the layer's names and types. `None` when the source can't leave the rest
+    /// unread ([`rustgis_data::source::materialize_fields`]), and the caller reads it whole.
+    pub fn load_fields_counted(&self, keep: &[usize]) -> Result<Option<(Dataset, Unreadable)>, String> {
+        // An open source that can't is read whole without opening a copy only to be turned down.
+        if self.source.as_ref().is_none_or(|s| s.is_open() && !s.reads_fields(keep)) {
+            return Ok(None);
+        }
+        let Some(copy) = self.open_source()?.filter(|copy| copy.reads_fields(keep)) else { return Ok(None) };
+        let read = || copy.read_fields(keep).unwrap_or_else(|| Err("the layer's source can't read some fields alone".into()));
+        self.read_source_kept(&copy, Some(keep), read).map(|r| Some(Self::counted_report(r)))
+    }
+
     /// Reads a complete subset when the source can provide it and the caller can bound the
     /// request in the source's coordinates. Returns `None` when a whole read is needed.
     pub fn load_extent_counted(
@@ -1327,6 +1341,16 @@ impl Layer {
         copy: &source::SourceLayer,
         read: impl FnOnce() -> Result<(Dataset, rustgis_data::ReadReport), String>,
     ) -> Result<(Dataset, rustgis_data::ReadReport), String> {
+        self.read_source_kept(copy, None, read)
+    }
+
+    /// [`Layer::read_source_reported`] of a read that holds only the fields at `keep`, when given.
+    fn read_source_kept(
+        &self,
+        copy: &source::SourceLayer,
+        keep: Option<&[usize]>,
+        read: impl FnOnce() -> Result<(Dataset, rustgis_data::ReadReport), String>,
+    ) -> Result<(Dataset, rustgis_data::ReadReport), String> {
         // Refuse an incompatible header before reading an arbitrarily large source's rows.
         let fields = copy.info().map(|info| self.fields_from_source(&info.fields, info.format)).transpose()?;
         let (mut ds, mut report) = read()?;
@@ -1350,7 +1374,10 @@ impl Layer {
         }
         if let Some(fields) = fields {
             report.messages.extend(self.added_source_fields_note(&fields).map(|n| n.prefixed(&self.name)));
-            ds.fields = fields;
+            ds.fields = match keep {
+                Some(keep) => keep.iter().filter_map(|&k| fields.get(k).cloned()).collect(),
+                None => fields,
+            };
         }
         ds.source = self.dataset.source.clone();
         Ok((ds, report))

@@ -2531,6 +2531,19 @@ impl SourceLayer {
         }
     }
 
+    /// A whole read of only the fields at `keep` and no geometry
+    /// ([`rustgis_data::source::materialize_fields`]): `None` for a source that can't leave the
+    /// rest unread, or one read by its web address.
+    pub(crate) fn read_fields(&self, keep: &[usize]) -> Option<Result<(rustgis_data::Dataset, rustgis_data::ReadReport), String>> {
+        let h = self.handle.as_ref()?;
+        rustgis_data::source::materialize_fields(h.as_ref(), keep).map(|r| r.map_err(|e| e.to_string()))
+    }
+
+    /// Whether [`SourceLayer::read_fields`] reads the fields at `keep`.
+    pub(crate) fn reads_fields(&self, keep: &[usize]) -> bool {
+        self.handle.as_ref().is_some_and(|h| rustgis_data::source::reads_fields(h.as_ref(), keep))
+    }
+
     pub fn window(&self) -> Option<&Window> {
         self.window.as_ref()
     }

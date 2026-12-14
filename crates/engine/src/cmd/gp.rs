@@ -2393,6 +2393,14 @@ fn streamed_inputs(
                 Some((_, mask)) if l.id == mask.id => loaded_mask.take(),
                 _ => None,
             };
+            let narrowed = match narrowed {
+                Some(read) => Some(read),
+                None => fields_alone(l, spec, params, has_environment_extent)
+                    .map(|keep| l.load_fields_counted(&keep))
+                    .transpose()
+                    .map_err(|e| format!("{}: {e}", l.name))?
+                    .flatten(),
+            };
             let (ds, unread) = match narrowed {
                 Some(read) => read,
                 None => whole(l)?,
@@ -2402,6 +2410,30 @@ fn streamed_inputs(
         }
     }
     Ok((full, said))
+}
+
+/// The fields of `l` a tool reads when it reads nothing else of it ([`rustgis_analysis::fields_read`]),
+/// so that a layer read in place is read for those alone: a few columns of a large table rather
+/// than every field and geometry. `None` when the run reads more of it: an environment extent
+/// (which places its rows), a definition query (whose fields and geometry it tests), or the layer
+/// named by another of the tool's parameters too.
+fn fields_alone(
+    l: &rustgis_map::Layer,
+    spec: Option<&rustgis_analysis::ToolSpec>,
+    params: &Value,
+    has_environment_extent: bool,
+) -> Option<Vec<usize>> {
+    if has_environment_extent || l.definition_query.is_some() {
+        return None;
+    }
+    let spec = spec?;
+    let mut naming =
+        spec.params.iter().filter(|p| params.get(p.name).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case(&l.name)));
+    let param = naming.next()?;
+    if naming.next().is_some() || layer_names(Some(spec), params).iter().filter(|n| n.eq_ignore_ascii_case(&l.name)).count() != 1 {
+        return None;
+    }
+    rustgis_analysis::fields_read(spec.id, param.name, &l.dataset, params)
 }
 
 /// Bounds the mask by all its vertices in Clip's working plane, where Clip joins the vertices
@@ -9483,5 +9515,92 @@ mod clip_read_tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows.value(0, 0), &rustgis_data::Value::Int(1));
         assert_eq!(rows.value(1, 0), &rustgis_data::Value::Int(3));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod fields_alone_tests {
+    use super::*;
+    use rustgis_data::{Field, FieldType, Geometry, GeometryType, Value};
+    use rustgis_geom::Coord;
+
+    /// Points with two fields the tools below group by, a number and a field none of them names.
+    fn points() -> Dataset {
+        let fields = vec![
+            Field::new("zone", FieldType::Text),
+            Field::new("note", FieldType::Text),
+            Field::new("value", FieldType::Double),
+            Field::new("tag", FieldType::Text),
+        ];
+        let mut ds = Dataset::new("pts", GeometryType::Point, fields);
+        for i in 0..300u32 {
+            let attrs = vec![
+                Value::Text(format!("z{}", i % 7)),
+                Value::Text(format!("n{i}")),
+                Value::Float(f64::from(i) * 1.5),
+                Value::Text(format!("t{}", i % 3)),
+            ];
+            ds.push_next(Some(Geometry::Point(Coord::new(f64::from(i % 20), f64::from(i / 20)))), attrs);
+        }
+        ds
+    }
+
+    /// A tool that reads only the fields it names reads only those of a GeoPackage read in place,
+    /// with no geometry, and gives the same table and notices as on the layer read whole.
+    #[test]
+    fn a_tool_reads_only_the_fields_it_names() {
+        let dir = std::env::temp_dir().join(format!("rustgis-fields-alone-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pts.gpkg");
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().add_dataset(points());
+        s.run("share.exportLayer", &json!({"layer": "pts", "path": path})).unwrap();
+        let open = |stream: bool| {
+            let mut s = Session::new(crate::Project::default());
+            s.run("layer.addData", &json!({"path": path, "name": "pts", "stream": stream})).unwrap();
+            s
+        };
+        let (mut streamed, mut whole) = (open(true), open(false));
+        assert!(streamed.map().layer_by_name("pts").unwrap().is_streamed());
+        for (tool, params, read) in [
+            ("summaryStatistics", json!({"input": "pts", "field": "value", "case": "zone"}), vec!["zone", "value"]),
+            (
+                "summaryStatistics",
+                json!({"input": "pts", "statistics": [{"field": "note", "statistic": "FIRST"}, {"field": "VALUE", "statistic": "SUM"}], "case": ["tag"]}),
+                vec!["note", "value", "tag"],
+            ),
+            (
+                "pivotTable",
+                json!({"input": "pts", "fields": "zone", "pivot": "tag", "value": "value", "statistic": "SUM"}),
+                vec!["zone", "value", "tag"],
+            ),
+        ] {
+            let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == tool);
+            let (data, _) = streamed_inputs(streamed.map(), spec, &params, false).unwrap();
+            let names: Vec<&str> = data["pts"].fields.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, read, "{tool}");
+            assert_eq!(data["pts"].features.len(), 300, "{tool}");
+            assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{tool}");
+
+            let cmd = json!({"tool": tool, "params": params});
+            let marks = (streamed.notice_mark(), whole.notice_mark());
+            streamed.run("gp.run", &cmd).unwrap();
+            whole.run("gp.run", &cmd).unwrap();
+            let said = |s: &Session, mark| s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+            assert_eq!(said(&streamed, marks.0), said(&whole, marks.1), "{tool}");
+            let (a, b) = (&streamed.project.tables.last().unwrap().dataset, &whole.project.tables.last().unwrap().dataset);
+            assert_eq!((&a.name, &a.fields), (&b.name, &b.fields), "{tool}");
+            assert_eq!(a.features, b.features, "{tool}");
+        }
+
+        // A definition query tests its own fields: the layer is read whole.
+        let id = streamed.map().layer_by_name("pts").unwrap().id;
+        streamed.map_mut().layer_mut(id).unwrap().definition_query = Some("note <> 'n0'".into());
+        let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "summaryStatistics");
+        let params = json!({"input": "pts", "field": "value"});
+        let (data, _) = streamed_inputs(streamed.map(), spec, &params, false).unwrap();
+        assert_eq!(data["pts"].fields.len(), 4);
+        drop((streamed, whole));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

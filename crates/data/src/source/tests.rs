@@ -1341,6 +1341,9 @@ fn geopackage_view_reads_keep_the_tables_order() {
         let sample = read(all, 700);
         assert_eq!(sample.len(), 600);
         assert!(sample.is_sorted_by_key(|id| whole.iter().position(|w| w == id)), "{layout:?}");
+        // A read of some fields alone keeps this order only where it names it: without an ORDER
+        // BY, SQLite could read fewer columns down an index, in its order.
+        assert_eq!(reads_fields(src.as_ref(), &[]), !layout.is_some_and(|l| l.contains("WITHOUT ROWID")), "{layout:?}");
     }
 }
 
@@ -7388,4 +7391,41 @@ fn parquet_naming_a_missing_geometry_column_still_fails() {
     let batch = src.read(&Request::all()).unwrap();
     assert_eq!(batch.features[0].attrs, [Value::Int(7)]);
     assert!(batch.features[0].geometry.is_some());
+}
+
+/// A read of some fields leaves the others unread and gives no geometry, and gives their values
+/// for the rows a whole read gives, in its order, leaving out and counting the same unreadable
+/// rows. Places out of order or past the fields are read whole instead.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_geopackage_reads_some_fields_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("grid.gpkg");
+    write_gpkg(&path, true);
+    // Two rows a whole read can't read: a geometry that isn't a GeoPackage one, and a point
+    // that isn't a number.
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute("UPDATE \"grid \"\"q\"\"\" SET geom = X'00' WHERE fid = 3", []).unwrap();
+    let mut nan = b"GP\x00\x01".to_vec();
+    nan.extend_from_slice(&3857i32.to_le_bytes());
+    nan.extend(wkb::encode(&Geometry::Point(Coord::new(f64::NAN, 0.0))));
+    c.execute("UPDATE \"grid \"\"q\"\"\" SET geom = ?1 WHERE fid = 7", [nan]).unwrap();
+    drop(c);
+    let src = open_path(&path, None).unwrap();
+    let (whole, whole_report) = materialize(src.as_ref()).unwrap();
+    assert_eq!(whole_report.skipped, 2);
+    let names: Vec<&str> = src.info().fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["name", "value", "ok"]);
+    let (some, report) = materialize_fields(src.as_ref(), &[0, 2]).unwrap().unwrap();
+    let kept: Vec<&str> = some.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(kept, ["name", "ok"]);
+    assert_eq!(report.skipped, 2);
+    assert_eq!(some.features.len(), points().len() - 2);
+    assert_eq!(some.features.len(), whole.features.len());
+    for r in 0..some.features.len() {
+        assert!(some.features.geometry(r).is_none());
+        assert_eq!((some.value(r, 0), some.value(r, 1)), (whole.value(r, 0), whole.value(r, 2)));
+    }
+    assert!(materialize_fields(src.as_ref(), &[2, 0]).is_none());
+    assert!(materialize_fields(src.as_ref(), &[3]).is_none());
 }
