@@ -309,3 +309,183 @@ fn the_schema_fixtures_have_no_keys_left_out() {
     }
     assert!(read > 20, "{read} fixtures read");
 }
+
+fn stroke_project() -> Project {
+    let mut p = Project::default();
+    p.maps[0]
+        .add_layer(rustgis_map::Layer::new(1, rustgis_data::Dataset::new("Stroke test", rustgis_data::GeometryType::Polyline, vec![])));
+    p
+}
+
+#[test]
+fn stroke_repairs_are_coded_at_commands_and_file_boundaries() {
+    use rustgis_data::loss::LossCode;
+    let mut s = Session::new(stroke_project());
+    let changed =
+        json!({"layer":"Stroke test","strokes":[{"width":80,"offset":500,"markers":{"mark":"circle","size":500,"interval":50000}}]});
+    let mark = s.notice_mark();
+    s.run("layer.lineStrokes", &changed).unwrap();
+    let notes = s.notices_since(mark);
+    let loss: Vec<_> = notes.iter().filter(|n| n.loss() == Some(LossCode::ChangedRepaired)).collect();
+    assert_eq!(loss.len(), 1);
+    assert!(loss[0].text.contains("4 line stroke setting(s)") && loss[0].text.contains("Stroke test"), "{notes:?}");
+    let stroke = s.map().layers[0].line_strokes[0];
+    assert_eq!((stroke.width, stroke.offset), (Some(50.0), 100.0));
+    assert_eq!((stroke.markers.unwrap().size, stroke.markers.unwrap().interval), (100.0, 10000.0));
+    s.run("edit.undo", &json!({})).unwrap();
+    assert!(s.map().layers[0].line_strokes.is_empty());
+    let mark = s.notice_mark();
+    s.run("layer.lineStrokes", &json!({"layer":"Stroke test","strokes":[{"width":2,"offset":0}]})).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()));
+
+    let file: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/stroke_repairs.rgis")).unwrap();
+    let text = file.to_string();
+    let mut opened = Session::new(Project::default());
+    let mark = opened.notice_mark();
+    opened.run("project.openText", &json!({"text":text})).unwrap();
+    let notes = opened.notices_since(mark);
+    for (code, count) in [(LossCode::DroppedOverLimit, "4 line stroke(s)"), (LossCode::ChangedRepaired, "17 line stroke setting(s)")] {
+        let losses: Vec<_> = notes.iter().filter(|n| n.loss() == Some(code) && n.text.contains("line stroke")).collect();
+        assert_eq!(losses.len(), 1, "{notes:?}");
+        assert!(losses[0].text.contains(count) && losses[0].text.contains("Stroke test"), "{notes:?}");
+    }
+    assert_eq!(opened.map().layers[0].line_strokes.len(), 16);
+    let (clean, _) = opened.project.saved_text(None).unwrap();
+    let mark = opened.notice_mark();
+    opened.run("project.openText", &json!({"text":clean})).unwrap();
+    assert!(opened.notices_since(mark).iter().all(|n| !n.text.contains("line stroke")));
+
+    let layer = file["maps"][0]["layers"][0].to_string();
+    let mut added = Session::new(Project::default());
+    let mark = added.notice_mark();
+    crate::cmd::layer::add_layer_text(&mut added, &layer).unwrap();
+    assert!(added.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedOverLimit) && n.text.contains("4 line stroke(s)")));
+}
+
+#[test]
+fn stroke_repair_counts_treat_equivalent_angles_as_clean() {
+    use rustgis_map::symbology::StrokeRepairs;
+    let mut s = Session::new(stroke_project());
+    let mark = s.notice_mark();
+    s.run("layer.lineStrokes", &json!({"layer":"Stroke test","strokes":[{"markers":{"mark":"circle","angle":-45}}]})).unwrap();
+    assert_eq!(s.map().layers[0].line_strokes[0].markers.unwrap().angle, 315.0);
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()));
+    let mut file = serde_json::to_value(stroke_project()).unwrap();
+    file["maps"][0]["layers"][0]["line_strokes"] = json!([{"markers":{"angle":-45}}]);
+    let mut read = Project::from_json(&file.to_string()).unwrap();
+    assert_eq!(read.maps[0].layers[0].stroke_reads.all, StrokeRepairs::default());
+    assert_eq!(read.maps[0].layers[0].line_strokes[0].markers.unwrap().angle, 315.0);
+    assert!(read.take_read_notices(&crate::project::ALL_PARTS).iter().all(|n| !n.english().contains("line stroke")));
+}
+
+#[test]
+fn stroke_repair_counts_stay_with_their_layer_and_renderer() {
+    use rustgis_map::symbology::StrokeRepairs;
+    let mut file = serde_json::to_value(stroke_project()).unwrap();
+    let layer = &mut file["maps"][0]["layers"][0];
+    layer["line_strokes"] = json!(vec![json!({"width":80}); 18]);
+    layer["renderer"] = json!({"Unique":{"field":"kind", "classes":[],
+        "other":rustgis_map::Symbol::default_for(rustgis_data::GeometryType::Polyline,0), "ramp":rustgis_map::Ramp::default()}});
+    layer["renderer"]["Unique"]["other_strokes"] = json!([{"width":80}]);
+    layer["renderer"]["Unique"]["class_strokes"] = json!({"A":[{"offset":500}]});
+    let layer = layer.clone();
+    let read: rustgis_map::Layer = serde_json::from_value(layer.clone()).unwrap();
+    assert_eq!(read.stroke_reads.all, StrokeRepairs { dropped: 2, adjusted: 18 });
+    assert_eq!(read.stroke_reads.renderer, StrokeRepairs { dropped: 0, adjusted: 2 });
+    let clean: rustgis_map::Layer = serde_json::from_value(serde_json::to_value(&read).unwrap()).unwrap();
+    assert_eq!(clean.stroke_reads, Default::default());
+    let mut imported = Session::new(Project::default());
+    let mark = imported.notice_mark();
+    imported.run("style.import", &json!({"text":layer.to_string()})).unwrap();
+    let notes = imported.notices_since(mark);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.loss() == Some(rustgis_data::loss::LossCode::ChangedRepaired) && n.text.contains("2 line stroke setting(s)")),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().all(|n| !n.text.contains("line stroke(s) past")),
+        "the layer's own strokes are not imported as a style: {notes:?}"
+    );
+    let mut imported_map = Session::new(Project::default());
+    let mark = imported_map.notice_mark();
+    imported_map.run("map.import", &json!({"text":file["maps"][0].to_string()})).unwrap();
+    assert!(
+        imported_map
+            .notices_since(mark)
+            .iter()
+            .any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedOverLimit) && n.text.contains("2 line stroke(s)"))
+    );
+    let mut reopened: crate::project::StyleItem = serde_json::from_value(json!({"name":"Read style", "geometry":"Polyline",
+        "renderer":layer["renderer"], "labels":layer["labels"], "transparency":0}))
+    .unwrap();
+    assert_eq!(reopened.stroke_repairs.adjusted, 2);
+    let same = reopened.clone();
+    reopened.stroke_repairs = Default::default();
+    assert_eq!(same, reopened, "repair metadata is not a style change");
+}
+
+#[test]
+fn stroke_repair_reports_saved_dash_changes() {
+    use rustgis_data::loss::LossCode;
+    for (raw, expected) in [(json!([900, 2]), vec![500.0, 2.0]), (json!(vec![1; 12]), vec![1.0; 8]), (json!([0, 0]), vec![])] {
+        let mut file = serde_json::to_value(stroke_project()).unwrap();
+        file["maps"][0]["layers"][0]["line_strokes"] = json!([{"dash":raw}]);
+        let mut read = Project::from_json(&file.to_string()).unwrap();
+        let dash = read.maps[0].layers[0].line_strokes[0].dash.map(|d| d.steps().to_vec()).unwrap_or_default();
+        assert_eq!(dash, expected);
+        let notes = read.take_read_notices(&crate::project::ALL_PARTS);
+        let repairs: Vec<_> =
+            notes.iter().filter(|n| n.loss == Some(LossCode::ChangedRepaired) && n.english().contains("line stroke")).collect();
+        assert_eq!(repairs.len(), 1, "{notes:?}");
+        assert!(repairs[0].english().contains("1 line stroke setting(s)") && repairs[0].english().contains("Stroke test"));
+        let (clean, _) = read.saved_text(None).unwrap();
+        let mut clean = Project::from_json(&clean).unwrap();
+        assert!(clean.take_read_notices(&crate::project::ALL_PARTS).iter().all(|n| !n.english().contains("line stroke")));
+    }
+    // A dash belonging to a discarded stroke contributes only the dropped-stroke notice.
+    let mut file = serde_json::to_value(stroke_project()).unwrap();
+    let mut strokes = vec![json!({"width":2}); 16];
+    strokes.push(json!({"dash":[900,2]}));
+    file["maps"][0]["layers"][0]["line_strokes"] = json!(strokes);
+    let read = Project::from_json(&file.to_string()).unwrap();
+    assert_eq!(read.maps[0].layers[0].stroke_reads.all, rustgis_map::symbology::StrokeRepairs { dropped: 1, adjusted: 0 });
+}
+
+#[test]
+fn stroke_repair_group_files_report_loss_and_clean_input_is_quiet() {
+    use rustgis_data::loss::LossCode;
+    let file: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/stroke_repairs.rgis")).unwrap();
+    let group = json!({"format":2,"requires":["layer-group"],"groups":[{"id":1,"name":"Stroke group","children":[1]}],"layers":file["maps"][0]["layers"]});
+    let mut added = Session::new(Project::default());
+    let mark = added.notice_mark();
+    crate::cmd::layer::add_layer_text(&mut added, &group.to_string()).unwrap();
+    let notes = added.notices_since(mark);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.loss() == Some(LossCode::DroppedOverLimit) && n.text.contains("4 line stroke(s)") && n.text.contains("Stroke test")),
+        "{notes:?}"
+    );
+    assert!(notes.iter().any(|n| n.loss() == Some(LossCode::ChangedRepaired) && n.text.contains("17 line stroke setting(s)")), "{notes:?}");
+    let clean = json!({"format":2,"requires":["layer-group"],"groups":added.map().groups,"layers":added.map().layers});
+    let mut next = Session::new(Project::default());
+    let mark = next.notice_mark();
+    crate::cmd::layer::add_layer_text(&mut next, &clean.to_string()).unwrap();
+    assert!(next.notices_since(mark).iter().all(|n| !n.text.contains("line stroke")));
+}
+
+#[test]
+fn stroke_repair_counts_ignore_a_replaced_class_stack() {
+    let renderer = json!({"Unique":{"field":"kind","classes":[],
+        "other":rustgis_map::Symbol::default_for(rustgis_data::GeometryType::Polyline,0),
+        "ramp":rustgis_map::Ramp::default(),"class_strokes":{"A":[{"dash":[900,2]}]}}});
+    let raw = renderer.to_string();
+    let first = r#""class_strokes":{"A":[{"dash":[900,2]}]}"#;
+    assert!(raw.contains(first));
+    let raw = raw.replacen(first, r#""class_strokes":{"A":[{"dash":[900,2]}],"A":[{"dash":[4,2]}]}"#, 1);
+    let (read, repairs) = rustgis_map::symbology::counted_stroke_repairs(|| serde_json::from_str::<rustgis_map::Renderer>(&raw));
+    read.unwrap();
+    assert_eq!(repairs, rustgis_map::symbology::StrokeRepairs::default());
+}

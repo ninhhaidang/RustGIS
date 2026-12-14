@@ -8157,6 +8157,7 @@ fn a_kept_class_order_requires_a_reader_that_keeps_it() {
         renderer: s.map().layer_by_name("Countries").unwrap().renderer.clone(),
         labels: s.map().layer_by_name("Countries").unwrap().labels.clone(),
         transparency: 0.0,
+        stroke_repairs: Default::default(),
         levels_unread: 0,
     };
     s.run("layer.orderClasses", &json!({"layer": "Countries", "by": "name"})).unwrap();

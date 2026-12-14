@@ -5534,10 +5534,49 @@ fn take_cjk_scan_summary_for_session() -> Option<rustgis_render::fonts::CjkRootS
     rustgis_render::fonts::take_cjk_scan_summary()
 }
 
-/// The notice for the layers and saved styles read with fill or outline levels other than saved
-/// (`levels_unread`), naming them; `None` when none was. Said where they are kept: what a read
-/// leaves out says nothing of its levels.
-pub(crate) fn levels_unread_notice<'a>(
+/// Coded repairs of the layers and styles retained by a read. Dropped strokes and changed
+/// settings have separate counts; unrelated layers and styles contribute nothing.
+pub(crate) fn style_read_notices<'a>(
+    layers: impl IntoIterator<Item = &'a rustgis_map::Layer>,
+    styles: impl IntoIterator<Item = &'a project::StyleItem>,
+) -> Vec<(rustgis_data::loss::LossCode, notice_text::NoticeText)> {
+    use notice_text::NoticeText;
+    use rustgis_data::loss::LossCode;
+    let layers: Vec<_> = layers.into_iter().collect();
+    let styles: Vec<_> = styles.into_iter().collect();
+    let mut notices: Vec<_> = levels_unread_notice(layers.iter().copied(), styles.iter().copied()).into_iter().collect();
+    for (dropped, code, message) in [
+        (true, LossCode::DroppedOverLimit, "{n} line stroke(s) past the limit of {limit} in {names} dropped while reading"),
+        (false, LossCode::ChangedRepaired, "{n} line stroke setting(s) in {names} brought into range while reading"),
+    ] {
+        let read = layers.iter().map(|l| (&l.name, l.stroke_reads.all)).chain(styles.iter().map(|s| (&s.name, s.stroke_repairs)));
+        let (mut n, mut names) = (0usize, Vec::new());
+        for (name, repairs) in read {
+            let count = if dropped { repairs.dropped } else { repairs.adjusted };
+            if count > 0 {
+                n = n.saturating_add(count);
+                names.push(format!("'{}'", project::short_name(name)).into());
+            }
+        }
+        if n > 0 {
+            notices.push((
+                code,
+                NoticeText::format(
+                    message,
+                    [
+                        ("n", n.to_string().into()),
+                        ("names", NoticeText::list_capped(names)),
+                        ("limit", rustgis_map::symbology::MAX_STROKES.to_string().into()),
+                    ],
+                ),
+            ));
+        }
+    }
+    notices
+}
+
+/// Fill or outline levels read otherwise, named only for the items the read retains.
+fn levels_unread_notice<'a>(
     layers: impl IntoIterator<Item = &'a rustgis_map::Layer>,
     styles: impl IntoIterator<Item = &'a project::StyleItem>,
 ) -> Option<(rustgis_data::loss::LossCode, notice_text::NoticeText)> {

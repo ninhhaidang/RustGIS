@@ -109,7 +109,7 @@ pub fn commands() -> Vec<C> {
             let name = given.map(String::from).unwrap_or_else(|| l.name.clone());
             let (renderer, left_out) = super::layer::renderer_with_fills(l);
             let layer = l.name.clone();
-            let item = StyleItem { name, geometry: l.geometry_type(), renderer, labels: l.labels.clone(), transparency: l.transparency, levels_unread: 0 };
+            let item = StyleItem { name, geometry: l.geometry_type(), renderer, labels: l.labels.clone(), transparency: l.transparency, stroke_repairs: Default::default(), levels_unread: 0 };
             let (name, cut) = add_style(s, item);
             if cut {
                 s.notify(format!("New Style: the style takes the first {MAX_STYLE_NAME} characters of the layer's name"), false);
@@ -601,19 +601,19 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             for notice in crate::project::picture_notices(&m.layers, []) {
                 s.notify_text(notice, false);
             }
-            if let Some((code, text)) = crate::levels_unread_notice(&m.layers, []) {
+            for (code, text) in crate::style_read_notices(&m.layers, []) {
                 s.notify_loss(code, text);
             }
-            m.layers.iter_mut().for_each(|l| l.levels_unread = rustgis_map::LevelsUnread::default());
+            m.layers.iter_mut().for_each(rustgis_map::Layer::clear_read_counts);
             let named = crate::received::hold(m.addresses_mut(), reach);
             (vec![m], named)
         }
         Err(_) => match Project::from_import_maps_json_within(&text, dir.as_deref(), MAX_IMPORTED_MAPS, reach, defer_databases) {
             Ok((mut project, named)) => {
                 // Only its first maps are imported: the levels read elsewhere in it go unsaid.
-                project.styles.iter_mut().for_each(|s| s.levels_unread = 0);
+                project.styles.iter_mut().for_each(crate::project::StyleItem::clear_read_counts);
                 let left = project.maps.iter_mut().skip(MAX_IMPORTED_MAPS).chain(project.offline_areas.iter_mut().map(|a| &mut a.data));
-                left.flat_map(|m| m.layers.iter_mut()).for_each(|l| l.levels_unread = rustgis_map::LevelsUnread::default());
+                left.flat_map(|m| m.layers.iter_mut()).for_each(rustgis_map::Layer::clear_read_counts);
                 let parts = [crate::project::ReadPart::Labels, crate::project::ReadPart::Diagrams, crate::project::ReadPart::Maps];
                 for notice in project.take_read_notices(&parts) {
                     s.say_read(notice);
@@ -761,10 +761,10 @@ fn add_file_styles(s: &mut Session, what: &str, items: Vec<StyleItem>) -> usize 
     }
     // The levels read otherwise of the styles added, not of those left out or replaced; said once.
     let added = |t: &StyleItem| names.contains(&t.name.to_ascii_lowercase());
-    if let Some((code, text)) = crate::levels_unread_notice([], s.project.styles.iter().filter(|t| added(t))) {
+    for (code, text) in crate::style_read_notices([], s.project.styles.iter().filter(|t| added(t))) {
         s.notify_loss(code, text);
     }
-    s.project.styles.iter_mut().filter(|t| added(t)).for_each(|t| t.levels_unread = 0);
+    s.project.styles.iter_mut().filter(|t| added(t)).for_each(crate::project::StyleItem::clear_read_counts);
     names.len()
 }
 
@@ -818,6 +818,7 @@ fn import_styles(s: &mut Session, p: &Value) -> CmdResult {
             transparency: l.transparency,
             // A style keeps the layer's renderer: its levels, not the layer's own fills' or outlines'.
             levels_unread: l.levels_unread.in_renderer,
+            stroke_repairs: l.stroke_reads.renderer,
         })
         .collect();
     if items.is_empty() {

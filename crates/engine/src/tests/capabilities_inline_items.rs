@@ -48,6 +48,7 @@ fn style_of(layer: &Layer) -> StyleItem {
         renderer: layer.renderer.clone(),
         labels: layer.labels.clone(),
         transparency: layer.transparency,
+        stroke_repairs: Default::default(),
         levels_unread: 0,
     }
 }

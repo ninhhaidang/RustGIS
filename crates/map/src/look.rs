@@ -115,6 +115,7 @@ fn bare(layer: &Layer) -> Layer {
         geometry_kinds: _,
         geometry_rev,
         levels_unread: _,
+        stroke_reads: _,
     } = layer;
     let crate::design::Design { domains, subtypes, rules, contingent, archive, templates } = design;
     let mut kept = Layer {
@@ -202,6 +203,7 @@ fn bare(layer: &Layer) -> Layer {
         geometry_kinds: Default::default(),
         geometry_rev: *geometry_rev,
         levels_unread: crate::LevelsUnread::default(),
+        stroke_reads: Default::default(),
     };
     kept.dataset.features = Default::default();
     kept.clear_cache();
@@ -312,6 +314,7 @@ impl LayerLook {
             geometry_kinds: _,
             geometry_rev,
             levels_unread: _,
+            stroke_reads: _,
         } = &self.layer;
         let drawn = *id == layer.id
             && *name == layer.name

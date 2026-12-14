@@ -1228,6 +1228,7 @@ fn symbol_by(s: &mut Session, p: &Value) -> CmdResult {
 
 /// `layer.lineStrokes`: sets a line layer's stacked strokes, or one class's own.
 fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
+    let mut adjusted = 0usize;
     let class = class_ref(p)?;
     let list = p.get("strokes").and_then(Value::as_array).ok_or("strokes is a list of strokes ([] for the single stroke)")?;
     if list.len() > MAX_STROKES {
@@ -1304,7 +1305,7 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
             )
         };
         // A pattern out of range is an error here, so a script learns of it; a project file's is
-        // brought into range instead (`de_dash`), so a hand-edited file still opens.
+        // repaired with a loss notice (`de_stroke_dash`), so a hand-edited file still opens.
         let dash = match o.get("dash") {
             None | Some(Value::Null) => None,
             Some(Value::Array(a)) => {
@@ -1346,7 +1347,9 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
         if let Some(m) = m {
             st.markers = Some(line_markers(m, Some(&mut new)).map_err(|e| format!("stroke {}: markers: {e}", i + 1))?);
         }
-        *st = st.clamped();
+        let (kept, changed) = st.clamped_counted();
+        *st = kept;
+        adjusted = adjusted.saturating_add(changed);
     }
     // Every stroke checked: their new images are kept.
     let slots = strokes.iter_mut().filter_map(|st: &mut LineStroke| match st.markers.as_mut().map(|m| &mut m.mark) {
@@ -1364,6 +1367,16 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
     match class {
         Some(c) => l.renderer.set_class_strokes(&c, strokes)?,
         None => l.line_strokes = strokes,
+    }
+    let name = l.name.clone();
+    if adjusted > 0 {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ChangedRepaired,
+            crate::notice_text::NoticeText::format(
+                "{layer}: {n} line stroke setting(s) brought into range",
+                [("layer", name.into()), ("n", adjusted.to_string().into())],
+            ),
+        );
     }
     if let Some(said) = crate::ignored_keys("layer.lineStrokes arrow", ignored, ARROW_KEYS) {
         s.notify(said, false);
@@ -2205,8 +2218,7 @@ fn line_markers<'a>(v: &'a Value, new: Option<&mut Vec<&'a str>>) -> Result<Line
         average_angle: num("averageAngle")?.unwrap_or(d.average_angle),
         angle: num("angle")?.unwrap_or(d.angle),
         outline,
-    }
-    .clamped())
+    })
 }
 
 pub(crate) fn s_req<'a>(p: &'a Value, k: &str) -> Result<&'a str, String> {
@@ -6551,10 +6563,10 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
         layer.name = format!("{base} ({i})");
     }
     // Named as it is added.
-    if let Some((code, text)) = crate::levels_unread_notice([&layer], []) {
+    for (code, text) in crate::style_read_notices([&layer], []) {
         s.notify_loss(code, text);
     }
-    layer.levels_unread = rustgis_map::LevelsUnread::default();
+    layer.clear_read_counts();
     let id = s.map_mut().add_layer(layer);
     settle_added(s, &[id])?;
     s.active_layer = Some(id);

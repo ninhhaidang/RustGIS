@@ -90,9 +90,9 @@ pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -
     // Named as placed (a name taken is changed), then said once.
     if let Some(m) = s.project.maps.get_mut(mi) {
         let added = |l: &Layer| placed.layers.contains(&l.id);
-        let notice = crate::levels_unread_notice(m.layers.iter().filter(|l| added(l)), []);
-        m.layers.iter_mut().filter(|l| added(l)).for_each(|l| l.levels_unread = rustgis_map::LevelsUnread::default());
-        if let Some((code, text)) = notice {
+        let notices = crate::style_read_notices(m.layers.iter().filter(|l| added(l)), []);
+        m.layers.iter_mut().filter(|l| added(l)).for_each(rustgis_map::Layer::clear_read_counts);
+        for (code, text) in notices {
             s.notify_loss(code, text);
         }
     }

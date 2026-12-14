@@ -5206,6 +5206,7 @@ mod tests {
             renderer: l.renderer.clone(),
             labels: l.labels.clone(),
             transparency: 0.0,
+            stroke_repairs: Default::default(),
             levels_unread: 0,
         };
         serde_json::to_string(&[item]).unwrap()

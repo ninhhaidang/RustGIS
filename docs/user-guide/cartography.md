@@ -508,6 +508,11 @@ start, back from its end, on from its middle), `"averageAngle"` turns a mark at 
 the line over that stretch of it (smoother on a line of many short bends), `"rotate": false`
 keeps marks upright, and `"outline"` gives markers an outline as wide as the stroke.
 
+Line stroke widths, offsets, saved dash patterns and marker settings outside their supported ranges are brought
+into range with a `changed.repaired` loss notice. Reading a project, map, layer/group or style file
+also reports excess strokes under `dropped.over-limit`; each stack keeps its first 16.
+Finite marker angles wrap to the equivalent turn without a loss notice.
+
 A stroke can also draw an arrow along the line, as flows, routes and annotations are drawn, as
 QGIS's arrow line draws it: **Draw** › **Arrow**. Its body runs from a **Start width** at its tail
 to an **End width** where it meets the head (with heads at both ends, its end width throughout).

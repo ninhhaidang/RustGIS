@@ -501,9 +501,26 @@ impl Dash {
 /// each clamped to 0 to [`MAX_DASH_STEP`] (one too large for a number, infinite, the longest);
 /// one left without length is `None`, solid (a project file is hostile input).
 pub(crate) fn de_dash<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Dash>, D::Error> {
-    let Some(v) = Option::<Vec<f32>>::deserialize(d)? else { return Ok(None) };
-    let steps: Vec<f32> = v.iter().take(MAX_DASH_STEPS).map(|x| if x.is_nan() { 0.0 } else { x.clamp(0.0, MAX_DASH_STEP) }).collect();
-    Ok(Dash::new(&steps))
+    Ok(repaired_dash(Option::<Vec<f32>>::deserialize(d)?).0)
+}
+
+/// The shared dash repair and whether the saved pattern changed, including one made solid.
+fn repaired_dash(raw: Option<Vec<f32>>) -> (Option<Dash>, bool) {
+    let Some(raw) = raw else { return (None, false) };
+    let steps: Vec<f32> = raw.iter().take(MAX_DASH_STEPS).map(|x| if x.is_nan() { 0.0 } else { x.clamp(0.0, MAX_DASH_STEP) }).collect();
+    let dash = Dash::new(&steps);
+    let changed = dash.as_ref().is_none_or(|dash| dash.steps() != raw.as_slice());
+    (dash, changed)
+}
+
+/// A stroke's dash uses the same repair as layout dashes, but retains its own loss count.
+/// The containing stroke reader discards this count if the whole stroke is dropped.
+pub(crate) fn de_stroke_dash<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Dash>, D::Error> {
+    let (dash, changed) = repaired_dash(Option::<Vec<f32>>::deserialize(d)?);
+    let mut repairs = STROKE_REPAIRS.get();
+    repairs.adjusted = repairs.adjusted.saturating_add(usize::from(changed));
+    STROKE_REPAIRS.set(repairs);
+    Ok(dash)
 }
 
 impl From<Dash> for Vec<f32> {
@@ -538,7 +555,7 @@ pub struct LineStroke {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<u8>,
     /// Dashed: the pattern along the line, in points; `None` is a solid line.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_dash")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_stroke_dash")]
     pub dash: Option<Dash>,
     /// Markers or hash marks along the line instead of the stroke: in the stroke's colour, the
     /// width their outline's (a hash mark's line's), shifted sideways by its offset. Cap, join
@@ -988,28 +1005,136 @@ impl LineStroke {
     }
 }
 
-/// Reads a layer's strokes as the command would leave them: at most [`MAX_STROKES`], each
-/// [`LineStroke::clamped`]. A project file is hostile input, and every stroke is drawn per
-/// feature per frame.
-pub fn de_strokes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LineStroke>, D::Error> {
-    let mut v: Vec<LineStroke> = Vec::deserialize(d)?;
-    v.truncate(MAX_STROKES);
-    Ok(v.into_iter().map(LineStroke::clamped).collect())
+/// Counts stroke settings repaired and strokes dropped while reading hostile saved settings.
+/// Runtime metadata only: the style's saved representation is unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StrokeRepairs {
+    pub dropped: usize,
+    pub adjusted: usize,
 }
 
-/// Reads a renderer's per-class strokes as [`de_strokes`] reads a layer's: each class's at most
-/// [`MAX_STROKES`], each [`LineStroke::clamped`]. A class left with none is dropped.
+impl StrokeRepairs {
+    fn add(&mut self, other: Self) {
+        self.dropped = self.dropped.saturating_add(other.dropped);
+        self.adjusted = self.adjusted.saturating_add(other.adjusted);
+    }
+}
+
+thread_local! {
+    static STROKE_REPAIRS: std::cell::Cell<StrokeRepairs> = const { std::cell::Cell::new(StrokeRepairs { dropped: 0, adjusted: 0 }) };
+}
+
+/// Counts one reader's repairs separately, restoring its caller's counter even on failure.
+pub fn counted_stroke_repairs<T>(read: impl FnOnce() -> T) -> (T, StrokeRepairs) {
+    struct Restore(StrokeRepairs);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STROKE_REPAIRS.set(self.0);
+        }
+    }
+    let restore = Restore(STROKE_REPAIRS.take());
+    let out = read();
+    let repairs = STROKE_REPAIRS.get();
+    drop(restore);
+    (out, repairs)
+}
+
+/// A renderer's repairs also counted for its containing layer.
+pub(crate) fn counted_stroke_repairs_within<T>(read: impl FnOnce() -> T) -> (T, StrokeRepairs) {
+    let (out, repairs) = counted_stroke_repairs(read);
+    let mut all = STROKE_REPAIRS.get();
+    all.add(repairs);
+    STROKE_REPAIRS.set(all);
+    (out, repairs)
+}
+
+impl LineStroke {
+    /// The safe stroke and the count of lossy numeric repairs. Finite angles wrap to an
+    /// equivalent turn, so only a non-finite angle counts as repaired.
+    pub fn clamped_counted(self) -> (Self, usize) {
+        let kept = self.clamped();
+        let mut n = usize::from(self.width != kept.width) + usize::from(self.offset != kept.offset);
+        if let (Some(a), Some(b)) = (self.markers, kept.markers) {
+            n += usize::from(a.size != b.size)
+                + usize::from(a.interval != b.interval)
+                + usize::from(a.offset_along != b.offset_along)
+                + usize::from(a.average_angle != b.average_angle)
+                + usize::from(!a.angle.is_finite());
+        }
+        (kept, n)
+    }
+}
+
+struct ReadStroke(LineStroke, StrokeRepairs);
+
+impl<'de> Deserialize<'de> for ReadStroke {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (stroke, repairs) = counted_stroke_repairs(|| LineStroke::deserialize(d));
+        Ok(Self(stroke?, repairs))
+    }
+}
+
+/// Reads a stack in pieces: retain at most MAX_STROKES and count repairs only in those kept.
+/// Cancel is checked between strokes; one stroke's JSON is parsed before the next check.
+fn read_strokes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LineStroke>, D::Error> {
+    struct Strokes;
+    impl<'de> serde::de::Visitor<'de> for Strokes {
+        type Value = Vec<LineStroke>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of line strokes")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            rustgis_data::progress::check().map_err(<A::Error as serde::de::Error>::custom)?;
+            let mut kept = Vec::new();
+            let mut repairs = StrokeRepairs::default();
+            while let Some(ReadStroke(stroke, mut own)) = seq.next_element()? {
+                rustgis_data::progress::check().map_err(<A::Error as serde::de::Error>::custom)?;
+                if kept.len() == MAX_STROKES {
+                    repairs.dropped = repairs.dropped.saturating_add(1);
+                    continue;
+                }
+                let (stroke, changed) = stroke.clamped_counted();
+                own.adjusted = own.adjusted.saturating_add(changed);
+                repairs.add(own);
+                kept.push(stroke);
+            }
+            let mut all = STROKE_REPAIRS.get();
+            all.add(repairs);
+            STROKE_REPAIRS.set(all);
+            Ok(kept)
+        }
+    }
+    d.deserialize_seq(Strokes)
+}
+
+/// Reads a layer's strokes as the command would leave them, retaining bounded repair counts.
+pub fn de_strokes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LineStroke>, D::Error> {
+    read_strokes(d)
+}
+
+struct ReadStack(Vec<LineStroke>, StrokeRepairs);
+
+impl<'de> Deserialize<'de> for ReadStack {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (strokes, repairs) = counted_stroke_repairs(|| read_strokes(d));
+        Ok(Self(strokes?, repairs))
+    }
+}
+
+/// Each class's retained stack and repairs; a duplicate class keeps only its last stack's count.
 pub fn de_class_strokes<'de, D, K>(d: D) -> Result<BTreeMap<K, Vec<LineStroke>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     K: Deserialize<'de> + Ord,
 {
-    let m: BTreeMap<K, Vec<LineStroke>> = BTreeMap::deserialize(d)?;
+    let m: BTreeMap<K, ReadStack> = BTreeMap::deserialize(d)?;
     Ok(m.into_iter()
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(k, mut v)| {
-            v.truncate(MAX_STROKES);
-            (k, v.into_iter().map(LineStroke::clamped).collect())
+        .filter(|(_, stack)| !stack.0.is_empty())
+        .map(|(key, ReadStack(strokes, repairs))| {
+            let mut all = STROKE_REPAIRS.get();
+            all.add(repairs);
+            STROKE_REPAIRS.set(all);
+            (key, strokes)
         })
         .collect())
 }

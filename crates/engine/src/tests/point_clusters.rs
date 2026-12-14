@@ -220,6 +220,7 @@ fn classes_switched_off_read_back_and_are_required() {
         renderer,
         labels,
         transparency: 0.0,
+        stroke_repairs: Default::default(),
         levels_unread: 0,
     };
     fixture.styles.push(style);
