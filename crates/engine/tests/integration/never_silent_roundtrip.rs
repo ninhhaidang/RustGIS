@@ -56,6 +56,14 @@ const QUIET: &[(&str, &str, &str)] = &[
     ("csv", "had no usable coordinates", "the reader says which rows it read without geometry; none are lost"),
     ("*", "read in place a view at a time", "how the layer is held, not what it holds"),
     ("*", "placed at 0,0", "a point at 0,0 may be a missing coordinate: a warning, the point kept"),
+    // Fields named x and y, and a row without a position, so a reader guessing the columns may
+    // take the attributes: a plain note for adding the file back by hand; the trip reads the
+    // exported longitude and latitude, and loses nothing.
+    (
+        "csv",
+        "lack a usable longitude/latitude position; adding the file back may read columns",
+        "a warning about which columns to pick, not a loss",
+    ),
     ("csv", "with an apostrophe for spreadsheet protection", "what the file holds for a spreadsheet; the reader takes the apostrophe off"),
 ];
 
