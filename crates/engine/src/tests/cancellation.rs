@@ -178,6 +178,8 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("report.export", json!({"path": out("report.pdf"), "dpi": 36})),
         ("source.publish", json!({"layer": "towns"})),
         ("offline.package", json!({"path": out("crew.rgisfield")})),
+        ("project.save", json!({"path": out("saved.rgis")})),
+        ("project.saveAs", json!({"path": out("saved-as.rgis")})),
     ];
     // Background exports that aren't run here, and why.
     let exempt = [
@@ -958,10 +960,11 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
         }
         // Retry directly on the cancelled session before doing anything that could reset it.
         // Then exercise Undo/Redo: an added step restores the pre-command map. A publication's
-        // sync record follows its external file and deliberately isn't undone (publish.rs).
+        // sync record follows its external file and deliberately isn't undone (publish.rs), and
+        // Save As names the project after its file, as a save, not an edit.
         let completed = contents(&s.project);
         let added_step = s.undo_depth() > depth;
-        if completed != before && command != "source.publish" {
+        if completed != before && !matches!(command, "source.publish" | "project.saveAs") {
             assert!(added_step, "{what}: changed the project without an undo step");
         }
         assert!(s.undo(), "{what}: lost Undo");

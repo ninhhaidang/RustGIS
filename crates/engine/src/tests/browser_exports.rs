@@ -13,8 +13,18 @@ use serde_json::{Value, json};
 use super::write_notices::Files;
 use crate::{CmdResult, OffTheWindow, Project, Session};
 
+/// Exports whose download is tested with the project it saves rather than as a layer's export:
+/// a project's save downloads with its own notices (`a_browser_project_save_downloads_the_project`)
+/// and is held to the limit with the other file commands
+/// (`a_browser_file_command_over_the_limit_is_stopped_as_it_is_made`).
+const TESTED_AS_FILE_COMMANDS: &[&str] = &["project.save", "project.saveAs"];
+
+/// The declared background exports these tests list.
 fn declared_exports() -> impl Iterator<Item = &'static str> {
-    crate::cmd::all().into_iter().filter_map(|spec| matches!(spec.off_the_window, OffTheWindow::Export { .. }).then_some(spec.id))
+    crate::cmd::all()
+        .into_iter()
+        .filter_map(|spec| matches!(spec.off_the_window, OffTheWindow::Export { .. }).then_some(spec.id))
+        .filter(|id| !TESTED_AS_FILE_COMMANDS.contains(id))
 }
 
 /// A point layer, a standalone table and a raster, a layout and a report. A field name longer

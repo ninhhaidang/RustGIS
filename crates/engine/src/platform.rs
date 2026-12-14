@@ -24,6 +24,20 @@ impl crate::Session {
         SaveSnapshot { project: self.file_identity, state: self.state(), unsaved_marks: self.unsaved_marks }
     }
 
+    /// Gives the name a save wrote (`name`, in place of `was`) to the project as it was written,
+    /// where Undo or Redo holds it: an edit made while the file was written kept that state with
+    /// the name it had, and returning to the saved state returns to what the file holds.
+    pub(crate) fn name_saved_snapshot(&mut self, snapshot: &SaveSnapshot, was: &str, name: &str) {
+        if self.file_identity != snapshot.project {
+            return;
+        }
+        for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if step.4 == snapshot.state && step.0.name == was {
+                step.0.name = name.to_string();
+            }
+        }
+    }
+
     /// Records a completed write if it belongs to the open project. Newer edits stay dirty,
     /// and Undo can return to the snapshot that was written. A change outside undo made while
     /// the file was written (such as an offline area added) isn't in it: the project stays

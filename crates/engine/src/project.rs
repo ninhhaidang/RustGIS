@@ -354,12 +354,19 @@ pub(crate) fn json_within<T: Serialize + ?Sized>(value: &T, max: u64) -> Result<
         buf: Vec<u8>,
         max: usize,
         over: bool,
+        /// Where Cancel was last looked at.
+        checked: usize,
     }
     impl std::io::Write for Capped {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
             if self.buf.len().saturating_add(b.len()) > self.max {
                 self.over = true;
                 return Err(std::io::Error::other("past the limit"));
+            }
+            // A save made off the window stops on Cancel between pieces of its text.
+            if self.buf.len().saturating_sub(self.checked) >= 8 << 20 {
+                self.checked = self.buf.len();
+                rustgis_data::progress::check().map_err(std::io::Error::other)?;
             }
             // A machine short of memory gets an error, not an abort.
             self.buf.try_reserve(b.len()).map_err(|_| std::io::Error::other("out of memory"))?;
@@ -370,7 +377,7 @@ pub(crate) fn json_within<T: Serialize + ?Sized>(value: &T, max: u64) -> Result<
             Ok(())
         }
     }
-    let mut w = Capped { buf: Vec::new(), max: usize::try_from(max).unwrap_or(usize::MAX), over: false };
+    let mut w = Capped { buf: Vec::new(), max: usize::try_from(max).unwrap_or(usize::MAX), over: false, checked: 0 };
     match serde_json::to_writer(&mut w, value) {
         Ok(()) => String::from_utf8(w.buf).map(Some).map_err(|e| e.to_string()),
         Err(_) if w.over => Ok(None),
@@ -2225,8 +2232,11 @@ impl Project {
         let mut hash = rustgis_data::provenance::FileHash::default();
         let (staged, ()) = rustgis_data::io::stage_streamed(path, |out| {
             let mut out = hash.track(out);
+            // Counted as it is written, and stopped by Cancel, a megabyte at a time.
+            rustgis_data::progress::begin(text.len());
             for bytes in text.as_bytes().chunks(1 << 20) {
                 out.write_all(bytes)?;
+                rustgis_data::progress::step(bytes.len()).map_err(std::io::Error::other)?;
             }
             Ok::<(), std::io::Error>(())
         })

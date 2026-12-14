@@ -4828,7 +4828,17 @@ mod tests {
         std::fs::create_dir_all(&second).unwrap();
         let mut app = RustGisApp::with_sample();
         app.reads_off_frame = true;
-        app.run("project.saveAs", json!({"path": first.join("p.rgis").to_string_lossy()})).unwrap();
+        // Save As writes on a thread of its own too: the project is moved once it lands.
+        let save_as = |app: &mut RustGisApp, path: std::path::PathBuf| {
+            app.run("project.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while crate::exportjob::land(app) {
+                assert!(std::time::Instant::now() < end, "the save never finished");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the save's thread to finish
+            }
+            assert_eq!(app.session.path.as_deref(), Some(path.as_path()));
+        };
+        save_as(&mut app, first.join("p.rgis"));
         let layers = app.session.map().layers.len();
         app.run("raster.rasterize", json!({"layer": "Countries", "field": "name", "cellSize": 5, "path": "burned.tif"})).unwrap();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -4836,7 +4846,7 @@ mod tests {
             assert!(std::time::Instant::now() < end, "the run never finished");
             std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the worker to fill its slot
         }
-        app.run("project.saveAs", json!({"path": second.join("p.rgis").to_string_lossy()})).unwrap();
+        save_as(&mut app, second.join("p.rgis"));
         assert!(!land_job(&mut app));
         assert!(app.workflow.error.is_none(), "{:?}", app.workflow.error);
         assert_eq!(app.session.map().layers.len(), layers + 1);

@@ -16,6 +16,7 @@ use crate::theme::Tokens;
 /// An export under way: what it is called, its Cancel and progress, and what it wrote once done.
 pub struct ExportJob {
     started: exports::Started,
+    command: &'static str,
     name: &'static str,
     control: Arc<Control>,
     /// What it wrote (or why it failed), and the watched file it wrote into as looked at on its
@@ -31,6 +32,11 @@ pub struct ExportJob {
 struct TableStep {
     params: Value,
     active: Option<(String, bool)>,
+}
+
+/// Whether Save or Save As is writing the project on its thread.
+pub(crate) fn saving(app: &RustGisApp) -> bool {
+    app.export_job.as_ref().is_some_and(|job| matches!(job.command, "project.save" | "project.saveAs"))
 }
 
 /// The watched file the export under way writes into: what scans see there meanwhile is the
@@ -53,13 +59,29 @@ pub fn idle(app: &RustGisApp) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a save while an export or another save runs (one at a time). A read or table edit
+/// still to land doesn't hold it: a save writes the project as it is now, and what lands after
+/// is a change not saved yet.
+fn save_idle(app: &RustGisApp) -> Result<(), String> {
+    match &app.export_job {
+        Some(job) => {
+            Err(crate::i18n::fmt("{tool} is still running: wait for it, or cancel it, then save.", &[("tool", tl_raw!(job.name))]))
+        }
+        None => Ok(()),
+    }
+}
+
 /// Starts `command` ([`exports::runs_in_background`]) with `p` on a thread of its own. One at a
 /// time: a second is refused while the first runs.
 pub fn start(app: &mut RustGisApp, command: &'static str, p: Value) -> Result<Value, String> {
-    idle(app)?;
-    // Export Table used the synchronous recording path before it moved to this worker.
-    // Other background exports aren't recorded yet.
-    let table_step = if command == "share.exportTable" && app.ws.recording.is_some() {
+    if matches!(command, "project.save" | "project.saveAs") {
+        save_idle(app)?;
+    } else {
+        idle(app)?;
+    }
+    // Export Table and Save used the synchronous recording path before they moved to this
+    // worker. Other background exports aren't recorded yet.
+    let table_step = if matches!(command, "share.exportTable" | "project.save" | "project.saveAs") && app.ws.recording.is_some() {
         Some(TableStep { params: p.clone(), active: app.layer_acted_on(command, &p) })
     } else {
         None
@@ -91,7 +113,7 @@ pub fn start(app: &mut RustGisApp, command: &'static str, p: Value) -> Result<Va
             *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((wrote, write));
         })
         .map_err(|e| e.to_string())?;
-    app.export_job = Some(ExportJob { started, name, control, slot, writes, table_step });
+    app.export_job = Some(ExportJob { started, command, name, control, slot, writes, table_step });
     Ok(json!({"started": name}))
 }
 
@@ -101,18 +123,26 @@ pub fn land(app: &mut RustGisApp) -> bool {
     let Some(job) = &mut app.export_job else { return false };
     let done = job.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let Some((done, write)) = done else { return true };
-    let started = job.started.clone();
+    let (started, command) = (job.started.clone(), job.command);
     let table_step = job.table_step.take();
     app.export_job = None;
     // Its notices (a failure among them) are the command's; the answer was for a script, which
     // waits for its own.
-    if let Ok(answer) = exports::export_land(&mut app.session, started, done) {
+    let landed = exports::export_land(&mut app.session, started, done);
+    if let Ok(answer) = &landed {
         if let Some(step) = table_step {
-            app.record_step("share.exportTable", &step.params, step.active);
+            app.record_step(command, &step.params, step.active);
         }
         if let Some(write) = write {
-            crate::diskwatch::wrote(app, write, &answer);
+            crate::diskwatch::wrote(app, write, answer);
         }
+    }
+    if matches!(command, "project.save" | "project.saveAs") {
+        if landed.is_ok() {
+            app.note_recent_project();
+            app.note_last_project();
+        }
+        crate::saveprompt::saved_off_frame(app, landed.is_ok());
     }
     false
 }
@@ -248,6 +278,7 @@ mod tests {
             *slot.lock().unwrap() = Some((wrote, None));
             app.export_job = Some(ExportJob {
                 started,
+                command: "share.exportTable",
                 name: "Export Table",
                 control,
                 slot,
@@ -259,6 +290,37 @@ mod tests {
             assert!(app.ws.recording.as_ref().unwrap().is_empty(), "{mode}: must not record a failed completion");
             assert!(app.session.notices.iter().any(|n| n.error), "{mode}: completion must report its failure");
         }
+    }
+
+    /// A save writes the project as it is: a table edit still to land doesn't hold it, and lands
+    /// after it as a change not saved. Another save or an export running refuses it, saying so.
+    #[test]
+    fn a_save_starts_past_a_table_edit_under_way_and_waits_for_an_export() {
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.addDataText", json!({"fileName": "ranks.csv", "text": "name,score\na,1\n"})).unwrap();
+        app.reads_off_frame = true;
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p.rgis");
+        app.run("edit.setValue", json!({"table": "ranks", "row": 0, "field": "score", "value": 5})).unwrap();
+        assert_eq!(crate::readjob::under_way(&app), Some("Edit Attribute"));
+        assert_eq!(app.run("project.saveAs", json!({"path": project})).unwrap()["started"], "Save Project As");
+        let refused = app.run("project.save", Value::Null).unwrap_err();
+        assert_eq!(refused, "Save Project As is still running: wait for it, or cancel it, then save.");
+        // Quit after the save: the edit still to land isn't in the file, so it asks again.
+        app.save_prompt.after_save = Some(crate::saveprompt::Discard::Quit);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while land(&mut app) {
+            assert!(std::time::Instant::now() < end, "the save never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the save's thread publishes to the frame's polled slot
+        }
+        assert!(crate::readjob::under_way(&app).is_some(), "the edit lands only when the frame takes it");
+        assert!(app.save_prompt.asking.is_some() && !app.quit_requested, "it asks rather than quitting without the edit");
+        while crate::readjob::land(&mut app) {
+            assert!(std::time::Instant::now() < end, "the edit never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the edit's thread publishes to the frame's polled slot
+        }
+        assert_eq!(app.session.path.as_deref(), Some(project.as_path()));
+        assert!(app.session.dirty(), "the edit landed after the save started isn't saved");
     }
 
     #[test]

@@ -4978,6 +4978,16 @@ impl RustGisApp {
             if id == "project.open" {
                 return readjob::run(self, "project.open", params);
             }
+            // Saving writes the whole project, up to a gigabyte, on a thread of its own, with
+            // progress and Cancel; the project is marked saved as it was when Save was asked.
+            if matches!(id, "project.save" | "project.saveAs") && self.services.download.is_none() {
+                let command = match id {
+                    "project.save" => "project.save",
+                    _ => "project.saveAs",
+                };
+                let mark = self.session.notice_mark();
+                return exportjob::start(self, command, params).inspect_err(|e| self.command_failed(id, e, mark));
+            }
             // Publishing hashes, reads and writes the whole file: on a thread of its own, with
             // progress and Cancel, as an export is.
             if id == "source.publish" {
