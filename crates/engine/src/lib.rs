@@ -2550,7 +2550,11 @@ impl Session {
             self.merge = merge;
             return self.invoke(op, policy::Txn::Own);
         }
-        let Some(&spec) = self.registry.get(id) else { return Err(format!("unknown command '{}'", project_log::log_identifier(id))) };
+        let Some(&spec) = self.registry.get(id) else {
+            return Err(
+                rustgis_data::error::ErrorCode::UnknownCommand.message(format!("unknown command '{}'", project_log::log_identifier(id)))
+            );
+        };
         // A command of an extension that is off says so before anything else about it (before
         // its parameters are read or a layer is made active for its conditions).
         if let Some(why) = self.extensions.blocks(id) {
@@ -2568,7 +2572,7 @@ impl Session {
         self.reclaim_rooms();
         let (blocked, named, table) = self.conditions(&spec, params);
         if let Some(why) = blocked {
-            return Err(format!("{}: {why}", spec.label));
+            return Err(self.condition_error(&spec, params, why));
         }
         let (mutates, label) = (spec.mutates, spec.label);
         let target = if id == "edit.addPoint" { cmd::edit::point_target(self, params)? } else { named.or(active) };
@@ -2628,6 +2632,28 @@ impl Session {
     pub fn why_blocked(&mut self, id: &str, params: &Value) -> Option<&'static str> {
         let spec = *self.registry.get(id)?;
         self.conditions(&spec, params).0
+    }
+
+    /// Preserve a named-layer failure when conditions refuse the command, before attaching
+    /// the command label. Table selectors keep their own semantics; only the shared absence
+    /// condition is classified as no selection (a type-specific refusal can also mean wrong type).
+    pub(crate) fn condition_error(&self, spec: &CommandSpec, params: &Value, why: &str) -> String {
+        let layer_params = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
+        if cmd::table_given_as_layer(self, layer_params).is_none() {
+            let first;
+            let layer_params = match layer_params.get("layer") {
+                Some(Value::Array(layers)) => {
+                    first = serde_json::json!({"layer": layers.first()});
+                    &first
+                }
+                _ => layer_params,
+            };
+            if let Some(Err(error)) = cmd::given_layer(self.map(), layer_params, "layer") {
+                return error;
+            }
+        }
+        let detail = format!("{}: {why}", spec.label);
+        if why == cmd::NO_ACTIVE_LAYER { rustgis_data::error::ErrorCode::NoActiveLayer.message(detail) } else { detail }
     }
 
     /// Command `spec`'s conditions with `params`, and the layer and table they name. Layer

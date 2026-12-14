@@ -46844,3 +46844,21 @@ fn band_math_functions_conditions_and_other_rasters() {
             .contains("2 arguments")
     );
 }
+
+#[test]
+fn ordinary_error_codes_reach_command_results() {
+    use rustgis_data::error::ErrorCode;
+    let mut session = Session::new(Project::default());
+    let unknown = session.run("not-a-command", &serde_json::json!({})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&unknown), Some(ErrorCode::UnknownCommand));
+    let absent = session.run("layer.zoomTo", &serde_json::json!({"layer": "missing layer"})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&absent), Some(ErrorCode::LayerNotFound));
+    assert!(absent.contains("missing layer"));
+    let no_selection = session.run("layer.zoomTo", &serde_json::json!({})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&no_selection), Some(ErrorCode::NoActiveLayer));
+    let missing_id = session.run("info.infographic", &serde_json::json!({"layer": "9999"})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&missing_id), Some(ErrorCode::LayerNotFound));
+    assert!(missing_id.contains("no layer with id 9999"));
+    let missing_raster = session.run("raster.reliefPreset", &serde_json::json!({"layer": 9999, "preset": "alpine"})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&missing_raster), Some(ErrorCode::LayerNotFound));
+}

@@ -541,10 +541,13 @@ pub(crate) fn take_unread_bools() -> Option<String> {
     Some(format!("Not read as true or false: {} (a true/false parameter takes true, false, yes, no, on, off, 1 or 0)", list.join(", ")))
 }
 
+/// Shared absence reported by layer conditions before command execution.
+pub(crate) const NO_ACTIVE_LAYER: &str = "select a layer in the Layers pane first";
+
 pub(crate) fn need_layer(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(_) => None,
-        None => Some("select a layer in the Layers pane first"),
+        None => Some(NO_ACTIVE_LAYER),
     }
 }
 
@@ -559,7 +562,7 @@ pub(crate) fn need_feature_layer(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if !l.is_raster() => None,
         Some(_) => Some("this works on feature layers, not rasters"),
-        None => Some("select a layer in the Layers pane first"),
+        None => Some(NO_ACTIVE_LAYER),
     }
 }
 
@@ -663,9 +666,10 @@ impl<'a> InputContext<'a> {
         let map = self.map();
         match given_layer(map, p, "layer") {
             Some(layer) => layer.map(|l| l.id),
-            None => {
-                self.active_layer.filter(|id| map.layer(*id).is_some()).ok_or_else(|| "select a layer in the Layers pane first".to_string())
-            }
+            None => self
+                .active_layer
+                .filter(|id| map.layer(*id).is_some())
+                .ok_or_else(|| rustgis_data::error::ErrorCode::NoActiveLayer.message(NO_ACTIVE_LAYER)),
         }
     }
     /// Uses the original raw selection fields, including their behavior after map activation.
@@ -678,13 +682,15 @@ impl<'a> InputContext<'a> {
 /// [`InputContext::layer_id`] reads `layer` (#3509); `None` when `key` gives neither.
 pub(crate) fn given_layer<'a>(map: &'a rustgis_map::Map, p: &Value, key: &str) -> Option<Result<&'a rustgis_map::Layer, String>> {
     Some(match p.get(key)? {
-        Value::Number(n) => {
-            n.as_u64().and_then(|n| u32::try_from(n).ok()).and_then(|id| map.layer(id)).ok_or_else(|| format!("no layer with id {n}"))
-        }
+        Value::Number(n) => n
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(|id| map.layer(id))
+            .ok_or_else(|| rustgis_data::error::ErrorCode::LayerNotFound.message(format!("no layer with id {n}"))),
         Value::String(s) => map
             .layer_by_name(s)
             .or_else(|| s.parse::<u32>().ok().and_then(|id| map.layer(id)))
-            .ok_or_else(|| format!("no layer named '{s}'")),
+            .ok_or_else(|| rustgis_data::error::ErrorCode::LayerNotFound.message(format!("no layer named '{s}'"))),
         _ => return None,
     })
 }

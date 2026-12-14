@@ -3,7 +3,7 @@
 //! ```text
 //! rustgis-cli commands                                  # list command ids and parameters
 //! rustgis-cli tools                                     # list geoprocessing tools
-//! rustgis-cli explain changed.rounded                   # what a loss code means and what to do, offline
+//! rustgis-cli explain changed.rounded                   # what an error or loss code means and what to do, offline
 //! rustgis-cli info data.geojson                         # layer summary as JSON
 //! rustgis-cli render data.geojson out.png [--basemap ocean] [--tiles URL] [--width 1600 --height 900]
 //! rustgis-cli run [--sample | --project p.rgis | --data f.geojson …] \
@@ -60,7 +60,7 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-/// `explain [CODE]`: what a loss code means and what to do about it, from the text built into
+/// `explain [CODE]`: what an error or loss code means and what to do about it, from the text built into
 /// RustGIS, so it reads offline, as a compiler explains its error codes; with no code, every code.
 fn explain(code: Option<&str>) -> Result<(), String> {
     let Some(id) = code else {
@@ -68,9 +68,19 @@ fn explain(code: Option<&str>) -> Result<(), String> {
             let spec = code.spec();
             out!("{:<28} {}", spec.id, spec.meaning);
         }
+        for code in rustgis_engine::data::error::ErrorCode::ALL {
+            let spec = code.spec();
+            out!("{:<28} {}", spec.id, spec.meaning);
+        }
         return Ok(());
     };
-    let code = LossCode::from_id(id).ok_or_else(|| format!("explain {id}: not a loss code (`rustgis-cli explain` lists them)"))?;
+    if let Some(code) = rustgis_engine::data::error::ErrorCode::from_id(id) {
+        let spec = code.spec();
+        out!("{}: error\n\n{}\n\nWhat to do: {}\n\nMore: {}", spec.id, spec.meaning, spec.action, code.doc_url());
+        return Ok(());
+    }
+    let code =
+        LossCode::from_id(id).ok_or_else(|| format!("explain {id}: not an error or loss code (`rustgis-cli explain` lists them)"))?;
     let spec = code.spec();
     out!("{}: {}\n\n{}\n\nWhat to do: {}\n\nMore: {}", spec.id, spec.kind.id(), spec.meaning, spec.action, code.doc_url());
     Ok(())
@@ -1397,7 +1407,7 @@ fn cli() -> ExitCode {
             match words.as_slice() {
                 [] => explain(None),
                 [code] => explain(Some(code)),
-                _ => Err("explain takes one loss code, or none to list them all".into()),
+                _ => Err("explain takes one error or loss code, or none to list them all".into()),
             }
         }
         "skills" => skills(&args),

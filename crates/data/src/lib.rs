@@ -18,6 +18,7 @@ pub mod diagnostics;
 pub mod dirs;
 pub mod display_marks;
 pub mod dxf;
+pub mod error;
 pub mod esripbf;
 pub mod export;
 pub mod filegdb;

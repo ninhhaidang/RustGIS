@@ -36,6 +36,7 @@ pub const PAGES: &[Page] = pages![
     "user-guide/analysis.md",
     "user-guide/expressions.md",
     "user-guide/loss-codes.md",
+    "user-guide/error-codes.md",
     "user-guide/layouts.md",
     "user-guide/sharing.md",
     "user-guide/workspace.md",
@@ -140,13 +141,29 @@ pub fn sections(text: &str) -> Vec<(&str, &str)> {
     out
 }
 
+/// A trailing explicit heading id overrides the generated site anchor. Keep the original
+/// heading line in Markdown results, but compare its title without the attribute.
+fn heading_parts(heading: &str) -> (&str, Option<&str>) {
+    let explicit = heading.trim_end().strip_suffix('}').and_then(|h| h.rsplit_once('{')).and_then(|(title, attributes)| {
+        let id = attributes.trim().strip_prefix('#')?;
+        (!id.is_empty() && !id.contains(char::is_whitespace)).then_some((title.trim_end(), id))
+    });
+    explicit.map_or((heading, None), |(title, id)| (title, Some(id)))
+}
+
 /// A section by its heading (any case, or its anchor), with its subsections and its heading
 /// line: (heading, Markdown).
 fn find_section<'a>(text: &'a str, want: &str) -> Option<(&'a str, &'a str)> {
     let hs = headings(text);
     let want_slug = slug(want);
     // An empty anchor (a heading of only symbols) matches nothing by anchor.
-    let i = hs.iter().position(|(_, h, _)| h.eq_ignore_ascii_case(want) || (!want_slug.is_empty() && slug(h) == want_slug))?;
+    let i = hs.iter().position(|(_, h, _)| {
+        let (title, anchor) = heading_parts(h);
+        h.eq_ignore_ascii_case(want)
+            || title.eq_ignore_ascii_case(want)
+            || anchor.is_some_and(|id| id.eq_ignore_ascii_case(want.trim_start_matches('#')))
+            || (!want_slug.is_empty() && slug(title) == want_slug)
+    })?;
     let &(level, heading, at) = hs.get(i)?;
     // Up to the next heading at the same level or above.
     let end = hs.iter().skip(i + 1).find(|h| h.0 <= level).map_or(text.len(), |h| h.2);
@@ -155,6 +172,9 @@ fn find_section<'a>(text: &'a str, want: &str) -> Option<(&'a str, &'a str)> {
 
 /// The anchor the site gives a heading.
 pub fn slug(heading: &str) -> String {
+    if let (_, Some(id)) = heading_parts(heading) {
+        return id.to_string();
+    }
     let mut s = String::new();
     for c in heading.trim().to_lowercase().chars() {
         if c.is_alphanumeric() || c == '_' || c == '-' {

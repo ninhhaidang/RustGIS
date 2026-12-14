@@ -883,7 +883,7 @@ fn need_lines_or_points(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if matches!(l.geometry_type(), GeometryType::Polyline | GeometryType::Point) && !l.graphics => None,
         Some(_) => Some("this works on line and point layers"),
-        None => Some("select a layer in the Layers pane first"),
+        None => Some(super::NO_ACTIVE_LAYER),
     }
 }
 
@@ -891,7 +891,7 @@ fn need_points(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if l.geometry_type() == GeometryType::Point && !l.graphics => None,
         Some(_) => Some("this works on point layers"),
-        None => Some("select a layer in the Layers pane first"),
+        None => Some(super::NO_ACTIVE_LAYER),
     }
 }
 
@@ -6469,7 +6469,7 @@ fn need_streamed(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if l.is_streamed() => None,
         Some(_) => Some("this layer's features are already in memory"),
-        None => Some("select a layer in the Layers pane first"),
+        None => Some(super::NO_ACTIVE_LAYER),
     }
 }
 
@@ -10940,7 +10940,7 @@ pub(crate) fn layer_ids(input: &impl super::InputSource, p: &Value) -> Result<Ve
         Some(_) => Ok(vec![s.layer_id(p)?]),
         None => {
             let ids = s.selected_layers();
-            if ids.is_empty() { Err("select a layer in the Layers pane first".into()) } else { Ok(ids) }
+            if ids.is_empty() { Err(rustgis_data::error::ErrorCode::NoActiveLayer.message(super::NO_ACTIVE_LAYER)) } else { Ok(ids) }
         }
     }
 }

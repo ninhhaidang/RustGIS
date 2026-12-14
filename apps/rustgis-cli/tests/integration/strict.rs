@@ -130,12 +130,20 @@ fn explain_says_what_a_code_means_and_what_to_do_offline() {
     assert!(text.contains("More: https://rustgis.app/user-guide/loss-codes/#dropped.ring"), "{text}");
     // Every code, one line each, starting with the code.
     let all = String::from_utf8_lossy(&explain(&[]).stdout).into_owned();
-    for code in ["dropped.legend", "changed.rounded", "assumed.encoding"] {
+    for code in
+        ["dropped.legend", "changed.rounded", "assumed.encoding", "error.unknown-command", "error.layer-not-found", "error.no-active-layer"]
+    {
         assert!(all.lines().any(|line| line.starts_with(code)), "{all}");
     }
+    let out = explain(&["error.layer-not-found"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(text.starts_with("error.layer-not-found: error\n\nThe requested layer is not in the current map."), "{text}");
+    assert!(text.contains("What to do: Check the layer name or id in the current map."), "{text}");
+    assert!(text.contains("More: https://rustgis.app/user-guide/error-codes/#error.layer-not-found"), "{text}");
     let unknown = explain(&["dropped.everything"]);
     assert!(!unknown.status.success());
-    assert!(String::from_utf8_lossy(&unknown.stderr).contains("not a loss code"));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("not an error or loss code"));
 }
 
 /// Previously plain notices must now stop a strict run and accept only their matching allowance.

@@ -201,6 +201,22 @@ rustgis-cli explain changed.rounded
 
 Not every loss has a code yet: losses still reported without one don't stop a strict run.
 
+### Ordinary error codes
+
+Common command failures also have [error codes](user-guide/error-codes.md). The returned
+message starts with `[CODE]` and retains the details, such as the missing layer's name.
+The Messages pane explains coded errors and links to their guide entries. The same `explain`
+command works offline:
+
+```sh
+rustgis-cli explain error.layer-not-found
+```
+
+Error codes describe failures, rather than losses in a successful result. `--allow` accepts
+only loss codes; it cannot allow an ordinary error. Errors without codes keep their existing
+messages. The first set covers unknown commands, missing layers and absent layer selections;
+file, network and tool-specific failures are not yet coded.
+
 ## Asking the AI assistant
 
 `ask` gives the [AI Assistant](user-guide/assistant.md) one request. It loads data like `run`,

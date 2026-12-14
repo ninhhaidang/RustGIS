@@ -2187,6 +2187,30 @@ fn mcp_serves_the_docs() {
 }
 
 #[test]
+fn docs_explicit_anchors_are_readable_and_searchable() {
+    for code in rustgis_engine::data::error::ErrorCode::ALL {
+        let id = code.spec().id;
+        let expected = code.doc_url();
+        let read = docs::read("user-guide/error-codes.md", Some(id)).unwrap();
+        assert_eq!(read["url"], expected);
+        assert!(read["markdown"].as_str().unwrap().contains(code.spec().meaning));
+        let search = docs::search(id, 30).unwrap();
+        let hit = search["results"].as_array().unwrap().iter().find(|hit| hit["url"] == expected).unwrap();
+        let roundtrip = docs::read(hit["page"].as_str().unwrap(), hit["section"].as_str()).unwrap();
+        assert_eq!(roundtrip, read);
+    }
+    let loss = docs::read("user-guide/loss-codes.md", Some("dropped.ring")).unwrap();
+    assert_eq!(loss["url"], "https://rustgis.app/user-guide/loss-codes/#dropped.ring");
+    let search = docs::search("dropped.ring", 30).unwrap();
+    let hit = search["results"].as_array().unwrap().iter().find(|hit| hit["url"] == loss["url"]).unwrap();
+    assert_eq!(docs::read(hit["page"].as_str().unwrap(), hit["section"].as_str()).unwrap(), loss);
+    assert_eq!(docs::slug("Visible title { #exact.id }"), "exact.id");
+    assert_eq!(docs::slug("Chaining commands"), "chaining-commands");
+    let plain = docs::read("cli.md", Some("chaining commands")).unwrap();
+    assert_eq!(plain["url"], "https://rustgis.app/cli/#chaining-commands");
+}
+
+#[test]
 fn docs_pages_and_addresses() {
     // Every page in docs/ is built in (add new pages to `docs::PAGES`).
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");

@@ -11162,7 +11162,7 @@ mod record_tests {
         app.session.run("map.new", &json!({"name": "Other"})).unwrap();
         assert!(app.session.map().layer(second).is_none());
         let e = app.session.run("raster.reliefPreset", &recorded).unwrap_err();
-        assert_eq!(e, "Relief Preset: select a raster layer in the Layers pane first", "refused, not applied elsewhere");
+        assert_eq!(e, format!("[error.layer-not-found] no layer with id {second}"), "refused, not applied elsewhere");
         // Where another raster holds that id on the other map, the step applies to it: what the
         // notice at recording warns of.
         use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
@@ -11173,7 +11173,7 @@ mod record_tests {
         if first != second {
             // A raster there, but none with that id: refused by the id.
             let e = app.session.run("raster.reliefPreset", &recorded).unwrap_err();
-            assert_eq!(e, format!("no layer with id {second}"));
+            assert_eq!(e, format!("[error.layer-not-found] no layer with id {second}"));
         }
         let mut held = first;
         while held != second {

@@ -1722,8 +1722,8 @@ mod tests {
         };
         assert_eq!(refused(json!("Roads")), "Roads: points is a point layer, and it is a polyline layer");
         assert_eq!(refused(json!("Grid")), "Grid: points is a point layer, and it is a raster layer");
-        assert_eq!(refused(json!("Nowhere")), "no layer named 'Nowhere'");
-        assert_eq!(refused(json!(99)), "no layer with id 99");
+        assert_eq!(refused(json!("Nowhere")), "[error.layer-not-found] no layer named 'Nowhere'");
+        assert_eq!(refused(json!(99)), "[error.layer-not-found] no layer with id 99");
         for other in [json!(true), json!({"layer": "Samples"})] {
             assert!(refused(other).contains("or a point layer's name or id"));
         }

@@ -398,7 +398,7 @@ impl Session {
         let (blocked, table) = self.check_conditions(spec, params);
         self.active_layer = active;
         if let Some(why) = blocked.unwrap_or(Some("unavailable")) {
-            return Err(format!("{}: {why}", spec.label));
+            return Err(self.condition_error(spec, params, why));
         }
         let target = match crate::cmd::surface::prepared_target(self.read_ahead.as_ref())? {
             Some(target) => target,
@@ -1135,7 +1135,7 @@ impl Session {
         let enabled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.enabled)(self))).unwrap_or(Some("unavailable"));
         self.active_layer = active;
         if let Some(why) = enabled {
-            return Err(format!("{}: {why}", spec.label));
+            return Err(self.condition_error(&spec, &params, why));
         }
         if let Some(error) = self.streamed_edit(spec.id, spec.mutates, spec.label, named.or(active)) {
             return Err(error);

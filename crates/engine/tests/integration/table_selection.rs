@@ -157,8 +157,9 @@ fn a_projects_only_table_refuses_a_definition_query_in_its_own_words() -> Result
     // No layer to be active: still the table's refusal, not "select a layer first".
     let e = s.run("layer.definitionQuery", &json!({"layer": "vals", "where": "v > 1"})).err().ok_or("accepted")?;
     assert!(e.contains("standalone table can't take a definition query") && e.contains("select.byAttributes"), "{e}");
-    // A name that is no table keeps the old answer.
+    // A name that is no table reports the missing named layer.
     let e = s.run("layer.definitionQuery", &json!({"layer": "nope", "where": "v > 1"})).err().ok_or("accepted")?;
-    assert!(e.contains("select a layer"), "{e}");
+    assert_eq!(rustgis_engine::data::error::ErrorCode::from_message(&e), Some(rustgis_engine::data::error::ErrorCode::LayerNotFound));
+    assert!(e.contains("no layer named 'nope'"), "{e}");
     Ok(())
 }

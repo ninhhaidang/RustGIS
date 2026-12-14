@@ -182,8 +182,22 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
         }
     });
     ui.add(egui::Label::new(crate::i18n::shaped(&record.message)).wrap().selectable(true));
-    if let Some(code) = record.loss {
-        let spec = code.spec();
+    let explanation = record
+        .loss
+        .map(|code| {
+            let spec = code.spec();
+            (spec.meaning, spec.action, code.doc_url())
+        })
+        .or_else(|| {
+            (record.severity == Severity::Error)
+                .then(|| rustgis_engine::data::error::ErrorCode::from_message(&record.message))
+                .flatten()
+                .map(|code| {
+                    let spec = code.spec();
+                    (spec.meaning, spec.action, code.doc_url())
+                })
+        });
+    if let Some((meaning, action, url)) = explanation {
         // What the code means and what to do, in a quiet inset under the message.
         egui::Frame::NONE
             .fill(t.pane_header)
@@ -192,15 +206,13 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
             .inner_margin(egui::Margin::symmetric(8, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                for (heading, text) in
-                    [(tl!("What happened"), crate::i18n::t(spec.meaning)), (tl!("What to do"), crate::i18n::t(spec.action))]
-                {
+                for (heading, text) in [(tl!("What happened"), crate::i18n::t(meaning)), (tl!("What to do"), crate::i18n::t(action))] {
                     ui.label(RichText::new(heading).small().strong().color(t.text_dim));
                     ui.add(egui::Label::new(RichText::new(text).small()).wrap());
                     ui.add_space(4.0);
                 }
-                if ui.link(RichText::new(tl!("More in the guide")).small()).on_hover_text(code.doc_url()).clicked() {
-                    *open_url = Some(code.doc_url());
+                if ui.link(RichText::new(tl!("More in the guide")).small()).on_hover_text(&url).clicked() {
+                    *open_url = Some(url);
                 }
             });
     }
