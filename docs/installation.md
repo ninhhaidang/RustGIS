@@ -390,15 +390,16 @@ with this override cannot use installed or cached script fallbacks.
 
 ## Settings, data and cache folders
 
-The desktop app and the command line keep their files in three folders:
+The desktop app and the command line keep their files in these folders:
 
 | Folder | Holds | Windows | macOS | Linux |
 | --- | --- | --- | --- | --- |
 | Settings | preferences (`prefs.json`), the crash log, AI Assistant sign-ins and skills | `%APPDATA%\RustGIS` | `~/Library/Application Support/RustGIS` | `$XDG_CONFIG_HOME/rustgis` (`~/.config/rustgis`) |
 | Data | installed plugins and what they remember (`plugins/settings/`), the GeoLibre runner, and recovery copies and the record of unsaved changes (`recovery/`; safe to delete when RustGIS is closed) | `%LOCALAPPDATA%\RustGIS` | `~/Library/Application Support/RustGIS` | `$XDG_DATA_HOME/rustgis` (`~/.local/share/rustgis`) |
 | Cache | GDAL and DuckDB conversions, downloaded fallback fonts (`fonts/`) | `%LOCALAPPDATA%\RustGIS\cache` | `~/Library/Caches/RustGIS` | `$XDG_CACHE_HOME/rustgis` (`~/.cache/rustgis`) |
+| Packages | ArcGIS packages (`.ppkx`, `.mpkx`, `.lpkx`, `.mpk`, `.lpk`) unpacked, each to a folder of its own; a saved project can point into them, so they are yours to keep, move or delete, not a cache | `%USERPROFILE%\Documents\RustGIS\Packages` | `~/Documents/RustGIS/Packages` | `RustGIS/Packages` in your documents folder: `$XDG_DOCUMENTS_DIR`, else the one `user-dirs.dirs` in `$XDG_CONFIG_HOME` (else `~/.config`) names, else `~/Documents` |
 
-Set `RUSTGIS_CONFIG_DIR`, `RUSTGIS_APP_DATA_DIR` or `RUSTGIS_CACHE_DIR` to use another folder
+Set `RUSTGIS_CONFIG_DIR`, `RUSTGIS_APP_DATA_DIR`, `RUSTGIS_CACHE_DIR` or `RUSTGIS_PACKAGES_DIR` to use another folder
 instead, for a portable install on a USB drive, for example. The folder is used as is, and RustGIS
 keeps the same files in it (`plugins/`, `geolibre/` and `recovery/` in the data folder, `gdal/`, `duckdb/`
 and `fonts/` in the cache folder). `RUSTGIS_PLUGINS_DIR`, `RUSTGIS_GDAL_CACHE` and `RUSTGIS_DUCKDB_CACHE` name

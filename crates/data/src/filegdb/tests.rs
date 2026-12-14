@@ -267,6 +267,14 @@ fn geodatabase(tables: Vec<(&'static str, (Vec<u8>, Vec<u8>))>) -> Vec<(String, 
     files
 }
 
+/// The files of a geodatabase holding one polygon feature class, `Parcels`, for tests elsewhere in
+/// the crate (an ArcGIS package's, #4159).
+pub(crate) fn one_layer_geodatabase() -> Vec<(String, Vec<u8>)> {
+    let fields = [F::Oid, F::Shape { z: false, wkt: LONLAT }, F::Text("name")];
+    let rows = vec![vec![V::Blob(polygon(&square(0.0, 0.0, 1.0))), V::Text(Some("a"))]];
+    geodatabase(vec![("Parcels", table(4, &fields, &rows))])
+}
+
 fn read_files(files: &[(String, Vec<u8>)]) -> Result<Vec<(Dataset, ReadReport)>> {
     read("test", &|name: &str| Ok(files.iter().find(|(n, _)| n == name).map(|(_, b)| b.clone())), None).map(|r| r.layers)
 }

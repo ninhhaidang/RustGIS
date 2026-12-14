@@ -24,8 +24,8 @@ hashbrown, hashlink, hayro, hayro-ccitt, hayro-cmap, hayro-font, hayro-interpret
 hayro-jpeg2000, hayro-postscript, hayro-syntax, heapless, heck, hkdf, hmac, httparse, hybrid-array,
 i_overlay, idna, idna_adapter, image, image-webp, indexmap, inout, io-enum, itoa, jobserver, js-sys,
 kurbo, laz, lazy_static, lerc-core, lerc-reader, libc, linebender_resource_handle, linux-raw-sys,
-lock_api, log, lyon, lyon_algorithms, lyon_geom, lyon_path, lyon_tessellation, md-5, md5,
-miniz_oxide, multiversion_no_op, mysql, mysql_common, named_pipe, ntapi, num, num-bigint,
+lock_api, log, lyon, lyon_algorithms, lyon_geom, lyon_path, lyon_tessellation, lzma-rust2, md-5,
+md5, miniz_oxide, multiversion_no_op, mysql, mysql_common, named_pipe, ntapi, num, num-bigint,
 num-complex, num-conv, num-integer, num-iter, num-rational, num-traits, objc2-core-foundation,
 objc2-io-kit, objc2-system-configuration, once_cell, openssl-probe, ordered-stream,
 owned_ttf_parser, parking, parking_lot, parking_lot_core, peniko, percent-encoding,
@@ -35,15 +35,15 @@ pyo3-macros-backend, quote, rand, rayon, rayon-core, regex, regex-automata, rege
 ring, robust, roxmltree, rstar, rustc-hash, rustc_version, rustix, rustls, rustls-native-certs,
 rustls-pemfile, rustls-platform-verifier, rustversion, ryu, s2, scopeguard, secrecy, secret-service,
 security-framework, security-framework-sys, semver, seq-macro, serde, serde_core, serde_derive,
-serde_ignored, serde_json, serde_repr, sha1, sha2, shlex, sif-itree, signal-hook-registry, simdutf8,
-simplecss, siphasher, smallvec, socket2, spade, spki, stable_deref_trait, subsetter, svgtypes, syn,
-sys-locale, tar, tempfile, thiserror, thiserror-impl, tiberius-macros, time, time-core, tinyvec,
-tokio-postgres, ttf-parser, typed-path, unicode-bidi, unicode-ident, unicode-normalization,
-unicode-properties, unicode-segmentation, ureq, ureq-proto, url, usvg, utf8-zero, utf8_iter, uuid,
-vcpkg, vello_common, vello_cpu, version_check, wasm-bindgen, wasm-bindgen-macro,
-wasm-bindgen-macro-support, wasm-bindgen-shared, wasmi, wasmi_collections, wasmi_core, wasmi_ir,
-wasmparser, web-sys, weezl, whoami, winauth, wkt, x509-cert, xattr, zeroize, zeroize_derive,
-zune-core, zune-jpeg
+serde_ignored, serde_json, serde_repr, sevenz-rust2, sha1, sha2, shlex, sif-itree,
+signal-hook-registry, simdutf8, simplecss, siphasher, smallvec, socket2, spade, spki,
+stable_deref_trait, subsetter, svgtypes, syn, sys-locale, tar, tempfile, thiserror, thiserror-impl,
+tiberius-macros, time, time-core, tinyvec, tokio-postgres, ttf-parser, typed-path, unicode-bidi,
+unicode-ident, unicode-normalization, unicode-properties, unicode-segmentation, ureq, ureq-proto,
+url, usvg, utf8-zero, utf8_iter, uuid, vcpkg, vello_common, vello_cpu, version_check, wasm-bindgen,
+wasm-bindgen-macro, wasm-bindgen-macro-support, wasm-bindgen-shared, wasmi, wasmi_collections,
+wasmi_core, wasmi_ir, wasmparser, web-sys, weezl, whoami, winauth, wkt, x509-cert, xattr, zeroize,
+zeroize_derive, zune-core, zune-jpeg
 ====================================================================================================
 
                                  Apache License

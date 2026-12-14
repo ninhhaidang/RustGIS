@@ -44,6 +44,8 @@ pub mod ogc;
 pub mod open_guard;
 pub mod osm;
 pub mod overlay;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod package;
 pub mod photo;
 pub mod png;
 #[cfg(not(target_arch = "wasm32"))]
