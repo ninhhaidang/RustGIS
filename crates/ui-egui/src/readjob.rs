@@ -34,7 +34,7 @@ pub struct Reads {
     /// set once it opens, as the start sets it, and dropped without a word if it doesn't.
     start_view: Vec<(String, Value)>,
     #[cfg(test)]
-    fail_spawn: bool,
+    pub(crate) fail_spawn: bool,
 }
 
 impl Reads {
@@ -153,6 +153,7 @@ enum Completion {
     Arrived(crate::Slot<Landed>),
     ShapeConversion(Option<u64>),
     WorkflowSimilar(u64),
+    WorkflowSight(u64),
     ImageGrid(u64),
     InfoChart(u64),
 }
@@ -165,6 +166,7 @@ impl Completion {
             }
             Self::ShapeConversion(request) => crate::shapeconvert::landed(app, request, result),
             Self::WorkflowSimilar(request) => crate::analysispane::similar_ran(app, request, result),
+            Self::WorkflowSight(request) => crate::analysispane::sight_ran(app, request, result),
             Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
             Self::ImageGrid(request) => crate::annotation::landed(app, request, result),
         }
@@ -220,6 +222,11 @@ pub(crate) fn run_shape_conversion(app: &mut RustGisApp, p: Value) -> Result<Val
 /// Gives the final ranking to the pane request that asked for it, rather than its queue receipt.
 pub(crate) fn run_workflow_similar(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
     run_presented(app, "data.similar", p, Some(Completion::WorkflowSimilar(request)), None, None)
+}
+
+/// Gives a line of sight to the pane request that asked for it.
+pub(crate) fn run_workflow_sight(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
+    run_presented(app, "analysis.lineOfSight", p, Some(Completion::WorkflowSight(request)), None, None)
 }
 
 pub(crate) fn run_info_chart(app: &mut RustGisApp, p: Value, request: Option<u64>) -> Result<Value, String> {
@@ -303,6 +310,7 @@ fn run_presented(
                 | "raster.spectral"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
+                | "analysis.lineOfSight"
                 | "style.importQgis"
         )
         || (matches!(command, "edit.convertField" | "edit.addField") && p.get("table").is_none_or(Value::is_null)))

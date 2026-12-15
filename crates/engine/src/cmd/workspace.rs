@@ -198,7 +198,7 @@ pub fn commands() -> Vec<C> {
         // Profiles.
         C::new("profile.create", "Create Profile", "View › Profile Viewing", |s, p| {
             let pts = points(p)?;
-            profile(s, p, &pts)
+            profile(s, p, &pts, "Create Profile")
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .params(r#"{"layer": elevation raster name|id, "points": [[lon, lat], …], "samples"?: number}"#),
@@ -216,7 +216,7 @@ pub fn commands() -> Vec<C> {
             while t < 1e4 && e.contains(Coord::new(a.x + dx * t * 1.1, a.y + dy * t * 1.1)) {
                 t *= 1.1;
             }
-            profile(s, p, &[a, Coord::new(a.x + dx * t, a.y + dy * t)])
+            profile(s, p, &[a, Coord::new(a.x + dx * t, a.y + dy * t)], "Auto-complete Profile")
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .params(r#"{"layer": elevation raster name|id, "samples"?: number (default 200), "points": [[lon, lat], [lon, lat]] (a start and a direction)}"#),
@@ -232,7 +232,7 @@ pub fn commands() -> Vec<C> {
             let len = (dx * dx + dy * dy).sqrt().max(1e-12);
             let half_deg = f(p, "width").unwrap_or(2000.0).clamp(1.0, 1e6) / 2.0 / 111_320.0;
             let (nx, ny) = (-dy / len * half_deg / k, dx / len * half_deg);
-            profile(s, p, &[Coord::new(mid.x - nx, mid.y - ny), Coord::new(mid.x + nx, mid.y + ny)])
+            profile(s, p, &[Coord::new(mid.x - nx, mid.y - ny), Coord::new(mid.x + nx, mid.y + ny)], "Cross Section")
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .params(
@@ -241,7 +241,7 @@ pub fn commands() -> Vec<C> {
         C::new("profile.alongLine", "Profile Along a Line", "View › Profile Viewing", |s, p| {
             let (lines, _) = selected_lines(s, p, false)?;
             let first = lines.into_iter().next().ok_or("no line")?;
-            profile(s, p, &first)
+            profile(s, p, &first, "Profile Along a Line")
         }).inputs(profile_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .params(r#"{"layer": elevation raster name|id, "samples"?: number (default 200), "lines": line layer, "row"?: number (the first selected when omitted)}"#),
@@ -251,7 +251,10 @@ pub fn commands() -> Vec<C> {
             if lines.len() > MAX_PROFILED_LINES {
                 s.notify(format!("Profile Along Selected Lines: the first {MAX_PROFILED_LINES} of the {} lines are profiled", lines.len()), false);
             }
-            let out: Vec<Value> = lines.iter().take(MAX_PROFILED_LINES).map(|l| profile(s, p, l)).collect::<Result<_, _>>()?;
+            let profiled: Vec<&[Coord]> = lines.iter().take(MAX_PROFILED_LINES).map(Vec::as_slice).collect();
+            // The ground under all of them read once, and said once.
+            let r = ground(s, p, &profiled, "Profile Along Selected Lines")?;
+            let out: Vec<Value> = profiled.iter().map(|l| profile_on(&r, p, l)).collect::<Result<_, _>>()?;
             if unplaced > 0 {
                 s.say(rustgis_data::loss::Note::loss(
                     rustgis_data::loss::LossCode::DroppedCalculationResult,
@@ -600,14 +603,30 @@ fn dem(s: &Session, p: &Value) -> Result<std::sync::Arc<rustgis_data::raster::Ra
     super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("no raster layer '{}'", l.name))
 }
 
-/// An elevation profile with its summary.
-fn profile(s: &Session, p: &Value, path: &[Coord]) -> CmdResult {
+/// The elevation raster `layer` names under `paths`, as [`super::workflows::ground_along`] reads it
+/// for `command`: for a layer read in place from a file, the part of its file under them (#4597).
+fn ground(s: &mut Session, p: &Value, paths: &[&[Coord]], command: &str) -> Result<super::workflows::Read, String> {
+    if paths.iter().any(|path| path.iter().any(|c| !c.is_finite())) {
+        return Err("a coordinate is not a number".into());
+    }
+    let layer = super::given_layer(s.map(), p, "layer").ok_or("layer (an elevation raster) is required")??;
+    let input = super::workflows::Input::of_layer(layer)?;
+    super::workflows::ground_along(s, &input, &super::workflows::Along::of(paths), command)
+}
+
+/// An elevation profile along `path`, read for `command` ([`ground`]).
+fn profile(s: &mut Session, p: &Value, path: &[Coord], command: &str) -> CmdResult {
+    let r = ground(s, p, &[path], command)?;
+    profile_on(&r, p, path)
+}
+
+/// An elevation profile of `r` along `path`, with its summary.
+fn profile_on(r: &rustgis_data::raster::Raster, p: &Value, path: &[Coord]) -> CmdResult {
     if path.iter().any(|c| !c.is_finite()) {
         return Err("a coordinate is not a number".into());
     }
-    let r = dem(s, p)?;
     let samples = p.get("samples").and_then(Value::as_u64).unwrap_or(200) as usize;
-    let prof = rustgis_analysis::rasterops::profile(&r, 0, path, samples);
+    let prof = rustgis_analysis::rasterops::profile(r, 0, path, samples);
     let zs: Vec<f64> = prof.iter().filter_map(|x| x.2).collect();
     if zs.is_empty() {
         return Err("the line doesn't cross the raster".into());

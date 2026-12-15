@@ -2660,13 +2660,61 @@ type PartWindow = (std::ops::Range<u32>, std::ops::Range<u32>, Option<Coord>);
 /// The part of a raster's ground under a longitude/latitude box ([`extent_window`]), as fractions
 /// of its width and height, a pixel of its file wider each way so a file read at a finer level
 /// than `r` still holds every pixel the box touches: the part a clip of it reads.
-fn extent_part(r: &Raster, e: &Extent) -> Option<rustgis_data::raster::Part> {
+pub(super) fn extent_part(r: &Raster, e: &Extent) -> Option<rustgis_data::raster::Part> {
     let px = edge_pixels(r, e)?;
     let (w, h) = (f64::from(r.width.max(1)), f64::from(r.height.max(1)));
     let (fw, fh) = r.overview.map_or((w, h), |(fw, fh)| (f64::from(fw.max(1)), f64::from(fh.max(1))));
     let (x0, x1) = px.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.0), b.max(p.0)));
     let (y0, y1) = px.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.1), b.max(p.1)));
     rustgis_data::raster::Part::new(x0 / w - 1.0 / fw, y0 / h - 1.0 / fh, x1 / w + 1.0 / fw, y1 / h + 1.0 / fh)
+}
+
+/// [`extent_part`] for points read between cell centres (bilinear: a line's ground, #4597): wider
+/// each way by pixels of `r`, not of its file, two or a 64th of the part's longer side, so that a
+/// part read at `r`'s level or a finer one, at the next coarser one, or at any coarser one where it
+/// is still 64 cells long, holds both cells either side of every point under the box. The box is
+/// taken where `r` has it, whole turns round ([`turns_onto`]): `None` where no part of it has it all.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn extent_part_around(r: &Raster, e: &Extent) -> Option<rustgis_data::raster::Part> {
+    let turns = turns_onto(r, e)?;
+    let px = edge_pixels(r, e)?;
+    let (w, h) = (f64::from(r.width.max(1)), f64::from(r.height.max(1)));
+    let (x0, x1) = px.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.0), b.max(p.0)));
+    let (y0, y1) = px.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.1), b.max(p.1)));
+    let (x0, x1) = (x0 + turns, x1 + turns);
+    let pad = ((x1 - x0).max(y1 - y0) / 64.0).max(2.0);
+    rustgis_data::raster::Part::new((x0 - pad) / w, (y0 - pad) / h, (x1 + pad) / w, (y1 + pad) / h)
+}
+
+/// The whole turns of 360°, in columns of the geographic raster `r`, that bring the box `e` onto
+/// its own columns, as [`Raster::wrap_col`] brings a point: -100° to the 260° column of a grid from
+/// 0 to 360°. 0 for a box already there or nowhere on `r`, and in any other system. `None` where
+/// the raster held reads on round its columns and a part of its file can't: the box lies across
+/// the grid's own edge, on both its sides a turn round, or, on a grid spanning a whole turn, on it
+/// or less than half a cell of `r` from it, between its last column's centre and its first's
+/// ([`Raster::bilinear`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn turns_onto(r: &Raster, e: &Extent) -> Option<f64> {
+    if !r.transformer().is_geographic() {
+        return Some(0.0);
+    }
+    let Some(px) = edge_pixels(r, e) else { return Some(0.0) };
+    let (x0, x1) = px.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.0), b.max(p.0)));
+    let (w, turn) = (f64::from(r.width), 360.0 / r.cell_size().0);
+    let round = r.full_turn_width().is_some();
+    let (first, last) = if round { (0.5, w - 0.5) } else { (0.0, w) };
+    let turns = [0.0, -turn, turn, -2.0 * turn, 2.0 * turn];
+    if let Some(t) = turns.iter().find(|t| x0 + **t >= first && x1 + **t <= last) {
+        return Some(*t);
+    }
+    // Partly off the grid: on one side of it the rest has no ground, held or read. On one going all
+    // the way round, a box on its very edge is on it too.
+    let mut on = turns.into_iter().filter(|t| if round { x0 + t <= w && x1 + t >= 0.0 } else { x0 + t < w && x1 + t > 0.0 });
+    match (on.next(), on.next()) {
+        (None, _) => Some(0.0),
+        (Some(t), None) if !round => Some(t),
+        _ => None,
+    }
 }
 
 /// Most inputs a mosaic takes.

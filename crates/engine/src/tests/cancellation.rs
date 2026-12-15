@@ -318,6 +318,14 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             read(&s, "layer.addData", &json!({"path": path}));
             limit.set(before);
         });
+        // Line Of Sight reads the part of a file read in place under its line ahead (#4597).
+        let mut sight = Session::new(s.project.clone());
+        crate::cmd::raster::HELD_WHOLE.with(|limit| {
+            let before = limit.replace(Some(1));
+            sight.run("layer.addData", &json!({"path": path})).unwrap();
+            limit.set(before);
+        });
+        read(&sight, "analysis.lineOfSight", &json!({"layer": "tiled", "from": [10.1, 45.5], "to": [10.9, 45.5]}));
     }
     {
         use base64::Engine;
@@ -803,7 +811,7 @@ fn session(fixture: &Session) -> Session {
     // restore recreates the same fixture bytes with new file identities between runs. Refresh
     // only at this fresh-session boundary, never before the immediate retry after Cancel.
     for layer in &mut s.map_mut().layers {
-        if let Some(raster) = layer.raster.as_mut().filter(|r| r.in_place)
+        if let Some(raster) = layer.raster.as_mut().filter(|r| r.in_place || r.tiled)
             && let (Some(path), Some(data)) = (&raster.path, &mut raster.data)
             && let Some(revision) = rustgis_data::raster::FileRevision::of(std::path::Path::new(path))
         {
