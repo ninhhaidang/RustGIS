@@ -7,6 +7,7 @@ mod contour;
 mod dissolve_lines;
 mod flowpath;
 mod geometry;
+mod lidar;
 mod network_analysis;
 mod repair_geometry;
 mod tabulate_area;
@@ -954,6 +955,47 @@ pub static TOOLS: &[ToolSpec] = &[
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: export_features,
+    },
+    ToolSpec {
+        id: "lidarGrid",
+        name: "LiDAR Terrain and Surface",
+        toolbox: "Analysis › LiDAR",
+        summary: "Builds aligned terrain and surface rasters from classified points in a projected coordinate system.",
+        params: &[
+            P {
+                name: "input",
+                label: "Classified Points",
+                kind: K::PointLayer,
+                required: true,
+                default: "",
+                help: "Complete point layer with numeric z and classification fields. Class 2 is ground. The surface excludes noise classes 7 and 18.",
+            },
+            P {
+                name: "grid",
+                label: "Reference Raster",
+                kind: K::RasterLayer,
+                required: false,
+                default: "",
+                help: "Match a full-resolution north-up grid and mask cells missing in band 1. Leave empty to use Cell Size.",
+            },
+            P {
+                name: "cellSize",
+                label: "Cell Size",
+                kind: K::Number,
+                required: false,
+                default: "",
+                help: "Positive spacing in projected units when there is no reference raster.",
+            },
+            P {
+                name: "radius",
+                label: "Ground Search Radius",
+                kind: K::Number,
+                required: true,
+                default: "",
+                help: "Maximum distance from a cell centre in projected units for inverse distance weighting.",
+            },
+        ],
+        run: lidar::grid,
     },
     ToolSpec {
         id: "idwInterpolation",

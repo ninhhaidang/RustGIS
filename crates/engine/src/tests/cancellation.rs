@@ -646,6 +646,21 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     read(&s, "map.reloadTiles", &json!({"index": 0}));
     read(&s, "map.repairTiles", &json!({"index": 0, "path": out("moved.pmtiles")}));
 
+    {
+        use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell, raster::Crs};
+        let mut session = world();
+        let mut points = Dataset::new(
+            "Cloud",
+            GeometryType::Point,
+            vec![Field::new("z", FieldType::Double), Field::new("classification", FieldType::Integer)],
+        );
+        points.held_in = Crs::Epsg(32618);
+        points.crs = Some(points.held_in);
+        points.push(Some(Geometry::Point(Coord::new(500000., 4500000.))), vec![Cell::Float(8.), Cell::Int(2)]);
+        session.map_mut().add_dataset(points);
+        run_case(&session, "lidarGrid", &json!({"input":"Cloud","cellSize":1,"radius":1}), Kind::Tool);
+    }
+
     // Reads made ahead that aren't run here, and why.
     let exempt = [(
         "layer.addDatabase",

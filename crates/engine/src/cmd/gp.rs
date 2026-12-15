@@ -30,6 +30,10 @@ pub fn commands() -> Vec<C> {
             .params(
                 r#"{"target": layer, "join": layer, "match"?: "Intersects" (default) | "Contains" | "Within" | "Have their center in" | "Largest overlap" | "Closest" | "Within a distance", "distance"?: number (Closest: how far to look; Within a distance: required), "units"?: "Kilometers" (default) | "Meters" | "Miles" | "Feet", "distanceField"?: text (a field for the distance, Closest and Within a distance), "operation"?: "Join one to one" (default) | "Join one to many", "keepAll"?: "Keep all" (default) | "Keep only matching", "fields"?: [join field names] (default: all), "merge"?: [{"field", "rule": "first" | "last" | "sum" | "mean" | "min" | "max" | "count" | "join", "delimiter"?}] (one to one), "prefix"?: "join_", "output"?: text}"#,
             ),
+        C::new("lidar.grid", "LiDAR Terrain and Surface", "Analyze › Geoprocessing", lidar_grid).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
+            .when(need_layers)
+            .params(r#"{"input": point layer, "grid"?: raster, "cellSize"?: number, "radius": number}"#),
         C::new("gp.zonalStats", "Zonal Statistics", "Analyze › Raster", zonal_stats).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
             .when(need_layers)
@@ -2370,6 +2374,13 @@ fn streamed_inputs(
 ) -> Result<(std::collections::HashMap<String, Dataset>, rustgis_data::loss::Notes), String> {
     let mut full = std::collections::HashMap::new();
     let mut said = rustgis_data::loss::Notes::new();
+    if spec.is_some_and(|tool| tool.id == "lidarGrid")
+        && let Some(points) = params.get("input").and_then(Value::as_str).and_then(|name| map.layer_by_name(name))
+        && points.is_streamed()
+        && !points.selection.is_empty()
+    {
+        return Err("Clear the selection on the streamed point layer or load a complete subset before gridding".into());
+    }
     let clip = (!has_environment_extent && spec.is_some_and(|t| t.id == "clip" && t.works_in_own_system()))
         .then(|| {
             let input = map.layer_by_name(params.get("input")?.as_str()?)?;
@@ -4085,6 +4096,11 @@ fn buffer_point(s: &mut Session, p: &Value) -> CmdResult {
 /// Joins attributes from another layer spatially: `target` receives attributes from `join`.
 fn spatial_join(s: &mut Session, p: &Value) -> CmdResult {
     run_tool(s, "spatialJoin", p)
+}
+
+/// Builds a terrain model and a surface model on the same projected grid.
+fn lidar_grid(s: &mut Session, p: &Value) -> CmdResult {
+    run_tool(s, "lidarGrid", p)
 }
 
 /// Calculates raster summary statistics for polygon zones.
@@ -7947,7 +7963,7 @@ mod batch_tests {
         let join = json!({"target": "Cities", "join": "Parks", "match": "Within a distance", "distance": 5000, "units": "Miles", "distanceField": "d"});
         s.run("gp.spatialJoin", &join).unwrap();
         assert!(said(&s, mark).is_empty(), "{:?}", said(&s, mark));
-        for (cmd, tool) in [("gp.spatialJoin", "spatialJoin"), ("gp.zonalStats", "zonalStats")] {
+        for (cmd, tool) in [("gp.spatialJoin", "spatialJoin"), ("gp.zonalStats", "zonalStats"), ("lidar.grid", "lidarGrid")] {
             let command = s.registry.get(cmd).and_then(|c| c.param_keys()).unwrap();
             let tool = resolve_tool(tool).unwrap();
             let missing: Vec<&str> = tool.params.iter().map(|p| p.name).filter(|k| !command.contains(k)).collect();
@@ -9167,6 +9183,26 @@ mod replay_rollback_tests {
 mod raster_input_tests {
     use super::*;
 
+    #[test]
+    fn lidar_grid_command_adds_both_models() {
+        use rustgis_data::{Field, FieldType, Geometry, GeometryType, Value as Cell};
+        let mut s = Session::new(crate::Project::default());
+        let mut points = Dataset::new(
+            "Cloud",
+            GeometryType::Point,
+            vec![Field::new("z", FieldType::Double), Field::new("classification", FieldType::Integer)],
+        );
+        points.held_in = rustgis_data::raster::Crs::Epsg(32618);
+        points.crs = Some(points.held_in);
+        points.push(Some(Geometry::Point(rustgis_geom::Coord::new(500000., 4500000.))), vec![Cell::Float(8.), Cell::Int(2)]);
+        s.map_mut().add_dataset(points);
+        s.run("lidar.grid", &json!({"input":"Cloud","cellSize":1,"radius":1})).unwrap();
+        assert_eq!(s.map().layers.len(), 3);
+        for name in ["Cloud_DTM", "Cloud_DSM"] {
+            assert!(s.map().layer_by_name(name).unwrap().is_raster());
+        }
+    }
+
     /// A layer that is part of its file (a PDF's layer or page, a NetCDF variable: its subdataset)
     /// reaches a tool as its pixels: given the file, a tool reads it whole, the PDF's page 1 drawn
     /// whole instead of the layer (#3442). A layer that is the whole file is given as the file.
@@ -9495,6 +9531,19 @@ mod clip_read_tests {
 
     fn params() -> Value {
         json!({"input": "Roads", "clip": "Mask", "output": "Clipped"})
+    }
+
+    #[test]
+    fn lidar_grid_refuses_a_selection_from_a_display_window() {
+        let (mask, handle) = fixture();
+        let mut s = session(mask, handle);
+        let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "lidarGrid");
+        let p = json!({"input":"Roads"});
+        let (full, _) = streamed_inputs(s.map(), spec, &p, false).unwrap();
+        assert_eq!(full["roads"].features.len(), 4);
+        s.map_mut().layers.iter_mut().find(|l| l.name == "Roads").unwrap().selection = vec![0];
+        let Err(e) = streamed_inputs(s.map(), spec, &p, false) else { panic!("used display selection") };
+        assert!(e.contains("Clear the selection"));
     }
 
     #[test]

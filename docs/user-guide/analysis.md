@@ -2896,6 +2896,35 @@ the background with progress and Cancel; independent zones use several threads w
 mask memory budget. Each zone's mask is filled as one step before its cells are scanned, so
 Cancel can wait for that mask fill to finish.
 
+## LiDAR terrain and surface
+
+In **Analyze › Geoprocessing**, choose **LiDAR Terrain and Surface**. Use a complete
+point layer in a local projected coordinate system with numeric `z` and
+`classification` fields. A selection on a fully loaded layer limits the input.
+Clear selections on streamed layers first. Display samples cannot stand in for whole clouds.
+
+Choose a north-up reference raster in the same CRS or set a cell size in horizontal
+map units. With a cell size, the first centre is at the minimum x and maximum y of
+the input before filtering. With a reference, missing values in band 1 mask the
+outputs. Ground points outside the mask can still contribute within the search radius.
+If the reference opens at reduced resolution, load a smaller crop at full resolution
+so the output retains the original cell size.
+
+The surface (DSM) records the highest valid elevation in each cell, excluding
+noise classes 7 and 18. The tool reports how many points the DSM skipped,
+counting noise first, then points outside the grid and points on NoData.
+Missing or invalid elevations are reported separately. Terrain (DTM) uses
+class 2 points within the radius of each centre, weighted by inverse squared distance.
+Exact matches take precedence and ties are averaged. Both outputs preserve the
+source elevation units. Empty cells remain NoData in the respective model.
+
+For each ground point, the tool checks a rectangular search window clipped to
+the grid. If these windows total more than 400 million candidate cell-point
+pairs, reduce the search radius, choose a coarser grid or clip the input.
+
+For example, run `lidar.grid` with
+`{"input":"points","cellSize":1,"radius":1.5}`.
+
 ## Checking an elevation model
 
 **Check DEM** (`checkDem`) finds what a relief shading shows glaring and a stretched grey raster

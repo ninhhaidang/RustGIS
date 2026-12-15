@@ -337,6 +337,7 @@ const OWN_SYSTEM_TOOLS: &[&str] = &[
     "pointsAlongLines",
     "near",
     // Grids and zones on rasters, from the system's own coordinates (#2032 C2e-4).
+    "lidarGrid",
     "idwInterpolation",
     "kriging",
     "kernelDensity",

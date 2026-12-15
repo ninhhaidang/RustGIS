@@ -729,6 +729,7 @@ impl<'a> Builder<'a> {
                 n.effects = n.effects.union(batch_tool_effects(tool)?);
             }
             "gp.spatialJoin" => n.children.push(self.tool("spatialJoin", params)?),
+            "lidar.grid" => n.children.push(self.tool("lidarGrid", params)?),
             "gp.zonalStats" => n.children.push(self.tool("zonalStats", params)?),
             "script.run" if self.strict => {
                 n.children = self.script(params.get("script").and_then(Value::as_str).ok_or("script is required")?, depth)?
