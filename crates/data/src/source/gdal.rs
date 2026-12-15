@@ -41,7 +41,11 @@ fn extension(name: &str) -> String {
 fn drivers(src: &Path) -> Result<&'static [&'static str]> {
     Ok(match extension(&src.to_string_lossy()).as_str() {
         "dwg" => &["CAD", "DWG"],
-        "gdb" => &["OpenFileGDB", "FileGDB"],
+        // GDAL would open the geodatabase's files, and wait on a named pipe among them (#4585).
+        "gdb" => match crate::filegdb::special_file(src) {
+            Some(why) => return Err(DataError::Format(why)),
+            None => &["OpenFileGDB", "FileGDB"],
+        },
         "tab" | "mif" => &["MapInfo File"],
         // A large OpenStreetMap extract is read through GDAL too (`.osm.pbf`).
         "osm" | "pbf" => &["OSM"],
@@ -988,6 +992,15 @@ mod tests {
         let gml = dir.path().join("old.gml");
         std::fs::write(&gml, "<x/>").unwrap();
         assert!(layers(&gml).is_err_and(|e| e.to_string().contains("add the file again")));
+        // A geodatabase holding a table file that isn't a regular file isn't given to GDAL, whose
+        // open would wait on a named pipe; the refusal is the native reader's (#4585).
+        let gdb = dir.path().join("odd.gdb");
+        std::fs::create_dir_all(gdb.join("a00000002.gdbtable")).unwrap();
+        let refused = drivers(&gdb).unwrap_err();
+        assert_eq!(refused.to_string(), "its file a00000002.gdbtable isn't a regular file");
+        assert!(crate::filegdb::refuses(&refused));
+        std::fs::remove_dir(gdb.join("a00000002.gdbtable")).unwrap();
+        assert!(drivers(&gdb).is_ok());
         // An address is never handed to GDAL in place of a file, installed or not.
         assert!(matches!(layers(Path::new("/vsicurl/http://127.0.0.1:9/a.osm")), Err(DataError::Io(_))));
         // GDAL before 3.8 doesn't hold `ogrinfo` to the drivers given.

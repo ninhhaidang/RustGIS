@@ -64,7 +64,11 @@ fn drivers(src: &Path) -> Result<&'static [&'static str]> {
         "bt" => &["BT"],
         "rsw" => &["RMF"],
         // Esri File Geodatabase raster datasets (GDAL 3.7+).
-        "gdb" => &["OpenFileGDB"],
+        // GDAL would open the geodatabase's files, and wait on a named pipe among them (#4585).
+        "gdb" => match crate::filegdb::special_file(src) {
+            Some(why) => return Err(DataError::Format(why)),
+            None => &["OpenFileGDB"],
+        },
         _ => return Err(DataError::Unsupported(format!("{}: not a raster type read through GDAL", src.display()))),
     })
 }
@@ -1027,6 +1031,16 @@ mod tests {
     fn every_type_has_its_drivers() {
         assert!(EXTENSIONS.iter().all(|e| drivers(Path::new(&format!("a.{e}"))).is_ok()));
         assert!(drivers(Path::new("a.vrt")).is_err() && drivers(Path::new("a.tif")).is_err());
+        // A geodatabase holding a table file that isn't a regular file isn't given to GDAL, whose
+        // open would wait on a named pipe (#4585).
+        let dir = tempfile::tempdir().unwrap();
+        let gdb = dir.path().join("odd.gdb");
+        std::fs::create_dir_all(gdb.join("a00000004.gdbtablx")).unwrap();
+        let refused = drivers(&gdb).unwrap_err();
+        assert_eq!(refused.to_string(), "its file a00000004.gdbtablx isn't a regular file");
+        assert!(crate::filegdb::refuses(&refused));
+        std::fs::remove_dir(gdb.join("a00000004.gdbtablx")).unwrap();
+        assert!(drivers(&gdb).is_ok());
     }
 
     /// An ER Mapper header opens only its own data beside it: one linking to another file, or

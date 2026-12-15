@@ -743,7 +743,7 @@ impl Note {
 /// A name read from a file (a layer's, a table's) as a notice shows it: its control characters
 /// (C0, DEL and C1), which could drive a terminal, written as `\u{..}` escapes; every other
 /// character as it is.
-pub(crate) fn shown(name: &str) -> String {
+pub fn shown(name: &str) -> String {
     name.chars().map(|c| if c.is_control() { c.escape_unicode().to_string() } else { c.to_string() }).collect()
 }
 

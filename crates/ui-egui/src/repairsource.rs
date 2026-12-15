@@ -116,7 +116,10 @@ impl Form {
                 self.tables.clear();
                 if result["count"].as_u64().is_some_and(|n| n > 1) {
                     self.tables = result["layers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
-                    if !self.tables.contains(&self.table) {
+                    // A geodatabase past its table limit lists the first 512 only; the saved
+                    // table may be one it left out, which is still read by its name (#4585).
+                    let left_out = result["leftOut"].as_u64().is_some_and(|n| n > 0);
+                    if !self.tables.contains(&self.table) && !left_out {
                         self.table.clear();
                     }
                 }
@@ -364,6 +367,15 @@ mod tests {
         assert!(f.table.is_empty(), "only a discovered list can invalidate the saved table");
         assert!(!f.can_repair());
         f.table = "towns".into();
+        assert!(f.can_repair());
+
+        // A geodatabase that left tables out of its listing keeps a saved table it doesn't list,
+        // as one past its limit is still read by name (#4585).
+        f.table = "t600".into();
+        let slot = pending(&mut f);
+        *slot.lock().unwrap() = Some(Ok(json!({"count": 512, "layers": ["t000", "t001"], "leftOut": 89})));
+        f.poll_listing();
+        assert_eq!(f.table, "t600");
         assert!(f.can_repair());
     }
 

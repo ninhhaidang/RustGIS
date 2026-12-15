@@ -1002,8 +1002,11 @@ fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[(&str, Vec<
         // failure as fixture preparation failure, never as an acceptable import refusal.
         let native = rustgis_engine::data::filegdb::read_dir(&path, None)
             .map_err(|e| std::io::Error::other(format!("native FileGDB fixture: {e}")))?;
-        if native.layers.len() != 1 || !native.unread.is_empty() {
-            return Err(std::io::Error::other(format!("native FileGDB fixture wasn't read completely: {:?}", native.unread)));
+        if native.layers.len() != 1 || !native.unread.is_empty() || !native.refused.is_empty() || !native.notes.is_empty() {
+            return Err(std::io::Error::other(format!(
+                "native FileGDB fixture wasn't read completely: {:?} {:?} {:?}",
+                native.unread, native.refused, native.notes
+            )));
         }
     } else {
         std::fs::write(&path, content)?;

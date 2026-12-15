@@ -170,11 +170,19 @@ fn list_in_background(
 
 /// What [`list_in_background`] runs on its thread: `info.fileLayers` with Add Data's question,
 /// which a `stop` already set (or set while it runs) leaves unmade. The listing itself still runs to
-/// the end.
+/// the end. What it said of the datasets it left out (a File Geodatabase's past its 512th) is kept
+/// in `"leftOutSaid"`, for the app to say when it offers the rest ([`show`]).
 fn list_layers(path: &str, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Value, String> {
     let _stop = rustgis_engine::data::progress::also_stop_when(stop);
     let mut session = rustgis_engine::Session::new(rustgis_engine::Project::default());
-    session.run("info.fileLayers", &json!({"path": path, "link": true}))
+    let mark = session.notice_mark();
+    let mut listing = session.run("info.fileLayers", &json!({"path": path, "link": true}))?;
+    let over = Some(rustgis_engine::data::loss::LossCode::DroppedOverLimit);
+    let said: Vec<&str> = session.notices_since(mark).iter().filter(|n| n.loss() == over).map(|n| n.text.as_str()).collect();
+    if !said.is_empty() {
+        listing["leftOutSaid"] = json!(said);
+    }
+    Ok(listing)
 }
 
 /// Adds a file, read on a thread of its own when the desktop app reads it so ([`crate::readjob`]).
@@ -264,6 +272,11 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 if c.pick && several(&v) {
                     c.layers =
                         v["layers"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|l| (l.to_string(), true)).collect();
+                    // Those the listing left out aren't offered: said, as the listing said them.
+                    for text in v["leftOutSaid"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        let over = rustgis_engine::data::loss::LossCode::DroppedOverLimit;
+                        app.session.say(rustgis_engine::data::loss::Note::loss(over, text));
+                    }
                 }
                 // One that can't be read whole can only be linked.
                 c.link = v["link"]["copy"].as_bool().map(|copy| {
@@ -576,9 +589,24 @@ mod tests {
         h.run_steps(2);
         assert!(h.state().ui.choosing.is_empty());
         assert_eq!(h.state().session.notices_since(mark).len(), 1, "a failure is told once");
+        // A listing that left datasets out (a File Geodatabase past its 512th) offers the rest and
+        // says those left out once, as a loss; a listing that left none out says nothing (#4585).
+        let said = "many: 8 datasets past the first 512 aren't listed: t512, t513, t514, t515, t516 and 3 more";
+        let mark = h.state().session.notice_mark();
+        let many = json!({"count": 2, "layers": ["t000", "t001"], "leftOut": 8, "leftOutSaid": [said]});
+        h.state_mut().ui.choosing.push(listed(opened, "/data/many.gdb", Ok(many)));
+        h.run_steps(2);
+        assert_eq!(h.state().ui.choosing.first().map(|c| c.layers.len()), Some(2));
+        let notices: Vec<_> = h.state().session.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+        assert_eq!(notices, [(said.to_string(), Some(rustgis_engine::data::loss::LossCode::DroppedOverLimit))]);
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        assert!(h.state().ui.choosing.is_empty());
         // Cancel adds nothing.
+        let mark = h.state().session.notice_mark();
         h.state_mut().ui.choosing.push(listed(opened, &kml, Ok(json!({"count": 2, "layers": names.clone()}))));
         h.run_steps(2);
+        assert!(h.state().session.notices_since(mark).is_empty());
         h.get_by_label("Cancel").click();
         h.run_steps(2);
         assert!(h.state().ui.choosing.is_empty());
