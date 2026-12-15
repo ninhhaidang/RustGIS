@@ -247,7 +247,8 @@ impl Engine {
                     .and_then(|source| source.info())
                     .map(|info| info.notes.iter().map(|note| note.clone().prefixed(&info.name)).collect())
                     .unwrap_or_default();
-                let (ds, report) = found.load_all_reported().map_err(|e| format!("{}: {e}", found.name))?;
+                let (ds, report) =
+                    found.load_all_reported().map_err(|e| rustgis_engine::data::error::ErrorCode::with_context(&e, &found.name))?;
                 let name = found.name.clone();
                 if report.skipped > 0 {
                     session.say(rustgis_engine::cmd::whole::unread_note(&name, report.skipped));

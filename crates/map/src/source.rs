@@ -2514,20 +2514,20 @@ impl SourceLayer {
     /// error past them ([`rustgis_data::source::materialize_up_to`]).
     pub(crate) fn read_all_within(&self, limit: Option<(u64, &str)>) -> Result<(rustgis_data::Dataset, rustgis_data::ReadReport), String> {
         let h = self.handle.clone().ok_or("the layer's source isn't open")?;
+        let context = h.info().name.clone();
         let read = |source: &dyn FeatureSource| match limit {
             Some((budget, refusal)) => rustgis_data::source::materialize_up_to(source, budget, refusal),
             None => rustgis_data::source::materialize(source),
         };
         #[cfg(not(target_arch = "wasm32"))]
         if h.remote().is_some() {
-            return read(&rustgis_data::source::Fetching(h)).map_err(|e| e.to_string());
+            return read(&rustgis_data::source::Fetching(h)).map_err(|e| e.with_context(&context));
         }
-        let r = read(h.as_ref()).map_err(|e| e.to_string());
-        match r {
-            Err(e) if rustgis_data::source::remote::own_words(&e).contains(rustgis_data::source::remote::NEED) => {
+        match read(h.as_ref()) {
+            Err(e) if rustgis_data::source::remote::own_words(&e.to_string()).contains(rustgis_data::source::remote::NEED) => {
                 Err("the web app reads a file by its address a view at a time: download it to load it whole".into())
             }
-            r => r,
+            r => r.map_err(|e| e.with_context(&context)),
         }
     }
 

@@ -2369,7 +2369,7 @@ fn streamed_inputs(
             (reads_full_source(input, spec) && input.definition_query.is_none() && input.id != mask.id).then_some((input, mask))
         })
         .flatten();
-    let whole = |l: &rustgis_map::Layer| l.load_all_counted().map_err(|e| format!("{}: {e}", l.name));
+    let whole = |l: &rustgis_map::Layer| l.load_all_counted().map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &l.name));
     let mut loaded_mask = None;
     for n in layer_names(spec, params) {
         let key = n.to_ascii_lowercase();
@@ -2388,7 +2388,7 @@ fn streamed_inputs(
                         let dataset = loaded_mask.as_ref().map(|(ds, _)| ds).unwrap_or(&mask.dataset);
                         clip_extent_request(dataset, crs, bounds)
                     })
-                    .map_err(|e| format!("{}: {e}", l.name))?
+                    .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &l.name))?
                 }
                 Some((_, mask)) if l.id == mask.id => loaded_mask.take(),
                 _ => None,

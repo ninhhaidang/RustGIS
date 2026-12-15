@@ -65,7 +65,7 @@ impl Whole {
         let Whole { name, rows } = self;
         let (ds, unread) = match rows {
             Rows::Held(ds) => (ds, Unreadable::default()),
-            Rows::Source(l) => l.load_all_counted().map_err(|e| format!("{name}: {e}"))?,
+            Rows::Source(l) => l.load_all_counted().map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &name))?,
         };
         Ok((ds, Unread::of(name, unread)))
     }
@@ -182,7 +182,7 @@ pub(crate) fn load_into(l: &mut Layer) -> Result<Unread, String> {
         return Ok(Unread::of(name, Unreadable::default()));
     }
     let selected = l.selected_ids();
-    let (ds, unread) = l.load_all_counted().map_err(|e| format!("{name}: {e}"))?;
+    let (ds, unread) = l.load_all_counted().map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &name))?;
     l.dataset = ds;
     l.dataset.windowed = false;
     l.source = None;
