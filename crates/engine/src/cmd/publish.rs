@@ -153,8 +153,11 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                             l.dataset.crs = held.crs;
                             l.dataset.held_in = held.held_in;
                             l.touch_geometry();
-                            s.revision = s.revision.wrapping_add(1);
                         }
+                        // For the new record too, rows taken or not: the desktop's autosave looks at
+                        // the revision, and a publish landing from the background has no command
+                        // to raise it.
+                        s.revision = s.revision.wrapping_add(1);
                         s.mark_unsaved();
                     }
                     _ => s.warn(format!("{said} was written, but {name} changed while it was: add the file again to compare them")),

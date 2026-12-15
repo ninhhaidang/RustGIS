@@ -156,3 +156,59 @@ fn an_older_projects_layer_takes_the_files_own_system_when_published() {
     assert!(l.synced.as_ref().unwrap().native.is_some());
     assert_eq!(state(&mut s), "inSync");
 }
+
+/// A publish landing from the background (as the desktop app runs it) gives its layer the record
+/// of the file written, and leaves the project at one new revision, by which the desktop app's
+/// autosave sees a change to copy (#4616): when the layer was edited while the file was written
+/// (it keeps its rows), when the file reads as the layer is, and when the layer takes the rows
+/// the file reads as (an empty text, which a Shapefile holds as no value).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_publish_landing_raises_the_revision_with_the_layers_new_record() {
+    use rustgis_data::Value as V;
+    use rustgis_engine::cmd::exports::{export_land, export_start};
+    let d = dir("landing");
+    let mut s = crate::common::new_session(rustgis_engine::Project::default());
+    let mut raised = Vec::new();
+    // The text published in row 0, what row 0 holds after, and the text row 1 is given meanwhile.
+    for (case, kind, published, after, meanwhile) in [
+        ("edited", "shp", "", V::Text(String::new()), Some("Thoune")),
+        ("same", "geojson", "Bärn", V::Text("Bärn".into()), None),
+        ("taken", "shp", "", V::Null, None),
+    ] {
+        let path = d.0.join(format!("{case}.{kind}"));
+        let geojson = d.0.join(format!("{case}.geojson"));
+        std::fs::write(&geojson, LV95).unwrap();
+        if kind == "shp" {
+            let source = s.run("layer.addData", &json!({"path": geojson, "name": "source"})).unwrap()["layer"].clone();
+            s.run("share.exportLayer", &json!({"layer": source, "path": path})).unwrap();
+        }
+        let id = s.run("layer.addData", &json!({"path": path, "name": case})).unwrap()["layer"].as_u64().unwrap() as u32;
+        // Set in the rows: edit.setValue takes an empty text as no value.
+        let dataset = &mut s.map_mut().layer_mut(id).unwrap().dataset;
+        let name = dataset.field_index("name").unwrap();
+        dataset.features.edit_rows(|rows| rows[0].attrs[name] = V::Text(published.into()));
+        let before = s.map().layer(id).unwrap().synced.clone().unwrap();
+
+        let run = export_start(&mut s, "source.publish", &json!({"layer": id})).unwrap();
+        let started = run.started();
+        let wrote = run.run(&rustgis_analysis::control::Control::new());
+        if let Some(text) = meanwhile {
+            s.run("edit.setValue", &json!({"layer": id, "row": 1, "field": "name", "value": text})).unwrap();
+        }
+        s.mark_saved();
+        let revision = s.revision;
+        assert_eq!(export_land(&mut s, started, wrote).unwrap()["published"], true, "{case}");
+        raised.push((case, s.revision.wrapping_sub(revision)));
+
+        assert!(s.dirty(), "{case}: the new record is a change to save");
+        let l = s.map().layer(id).unwrap();
+        assert_ne!(l.synced.as_ref(), Some(&before), "{case}: the record of the file written");
+        let row = |i: usize| l.dataset.features.get(i).unwrap().attrs[name].clone();
+        assert_eq!((row(0), row(1)), (after, V::Text(meanwhile.unwrap_or("Thun").into())), "{case}");
+        let checked = s.run("source.syncState", &json!({"layer": id})).unwrap();
+        assert_eq!(checked["state"], if meanwhile.is_some() { "edited" } else { "inSync" }, "{case}: {checked}");
+        assert_eq!(checked["changed"], json!([]), "{case}");
+    }
+    assert_eq!(raised, [("edited", 1), ("same", 1), ("taken", 1)]);
+}
