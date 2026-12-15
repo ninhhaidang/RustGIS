@@ -1850,14 +1850,26 @@ pub(crate) fn bytes_is_jpeg2000(p: &Value) -> bool {
 fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
     use base64::Engine;
     let encoding = super::layer::dbf_encoding(p)?;
-    let raw_name = ps(p, "fileName").ok_or("fileName is required")?;
-    let name = bytes_file_name(raw_name).ok_or("fileName is required")?.to_string();
+    let raw_name = match p.get("fileName") {
+        None => return Err(rustgis_data::error::ErrorCode::MissingParameter.message("fileName is required")),
+        Some(value) => {
+            value.as_str().ok_or_else(|| rustgis_data::error::ErrorCode::InvalidParameter.message("fileName must be a string"))?
+        }
+    };
+    let name = bytes_file_name(raw_name)
+        .ok_or_else(|| rustgis_data::error::ErrorCode::InvalidParameter.message("fileName must have a usable file name"))?
+        .to_string();
     // An Esri package is refused by name before its bytes are decoded (#4159).
     if let Some(refused) = rustgis_data::formats::package_refusal(std::path::Path::new(&name)) {
         return Err(format!("{name}: {refused}"));
     }
     ascii_crs(p, &name)?;
-    let data = ps(p, "data").ok_or("data is required")?;
+    let data = match p.get("data") {
+        None => return Err(rustgis_data::error::ErrorCode::MissingParameter.message("data is required")),
+        Some(value) => {
+            value.as_str().ok_or_else(|| rustgis_data::error::ErrorCode::InvalidParameter.message("data must be a base64 string"))?
+        }
+    };
     // Base64 is 4 characters per 3 bytes; refuse files past the upload limit before decoding.
     if decoded_len(data) > LIMIT {
         return Err(rustgis_data::io::file_size_error(&name, LIMIT as u64));

@@ -10134,7 +10134,8 @@ pub(crate) fn add_data_text(s: &mut Session, p: &Value) -> CmdResult {
 /// [`add_data_text`], with the adding command's `"zoom"` (layer.addUrl, layer.addDownload).
 pub(crate) fn add_data_text_after(s: &mut Session, p: &Value, zoom: Option<bool>) -> CmdResult {
     let raw_name = s_req(p, "fileName")?;
-    let name = super::raster::bytes_file_name(raw_name).ok_or("fileName is required")?;
+    let name = super::raster::bytes_file_name(raw_name)
+        .ok_or_else(|| rustgis_data::error::ErrorCode::InvalidParameter.message("fileName must have a usable file name"))?;
     let text = s_req(p, "text")?;
     // A city model: all its layers, in the coordinate system given or with a layer picked. A DXF
     // drawing too, which takes its coordinate system and whether its blocks are drawn from here.
