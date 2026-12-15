@@ -38,6 +38,9 @@ mod esri_packages;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/grads_url.rs"]
 mod grads_url;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/shapefile_url_moved.rs"]
+mod shapefile_url_moved;
 
 #[path = "tests/graphics_frames.rs"]
 mod graphics_frames;

@@ -8076,31 +8076,86 @@ fn parts_left_out(url: &str, bytes: &[u8], p: &Value) -> Option<String> {
     (!said.is_empty()).then(|| format!("{}: {}", crate::sources::address_in_message(url), said.join("; ")))
 }
 
-/// A Shapefile by its `.shp` address, waited for (#1238): the `.shp`, then its `.dbf`, `.shx`,
-/// `.prj` and `.cpg` beside it (each but the `.dbf` only when it is there), zipped, within one
-/// download's budget together.
-#[cfg(not(target_arch = "wasm32"))]
-fn download_shapefile_blocking_with(url: &str, public: bool, anonymous: bool) -> Result<Vec<u8>, String> {
-    use crate::render::rustgis_tiles::cache;
-    let parts = rustgis_data::io::shapefile_part_urls(url).unwrap_or_default();
+/// Where a Shapefile's parts are asked for once its `.shp` has answered ([`shapefile_parts_after`]).
+pub(crate) struct PartsAfter {
+    /// Each part's extension and address.
+    pub(crate) parts: Vec<(&'static str, String)>,
+    /// How far the parts may reach.
+    pub(crate) reach: crate::render::rustgis_tiles::address::Reach,
+}
+
+/// An address's query (without its fragment), or nothing.
+fn address_query(url: &str) -> &str {
+    let url = url.split('#').next().unwrap_or(url);
+    url.find('?').map_or("", |i| &url[i..])
+}
+
+/// Whether a redirect from `from` to `to` stayed on the same server: the same web origin, or the
+/// same one moved from `http` to `https`. Not for an address without a web origin (`s3://`, a saved
+/// S3 connection's): its parts stay beside it.
+fn same_server(from: &str, to: &str) -> bool {
+    use crate::render::rustgis_tiles::logins::origin;
+    match (origin(from), origin(to)) {
+        (Some(from), Some(to)) => from == to || from.strip_prefix("http://").is_some_and(|f| to.strip_prefix("https://") == Some(f)),
+        _ => false,
+    }
+}
+
+/// Where a Shapefile's parts are asked for once its `.shp` has answered from `here` (after any
+/// redirect; `url` is the address given, without an anonymous-read mark):
+/// - beside the `.shp` where it answered, when the redirect stayed on the same server and the
+///   final address names a `.shp` with the query given (#4586): a Shapefile moved to another
+///   folder, a redirect left at its old address. After a redirect, the parts reach no further than
+///   the `.shp` did (without one, as far as the request may, as before);
+/// - otherwise beside the address given, as before (#1238): a redirect to another server (a CDN,
+///   a storage, Git LFS's), a final address that names no `.shp` (a download service's own address
+///   for that one file) or whose query the redirect changed (a signature for that one file, which
+///   the parts can't carry). There the server answers each part's own address, which may redirect
+///   it in turn.
+///
+/// A request restricted to public addresses checks each part's address against that reach.
+pub(crate) fn shapefile_parts_after(
+    url: &str,
+    here: &crate::render::rustgis_tiles::address::Origin,
+    public: bool,
+) -> Result<PartsAfter, String> {
+    use crate::render::rustgis_tiles::address::Reach;
+    let ceiling = if public { Reach::Public } else { Reach::Local };
+    let beside_here = rustgis_data::io::shapefile_part_urls(here.url())
+        .filter(|_| same_server(url, here.url()) && address_query(here.url()) == address_query(url));
+    let after = match beside_here {
+        Some(parts) if here.url() != url => PartsAfter { parts, reach: here.clone().narrow_reach(ceiling).reach() },
+        Some(parts) => PartsAfter { parts, reach: ceiling },
+        None => PartsAfter { parts: rustgis_data::io::shapefile_part_urls(url).unwrap_or_default(), reach: ceiling },
+    };
     if public {
-        for (_, part) in &parts {
-            crate::render::rustgis_tiles::address::check(part, Some(url)).map_err(|e| part_failed(part, e))?;
+        for (_, part) in &after.parts {
+            crate::render::rustgis_tiles::address::check_reach(part, after.reach).map_err(|e| part_failed(part, e))?;
         }
     }
+    Ok(after)
+}
+
+/// A Shapefile by its `.shp` address, waited for (#1238): the `.shp`, then its `.dbf`, `.shx`,
+/// `.prj` and `.cpg` where [`shapefile_parts_after`] says (each but the `.dbf` only when it is
+/// there), zipped, within one download's budget together.
+#[cfg(not(target_arch = "wasm32"))]
+fn download_shapefile_blocking_with(url: &str, public: bool, anonymous: bool) -> Result<Vec<u8>, String> {
+    use crate::render::rustgis_tiles::{address::Reach, cache};
     // One wait for all the parts together, as for one download.
     let until = std::time::Instant::now() + cache::BLOCKING_TIMEOUT;
     // Past it, a part isn't asked for at all (a zero timeout may mean none), and a timeout says
     // where a large file goes instead.
-    let within = |u: &str, max: usize, omit: &'static [u16]| {
+    let within = |u: &str, max: usize, omit: &'static [u16], ceiling: Reach| {
         let fetch_u = crate::service_logins::fetch_url(anonymous, u);
         match until.saturating_duration_since(std::time::Instant::now()) {
             w if w.is_zero() => Err(cache::large_file_hint("timed out".into())),
-            w if public => cache::download_public_omitting_within(&fetch_u, max, w, omit).map_err(cache::large_file_hint),
-            w => cache::download_blocking_omitting_within(&fetch_u, max, w, omit).map_err(cache::large_file_hint),
+            w => cache::download_blocking_with_origin_within(&fetch_u, max, w, omit, ceiling).map_err(cache::large_file_hint),
         }
     };
-    let shp = within(url, cache::MAX_DOWNLOAD, &[]).map_err(|e| part_failed(url, e))?;
+    let ceiling = if public { Reach::Public } else { Reach::Local };
+    let fetched = within(url, cache::MAX_DOWNLOAD, &[], ceiling).map_err(|e| part_failed(url, e))?;
+    let (here, shp) = (fetched.origin.without_anonymous(), fetched.bytes);
     // Already zipped (a server answering the address with its parts): read as it is.
     if is_zip(&shp) {
         return Ok(shp);
@@ -8109,10 +8164,11 @@ fn download_shapefile_blocking_with(url: &str, public: bool, anonymous: bool) ->
         return Err(part_failed(url, "a web page answered, not a .shp".into()));
     }
     let name = url_file_name(url, &shp).map_err(|e| part_failed(url, e))?;
+    let after = shapefile_parts_after(url, &here, public)?;
     let mut left = cache::MAX_DOWNLOAD.saturating_sub(shp.len());
     let mut got = Vec::new();
-    for (ext, u) in parts {
-        match within(&u, left, part_absences(ext, &u)).and_then(|b| page_part(ext, b)) {
+    for (ext, u) in after.parts {
+        match within(&u, left, part_absences(ext, &u), after.reach).and_then(|f| page_part(ext, f.bytes)) {
             Ok(None) => {}
             Ok(Some(b)) => {
                 left = left.saturating_sub(b.len());
@@ -8282,24 +8338,27 @@ pub fn download_data_from(url: &str, public: bool, max: usize, done: crate::rend
     if is_grads_address(url) {
         return download_grads(url, public, max, done);
     }
-    let Some(parts) = rustgis_data::io::shapefile_part_urls(url) else {
+    if rustgis_data::io::shapefile_part_urls(url).is_none() {
         return if public { cache::download_public_limited(url, max, done) } else { cache::download_limited(url, max, done) };
-    };
-    if public {
-        for (_, part) in &parts {
-            if let Err(e) = crate::render::rustgis_tiles::address::check(part, Some(url)) {
-                return done(Err(part_failed(part, e)));
-            }
-        }
     }
     let shp_url = url.to_string();
-    let on_shp: cache::Done = Box::new(move |r| match r.and_then(|shp| url_file_name(&shp_url, &shp).map(|name| (name, shp))) {
+    // An address given as read anonymously (marked so) asks for its parts the same way.
+    let (plain, anonymous) = crate::render::rustgis_tiles::s3::split_anonymous(url);
+    let plain = plain.to_string();
+    let on_shp: cache::FetchedDone = Box::new(move |r| match r.and_then(|f| url_file_name(&shp_url, &f.bytes).map(|name| (name, f))) {
         // Already zipped: as it is.
-        Ok((_, shp)) if is_zip(&shp) => done(Ok(shp)),
-        Ok((_, shp)) if is_web_page(&shp) => done(Err("a web page answered, not a .shp".into())),
-        Ok((name, shp)) => {
-            let left = max.saturating_sub(shp.len());
-            download_parts(name, shp, parts.into_iter(), Vec::new(), left, public, done);
+        Ok((_, f)) if is_zip(&f.bytes) => done(Ok(f.bytes)),
+        Ok((_, f)) if is_web_page(&f.bytes) => done(Err("a web page answered, not a .shp".into())),
+        Ok((name, f)) => {
+            let here = f.origin.without_anonymous();
+            let after = match shapefile_parts_after(&plain, &here, public) {
+                Ok(after) => after,
+                Err(e) => return done(Err(e)),
+            };
+            let parts: Vec<_> = after.parts.into_iter().map(|(ext, u)| (ext, crate::service_logins::fetch_url(anonymous, &u))).collect();
+            let left = max.saturating_sub(f.bytes.len());
+            let public_parts = after.reach == crate::render::rustgis_tiles::address::Reach::Public;
+            download_parts(name, f.bytes, parts.into_iter(), Vec::new(), left, public_parts, done);
         }
         // Name the complete known address before the app or session redacts this again.
         Err(e) => {
@@ -8307,11 +8366,9 @@ pub fn download_data_from(url: &str, public: bool, max: usize, done: crate::rend
             done(Err(format!("{}{why}", crate::sources::message_with_address(&shp_url, &e))))
         }
     });
-    if public {
-        cache::download_public_limited(url, max, on_shp);
-    } else {
-        cache::download_limited(url, max, on_shp);
-    }
+    let ceiling =
+        if public { crate::render::rustgis_tiles::address::Reach::Public } else { crate::render::rustgis_tiles::address::Reach::Local };
+    cache::download_limited_reaching_with_origin(url, max, None, ceiling, on_shp);
 }
 
 /// A Shapefile's parts zipped, within the budget they were downloaded in (`left` being what is

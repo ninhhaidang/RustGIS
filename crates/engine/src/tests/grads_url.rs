@@ -247,7 +247,10 @@ fn a_grads_address_says_the_variables_and_times_it_leaves_out() {
 }
 
 /// Serves `files` by exact path and query, answering each path of `moved` with a 302 to its target.
-fn serve_moved(files: Vec<(String, Vec<u8>)>, moved: Vec<(String, String)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+pub(super) fn serve_moved(
+    files: Vec<(String, Vec<u8>)>,
+    moved: Vec<(String, String)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
