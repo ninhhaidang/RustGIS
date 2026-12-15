@@ -1861,7 +1861,7 @@ fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
         .to_string();
     // An Esri package is refused by name before its bytes are decoded (#4159).
     if let Some(refused) = rustgis_data::formats::package_refusal(std::path::Path::new(&name)) {
-        return Err(format!("{name}: {refused}"));
+        return Err(rustgis_data::error::ErrorCode::UnsupportedPackage.message(format!("{name}: {refused}")));
     }
     ascii_crs(p, &name)?;
     let data = match p.get("data") {

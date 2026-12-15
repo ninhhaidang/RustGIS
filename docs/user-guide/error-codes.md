@@ -85,6 +85,12 @@ The requested field is not in the resolved layer or standalone table.
 
 **What to do:** Check the field name in the target data. Choose an existing field or add it before retrying.
 
+### `error.unsupported-package` { #error.unsupported-package }
+
+RustGIS recognises this project, map or layer package but cannot read its package format.
+
+**What to do:** Unpack the archive with a compatible archive program, then add the data inside. See the diagnostic for the package type and suggested files.
+
 ### `error.table-not-found` { #error.table-not-found }
 
 The requested standalone table is not in the current project.

@@ -2973,7 +2973,7 @@ fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
     let path = s_req(p, "path")?;
     // An Esri package is refused by name, saying how to get at its data (#4159).
     if let Some(refused) = rustgis_data::formats::package_refusal(Path::new(path)) {
-        return Err(format!("{path}: {refused}"));
+        return Err(rustgis_data::error::ErrorCode::UnsupportedPackage.message(format!("{path}: {refused}")));
     }
     let encoding = dbf_encoding(p)?;
     if !takes_dbf_encoding(path) {
@@ -7159,7 +7159,15 @@ pub(crate) fn add_url(s: &mut Session, p: &Value) -> CmdResult {
     let p = paged_params(p);
     let p = p.as_ref();
     let url = ps(p, "url").map(str::trim).unwrap_or("");
-    let out = add_url_as_given(s, p).map_err(|e| crate::sources::message_with_address(url, &e))?;
+    let out = add_url_as_given(s, p).map_err(|e| {
+        // Only the package guard below is a classified cause here; fetched text cannot supply a code.
+        match rustgis_data::error::ErrorCode::from_message(&e).zip(e.split_once("] ")) {
+            Some((code, (_, detail))) if code == rustgis_data::error::ErrorCode::UnsupportedPackage && package_address(url).is_some() => {
+                code.message(crate::sources::message_with_address(url, detail))
+            }
+            _ => crate::sources::message_with_address(url, &e),
+        }
+    })?;
     s.check_continuation(&owner)?;
     Ok(out)
 }
@@ -7314,7 +7322,7 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     let url = ps(p, "url").map(str::trim).filter(|u| !u.is_empty()).ok_or("url is required")?;
     // An Esri package is refused by its address's file name, before anything is fetched (#4159).
     if let Some(refused) = package_address(url) {
-        return Err(refused.to_string());
+        return Err(rustgis_data::error::ErrorCode::UnsupportedPackage.message(refused.to_string()));
     }
     let encoding = dbf_encoding(p)?;
     url_fields_heard(p, url)?;
@@ -9964,7 +9972,9 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(refused) = package_address(&url) {
         s.downloaded.retain(|(d, _)| *d != id);
         s.downloaded_reach.retain(|(d, _)| *d != id);
-        return Err(format!("{}: {refused}", crate::sources::address_in_message(&url)));
+        return Err(
+            rustgis_data::error::ErrorCode::UnsupportedPackage.message(format!("{}: {refused}", crate::sources::address_in_message(&url)))
+        );
     }
     let encoding = dbf_encoding(p)?;
     // Read before the download is taken, so a bad one leaves it to be added again.

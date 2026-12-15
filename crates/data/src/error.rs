@@ -29,6 +29,11 @@ pub struct ErrorSpec {
 }
 
 error_codes! {
+    UnsupportedPackage => (
+        "error.unsupported-package",
+        "RustGIS recognises this project, map or layer package but cannot read its package format.",
+        "Unpack the archive with a compatible archive program, then add the data inside. See the diagnostic for the package type and suggested files.",
+    ),
     UnknownCommand => (
         "error.unknown-command",
         "The command identifier is not registered in this RustGIS session.",

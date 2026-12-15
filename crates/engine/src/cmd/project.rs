@@ -890,7 +890,7 @@ impl OpenPlace {
     fn of(path: &std::path::Path) -> Result<Self, String> {
         // An Esri package isn't a project RustGIS opens: said by name, with how to get at its data (#4159).
         if let Some(refused) = rustgis_data::formats::package_refusal(path) {
-            return Err(format!("{}: {refused}", path.display()));
+            return Err(rustgis_data::error::ErrorCode::UnsupportedPackage.message(format!("{}: {refused}", path.display())));
         }
         // A field package opens as a package does, from where it is unpacked.
         let is_field = super::field::is_field_package(&path.to_string_lossy());
