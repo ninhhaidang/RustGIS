@@ -74,6 +74,16 @@ error_codes! {
         "The operating system reported that an allocation could not be satisfied.",
         "Close other programs or work on a smaller part of the data, for example by filtering or clipping first.",
     ),
+    MissingParameter => (
+        "error.missing-parameter",
+        "A required command parameter was not supplied.",
+        "Supply the parameter named in the diagnostic. Check the command description for its accepted inputs.",
+    ),
+    InvalidParameter => (
+        "error.invalid-parameter",
+        "A supplied command parameter has an unsupported type, value or size.",
+        "Correct the parameter named in the diagnostic using the accepted type, range or choices in the command description.",
+    ),
 }
 
 impl ErrorCode {

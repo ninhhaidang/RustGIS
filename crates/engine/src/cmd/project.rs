@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::ps;
 use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, OnACopy, Project, Session, Tool};
+use rustgis_data::error::ErrorCode;
 
 pub fn commands() -> Vec<C> {
     vec![
@@ -58,17 +59,20 @@ fn log(s: &mut Session, p: &Value) -> CmdResult {
                 .as_f64()
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .map(|n| Some(n as u64))
-                .ok_or_else(|| format!("{k} must be a number, 0 or more")),
+                .ok_or_else(|| ErrorCode::InvalidParameter.message(format!("{k} must be a number, 0 or more"))),
         }
     };
     let (since, until) = (num("since")?, num("until")?);
     let command = match p.get("command") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_str().ok_or("command must be a command id, or the start of one")?.trim()).filter(|c| !c.is_empty()),
+        Some(v) => {
+            Some(v.as_str().ok_or_else(|| ErrorCode::InvalidParameter.message("command must be a command id, or the start of one"))?.trim())
+                .filter(|c| !c.is_empty())
+        }
     };
     let failed = match p.get("failed") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_bool().ok_or("failed must be true or false")?),
+        Some(v) => Some(v.as_bool().ok_or_else(|| ErrorCode::InvalidParameter.message("failed must be true or false"))?),
     };
     // At most a thousand (some 4 MB at the most), so one answer can't fill an assistant's
     // context or a script's memory; `count` still says how many match.
@@ -76,7 +80,7 @@ fn log(s: &mut Session, p: &Value) -> CmdResult {
         None | Some(Value::Null) => 100,
         Some(v) => match v.as_f64().filter(|n| n.is_finite() && *n >= 1.0 && n.fract() == 0.0) {
             Some(n) => n.min(1_000.0) as usize,
-            None => return Err("limit must be a whole number, 1 or more".into()),
+            None => return Err(ErrorCode::InvalidParameter.message("limit must be a whole number, 1 or more")),
         },
     };
     let keep = |e: &crate::project_log::LogEntry| {
@@ -92,7 +96,7 @@ fn log(s: &mut Session, p: &Value) -> CmdResult {
 /// `project.exportLog`: the log written out, as CSV (one row an entry, the parameters as a JSON
 /// column) or JSON Lines (one entry a line).
 fn export_log(s: &mut Session, p: &Value) -> CmdResult {
-    let path = PathBuf::from(ps(p, "path").ok_or("path is required")?);
+    let path = PathBuf::from(ps(p, "path").ok_or_else(|| super::required_parameter(p, "path", "path is required"))?);
     let kind = |f: &str| match f {
         "csv" => Some("csv"),
         "jsonl" | "ndjson" => Some("jsonl"),
@@ -101,24 +105,25 @@ fn export_log(s: &mut Session, p: &Value) -> CmdResult {
     // The path's extension, when it has one, is the format's whatever `format` says: the log
     // never goes over a project, a JSON document or any other kind of file.
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    let by_ext =
-        match ext.as_deref() {
-            None => None,
-            Some(e) => Some(kind(e).ok_or_else(|| {
-                format!("the log is written to a .csv or .jsonl file, not a .{e} one (JSON Lines isn't one JSON document)")
-            })?),
-        };
+    let by_ext = match ext.as_deref() {
+        None => None,
+        Some(e) => Some(kind(e).ok_or_else(|| {
+            ErrorCode::InvalidParameter
+                .message(format!("the log is written to a .csv or .jsonl file, not a .{e} one (JSON Lines isn't one JSON document)"))
+        })?),
+    };
     let asked = ps(p, "format").map(str::to_ascii_lowercase);
     let format = match (asked.as_deref(), by_ext) {
         (Some(f), by_ext) => {
-            let f = kind(f).ok_or("format is csv or jsonl")?;
+            let f = kind(f).ok_or_else(|| ErrorCode::InvalidParameter.message("format is csv or jsonl"))?;
             if by_ext.is_some_and(|e| e != f) {
-                return Err(format!("format {f} doesn't match the path's .{}", ext.as_deref().unwrap_or_default()));
+                return Err(ErrorCode::InvalidParameter
+                    .message(format!("format {f} doesn't match the path's .{}", ext.as_deref().unwrap_or_default())));
             }
             f
         }
         (None, Some(e)) => e,
-        (None, None) => return Err("give a .csv or .jsonl path, or a format (csv or jsonl)".into()),
+        (None, None) => return Err(ErrorCode::InvalidParameter.message("give a .csv or .jsonl path, or a format (csv or jsonl)")),
     };
     // Written entry by entry, so a long log isn't held as text first; a failure part way leaves
     // an existing file as it was.
@@ -151,7 +156,7 @@ fn clear_log(s: &mut Session, _: &Value) -> CmdResult {
 fn log_commands(s: &mut Session, p: &Value) -> CmdResult {
     let on = match p.get("on") {
         None | Some(Value::Null) => !s.log.on(),
-        Some(v) => v.as_bool().ok_or("on must be true or false")?,
+        Some(v) => v.as_bool().ok_or_else(|| ErrorCode::InvalidParameter.message("on must be true or false"))?,
     };
     s.log.set_on(on);
     Ok(json!({"on": on}))

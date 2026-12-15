@@ -87,6 +87,7 @@ pub mod zarr;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use rustgis_data::error::ErrorCode;
 use serde_json::Value;
 
 use crate::{CommandSpec, Session};
@@ -175,6 +176,13 @@ pub fn spec(id: &str) -> Option<&'static CommandSpec> {
         .get(id)
 }
 
+/// A required parameter that its parser could not read. Null is supplied input too;
+/// choosing the code from the original value avoids calling a wrong type missing.
+pub(crate) fn required_parameter(p: &Value, key: &str, detail: &str) -> String {
+    let code = if p.get(key).is_none() { ErrorCode::MissingParameter } else { ErrorCode::InvalidParameter };
+    code.message(detail)
+}
+
 /// Parse a user-supplied CRS and report an explicit WKT compatibility choice, or a shift its WKT
 /// gives that isn't applied.
 pub(crate) fn parse_crs(s: &mut Session, text: &str) -> Result<rustgis_data::raster::Crs, String> {
@@ -192,7 +200,7 @@ pub(crate) fn parse_crs(s: &mut Session, text: &str) -> Result<rustgis_data::ras
 pub(crate) fn within(key: &str, of: &str, text: &str, limit: usize) -> Result<String, String> {
     let n = text.chars().count();
     if n > limit {
-        return Err(format!("{key} is {n} characters: {of} takes at most {limit}"));
+        return Err(ErrorCode::InvalidParameter.message(format!("{key} is {n} characters: {of} takes at most {limit}")));
     }
     Ok(text.to_string())
 }
@@ -207,7 +215,7 @@ pub(crate) fn name_given(p: &Value, of: &str, max: usize) -> Result<Option<Strin
 /// many there are and how many `of` takes, rather than the rest dropped without a word (#1888).
 pub(crate) fn at_most<T>(key: &str, of: &str, items: &[T], limit: usize) -> Result<(), String> {
     if items.len() > limit {
-        return Err(format!("{key} has {} entries: {of} takes at most {limit}", items.len()));
+        return Err(ErrorCode::InvalidParameter.message(format!("{key} has {} entries: {of} takes at most {limit}", items.len())));
     }
     Ok(())
 }
@@ -241,8 +249,8 @@ pub(crate) fn opaque_color(p: &Value, k: &str) -> Result<Option<Option<rustgis_m
             .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             .and_then(rustgis_map::Rgba::from_hex)
             .map(|rgba| Some(Some(rgba)))
-            .ok_or_else(|| format!("{k} must be \"#RRGGBB\" (opaque), not '{c}'")),
-        Some(_) => Err(format!("{k} must be \"#RRGGBB\" or null")),
+            .ok_or_else(|| ErrorCode::InvalidParameter.message(format!("{k} must be \"#RRGGBB\" (opaque), not '{c}'"))),
+        Some(_) => Err(ErrorCode::InvalidParameter.message(format!("{k} must be \"#RRGGBB\" or null"))),
     }
 }
 
@@ -264,7 +272,7 @@ pub(crate) fn uint(p: &Value, k: &str) -> Option<u64> {
 /// `layout.move`, and gives where it went. A move to where the item is changes nothing and leaves
 /// no undo step.
 pub(crate) fn move_item<T>(s: &mut Session, items: impl Fn(&mut Session) -> &mut Vec<T>, from: usize, p: &Value) -> Result<usize, String> {
-    let to = uint(p, "to").ok_or("to is required (an index)")?;
+    let to = uint(p, "to").ok_or_else(|| required_parameter(p, "to", "to is required (an index)"))?;
     let v = items(s);
     if from >= v.len() {
         return Err("no such item".into());
