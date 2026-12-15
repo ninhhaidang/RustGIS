@@ -12,12 +12,12 @@ fn a_vector_input_is_staged_with_its_fields_in_the_layers_order() {
     let mut ds = Dataset::new("fields", rustgis_data::GeometryType::Point, names.map(|n| Field::new(n, FieldType::Integer)).to_vec());
     ds.push(Some(Geometry::Point(Coord::new(-81.0, 42.0))), (1..=4).map(rustgis_data::Value::Int).collect());
     let properties = r#""properties":{"name":1,"zeta":2,"Beta":3,"alpha":4}"#;
-    let (bytes, lost) = vector_bytes(&ds, &[], Crs::LonLat, &Crs::LonLat.transformer().unwrap()).unwrap();
+    let (bytes, lost) = vector_bytes(&ds, &[], Crs::LonLat, &Crs::LonLat.transformer().unwrap(), &mut Default::default()).unwrap();
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(lost, 0);
     assert!(text.starts_with(r#"{"type":"FeatureCollection","#) && text.contains(properties), "{text}");
     let utm = Crs::from_epsg(32617).unwrap();
-    let (bytes, lost) = vector_bytes(&ds, &[], utm, &utm.transformer().unwrap()).unwrap();
+    let (bytes, lost) = vector_bytes(&ds, &[], utm, &utm.transformer().unwrap(), &mut Default::default()).unwrap();
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(lost, 0);
     let declared = r#"{"crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::32617"}},"type":"FeatureCollection","#;
@@ -593,7 +593,7 @@ fn staging_refuses_a_missing_preview_source_instead_of_writing_its_placeholder()
         notes: Vec::new(),
         staging: None,
     };
-    let error = stage(&inputs, "preview", Data::Raster, &tf, &mut job).unwrap_err();
+    let error = stage(&inputs, "preview", Data::Raster, &tf, &mut job, &mut Default::default()).unwrap_err();
     assert!(error.contains("no longer there"), "{error}");
     assert!(job.files.is_empty(), "placeholder must not be staged as a TIFF");
 }
@@ -663,7 +663,7 @@ fn staging_refuses_a_raster_where_features_are_taken_or_its_pixels_are_missing()
             notes: Vec::new(),
             staging: None,
         };
-        let staged = stage(&inputs, layer, data, &tf, &mut job);
+        let staged = stage(&inputs, layer, data, &tf, &mut job, &mut Default::default());
         let names: Vec<&str> = job.files.iter().map(|(name, _)| name.as_str()).collect();
         match expected {
             Ok(file) => {
@@ -861,6 +861,33 @@ fn bad_inputs_are_errors_not_crashes() {
         }
         let junk: serde_json::Map<String, Value> = t.params.iter().map(|p| (p.name.to_string(), json!("nope;(("))).collect();
         assert!(rustgis_analysis::run(t.id, &f, &Value::Object(junk)).is_err(), "{}", t.id);
+    }
+}
+
+/// A repeated layer contributes its changed field names once, even when staged twice.
+#[test]
+fn geojson_input_renames_reach_the_geolibre_result() {
+    let manifest = json!({
+        "id":"test_inputs", "display_name":"Test inputs", "category":"Vector", "summary":"",
+        "params":[{"name":"input","io_role":"input","data_kind":"vector","required":true,
+                   "schema":{"kind":"input","cardinality":"multiple"}}]
+    });
+    let (spec, meta) = spec_of(&manifest).unwrap();
+    let mut f = Fixture::new();
+    for second in ["v_2", "v"] {
+        let fields = ["v", second, "v_1"].map(|n| Field::new(n, FieldType::Integer)).to_vec();
+        f.points = Dataset::new("pts", rustgis_data::GeometryType::Point, fields);
+        f.points.push(Some(Geometry::Point(Coord::new(-81., 42.))), (3..=5).map(rustgis_data::Value::Int).collect());
+        let job = prepare_with(&spec, &meta, &TakenNames(&f, &["PTS"]), &json!({"input":"pts;PTS"})).unwrap();
+        assert_eq!(job.files.len(), 2);
+        let fc: Value = serde_json::from_slice(&job.files[0].1).unwrap();
+        assert_eq!(fc["features"][0]["properties"], json!({"v":3,"v_2":4,"v_1":5}));
+        let result = finish(&job, &mut [], &[], None);
+        let changed: Vec<_> = result.losses.iter().filter(|m| m.code == LossCode::ChangedFieldName).collect();
+        assert_eq!(changed.len(), usize::from(second == "v"));
+        if second == "v" {
+            assert!(changed[0].text.contains("1 field name was") && changed[0].text.contains("'v' → 'v_2'"));
+        }
     }
 }
 
@@ -1668,7 +1695,7 @@ fn features_passed_without_geometry_keep_their_code_to_the_result() {
         notes: Vec::new(),
         staging: None,
     };
-    stage(&f, "pts", Data::Vector, &tf, &mut job).unwrap();
+    stage(&f, "pts", Data::Vector, &tf, &mut job, &mut Default::default()).unwrap();
     assert!(job.notes.is_empty(), "a clean layer says nothing: {:?}", job.notes);
     // A point with no place in the zone (no coordinates to give it).
     f.points.features.push_row(Feature {
@@ -1676,7 +1703,7 @@ fn features_passed_without_geometry_keep_their_code_to_the_result() {
         geometry: Some(Geometry::Point(Coord::new(f64::NAN, f64::NAN))),
         attrs: vec![rustgis_data::Value::Int(2)],
     });
-    stage(&f, "pts", Data::Vector, &tf, &mut job).unwrap();
+    stage(&f, "pts", Data::Vector, &tf, &mut job, &mut Default::default()).unwrap();
     let [note] = &job.notes[..] else { panic!("one notice: {:?}", job.notes) };
     assert_eq!(note.loss, Some(LossCode::DroppedGeometry));
     assert!(note.text.starts_with("pts: 1 features lie outside the working coordinate system"), "{note:?}");

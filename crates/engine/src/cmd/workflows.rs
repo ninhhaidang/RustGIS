@@ -3396,6 +3396,7 @@ pub(crate) fn convert_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                 notes.extend(result.csv.coordinates_note(&ds.fields, &path));
                 notes.extend(result.text.notes(&ds.fields, &path));
             }
+            notes.extend(result.format_notes);
             if result.skipped > 0 {
                 notes.push(super::whole::unread_note(&path, result.skipped));
             }

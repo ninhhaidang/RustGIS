@@ -1258,6 +1258,9 @@ their own. A feature with no polygon (in a polygon layer) or no line (in a line 
 geometry, an empty shape, a non-finite coordinate, or another geometry type — is left out, with its
 values, and the tool says how many; if none remains, it is an error.
 
+Dissolve keeps the grouping field's name. Choose a field other than `count`, or `length_km` on
+lines, ignoring ASCII case, so each output column has a distinct name.
+
 For line layers, Dissolve also:
 
 - **Counts repeated segments once:** exact copies, reversed copies, and collinear partial overlaps

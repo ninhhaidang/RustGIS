@@ -83,7 +83,7 @@ pub struct Exported {
     pub written_values: Vec<usize>,
     /// GeoParquet timestamp representation changes counted during export.
     pub date_messages: Vec<crate::loss::Note>,
-    /// Output losses and sidecar notices from the Shapefile and XML writers.
+    /// Output losses and sidecar notices from the GeoJSON, Shapefile and XML writers.
     pub format_notes: crate::loss::Notes,
     /// Geographic extent of rows kept by the query, where the writer counts it.
     pub lonlat_extent: Option<rustgis_geom::Extent>,
@@ -485,6 +485,9 @@ fn write_chunks_as(
     #[cfg(target_arch = "wasm32")]
     let _ = (&mut format_notes, &mut declaration_changes);
     let written = total.saturating_sub(left_out);
+    if matches!(ext, "geojson" | "json") {
+        format_notes.extend(crate::io::geojson_written_names_note(&layer.fields, written, &path.to_string_lossy()));
+    }
     Ok((
         Exported {
             written,

@@ -1198,6 +1198,7 @@ fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
     parts.push("history.json".to_string(), history)?;
     let mut files = std::collections::HashSet::new();
     let mut unplaced = (0usize, Vec::new());
+    let mut renames = rustgis_data::io::FieldRenames::default();
     for (_, l) in gp_result_layers(s) {
         // Names that clean up to the same file name get a number.
         let base = safe(&l.name);
@@ -1215,12 +1216,16 @@ fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
             lost = rustgis_data::io::write_geojson_in_lonlat(&l.dataset, w).map_err(|e| e.to_string())?;
             Ok(())
         })?;
+        renames.add_geojson(&l.dataset);
         if lost > 0 {
             unplaced.0 += lost;
             unplaced.1.push(l.name.clone());
         }
     }
     let archive = parts.zip()?;
+    if let Some(note) = renames.geojson_note("Geoprocessing package") {
+        s.say(note);
+    }
     if let Some(said) = rustgis_data::unplaced_note("Geoprocessing package", &unplaced.1.join(", "), unplaced.0) {
         s.say(said);
     }

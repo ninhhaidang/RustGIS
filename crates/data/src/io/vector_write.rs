@@ -20,6 +20,7 @@ pub(crate) enum PathWriter {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Losses {
     None,
+    GeoJson,
     Csv,
     Wkt,
     Dbf,

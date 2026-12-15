@@ -193,9 +193,16 @@ impl Host for Messages<'_> {
     }
 }
 
+/// Keep each requested spelling in the request, but count the resolved dataset only once.
+#[derive(Default)]
+struct InputFields {
+    counted: HashSet<*const rustgis_data::Dataset>,
+    changes: rustgis_data::io::FieldRenames,
+}
+
 /// The layer `name`, given as the parameter `key`, as a GeoJSON FeatureCollection: its selected
 /// features when it has a selection (tools honour a selection like the built-in ones do).
-fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str) -> Result<Value, String> {
+fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, fields: &mut InputFields) -> Result<Value, String> {
     // A raster's layer holds no features: given, it would reach the tool as an empty collection.
     if inputs.is_raster(name) {
         return Err(format!("'{name}' is a raster layer, and '{key}' doesn't take rasters"));
@@ -203,8 +210,14 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str) -> Result<Value, St
     let ds = inputs.dataset(name).ok_or_else(|| format!("no layer named '{name}'"))?;
     let sel = inputs.selection(name);
     // GeoJSON is longitude/latitude, whatever system the layer holds its coordinates in.
+    let mut encode = |sent: &rustgis_data::Dataset| {
+        if !sent.features.is_empty() && fields.counted.insert(std::ptr::from_ref(ds)) {
+            fields.changes.add_geojson(sent);
+        }
+        Ok(rustgis_data::io::to_geojson(&*sent.in_lonlat()?))
+    };
     if sel.is_empty() {
-        return Ok(rustgis_data::io::to_geojson(&*ds.in_lonlat()?));
+        return encode(ds);
     }
     let sub = rustgis_data::Dataset {
         name: ds.name.clone(),
@@ -220,7 +233,7 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str) -> Result<Value, St
         held_in: ds.held_in,
         shown_in: None,
     };
-    Ok(rustgis_data::io::to_geojson(&*sub.in_lonlat()?))
+    encode(&sub)
 }
 
 fn run(spec: &ToolSpec, inputs: &dyn Inputs, params: &Value) -> Result<ToolResult, String> {
@@ -233,6 +246,7 @@ pub struct Job {
     pub(crate) plugin: Arc<Plugin>,
     pub(crate) name: String,
     pub(crate) request: Value,
+    pub(crate) input_renames: Option<rustgis_data::loss::LossMessage>,
 }
 
 impl Job {
@@ -249,6 +263,7 @@ impl Job {
         }
         let reply = reply.map_err(|e| format!("{}: {e}", self.name))?;
         let mut result = output(&reply, &self.name)?;
+        result.losses.extend(self.input_renames.clone());
         log.lines.append(&mut result.messages);
         result.messages = log.lines;
         Ok(result)
@@ -280,15 +295,18 @@ pub fn prepare_pinned(plugin: &Arc<Plugin>, tid: &str, inputs: &dyn Inputs, para
     }
     let decl = plugin.manifest.tools.iter().find(|t| t.id == tid).ok_or_else(|| format!("{} has no tool '{tid}'", plugin.manifest.name))?;
     let mut layers = Map::new();
+    let mut fields = InputFields::default();
     for p in decl.params.iter().filter(|p| is_layer_kind(&p.kind)) {
         if let Some(name) = params.get(&p.name).and_then(Value::as_str).filter(|n| !n.is_empty())
             && !layers.contains_key(name)
         {
-            layers.insert(name.to_string(), layer_geojson(inputs, &p.name, name)?);
+            layers.insert(name.to_string(), layer_geojson(inputs, &p.name, name, &mut fields)?);
         }
     }
     let request = request(decl, params, layers)?;
-    Ok(Job { name: decl.name.clone(), plugin: plugin.clone(), request })
+    let input_renames =
+        fields.changes.geojson_note(&decl.name).and_then(|n| n.loss.map(|code| rustgis_data::loss::LossMessage { code, text: n.text }));
+    Ok(Job { name: decl.name.clone(), plugin: plugin.clone(), request, input_renames })
 }
 
 /// The request running the tool `decl`: its parameters and layers, and its files beside them
@@ -609,11 +627,11 @@ mod tests {
             let c = &v["geometry"]["coordinates"];
             (c[0].as_f64().unwrap() - lon).abs() < 1e-9 && (c[1].as_f64().unwrap() - lat).abs() < 1e-9
         };
-        let whole = layer_geojson(&Held(ds.clone(), vec![]), "input", "Wells").unwrap();
+        let whole = layer_geojson(&Held(ds.clone(), vec![]), "input", "Wells", &mut Default::default()).unwrap();
         let f = whole["features"].as_array().unwrap();
         assert_eq!(f.len(), 2);
         assert!(near(&f[0], 11.5, 48.7) && near(&f[1], 11.6, 48.8), "{whole}");
-        let picked = layer_geojson(&Held(ds, vec![1]), "input", "Wells").unwrap();
+        let picked = layer_geojson(&Held(ds, vec![1]), "input", "Wells", &mut Default::default()).unwrap();
         let f = picked["features"].as_array().unwrap();
         assert_eq!(f.len(), 1);
         assert!(near(&f[0], 11.6, 48.8), "{picked}");
@@ -637,7 +655,7 @@ mod tests {
         }
         // As the map holds a raster's layer: no rows, no geometry.
         let inputs = Raster(Dataset::new("dem", GeometryType::None, vec![]));
-        let refused = layer_geojson(&inputs, "zones", "dem").unwrap_err();
+        let refused = layer_geojson(&inputs, "zones", "dem", &mut Default::default()).unwrap_err();
         assert_eq!(refused, "'dem' is a raster layer, and 'zones' doesn't take rasters");
     }
 

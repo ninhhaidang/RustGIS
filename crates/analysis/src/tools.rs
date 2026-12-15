@@ -4424,6 +4424,24 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
     Ok(r)
 }
 
+/// The grouping field and the columns before the statistics. The key keeps its name, so it
+/// must not hide a column Dissolve adds.
+fn dissolve_fields(ds: &Dataset, p: &Json) -> Result<(Option<usize>, Vec<Field>), String> {
+    let field = s(p, "field").trim();
+    let fi = if field.is_empty() { None } else { Some(find_field_case_insensitive(ds, field)?) };
+    let mut fields = vec![Field::new("count", FieldType::Integer)];
+    if ds.geometry_type == GeometryType::Polyline {
+        fields.push(Field::new("length_km", FieldType::Double));
+    }
+    if let Some(key) = fi.and_then(|i| ds.fields.get(i)) {
+        if let Some(taken) = fields.iter().find(|f| key.name.eq_ignore_ascii_case(&f.name)) {
+            return Err(format!("the output would have two fields named '{}'", taken.name));
+        }
+        fields.insert(0, key.clone());
+    }
+    Ok((fi, fields))
+}
+
 /// Dissolve: one feature for each value of the dissolve field (one for all without it), merging
 /// the (selected) polygons or lines holding it, with the value, `count` (the features merged),
 /// geodesic `length_km` (for line layers), and the statistics asked for, as `<STAT>_<field>`, over
@@ -4442,8 +4460,7 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         return Err("Dissolve needs a polygon or line layer".into());
     }
     let ignored_unsplit = p.get("unsplit").and_then(Json::as_bool).unwrap_or(false);
-    let field = s(p, "field").trim();
-    let fi = if field.is_empty() { None } else { Some(find_field_case_insensitive(ds, field)?) };
+    let (fi, mut fields) = dissolve_fields(ds, p)?;
     let (requests, separator) = summary_requests(ds, p)?;
     // Each group's key, polygons and records, in the order first met; found by its key's hash.
     let mut groups: Vec<(Value, Vec<MultiPolygon<f64>>, Vec<usize>)> = Vec::new();
@@ -4477,10 +4494,6 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             }
         }
     }
-    let mut fields = match fi.and_then(|i| ds.fields.get(i)) {
-        Some(f) => vec![f.clone(), Field::new("count", FieldType::Integer)],
-        None => vec![Field::new("count", FieldType::Integer)],
-    };
     let added = statistic_fields(ds, &requests, false, &fields)?;
     let first_added = fields.len();
     fields.extend(added);
@@ -12779,6 +12792,21 @@ mod tests {
             let union = union_all([&collapsed, &square]);
             assert_eq!(union, union_all([&square]), "{union:?}");
         });
+    }
+
+    #[test]
+    fn dissolve_refuses_a_polygon_key_named_count_but_allows_length_km() {
+        let fields = vec![Field::new("CoUnT", FieldType::Integer), Field::new("length_km", FieldType::Integer)];
+        let mut polys = Dataset::new("zones", GeometryType::Polygon, fields);
+        for x in [0.0, 1.0] {
+            polys.push(Some(sq(x, 0.0, 1.0)), vec![Value::Int(7), Value::Int(9)]);
+        }
+        let m = Map(HashMap::from([("zones".to_string(), polys)]));
+        let run = |field| crate::run("dissolve", &m, &serde_json::json!({"input": "zones", "field": field}));
+        assert_eq!(run("count").unwrap_err(), "the output would have two fields named 'count'");
+        let out = layer(run("length_km").unwrap());
+        assert_eq!(out.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["length_km", "count"]);
+        assert_eq!((out.value(0, 0), out.value(0, 1)), (&Value::Int(9), &Value::Int(2)));
     }
 
     /// Dissolve says how many features it left out for having no polygon: a point and a line in a

@@ -4259,8 +4259,8 @@ pub(crate) fn dominant_type(ds: &Dataset) -> GeometryType {
 /// first, by [`Dataset::in_lonlat`], which refuses, naming the feature, a place that can't be
 /// given there; a writer that adds a legacy `crs` member passes its own system's coordinates.
 pub fn to_geojson(ds: &Dataset) -> Json {
-    let unique = unique_names(&ds.fields);
-    let features: Vec<Json> = ds.features.rows().map(|f| feature_to_geojson(&ds.fields, unique, f)).collect();
+    let names = geojson_names(&ds.fields);
+    let features: Vec<Json> = ds.features.rows().map(|f| feature_to_geojson(&names, f)).collect();
     json!({"type": "FeatureCollection", "name": ds.name, "features": features})
 }
 
@@ -4316,16 +4316,36 @@ fn write_geojson_of<'a>(
     Ok(())
 }
 
-/// A feature as a GeoJSON Feature, its attributes named by `fields` ([`unique_names`] or not).
-fn feature_to_geojson(fields: &[Field], unique: bool, feature: crate::RowRef<'_>) -> Json {
+/// A feature as a GeoJSON Feature, its attributes named by [`geojson_names`].
+fn feature_to_geojson(names: &[Cow<'_, str>], feature: crate::RowRef<'_>) -> Json {
     // Making a value can't fail: every key is text.
-    serde_json::to_value(GeoJsonFeature { fields, unique, row: &Row::held(feature) }).unwrap_or_default()
+    serde_json::to_value(GeoJsonFeature { names, row: &Row::held(feature) }).unwrap_or_default()
 }
 
-/// Whether no two of `fields` share a name.
-fn unique_names(fields: &[Field]) -> bool {
-    let mut seen = std::collections::HashSet::new();
-    fields.iter().all(|f| seen.insert(f.name.as_str()))
+/// GeoJSON property names are case-sensitive. Reserve every original name before numbering
+/// repeats, so a later `v_1` keeps its name. Each base advances its own suffix, so generated
+/// names can't collide with one another and no search starts over for the next duplicate.
+pub fn geojson_names(fields: &[Field]) -> Vec<Cow<'_, str>> {
+    let mut next: std::collections::HashMap<_, _> = fields.iter().map(|f| (f.name.as_str(), 0usize)).collect();
+    let mut names = Vec::with_capacity(fields.len());
+    for f in fields {
+        let name = f.name.as_str();
+        let mut suffix = next.get(name).copied().unwrap_or_default();
+        let property = if suffix == 0 {
+            Cow::Borrowed(name)
+        } else {
+            loop {
+                let candidate = format!("{name}_{suffix}");
+                if !next.contains_key(candidate.as_str()) {
+                    break Cow::Owned(candidate);
+                }
+                suffix += 1;
+            }
+        };
+        next.insert(name, suffix + 1);
+        names.push(property);
+    }
+    names
 }
 
 /// [`feature_to_geojson`]'s object as it serializes, from the row itself: its geometry and text
@@ -4334,9 +4354,7 @@ fn unique_names(fields: &[Field]) -> bool {
 /// holds them, and its properties in the fields' order (#4196), which a [`Json`] made of it
 /// sorts again.
 struct GeoJsonFeature<'a> {
-    fields: &'a [Field],
-    /// No two fields share a name ([`unique_names`]).
-    unique: bool,
+    names: &'a [Cow<'a, str>],
     row: &'a Row<'a>,
 }
 
@@ -4347,42 +4365,21 @@ impl Serialize for GeoJsonFeature<'_> {
         let mut object = s.serialize_map(Some(4))?;
         object.serialize_entry("geometry", &f.geometry.as_deref().map(GeoJsonGeometry))?;
         object.serialize_entry("id", &f.id)?;
-        object.serialize_entry("properties", &Properties { fields: self.fields, unique: self.unique, row: f })?;
+        object.serialize_entry("properties", &Properties { names: self.names, row: f })?;
         object.serialize_entry("type", "Feature")?;
         object.end()
     }
 }
 
-/// A feature's properties, in its fields' order (#4196). Of two fields with one name, the first
-/// one's place and the last one's value, the one a reader keeps.
+/// A feature's properties, in its fields' order (#4196), with one name per column.
 struct Properties<'a> {
-    fields: &'a [Field],
-    unique: bool,
+    names: &'a [Cow<'a, str>],
     row: &'a Row<'a>,
 }
 
 impl Serialize for Properties<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        let pairs = self.fields.iter().map(|field| field.name.as_str()).zip(self.row.values());
-        if self.unique {
-            return s.collect_map(pairs.map(|(name, v)| (name, Property(v))));
-        }
-        let mut kept: Vec<(&str, &Value)> = Vec::new();
-        let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for (name, v) in pairs {
-            match at.get(name) {
-                Some(&i) => {
-                    if let Some(slot) = kept.get_mut(i) {
-                        slot.1 = v;
-                    }
-                }
-                None => {
-                    at.insert(name, kept.len());
-                    kept.push((name, v));
-                }
-            }
-        }
-        s.collect_map(kept.into_iter().map(|(name, v)| (name, Property(v))))
+        s.collect_map(self.names.iter().zip(self.row.values().map(Property)))
     }
 }
 
@@ -4407,21 +4404,19 @@ impl Serialize for Property<'_> {
 /// Writes a GeoJSON FeatureCollection a run of features at a time, for exports that never hold
 /// the whole layer: the same collection as [`to_geojson`] for the same features, its members
 /// written in the order `type`, `name`, `features` (a serialized [`to_geojson`] sorts them).
-pub(crate) struct GeoJsonWriter<W: std::io::Write> {
+pub(crate) struct GeoJsonWriter<'a, W: std::io::Write> {
     out: W,
-    fields: Vec<Field>,
-    /// No two fields share a name ([`unique_names`]).
-    unique: bool,
+    names: Vec<Cow<'a, str>>,
     first: bool,
 }
 
-impl<W: std::io::Write> GeoJsonWriter<W> {
+impl<'a, W: std::io::Write> GeoJsonWriter<'a, W> {
     /// Starts the collection named `name`, its features' attributes named by `fields`.
-    pub(crate) fn new(mut out: W, name: &str, fields: &[Field]) -> Result<Self> {
+    pub(crate) fn new(mut out: W, name: &str, fields: &'a [Field]) -> Result<Self> {
         out.write_all(br#"{"type":"FeatureCollection","name":"#)?;
         serde_json::to_writer(&mut out, name).map_err(|e| DataError::Format(e.to_string()))?;
         out.write_all(br#","features":["#)?;
-        Ok(GeoJsonWriter { out, fields: fields.to_vec(), unique: unique_names(fields), first: true })
+        Ok(GeoJsonWriter { out, names: geojson_names(fields), first: true })
     }
 
     /// Writes the next features.
@@ -4435,7 +4430,7 @@ impl<W: std::io::Write> GeoJsonWriter<W> {
         if !std::mem::take(&mut self.first) {
             self.out.write_all(b",")?;
         }
-        let feature = GeoJsonFeature { fields: &self.fields, unique: self.unique, row };
+        let feature = GeoJsonFeature { names: &self.names, row };
         serde_json::to_writer(&mut self.out, &feature).map_err(|e| DataError::Format(e.to_string()))
     }
 
@@ -8299,34 +8294,84 @@ pub fn geopackage_names_note(fields: &[Field], target: &str) -> Option<crate::lo
     names_note(fields, geopackage_columns(fields), target, "a GeoPackage (unique ignoring case)")
 }
 
-/// One notice of the fields whose names became `names` in `target`, a file of the kind `what`
-/// describes, or `None` when every name is kept.
-fn names_note(fields: &[Field], names: Vec<String>, target: &str, what: &str) -> Option<crate::loss::Note> {
-    let renamed: Vec<(&str, String)> = fields.iter().zip(names).filter(|(f, n)| f.name != *n).map(|(f, n)| (f.name.as_str(), n)).collect();
-    if renamed.is_empty() {
+/// The repeated property names made distinct in a GeoJSON export.
+pub fn geojson_names_note(ds: &Dataset, target: &str) -> Option<crate::loss::Note> {
+    geojson_written_names_note(&ds.fields, ds.features.len(), target)
+}
+
+/// A chunked export has the schema and count separately. A collection without features
+/// writes no property names.
+pub(crate) fn geojson_written_names_note(fields: &[Field], written: usize, target: &str) -> Option<crate::loss::Note> {
+    if written == 0 {
         return None;
     }
+    names_note(fields, geojson_names(fields), target, GEOJSON_NAMES)
+}
+
+const GEOJSON_NAMES: &str = "GeoJSON (unique property names)";
+
+/// One notice of the fields whose names became `names` in `target`, a file of the kind `what`
+/// describes, or `None` when every name is kept.
+fn names_note(fields: &[Field], names: Vec<impl AsRef<str>>, target: &str, what: &str) -> Option<crate::loss::Note> {
+    let mut changes = FieldRenames::default();
+    changes.add(None, fields, names);
+    changes.note(target, what)
+}
+
+/// One count and up to five examples for an export, even when it contains several layers.
+#[derive(Default)]
+pub struct FieldRenames {
+    count: usize,
+    listed: Vec<String>,
+}
+
+impl FieldRenames {
+    /// Count a layer once if it contributed properties to a GeoJSON package or web map.
+    pub fn add_geojson(&mut self, ds: &Dataset) {
+        if !ds.features.is_empty() {
+            self.add(Some(&ds.name), &ds.fields, geojson_names(&ds.fields));
+        }
+    }
+
+    /// Report the changes across all the layers written to `target`.
+    pub fn geojson_note(self, target: &str) -> Option<crate::loss::Note> {
+        self.note(target, GEOJSON_NAMES)
+    }
+
     // A name read from a file, like a path or layer name, can hold anything, at any length: the
     // notice stays one line, reads in the order it is written, and copies no more of a field name
     // than it shows.
-    let target: String = target.chars().map(dbf_notice_char).collect();
-    let listed: Vec<String> = renamed
-        .iter()
-        .take(5)
-        .map(|(old, new)| {
+    fn add(&mut self, layer: Option<&str>, fields: &[Field], names: Vec<impl AsRef<str>>) {
+        for (field, name) in fields.iter().zip(names) {
+            let (old, new) = (field.name.as_str(), name.as_ref());
+            if old == new {
+                continue;
+            }
+            self.count += 1;
+            if self.listed.len() == 5 {
+                continue;
+            }
             let (o, n) = (dbf_notice_name(old), dbf_notice_name(new));
             // A name made unique keeps its start and gains an ending, which a cut at the end
             // hides: cut in the middle instead.
             let (o, n) = if o == n || n.ends_with('…') { (notice_name_ends(old), notice_name_ends(new)) } else { (o, n) };
-            format!("'{o}' → '{n}'")
-        })
-        .collect();
-    let more = if renamed.len() > 5 { format!(" and {} more", renamed.len() - 5) } else { String::new() };
-    let count = if renamed.len() == 1 { "1 field name was".to_string() } else { format!("{} field names were", renamed.len()) };
-    Some(crate::loss::Note::loss(
-        crate::loss::LossCode::ChangedFieldName,
-        format!("{target}: {count} changed to fit {what}: {}{more}", listed.join(", ")),
-    ))
+            let prefix = layer.map(|name| format!("{}: ", dbf_notice_name(name))).unwrap_or_default();
+            self.listed.push(format!("{prefix}'{o}' → '{n}'"));
+        }
+    }
+
+    fn note(self, target: &str, what: &str) -> Option<crate::loss::Note> {
+        if self.count == 0 {
+            return None;
+        }
+        let target: String = target.chars().map(dbf_notice_char).collect();
+        let more = if self.count > 5 { format!(" and {} more", self.count - 5) } else { String::new() };
+        let count = if self.count == 1 { "1 field name was".to_string() } else { format!("{} field names were", self.count) };
+        Some(crate::loss::Note::loss(
+            crate::loss::LossCode::ChangedFieldName,
+            format!("{target}: {count} changed to fit {what}: {}{more}", self.listed.join(", ")),
+        ))
+    }
 }
 
 /// What an export to `target` says of the date fields it writes as ISO 8601 text, losing the field
@@ -9344,8 +9389,8 @@ impl std::ops::AddAssign for TextLosses {
     }
 }
 
-/// What a CSV, Shapefile, KML, KMZ or GPX file (extension `ext`) of the whole dataset `ds`
-/// changes when written to `target`: [`CsvLosses`]' notices, KML's unusable field names,
+/// What a GeoJSON, CSV, Shapefile, KML, KMZ or GPX file (extension `ext`) of the whole dataset `ds`
+/// changes when written to `target`: GeoJSON's repeated names, [`CsvLosses`]' notices, KML's unusable field names,
 /// [`gpx_notes`] with each feature named from `name_field`, and [`TextLosses`]' (a Shapefile's
 /// other values are [`shapefile_values_notes`]). A streamed export counts CSV's changes a chunk
 /// at a time instead.
@@ -9412,6 +9457,7 @@ fn csv_guarded_cells_note(fields: &[Field], guarded: &[usize], target: &str) -> 
 /// As [`export_losses_notes`], for an export written in `crs`.
 pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>, target: &str, crs: Crs) -> Result<crate::loss::Notes> {
     let mut notes = match export_loss_kind(ext) {
+        Losses::GeoJson => geojson_names_note(ds, target).into_iter().collect(),
         Losses::Csv => {
             // Of the coordinates the file is written in: longitude/latitude, or another
             // geographic system's, whose points alone are converted to be checked (no copy of the
@@ -10322,20 +10368,37 @@ mod tests {
     }
 
     /// A layer is written to GeoJSON with its properties in its fields' order, so it reads back
-    /// in that order (#4196); of two fields with one name, the first one's place and the last
-    /// one's value, as a reader keeps.
+    /// in that order (#4196), including fields whose names are repeated.
     #[test]
     fn geojson_properties_are_written_in_the_layers_order() {
         let fields = ["name", "zeta", "Beta", "alpha", "zeta"].map(|n| Field::new(n, FieldType::Integer)).to_vec();
         let mut ds = Dataset::new("t", GeometryType::Point, fields);
         ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), (1..=5).map(Value::Int).collect());
         let text = to_geojson_text(&ds).unwrap();
-        assert!(text.contains(r#""properties":{"name":1,"zeta":5,"Beta":3,"alpha":4}"#), "{text}");
+        assert!(text.contains(r#""properties":{"name":1,"zeta":2,"Beta":3,"alpha":4,"zeta_1":5}"#), "{text}");
+        let back = read_geojson(&text, "t").unwrap().0;
+        assert_eq!(back.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name", "zeta", "Beta", "alpha", "zeta_1"]);
         let fields = ["name", "zeta", "Beta", "alpha"].map(|n| Field::new(n, FieldType::Integer)).to_vec();
         let mut ds = Dataset::new("t", GeometryType::Point, fields);
         ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), (1..=4).map(Value::Int).collect());
         let back = read_geojson(&to_geojson_text(&ds).unwrap(), "t").unwrap().0;
         assert_eq!(back.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name", "zeta", "Beta", "alpha"]);
+    }
+
+    #[test]
+    fn geojson_renames_only_repeated_names_and_reserves_existing_suffixes() {
+        let fields = ["v", "v", "V", "v_1", "v", "v_3"].map(|n| Field::new(n, FieldType::Integer)).to_vec();
+        let mut ds = Dataset::new("t", GeometryType::Point, fields);
+        ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), (1..=6).map(Value::Int).collect());
+        let expected = json!({"v":1, "v_2":2, "V":3, "v_1":4, "v_4":5, "v_3":6});
+        assert_eq!(to_geojson(&ds)["features"][0]["properties"], expected);
+        let text = to_geojson_text(&ds).unwrap();
+        assert!(text.contains(r#""properties":{"v":1,"v_2":2,"V":3,"v_1":4,"v_4":5,"v_3":6}"#), "{text}");
+        let notes = export_losses_notes(&ds, "geojson", None, "out.geojson").unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].loss, Some(crate::loss::LossCode::ChangedFieldName));
+        assert!(notes[0].text.starts_with("out.geojson: 2 field names were changed"));
+        assert!(notes[0].text.ends_with("'v' → 'v_2', 'v' → 'v_4'"));
     }
 
     /// A lock file another process removes between finding it there and opening it is created
@@ -11753,8 +11816,7 @@ mod tests {
     }
 
     /// The text of every geometry shape and value type: properties in the fields' order (#4196),
-    /// sorted in a [`Json`] made of it, of two fields of one name the first one's place and the
-    /// last one's value, and a number that isn't finite written as null.
+    /// sorted in a [`Json`] made of it, repeated names made distinct and non-finite numbers written as null.
     #[test]
     fn geojson_text_of_every_geometry_and_value_is_pinned() {
         let fields = ["z", "int", "float \"q\"", "text", "bool", "day", "when", "z"].map(|n| Field::new(n, FieldType::Text));
@@ -11820,16 +11882,16 @@ mod tests {
                 .enumerate()
                 .map(|(i, g)| {
                     let float = numbers.get(i).unwrap_or(&"2.0");
-                    let z = if (1..=5).contains(&i) { "7" } else { "null" };
+                    let z_1 = if (1..=5).contains(&i) { "7" } else { "null" };
                     let id = ds.features[i].id;
                     let (text, when) = (r#""a\"b\\c\n\t\u0001é€/""#, r#""2026-03-05T12:30:00.500+02:00""#);
                     let properties = if sorted {
                         format!(
-                            r#"{{"bool":true,"day":"2026-03-05","float \"q\"":{float},"int":-9223372036854775808,"text":{text},"when":{when},"z":{z}}}"#
+                            r#"{{"bool":true,"day":"2026-03-05","float \"q\"":{float},"int":-9223372036854775808,"text":{text},"when":{when},"z":"first z","z_1":{z_1}}}"#
                         )
                     } else {
                         format!(
-                            r#"{{"z":{z},"int":-9223372036854775808,"float \"q\"":{float},"text":{text},"bool":true,"day":"2026-03-05","when":{when}}}"#
+                            r#"{{"z":"first z","int":-9223372036854775808,"float \"q\"":{float},"text":{text},"bool":true,"day":"2026-03-05","when":{when},"z_1":{z_1}}}"#
                         )
                     };
                     format!(r#"{{"geometry":{g},"id":{id},"properties":{properties},"type":"Feature"}}"#)

@@ -56,20 +56,9 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json, ds: &Dataset) -> Result<ToolResult
 /// Dissolves a polyline dataset with an explicit memory budget in bytes (for deterministic
 /// memory-refusal tests without allocating gigabytes).
 pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: usize) -> Result<ToolResult, String> {
-    let field = s(p, "field").trim();
-    let fi = if field.is_empty() { None } else { Some(find_field_case_insensitive(ds, field)?) };
+    let (fi, mut fields) = dissolve_fields(ds, p)?;
     let unsplit = p.get("unsplit").and_then(Json::as_bool).unwrap_or(false);
     let (requests, separator) = summary_requests(ds, p)?;
-    let mut fields = match fi.and_then(|i| ds.fields.get(i)) {
-        Some(f) => {
-            // The key keeps its name: one that is also a field Dissolve adds would hide it.
-            if let Some(taken) = ["count", "length_km"].into_iter().find(|n| f.name.eq_ignore_ascii_case(n)) {
-                return Err(format!("the output would have two fields named '{taken}'"));
-            }
-            vec![f.clone(), Field::new("count", FieldType::Integer), Field::new("length_km", FieldType::Double)]
-        }
-        None => vec![Field::new("count", FieldType::Integer), Field::new("length_km", FieldType::Double)],
-    };
     let added = statistic_fields(ds, &requests, false, &fields)?;
     let first_added = fields.len();
     fields.extend(added);

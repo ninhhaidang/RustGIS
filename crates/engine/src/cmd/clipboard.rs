@@ -83,9 +83,13 @@ fn copy(s: &mut Session) -> CmdResult {
     // Its properties in the layer's order, which a `Json` made of it would sort (#4196).
     let text = rustgis_data::io::to_geojson_text(&lonlat).map_err(|e| e.to_string())?;
     drop(lonlat);
+    let renamed = rustgis_data::io::geojson_names_note(&data, "Copied text");
     let layer = l.name.clone();
     s.clipboard = Some(Clipboard { data });
     s.notify(format!("Copied {n} features from {layer}"), false);
+    if let Some(note) = renamed {
+        s.say(note);
+    }
     if let Some(note) = rustgis_data::unplaced_note("Copied text", &layer, unplaced) {
         s.say(note);
     }

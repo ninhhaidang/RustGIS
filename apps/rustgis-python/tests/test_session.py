@@ -535,6 +535,26 @@ def test_a_layer_read_in_place_exports_its_whole_source(tmp_path):
     assert [text for text, _ in session.notices() if "1 row couldn't be read and was left out" in text]
 
 
+def test_geojson_export_keeps_duplicate_columns_and_warns_once(tmp_path):
+    session = rustgis.Session()
+    csv = tmp_path / "points.csv"
+    csv.write_text("longitude,latitude,v, v\n1,2,3,4\n")
+    whole = session.add_data(csv)
+    fgb = tmp_path / "stream.fgb"
+    session.run("share.exportLayer", layer=whole.id, path=str(fgb))
+    streamed = session.add_data(fgb, stream=True)
+    for layer in (whole, streamed):
+        with pytest.warns(rustgis.ChangedWarning, match=r"\[changed\.field-name\]") as seen:
+            props = layer.to_geojson()["features"][0]["properties"]
+        assert len(seen) == 1
+        assert (props["v"], props["v_1"]) == (3, 4)
+    assert whole.to_geojson(selected=True)["features"] == []
+    session.run("select.rows", layer=whole.id, rows=[0])
+    with pytest.warns(rustgis.ChangedWarning, match=r"\[changed\.field-name\]"):
+        props = whole.to_geojson(selected=True)["features"][0]["properties"]
+    assert (props["v"], props["v_1"]) == (3, 4)
+
+
 def test_geojson_export_reports_lost_heights_without_repeating_opening_notes(tmp_path):
     for stream in (False, True):
         session = rustgis.Session()

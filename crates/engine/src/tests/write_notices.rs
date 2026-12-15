@@ -40,6 +40,112 @@ fn places() -> Session {
     s
 }
 
+#[test]
+fn geojson_exports_keep_both_values_and_report_one_field_rename() {
+    let dir = Files::new();
+    let csv = dir.path().join("dup.csv");
+    std::fs::write(&csv, "longitude,latitude,v, v\n1,2,3,4\n").unwrap();
+    let mut s = Session::new(Project::default());
+    let whole = s.run("layer.addData", &json!({"path": csv})).unwrap()["layer"].clone();
+    // FlatGeobuf can hold the two columns and supply them a chunk at a time.
+    let fgb = dir.path().join("stream.fgb");
+    s.run("share.exportLayer", &json!({"layer": whole, "path": fgb})).unwrap();
+    let streamed = s.run("layer.addData", &json!({"path": fgb, "stream": true})).unwrap()["layer"].clone();
+    assert!(s.map().layer(streamed.as_u64().unwrap() as u32).unwrap().chunk_export().unwrap().is_some());
+    for (kind, id) in [("whole", whole), ("streamed", streamed)] {
+        for command in ["share.exportLayer", "data.convert"] {
+            let path = dir.path().join(format!("{kind}-{command}.geojson"));
+            let mut params = json!({"layer": id, "path": path});
+            if command == "data.convert" {
+                params["format"] = json!("geojson");
+            }
+            let mark = s.notice_mark();
+            s.run(command, &params).unwrap();
+            let out: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let properties = &out["features"][0]["properties"];
+            assert_eq!((&properties["v"], &properties["v_1"]), (&json!(3), &json!(4)), "{kind} {command}");
+            let notes = s.notices_since(mark);
+            let renamed: Vec<_> = notes.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ChangedFieldName)).collect();
+            assert_eq!(renamed.len(), 1, "{kind} {command}: {notes:?}");
+            assert!(renamed[0].text.ends_with("'v' → 'v_1'"));
+        }
+    }
+}
+
+#[test]
+fn web_layer_uses_the_same_property_names_in_the_page_and_both_geojson_files() {
+    let dir = Files::new();
+    let mut s = Session::new(Project::default());
+    let fields = ["v", "v", "v_1"].map(|name| Field::new(name, FieldType::Integer)).to_vec();
+    let mut ds = Dataset::new("dup", GeometryType::Point, fields);
+    ds.push(Some(Geometry::Point(rustgis_data::Coord::new(1.0, 2.0))), vec![Cell::Int(3), Cell::Int(4), Cell::Int(5)]);
+    s.map_mut().add_dataset(ds);
+    let path = dir.path().join("dup.zip");
+    let mark = s.notice_mark();
+    s.run("share.webLayer", &json!({"layer": "dup", "path": path})).unwrap();
+    let parts = rustgis_data::zip::read(&std::fs::read(&path).unwrap()).unwrap();
+    let part = |name: &str| &parts.iter().find(|(n, _)| n == name).unwrap().1;
+    for file in ["dup.geojson", "collections/dup/items.json"] {
+        let data: Value = serde_json::from_slice(part(file)).unwrap();
+        assert_eq!(data["features"][0]["properties"], json!({"v": 3, "v_2": 4, "v_1": 5}), "{file}");
+    }
+    let page = std::str::from_utf8(part("index.html")).unwrap();
+    let (_, script) = page.split_once("const L=").unwrap();
+    let layers = serde_json::Deserializer::from_str(script).into_iter::<Value>().next().unwrap().unwrap();
+    assert_eq!(layers[0]["features"][0]["properties"], json!({"v": "3", "v_2": "4", "v_1": "5"}));
+    let notes = s.notices_since(mark);
+    let renamed: Vec<_> = notes.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ChangedFieldName)).collect();
+    assert_eq!(renamed.len(), 1, "{notes:?}");
+    assert!(renamed[0].text.ends_with("'v' → 'v_2'"));
+}
+
+#[test]
+fn geojson_renames_count_only_the_columns_each_output_writes() {
+    let dir = Files::new();
+    let mut s = Session::new(Project::default());
+    let fields = ["v", "v"].map(|name| Field::new(name, FieldType::Integer)).to_vec();
+    let mut table = Dataset::new("records", GeometryType::None, fields.clone());
+    table.push(None, vec![Cell::Int(7), Cell::Int(8)]);
+    s.project.tables.push(crate::project::Table::new(9001, table));
+    for name in ["shown", "hidden", "empty"] {
+        let mut ds = Dataset::new(name, GeometryType::Point, fields.clone());
+        if name != "empty" {
+            ds.push(Some(Geometry::Point(rustgis_data::Coord::new(1.0, 2.0))), vec![Cell::Int(3), Cell::Int(4)]);
+        }
+        let id = s.map_mut().add_dataset(ds);
+        s.map_mut().layer_mut(id).unwrap().visible = name != "hidden";
+    }
+    s.project.gp_history.push(crate::GpRecord {
+        tool: "Buffer".into(),
+        id: "buffer".into(),
+        params: Value::Null,
+        command: None,
+        at: 0,
+        ok: true,
+        messages: Vec::new(),
+        millis: 0,
+        outputs: vec!["shown".into(), "hidden".into()],
+    });
+    s.run("select.rows", &json!({"layer": "shown", "rows": [0]})).unwrap();
+    for (command, params, count) in [
+        ("share.webMap", json!({"path": dir.path().join("map.html")}), "1 field name was"),
+        ("share.geodataService", json!({"path": dir.path().join("service.zip")}), "3 field names were"),
+        ("gp.package", json!({"path": dir.path().join("results.rgisgpk")}), "2 field names were"),
+        ("edit.copy", Value::Null, "1 field name was"),
+    ] {
+        let mark = s.notice_mark();
+        let result = s.run(command, &params).unwrap();
+        let notes = s.notices_since(mark);
+        let renamed: Vec<_> = notes.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ChangedFieldName)).collect();
+        assert_eq!(renamed.len(), 1, "{command}: {notes:?}");
+        assert!(renamed[0].text.contains(count), "{command}: {notes:?}");
+        if command == "edit.copy" {
+            let copied: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+            assert_eq!(copied["features"][0]["properties"], json!({"v":3, "v_1":4}));
+        }
+    }
+}
+
 /// The command and its background worker apply the query before writing, even when the layer
 /// reads in place. Whole-data and chunk writers report omissions and unreadable saved queries.
 #[test]

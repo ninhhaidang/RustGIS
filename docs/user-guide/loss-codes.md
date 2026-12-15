@@ -515,9 +515,9 @@ A number lost its fractional part because the field holds whole numbers.
 
 A field name was changed to fit the format it was written to, or prefixed with an apostrophe for CSV spreadsheet protection.
 
-**Where you see it:** exporting to Shapefile, GeoPackage, CSV or WKT CSV.
+**Where you see it:** exporting to GeoJSON, Shapefile, GeoPackage, CSV or WKT CSV, or passing a layer to GeoLibre or a plugin as GeoJSON.
 
-**What to do:** Use field names the format holds: at most 10 bytes and unique ignoring case for a Shapefile, unique ignoring case for a GeoPackage. For CSV, use names that do not need spreadsheet protection.
+**What to do:** Use distinct names for GeoJSON. For a GeoPackage or Shapefile, use names that are unique ignoring case. A Shapefile also limits names to 10 bytes. For CSV, use names that do not need spreadsheet protection.
 
 ### `changed.cut` { #changed.cut }
 

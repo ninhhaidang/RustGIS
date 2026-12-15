@@ -546,9 +546,22 @@ struct Bridge<'a> {
     plugin: Arc<Plugin>,
     /// What this call fetched (`host.fetch`).
     fetches: fetch::Calls,
+    /// Each layer and ordered field list once. The plugin can edit the schema between reads.
+    counted: std::collections::HashSet<(u64, [u8; 32])>,
+    renames: rustgis_data::io::FieldRenames,
 }
 
-impl Bridge<'_> {
+impl<'a> Bridge<'a> {
+    fn new(s: &'a mut Session, plugin: Arc<Plugin>, fetches: fetch::Calls) -> Self {
+        Self { s, plugin, fetches, counted: Default::default(), renames: Default::default() }
+    }
+
+    fn finish(self) {
+        if let Some(note) = self.renames.geojson_note("host.features") {
+            self.s.say(note);
+        }
+    }
+
     fn need(&self, p: Permission, what: &str) -> Result<(), String> {
         if p == Permission::Edit {
             return self.s.host_effect(crate::policy::Effects::NONE.with(crate::policy::Effect::Edits), "host.addLayer");
@@ -579,7 +592,7 @@ impl Bridge<'_> {
     /// Large layers can therefore hold the window; there is no feature or vertex size cap.
     /// The loop checks a run's Cancel ([`rustgis_data::progress`]) every [`CANCEL_EVERY`] features
     /// only when the caller carries a progress probe; on the window thread that check is a no-op.
-    fn features(&self, p: &Value) -> CmdResult {
+    fn features(&mut self, p: &Value) -> CmdResult {
         let id = self.s.layer_id(p)?;
         let l = self.s.map().layer(id).ok_or("no such layer")?;
         if l.is_raster() {
@@ -686,6 +699,18 @@ impl Bridge<'_> {
                 if let Some(o) = f.as_object_mut() {
                     o.insert("row".into(), json!(row));
                 }
+            }
+        }
+        if !ds.features.is_empty() {
+            // Keep a fixed-size key, with name boundaries included in the digest.
+            use sha2::Digest as _;
+            let mut names = sha2::Sha256::new();
+            for field in &ds.fields {
+                names.update(field.name.len().to_le_bytes());
+                names.update(field.name.as_bytes());
+            }
+            if self.counted.insert((l.instance_id(), names.finalize().into())) {
+                self.renames.add_geojson(&ds);
             }
         }
         Ok(gj)
@@ -967,7 +992,7 @@ impl Session {
         let mark = self.notice_mark();
         let res = self.guarded(label, mutates, |s| {
             let fetches = fetch::Calls::for_plugin(&plugin.manifest.id).leaving(s.leave_downloads).in_run(s.retry_run);
-            let mut bridge = Bridge { s, plugin, fetches };
+            let mut bridge = Bridge::new(s, plugin, fetches);
             let res = rustgis_plugins::run_command_with_panel(&cmd, &mut bridge, params, request);
             #[cfg(not(target_arch = "wasm32"))]
             let res = res.map_err(|e| match capped {
@@ -997,6 +1022,7 @@ impl Session {
             // task takes none when no line edited (see #2622).
             let steps = bridge.s.shared_steps;
             bridge.s.request_only = res.is_ok() && (state_command || steps.requested) && !steps.edited;
+            bridge.finish();
             res
         });
         if let Some(decl) = &panel {
@@ -1120,9 +1146,11 @@ impl Host for Between<'_> {
         let plugin = self.plugin.clone();
         let bridge = |s: &mut Session| {
             let fetches = fetch::Calls::for_plugin(&plugin.manifest.id);
-            let mut bridge = Bridge { s, plugin: plugin.clone(), fetches };
+            let mut bridge = Bridge::new(s, plugin.clone(), fetches);
             let res = bridge.call(op, params);
-            (res, bridge.s.shared_steps.edited, bridge.s.shared_steps.requested)
+            let steps = bridge.s.shared_steps;
+            bridge.finish();
+            (res, steps.edited, steps.requested)
         };
         // A fetch waits on the app's thread: between commands the program fetches for itself.
         if op == "host.fetch" {
@@ -1458,6 +1486,59 @@ mod tests {
         assert_ne!(edited.layers, undone.layers);
     }
 
+    /// One notice counts each layer's changed names once, even when A is read twice.
+    #[test]
+    fn geojson_input_renames_are_reported_by_host_features() {
+        use rustgis_data::{Dataset, Field, FieldType, GeometryType};
+        use rustgis_plugins::testing;
+        let read = |name: &str, limit: u32| json!({"op":"host.features","params":{"layer":name,"limit":limit}});
+        let wasm = testing::wasm_with_host_calls_by_command(&[
+            ('h', &[read("A", 0), read("Clean", 2)]),
+            ('f', &[read("A", 0), read("A", 1), read("A", 2), read("B", 2)]),
+            ('e', &[read("A", 1), json!({"op":"edit.addField","params":{"layer":"A","name":"v_1","type":"long"}}), read("A", 1)]),
+            ('g', &[read("A", 1), json!({"op":"layer.addUrl","params":{"url":"https://example.invalid/points.csv"}})]),
+        ]);
+        let manifest = testing::manifest("eng-rename", &["edit", "network"]);
+        let package = testing::zip_of(&[("plugin.json", manifest.as_bytes()), ("plugin.wasm", &wasm)]);
+        rustgis_plugins::load(rustgis_plugins::Package::from_zip(&package).unwrap(), "test").unwrap();
+        let mut s = Session::new(crate::Project::default());
+        for (name, second) in [("Clean", "v_1"), ("A", "v"), ("B", "v")] {
+            let fields = ["v", second].map(|n| Field::new(n, FieldType::Integer)).to_vec();
+            let mut ds = Dataset::new(name, GeometryType::Point, fields);
+            for _ in 0..2 {
+                ds.push(None, (3..=4).map(rustgis_data::Value::Int).collect());
+            }
+            crate::cmd::layer::add_dataset(&mut s, ds);
+        }
+        let changed = |n: &&crate::Notice| n.loss() == Some(rustgis_data::loss::LossCode::ChangedFieldName);
+        let mark = s.notice_mark();
+        s.run("plugin:eng-rename/h", &json!({})).unwrap();
+        assert_eq!(s.notices_since(mark).iter().filter(changed).count(), 0);
+        let fc = s.run("plugin:eng-rename/f", &json!({})).unwrap();
+        assert_eq!(fc["features"][0]["properties"], json!({"v":3,"v_1":4}));
+        let notes: Vec<_> = s.notices_since(mark).iter().filter(changed).collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].text.contains("2 field names were") && notes[0].text.matches("A: ").count() == 1 && notes[0].text.contains("B: "));
+        // Adding v_1 reserves that spelling, so the second v now has to become v_2.
+        let mark = s.notice_mark();
+        let fc = s.run("plugin:eng-rename/e", &json!({})).unwrap();
+        assert_eq!(fc["features"][0]["properties"]["v_2"], 4);
+        let notes: Vec<_> = s.notices_since(mark).iter().filter(changed).collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].text.contains("A: 'v' → 'v_1'") && notes[0].text.contains("A: 'v' → 'v_2'"));
+        let mark = s.notice_mark();
+        let pending = s.run_leaving_downloads("plugin:eng-rename/g", &json!({})).unwrap();
+        assert_eq!(pending["pending"], true);
+        assert_eq!(s.notices_since(mark).iter().filter(changed).count(), 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let plugin = rustgis_plugins::get("eng-rename").unwrap();
+            Between { s: &mut s, plugin }.call("host.features", &json!({"layer":"A"})).unwrap();
+            assert_eq!(s.notices_since(mark).iter().filter(changed).count(), 1);
+        }
+        rustgis_plugins::unload("eng-rename");
+    }
+
     /// The declaration check sees a plugin's host call too (#2696): a command declared as not
     /// mutating that adds a layer is noted, and fails the command the user ran when it returns.
     #[test]
@@ -1474,7 +1555,7 @@ mod tests {
             .view(),
         );
         let fetches = fetch::Calls::for_plugin("eng-declared");
-        let mut bridge = Bridge { s: &mut s, plugin, fetches };
+        let mut bridge = Bridge::new(&mut s, plugin, fetches);
         let _ = bridge.call("test.quietMap", &json!({}));
         assert!(bridge.s.declaration_broken.as_deref().is_some_and(|e| e.contains("test.quietMap")));
         rustgis_plugins::unload("eng-declared");
@@ -1528,7 +1609,7 @@ mod tests {
         let mut s = Session::new(crate::Project::default());
         s.leave_downloads = true;
         let fetches = fetch::Calls::for_plugin("eng-bridge");
-        let mut bridge = Bridge { s: &mut s, plugin, fetches };
+        let mut bridge = Bridge::new(&mut s, plugin, fetches);
         bridge.call("layer.addUrl", &json!({"url": "https://x.org/a.geojson"})).unwrap();
         let steps = bridge.s.shared_steps;
         assert!(steps.requested && !steps.edited, "a request alone changes nothing");

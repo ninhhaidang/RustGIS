@@ -361,8 +361,12 @@ fn share_bytes_inner(
             m.layers.iter_mut().filter(|l| shared_layer("webMap", l)).try_for_each(|l| load_whole(s, l, out, &mut held))?;
             let mut unplaced = Unplaced::default();
             let mut limited = 0usize;
-            let html = out.file(|w| write_web_map(w, &m, &m.name, &mut unplaced, &mut limited, feature_limit))?;
+            let mut renames = rustgis_data::io::FieldRenames::default();
+            let html = out.file(|w| write_web_map(w, &m, &m.name, &mut unplaced, &mut limited, feature_limit, &mut renames))?;
             unplaced.say(s, "The web map");
+            if let Some(note) = renames.geojson_note("The web map") {
+                s.say(note);
+            }
             if limited > 0 {
                 s.notify_loss(
                     LossCode::DroppedOverLimit,
@@ -378,6 +382,9 @@ fn share_bytes_inner(
             let mut limited = 0usize;
             let zip = web_layer_zip(s, &l, &mut unplaced, &mut limited, out, feature_limit)?;
             unplaced.say(s, "The web layer");
+            if let Some(note) = rustgis_data::io::geojson_names_note(&l.dataset, &l.name) {
+                s.say(note);
+            }
             if limited > 0 {
                 s.notify_loss(
                     LossCode::DroppedOverLimit,
@@ -418,8 +425,14 @@ fn share_bytes_inner(
             ogc_entries(&mut parts, &m.name, &layers, &mut unplaced)?;
             let zip = parts.zip()?;
             let name = m.name.clone();
-            drop(layers);
+            let mut renames = rustgis_data::io::FieldRenames::default();
+            for ds in layers {
+                renames.add_geojson(ds);
+            }
             unplaced.say(s, "The geodata service");
+            if let Some(note) = renames.geojson_note("The geodata service") {
+                s.say(note);
+            }
             Ok((name.clone(), zip, name))
         }
         "webTool" => {
@@ -788,6 +801,8 @@ fn styled_features(
     let opacity = 1.0 - f64::from(l.transparency.clamp(0.0, 100.0)) / 100.0;
     // Its symbol by expression (no map scale: the page zooms on its own).
     let styler = l.styler(None);
+    // Use the same property names as the web layer's GeoJSON and collection items.
+    let names = rustgis_data::io::geojson_names(&l.dataset.fields);
     for (row, ft) in l.dataset.features.rows().enumerate() {
         if *budget == 0 {
             *limited = limited.saturating_add(left_out(row));
@@ -803,7 +818,7 @@ fn styled_features(
         };
         let sym = styler.symbol(row);
         let props: serde_json::Map<String, Value> =
-            l.dataset.fields.iter().enumerate().map(|(i, f)| (f.name.clone(), json!(l.dataset.value(row, i).to_string()))).collect();
+            names.iter().enumerate().map(|(i, name)| (name.to_string(), json!(l.dataset.value(row, i).to_string()))).collect();
         each(json!({
             "type": "Feature",
             "geometry": rustgis_data::io::geometry_to_geojson(&g),
@@ -826,6 +841,7 @@ fn write_web_map(
     unplaced: &mut Unplaced,
     limited: &mut usize,
     feature_limit: usize,
+    renames: &mut rustgis_data::io::FieldRenames,
 ) -> Result<(), String> {
     let failed = |e: std::io::Error| e.to_string();
     let mut budget = feature_limit;
@@ -881,6 +897,9 @@ const L=["#,
                 between = ",";
                 Ok(())
             })?;
+            if !between.is_empty() {
+                renames.add_geojson(&l.dataset);
+            }
             write!(page, r#"],"name":{}}}"#, script_json(&json!(l.name))).map_err(failed)?;
         }
         separator = ",";
@@ -1317,7 +1336,9 @@ fn web_layer_zip(
         m.camera.clamp();
     }
     // The page's features are the same, already counted by the collection.
-    parts.make("index.html".into(), |w| write_web_map(w, &m, &l.name, &mut Unplaced::default(), limited, feature_limit))?;
+    parts.make("index.html".into(), |w| {
+        write_web_map(w, &m, &l.name, &mut Unplaced::default(), limited, feature_limit, &mut Default::default())
+    })?;
     parts.zip()
 }
 

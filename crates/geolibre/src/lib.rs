@@ -565,9 +565,16 @@ fn staging_note(crs: Crs, e: &Extent, tf: &Transformer, refuse: bool) -> Result<
 /// zone always pass. At 22°N areas grow 0.9% at 6° from the meridian, 3.8% at 12°, 11% at 20°.
 const STAGING_SCALE_LIMIT: f64 = 0.005;
 
+/// Different input names can resolve to one dataset. Count its fields once per run.
+#[derive(Default)]
+struct InputFields {
+    counted: std::collections::HashSet<*const Dataset>,
+    changes: rustgis_data::io::FieldRenames,
+}
+
 /// A vector layer (its selection, if any) as GeoJSON in `crs`, and how many features' geometry
 /// couldn't be converted (they're written without geometry).
-fn vector_bytes(ds: &Dataset, rows: &[usize], crs: Crs, tf: &Transformer) -> Result<(Vec<u8>, usize), String> {
+fn vector_bytes(ds: &Dataset, rows: &[usize], crs: Crs, tf: &Transformer, fields: &mut InputFields) -> Result<(Vec<u8>, usize), String> {
     let mut out = ds.clone();
     if !rows.is_empty() {
         out.features = rows.iter().filter_map(|&r| ds.features.row(r).map(|f| f.to_feature())).collect();
@@ -577,6 +584,9 @@ fn vector_bytes(ds: &Dataset, rows: &[usize], crs: Crs, tf: &Transformer) -> Res
     // sort (#4196); a nested write, so the tool's own progress isn't counted on.
     let mut bytes = Vec::new();
     rustgis_data::progress::without_counting(|| rustgis_data::io::write_geojson(&out, &mut bytes)).map_err(|e| e.to_string())?;
+    if !out.features.is_empty() && fields.counted.insert(std::ptr::from_ref(ds)) {
+        fields.changes.add_geojson(&out);
+    }
     if crs != Crs::LonLat {
         // The legacy GeoJSON 2008 `crs` member, which the suite's reader honours: first, after the
         // `{` the collection opens with.
@@ -682,7 +692,14 @@ fn as_table(ds: &Dataset, data: Data) -> bool {
 }
 
 /// Stages one input (a layer by name, or a file path) for `job`.
-fn stage(inputs: &dyn Inputs, value: &str, data: Data, tf: &Transformer, job: &mut Job) -> Result<FileRef, String> {
+fn stage(
+    inputs: &dyn Inputs,
+    value: &str,
+    data: Data,
+    tf: &Transformer,
+    job: &mut Job,
+    fields: &mut InputFields,
+) -> Result<FileRef, String> {
     // A raster layer holds no features, so an input that takes features, text or a value (vector
     // data, a table, a point cloud, a text file, JSON, a number or true/false) refuses it: it would
     // be staged as an image, or as an empty table when its pixels aren't read (#4242). Raster,
@@ -735,7 +752,7 @@ fn stage(inputs: &dyn Inputs, value: &str, data: Data, tf: &Transformer, job: &m
             let text = rustgis_data::io::to_csv(ds).map_err(|e| format!("{value}: {e}"))?;
             return Ok(job.stage(value, "csv", text.into_bytes()));
         }
-        let (bytes, lost) = vector_bytes(ds, inputs.selection(value), job.crs, tf)?;
+        let (bytes, lost) = vector_bytes(ds, inputs.selection(value), job.crs, tf, fields)?;
         if lost > 0 {
             job.notes.push(Note::loss(
                 LossCode::DroppedGeometry,
@@ -1084,6 +1101,7 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
     let given = if meta.names_outputs { output_name(spec, params, &mut job.notes)? } else { None };
     let base = given.as_deref().unwrap_or(spec.name);
     let (mut renamed, mut shortened) = (Vec::new(), false);
+    let mut fields = InputFields::default();
     for p in &meta.params {
         match p.role {
             Role::Input => {
@@ -1097,7 +1115,8 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
                     list = order;
                     job.notes.extend(note.map(|n| Note::plain(format!("{}: {n}", spec.name))));
                 }
-                let files = list.into_iter().map(|n| stage(inputs, n, p.data, &tf, &mut job)).collect::<Result<Vec<_>, _>>()?;
+                let files =
+                    list.into_iter().map(|n| stage(inputs, n, p.data, &tf, &mut job, &mut fields)).collect::<Result<Vec<_>, _>>()?;
                 if !files.is_empty() {
                     job.args.push((p.name.clone(), Arg::Files(files)));
                 }
@@ -1135,6 +1154,7 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
         }
     }
     // One notice per kind, with a count.
+    job.notes.extend(fields.changes.geojson_note(spec.name));
     if !renamed.is_empty() {
         job.notes.push(Note::plain(format!(
             "{}: {} output name(s) in use already, so numbered: {}",

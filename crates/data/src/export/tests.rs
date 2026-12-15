@@ -399,6 +399,37 @@ fn streamed_export_counts_query_omissions_across_chunks() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// Duplicate property names change once per schema, however many chunks the layer takes.
+#[test]
+fn geojson_reports_the_same_renames_for_whole_and_chunked_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    for duplicate in [false, true] {
+        let names = if duplicate { ["v", "v"] } else { ["v", "V"] };
+        let fields = names.map(|name| Field::new(name, FieldType::Integer)).to_vec();
+        let mut ds = Dataset::new("points", GeometryType::Point, fields);
+        for n in [3, 5] {
+            ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Int(n), Value::Int(n + 1)]);
+        }
+        for ext in ["geojson", "json"] {
+            let path = dir.path().join(format!("points.{ext}"));
+            let exported = write_chunks_in(&Runs::new(&ds, 1), &ds, &path, Crs::LonLat, 2048).unwrap();
+            let notes = crate::io::export_losses_notes(&ds, ext, None, &path.to_string_lossy()).unwrap();
+            assert_eq!(notes, exported.format_notes);
+            assert_eq!(notes.len(), usize::from(duplicate));
+            if duplicate {
+                assert_eq!(notes[0].loss, Some(crate::loss::LossCode::ChangedFieldName));
+                assert!(notes[0].text.contains("1 field name was changed"));
+                assert!(notes[0].text.ends_with("'v' → 'v_1'"));
+            }
+            let back = read_back(&path);
+            assert_eq!(back.fields[0].name, "v");
+            assert_eq!(back.fields[1].name, if duplicate { "v_1" } else { "V" });
+            assert_eq!((back.value(0, 0), back.value(0, 1)), (&Value::Int(3), &Value::Int(4)));
+            assert_eq!((back.value(1, 0), back.value(1, 1)), (&Value::Int(5), &Value::Int(6)));
+        }
+    }
+}
+
 /// Every chunk contributes to the loss count; a finite export remains quiet.
 #[test]
 fn nonfinite_numbers_are_counted_across_export_chunks() {

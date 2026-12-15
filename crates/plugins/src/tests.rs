@@ -517,6 +517,46 @@ fn tools_join_the_geoprocessing_tools() {
     crate::unload("unit-tools");
 }
 
+/// A tool receives both values and reports changes once for full layers and selections.
+#[test]
+fn geojson_input_renames_reach_the_plugin_tool_result() {
+    use rustgis_data::{Dataset, Field, FieldType, GeometryType};
+    struct Points(Dataset, Vec<usize>);
+    impl rustgis_analysis::Inputs for Points {
+        fn dataset(&self, _: &str) -> Option<&Dataset> {
+            Some(&self.0)
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &self.1
+        }
+    }
+    let mut manifest: Value = serde_json::from_str(&testing::manifest("unit-rename-tool", &[])).unwrap();
+    manifest["tools"][0]["params"][1] = json!({"name":"other","label":"Other","kind":"vectorLayer"});
+    let bytes = testing::zip_of(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &testing::wasm())]);
+    let plugin = crate::load(Package::from_zip(&bytes).unwrap(), "test").unwrap();
+    for second in ["v_1", "v"] {
+        let fields = ["v", second].map(|n| Field::new(n, FieldType::Integer)).to_vec();
+        let mut points = Points(Dataset::new("pts", GeometryType::Point, fields), vec![]);
+        points.0.push(None, (3..=4).map(rustgis_data::Value::Int).collect());
+        for selection in [vec![], vec![0], vec![1]] {
+            points.1 = selection;
+            let job = crate::tools::prepare_pinned(&plugin, "m", &points, &json!({"input":"pts","other":"PTS"})).unwrap();
+            let sent = points.1 != [1];
+            if sent {
+                assert_eq!(job.request["layers"]["pts"]["features"][0]["properties"], json!({"v":3,"v_1":4}));
+                assert_eq!(job.request["layers"]["PTS"], job.request["layers"]["pts"]);
+            }
+            let result = job.run(&crate::tools::Control::default()).unwrap();
+            let changed: Vec<_> = result.losses.iter().filter(|m| m.code == rustgis_data::loss::LossCode::ChangedFieldName).collect();
+            assert_eq!(changed.len(), usize::from(sent && second == "v"));
+            if sent && second == "v" {
+                assert!(changed[0].text.contains("1 field name was") && changed[0].text.contains("'v' → 'v_1'"));
+            }
+        }
+    }
+    crate::unload("unit-rename-tool");
+}
+
 /// Old prepared tool jobs cannot run after their plugin is toggled, replaced or removed.
 #[test]
 fn prepared_tools_keep_their_load_and_refuse_revoked_handles() {
@@ -1905,6 +1945,7 @@ fn process_tools_show_progress_and_can_be_cancelled() {
     let p = crate::load(Package::from_dir(&dir).unwrap(), "test").unwrap();
     let job = crate::tools::Job {
         plugin: p.clone(),
+        input_renames: None,
         name: "Work Forever".into(),
         request: json!({"abi": 1, "kind": "tool", "id": "w", "params": {}, "layers": {}, "lang": "en"}),
     };
@@ -1928,6 +1969,7 @@ fn process_tools_show_progress_and_can_be_cancelled() {
     // Progress shows while a tool runs, but isn't kept in its messages as log lines are.
     let job = crate::tools::Job {
         plugin: p,
+        input_renames: None,
         name: "Make Points".into(),
         request: json!({"abi": 1, "kind": "tool", "id": "m", "params": {}, "layers": {}, "lang": "en"}),
     };
@@ -3193,6 +3235,7 @@ fn plugin_settings_are_for_commands_not_tools() {
     // The tool `t` sends its params to the host as a request (see `testing`).
     let job = |params: Value| crate::tools::Job {
         plugin: plugin.clone(),
+        input_renames: None,
         name: "Remember".into(),
         request: json!({"abi": 1, "kind": "tool", "id": "t", "params": params, "layers": {}, "lang": "en"}),
     };

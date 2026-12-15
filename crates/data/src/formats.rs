@@ -127,7 +127,7 @@ pub const FORMATS: &[Format] = &[
         name: "GeoJSON",
         extensions: &["geojson"],
         read: Some(ReadBackend::Native(Reader::new(vector_read::geojson, FirstLayer::Bytes).with_path(vector_read::geojson_path))),
-        write: Some(Write { dialog_order: Some(0), ..Write::text(TextWriter::GEOJSON) }),
+        write: Some(Write { dialog_order: Some(0), losses: Losses::GeoJson, ..Write::text(TextWriter::GEOJSON) }),
         ask_link: true,
         linked_files: LinkedFiles::Single,
         batch: true,
@@ -137,7 +137,7 @@ pub const FORMATS: &[Format] = &[
         name: "JSON",
         extensions: &["json"],
         read: Some(ReadBackend::Native(Reader::new(vector_read::json, FirstLayer::Bytes).with_path(vector_read::json_path))),
-        write: Some(Write::text(TextWriter::GEOJSON)),
+        write: Some(Write { losses: Losses::GeoJson, ..Write::text(TextWriter::GEOJSON) }),
         linked_files: LinkedFiles::Single,
         batch: true,
         ..READ

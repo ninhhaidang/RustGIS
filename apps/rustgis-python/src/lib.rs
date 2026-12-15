@@ -268,6 +268,9 @@ impl Engine {
                 // GeoJSON is longitude/latitude, whatever system the source holds its coordinates in;
                 // a feature with a place that can't be given there is in it without its geometry.
                 let (lonlat, unplaced) = ds.in_lonlat_leaving_out()?;
+                if let Some(note) = rustgis_engine::data::io::geojson_names_note(&ds, &target) {
+                    session.say(note);
+                }
                 if let Some(note) = rustgis_engine::data::unplaced_note(&format!("{name} as GeoJSON"), &ds.name, unplaced) {
                     session.say(note);
                 }
@@ -277,11 +280,12 @@ impl Engine {
                 let (lonlat, unplaced) = found.dataset.in_lonlat_leaving_out()?;
                 let text = rustgis_engine::data::io::to_geojson(&lonlat).to_string();
                 let target = format!("{} as GeoJSON", found.name);
-                let notes = rustgis_engine::data::export_notes(
+                let mut notes = rustgis_engine::data::export_notes(
                     [(&found.dataset, found.dataset.lonlat_extent())],
                     &target,
                     rustgis_engine::data::raster::Crs::LonLat,
                 );
+                notes.extend(rustgis_engine::data::io::geojson_names_note(&found.dataset, &target));
                 let unplaced = rustgis_engine::data::unplaced_note(&target, &found.name, unplaced);
                 for note in notes {
                     session.say(note);
@@ -321,7 +325,10 @@ impl Engine {
             {
                 session.say(note);
             }
-            if let Some(note) = rustgis_engine::data::unplaced_note(&format!("{} as GeoJSON", ds.name), &ds.name, unplaced) {
+            if let Some(note) = rustgis_engine::data::io::geojson_names_note(&ds, &target) {
+                session.say(note);
+            }
+            if let Some(note) = rustgis_engine::data::unplaced_note(&target, &ds.name, unplaced) {
                 session.say(note);
             }
             Ok::<String, String>(text)

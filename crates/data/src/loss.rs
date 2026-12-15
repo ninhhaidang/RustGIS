@@ -369,7 +369,7 @@ loss_codes! {
         "changed.field-name",
         Changed,
         "A field name was changed to fit the format it was written to, or prefixed with an apostrophe for CSV spreadsheet protection.",
-        "Use field names the format holds: at most 10 bytes and unique ignoring case for a Shapefile, unique ignoring case for a GeoPackage. For CSV, use names that do not need spreadsheet protection."
+        "Use distinct names for GeoJSON. For a GeoPackage or Shapefile, use names that are unique ignoring case. A Shapefile also limits names to 10 bytes. For CSV, use names that do not need spreadsheet protection."
     ),
     ChangedCut => (
         "changed.cut",
