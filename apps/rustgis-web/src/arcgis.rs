@@ -156,10 +156,10 @@ async fn finish(flow: &arcgis_auth::WebSignIn, popup: &web_sys::Window) -> Resul
     let (endpoint, body) = loop {
         crate::web::delay(300).await?;
         if popup.closed().unwrap_or(true) {
-            return Err("the sign-in window was closed".into());
+            return Err(crate::signin_text::closed());
         }
         if js_sys::Date::now() > deadline {
-            return Err("the sign-in timed out: finish it within five minutes".into());
+            return Err(crate::signin_text::timed_out());
         }
         // The portal's pages are another origin, so their address can't be read: only the
         // callback page's, once the portal sends the window back.
