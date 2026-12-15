@@ -3234,6 +3234,12 @@ fn folder_browser(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         "gpkg",
                         "duckdb",
                         "ddb",
+                        // ArcGIS packages, unpacked and their data added (#4159).
+                        "ppkx",
+                        "mpkx",
+                        "lpkx",
+                        "mpk",
+                        "lpk",
                         "rgis",
                         "rgisx",
                         "rgispkg",

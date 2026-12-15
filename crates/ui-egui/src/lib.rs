@@ -433,6 +433,10 @@ pub const MARKER_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "svg"];
 /// (`purpose == "project"`).
 pub const PROJECT_EXTS: &[&str] = &["rgis", "rgisx", "rgispkg", "rgisfield", "qgs", "qgz", "geolibre", "json"];
 
+/// ArcGIS packages, which the desktop's Add Data and Open Project unpack and add the data of
+/// (#4159); the browser has no folder to unpack them to.
+pub const ESRI_PACKAGE_EXTS: [&str; 5] = ["ppkx", "mpkx", "lpkx", "mpk", "lpk"];
+
 /// Extensions Add Data offers on the desktop and in the async picker, in one place so the two
 /// dialogs can't differ.
 pub(crate) fn add_data_extensions() -> Vec<&'static str> {
@@ -453,7 +457,28 @@ pub(crate) fn add_data_extensions() -> Vec<&'static str> {
     if rustgis_engine::data::raster::PDF_PAGES {
         exts.extend(["pdf"]);
     }
+    // ArcGIS packages, unpacked and their data added (#4159).
+    #[cfg(not(target_arch = "wasm32"))]
+    exts.extend_from_slice(&ESRI_PACKAGE_EXTS);
     exts
+}
+
+/// What Open's file filter is called, in the interface's language.
+pub(crate) fn open_filter() -> String {
+    if cfg!(target_arch = "wasm32") {
+        tl!("Projects and JSON data (RustGIS, QGIS, GeoLibre)").to_string()
+    } else {
+        tl!("Projects, ArcGIS packages and JSON data (RustGIS, QGIS, ArcGIS, GeoLibre)").to_string()
+    }
+}
+
+/// Extensions Open offers: projects, and on the desktop ArcGIS packages, whose data is added as
+/// Add Data adds it (#4159).
+pub(crate) fn open_extensions() -> Vec<&'static str> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return [PROJECT_EXTS, &ESRI_PACKAGE_EXTS[..]].concat();
+    #[cfg(target_arch = "wasm32")]
+    PROJECT_EXTS.to_vec()
 }
 
 /// Extensions offered by the GeoLibre project import, on the desktop (`ui.openItem`) and in the
@@ -3620,6 +3645,13 @@ impl RustGisApp {
 
     /// Opens the project at `path` (desktop, from the sync or async picker).
     fn open_project_by_path(&mut self, path: &str) -> Result<Value, String> {
+        // An ArcGIS package's data is added as Add Data adds it: asking which, read on a thread of
+        // its own (#4159).
+        #[cfg(not(target_arch = "wasm32"))]
+        if rustgis_engine::project::open_command(path) == "layer.addData" && layerchooser::is_package(path) {
+            self.ui.backstage = false;
+            return layerchooser::add_file(self, path);
+        }
         // A QGIS project opens as a new map of this one.
         let lower = path.to_ascii_lowercase();
         let cmd = if lower.ends_with(".qgs") || lower.ends_with(".qgz") {
@@ -6667,7 +6699,7 @@ impl RustGisApp {
                     if !self.services.path_picker {
                         self.ui.backstage = false;
                     }
-                } else if let Some(path) = dialogs::pick_open(PROJECT_EXTS, tl!("Projects and JSON data (RustGIS, QGIS, GeoLibre)")) {
+                } else if let Some(path) = dialogs::pick_open(&open_extensions(), &open_filter()) {
                     return self.open_project_by_path(&path);
                 }
             }
@@ -9058,6 +9090,10 @@ impl RustGisApp {
         annotation::sync(self);
         #[cfg(not(target_arch = "wasm32"))]
         self.session.statistics_need_read_ahead(self.reads_off_frame);
+        // Folders left from unpacking an ArcGIS package that couldn't be removed, by a read or a
+        // picker's listing that was cancelled or failed: said here, as no command lands for them.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.session.say_packages_left_behind();
         // A field package opened by a way other than `run` (a script on the file bridge) has its
         // rows kept as one opened here does: the read takes them, so this starts it once.
         #[cfg(not(target_arch = "wasm32"))]

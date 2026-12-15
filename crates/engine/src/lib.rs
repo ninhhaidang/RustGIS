@@ -1180,6 +1180,18 @@ pub struct Session {
     /// neighbourhood. Not in the project. A script or model's copy (`workflows::ahead_on_copy`)
     /// takes it; other copies (a layout preview, a QGIS import) run no zoom to a point.
     point_scale: Option<f64>,
+    /// Where ArcGIS packages are unpacked ([`Session::set_packages_folder`]); `None` for the
+    /// default, the user's documents ([`rustgis_data::dirs::packages_dir`]).
+    packages_folder: Option<std::path::PathBuf>,
+    /// The unpacked packages whose left-out parts this session has said, so that adding their
+    /// layers one at a time (as the layer picker does) says them once: each by its folder and what
+    /// tells the package from another that takes the folder. The browser opens none.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) packages_said: std::collections::HashSet<(std::path::PathBuf, String)>,
+    /// Leaves unpacking folders that couldn't be removed to another session to say
+    /// ([`Session::leave_packages_left_behind`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    leaves_left_behind: bool,
     /// Mensuration results (Imagery › Mensuration › Results).
     pub measurements: Vec<serde_json::Value>,
     /// The last topology check's errors (Edit › Error Inspector).
@@ -1835,6 +1847,11 @@ impl Session {
             measurements: Vec::new(),
             auto_cache: false,
             point_scale: None,
+            packages_folder: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            packages_said: std::collections::HashSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            leaves_left_behind: false,
             postgis: None,
             saved_over: Vec::new(),
             undo: Vec::new(),
@@ -3077,6 +3094,10 @@ impl Session {
         let mut retry_state = (self.plugin_retries.clone(), self.url_waits.clone());
         let file_outputs: Vec<_> = self.file_outputs.iter().map(|file| file.id).collect();
         let said = self.notices_given;
+        // The packages whose contents were said: one said during a command rolled back is said
+        // again by the next add, as its notice is withdrawn (#4159).
+        #[cfg(not(target_arch = "wasm32"))]
+        let packages_said = mutates.then(|| self.packages_said.clone());
         // The reliefs waiting to land, and those said as they landed: its own account, added to
         // the enclosing command's after it (#3837).
         let landing = mutates.then(|| self.reliefs_landing.clone());
@@ -3168,6 +3189,10 @@ impl Session {
                 self.state = self.new_state();
             }
             (Err(_), Some(snap)) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(packages_said) = packages_said {
+                    self.packages_said = packages_said;
+                }
                 // File exports report delivery failures as history, not as a successful map
                 // edit. Keep those failure records while rolling back the command's edits.
                 let history_from = snap.gp_history.len();
@@ -5439,6 +5464,48 @@ impl Session {
         }
         self.point_scale = scale;
         Ok(())
+    }
+
+    /// Sets where ArcGIS packages are unpacked, each to a folder of its own (Add Data of a `.ppkx`,
+    /// `.mpkx`, `.lpkx`, `.mpk` or `.lpk`); `None` for the default, `RustGIS/Packages` among the
+    /// user's documents. `RUSTGIS_PACKAGES_DIR`, when set, wins over both.
+    pub fn set_packages_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        self.packages_folder = folder;
+    }
+
+    /// Where ArcGIS packages are unpacked now: `RUSTGIS_PACKAGES_DIR`, else the folder set
+    /// ([`Session::set_packages_folder`]), else the default; `None` when there is none (no
+    /// documents folder, or the browser).
+    pub fn packages_folder(&self) -> Option<std::path::PathBuf> {
+        // A test's own folder, whatever this computer's `RUSTGIS_PACKAGES_DIR` names.
+        #[cfg(test)]
+        if let Some(own) = &self.packages_folder {
+            return Some(own.clone());
+        }
+        let named = std::env::var_os(rustgis_data::dirs::PACKAGES_ENV).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+        named.or_else(|| self.packages_folder.clone()).or_else(rustgis_data::dirs::packages_dir)
+    }
+
+    /// Says the folders left from unpacking ArcGIS packages that couldn't be removed by any
+    /// thread since this was last called: an unpack on a read thread or in a picker's listing,
+    /// cancelled or failed, among them. Add Data and `info.fileLayers` of a package call it, and
+    /// the app as it draws, so they are said when no command lands. A session listing for another
+    /// ([`Session::leave_packages_left_behind`]) leaves them for that one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn say_packages_left_behind(&mut self) {
+        if self.leaves_left_behind {
+            return;
+        }
+        let left = rustgis_data::package::take_unremoved();
+        cmd::packages::say_unremoved(self, &left);
+    }
+
+    /// Leaves the folders left from unpacking packages ([`Session::say_packages_left_behind`]) to
+    /// another session to say: for a session made to list a file's layers on a thread of its own,
+    /// whose notices nobody reads.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn leave_packages_left_behind(&mut self) {
+        self.leaves_left_behind = true;
     }
 
     /// Whether `scale` is one [`Session::set_point_scale`] takes: a number from 1 to 1,000,000,000.

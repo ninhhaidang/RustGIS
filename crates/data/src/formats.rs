@@ -334,8 +334,8 @@ pub fn by_extension(ext: &str) -> Option<&'static Format> {
     FORMATS.iter().find(|format| format.extensions.contains(&ext))
 }
 
-/// Esri's packages, archives of data with the project, map or layer that uses it, which RustGIS
-/// recognises but doesn't read yet (#4159): each extension with what it names. ArcGIS Pro's are
+/// Esri's packages, archives of data with the project, map or layer that uses it, which Add Data
+/// unpacks on the desktop for the data inside and refuses in the browser (#4159): each extension with what it names. ArcGIS Pro's are
 /// 7z archives; ArcMap's are 7z or ZIP, so only what opens them is said.
 const ESRI_PACKAGES: &[(&str, &str)] = &[
     ("ppkx", "an ArcGIS Pro project package (a 7z archive)"),

@@ -160,13 +160,20 @@ fn resolve(kind: Kind, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Option
                     return None;
                 }
                 let home = home()?;
-                let config = var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+                let config = var("XDG_CONFIG_HOME").filter(|d| is_rooted(d)).unwrap_or_else(|| home.join(".config"));
                 let text = read_small(&config.join("user-dirs.dirs"))?;
                 documents_in(&text, &home)
             };
-            var(xdg).or_else(named).or_else(|| home().map(|h| h.join(fallback))).map(|d| d.join(ours))
+            // A relative folder in an XDG variable is to be ignored (the XDG Base Directory spec).
+            var(xdg).filter(|d| is_rooted(d)).or_else(named).or_else(|| home().map(|h| h.join(fallback))).map(|d| d.join(ours))
         }
     }
+}
+
+/// Whether `path` starts at the root, as Linux and the other systems that follow its conventions
+/// write one: `/`. (Tests on Windows ask for those systems' folders too.)
+fn is_rooted(path: &Path) -> bool {
+    path.to_string_lossy().starts_with('/')
 }
 
 /// A small text file's contents: at most 64 KiB, or nothing.
@@ -243,6 +250,10 @@ mod tests {
         assert_eq!(all(Os::Other, &xdg), paths(["/x/c/rustgis", "/x/d/rustgis", "/x/k/rustgis"]));
 
         assert_eq!(all(Os::Other, &with(&[])), [None, None, None]);
+        // A relative XDG folder is ignored.
+        let relative = with(&[("HOME", "/home/a"), ("XDG_CONFIG_HOME", "conf"), ("XDG_DOCUMENTS_DIR", "Docs")]);
+        assert_eq!(resolve(Kind::Config, Os::Other, &relative), Some(PathBuf::from("/home/a/.config/rustgis")));
+        assert_eq!(resolve(Kind::Packages, Os::Other, &relative), Some(PathBuf::from("/home/a/Documents/RustGIS/Packages")));
         assert_eq!(all(Os::Mac, &with(&[("HOME", "")])), [None, None, None]);
     }
 

@@ -599,6 +599,24 @@ loss_codes! {
         "A PDF page's coordinates were left out, because they are in a form RustGIS does not read (OGC /LGIDict): the page opens without them, or is placed by its ISO 32000 viewports alone.",
         "Export the map again as a PDF that stores its coordinates in an ISO 32000 viewport."
     ),
+    DroppedPackageDocument => (
+        "dropped.package-document",
+        Dropped,
+        "An ArcGIS package's project, map, layer or layout file (.aprx, .mapx, .lyrx, .pagx, .mxd, .lyr) was left out: RustGIS opens the data the package holds, not how ArcGIS draws it, so its symbols, labels and layout are not used.",
+        "Style the added layers in RustGIS, or export the map from ArcGIS as a PDF or a picture to see it as drawn there."
+    ),
+    DroppedPackageData => (
+        "dropped.package-data",
+        Dropped,
+        "An ArcGIS package held data outside the folders RustGIS opens (its commondata folder and its newest version folder), in folders nested too deep to look through, in folders or files that couldn't be read, in text files, which may be tables (each is read as one when added by itself), or in files no reader of RustGIS opens, so it was left out.",
+        "Add what RustGIS reads of that data by itself: by its path in the package with Add Data's \"layer\", or from the folder the package was unpacked to, in the packages folder. Data in a format no reader of RustGIS opens stays in that folder: convert it with a program that reads it."
+    ),
+    DroppedPackageItem => (
+        "dropped.package-item",
+        Dropped,
+        "An ArcGIS package held a geoprocessing toolbox (.atbx, .tbx, .pyt) or a style (.stylx, .style) that RustGIS does not use, so it was left out.",
+        "Use the toolbox or the style in ArcGIS; the package's data is added without them."
+    ),
     DroppedElement => (
         "dropped.element",
         Dropped,

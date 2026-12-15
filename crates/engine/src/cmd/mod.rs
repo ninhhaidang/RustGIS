@@ -45,6 +45,8 @@ pub mod layout;
 pub mod navigate;
 pub mod nldi;
 pub mod notebook;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod packages;
 pub mod pg;
 pub mod plugins;
 pub mod portals;

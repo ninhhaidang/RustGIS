@@ -888,7 +888,17 @@ struct OpenPlace {
 
 impl OpenPlace {
     fn of(path: &std::path::Path) -> Result<Self, String> {
-        // An Esri package isn't a project RustGIS opens: said by name, with how to get at its data (#4159).
+        // An Esri package isn't a project RustGIS opens: said by name, with how to get at its data
+        // (#4159): on the desktop, Add Data opens it.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(what) =
+            path.extension().and_then(|e| e.to_str()).and_then(|e| rustgis_data::formats::esri_package(&e.to_ascii_lowercase()))
+        {
+            return Err(rustgis_data::error::ErrorCode::UnsupportedPackage.message(format!(
+                "{}: {what}: it isn't a RustGIS project; add it with Add Data (layer.addData), which unpacks it and adds the data it holds",
+                path.display()
+            )));
+        }
         if let Some(refused) = rustgis_data::formats::package_refusal(path) {
             return Err(rustgis_data::error::ErrorCode::UnsupportedPackage.message(format!("{}: {refused}", path.display())));
         }

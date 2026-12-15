@@ -78,6 +78,8 @@ image = { workspace = true, features = ["gif"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 postgres = { workspace = true }
 rustls = { workspace = true }
+# Writing the ArcGIS packages the Add Data tests open (#4159).
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
 
 # The project file's JSON Schema (`cargo xtask schema [--check]`).
 [[example]]

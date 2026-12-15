@@ -101,10 +101,33 @@ members that do not resemble tables, including single-column `README.txt` docume
 skipped with a notice. Give `"crs"` when the archive's text tables use projected coordinates.
 A zipped File Geodatabase must be unzipped first: on the desktop, add the
 `.gdb` folder. The archive reader says this when it finds one, including beside readable files.
-An ArcGIS Pro package (a project package `.ppkx`, map package `.mpkx` or layer package `.lpkx`)
-is a 7z archive, and ArcMap's `.mpk` and `.lpk` are archives 7-Zip opens too. RustGIS doesn't read
-them yet: unpack the package, with 7-Zip for one, and add the data inside, such as its `.gdb` folder. Add Data, Open Project and the
-command line say this when given one.
+An ArcGIS Pro package (a project package `.ppkx`, map package `.mpkx` or layer package `.lpkx`),
+or ArcMap's `.mpk` or `.lpk`, is added as the data it holds. On the desktop and the command line,
+Add Data (and Open Project, the Browser pane and a drop) unpacks it to a folder of its own in the
+[packages folder](../installation.md#settings-data-and-cache-folders) (`RustGIS/Packages` among
+your documents; `RUSTGIS_PACKAGES_DIR` names another), on its read thread with progress and Cancel,
+and a second open reuses that folder. A different package of the same name goes to `Name (2)` and so on.
+It adds what is in the package's `commondata/` folder and in its newest version folder (`p30`
+over `p20`, `v107` over `v10`: ArcGIS keeps a copy of the data for each version it was saved for),
+and says which folder it took. When Add Data asks which layers to add, it lists each dataset by its
+path inside the package (`p30/chile.gdb`), and a layer of one holding several by that path and its
+own name (`p30/chile.gdb/roads`); `"layer"` takes those names, and `info.fileLayers` lists them.
+`"name"` names the layer when one dataset is added; when several are, they keep their own names and
+a notice says so.
+What isn't data is left out and said once, with its
+[loss code](loss-codes.md): the package's project, maps and layers (`.aprx`, `.mapx`, `.lyrx`,
+`dropped.package-document`), which RustGIS doesn't read yet, so the layers are added with
+RustGIS's own symbols, and its toolboxes and styles (`dropped.package-item`). A QGIS style
+(`.qml`) beside a dataset inside a package isn't applied either, as it is when the dataset is
+added by itself. A QGIS style beside the package file itself (`Chile.qml` beside
+`Chile.ppkx`) is applied to every layer the package adds, read as Add Data reads one beside any
+file. Data the package holds outside those folders, or in folders nested too deep or that can't be
+read, is counted and said too (`dropped.package-data`), as are its text files (`.txt`, `.dat`) and
+an `.xml` that isn't a dataset's metadata: a text file may be a table or notes, which can't be told
+apart surely, so it isn't guessed. Add one by itself with `"layer"` and its path in the package
+(`p30/stations.txt`). The browser has no folder to unpack to,
+and can't open a `.gdb` folder either: open the package in the desktop app, or convert its data
+to a format the browser reads (such as a GeoPackage) and add that.
 
 **Home › Add › Add Data › Delimited Text…** asks for a CSV or a spreadsheet first, then lists its columns to pick the x and y (or WKT)
 ones from, with the coordinate system (such as `EPSG:2263`) and the separator (changing it reads

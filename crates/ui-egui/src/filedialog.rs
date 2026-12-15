@@ -90,7 +90,7 @@ mod desktop {
         };
         let word = purpose.split(':').next().unwrap_or(purpose);
         match word {
-            "project" => (with_filter(dialog, crate::tl!("Projects and JSON data (RustGIS, QGIS, GeoLibre)"), crate::PROJECT_EXTS), false),
+            "project" => (with_filter(dialog, &crate::open_filter(), &crate::open_extensions()), false),
             "startupProject" => (with_filter(dialog, crate::tl!("RustGIS project"), &["rgis", "rgisx"]), false),
             "data" => (with_filter(dialog, crate::tl!("Vector and raster data"), &crate::add_data_extensions()), false),
             "shapefile" => (with_filter(dialog, crate::tl!("Shapefile"), SHAPEFILE), false),

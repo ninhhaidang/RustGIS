@@ -131,6 +131,9 @@ pub struct Unpacked {
     /// The folder holding its contents, in the packages folder.
     pub folder: PathBuf,
     pub info: PackageInfo,
+    /// What tells this package from another, such as one of the same name that takes its folder
+    /// once it is gone.
+    pub id: String,
     /// Whether the folder was there already, from an earlier unpack of the same package.
     pub reused: bool,
     /// Its files and folders.
@@ -210,7 +213,8 @@ pub fn unpack(package: &Path) -> Result<Unpacked> {
 /// marker and doesn't decode the archive.
 ///
 /// Before anything is written, the unpacked size the archive declares is compared with the free
-/// space of the disk holding `packages` (keeping the larger of 1 GiB and 5% of it spare), and an
+/// space of the disk holding `packages` (keeping the larger of 1 GiB and 5% of it, at most 4 GiB,
+/// spare), and an
 /// unpack it hasn't room for is refused; when the free space can't be read, the unpack goes on.
 pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<Unpacked> {
     let shown = package.file_name().map_or_else(|| package.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -225,8 +229,9 @@ pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<
     Staging::remove_left_behind(packages, &name, LEFT_FOR);
     let place = Place::find(packages, &name, &fingerprint, &shown)?;
     // A folder this package was unpacked to, whose marker holds the description: nothing to decode.
+    let id = fingerprint.id();
     if let Place::Unpacked(folder, Marker { entries, bytes, info: Some(info), .. }) = place {
-        return Ok(Unpacked { folder, info, reused: true, entries, bytes });
+        return Ok(Unpacked { folder, info, id, reused: true, entries, bytes });
     }
     // The header and each decoder's dictionary within what the computer has room for.
     // Decoding stays on this thread: with a memory limit set, sevenz-rust2 0.28 always builds the
@@ -244,7 +249,7 @@ pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<
 
     let target = match place {
         Place::Unpacked(folder, marker) => {
-            return Ok(Unpacked { folder, info, reused: true, entries: marker.entries, bytes: marker.bytes });
+            return Ok(Unpacked { folder, info, id, reused: true, entries: marker.entries, bytes: marker.bytes });
         }
         Place::Free(target) => target,
     };
@@ -288,18 +293,19 @@ pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<
     marker.write(&staging.path).map_err(|e| failed(&shown, "writing the unpacked folder", e))?;
     match staging.finish(&shown, &target, &marker.fingerprint)? {
         // Another unpack of this same package finished first: its folder is as good as this one.
-        Finished::Already => Ok(Unpacked { folder: target, info, reused: true, entries: marker.entries, bytes: marker.bytes }),
-        Finished::Here => Ok(Unpacked { folder: target, info, reused: false, entries: marker.entries, bytes: marker.bytes }),
+        Finished::Already => Ok(Unpacked { folder: target, info, id, reused: true, entries: marker.entries, bytes: marker.bytes }),
+        Finished::Here => Ok(Unpacked { folder: target, info, id, reused: false, entries: marker.entries, bytes: marker.bytes }),
     }
 }
 
 /// Refuses an unpack of `bytes` the disk holding `packages` hasn't room for, keeping the larger of
-/// 1 GiB and 5% of the disk free for everything else: a small download that unpacks to far more
+/// 1 GiB and 5% of the disk free for everything else, and no more than 4 GiB (5% of a large disk
+/// would refuse a small package on one with tens of gigabytes free): a small download that unpacks to far more
 /// would otherwise fill the disk before anything noticed. When the free space can't be read (the
 /// system doesn't say, or no disk holds the folder), the unpack goes on, within [`Limits::bytes`].
 fn room_for(shown: &str, packages: &Path, bytes: u64) -> Result<()> {
     let Some((free, total)) = disk_space(packages) else { return Ok(()) };
-    let spare = (1u64 << 30).max(total / 20);
+    let spare = (1u64 << 30).max(total / 20).min(4 << 30);
     if bytes.saturating_add(spare) <= free {
         return Ok(());
     }
@@ -333,6 +339,8 @@ fn disk_space(folder: &Path) -> Option<(u64, u64)> {
         .filter(|d| there.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| (d.available_space(), d.total_space()))
+        // A disk that says it holds nothing (some network and virtual ones) doesn't say.
+        .filter(|&(_, total)| total > 0)
 }
 
 /// `bytes` for a person: in GiB from 1 GiB, else in MiB.
@@ -738,6 +746,11 @@ impl Fingerprint {
         let start_header = header.iter().map(|b| format!("{b:02x}")).collect();
         Ok(Fingerprint { length, start_header })
     }
+
+    /// The fingerprint as one text ([`Unpacked::id`]).
+    fn id(&self) -> String {
+        format!("{}-{}", self.length, self.start_header)
+    }
 }
 
 /// The marker an unpacked folder holds ([`MARKER`]).
@@ -912,8 +925,11 @@ impl Staging {
             }
             let free = OpenOptions::new().read(true).write(true).open(&stamp).is_ok_and(|f| f.try_lock().is_ok());
             if free {
-                // `remove_dir_all` doesn't follow links. A failure leaves it for the next unpack.
-                let _ = fs::remove_dir_all(&folder);
+                // `remove_dir_all` doesn't follow links. A failure leaves it for the next unpack,
+                // and is said ([`take_unremoved`]).
+                if fs::remove_dir_all(&folder).is_err() {
+                    unremoved(folder);
+                }
             }
         }
     }
@@ -1012,8 +1028,11 @@ impl Drop for Staging {
         // Closed first: a system that keeps an open file's name keeps its folder too.
         drop(self.lock.take());
         if !self.done {
-            // Ours alone, made by this unpack; `remove_dir_all` doesn't follow links.
-            let _ = fs::remove_dir_all(&self.path);
+            // Ours alone, made by this unpack; `remove_dir_all` doesn't follow links. A failure is
+            // said ([`take_unremoved`]).
+            if fs::remove_dir_all(&self.path).is_err() {
+                unremoved(self.path.clone());
+            }
         }
     }
 }
@@ -1114,6 +1133,461 @@ fn damaged(shown: &str, e: sevenz_rust2::Error) -> DataError {
         )),
         e => DataError::Format(format!("{shown}: the package is damaged: {e}")),
     }
+}
+
+/// Hidden unpacking folders that couldn't be removed: the first few, and how many in all.
+struct Unremoved(std::sync::Mutex<(Vec<PathBuf>, usize)>);
+
+impl Unremoved {
+    const fn new() -> Self {
+        Unremoved(std::sync::Mutex::new((Vec::new(), 0)))
+    }
+
+    fn record(&self, folder: PathBuf) {
+        let mut u = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (named, total) = &mut *u;
+        *total = total.saturating_add(1);
+        if named.len() < MAX_UNREMOVED_NAMED {
+            named.push(folder);
+        }
+    }
+
+    fn take(&self) -> (Vec<PathBuf>, usize) {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
+/// The hidden unpacking folders unpacks couldn't remove ([`take_unremoved`]). Kept for the whole
+/// program, not the thread that unpacked: an unpack cancelled on a read thread leaves them for the
+/// app to say.
+static UNREMOVED: Unremoved = Unremoved::new();
+
+/// The most unremoved folders kept by name; a disk refusing them all would otherwise grow the list.
+const MAX_UNREMOVED_NAMED: usize = 16;
+
+fn unremoved(folder: PathBuf) {
+    UNREMOVED.record(folder);
+}
+
+/// The hidden unpacking folders that unpacks, on any thread, couldn't remove since the last call
+/// (their own after an error or Cancel, or one a killed unpack left): the first few, and how many
+/// in all. They take room until someone removes them; the caller says so.
+pub fn take_unremoved() -> (Vec<PathBuf>, usize) {
+    UNREMOVED.take()
+}
+
+/// What an unpacked package holds to open: its datasets, in `commondata/` and in one version
+/// folder, and what is left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contents {
+    /// Each dataset's path inside the package's folder (`p30/chile.gdb`, `commondata/a.shp`), in
+    /// the order of their names.
+    pub items: Vec<PathBuf>,
+    /// The version folder the items come from (`p30`), when the package has one.
+    pub version: Option<String>,
+    /// The package's other version folders, older, left out (`p20`).
+    pub other_versions: Vec<String>,
+    /// What isn't opened, by kind, with how many.
+    pub left_out: Vec<(LeftOut, usize)>,
+}
+
+/// A kind of file a package holds that isn't opened as data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum LeftOut {
+    /// An ArcGIS project, map, layer or layout (`.aprx`, `.mapx`, `.lyrx`, `.pagx`, `.mxd`,
+    /// `.lyr`): what draws the data, which RustGIS doesn't read yet (#2001).
+    Document,
+    /// A geoprocessing toolbox (`.atbx`, `.tbx`, `.pyt`).
+    Toolbox,
+    /// A style (`.stylx`, `.style`).
+    Style,
+    /// A dataset outside the folders looked through: in a folder at the package's top that is
+    /// neither `commondata/` nor a version folder (the older version folders aren't counted:
+    /// [`Contents::other_versions`] says them).
+    Outside,
+    /// A folder nested deeper than the datasets are looked for ([`MAX_CONTENT_DEPTH`]), not
+    /// looked through.
+    TooDeep,
+    /// A folder, or an entry in one, that couldn't be read: what it holds isn't known.
+    Unreadable,
+    /// A file no reader of RustGIS opens (`.mdb`, `.e00`), an `.xml` that isn't a dataset's
+    /// metadata, a link, which isn't followed, or a hidden folder holding something: not a
+    /// companion of a dataset, notes or metadata, or a picture nothing places.
+    Unrecognised,
+    /// A text file (`.txt`, `.dat`), which may be a table or notes: not told apart, so not added
+    /// with the rest; added by itself, it is read as a table.
+    Text,
+}
+
+impl LeftOut {
+    fn of(ext: &str) -> Option<LeftOut> {
+        match ext {
+            "aprx" | "mapx" | "lyrx" | "pagx" | "mxd" | "lyr" => Some(LeftOut::Document),
+            "atbx" | "tbx" | "pyt" => Some(LeftOut::Toolbox),
+            "stylx" | "style" => Some(LeftOut::Style),
+            _ => None,
+        }
+    }
+}
+
+/// The folders deep a package's datasets are looked for: real ones keep them a few deep.
+const MAX_CONTENT_DEPTH: usize = 8;
+
+/// The datasets an unpacked package in `folder` holds ([`Contents`]): what is in `commondata/` at
+/// its top and in its newest version folder (`p30` over `p20`, `v107` over `v10`), as ArcGIS keeps a
+/// package's data in one of them and a copy for each version it was saved for in the others. A
+/// package without version folders is looked through whole, but for `esriinfo/`. Each dataset is
+/// listed once: a file geodatabase (a `.gdb` folder) as itself, a Shapefile by its `.shp` (its
+/// `.dbf`, `.shx` and the like are its own), a raster by its file, and any other file RustGIS reads
+/// by itself. A dataset's metadata (`.shp.xml`, `.aux.xml`), thumbnails and pictures with nothing
+/// placing them on the map are passed over; projects, maps, layers, toolboxes and styles, and text
+/// files (`.txt`, `.dat`: a table or notes, which can't be told apart surely), are counted in
+/// [`Contents::left_out`]. Cancel is looked at entry by entry; a cancelled look is an error.
+pub fn contents(folder: &Path) -> Result<Contents> {
+    let mut found = Contents::default();
+    let mut versions: Vec<(u64, String)> = Vec::new();
+    let mut tops: Vec<PathBuf> = Vec::new();
+    let mut left: Counts = Counts::new();
+    let top = listing(folder, &mut left)?;
+    for (name, kind) in top.iter().map(|(name, kind)| (name.clone(), *kind)) {
+        if kind != Kind::Folder {
+            continue;
+        }
+        // A hidden folder isn't looked through; one holding something is counted.
+        if name.starts_with('.') {
+            if holds_any(&folder.join(&name), &mut left) {
+                *left.entry(LeftOut::Outside).or_default() += 1;
+            }
+            continue;
+        }
+        if let Some(n) = version_number(&name) {
+            versions.push((n, name));
+        } else if !name.eq_ignore_ascii_case("esriinfo") {
+            tops.push(PathBuf::from(&name));
+        }
+    }
+    versions.sort();
+    if let Some((_, newest)) = versions.pop() {
+        found.other_versions = versions.into_iter().rev().map(|(_, name)| name).collect();
+        // `commondata/` and the newest version folder. Datasets in other folders at the top are
+        // counted, not opened.
+        for top in &tops {
+            if top.as_os_str().eq_ignore_ascii_case("commondata") {
+                walk(folder, top, 0, &mut found.items, &mut left)?;
+            } else {
+                let mut outside = Vec::new();
+                let mut ignored = Counts::new();
+                walk(folder, top, 0, &mut outside, &mut ignored)?;
+                if !outside.is_empty() {
+                    *left.entry(LeftOut::Outside).or_default() += outside.len();
+                }
+                // What else is there is left out too: projects, toolboxes, files nested too deep,
+                // unreadable or no reader opens.
+                for (kind, n) in ignored {
+                    *left.entry(kind).or_default() += n;
+                }
+            }
+        }
+        // Datasets beside the folders, at the package's top, are counted too.
+        let mut outside = Vec::new();
+        walk_files(folder, Path::new(""), &top, &|_| false, &mut outside, &mut left)?;
+        if !outside.is_empty() {
+            *left.entry(LeftOut::Outside).or_default() += outside.len();
+        }
+        walk(folder, Path::new(&newest), 0, &mut found.items, &mut left)?;
+        // An older version folder holds copies of the newest's data as a rule: what it holds that
+        // the newest doesn't (by its path within the version folder) is counted by its kind, a
+        // dataset as outside. Its projects, maps, toolboxes and styles aren't: the version notice
+        // says the folder is left out.
+        for older in &found.other_versions {
+            let mut items = Vec::new();
+            let mut only = Counts::new();
+            walk_older(folder, Path::new(older), Path::new(&newest), Path::new(""), 0, &mut items, &mut only)?;
+            if !items.is_empty() {
+                *left.entry(LeftOut::Outside).or_default() += items.len();
+            }
+            for (kind, n) in only {
+                if !matches!(kind, LeftOut::Document | LeftOut::Toolbox | LeftOut::Style) {
+                    *left.entry(kind).or_default() += n;
+                }
+            }
+        }
+        found.version = Some(newest);
+    } else {
+        for top in &tops {
+            walk(folder, top, 0, &mut found.items, &mut left)?;
+        }
+        // Files at the top too.
+        walk_files(folder, Path::new(""), &top, &|_| false, &mut found.items, &mut left)?;
+    }
+    found.items.sort();
+    found.items.dedup();
+    found.left_out = left.into_iter().collect();
+    Ok(found)
+}
+
+/// The number of a version folder's name (`p20` → 20, `V107` → 107), or `None` for another name.
+fn version_number(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix(['p', 'P', 'v', 'V'])?;
+    (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())).then(|| rest.parse().ok()).flatten()
+}
+
+/// What is left out of a package, by kind, as [`contents`] counts it.
+type Counts = std::collections::BTreeMap<LeftOut, usize>;
+
+/// What an entry of a folder is, not following links.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Folder,
+    File,
+    /// A link or anything else, which isn't followed or opened.
+    Other,
+}
+
+/// The entries of the folder at `path`, by name, with what each is. A folder that can't be read,
+/// or an entry in it that can't, is counted as [`LeftOut::Unreadable`] in `left`. Cancel is looked
+/// at entry by entry.
+fn listing(path: &Path, left: &mut Counts) -> Result<Vec<(String, Kind)>> {
+    let Ok(entries) = fs::read_dir(path) else {
+        *left.entry(LeftOut::Unreadable).or_default() += 1;
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        crate::progress::check()?;
+        let Ok((entry, kind)) = entry.and_then(|e| e.file_type().map(|t| (e, t))) else {
+            *left.entry(LeftOut::Unreadable).or_default() += 1;
+            continue;
+        };
+        let kind = if kind.is_dir() {
+            Kind::Folder
+        } else if kind.is_file() {
+            Kind::File
+        } else {
+            Kind::Other
+        };
+        out.push((entry.file_name().to_string_lossy().into_owned(), kind));
+    }
+    Ok(out)
+}
+
+/// Looks through `relative` (a folder inside `root`) and the folders in it, `depth` deep so far.
+fn walk(root: &Path, relative: &Path, depth: usize, items: &mut Vec<PathBuf>, left: &mut Counts) -> Result<()> {
+    crate::progress::check()?;
+    if depth > MAX_CONTENT_DEPTH {
+        *left.entry(LeftOut::TooDeep).or_default() += 1;
+        return Ok(());
+    }
+    if is_geodatabase_name(relative) {
+        items.push(relative.to_path_buf());
+        return Ok(());
+    }
+    let entries = listing(&root.join(relative), left)?;
+    walk_files(root, relative, &entries, &|_| false, items, left)?;
+    // A hidden folder isn't looked through; one holding something is counted.
+    let hidden = entries.iter().filter(|(name, kind)| *kind == Kind::Folder && name.starts_with('.'));
+    let held = hidden.filter(|(name, _)| holds_any(&root.join(relative).join(name), left)).count();
+    if held > 0 {
+        *left.entry(LeftOut::Unrecognised).or_default() += held;
+    }
+    let mut folders: Vec<PathBuf> = entries
+        .iter()
+        .filter(|(name, kind)| *kind == Kind::Folder && !name.starts_with('.'))
+        .map(|(name, _)| relative.join(name))
+        .collect();
+    folders.sort();
+    for folder in folders {
+        walk(root, &folder, depth + 1, items, left)?;
+    }
+    Ok(())
+}
+
+/// [`walk`] of `inside`, a folder within the older version folder `older` (both inside `root`),
+/// leaving out each entry the version folder `newest` holds at the same path: a copy, counted with
+/// the newest's own. A folder both hold is still looked through, as it may hold other files.
+fn walk_older(
+    root: &Path,
+    older: &Path,
+    newest: &Path,
+    inside: &Path,
+    depth: usize,
+    items: &mut Vec<PathBuf>,
+    left: &mut Counts,
+) -> Result<()> {
+    crate::progress::check()?;
+    if depth > MAX_CONTENT_DEPTH {
+        *left.entry(LeftOut::TooDeep).or_default() += 1;
+        return Ok(());
+    }
+    let relative = older.join(inside);
+    let twin = |name: &str| fs::symlink_metadata(root.join(newest).join(inside).join(name)).is_ok();
+    let entries: Vec<(String, Kind)> = listing(&root.join(&relative), left)?;
+    // Geodatabases (a dataset each) the newest doesn't hold, then files and links it doesn't: these
+    // judged among all the older folder holds, as a file's companions may have a twin.
+    let geodatabases = entries.iter().filter(|(name, kind)| *kind == Kind::Folder && is_geodatabase_name(Path::new(name)) && !twin(name));
+    items.extend(geodatabases.map(|(name, _)| relative.join(name)));
+    walk_files(root, &relative, &entries, &twin, items, left)?;
+    // A hidden folder isn't looked through; one holding something the newest doesn't is counted.
+    let hidden = entries.iter().filter(|(name, kind)| *kind == Kind::Folder && name.starts_with('.') && !twin(name));
+    let held = hidden.filter(|(name, _)| holds_any(&root.join(&relative).join(name), left)).count();
+    if held > 0 {
+        *left.entry(LeftOut::Unrecognised).or_default() += held;
+    }
+    let mut folders: Vec<&String> = entries
+        .iter()
+        .filter(|(name, kind)| *kind == Kind::Folder && !name.starts_with('.') && !is_geodatabase_name(Path::new(name)))
+        .map(|(name, _)| name)
+        .collect();
+    folders.sort();
+    for folder in folders {
+        walk_older(root, older, newest, &inside.join(folder), depth + 1, items, left)?;
+    }
+    Ok(())
+}
+
+/// The datasets among the files (not folders) of `entries`, those of `relative` inside `root`. One
+/// that `passed` names isn't looked at itself, but is still a companion of the others.
+fn walk_files(
+    root: &Path,
+    relative: &Path,
+    entries: &[(String, Kind)],
+    passed: &dyn Fn(&str) -> bool,
+    items: &mut Vec<PathBuf>,
+    left: &mut Counts,
+) -> Result<()> {
+    let path = root.join(relative);
+    // Every name there, links among them, for a file's companions (a world file, a `.shp`).
+    let beside: HashSet<String> = entries.iter().map(|(name, _)| name.to_lowercase()).collect();
+    // Hidden files, RustGIS's own marker among them, aren't the package's data.
+    for (file, kind) in entries.iter() {
+        crate::progress::check()?;
+        if passed(file) {
+            continue;
+        }
+        // A hidden file isn't the package's data: one that would be a dataset is counted (not
+        // RustGIS's own marker); other hidden files (`.DS_Store`) are passed over.
+        if file.starts_with('.') {
+            let lowered = file.to_lowercase();
+            let (stem, ext) = lowered.rsplit_once('.').unwrap_or((&lowered, ""));
+            let data =
+                *kind == Kind::File && file != MARKER && matches!(judge(stem, ext, &beside, &path.join(file)), Judged::Data | Judged::Text);
+            if data {
+                *left.entry(LeftOut::Unrecognised).or_default() += 1;
+            }
+            continue;
+        }
+        // A link isn't followed: counted, not opened.
+        if *kind == Kind::Other {
+            *left.entry(LeftOut::Unrecognised).or_default() += 1;
+            continue;
+        }
+        if *kind != Kind::File {
+            continue;
+        }
+        let lowered = file.to_lowercase();
+        let (stem, ext) = lowered.rsplit_once('.').unwrap_or((&lowered, ""));
+        if let Some(kind) = LeftOut::of(ext) {
+            *left.entry(kind).or_default() += 1;
+            continue;
+        }
+        match judge(stem, ext, &beside, &path.join(file)) {
+            Judged::Data => items.push(relative.join(file)),
+            Judged::Passed => {}
+            Judged::Unrecognised => *left.entry(LeftOut::Unrecognised).or_default() += 1,
+            Judged::Text => *left.entry(LeftOut::Text).or_default() += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Whether the folder at `path` holds anything: one entry is enough to tell. One that can't be read
+/// is counted as [`LeftOut::Unreadable`] in `left` instead, as [`listing`] counts it.
+fn holds_any(path: &Path, left: &mut Counts) -> bool {
+    match fs::read_dir(path).and_then(|mut entries| entries.next().transpose()) {
+        Ok(entry) => entry.is_some(),
+        Err(_) => {
+            *left.entry(LeftOut::Unreadable).or_default() += 1;
+            false
+        }
+    }
+}
+
+/// What a file of a package is to [`contents`].
+enum Judged {
+    /// A dataset of its own.
+    Data,
+    /// A part of one (a Shapefile's `.dbf`, a world file, its metadata), notes, or a picture
+    /// nothing places: passed over.
+    Passed,
+    /// A file no reader opens, or an `.xml` that isn't a dataset's metadata: counted.
+    Unrecognised,
+    /// A text file, which may be a table: counted, and added by itself to read it as one.
+    Text,
+}
+
+/// What a file of lowercase `stem` and `ext`, among the lowercase names `beside`, is ([`Judged`]).
+fn judge(stem: &str, ext: &str, beside: &HashSet<String>, path: &Path) -> Judged {
+    let data = |yes: bool| if yes { Judged::Data } else { Judged::Passed };
+    // Metadata and notes, which packages hold beside their data, and a raster's or a dataset's
+    // companions: its overviews, world file, coordinate system, header, code page, spatial index
+    // or style.
+    if matches!(
+        ext,
+        "html"
+            | "htm"
+            | "ovr"
+            | "aux"
+            | "rrd"
+            | "lock"
+            | "prj"
+            | "cpg"
+            | "hdr"
+            | "sbn"
+            | "sbx"
+            | "qix"
+            | "atx"
+            | "fix"
+            | "qml"
+            | "sld"
+            | "md"
+    ) || matches!(ext, "tfw" | "tifw" | "tiffw" | "pgw" | "pngw" | "jgw" | "jpgw" | "jpegw" | "wld" | "gfw" | "j2w" | "bpw")
+    {
+        return Judged::Passed;
+    }
+    // An `.xml` beside the dataset it describes (`roads.shp.xml`, `dem.tif.aux.xml`) is its
+    // metadata; another may be a dataset (a CityGML model) or not, and is counted, not guessed.
+    if ext == "xml" {
+        let companion = stem.ends_with(".aux") || stem.ends_with(".shp") || beside.contains(stem);
+        return if companion { Judged::Passed } else { Judged::Unrecognised };
+    }
+    // A text file may be a table or notes, which can't be told apart surely (a quoted field may
+    // hold separators or lines): counted, and added by itself if it is a table.
+    if matches!(ext, "txt" | "dat") {
+        return Judged::Text;
+    }
+    // A Shapefile's companions (its `.dbf` too) belong to its `.shp`.
+    if crate::formats::is_companion(ext) && beside.contains(&format!("{stem}.shp")) {
+        return Judged::Passed;
+    }
+    if matches!(ext, "png" | "jpg" | "jpeg") {
+        // A picture is a raster only where a world file beside it places it on the map: looked
+        // for among the names there first, so a folder of photos isn't listed again for each.
+        let world = crate::raster::world::names(Path::new(&format!("{stem}.{ext}")));
+        let named = world.iter().any(|w| beside.contains(&w.to_string_lossy().to_lowercase()));
+        return data(named && crate::raster::world::places(path));
+    }
+    let name = format!("x.{ext}");
+    let read = crate::formats::by_extension(ext).is_some()
+        || crate::raster::is_raster_name(&name)
+        // A raster read through GDAL (ERDAS Imagine, JPEG 2000, netCDF…); a geodatabase is a
+        // folder, listed by itself.
+        || crate::raster::gdal::is_gdal_raster_name(&name);
+    if read { Judged::Data } else { Judged::Unrecognised }
+}
+
+/// Whether `path` names a file geodatabase's folder (`….gdb`).
+fn is_geodatabase_name(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gdb"))
 }
 
 #[cfg(test)]

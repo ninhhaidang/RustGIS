@@ -1,6 +1,7 @@
 //! ArcGIS Pro and ArcMap packages, recognised by name and refused with how to get at their data
 //! (#4159), wherever a file is opened: Add Data by path or by its bytes, and Open Project.
 use super::*;
+use rustgis_data::loss::LossCode;
 
 /// Each package's extension and the words its refusal names it with.
 const PACKAGES: &[(&str, &str)] = &[
@@ -16,30 +17,252 @@ const SEVEN_ZIP: &[u8] = b"7z\xBC\xAF\x27\x1C\x00\x04";
 
 const HOW: &str = ": unpack it, with 7-Zip for one, and add the data inside, such as its .gdb folder";
 
-#[test]
-fn esri_packages_are_refused_by_name_with_how_to_get_at_their_data() {
-    struct Dir(std::path::PathBuf);
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+/// A folder of a test's own, removed after it.
+struct Dir(std::path::PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn dir(name: &str) -> Dir {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = Dir(std::env::temp_dir().join(format!("rustgis-esri-packages-{}-{nanos}", std::process::id())));
+    let dir = Dir(std::env::temp_dir().join(format!("rustgis-{name}-{}-{nanos}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
-    let mut s = Session::new(sample::world_project());
-    let layers = s.map().layers.len();
-    let (opened, undo) = (s.path.clone(), s.can_undo());
+    dir
+}
+
+const PKINFO: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<pkinfo><name>Chile</name><version>3.1</version><type>Project Package</type></pkinfo>"#;
+
+fn point(name: &str, x: f64, y: f64) -> String {
+    format!(
+        r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{"name":"{name}"}},"geometry":{{"type":"Point","coordinates":[{x},{y}]}}}}]}}"#
+    )
+}
+
+const GPX: &str = r#"<?xml version="1.0"?><gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1">
+<wpt lat="-33.4" lon="-70.6"><name>Santiago</name></wpt>
+<trk><name>Ride</name><trkseg><trkpt lat="-33.4" lon="-70.6"/><trkpt lat="-33.5" lon="-70.7"/></trkseg></trk></gpx>"#;
+
+/// A 7z archive of `files`, as ArcGIS writes a package (LZMA, not solid).
+fn package(files: &[(&str, &str)]) -> Vec<u8> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+    let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    w.set_content_methods(vec![EncoderMethod::LZMA.into()]);
+    for (name, text) in files {
+        w.push_archive_entry(ArchiveEntry::new_file(name), Some(std::io::Cursor::new(text.as_bytes().to_vec()))).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// The sample package: its description, an old and a new version folder, common data, and what
+/// isn't data (a project, a map, a toolbox, a style).
+fn chile() -> Vec<u8> {
+    let (santiago, valpo, old) = (point("Santiago", -70.6, -33.4), point("Valparaiso", -71.6, -33.0), point("Old", 0.0, 0.0));
+    package(&[
+        ("esriinfo/item.pkinfo", PKINFO),
+        ("commondata/userdata/capital.geojson", &santiago),
+        ("p20/chile/towns.geojson", &old),
+        ("p20/chile.aprx", "old project"),
+        ("p30/chile/towns.geojson", &valpo),
+        ("p30/chile/trip.gpx", GPX),
+        ("p30/chile.aprx", "project"),
+        ("p30/chile.mapx", "map"),
+        ("p30/tools.atbx", "toolbox"),
+        ("p30/house.stylx", "style"),
+    ])
+}
+
+/// A session that unpacks packages to `dir`'s `Packages` folder.
+fn session(dir: &Dir) -> Session {
+    let mut s = Session::new(Project::default());
+    s.set_packages_folder(Some(dir.0.join("Packages")));
+    s
+}
+
+fn names(s: &Session) -> Vec<String> {
+    let mut names: Vec<String> = s.map().layers.iter().map(|l| l.name.clone()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_package_s_data_is_added_from_its_newest_version_and_what_isn_t_data_is_said() {
+    let dir = dir("package-add");
+    let path = dir.0.join("Chile.ppkx");
+    std::fs::write(&path, chile()).unwrap();
+    let mut s = session(&dir);
+    let mark = s.notice_mark();
+    let result = s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    // The common data and p30's: its towns (not p20's), and the GPX's layers.
+    let added = names(&s);
+    assert_eq!(added.len(), 5, "the GPX's waypoints, tracks and track points too: {added:?}");
+    assert!(added.contains(&"capital".to_string()) && added.contains(&"towns".to_string()), "{added:?}");
+    let towns = s.map().layers.iter().find(|l| l.name == "towns").unwrap();
+    assert_eq!(towns.dataset.features.len(), 1);
+    assert_eq!(result["package"]["version"], "p30");
+    assert_eq!(result["package"]["name"], "Chile");
+    assert_eq!(result["package"]["reused"], false);
+    assert!(result["package"]["folder"].as_str().unwrap().ends_with("Chile"));
+    let notices = s.notices_since(mark);
+    let said = |words: &str| notices.iter().find(|n| n.text.contains(words));
+    assert_eq!(said("newest version folder, p30; p20 left out").and_then(|n| n.loss()), Some(LossCode::DroppedPackageData), "{notices:?}");
+    assert_eq!(said("project, map or layer files").and_then(|n| n.loss()), Some(LossCode::DroppedPackageDocument));
+    assert!(said("2 ArcGIS project").is_some(), "the project and the map, not p20's: {notices:?}");
+    // Its toolbox and style in one notice, each with its count.
+    assert_eq!(said("1 toolbox and 1 style left out").and_then(|n| n.loss()), Some(LossCode::DroppedPackageItem));
+    assert_eq!(notices.iter().filter(|n| n.loss() == Some(LossCode::DroppedPackageItem)).count(), 1, "{notices:?}");
+
+    // Undone together; a second open reuses the folder the first unpacked.
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.map().layers.is_empty());
+    let again = s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(again["package"]["reused"], true);
+
+    // Its data removed from the folder since: said, with how to unpack it again.
+    let folder = std::path::PathBuf::from(again["package"]["folder"].as_str().unwrap());
+    for gone in ["commondata", "p20", "p30"] {
+        std::fs::remove_dir_all(folder.join(gone)).unwrap();
+    }
+    let error = s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap_err();
+    assert!(error.contains("if its data was removed from there, remove that folder to unpack the package again"), "{error}");
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap()["package"]["reused"], false);
+}
+
+#[test]
+fn a_package_of_data_alone_says_nothing_was_left_out() {
+    let dir = dir("package-clean");
+    let path = dir.0.join("Towns.lpkx");
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Layer Package")),
+            ("p30/towns.geojson", &point("A", 1.0, 2.0)),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(names(&s), ["towns"]);
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()), "{:?}", s.notices_since(mark));
+    assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("left out")));
+}
+
+#[test]
+fn a_package_is_listed_by_its_datasets_and_layers_and_one_is_added_by_its_name() {
+    let dir = dir("package-list");
+    let path = dir.0.join("Chile.ppkx");
+    std::fs::write(&path, chile()).unwrap();
+    let mut s = session(&dir);
+    let listed = s.run("info.fileLayers", &json!({"path": path.display().to_string(), "link": true})).unwrap();
+    let layers: Vec<&str> = listed["layers"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(layers.contains(&"commondata/userdata/capital.geojson"), "{layers:?}");
+    assert!(layers.contains(&"p30/chile/towns.geojson"), "{layers:?}");
+    assert_eq!(layers.iter().filter(|l| l.starts_with("p30/chile/trip.gpx/")).count(), 3, "{layers:?}");
+    assert!(!layers.iter().any(|l| l.starts_with("p20")), "{layers:?}");
+    assert_eq!(listed["count"], layers.len());
+    // Nothing added by the listing.
+    assert!(s.map().layers.is_empty());
+
+    let track = layers.iter().find(|l| l.starts_with("p30/chile/trip.gpx/") && l.ends_with("tracks")).unwrap();
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": track})).unwrap();
+    assert_eq!(s.map().layers.len(), 1, "{:?}", names(&s));
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "P30/Chile/Towns.geojson"})).unwrap();
+    // A layer of a dataset, its path in other case and its own name as the dataset lists it.
+    let waypoints = layers.iter().find(|l| l.ends_with("waypoints")).unwrap().replacen("p30/chile/trip.gpx", "P30/CHILE/Trip.GPX", 1);
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": waypoints})).unwrap();
+    assert_eq!(s.map().layers.len(), 3, "{:?}", names(&s));
+    let missing = s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/nothing.shp"})).unwrap_err();
+    assert!(
+        missing.contains("Chile.ppkx: no layer 'p30/nothing.shp' in the package (it holds: commondata/userdata/capital.geojson"),
+        "{missing}"
+    );
+    // A dataset of one layer holds no other: what follows its name names nothing.
+    let beyond = s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/chile/towns.geojson/nothing"}));
+    assert!(beyond.unwrap_err().contains("no layer 'p30/chile/towns.geojson/nothing' in the package (it holds:"));
+    assert_eq!(s.map().layers.len(), 3);
+}
+
+#[test]
+fn a_package_s_contents_are_said_again_after_a_command_that_said_them_is_rolled_back() {
+    let dir = dir("package-rollback");
+    let path = dir.0.join("Chile.ppkx");
+    std::fs::write(&path, chile()).unwrap();
+    let mut s = session(&dir);
+    let add = format!("layer.addData {}", json!({"path": path.display().to_string()}));
+    let mark = s.notice_mark();
+    assert!(s.run("script.run", &json!({"script": format!("{add}\nmissing.command {{}}")})).is_err());
+    assert!(s.map().layers.is_empty());
+    assert!(!s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedPackageItem)), "withdrawn with the rest");
+    // Said by the add that stays.
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    let notices = s.notices_since(mark);
+    assert!(notices.iter().any(|n| n.loss() == Some(LossCode::DroppedPackageItem)), "{notices:?}");
+    // And not again by the next.
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert!(!s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedPackageItem)));
+}
+
+#[test]
+fn a_package_s_read_is_made_ahead_and_lands_in_the_command() {
+    let dir = dir("package-ahead");
+    let path = dir.0.join("Chile.ppkx");
+    std::fs::write(&path, chile()).unwrap();
+    let mut s = session(&dir);
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert!(ahead.reads(), "the unpack and its datasets' reads are made on the read's thread");
+    let read = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+    assert!(dir.0.join("Packages/Chile").is_dir(), "unpacked on the read's thread");
+    crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(s.map().layers.len(), 5, "{:?}", names(&s));
+}
+
+#[test]
+fn a_style_beside_a_package_is_read_on_the_read_s_thread() {
+    let dir = dir("package-style-ahead");
+    let path = dir.0.join("Chile.ppkx");
+    std::fs::write(&path, chile()).unwrap();
+    let style = dir.0.join("Chile.qml");
+    let p = json!({"path": path.display().to_string()});
+    for (given, opacity) in [(true, 0.4), (false, 1.0)] {
+        std::fs::write(&style, r#"<qgis version="3.40.0"><layerOpacity>0.4</layerOpacity></qgis>"#).unwrap();
+        let mut s = session(&dir);
+        let mut p = p.clone();
+        p["qgisStyle"] = json!(given);
+        let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap();
+        let read = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+        // Gone before the read lands: the command has only what the read's thread read.
+        std::fs::remove_file(&style).unwrap();
+        crate::cmd::reads::read_land(&mut s, read).unwrap();
+        let drawn: Vec<f64> = s.map().layers.iter().map(|l| f64::from(l.opacity())).collect();
+        assert!(drawn.len() == 5 && drawn.iter().all(|o| (o - opacity).abs() < 1e-6), "qgisStyle {given}: {drawn:?}");
+    }
+}
+
+#[test]
+fn what_isn_t_a_package_or_a_project_says_so() {
+    let dir = dir("package-bad");
+    let mut s = session(&dir);
     for (ext, what) in PACKAGES {
         // Upper case too, as Windows names them.
         for name in [format!("Chile.{ext}"), format!("Chile.{}", ext.to_ascii_uppercase())] {
             let path = dir.0.join(&name);
             std::fs::write(&path, SEVEN_ZIP).unwrap();
             let path = path.display().to_string();
-            let refusal = format!("[error.unsupported-package] {path}: unsupported file type: {what}{HOW}");
-            assert_eq!(s.run("layer.addData", &json!({"path": path})).unwrap_err(), refusal);
-            assert_eq!(s.run("project.open", &json!({"path": path})).unwrap_err(), refusal);
-            // The browser's upload, refused before its bytes are decoded.
+            let error = s.run("layer.addData", &json!({"path": path})).unwrap_err();
+            assert!(error.contains(&name) && (error.contains("damaged") || error.contains("not an ArcGIS package")), "{error}");
+            assert_eq!(
+                s.run("project.open", &json!({"path": path})).unwrap_err(),
+                format!(
+                    "[error.unsupported-package] {path}: {what}: it isn't a RustGIS project; add it with Add Data (layer.addData), which unpacks it and adds the data it holds"
+                )
+            );
+            // The browser's upload, refused before its bytes are decoded: it has nowhere to unpack.
             let bytes = json!({"fileName": name, "data": "N3q8ryccAAQ="});
             assert_eq!(
                 s.run("layer.addDataBytes", &bytes).unwrap_err(),
@@ -47,9 +270,7 @@ fn esri_packages_are_refused_by_name_with_how_to_get_at_their_data() {
             );
         }
     }
-    // Nothing was added, and the project is the one that was open.
-    assert_eq!(s.map().layers.len(), layers);
-    assert_eq!((s.path.clone(), s.can_undo()), (opened, undo));
+    assert!(s.map().layers.is_empty());
 }
 
 /// A package by its address is refused by the address's file name, its query and fragment left
@@ -83,6 +304,177 @@ fn esri_packages_by_address_are_refused_before_anything_is_fetched() {
 }
 
 #[test]
+fn a_layer_is_picked_by_the_name_its_dataset_lists() {
+    let dir = dir("package-city");
+    let path = dir.0.join("City.mpkx");
+    let model = r#"{"type":"CityJSON","version":"2.0","transform":{"scale":[1,1,1],"translate":[0,0,0]},"vertices":[[0,0,0],[10,0,0],[10,10,0],[0,10,0]],"CityObjects":{"r":{"type":"Road","geometry":[{"type":"MultiPoint","lod":"0","boundaries":[0,1]}]},"b":{"type":"Building","geometry":[{"type":"MultiSurface","lod":"0","boundaries":[[[0,1,2,3]]]}]}}}"#;
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Map Package")),
+            ("p30/m.city.json", model),
+            ("p30/towns.geojson", &point("A", 1.0, 2.0)),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    let listed = s.run("info.fileLayers", &json!({"path": path.display().to_string()})).unwrap();
+    let layers: Vec<&str> = listed["layers"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(layers.contains(&"p30/m.city.json/m Road"), "{layers:?}");
+    // A layer the model lists is added by that name.
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/m.city.json/m Road"})).unwrap();
+    assert_eq!(s.map().layers.len(), 1, "{:?}", names(&s));
+    // One it doesn't list, or anything after a GeoJSON's name, is refused with what the package holds.
+    for wrong in ["p30/m.city.json/m Lake", "p30/towns.geojson/nothing"] {
+        let error = s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": wrong})).unwrap_err();
+        assert!(error.contains(&format!("no layer '{wrong}' in the package (it holds:")), "{error}");
+    }
+    assert_eq!(s.map().layers.len(), 1);
+}
+
+#[test]
+fn a_text_file_in_a_package_is_counted_and_added_by_itself() {
+    let dir = dir("package-text");
+    let path = dir.0.join("Stations.lpkx");
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Layer Package")),
+            ("p30/stations.txt", "id,name,x,y\n1,A,10,20\n2,B,11,21\n"),
+            ("p30/readme.txt", "Surveyed in 2019, by Ana, Luis and Pedro.\nChecked, approved, filed.\n"),
+            ("p30/towns.geojson", &point("A", 1.0, 2.0)),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    // Neither text file is added with the rest; both are said, with how to add one.
+    assert_eq!(names(&s), ["towns"]);
+    let notices = s.notices_since(mark);
+    let said = notices.iter().find(|n| n.loss() == Some(LossCode::DroppedPackageData)).map(|n| n.text.clone()).unwrap_or_default();
+    assert!(
+        said.contains("2 text files, which may be tables: add each by itself to read it as one") && said.contains("\"layer\""),
+        "{notices:?}"
+    );
+    // By itself, by its path in the package, it is read as a table.
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/stations.txt"})).unwrap();
+    assert_eq!(s.map().layers.len(), 2, "{:?}", names(&s));
+    // Not a path out of the folder.
+    let out = s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "../Stations.lpkx"})).unwrap_err();
+    assert!(out.contains("no layer '../Stations.lpkx' in the package"), "{out}");
+}
+
+/// Makes `link` a link to the folder `to`: a junction on Windows, which needs no privilege.
+fn link_folder(to: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        // `mklink` takes a forward slash for the start of an option.
+        let native = |p: &std::path::Path| p.components().collect::<std::path::PathBuf>();
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(native(link)).arg(native(to)).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+#[test]
+fn a_file_named_by_itself_is_not_read_through_a_link_out_of_the_package() {
+    let dir = dir("package-link");
+    let path = dir.0.join("Stations.lpkx");
+    let table = "id,name,x,y\n1,A,10,20\n2,B,11,21\n";
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Layer Package")),
+            ("p30/sub/stations.txt", table),
+            ("p30/towns.geojson", &point("A", 1.0, 2.0)),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    s.run("info.fileLayers", &json!({"path": path.display().to_string()})).unwrap();
+    // The unpacked folder is the user's, and reused: a link put in it since leads out of it.
+    let outside = dir.0.join("outside/deep");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(dir.0.join("outside/secret.txt"), table).unwrap();
+    std::fs::write(outside.join("secret.txt"), table).unwrap();
+    link_folder(&dir.0.join("outside"), &dir.0.join("Packages/Stations/p30/alias"));
+    for through in ["p30/alias/secret.txt", "p30/alias/deep/secret.txt"] {
+        let error = s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": through})).unwrap_err();
+        assert!(error.contains(&format!("no layer '{through}' in the package")), "{error}");
+    }
+    assert!(s.map().layers.is_empty(), "{:?}", names(&s));
+    // A file in a folder of the package's own is still added.
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/sub/stations.txt"})).unwrap();
+    assert_eq!(s.map().layers.len(), 1, "{:?}", names(&s));
+}
+
+#[test]
+fn a_package_s_left_out_parts_are_said_once_however_often_it_is_listed() {
+    let dir = dir("package-said-once");
+    let path = dir.0.join("Chile.ppkx");
+    std::fs::write(&path, chile()).unwrap();
+    let mut s = session(&dir);
+    let p = json!({"path": path.display().to_string()});
+    let said = |s: &crate::Session, mark| s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedPackageItem)).count();
+    let mark = s.notice_mark();
+    s.run("info.fileLayers", &p).unwrap();
+    assert_eq!(said(&s, mark), 1, "said by the first listing");
+    let mark = s.notice_mark();
+    s.run("info.fileLayers", &p).unwrap();
+    s.run("layer.addData", &p).unwrap();
+    assert_eq!(said(&s, mark), 0, "not again by another listing or the add");
+}
+
+#[test]
+fn a_package_of_a_text_table_alone_says_how_to_add_it() {
+    let dir = dir("package-text-alone");
+    let path = dir.0.join("Gauges.lpkx");
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Layer Package")),
+            ("p30/stations.txt", "id,name,x,y\n1,A,10,20\n2,B,11,21\n"),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    // Whole, it says what it holds and how to add it.
+    let error = s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap_err();
+    assert!(error.contains("holds no dataset RustGIS adds with the rest, but 1 text file, which may be a table"), "{error}");
+    assert!(error.contains("\"layer\" and its path in the package"), "{error}");
+    // By its path, it is added.
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/stations.txt"})).unwrap();
+    assert_eq!(s.map().layers.len(), 1, "{:?}", names(&s));
+}
+
+#[test]
+fn datasets_whose_layers_can_t_be_listed_are_said_in_one_notice() {
+    let dir = dir("package-unlisted");
+    let path = dir.0.join("Broken.ppkx");
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", PKINFO),
+            ("p30/a.gpkg", "not a GeoPackage"),
+            ("p30/b.gpkg", "not one either"),
+            ("p30/towns.geojson", &point("A", 1.0, 2.0)),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    let mark = s.notice_mark();
+    let listed = s.run("info.fileLayers", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(listed["count"], 3, "{listed}");
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).filter(|t| t.contains("couldn't be listed")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("the layers of 2 datasets couldn't be listed") && said[0].contains("p30/a.gpkg") && said[0].contains("p30/b.gpkg")
+    );
+}
+
+#[test]
 fn package_code_keeps_valid_uploads_and_other_read_failures_separate() {
     use rustgis_data::error::ErrorCode;
     let mut s = Session::new(Project::default());
@@ -96,4 +488,208 @@ fn package_code_keeps_valid_uploads_and_other_read_failures_separate() {
     let unrelated = rustgis_data::DataError::Unsupported("operation or CRS".into());
     assert_eq!(unrelated.code(), None);
     assert_eq!(unrelated.to_string(), "unsupported file type: operation or CRS");
+}
+
+#[test]
+fn a_package_without_data_says_so_each_time_it_is_opened() {
+    let dir = dir("package-no-data");
+    let path = dir.0.join("Services.lpkx");
+    std::fs::write(
+        &path,
+        package(&[("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Layer Package")), ("p30/services.lyrx", "layer")]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    let p = json!({"path": path.display().to_string()});
+    // The second open finds the folder the first unpacked, which never held data either.
+    for opened in ["first", "second"] {
+        let error = s.run("layer.addData", &p).unwrap_err();
+        assert!(error.contains("holds no data RustGIS opens"), "{opened}: {error}");
+    }
+}
+
+#[test]
+fn a_name_is_the_one_dataset_s_or_is_said_to_be_set_aside() {
+    let dir = dir("package-name");
+    let path = dir.0.join("Chile.ppkx");
+    std::fs::write(&path, chile()).unwrap();
+    let mut s = session(&dir);
+    let mut p = json!({"path": path.display().to_string(), "layer": "p30/chile/towns.geojson", "name": "Cities"});
+    let mark = s.notice_mark();
+    s.run("layer.addData", &p).unwrap();
+    assert_eq!(names(&s), ["Cities"]);
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("was not used")), "{:?}", s.notices_since(mark));
+    // Of the several a whole package adds, each keeps its own.
+    p.as_object_mut().unwrap().remove("layer");
+    let mark = s.notice_mark();
+    s.run("layer.addData", &p).unwrap();
+    assert_eq!(names(&s).iter().filter(|n| *n == "Cities").count(), 1, "{:?}", names(&s));
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("name 'Cities' was not used")), "{:?}", s.notices_since(mark));
+}
+
+#[test]
+fn a_raster_gdal_reads_is_listed_by_its_name_and_its_subdataset_is_gdal_s_to_find() {
+    let dir = dir("package-gdal");
+    let path = dir.0.join("Climate.mpkx");
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Map Package")),
+            ("p30/elevation.img", "not an image"),
+            ("p30/climate.nc", "not a netCDF file"),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    let mark = s.notice_mark();
+    let listed = s.run("info.fileLayers", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(listed["layers"], json!(["p30/climate.nc", "p30/elevation.img"]));
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("couldn't be listed")), "{:?}", s.notices_since(mark));
+    // As for the file added by itself: what its reader says of it, or that GDAL isn't installed.
+    let whole = s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/climate.nc/temp"})).unwrap_err();
+    let file = dir.0.join("Packages/Climate/p30/climate.nc");
+    let alone = s.run("layer.addData", &json!({"path": file.display().to_string(), "layer": "temp"})).unwrap_err();
+    let reason = |e: &str| e.rsplit("climate.nc: ").next().unwrap().to_string();
+    assert_eq!(reason(&whole), reason(&alone));
+}
+
+#[test]
+fn a_geodatabase_outside_the_folders_taken_is_added_by_its_path() {
+    let dir = dir("package-outside-gdb");
+    let path = dir.0.join("Roads.mpkx");
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Map Package")),
+            ("p30/towns.geojson", &point("A", 1.0, 2.0)),
+            ("extras/roads.gdb/a00000001.gdbtable", "not a table"),
+            ("extras/roads.gdb/a00000001.gdbtablx", "not an index"),
+            ("extras/notes/readme.md", "notes"),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    let add = |s: &mut Session, layer: &str| s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": layer}));
+    // Found, and refused as the junk it is, not as something the package doesn't hold.
+    let error = add(&mut s, "extras/roads.gdb").unwrap_err();
+    assert!(error.contains("Roads.mpkx: extras/roads.gdb: "), "{error}");
+    // Another folder isn't a dataset.
+    assert!(add(&mut s, "extras/notes").unwrap_err().contains("no layer 'extras/notes' in the package"));
+}
+
+#[test]
+fn a_package_that_isn_t_there_keeps_the_error_s_code() {
+    let dir = dir("package-missing");
+    let mut s = session(&dir);
+    let error = s.run("layer.addData", &json!({"path": dir.0.join("Gone.ppkx").display().to_string()})).unwrap_err();
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::FileNotFound), "{error}");
+    assert!(error.contains("Gone.ppkx"), "{error}");
+}
+
+#[test]
+fn a_package_inside_a_package_is_not_unpacked_by_the_command() {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+    let dir = dir("package-nested");
+    let path = dir.0.join("Outer.ppkx");
+    let towns = point("A", 1.0, 2.0);
+    let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    w.set_content_methods(vec![EncoderMethod::LZMA.into()]);
+    let files =
+        [("esriinfo/item.pkinfo", PKINFO.as_bytes().to_vec()), ("p30/towns.geojson", towns.into_bytes()), ("p30/nested.ppkx", chile())];
+    for (name, bytes) in files {
+        w.push_archive_entry(ArchiveEntry::new_file(name), Some(std::io::Cursor::new(bytes))).unwrap();
+    }
+    std::fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
+    let mut s = session(&dir);
+    // Not one of the layers offered.
+    let listed = s.run("info.fileLayers", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(listed["layers"], json!(["p30/towns.geojson"]));
+    // Named, it is refused with where it is, and nothing is unpacked from it.
+    let p = json!({"path": path.display().to_string(), "layer": "p30/nested.ppkx"});
+    let error = s.run("layer.addData", &p).unwrap_err();
+    let inside = dir.0.join("Packages").join("Outer").join("p30").join("nested.ppkx");
+    assert!(error.contains("p30/nested.ppkx is a package of its own") && error.contains(&inside.display().to_string()), "{error}");
+    assert!(!dir.0.join("Packages/nested").exists());
+    assert!(s.map().layers.is_empty(), "{:?}", names(&s));
+    // Added by itself from there, as the error says, it opens.
+    s.run("layer.addData", &json!({"path": inside.display().to_string()})).unwrap();
+    assert_eq!(s.map().layers.len(), 5, "{:?}", names(&s));
+}
+
+/// Cancelled while a later dataset is read in the command (the command line, Python), nothing of
+/// the package stays: the layers added before it go with the command.
+#[test]
+fn a_cancel_at_any_dataset_adds_nothing_of_the_package() {
+    use rustgis_analysis::control::Control;
+    let dir = dir("package-cancel");
+    let path = dir.0.join("Towns.lpkx");
+    let (a, b, c) = (point("A", 1.0, 2.0), point("B", 2.0, 2.0), point("C", 3.0, 2.0));
+    std::fs::write(
+        &path,
+        package(&[("esriinfo/item.pkinfo", PKINFO), ("p30/a.geojson", &a), ("p30/b.geojson", &b), ("p30/c.geojson", &c)]),
+    )
+    .unwrap();
+    let p = json!({"path": path.display().to_string()});
+    for n in 1..=256 {
+        let mut s = session(&dir);
+        let control = Control::cancelled_at_look(n);
+        let mut ran = None;
+        let _ = rustgis_analysis::run_under("Add Data", &control, || {
+            ran = Some(s.run("layer.addData", &p));
+            Ok(())
+        });
+        if !control.is_cancelled() {
+            assert!(n > 3, "looked at between datasets");
+            assert_eq!(s.map().layers.len(), 3);
+            return;
+        }
+        assert!(ran.is_some_and(|r| r.is_err_and(|e| e.contains("cancelled"))), "look {n}");
+        assert!(s.map().layers.is_empty(), "look {n}: {:?}", names(&s));
+        assert!(!s.can_undo(), "look {n}");
+    }
+    panic!("never ran to the end");
+}
+
+#[test]
+fn another_package_in_the_same_folder_says_what_it_leaves_out() {
+    let dir = dir("package-same-folder");
+    let path = dir.0.join("Roads.mpkx");
+    let towns = point("A", 1.0, 2.0);
+    let write = |tool: &str| {
+        std::fs::write(&path, package(&[("esriinfo/item.pkinfo", PKINFO), ("p30/towns.geojson", &towns), (tool, "x")])).unwrap();
+    };
+    let mut s = session(&dir);
+    let p = json!({"path": path.display().to_string()});
+    let said = |s: &mut Session| {
+        let mark = s.notice_mark();
+        s.run("layer.addData", &p).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedPackageItem)).count()
+    };
+    write("p30/a.atbx");
+    assert_eq!((said(&mut s), said(&mut s)), (1, 0));
+    // The same package unpacked again, its folder removed: already said.
+    std::fs::remove_dir_all(dir.0.join("Packages/Roads")).unwrap();
+    assert_eq!(said(&mut s), 0);
+    // Another takes the folder, unpacked by a session listing it first, as the layer picker does.
+    std::fs::remove_dir_all(dir.0.join("Packages/Roads")).unwrap();
+    write("p30/b.stylx");
+    session(&dir).run("info.fileLayers", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!((said(&mut s), said(&mut s)), (1, 0));
+}
+
+#[test]
+fn adding_it_by_itself_is_advised_only_of_what_may_open() {
+    let towns = point("A", 1.0, 2.0);
+    for (file, advised) in [("p30/legacy.mdb", false), ("p30/stations.txt", true), ("extras/more.geojson", true)] {
+        let dir = dir("package-advice");
+        let path = dir.0.join("Legacy.mpkx");
+        std::fs::write(&path, package(&[("esriinfo/item.pkinfo", PKINFO), ("p30/towns.geojson", &towns), (file, &towns)])).unwrap();
+        let mut s = session(&dir);
+        let mark = s.notice_mark();
+        s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+        let notices = s.notices_since(mark);
+        let said = notices.iter().find(|n| n.loss() == Some(LossCode::DroppedPackageData)).map(|n| n.text.clone()).unwrap_or_default();
+        assert!(said.contains(" left out; ") && said.contains("folder the package was unpacked to"), "{file}: {notices:?}");
+        assert_eq!(said.contains("with \"layer\""), advised, "{file}: {said}");
+    }
 }

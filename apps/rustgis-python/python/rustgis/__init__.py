@@ -724,7 +724,11 @@ class _Api:
         Args:
             path: The file: GeoJSON, CSV, Shapefile (or a zip of them), GeoPackage, GeoParquet,
                 FlatGeobuf, KML/KMZ, GPX, GeoTIFF, ASCII grid, and the formats GDAL or DuckDB
-                read when they are installed.
+                read when they are installed. An ArcGIS package (``.ppkx``, ``.mpkx``,
+                ``.lpkx``, ``.mpk``, ``.lpk``) is unpacked to the packages folder
+                (``RUSTGIS_PACKAGES_DIR``, else ``RustGIS/Packages`` among the documents) and
+                the data in it added; ``layer=`` picks one dataset by its path inside it
+                (``"p30/chile.gdb/roads"``), as ``info.fileLayers`` lists them.
             name: The layer's name (the file's name when left out). Native multi-layer imports
                 apply it only to the first layer. GDAL or DuckDB files split into several layers keep
                 their generated names and report the ignored name in a notice.

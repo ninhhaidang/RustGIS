@@ -76,7 +76,8 @@ fn links(path: &str) -> bool {
 }
 
 /// Whether a file lists its layers without reading their features, so it can ask which to add:
-/// a File Geodatabase (or one of its tables), a GeoPackage, a DuckDB database or a file GDAL reads.
+/// a File Geodatabase (or one of its tables), a GeoPackage, a DuckDB database, a file GDAL reads,
+/// or an ArcGIS package (unpacked first, the listing's Cancel stopping it).
 /// Files read whole (KML, GPX, zips), those that always hold one layer (GeoParquet, FlatGeobuf,
 /// LAS/LAZ) and those whose "layer" means something else (a DXF's drawing layers, a spreadsheet's
 /// sheet) add as before.
@@ -95,8 +96,20 @@ pub fn lists_layers(path: &str) -> bool {
             return true;
         }
     }
+    // An ArcGIS package, unpacked to list the datasets it holds (#4159).
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_package(&lower) {
+        return true;
+    }
     // Of the formats read in place, only a GeoPackage holds several layers.
     lower.ends_with(".gpkg")
+}
+
+/// Whether `path` names an ArcGIS package (#4159).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_package(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    crate::ESRI_PACKAGE_EXTS.iter().any(|ext| lower.ends_with(&format!(".{ext}")))
 }
 
 /// Adds a file the user dropped, picked or double-clicked: a project opens, and a file with
@@ -126,7 +139,8 @@ pub fn add_file(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
         return add(app, json!({"path": path}));
     }
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let slot = list_in_background(path, stop.clone(), |slot, work| crate::work_off_frame("rustgis-list-layers", slot, work));
+    let wake = app.frame_ctx.clone();
+    let slot = list_in_background(path, stop.clone(), wake, |slot, work| crate::work_off_frame("rustgis-list-layers", slot, work));
     let opened = app.session.opened;
     #[cfg(not(target_arch = "wasm32"))]
     let follows_open = crate::reading_a_project(app);
@@ -153,6 +167,7 @@ pub fn add_file(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
 fn list_in_background(
     path: &str,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: Option<egui::Context>,
     start: impl FnOnce(&crate::Slot<Result<Value, String>>, Box<dyn FnOnce() + Send>),
 ) -> crate::Slot<Result<Value, String>> {
     let slot: crate::Slot<Result<Value, String>> = crate::Slot::default();
@@ -163,6 +178,11 @@ fn list_in_background(
         Box::new(move || {
             let result = list_layers(&listed, stop);
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            // Done, cancelled or failed: the window draws again, so what it says (a folder left
+            // from unpacking a package) is said with the app idle too.
+            if let Some(wake) = wake {
+                wake.request_repaint();
+            }
         }),
     );
     slot
@@ -170,11 +190,16 @@ fn list_in_background(
 
 /// What [`list_in_background`] runs on its thread: `info.fileLayers` with Add Data's question,
 /// which a `stop` already set (or set while it runs) leaves unmade. The listing itself still runs to
-/// the end. What it said of the datasets it left out (a File Geodatabase's past its 512th) is kept
-/// in `"leftOutSaid"`, for the app to say when it offers the rest ([`show`]).
+/// the end, but for a package's, whose unpack and datasets look at it. What it said of the datasets
+/// it left out (a File Geodatabase's past its 512th) is kept in `"leftOutSaid"`, for the app to say
+/// when it offers the rest ([`show`]).
 fn list_layers(path: &str, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Value, String> {
     let _stop = rustgis_engine::data::progress::also_stop_when(stop);
     let mut session = rustgis_engine::Session::new(rustgis_engine::Project::default());
+    // Its notices aren't read: the app says the unpacking folders a package's listing couldn't
+    // remove, cancelled or not (#4159).
+    #[cfg(not(target_arch = "wasm32"))]
+    session.leave_packages_left_behind();
     let mark = session.notice_mark();
     let mut listing = session.run("info.fileLayers", &json!({"path": path, "link": true}))?;
     let over = Some(rustgis_engine::data::loss::LossCode::DroppedOverLimit);
@@ -823,10 +848,18 @@ mod tests {
         let gpkg = gpkg.display().to_string();
         let inline = |_: &crate::Slot<Result<Value, String>>, work: Box<dyn FnOnce() + Send>| work();
         let landed = |slot: crate::Slot<Result<Value, String>>| slot.lock().unwrap().take().expect("the work ran").unwrap();
-        let told = landed(list_in_background(&gpkg, Arc::new(AtomicBool::new(true)), inline));
+        // Stopped (as on Cancel), it still wakes the window, which then says what it left.
+        // A new context asks for its first frames itself: drawn until it doesn't.
+        let wake = egui::Context::default();
+        for _ in 0..4 {
+            wake.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        assert!(!wake.has_requested_repaint(), "settled");
+        let told = landed(list_in_background(&gpkg, Arc::new(AtomicBool::new(true)), Some(wake.clone()), inline));
+        assert!(wake.has_requested_repaint(), "the window is woken when the listing ends");
         assert_eq!(told["layers"], json!(["a", "b"]));
         assert!(told.get("link").is_none(), "stopped: no question made: {told}");
-        let free = landed(list_in_background(&gpkg, Arc::new(AtomicBool::new(false)), inline));
+        let free = landed(list_in_background(&gpkg, Arc::new(AtomicBool::new(false)), None, inline));
         assert_eq!(free["link"], json!({"linked": false, "copy": true}), "not stopped: a question: {free}");
     }
 
@@ -879,11 +912,39 @@ mod tests {
         if cfg!(target_arch = "wasm32") {
             return;
         }
-        for p in ["/data/roads.gdb", "/data/roads.gdb/", "/data/roads.gdb/a00000009.gdbtable", "x.gpkg", "x.duckdb"] {
+        // ArcGIS packages too, in any case (#4159).
+        for p in [
+            "/data/roads.gdb",
+            "/data/roads.gdb/",
+            "/data/roads.gdb/a00000009.gdbtable",
+            "x.gpkg",
+            "x.duckdb",
+            "x.ppkx",
+            "X.MPKX",
+            "x.lpkx",
+            "x.mpk",
+            "x.lpk",
+        ] {
             assert!(lists_layers(p), "{p}");
         }
-        for p in ["x.geojson", "x.kml", "x.zip", "x.dxf", "x.xlsx", "x.tif", "x.csv", "x.parquet", "x.fgb", "x.las", "x.laz", "x.shp"] {
+        for p in [
+            "ppkx",
+            "x.geojson",
+            "x.kml",
+            "x.zip",
+            "x.dxf",
+            "x.xlsx",
+            "x.tif",
+            "x.csv",
+            "x.parquet",
+            "x.fgb",
+            "x.las",
+            "x.laz",
+            "x.shp",
+            "x.ppkx.zip",
+        ] {
             assert!(!lists_layers(p), "{p}");
         }
+        assert!(is_package("C:/data/Chile.PPKX") && !is_package("Chile.ppkx.zip") && !is_package("ppkx"));
     }
 }
