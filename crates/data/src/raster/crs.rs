@@ -527,6 +527,16 @@ impl Crs {
     /// VN-2000 system: `VN-2000 / UTM zone 48N` (EPSG:3405), `… 49N` (EPSG:3406) or
     /// `VN-2000 / TM-3` (EPSG:5897, central meridian 105°). A bare `VN-2000` is ambiguous.
     pub fn parse(text: &str) -> Result<Crs, String> {
+        Self::parse_impl(text, std::convert::identity)
+    }
+
+    /// Like [`Crs::parse`], with stable codes for malformed or ambiguous identifiers.
+    /// Unknown catalog entries, WKT/PROJ failures and registration limits remain unclassified.
+    pub fn parse_coded(text: &str) -> Result<Crs, String> {
+        Self::parse_impl(text, |detail| crate::error::ErrorCode::InvalidCrs.message(detail))
+    }
+
+    fn parse_impl(text: &str, invalid: impl Fn(String) -> String) -> Result<Crs, String> {
         let t = text.trim();
         if t.contains('[') {
             return super::wkt::crs_from_wkt(t);
@@ -554,7 +564,7 @@ impl Crs {
             return Ok(Crs::LonLat);
         }
         if is_bare_vn2000(t) {
-            return Err(bare_vn2000_error(t));
+            return Err(invalid(bare_vn2000_error(t)));
         }
         if squash(t).starts_with("VN2000") {
             return vn2000_epsg(t).and_then(|c| Crs::from_epsg(c.into())).ok_or_else(|| format!("unknown coordinate system '{t}'"));
@@ -567,7 +577,7 @@ impl Crs {
             let c = Some(n)
                 .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|n| n.parse::<u32>().ok())
-                .ok_or_else(|| format!("'{t}': an ESRI code is a number, such as ESRI:102033"))?;
+                .ok_or_else(|| invalid(format!("'{t}': an ESRI code is a number, such as ESRI:102033")))?;
             return esri_crs(c).ok_or_else(|| format!("unknown coordinate system ESRI:{c}"));
         }
         let known = t.chars().all(|c| c.is_ascii_digit()) || up.contains("EPSG");
@@ -576,7 +586,7 @@ impl Crs {
             Ok(c) if known => Crs::from_epsg(c)
                 .or_else(|| (t.bytes().all(|b| b.is_ascii_digit()) && bare_number_is_esri(c)).then(|| esri_crs(c)).flatten())
                 .ok_or_else(|| format!("unknown coordinate system EPSG:{c}")),
-            _ => Err(format!("'{t}': give a coordinate system as an EPSG code (EPSG:4326), WKT, or +proj string")),
+            _ => Err(invalid(format!("'{t}': give a coordinate system as an EPSG code (EPSG:4326), WKT, or +proj string"))),
         }
     }
 

@@ -188,7 +188,7 @@ pub(crate) fn required_parameter(p: &Value, key: &str, detail: &str) -> String {
 /// Parse a user-supplied CRS and report an explicit WKT compatibility choice, or a shift its WKT
 /// gives that isn't applied.
 pub(crate) fn parse_crs(s: &mut Session, text: &str) -> Result<rustgis_data::raster::Crs, String> {
-    let crs = rustgis_data::raster::Crs::parse(text)?;
+    let crs = rustgis_data::raster::Crs::parse_coded(text)?;
     if let Some(note) = rustgis_data::raster::wkt::typed_crs_note(text, crs) {
         s.say_warning(note.prefixed("crs"));
     }

@@ -3348,12 +3348,12 @@ fn read_layers_file(p: &Value, path: &str) -> LayersRead {
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
     let reads = match crs {
         _ if full.to_ascii_lowercase().ends_with(".zip") => {
-            let crs = crs.map(rustgis_data::raster::Crs::parse).transpose()?;
+            let crs = crs.map(rustgis_data::raster::Crs::parse_coded).transpose()?;
             rustgis_data::io::read_zip_layers_with_encoding(&full, &bytes, &zip_options(p, crs)?, dbf_encoding(p)?.as_deref())
                 .map_err(|e| e.to_string())?
         }
         Some(text) if rustgis_data::io::is_city_model(&full, &bytes) => {
-            city_reads(&full, &bytes, Some(rustgis_data::raster::Crs::parse(text)?))?
+            city_reads(&full, &bytes, Some(rustgis_data::raster::Crs::parse_coded(text)?))?
         }
         _ => rustgis_data::io::read_layers(&full, &bytes).map_err(|e| e.to_string())?,
     };
@@ -3420,7 +3420,7 @@ fn read_dxf_file(p: &Value, path: &str) -> LayersRead {
         rustgis_data::provenance::buffer(Path::new(path), &file, &bytes);
     }
     let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
-    let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse).transpose()?;
+    let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse_coded).transpose()?;
     Ok((full.clone(), dxf_reads(p, &full, &bytes, crs)?))
 }
 
@@ -5294,7 +5294,7 @@ pub(super) fn lidar_crs_text(p: &Value) -> Option<&str> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn parse_lidar_crs(p: &Value) -> Result<Option<rustgis_data::raster::Crs>, String> {
-    lidar_crs_text(p).map(rustgis_data::raster::Crs::parse).transpose()
+    lidar_crs_text(p).map(rustgis_data::raster::Crs::parse_coded).transpose()
 }
 
 /// ASPRS's standard classes, coloured as LiDAR viewers commonly show them.
@@ -12324,6 +12324,28 @@ mod tests {
         assert!(with_crs.iter().any(|r| r.dataset.geometry_type == rustgis_data::GeometryType::Point));
         let (_, plain) = super::read_layers_file(&json!({"path": path}), &path).unwrap();
         assert!(plain.iter().all(|r| r.dataset.geometry_type == rustgis_data::GeometryType::None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn zip_and_dxf_crs_refusals_match_inline_reads() {
+        let dir = std::env::temp_dir().join(format!("rustgis-ahead-crs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = rustgis_data::zip::write(&[("points.csv".into(), b"x,y\n1,2\n".to_vec())]).unwrap();
+        for (name, bytes) in [("points.zip", zip), ("drawing.dxf", b"0\nEOF\n".to_vec())] {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let path = path.to_str().unwrap();
+            let params = json!({"path": path, "crs": "EPSG:bogus"});
+            let mut session = Session::new(crate::Project::default());
+            let inline = session.run("layer.addData", &params).unwrap_err();
+            let ahead = if name.ends_with(".zip") { super::read_layers_file(&params, path) } else { super::read_dxf_file(&params, path) }
+                .err()
+                .unwrap();
+            assert_eq!(rustgis_data::error::ErrorCode::from_message(&ahead), Some(rustgis_data::error::ErrorCode::InvalidCrs));
+            assert_eq!(ahead, inline, "{name}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

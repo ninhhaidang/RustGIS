@@ -25136,6 +25136,61 @@ fn lidar_point_clouds() {
 }
 
 #[test]
+fn crs_identifier_error_codes_reach_command_results() {
+    use rustgis_data::error::ErrorCode;
+    use rustgis_data::raster::Crs;
+
+    let mut session = Session::new(Project::default());
+    crate::cmd::layer::add_dataset(&mut session, rustgis_data::Dataset::new("crs_target", rustgis_data::GeometryType::Point, Vec::new()));
+    for text in ["not a CRS", "ESRI:abc", "VN-2000"] {
+        let legacy = Crs::parse(text).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&legacy), None);
+        let error = session.run("layer.defineProjection", &json!({"layer": "crs_target", "crs": text})).unwrap_err();
+        assert_eq!(error, ErrorCode::InvalidCrs.message(&legacy));
+        assert_eq!(session.map().layer_by_name("crs_target").unwrap().dataset.held_in, Crs::LonLat);
+    }
+    for text in ["EPSG:4326", "4326", "urn:ogc:def:crs:EPSG::4326", "OGC:CRS84"] {
+        assert!(session.run("layer.defineProjection", &json!({"layer": "crs_target", "crs": text})).is_ok(), "{text}");
+        assert_eq!(session.map().layer_by_name("crs_target").unwrap().dataset.held_in, Crs::LonLat);
+    }
+    let missing = session.run("layer.defineProjection", &json!({"layer": "absent", "crs": "not a CRS"})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&missing), Some(ErrorCode::LayerNotFound));
+    let no_crs = session.run("layer.defineProjection", &json!({"layer": "crs_target"})).unwrap_err();
+    assert_ne!(ErrorCode::from_message(&no_crs), Some(ErrorCode::InvalidCrs));
+    // Catalog support and conversion failures are not proof of a malformed identifier.
+    for text in ["EPSG:4294967295", "+proj=not_a_projection", "PROJCRS[broken"] {
+        let legacy = Crs::parse(text).unwrap_err();
+        let error = session.run("layer.defineProjection", &json!({"layer": "crs_target", "crs": text})).unwrap_err();
+        assert_eq!(error, legacy);
+        assert_eq!(ErrorCode::from_message(&error), None);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn downloaded_lidar_crs_refusals_match_inline_reads() {
+    use rustgis_data::error::ErrorCode;
+    let bytes = std::sync::Arc::new(las_bytes(&[(10.0, 50.0, 300.0, 2)]));
+    let params = json!({"crs": "EPSG:bogus"});
+    let ahead = crate::cmd::raster::read_download_rows("survey.las", bytes.clone(), &params).err().unwrap();
+    assert_eq!(ErrorCode::from_message(&ahead), Some(ErrorCode::InvalidCrs));
+    let mut session = Session::new(Project::default());
+    let id = session.download_started();
+    assert!(session.download_landed(id, bytes.as_ref().clone()));
+    let inline =
+        session.run("layer.addDownload", &json!({"id": id, "url": "https://example.org/survey.las", "crs": "EPSG:bogus"})).unwrap_err();
+    assert_eq!(ahead, inline);
+    assert!(session.map().layers.is_empty());
+
+    let accepted = json!({"crs": "EPSG:4326"});
+    assert!(crate::cmd::raster::read_download_rows("survey.las", bytes.clone(), &accepted).is_ok());
+    let id = session.download_started();
+    assert!(session.download_landed(id, bytes.as_ref().clone()));
+    session.run("layer.addDownload", &json!({"id": id, "url": "https://example.org/survey.las", "crs": "EPSG:4326"})).unwrap();
+    assert_eq!(session.map().layers.len(), 1);
+}
+
+#[test]
 fn lidar_assigned_crs_places_linked_and_uploaded_points() {
     use base64::Engine;
     use rustgis_data::loss::LossCode;

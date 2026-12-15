@@ -79,6 +79,11 @@ error_codes! {
         "A write targeted a read-only disk or folder.",
         "Choose a writable location, or make the intended disk or folder writable before retrying.",
     ),
+    InvalidCrs => (
+        "error.invalid-crs",
+        "The supplied coordinate system identifier is malformed or ambiguous.",
+        "Supply an explicit coordinate system identifier, such as EPSG:4326, or a complete WKT or PROJ definition.",
+    ),
     FileTooLarge => (
         "error.file-too-large",
         "A file exceeded the size the operating system or filesystem permits.",

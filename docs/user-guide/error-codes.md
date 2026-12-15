@@ -67,6 +67,12 @@ A required command parameter was not supplied.
 
 **What to do:** Supply the parameter named in the diagnostic. Check the command description for its accepted inputs.
 
+### `error.invalid-crs` { #error.invalid-crs }
+
+The supplied coordinate system identifier is malformed or ambiguous.
+
+**What to do:** Supply an explicit coordinate system identifier, such as EPSG:4326, or a complete WKT or PROJ definition.
+
 ### `error.invalid-parameter` { #error.invalid-parameter }
 
 A supplied command parameter has an unsupported type, value or size.
