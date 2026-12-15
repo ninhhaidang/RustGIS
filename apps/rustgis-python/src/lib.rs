@@ -172,8 +172,12 @@ impl Engine {
         } else {
             serde_json::from_str(params).map_err(|e| PyValueError::new_err(format!("parameters aren't JSON: {e}")))?
         };
-        let result =
-            self.with_session(py, |session| session.run(id, &params).map(|value| value.to_string()).map_err(|e| format!("{id}: {e}")));
+        let result = self.with_session(py, |session| {
+            session
+                .run(id, &params)
+                .map(|value| value.to_string())
+                .map_err(|e| rustgis_engine::data::error::ErrorCode::with_context(&e, id))
+        });
         self.flush(py);
         result.map_err(RustGISError::new_err)
     }
@@ -226,11 +230,13 @@ impl Engine {
         let result = self.with_session(py, |session| {
             let map = session.map();
             let found = match &layer {
-                LayerRef::Id(id) => map.layer(*id).ok_or_else(|| format!("no layer with id {id}")),
+                LayerRef::Id(id) => map
+                    .layer(*id)
+                    .ok_or_else(|| rustgis_engine::data::error::ErrorCode::LayerNotFound.message(format!("no layer with id {id}"))),
                 LayerRef::Name(name) => map
                     .layer_by_name(name)
                     .or_else(|| name.trim().parse::<u32>().ok().and_then(|id| map.layer(id)))
-                    .ok_or_else(|| format!("no layer named '{name}'")),
+                    .ok_or_else(|| rustgis_engine::data::error::ErrorCode::LayerNotFound.message(format!("no layer named '{name}'"))),
             }?;
             if !selected && found.is_streamed() {
                 // Source metadata was reported when this layer opened. A fresh whole read may

@@ -745,3 +745,25 @@ def test_failed_start_preserves_same_value_setting_written_by_script():
         assert s.run("gp.threads")["threads"] == 3
     finally:
         s.run("gp.threads", threads=None)
+
+
+@pytest.mark.parametrize("layer, detail", [(4294967295, "with id 4294967295"), ("Missing parcels", "named 'Missing parcels'")])
+def test_layer_resolvers_report_missing_layer_code(sample, layer, detail):
+    with pytest.raises(rustgis.RustGISError) as failed:
+        sample.layer(layer)
+    assert str(failed.value) == f"[error.layer-not-found] no layer {detail}"
+    # The native GeoJSON adapter also accepts names, independently of Layer's summary lookup.
+    with pytest.raises(rustgis.RustGISError) as failed:
+        sample._engine.layer_geojson(layer, False)
+    assert str(failed.value) == f"[error.layer-not-found] no layer {detail}"
+
+
+def test_removed_layer_geojson_and_command_context_keep_leading_code(sample):
+    layer = sample.layer("Cities")
+    sample.remove_layer(layer)
+    with pytest.raises(rustgis.RustGISError) as failed:
+        layer.to_geojson()
+    assert str(failed.value) == f"[error.layer-not-found] no layer with id {layer.id}"
+    with pytest.raises(rustgis.RustGISError) as failed:
+        sample.run("layer.remove", layer="Missing parcels")
+    assert str(failed.value) == "[error.layer-not-found] layer.remove: no layer named 'Missing parcels'"

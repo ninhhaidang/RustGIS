@@ -186,7 +186,7 @@ pub fn check_layer(s: &Session, id: u32) -> Result<(), String> {
     if !s.map().editing.settings.enabled {
         return Err("turn on editing first (Edit › Edit)".into());
     }
-    let l = s.map().layer(id).ok_or("select an editable polygon layer")?;
+    let l = s.map().layer(id).ok_or_else(|| rustgis_data::error::ErrorCode::LayerNotFound.message("select an editable polygon layer"))?;
     if l.is_streamed() || l.graphics || l.raster.is_some() || !matches!(l.geometry_type(), GeometryType::Polygon | GeometryType::None) {
         return Err("choose a loaded editable polygon layer".into());
     }
@@ -307,6 +307,23 @@ pub(crate) fn info(s: &mut Session, p: &Value) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn construction_tool_checks_code_absence_but_not_wrong_geometry() {
+        use rustgis_data::error::ErrorCode;
+        let mut s = crate::Session::new(crate::Project::default());
+        s.run("edit.enable", &serde_json::json!({"on": true})).unwrap();
+        for check in [super::check_tool, crate::circle_edit::check_tool] {
+            let error = check(&s, u32::MAX).unwrap_err();
+            assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::LayerNotFound));
+            assert!(error.contains("select an editable polygon layer"));
+        }
+        let id = s.map_mut().add_dataset(rustgis_data::Dataset::new("Points", rustgis_data::GeometryType::Point, vec![]));
+        for check in [super::check_tool, crate::circle_edit::check_tool] {
+            let error = check(&s, id).unwrap_err();
+            assert_eq!(error, "choose a loaded editable polygon layer");
+            assert_eq!(ErrorCode::from_message(&error), None);
+        }
+    }
     use super::*;
     use rustgis_data::{Dataset, Field, FieldType};
     fn session() -> (Session, u32) {

@@ -683,7 +683,7 @@ class _Api:
             found = found or [entry for entry in layers if str(entry.get("id")) == layer.strip()]
         if not found:
             what = f"with id {layer}" if isinstance(layer, int) else f"named '{layer}'"
-            raise RustGISError(f"no layer {what}")
+            raise RustGISError(f"[error.layer-not-found] no layer {what}")
         return found[0]
 
     def __getitem__(self, name: Union[str, int]) -> Layer:
