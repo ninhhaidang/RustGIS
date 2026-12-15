@@ -100,7 +100,7 @@ A GeoTIFF drawn as a tile layer leaves out its band names, class names, waveleng
 
 A value could not be kept and was read or written as empty (null). Examples are spreadsheet error cells, text in a date or yes/no column, and a result that is not a number.
 
-**Where you see it:** reading a spreadsheet, Parquet, PostGIS or table-based source; reading DTED or GRIB rasters; Calculate Field; opening a project or importing a layout file whose halos or legend level styles can't be read; opening a project whose geoprocessing environment or measured graticules hold a value that can't be used.
+**Where you see it:** reading a spreadsheet, Parquet, PostGIS or table-based source; reading DTED or GRIB rasters; Calculate Field; opening a project or importing a layout file whose halos or legend level styles can't be read; opening a project whose geoprocessing environment or measured graticules hold a value that can't be used; Change Detection (`raster.change`): with `"method": "ratio"` or `"percent"`, cells where the first raster is 0; with any method, a result past the range of 32-bit floats.
 
 **What to do:** Correct the value in the source, or, on export, use a destination field that can hold it.
 
@@ -119,6 +119,14 @@ Cells of a raster inside the area asked for were left out, because they could no
 **Where you see it:** adding the rows of a box of a GRIB record (`layer.addUrl` with `"bytes"` and `"bbox"`).
 
 **What to do:** Where the notice says a box on each side reaches them, ask for one area on each side of the antimeridian; else read the whole raster.
+
+### `dropped.outside-input` { #dropped.outside-input }
+
+Cells of a raster were left without a value in a result because they lie outside another raster the result combines them with, so there was nothing to combine them with there.
+
+**Where you see it:** Change Detection (`raster.change`), for cells of the first raster (`before`) that lie outside the second (`after`), or whose centre has no longitude and latitude to place it on the second. The notice gives their count. Cells where the second raster has no value inside its own extent are not counted: they have no value to compare there.
+
+**What to do:** Use a second raster that covers the first one, or clip the first raster to the area both cover before running the command, so the empty cells are not mistaken for a result of no change.
 
 ### `dropped.calculation-result` { #dropped.calculation-result }
 
@@ -765,7 +773,7 @@ A terrain result measured a Mercator elevation model's cells as they are stored,
 
 A raster on another grid or coordinate system was resampled onto the output grid so its cells could be combined with the primary raster.
 
-**Where you see it:** Band Math (`raster.function` with `"function": "bandMath"`) when an expression quotes another raster layer (`'cover'`, `'cover'.b2`) whose grid or coordinate system differs from the primary `layer`. One notice names each resampled layer, the primary raster and the resampling method used (`nearest` by default for integer rasters, `bilinear` otherwise, or the explicit `resampling` parameter). Layers already on the same grid get no notice.
+**Where you see it:** Band Math (`raster.function` with `"function": "bandMath"`) when an expression quotes another raster layer (`'cover'`, `'cover'.b2`) whose grid or coordinate system differs from the primary `layer`. One notice names each resampled layer, the primary raster and the resampling method used (`nearest` by default for integer rasters, `bilinear` otherwise, or the explicit `resampling` parameter). Layers already on the same grid get no notice. Change Detection (`raster.change`) says it when the second raster (`after`) is on another grid than the first (`before`); it takes each cell's nearest cell and has no `resampling` parameter, so project the second raster onto the first one's grid (`raster.project` with `grid`) to choose the method. A whole-number raster with no no-data value gets 0, a value, in the cells of that grid it doesn't cover, and Change Detection then compares those zeros without counting them as outside it: clip the first raster to the area both cover instead.
 
 **What to do:** Project the raster onto the output grid beforehand (`raster.project` with `grid`), or pass `resampling` to choose how it is sampled.
 

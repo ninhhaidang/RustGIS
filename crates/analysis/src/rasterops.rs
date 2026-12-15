@@ -445,7 +445,7 @@ pub fn past_f32_note(n: usize) -> Option<String> {
 
 /// `v` as a cell: no-data when it is not finite, and when it is finite but past the range of
 /// 32-bit floats, which is counted in `past` for [`past_f32_note`].
-pub(crate) fn stored_counting(v: f64, past: &std::sync::atomic::AtomicUsize) -> f32 {
+pub fn stored_counting(v: f64, past: &std::sync::atomic::AtomicUsize) -> f32 {
     if !v.is_finite() {
         return NODATA;
     }
@@ -680,12 +680,26 @@ pub fn has_values(cells: &[f32], width: usize) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Whether `a` and `b` lay their cells out alike (size, transform and coordinate system), so a
+/// cell of one is the cell of the other at the same index and nothing is resampled.
+pub fn same_grid(a: &Raster, b: &Raster) -> bool {
+    a.width == b.width && a.height == b.height && a.transform == b.transform && a.crs == b.crs
+}
+
+/// The cell of `src` under the centre of `target`'s cell (`col`, `row`), through
+/// longitude/latitude, as [`resample_to`] takes it: none where the centre falls outside `src` or
+/// has no longitude/latitude.
+pub fn source_cell(src: &Raster, target: &Raster, col: i64, row: i64) -> Option<(i64, i64)> {
+    let w = target.transform.to_world(col as f64 + 0.5, row as f64 + 0.5);
+    src.pixel_at(target.transformer().to_lonlat(w)?)
+}
+
 /// `band`'s values resampled (nearest neighbour) onto `target`'s grid, through longitude/latitude.
 pub fn resample_to(src: &Raster, b: usize, target: &Raster) -> Result<Vec<f32>, String> {
     src.require_coordinates()?;
     target.require_coordinates()?;
     band(src, b)?;
-    if src.width == target.width && src.height == target.height && src.transform == target.transform && src.crs == target.crs {
+    if same_grid(src, target) {
         let d = band(src, b)?;
         let mut out = grid(src.width as usize, src.height as usize)?;
         out.extend(d.iter().map(|v| if src.is_valid(*v) { *v } else { NODATA }));
@@ -693,9 +707,7 @@ pub fn resample_to(src: &Raster, b: usize, target: &Raster) -> Result<Vec<f32>, 
     }
     // A cell goes to longitude/latitude and back onto the source: some ten units.
     per_cell(target, 10, |c, row| {
-        let w = target.transform.to_world(c as f64 + 0.5, row as f64 + 0.5);
-        let ll = target.transformer().to_lonlat(w)?;
-        let (sc, sr) = src.pixel_at(ll)?;
+        let (sc, sr) = source_cell(src, target, c, row)?;
         src.value(b, sc, sr).map(f64::from)
     })
 }

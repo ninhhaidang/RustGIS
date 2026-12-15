@@ -71,6 +71,8 @@ mod said_not_silent;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/cancellation.rs"]
 mod cancellation;
+#[path = "tests/change_notices.rs"]
+mod change_notices;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/refused_download.rs"]
@@ -42145,7 +42147,17 @@ fn change_detection_leaves_out_see_through_cells() {
     // Moved: the first's columns 0 to 4 are off the second, 5 to 9 see-through in the first, and
     // 35 to 39 the second's see-through 30 to 34; 10 to 34 of every row compare, 5 apart. Its alpha
     // read at the first's cells would hide 30 to 39 instead (800 cells, and 7s compared).
+    let mark = s.notice_mark();
     s.run("raster.change", &json!({"before": "before", "after": "after moved", "method": "difference", "name": "moved change"})).unwrap();
+    // None is counted as outside the second (#4580): columns 0 to 4, off it, are see-through in the
+    // first, and 35 to 39 are inside it, see-through in it.
+    let outside: Vec<String> = s
+        .notices_since(mark)
+        .iter()
+        .filter(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedOutsideInput))
+        .map(|n| n.text.clone())
+        .collect();
+    assert_eq!(outside, Vec::<String>::new());
     let r = s.map().layer_by_name("moved change").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
     let kept: Vec<usize> = (0..1600).filter(|i| r.is_valid(r.bands[0].data[*i])).collect();
     assert_eq!(kept.len(), 25 * 40);

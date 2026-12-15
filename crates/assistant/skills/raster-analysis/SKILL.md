@@ -19,7 +19,7 @@ Based on the RustGIS user guide, Analysis › Imagery (`read_doc` `{"page": "use
    refuses others. For a series of dates use `cube.reduce` or `cube.trend`, described in `user-guide/analysis.md`
    under Trend analysis and Summarising a data cube over time; `stac.addCube` only draws the dates on the time slider.
 2. **One grid.** Rasters are compared cell by cell, so put them on one grid first. `raster.change` puts the second
-   raster's cells onto the first's by nearest neighbour and doesn't say so: when the two differ in coordinate system or
+   raster's cells onto the first's by nearest neighbour and says so: when the two differ in coordinate system or
    cell size, or their cells don't line up or cover different areas, first put the later one on the earlier one's grid
    with `raster.project` `{"layer": LATER, "grid": EARLIER, "resampling": "bilinear", "name": N}` (`"nearest"` or
    `"mode"` for classes, `"average"` going to coarser cells).
@@ -34,7 +34,9 @@ Based on the RustGIS user guide, Analysis › Imagery (`read_doc` `{"page": "use
    - `raster.change` `{"before": A, "after": B, "method": "difference"}`: make the index of each date first, then
      compare the two index layers (`band` is 1-based, default 1). `difference` is after minus before, so a burn shows
      as a drop in `nbr`; `ratio` is after over before and `percent` the change as a percentage of before, and both
-     leave a cell where before is 0 without a value. A cell either raster draws see-through has no value.
+     leave a cell where before is 0 without a value, and say how many. A cell of the earlier raster with a value, outside
+     the later one, is left without a value too, and counted; a cell either raster draws see-through has no value, not
+     counted. With no cell left the command is refused.
    - `raster.function` `{"layer": L, "function": "slope", "units": "degrees"}`: `slope`, `aspect` and `hillshade` of
      an elevation raster, in the unit of its cell size: metres on a geographic one (`zFactor` converts, 0.3048 for feet),
      and slopes come out too low on a Web Mercator one, so project that first; `bandMath` takes

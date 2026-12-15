@@ -190,7 +190,6 @@ impl Input {
     }
 
     /// The layer's name, as the map has it.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn layer_name(&self) -> &str {
         &self.layer_name
     }
@@ -2110,8 +2109,10 @@ fn band_math_plan(s: &Session, p: &Value, src: &Input) -> Result<Option<BandMath
     Ok(Some(BandMathPlan { primary_name: src.layer_name.clone(), primary_bands, extras, resampling }))
 }
 
-fn same_raster_grid(a: &Raster, b: &Raster) -> bool {
-    a.width == b.width && a.height == b.height && a.transform == b.transform && a.crs == b.crs
+/// What an `approximated.resampled` notice says of `layer` resampled onto `primary`'s grid by
+/// `method` (its id: `nearest`, `bilinear`…).
+pub(crate) fn resampled_note(layer: &str, primary: &str, method: &str) -> String {
+    format!("{layer} resampled onto {primary}'s grid, {method}")
 }
 
 /// Takes band `band` out of `projected` (made by `warp::project_values` onto `Grid::of(primary)`,
@@ -2166,7 +2167,7 @@ fn load_band_math_extras(src: &Raster, plan: &BandMathPlan, remaps: &mut Remaps)
     let mut loaded: Vec<(String, Read, Vec<usize>, bool)> = Vec::with_capacity(plan.extras.len());
     for layer in &plan.extras {
         let read = layer.input.read()?;
-        let same = same_raster_grid(&read, src);
+        let same = rasterops::same_grid(&read, src);
         loaded.push((layer.input.layer_name.clone(), read, layer.bands.clone(), same));
     }
     let any_resampled = loaded.iter().any(|(_, _, _, same)| !*same);
@@ -2220,7 +2221,7 @@ fn load_band_math_extras(src: &Raster, plan: &BandMathPlan, remaps: &mut Remaps)
         // `project_values` leaves every cell without a value NaN: a resampled value equal to the
         // source's no-data marker (one bilinear made) is a value.
         let nodata = None;
-        remaps.resampled.push(format!("{layer_name} resampled onto {}'s grid, {}", plan.primary_name, used.id()));
+        remaps.resampled.push(resampled_note(&layer_name, &plan.primary_name, used.id()));
         storage.push(ExtraStorage::Resampled { layer: layer_name, bands: kept, nodata });
     }
     Ok(storage)

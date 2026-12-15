@@ -3,10 +3,12 @@
 //! ortho and reality mapping workspaces (mosaics of georeferenced images, DSM meshes).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustgis_analysis::georef::{self, Gcp, Kind};
 use rustgis_analysis::rasterops::{self, NODATA};
 use rustgis_analysis::warp;
+use rustgis_data::loss::LossCode;
 use rustgis_data::raster::{self, ColorHint, Crs, GeoTransform, Raster};
 use rustgis_data::{FieldType, Geometry, GeometryType};
 use rustgis_geom::{Coord, Extent};
@@ -1359,9 +1361,11 @@ pub(crate) fn change_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
     a.held().bands.get(band).ok_or("no such band")?;
     bfr.held().bands.get(band).ok_or_else(|| format!("{} has no band {}", bfr.held().name, band + 1))?;
     let out_name = name(p, format!("{}_change", a.held().name))?;
+    let (first, second) = (a.layer_name().to_string(), bfr.layer_name().to_string());
     Ok(Box::new(move || {
         let (a, bfr) = (a.read()?, bfr.read()?);
         let av = &a.bands.get(band).ok_or("no such band")?.data;
+        let same = rasterops::same_grid(&bfr, &a);
         let bv = rasterops::resample_to(&bfr, band, &a)?;
         // A cell either raster draws see-through has no colour to compare (#1810): the first's by
         // its alpha band, the second's by its alpha band resampled onto the first's grid as its
@@ -1372,31 +1376,77 @@ pub(crate) fn change_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
             _ => None,
         };
         let b_opaque = raster::alpha_max(&bfr.data_type);
-        let hidden = |i: usize| {
-            a_hidden.as_ref().is_some_and(|h| h(i))
-                || b_alpha.as_ref().is_some_and(|al| al.get(i).is_none_or(|&v| raster::see_through(v, bfr.is_valid(v), b_opaque)))
-        };
-        let n = a.width as usize * a.height as usize;
+        let b_hidden =
+            |i: usize| b_alpha.as_ref().is_some_and(|al| al.get(i).is_none_or(|&v| raster::see_through(v, bfr.is_valid(v), b_opaque)));
+        // Cells of the first with a value that the result leaves empty, by why (#4580).
+        let (outside, zero, past) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+        let width = a.width as usize;
+        let n = width * a.height as usize;
         let out = rasterops::per_index(
             n,
-            a.width as usize,
+            width,
             1,
             || (),
             |_, i| {
                 let (Some(x), Some(y)) = (av.get(i).copied(), bv.get(i).copied()) else { return NODATA };
-                if !a.is_valid(x) || y == NODATA || hidden(i) {
+                if !a.is_valid(x) || a_hidden.as_ref().is_some_and(|h| h(i)) {
                     return NODATA;
                 }
+                if y == NODATA || b_hidden(i) {
+                    // On one grid every cell of the first is a cell of the second.
+                    let (col, row) = ((i % width) as i64, (i / width) as i64);
+                    if !same && rasterops::source_cell(&bfr, &a, col, row).is_none() {
+                        outside.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return NODATA;
+                }
+                let (x, y) = (f64::from(x), f64::from(y));
                 let v = match method.as_str() {
-                    "ratio" if x != 0.0 => y / x,
-                    "percent" if x != 0.0 => (y - x) / x * 100.0,
-                    "difference" => y - x,
-                    _ => f32::NAN,
+                    "ratio" | "percent" if x == 0.0 => {
+                        zero.fetch_add(1, Ordering::Relaxed);
+                        return NODATA;
+                    }
+                    "ratio" => y / x,
+                    "percent" => (y - x) / x * 100.0,
+                    _ => y - x,
                 };
-                if v.is_finite() { v } else { NODATA }
+                rasterops::stored_counting(v, &past)
             },
         )?;
-        super::workflows::made(rasterops::derive(&a, &out_name, vec![out])?, None)
+        let mut notes = Vec::new();
+        if !same {
+            let note = super::workflows::resampled_note(&second, &first, warp::Resampling::Nearest.id());
+            notes.push((LossCode::ApproximatedResampled, note));
+        }
+        let cells = |n: usize| if n == 1 { "1 cell".to_string() } else { format!("{n} cells") };
+        let (outside, zero) = (outside.into_inner(), zero.into_inner());
+        if outside > 0 {
+            notes.push((LossCode::DroppedOutsideInput, format!("{first}: {} outside {second} left without a value", cells(outside))));
+        }
+        // Both kinds of dropped values in one notice (one per kind).
+        let what = if method == "ratio" { "a ratio" } else { "a percent change" };
+        let dropped: Vec<String> = (zero > 0)
+            .then(|| format!("{} left without a value where {first} is 0, as {what} has no answer there", cells(zero)))
+            .into_iter()
+            .chain(rasterops::past_f32_note(past.into_inner()))
+            .collect();
+        if !dropped.is_empty() {
+            notes.push((LossCode::DroppedValue, format!("{first} {method} {second}: {}", dropped.join("; "))));
+        }
+        // A result with no cell is no use: say why instead of adding it.
+        if !rasterops::has_values(&out, width)? {
+            let why: Vec<&str> = notes.iter().map(|(_, note)| note.as_str()).collect();
+            let why = if why.is_empty() { String::new() } else { format!(" ({})", why.join("; ")) };
+            return Err(format!("{first} {method} {second} leaves no cell with a value{why}"));
+        }
+        let then: Option<super::workflows::Then> = (!notes.is_empty()).then(|| {
+            Box::new(move |s: &mut Session, _: &mut Value| {
+                for (code, note) in notes {
+                    s.notify_loss(code, note.into());
+                }
+            }) as super::workflows::Then
+        });
+        super::workflows::made_then(rasterops::derive(&a, &out_name, vec![out])?, None, then)
     }))
 }
 
