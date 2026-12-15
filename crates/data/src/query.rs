@@ -728,8 +728,38 @@ fn lex_spans(s: &str, tolerant: bool) -> Result<Lexed, String> {
 /// As [`lex_spans`], reading no more than the first `most` tokens: what comes after them, which
 /// may not read (`'a'#`), isn't looked at.
 fn lex_first(s: &str, tolerant: bool, most: usize) -> Result<Lexed, String> {
+    lex_first_detailed(s, tolerant, most).map_err(ParseFailure::plain)
+}
+
+enum ParseFailure {
+    Syntax(String),
+    Other(String),
+}
+
+impl ParseFailure {
+    fn plain(self) -> String {
+        match self {
+            Self::Syntax(detail) | Self::Other(detail) => detail,
+        }
+    }
+
+    fn diagnostic(self) -> String {
+        match self {
+            Self::Syntax(detail) => crate::error::ErrorCode::InvalidExpression.message(detail),
+            Self::Other(detail) => detail,
+        }
+    }
+}
+
+impl From<String> for ParseFailure {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+fn lex_first_detailed(s: &str, tolerant: bool, most: usize) -> Result<Lexed, ParseFailure> {
     if s.chars().count() > MAX_LEN {
-        return Err("the expression is too long".into());
+        return Err(ParseFailure::Other("the expression is too long".into()));
     }
     let cs: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -772,7 +802,7 @@ fn lex_first(s: &str, tolerant: bool, most: usize) -> Result<Lexed, String> {
                             open = Some((if q == '"' { Open::Field(q) } else { Open::Text }, start));
                             break;
                         }
-                        None => return Err("unterminated quote".into()),
+                        None => return Err(ParseFailure::Syntax("unterminated quote".into())),
                         Some(&ch) if ch == q => {
                             if cs.get(i + 1) == Some(&q) {
                                 v.push(q);
@@ -800,7 +830,7 @@ fn lex_first(s: &str, tolerant: bool, most: usize) -> Result<Lexed, String> {
                         open = Some((Open::Field('!'), start));
                         break;
                     }
-                    return Err("unexpected '!'".into());
+                    return Err(ParseFailure::Syntax("unexpected '!'".into()));
                 };
                 out.push(Tok::QuotedIdent(cs.get(st..st + end).map(|s| s.iter().collect()).unwrap_or_default()));
                 i = st + end + 1;
@@ -854,12 +884,12 @@ fn lex_first(s: &str, tolerant: bool, most: usize) -> Result<Lexed, String> {
                 let name = word(&mut i);
                 // A sigil alone is a variable's name being typed.
                 if name.is_empty() && !(tolerant && i == cs.len()) {
-                    return Err(format!("unexpected '{c}'"));
+                    return Err(ParseFailure::Syntax(format!("unexpected '{c}'")));
                 }
                 out.push(Tok::Var(format!("{c}{name}")));
             }
             c if c.is_alphanumeric() || c == '_' => out.push(Tok::Ident(word(&mut i))),
-            other => return Err(format!("unexpected '{other}'")),
+            other => return Err(ParseFailure::Syntax(format!("unexpected '{other}'"))),
         }
         if out.len() > before {
             spans.push(start..i);
@@ -1638,7 +1668,13 @@ fn show(t: Option<&Tok>) -> String {
 
 /// Parses an expression (a clause, or a value) against a dataset's schema.
 pub fn parse(text: &str, ds: &Dataset) -> Result<Expr, String> {
-    parse_expression(text, ds, true)
+    parse_expression(text, ds, true).map_err(ParseFailure::plain)
+}
+
+/// Parse at an adopted diagnostic boundary, coding known syntax failures while leaving
+/// numeric, resource and geometry refusals in their own words. The plain APIs stay unchanged.
+pub fn parse_with_diagnostics(text: &str, ds: &Dataset) -> Result<Expr, String> {
+    parse_expression(text, ds, true).map_err(ParseFailure::diagnostic)
 }
 
 /// Whether `e` reads field `field` (by its index in the dataset it was parsed against) anywhere.
@@ -1669,18 +1705,18 @@ pub fn reads_field(e: &Expr, field: usize) -> bool {
 /// Drawing and stale-field checks use this path and report unavailable areas separately; new
 /// user calculations and filters use [`parse`] so ambiguous measurements are refused.
 pub fn parse_fields(text: &str, ds: &Dataset) -> Result<Expr, String> {
-    parse_expression(text, ds, false)
+    parse_expression(text, ds, false).map_err(ParseFailure::plain)
 }
 
-fn parse_expression(text: &str, ds: &Dataset, validate_areas: bool) -> Result<Expr, String> {
-    let toks = lex(text)?;
+fn parse_expression(text: &str, ds: &Dataset, validate_areas: bool) -> Result<Expr, ParseFailure> {
+    let toks = lex_first_detailed(text, false, usize::MAX)?.toks;
     if toks.is_empty() {
-        return Err("the expression is empty".into());
+        return Err(ParseFailure::Syntax("the expression is empty".into()));
     }
     let mut p = Parser { toks, pos: 0, ds, depth: 0, area_check: OnceCell::new(), validate_areas, probe: None, calls: Vec::new() };
     let e = p.or()?;
     if p.pos < p.toks.len() {
-        return Err(format!("unexpected {}", show(p.toks.get(p.pos))));
+        return Err(ParseFailure::Other(format!("unexpected {}", show(p.toks.get(p.pos)))));
     }
     Ok(e)
 }
@@ -2621,6 +2657,12 @@ impl<'a> Eval<'a> {
 /// Rows matching the clause.
 pub fn select(text: &str, ds: &Dataset) -> Result<Vec<usize>, String> {
     let e = parse(text, ds)?;
+    Ok((0..ds.features.len()).filter(|r| eval(&e, ds, *r)).collect())
+}
+
+/// Rows matching a clause, with the syntax diagnostics of parse_with_diagnostics.
+pub fn select_with_diagnostics(text: &str, ds: &Dataset) -> Result<Vec<usize>, String> {
+    let e = parse_with_diagnostics(text, ds)?;
     Ok((0..ds.features.len()).filter(|r| eval(&e, ds, *r)).collect())
 }
 

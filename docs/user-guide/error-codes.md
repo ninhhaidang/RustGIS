@@ -73,6 +73,12 @@ The operating system reported that an allocation could not be satisfied.
 
 **What to do:** Close other programs or work on a smaller part of the data, for example by filtering or clipping first.
 
+### `error.invalid-expression` { #error.invalid-expression }
+
+An expression could not be read because its syntax is invalid.
+
+**What to do:** Check the expression syntax, including quotes and brackets, and check field and function names against the target data and expression guide.
+
 ### `error.missing-parameter` { #error.missing-parameter }
 
 A required command parameter was not supplied.

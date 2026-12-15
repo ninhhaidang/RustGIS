@@ -2674,7 +2674,7 @@ impl Calculation {
             }
             return Ok(Calculation::Calc(c));
         }
-        match rustgis_data::query::parse(expr, ds) {
+        match rustgis_data::query::parse_with_diagnostics(expr, ds) {
             Ok(e) => Ok(Calculation::Expr(e)),
             Err(err) => match Calc::parse(expr, ds) {
                 Ok(c) if date_field(&c).is_some() => Err(err),

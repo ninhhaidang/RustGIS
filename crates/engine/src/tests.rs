@@ -2452,6 +2452,51 @@ fn qgis_style_import_reads_its_files_ahead() {
 }
 
 #[test]
+fn expression_syntax_codes_reach_command_results() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = Session::new(sample::world_project());
+    s.map_mut().editing.settings.enabled = true;
+    for expression in ["'unfinished", "!name", "@", "`", ""] {
+        let plain = rustgis_data::query::parse(expression, &s.map().layer_by_name("Cities").unwrap().dataset).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&plain), None, "unadopted parser API stays plain: {plain}");
+        let error = s.run("select.byAttributes", &json!({"layer": "Cities", "where": expression})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{expression}: {error}");
+    }
+    for command in ["select.byAttributes", "layer.definitionQuery", "edit.calculateField"] {
+        let params = json!({"layer": "Cities", "field": "name", "where": "'unfinished", "expression": "'unfinished"});
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(error, ErrorCode::InvalidExpression.message("unterminated quote"), "{command}");
+        // Target resolution precedes expression parsing.
+        let mut missing = params.clone();
+        missing["layer"] = json!("absent expression target");
+        let error = s.run(command, &missing).unwrap_err();
+        assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{command}: {error}");
+        assert!(error.contains("absent expression target"), "{error}");
+    }
+    for (command, params, context) in [
+        ("layer.symbolBy", json!({"layer": "Cities", "size": "'unfinished"}), "size"),
+        ("labels.by", json!({"layer": "Cities", "text": "'unfinished"}), "text"),
+        ("labels.class.update", json!({"layer": "Cities", "where": "'unfinished"}), "the class's clause doesn't read"),
+    ] {
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{command}: {error}");
+        assert!(error.contains(context), "{error}");
+    }
+    assert!(s.run("select.byAttributes", &json!({"layer": "Cities", "where": "name = 'Paris'"})).is_ok());
+    assert!(s.run("layer.definitionQuery", &json!({"layer": "Cities", "where": "name = 'Paris'"})).is_ok());
+    for params in [json!({"layer": "Cities"}), json!({"layer": "Cities", "where": 7})] {
+        let error = s.run("select.byAttributes", &params).unwrap_err();
+        assert_eq!(error, "where is required");
+        assert_eq!(ErrorCode::from_message(&error), None);
+    }
+    s.run("edit.calculateField", &json!({"layer": "Cities", "field": "name", "expression": "'kept'"})).unwrap();
+    // The lexer length bound remains a separate refusal, even with invalid syntax.
+    let error =
+        s.run("select.byAttributes", &json!({"layer": "Cities", "where": "'".repeat(rustgis_data::query::MAX_LEN + 1)})).unwrap_err();
+    assert_eq!(error, "the expression is too long");
+}
+
+#[test]
 fn labels_are_set_by_expressions() {
     let mut s = world();
     let r = s

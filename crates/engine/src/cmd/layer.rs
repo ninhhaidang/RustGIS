@@ -773,7 +773,7 @@ pub fn commands() -> Vec<C> {
             if !q.is_empty()
                 && let Some(l) = s.map().layer(id)
             {
-                rustgis_data::query::parse(&q, &l.dataset)?;
+                rustgis_data::query::parse_with_diagnostics(&q, &l.dataset)?;
             }
             // A crowded view of a source that isn't walked with the query can leave matches out:
             // a sample of every row filtered, of the rows matching the part a database applies,
@@ -1210,7 +1210,8 @@ fn symbol_by(s: &mut Session, p: &Value) -> CmdResult {
             if matches!(key, "size" | "angle") && l.geometry_type() != GeometryType::Point {
                 return Err(format!("{key} works on point layers"));
             }
-            rustgis_data::query::parse(t, &l.dataset).map_err(|e| format!("{key}: {e}"))?;
+            rustgis_data::query::parse_with_diagnostics(t, &l.dataset)
+                .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, key))?;
         }
         let slot = match key {
             "size" => &mut by.size,

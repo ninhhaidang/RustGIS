@@ -49,6 +49,11 @@ error_codes! {
         "The command needs a layer, but no existing layer is selected.",
         "Select a layer in the Layers pane, or give the command a layer name or id.",
     ),
+    InvalidExpression => (
+        "error.invalid-expression",
+        "An expression could not be read because its syntax is invalid.",
+        "Check the expression syntax, including quotes and brackets, and check field and function names against the target data and expression guide.",
+    ),
     FieldNotFound => (
         "error.field-not-found",
         "The requested field is not in the resolved layer or standalone table.",

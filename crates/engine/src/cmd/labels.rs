@@ -1162,7 +1162,8 @@ fn labels_by(s: &mut Session, p: &Value) -> CmdResult {
             Some(_) => return Err(format!("{key} is an expression's text, or null for none")),
         };
         if let Some(t) = &text {
-            rustgis_data::query::parse(t, &l.dataset).map_err(|e| format!("{key}: {e}"))?;
+            rustgis_data::query::parse_with_diagnostics(t, &l.dataset)
+                .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, key))?;
         }
         changes.push((key, text));
     }
@@ -1383,7 +1384,8 @@ fn clause(p: &Value, ds: &Dataset) -> Result<Option<Option<String>>, String> {
         Some(Value::Null) => Ok(Some(None)),
         Some(Value::String(w)) if w.trim().is_empty() => Ok(Some(None)),
         Some(Value::String(w)) => {
-            rustgis_data::query::parse(w, ds).map_err(|e| format!("the class's clause doesn't read: {e}"))?;
+            rustgis_data::query::parse_with_diagnostics(w, ds)
+                .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, "the class's clause doesn't read"))?;
             Ok(Some(Some(w.trim().to_string())))
         }
         Some(_) => Err("where must be a SQL clause".into()),
