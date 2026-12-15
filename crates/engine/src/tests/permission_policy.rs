@@ -3026,6 +3026,11 @@ fn permission_policy_full_access_save_over_another_file_asks() {
     let unsaved = Call::command("project.save", json!({}));
     for scope in [&standalone, &standalone_ask] {
         let error = s.run_scoped(scope.clone(), &unsaved).unwrap_err();
+        assert_eq!(
+            rustgis_data::error::ErrorCode::from_message(&error),
+            Some(rustgis_data::error::ErrorCode::ProjectPathRequired),
+            "{error}"
+        );
         assert!(
             error.contains("was not run: this project hasn't been saved yet; use Save As (project.saveAs with a path).")
                 && !error.contains("already exists")

@@ -182,7 +182,7 @@ pub(crate) fn apply_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> R
     crate::cmd::Inputs::primary(input, &json!({"layer":layer}))
 }
 pub(crate) fn need_editing(s: &Session) -> Option<&'static str> {
-    (!s.map().editing.settings.enabled).then_some("editing is turned off (Edit › Edit)")
+    (!s.map().editing.settings.enabled).then_some(crate::cmd::design::EDITING_DISABLED)
 }
 fn check_layer(s: &Session, layer: u32) -> Result<(), String> {
     if s.map().body != "earth" {

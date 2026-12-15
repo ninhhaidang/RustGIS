@@ -84,6 +84,21 @@ error_codes! {
         "The operating system refused access to a file or folder.",
         "Check the file and folder permissions, or choose a location you can read or write.",
     ),
+    ProjectPathRequired => (
+        "error.project-path-required",
+        "Choose where to save this project.",
+        "Use Save As and choose a file location. For a command, supply a save path.",
+    ),
+    EditingDisabled => (
+        "error.editing-disabled",
+        "Editing is turned off for the current map.",
+        "Turn on editing in the Edit tab, then try again.",
+    ),
+    DatabaseNotConnected => (
+        "error.database-not-connected",
+        "No database is connected for this operation.",
+        "If you meant to disconnect, no further action is needed. To use PostGIS data, use the desktop app: open Home › Add Data › Database and choose Load for editing.",
+    ),
     StorageFull => (
         "error.storage-full",
         "A write failed because the disk was full or its storage quota was used up.",
@@ -176,9 +191,14 @@ impl ErrorCode {
     }
 
     /// Add caller context without burying an existing leading code inside the message.
+    /// When a producer separates its summary from details with a blank line, keep that summary
+    /// first and add the caller context to the details.
     pub fn with_context(message: &str, context: impl std::fmt::Display) -> String {
         match Self::split_message(message) {
-            Some((code, detail)) => code.message(format!("{context}: {detail}")),
+            Some((code, detail)) => match detail.split_once("\n\n") {
+                Some((summary, detail)) => code.message(format!("{summary}\n\n{context}: {detail}")),
+                None => code.message(format!("{context}: {detail}")),
+            },
             None => uncoded_with_context(message, context),
         }
     }
@@ -218,6 +238,14 @@ mod tests {
         assert_eq!(once, "[error.permission-denied] parcels.gpkg: system detail");
         assert_eq!(ErrorCode::with_context(&once, "Add Data"), "[error.permission-denied] Add Data: parcels.gpkg: system detail");
         assert_eq!(ErrorCode::with_context("plain diagnostic", "path"), "path: plain diagnostic");
+        let readable = ErrorCode::InvalidParameter.message("Cell size must be positive.\n\nOriginal input: -1");
+        let scripted = ErrorCode::with_context(&readable, "line 2: raster.resample");
+        let nested = ErrorCode::with_context(&scripted, "step 1 (Resample)");
+        assert_eq!(
+            nested,
+            "[error.invalid-parameter] Cell size must be positive.\n\nstep 1 (Resample): line 2: raster.resample: Original input: -1"
+        );
+        assert_eq!(ErrorCode::from_message(&nested), Some(ErrorCode::InvalidParameter));
         for code in ErrorCode::ALL {
             let context = code.message("parcels.geojson");
             let message = ErrorCode::with_context("plain diagnostic", &context);

@@ -1548,7 +1548,7 @@ fn set_tool(s: &mut Session, p: &Value) -> CmdResult {
         }
     }
     if matches!(t, Tool::EditVertices | Tool::CutPolygon | Tool::Reshape) && !s.map().editing.settings.enabled {
-        return Err("editing is turned off (Edit › Edit)".into());
+        return Err(rustgis_data::error::ErrorCode::EditingDisabled.message(crate::cmd::design::EDITING_DISABLED));
     }
     if t == Tool::RotatedBox {
         crate::box_edit::check_tool(s, s.layer_id(&Value::Null)?)?;
@@ -1761,7 +1761,10 @@ fn save_path(input: &impl super::InputSource, p: &Value) -> Result<PathBuf, Stri
     let s = &context;
     match super::ps(p, "path") {
         Some(x) => Ok(PathBuf::from(x)),
-        None => s.path.clone().ok_or_else(|| "this project hasn't been saved yet; use Save As (project.saveAs with a path)".into()),
+        None => s.path.clone().ok_or_else(|| {
+            rustgis_data::error::ErrorCode::ProjectPathRequired
+                .message("this project hasn't been saved yet; use Save As (project.saveAs with a path)")
+        }),
     }
 }
 /// Binds the full exported project and the same implicit destination used by Save.

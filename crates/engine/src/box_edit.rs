@@ -184,7 +184,7 @@ pub fn check_layer(s: &Session, id: u32) -> Result<(), String> {
         return Err("rotated box grids currently require an Earth map".into());
     }
     if !s.map().editing.settings.enabled {
-        return Err("turn on editing first (Edit › Edit)".into());
+        return Err(rustgis_data::error::ErrorCode::EditingDisabled.message(crate::cmd::design::EDITING_DISABLED));
     }
     let l = s.map().layer(id).ok_or_else(|| rustgis_data::error::ErrorCode::LayerNotFound.message("select an editable polygon layer"))?;
     if l.is_streamed() || l.graphics || l.raster.is_some() || !matches!(l.geometry_type(), GeometryType::Polygon | GeometryType::None) {

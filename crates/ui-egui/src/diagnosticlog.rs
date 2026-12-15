@@ -2,6 +2,7 @@
 
 use egui::{RichText, Ui};
 use rustgis_engine::data::diagnostics::{Filter, NetworkKind, Record, Severity};
+use rustgis_engine::data::error::ErrorCode;
 use rustgis_engine::data::loss::LossKind;
 
 use crate::{RustGisApp, theme::Tokens};
@@ -143,9 +144,8 @@ fn run_heading(ui: &mut Ui, app: &mut RustGisApp, record: &Record, t: &Tokens) {
     });
 }
 
-/// One entry, laid out as a compiler message: its severity, and its loss code when it reports lost
-/// data; the message; then what the code means and what to do, from text built into the app so
-/// they read offline, with the guide's entry for more. A message no command said
+/// One history entry: severity and code, a readable message and recovery, with the original
+/// diagnostic available in Technical details. A message no command said
 /// shows its time and source itself (`standalone`).
 fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &mut Option<String>) {
     // Literal labels, so each is found and translated with the interface's other strings.
@@ -154,6 +154,8 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
         Severity::Warning => (tl!("Warning"), t.amber),
         Severity::Info => (tl!("Info"), t.accent_text),
     };
+    let DisplayMessage { code: error_code, primary: message, context } =
+        display_message(record.severity, record.loss.is_some(), &record.message);
     ui.horizontal_wrapped(|ui| {
         if standalone {
             ui.label(RichText::new(time(record.timestamp_ms)).small().monospace().color(t.text_dim));
@@ -170,6 +172,9 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
             };
             ui.label(RichText::new(kind).small().color(t.text_dim));
         }
+        if let Some(code) = error_code {
+            ui.label(RichText::new(format!("[{}]", code.spec().id)).small().monospace().color(color));
+        }
         if standalone {
             // A source is a command id (kept as written) or one of the history's own words.
             let source = match record.source.as_str() {
@@ -181,7 +186,9 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
             ui.label(RichText::new(source).small().color(t.text_dim));
         }
     });
-    ui.add(egui::Label::new(crate::i18n::shaped(&record.message)).wrap().selectable(true));
+    let summary_is_message = error_code.is_some_and(shows_catalog_summary);
+    let message = if summary_is_message { crate::i18n::t(message) } else { message };
+    ui.add(egui::Label::new(crate::i18n::shaped(message)).wrap().selectable(true));
     let explanation = record
         .loss
         .map(|code| {
@@ -206,7 +213,13 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
             .inner_margin(egui::Margin::symmetric(8, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                for (heading, text) in [(tl!("What happened"), crate::i18n::t(meaning)), (tl!("What to do"), crate::i18n::t(action))] {
+                for (show, heading, text) in [
+                    (!summary_is_message, tl!("What happened"), crate::i18n::t(meaning)),
+                    (true, tl!("What to do"), crate::i18n::t(action)),
+                ] {
+                    if !show {
+                        continue;
+                    }
                     ui.label(RichText::new(heading).small().strong().color(t.text_dim));
                     ui.add(egui::Label::new(RichText::new(text).small()).wrap());
                     ui.add_space(4.0);
@@ -216,8 +229,11 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
                 }
             });
     }
-    if !record.details.is_empty() || record.network.is_some() {
+    if context.is_some() || !record.details.is_empty() || record.network.is_some() {
         egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
+            if let Some(context) = context {
+                ui.add(egui::Label::new(crate::i18n::shaped(context)).wrap().selectable(true));
+            }
             if let Some(network) = &record.network {
                 let kind = match network.kind {
                     NetworkKind::Http => tl!("HTTP failure"),
@@ -245,6 +261,42 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
     }
 }
 
+/// The primary text and optional retained diagnostic shown for one message.
+#[derive(Debug, PartialEq, Eq)]
+struct DisplayMessage<'a> {
+    code: Option<ErrorCode>,
+    primary: &'a str,
+    context: Option<&'a str>,
+}
+
+/// Only a recognized leading ordinary-error code defines the display boundary. Keep the
+/// original record intact for Copy diagnostics and callers outside this pane.
+fn display_message(severity: Severity, loss: bool, message: &str) -> DisplayMessage<'_> {
+    let original = DisplayMessage { code: None, primary: message, context: None };
+    if severity != Severity::Error || loss {
+        return original;
+    }
+    let Some(code) = ErrorCode::from_message(message) else {
+        return original;
+    };
+    let Some((_, body)) = message.split_once("] ") else {
+        return original;
+    };
+    if shows_catalog_summary(code) {
+        // These state refusals have a complete, specific cause in the catalog. Their script
+        // line and command context remain available verbatim, rather than leading the message.
+        return DisplayMessage { code: Some(code), primary: code.spec().meaning, context: Some(message) };
+    }
+    // Other diagnostics keep their specific input, target, dimensions and recovery text.
+    // Producers can put secondary context after a blank paragraph without changing the log.
+    let (primary, context) = body.split_once("\n\n").map_or((body, None), |(primary, _)| (primary, Some(message)));
+    DisplayMessage { code: Some(code), primary, context }
+}
+
+fn shows_catalog_summary(code: ErrorCode) -> bool {
+    matches!(code, ErrorCode::EditingDisabled | ErrorCode::DatabaseNotConnected | ErrorCode::ProjectPathRequired)
+}
+
 /// The entry's UTC date and time: with the date, a session past UTC midnight reads in order.
 fn time(timestamp_ms: u64) -> String {
     let seconds = timestamp_ms / 1000;
@@ -254,6 +306,67 @@ fn time(timestamp_ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ordinary_error_display_keeps_known_prefix_and_specific_message() {
+        use super::{DisplayMessage, ErrorCode, Severity, display_message};
+        let raw = "[error.invalid-parameter] Cell size must be positive.\n\nOriginal input: -1";
+        assert_eq!(
+            display_message(Severity::Error, false, raw),
+            DisplayMessage { code: Some(ErrorCode::InvalidParameter), primary: "Cell size must be positive.", context: Some(raw) }
+        );
+        let scripted = ErrorCode::with_context(raw, "line 2: raster.resample");
+        assert_eq!(
+            display_message(Severity::Error, false, &scripted),
+            DisplayMessage {
+                code: Some(ErrorCode::InvalidParameter),
+                primary: "Cell size must be positive.",
+                context: Some(scripted.as_str())
+            }
+        );
+        for (severity, loss, message) in [
+            (Severity::Warning, false, raw),
+            (Severity::Error, true, raw),
+            (Severity::Error, false, "[unknown] failure"),
+            (Severity::Error, false, "file: [error.invalid-parameter] failure"),
+        ] {
+            assert_eq!(display_message(severity, loss, message), DisplayMessage { code: None, primary: message, context: None });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn scripted_state_failures_show_plain_primary_and_keep_original_details() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::{Project, Session};
+        for (script, code, command) in [
+            (
+                r#"edit.enable {"on":false}
+edit.addPoint {"x":7.44,"y":46.95}"#,
+                super::ErrorCode::EditingDisabled,
+                "edit.addPoint",
+            ),
+            ("pg.tables {}", super::ErrorCode::DatabaseNotConnected, "pg.tables"),
+            ("project.save {}", super::ErrorCode::ProjectPathRequired, "project.save"),
+        ] {
+            let mut session = Session::new(Project::default());
+            let error = session.run("script.run", &serde_json::json!({"script": script})).unwrap_err();
+            assert_eq!(super::ErrorCode::from_message(&error), Some(code), "{error}");
+            let record = session.diagnostics.records().into_iter().find(|r| r.message == error).unwrap();
+            let mut h = egui_kittest::Harness::new_ui(move |ui| {
+                super::entry(ui, &record, &crate::theme::Tokens::light(), false, &mut None);
+            });
+            h.run();
+            assert!(h.query_by_label(code.spec().meaning).is_some());
+            assert!(h.query_by_label_contains("line 1:").is_none());
+            assert!(h.query_by_label_contains("line 2:").is_none());
+            assert!(h.query_by_label_contains(command).is_none());
+            assert!(h.query_by_label("What happened").is_none());
+            h.get_by_label("Technical details").click();
+            h.run();
+            assert!(h.query_by_label_contains(command).is_some());
+        }
+    }
+
     #[test]
     fn entry_times_carry_their_utc_date() {
         assert_eq!(super::time(0), "1970-01-01 00:00:00 UTC");

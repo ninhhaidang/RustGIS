@@ -2645,8 +2645,8 @@ impl Session {
         self.conditions(&spec, params).0
     }
 
-    /// Preserve named-layer failures and classify shared selection conditions against their
-    /// resolved target. Raster loading and geometry prerequisites remain separate causes.
+    /// Preserve named-layer failures before classifying source-owned condition refusals.
+    /// Selection prompts indicate absence only when their resolved target is absent.
     pub(crate) fn condition_error(&self, spec: &CommandSpec, params: &Value, why: &str) -> String {
         let layer_params = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
         let table = cmd::table_given_as_layer(self, layer_params).is_some();
@@ -2689,6 +2689,10 @@ impl Session {
             })
         {
             rustgis_data::error::ErrorCode::WrongLayerType.message(detail)
+        } else if why == cmd::design::EDITING_DISABLED {
+            rustgis_data::error::ErrorCode::EditingDisabled.message(detail)
+        } else if why == cmd::pg::NOT_CONNECTED {
+            rustgis_data::error::ErrorCode::DatabaseNotConnected.message(detail)
         } else {
             detail
         }

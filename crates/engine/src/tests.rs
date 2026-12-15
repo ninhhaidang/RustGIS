@@ -16437,6 +16437,128 @@ fn select_by_attributes_on_a_streamed_layer_says_how_much_it_searched() {
 }
 
 #[test]
+fn editing_state_code_refuses_coordinate_creation_without_history_and_allows_retry() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = Session::new(Project::default());
+    s.run("edit.enable", &json!({"on":false})).unwrap();
+    let before = (s.undo.len(), s.redo.len(), s.dirty());
+    let error = s.run("edit.addPoint", &json!({"x":7.44,"y":46.95})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::EditingDisabled), "{error}");
+    assert!(s.map().layers.is_empty());
+    assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), before);
+    // The editing prerequisite precedes coordinate validation, as it did before coding it.
+    let error = s.run("edit.addPoint", &json!({"x":"bad","y":46.95})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::EditingDisabled), "{error}");
+    s.run("edit.enable", &json!({"on":true})).unwrap();
+    s.run("edit.addPoint", &json!({"x":7.44,"y":46.95})).unwrap();
+    assert_eq!(s.map().layers.len(), 1);
+    assert_eq!(s.map().layers[0].dataset.features.len(), 1);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert!(s.map().layers.is_empty());
+}
+
+#[test]
+fn project_save_without_destination_has_specific_code_and_no_history() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = Session::new(Project::default());
+    let before = (s.undo.len(), s.redo.len(), s.dirty());
+    let error = s.run("project.save", &json!({})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::ProjectPathRequired), "{error}");
+    assert!(s.path.is_none());
+    assert!(s.map().layers.is_empty());
+    assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), before);
+    // Resolve accepted destinations without filesystem writes or an export worker.
+    use crate::cmd::InputSource;
+    let spec = *s.registry.get("project.save").unwrap();
+    let inputs = spec.inputs.unwrap();
+    assert!(inputs(&s.input_context(), &json!({"path":"accepted.rgis"})).is_ok());
+    s.path = Some(std::path::PathBuf::from("existing.rgis"));
+    assert!(inputs(&s.input_context(), &json!({})).is_ok());
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn configured_postgis_condition_and_disconnect_need_no_network() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = Session::new(Project::default());
+    let before = (s.undo.len(), s.redo.len(), s.dirty());
+    for command in ["pg.tables", "pg.addLayer", "pg.disconnect"] {
+        assert_eq!(s.why_blocked(command, &json!({})), Some(crate::cmd::pg::NOT_CONNECTED));
+        let error = s.run(command, &json!({})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::DatabaseNotConnected), "{command}: {error}");
+    }
+    assert_eq!(s.run("pg.status", &json!({})).unwrap()["connected"], false);
+    // A configured session is sufficient for availability; no socket is opened by status or disconnect.
+    s.postgis = Some("host=localhost dbname=condition_test user=test".into());
+    for command in ["pg.tables", "pg.addLayer", "pg.disconnect"] {
+        assert_eq!(s.why_blocked(command, &json!({})), None);
+    }
+    assert_eq!(s.run("pg.status", &json!({})).unwrap()["connected"], true);
+    assert_eq!(s.run("pg.disconnect", &json!({})).unwrap(), json!(true));
+    assert!(s.postgis.is_none());
+    let error = s.run("pg.disconnect", &json!({})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::DatabaseNotConnected));
+    assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), before);
+    assert!(s.map().layers.is_empty());
+}
+
+#[test]
+fn editing_conditions_keep_target_precedence_and_enable_retry() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = Session::new(Project::default());
+    s.run("edit.enable", &json!({"on":false})).unwrap();
+    let before = (s.undo.len(), s.redo.len(), s.dirty());
+    for command in ["edit.addFeature", "edit.delete", "edit.previewShapeConversion", "edit.applyShapeConversion"] {
+        let params = if command == "edit.applyShapeConversion" { json!({"preview":{}}) } else { json!({}) };
+        assert_eq!(s.why_blocked(command, &params), Some(crate::cmd::design::EDITING_DISABLED));
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::EditingDisabled), "{command}: {error}");
+        let params = if command == "edit.applyShapeConversion" {
+            json!({"preview":{"layer":u32::MAX},"confirm":true})
+        } else {
+            json!({"layer":"missing"})
+        };
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::LayerNotFound), "{command}: {error}");
+    }
+    assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), before);
+    let layer = s.map_mut().add_dataset(rustgis_data::Dataset::new("points", rustgis_data::GeometryType::Point, vec![]));
+    s.run("edit.enable", &json!({"on":true})).unwrap();
+    s.run("edit.addFeature", &json!({"layer":layer,"geometry":{"type":"Point","coordinates":[7.44,46.95]}})).unwrap();
+    assert_eq!(s.map().layer(layer).unwrap().dataset.features.len(), 1);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert!(s.map().layer(layer).unwrap().dataset.features.is_empty());
+}
+
+#[test]
+fn editing_conditions_preserve_graphics_exception_and_standalone_table_requirement() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = Session::new(Project::default());
+    s.run("edit.enable", &json!({"on":false})).unwrap();
+    s.run("graphics.add", &json!({"shape":"rectangle","points":[[0,45],[10,55]]})).unwrap();
+    let graphics = s.map().layers.iter().find(|layer| layer.graphics).unwrap().id;
+    s.map_mut().layer_mut(graphics).unwrap().selection = vec![0];
+    assert_eq!(s.why_blocked("edit.delete", &json!({})), None);
+    s.run("edit.delete", &json!({})).unwrap();
+    assert!(s.map().layer(graphics).unwrap().dataset.features.is_empty());
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.map().layer(graphics).unwrap().dataset.features.len(), 1);
+    let table = s.project.add_table(rustgis_data::Dataset::new("rows", rustgis_data::GeometryType::None, vec![]));
+    for (command, params) in [("edit.addFeature", json!({"table":table})), ("edit.delete", json!({"table":table,"rows":[0]}))] {
+        assert_eq!(s.why_blocked(command, &params), Some(crate::cmd::design::EDITING_DISABLED));
+        let before = (s.undo.len(), s.redo.len(), s.dirty());
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::EditingDisabled), "{error}");
+        assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), before);
+    }
+    s.run("edit.enable", &json!({"on":true})).unwrap();
+    s.run("edit.addFeature", &json!({"table":table})).unwrap();
+    assert_eq!(s.project.table(table).unwrap().dataset.features.len(), 1);
+    s.run("edit.delete", &json!({"table":table,"rows":[0]})).unwrap();
+    assert!(s.project.table(table).unwrap().dataset.features.is_empty());
+}
+
+#[test]
 fn a_refused_edit_of_a_streamed_layer_says_why() {
     use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
     let path = grid_fgb("refused", 20);

@@ -139,10 +139,13 @@ pub(crate) fn display_area_messages<'a>(layers: impl Iterator<Item = &'a rustgis
     ))
 }
 
+/// Source-owned refusal shared by editing conditions and their terminal errors.
+pub(crate) const EDITING_DISABLED: &str = "editing is turned off (Edit › Edit)";
+
 /// Editing is on and a feature layer is active.
 pub(crate) fn need_editable(s: &Session) -> Option<&'static str> {
     if !s.map().editing.settings.enabled {
-        return Some("editing is turned off (Edit › Edit)");
+        return Some(EDITING_DISABLED);
     }
     need_feature_layer(s)
 }
@@ -159,7 +162,7 @@ pub(crate) fn need_editable_or_table(s: &Session) -> Option<&'static str> {
 /// Editing is on and features are selected.
 pub(crate) fn need_editable_selection(s: &Session) -> Option<&'static str> {
     if !s.map().editing.settings.enabled {
-        return Some("editing is turned off (Edit › Edit)");
+        return Some(EDITING_DISABLED);
     }
     super::need_selection(s)
 }
@@ -236,7 +239,7 @@ fn apply_core<B: AsPrior>(
         return Ok(());
     }
     if !s.map().editing.settings.enabled {
-        return Err("editing is turned off (Edit › Edit)".into());
+        return Err(rustgis_data::error::ErrorCode::EditingDisabled.message(EDITING_DISABLED));
     }
     let elevation = s.map().editing.settings.elevation.clone();
     // Elevation from a surface: sampled before the layer is borrowed mutably.

@@ -332,7 +332,8 @@ pub(super) fn unasked(s: &Session, scope: &Scope, root: &Node, context: &Decisio
     };
     let way_out = way_out(&scope.kind);
     let line = node.line.map(|line| format!("line {line}: ")).unwrap_or_default();
-    format!("{line}'{}' was not run: {}. This call can't ask for your approval", node.id(), why_text(why, way_out))
+    let refusal = rustgis_data::error::ErrorCode::with_context(&why_text(why, way_out), format!("{line}'{}' was not run", node.id()));
+    format!("{refusal}. This call can't ask for your approval")
 }
 
 /// The way out a refusal names for this caller: what it may do itself, and its Full access. It

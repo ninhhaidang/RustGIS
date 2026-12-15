@@ -55,6 +55,24 @@ The operating system refused access to a file or folder.
 
 **What to do:** Check the file and folder permissions, or choose a location you can read or write.
 
+### `error.project-path-required` { #error.project-path-required }
+
+Choose where to save this project.
+
+**What to do:** Use Save As and choose a file location. For a command, supply a save path.
+
+### `error.editing-disabled` { #error.editing-disabled }
+
+Editing is turned off for the current map.
+
+**What to do:** Turn on editing in the Edit tab, then try again.
+
+### `error.database-not-connected` { #error.database-not-connected }
+
+No database is connected for this operation.
+
+**What to do:** If you meant to disconnect, no further action is needed. To use PostGIS data, use the desktop app: open Home › Add Data › Database and choose Load for editing.
+
 ### `error.storage-full` { #error.storage-full }
 
 A write failed because the disk was full or its storage quota was used up.
