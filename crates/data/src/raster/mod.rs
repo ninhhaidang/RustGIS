@@ -1140,6 +1140,10 @@ pub struct Raster {
     /// that it is in degrees (a GeoTIFF's geographic model with no EPSG code, its datum unread):
     /// it names no system to give (a project taking its system from the first layer added).
     pub crs_assumed: bool,
+    /// Whether `crs` is the `"crs"` given with it, which placed a file whose own system doesn't
+    /// (a GeoTIFF with none, or a `LOCAL_CS`, #4500): what a layer keeps to read it so again. A
+    /// system given that the file's own set aside isn't.
+    pub crs_given: bool,
     /// What reading it left out or cut (a colour table, names), one line a kind with a count,
     /// for whoever adds it to the map to say (AGENTS.md, Never silent). Empty when nothing was
     /// left out.
@@ -1376,6 +1380,7 @@ impl Raster {
             posts: false,
             georeferenced: true,
             crs_assumed: false,
+            crs_given: false,
             lost: Default::default(),
             rounded: Vec::new(),
             rounded_some: Vec::new(),
@@ -2043,7 +2048,9 @@ pub fn read_path_unplaced(path: &Path, subdataset: Option<&str>, crs: Option<&st
 /// its band names and statistics are applied. For a GeoTIFF taken out of an archive.
 pub fn read_tiff_with_sidecar(file_name: &str, bytes: &[u8], pam: Option<&pam::Pam>) -> Result<Raster> {
     let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
-    let mut r = geotiff::read_with_pam(std::io::Cursor::new(bytes), name, pam)?;
+    // Neither `"crs"` nor `"as": "scan"` reaches a member: what does is said (#4500).
+    let mut r =
+        geotiff::read_with_pam(std::io::Cursor::new(bytes), name, pam).map_err(|e| geotiff::ways_out_instead(e, geotiff::IN_A_ZIP))?;
     if let Some(p) = pam {
         r.apply_tiff_pam(p);
     }
@@ -2102,10 +2109,29 @@ fn read_path_placing(path: &Path, world: bool, crs: Option<&str>) -> Result<Rast
     let sidecar_nodata = pam.and_then(pam::Pam::nodata);
     let mut r = match ext.as_str() {
         "tif" | "tiff" => {
+            // A scan is its pixels whatever its tags say; otherwise a `"crs"` given places a file
+            // whose own system doesn't (#4500).
+            let given = match crs.map(str::trim).filter(|c| !c.is_empty()) {
+                Some(text) if world => Some(ascii_crs(text)?),
+                _ => None,
+            };
+            let asked = if world { given.as_ref().map(|(c, _)| geotiff::Asked::Given(*c)) } else { Some(geotiff::Asked::Scan) };
             #[cfg(not(target_arch = "wasm32"))]
-            let r = geotiff::read_file_with_pam(path, &name, pam, None)?;
+            let mut r = geotiff::read_file_with_pam(path, &name, pam, None, asked)?;
             #[cfg(target_arch = "wasm32")]
-            let r = geotiff::read_with_pam(std::io::BufReader::new(crate::provenance::open(path)?), &name, pam)?;
+            let mut r = geotiff::read_asked_with_pam(std::io::BufReader::new(crate::provenance::open(path)?), &name, pam, asked)?;
+            r.lost.extend(given.as_ref().and_then(|_| untagged_ignores_crs(&r, UNTAGGED_FILE)));
+            // The system given places it: a `.prj` beside it naming another is set aside, and said,
+            // as for an ASCII grid (the world file beside it isn't read for a file with tags).
+            if r.crs_given {
+                r.lost.extend(prj_set_aside(path, r.crs)?);
+            }
+            // What reading the system given approximated, when it is the one used.
+            if let Some((c, note)) = given
+                && r.crs == c
+            {
+                r.lost.extend(note);
+            }
             r
         }
         "png" | "jpg" | "jpeg" => read_scan(&name, std::io::BufReader::new(crate::provenance::open(path)?))?,
@@ -2196,7 +2222,7 @@ pub fn read_displayed_tiff(path: &Path, displayed: &Raster) -> Result<Raster> {
     let snapshot = displayed.original_pam_snapshot().map_err(DataError::Format)?;
     snapshot.record_inputs(path);
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
-    let mut raster = geotiff::read_file_with_pam(path, name, snapshot.metadata(), Some(displayed))?;
+    let mut raster = geotiff::read_file_with_pam(path, name, snapshot.metadata(), Some(displayed), geotiff::Asked::kept(displayed))?;
     snapshot.check(path).map_err(DataError::Format)?;
     if let Some(pam) = snapshot.metadata() {
         raster.apply_tiff_pam(pam);
@@ -2529,7 +2555,11 @@ pub fn elevation_ignores(name: &str, subdataset: Option<&str>, crs: Option<&str>
 pub fn read_converted(path: &Path, c: &gdal::Converted) -> Result<Raster> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
     crate::provenance::path(path);
-    let mut r = crate::provenance::without(|| geotiff::read_file(&c.path, stem))?;
+    // A converted file can't be opened as a scan: that way out isn't named.
+    let mut r = crate::provenance::without(|| geotiff::read_file(&c.path, stem)).map_err(|e| match e {
+        DataError::Format(m) => DataError::Format(m.replace(geotiff::OR_SCAN, "")),
+        e => e,
+    })?;
     // This revision belongs to GDAL's cache copy, not the original source named below.
     r.source_file = None;
     if let Some(s) = &c.subdataset {
@@ -2872,7 +2902,58 @@ pub fn is_ascii_name(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("asc"))
 }
 
-/// [`read_shared_page`], using the caller's coordinate system for an ASCII grid. The original
+/// Whether `name` is a TIFF's (`.tif`, `.tiff`), which a `"crs"` given can place (#4500).
+pub fn is_tiff_name(name: &str) -> bool {
+    Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+}
+
+/// What a `"crs"` given (`text`) for a GeoTIFF whose own system, `own`, places it says when the
+/// file is read where its system is taken from its header (read in place): the system given is set
+/// aside, unless it is the file's. An error when `text` isn't a coordinate system.
+pub fn given_crs_set_aside(text: &str, own: Crs) -> Result<Option<String>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let (given, _) = ascii_crs(text)?;
+    Ok((given != own).then(|| crs_set_aside(given, own)))
+}
+
+/// What a `.prj` beside a file placed by the `"crs"` given (`given`) says, as for an ASCII grid
+/// ([`read_ascii`]): one naming another system is set aside, one that can't be read (or names a
+/// system RustGIS doesn't know) isn't read, and one naming the same, or none there, says nothing.
+/// A refusal of the run's guard stops the read.
+fn prj_set_aside(path: &Path, given: Crs) -> Result<Option<crate::loss::Note>> {
+    Ok(match sidecar_crs(path) {
+        Err(DataError::Io(e)) if crate::open_guard::refusal(&e) => return Err(DataError::Io(e)),
+        Ok((Some(prj), _)) if prj != given => {
+            Some(format!("the .prj file's coordinate system ({}) is set aside for the one given ({})", prj.label(), given.label()))
+        }
+        Ok((None, Some(_))) | Err(_) => Some(format!("the .prj file isn't read: the coordinate system given ({}) is used", given.label())),
+        _ => None,
+    }
+    .map(crate::loss::Note::plain))
+}
+
+/// What a TIFF with no GeoTIFF tags (read without coordinates) says of a `"crs"` given: there is
+/// nothing for it to place (#4500). `None` for one that has coordinates.
+fn untagged_ignores_crs(read: &Raster, why: &str) -> Option<crate::loss::Note> {
+    (!read.georeferenced).then(|| crate::loss::Note::plain(format!("the \"crs\" given is ignored: {why}")))
+}
+
+/// Why a file on disk with no GeoTIFF tags takes no `"crs"`.
+const UNTAGGED_FILE: &str =
+    "the TIFF has no GeoTIFF tags (no coordinates for it to place), so it opens as a scan, unless a world file and .prj beside it place it";
+/// Why an upload with no GeoTIFF tags takes no `"crs"`.
+const UNTAGGED_UPLOAD: &str = "the TIFF has no GeoTIFF tags (no coordinates for it to place), so it opens as a scan";
+
+/// What a file naming its own usable coordinate system, `own`, says of a `"crs"` given that differs.
+pub(crate) fn crs_set_aside(given: Crs, own: Crs) -> String {
+    format!("the \"crs\" given ({}) is set aside: the file names its own coordinate system, {}, which is used", given.label(), own.label())
+}
+
+/// [`read_shared_page`], using the caller's coordinate system for an ASCII grid, or for a TIFF whose
+/// own system doesn't place it (#4500); a TIFF read as a scan when `place` is false. The original
 /// bytes stay shared, including when an embedded grid is reopened with its saved CRS.
 pub fn read_shared_page_with_crs(
     file_name: &str,
@@ -2884,7 +2965,52 @@ pub fn read_shared_page_with_crs(
     if is_ascii_name(file_name) {
         return read_ascii_bytes(file_name, &bytes, crs);
     }
-    read_shared_page(file_name, bytes, page, place)
+    // A TIFF opened as a scan, or given a system (#4500), as a file on disk is.
+    let given = crs.map(str::trim).filter(|c| !c.is_empty() && place);
+    let sparse = cog::Sparse::is_container(&bytes);
+    if is_tiff_name(file_name) && (!place || given.is_some()) && !sparse {
+        let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
+        return read_tiff_asked(name, &bytes, given);
+    }
+    // Nor do they open as a scan: a refusal for want of a system says what does (#4500).
+    let mut r = read_shared_page(file_name, bytes, page, place).map_err(|e| match e {
+        DataError::Format(m) if sparse && !place && m.ends_with(geotiff::IN_PARTS) => {
+            DataError::Format(format!("{}{}", m.trim_end_matches(geotiff::IN_PARTS), geotiff::IN_PARTS_NO_SCAN))
+        }
+        e => e,
+    })?;
+    // The parts of a large upload take no system: one that names its own says the one given is set
+    // aside, as a whole read does (one that names none is refused, saying what opens it).
+    // A system assumed for it (WGS 84 for degrees, said as such) isn't one it names: the system
+    // given is said not to be applied.
+    if let Some(text) = given.filter(|_| sparse && is_tiff_name(file_name)) {
+        if r.georeferenced && !r.crs_assumed {
+            r.lost.extend(given_crs_set_aside(text, r.crs)?.map(crate::loss::Note::plain));
+        } else {
+            r.lost.push(crate::loss::Note::plain(
+                "the \"crs\" given isn't applied: a GeoTIFF this large is read in the browser in parts, which take none",
+            ));
+        }
+    }
+    Ok(r)
+}
+
+/// A TIFF's `bytes` read as a scan (`given` `None`), or with the system `given` placing one whose
+/// own doesn't (#4500), and what reading that system approximated when it is the one used.
+fn read_tiff_asked(name: &str, bytes: &[u8], given: Option<&str>) -> Result<Raster> {
+    let given = given.map(ascii_crs).transpose()?;
+    let asked = match &given {
+        Some((c, _)) => geotiff::Asked::Given(*c),
+        None => geotiff::Asked::Scan,
+    };
+    let mut r = geotiff::read_asked_with_pam(std::io::Cursor::new(bytes), name, None, Some(asked))?;
+    r.lost.extend(given.as_ref().and_then(|_| untagged_ignores_crs(&r, UNTAGGED_UPLOAD)));
+    if let Some((c, note)) = given
+        && r.crs == c
+    {
+        r.lost.extend(note);
+    }
+    Ok(r)
 }
 
 /// Reads ASCII-grid bytes without a sidecar, using the caller's CRS when supplied.
@@ -2902,8 +3028,8 @@ pub fn read_ascii_bytes(file_name: &str, bytes: &[u8], crs: Option<&str>) -> Res
     Ok(r)
 }
 
-/// An ASCII grid's explicit coordinate system (EPSG code, PROJ text or WKT) and what reading it
-/// approximated, said as the `crs` parameter's.
+/// An ASCII grid's or GeoTIFF's explicit coordinate system (EPSG code, PROJ text or WKT) and what
+/// reading it approximated, said as the `crs` parameter's.
 fn ascii_crs(text: &str) -> Result<(Crs, Option<crate::loss::Note>)> {
     let (crs, note) = if text.contains('[') {
         let (crs, note) = wkt::read_wkt(text).map_err(DataError::Format)?;

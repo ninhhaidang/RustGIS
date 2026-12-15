@@ -134,7 +134,8 @@ impl super::Raster {
         let snapshot = self.original_pam_snapshot()?;
         snapshot.record_inputs(path);
         let pam = snapshot.parsed();
-        let grid = super::geotiff::read_image_grid_with_pam(file, pam.as_deref());
+        // In the system a `"crs"` given placed it in, when that is how it is shown (#4500).
+        let grid = super::geotiff::read_image_grid_with_pam(file, pam.as_deref(), self.crs_given.then_some(self.crs));
         if !matches!(grid, Err(crate::DataError::Cancelled)) {
             self.check_original_handle(file)?;
             self.check_original_file(path)?;

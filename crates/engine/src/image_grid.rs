@@ -90,7 +90,9 @@ pub(crate) fn read(r: &RasterLayer) -> Result<Frame, String> {
     progress::step(1).map_err(|e| e.to_string())?;
     let grid = if let Some(bytes) = &r.embedded {
         placed()?;
-        rustgis_data::raster::geotiff::read_image_grid(std::io::Cursor::new(bytes.as_slice())).map_err(|e| e.to_string())
+        // In the system a `"crs"` given placed it in, when that is how it is shown (#4500).
+        let given = r.data.as_ref().filter(|d| d.crs_given).map(|d| d.crs);
+        rustgis_data::raster::geotiff::read_image_grid_given(std::io::Cursor::new(bytes.as_slice()), given).map_err(|e| e.to_string())
     } else {
         let path = r
             .path

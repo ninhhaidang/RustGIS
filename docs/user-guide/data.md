@@ -1866,7 +1866,13 @@ to a north-up grid as it is read, and a notice gives the grid's size and cell, a
 to be coarser than the file's original full-resolution cells to stay within the sample limit,
 including when an overview or every few pixels of the image were read. A GeoTIFF with no coordinate system whose
 coordinates fit in degrees is read as WGS 84 with a notice, as is one whose own projection can't be read
-(the notice says why); metres of a system that can't be read are refused. The coordinate system is an EPSG code,
+(the notice says why); metres of a system that can't be read are refused. A GeoTIFF with a georeference but no
+coordinate system, or only a local one (`LOCAL_CS`, as an old scan georeferenced in a site grid has), is refused
+with what is wrong and the two ways out: give `"crs"` to `layer.addData` (or `layer.addDataBytes`), such as
+`"crs": "EPSG:31255"`, and it is read in that system, with a notice, and kept with the layer when the project
+reopens (a RustGIS older than this refuses such a project by name); or open it with `"as": "scan"` and place it
+with **Georeference**. A `"crs"` given for a GeoTIFF that names its own usable system is set aside for the
+file's, and a notice says which was used. The coordinate system is an EPSG code,
 or the file's own projection described in its GeoKeys (Albers, Lambert conformal conic, transverse
 Mercator, Mercator, Lambert azimuthal, stereographic, equirectangular, sinusoidal and others), which an
 exported GeoTIFF keeps. A raster too large to hold in memory (more than 120 million samples, or

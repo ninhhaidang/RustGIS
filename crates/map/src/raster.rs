@@ -560,6 +560,8 @@ impl RasterLayer {
         // An SRTM tile or DTED file takes no subdataset or coordinate system: the ones the layer
         // had were said to be ignored as it was read, and aren't kept.
         let elevation = rustgis_data::raster::is_elevation_name(path);
+        // A GeoTIFF's `"crs"` is kept only while it places the file (#4500).
+        let set_aside = rustgis_data::raster::is_tiff_name(path) && !r.crs_given;
         let mut layer = RasterLayer {
             path: Some(path.into()),
             in_place: false,
@@ -572,7 +574,7 @@ impl RasterLayer {
             embedded_same: None,
             embedded_lost: false,
             subdataset: sub.filter(|_| !elevation).map(String::from),
-            crs: self.crs.clone().filter(|_| !elevation),
+            crs: self.crs.clone().filter(|_| !elevation && !set_aside),
             time_zarr: None,
             placement: self.placement,
             rows: None,
@@ -1114,7 +1116,7 @@ impl RasterLayer {
         match r {
             Ok(mut r) => {
                 physical_units(&mut r, self.scaled);
-                self.forget_ignored_options();
+                self.forget_ignored_options(&r);
                 self.repair_style(&r);
                 self.say_stored_values(&r);
                 self.data = Some(Arc::new(r));
@@ -1318,6 +1320,7 @@ impl RasterLayer {
             Ok(raster) => {
                 self.pixels_said = false;
                 self.lost_said = false;
+                self.forget_set_aside_crs(&raster);
                 let look = self.look.take();
                 if let Some(look) = &look {
                     self.look_lost = RasterStyle::look_lost(&raster, look);
@@ -2136,9 +2139,20 @@ impl RasterLayer {
     /// (a project saved when these files went through GDAL kept them): reading it said they are
     /// ignored, once, and the project saved again leaves them out, so the next open doesn't say it
     /// again.
-    fn forget_ignored_options(&mut self) {
+    fn forget_ignored_options(&mut self, read: &Raster) {
         if self.embedded.is_none() && self.path.as_deref().is_some_and(rustgis_data::raster::is_elevation_name) {
             self.subdataset = None;
+            self.crs = None;
+        }
+        self.forget_set_aside_crs(read);
+    }
+
+    /// Drops the `"crs"` a GeoTIFF layer keeps once a read of its file didn't place it by it (#4500):
+    /// the file names a usable system of its own now (one put in its place), which the read used and
+    /// said set aside the one given, so the project doesn't keep a request its file sets aside.
+    fn forget_set_aside_crs(&mut self, read: &Raster) {
+        let name = self.file_name.as_deref().or(self.path.as_deref());
+        if self.crs.is_some() && !read.crs_given && name.is_some_and(rustgis_data::raster::is_tiff_name) {
             self.crs = None;
         }
     }

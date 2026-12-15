@@ -109,6 +109,7 @@ pub const CAPABILITIES: &[&str] = &[
     "graticule-color",
     "raster-shared-files",
     "ascii-grid-crs",
+    "geotiff-crs",
     "layout-element-ink",
     "layout-element-wrap",
     "layout-text-block",

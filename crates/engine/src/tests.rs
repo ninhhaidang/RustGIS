@@ -29,6 +29,9 @@ mod symbology_copy;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/ascii_grid_urls.rs"]
 mod ascii_grid_urls;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/geotiff_crs.rs"]
+mod geotiff_crs;
 
 #[path = "tests/esri_packages.rs"]
 mod esri_packages;

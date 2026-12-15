@@ -1028,8 +1028,24 @@ fn add_path_read(
     scaled: bool,
 ) -> CmdResult {
     let ReadRaster { raster: mut r, admission } = read?;
+    let keep_crs = keeps_crs(path, scan, &r);
     #[cfg(not(target_arch = "wasm32"))]
     let preview = matches!(&admission, RasterAdmission::Preview(_));
+    // Read in place, a file naming its own system takes it from its header: a `"crs"` given that
+    // differs is set aside, and said (#4500). A whole read says it as it reads.
+    #[cfg(not(target_arch = "wasm32"))]
+    let ignored = match (&admission, crs) {
+        (RasterAdmission::Tiled(_) | RasterAdmission::Preview(_), Some(given)) if !scan => {
+            match raster::given_crs_set_aside(given, r.crs).map_err(|e| format!("{path}: {e}"))? {
+                Some(aside) => Some(match ignored {
+                    Some(i) => format!("{i}; {aside}"),
+                    None => aside,
+                }),
+                None => ignored,
+            }
+        }
+        _ => ignored,
+    };
     // On the drawing grid too: a preview whose overview never lands says the grid's losses.
     r.lost.extend(ignored.clone());
     if scan {
@@ -1088,7 +1104,7 @@ fn add_path_read(
     };
     // A PDF's page, kept so the project opens the same page again.
     rl.subdataset = page.map(str::to_string);
-    rl.crs = crs.map(str::to_string);
+    rl.crs = crs.filter(|_| keep_crs).map(str::to_string);
     add_file_raster(s, &name, rl, None, reason)
 }
 
@@ -1097,6 +1113,46 @@ pub fn ascii_crs<'a>(p: &'a Value, name: &str) -> Result<Option<&'a str>, String
     if !raster::is_ascii_name(name) {
         return Ok(None);
     }
+    crs_text(p)
+}
+
+/// The explicit CRS of a raster file added by path: an ASCII grid's ([`ascii_crs`]), or a TIFF's not
+/// opened as a scan, which places one whose own system doesn't (#4500).
+pub fn given_crs<'a>(p: &'a Value, name: &str, scan: bool) -> Result<Option<&'a str>, String> {
+    if raster::is_tiff_name(name) && !scan {
+        return crs_text(p);
+    }
+    ascii_crs(p, name)
+}
+
+/// Whether a layer keeps the `"crs"` it was added with to read its file again: not a scan's, which
+/// has no coordinates, nor a TIFF's that the file's own system set aside (#4500), which would
+/// otherwise place a file put in its place later.
+fn keeps_crs(name: &str, scan: bool, read: &Raster) -> bool {
+    !scan && (!raster::is_tiff_name(name) || read.crs_given)
+}
+
+/// What a picture says of a `"crs"` given (`name` its file's): a scan has no coordinates, and a PNG,
+/// JPEG or PDF page takes none from it.
+pub(crate) fn scan_ignores_crs(p: &Value, name: &str, scan: bool) -> Option<String> {
+    if !ps(p, "crs").is_some_and(|c| !c.trim().is_empty()) {
+        return None;
+    }
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if scan {
+        Some("the \"crs\" given is ignored: a picture opened as a scan has no coordinates".to_string())
+    } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "pdf") {
+        Some(
+            "the \"crs\" given is ignored: a PNG, JPEG or PDF page is placed by a world file and .prj beside it, or by its own coordinates (a GeoPDF), not by \"crs\""
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+/// The `"crs"` parameter's text, trimmed; `None` when absent, null or blank.
+fn crs_text(p: &Value) -> Result<Option<&str>, String> {
     match p.get("crs") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.trim()).filter(|c| !c.is_empty())),
@@ -1456,6 +1512,11 @@ pub(crate) fn read_raster(path: &str, page: Option<&str>, scan: bool, scaled: bo
             }
             Err(AdmissionRefusal::NotLocalTiff) => None,
             Err(AdmissionRefusal::Header(error)) if cog::local_revision_changed(&error) => return Err(error),
+            // The in-place reader takes a file's system from its header only: one placed by the
+            // `"crs"` given (#4500) is read whole, or its overview.
+            Err(AdmissionRefusal::Header(error)) if crs.is_some() && error.contains(raster::geotiff::GIVE_CRS) => {
+                Some(AdmissionRefusal::GivenCrs)
+            }
             Err(refusal) => Some(refusal),
         }
     } else {
@@ -1553,6 +1614,7 @@ enum AdmissionRefusal {
     OverviewLimit(crate::render::rustgis_tiles::cog::raster::OverviewRefusal),
     OverviewRead(String),
     PreviewGrid(String),
+    GivenCrs,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1595,6 +1657,9 @@ impl AdmissionRefusal {
             Self::PreviewGrid(error) => {
                 NoticeText::format("its in-place preview could not be prepared ({detail})", [("detail", error.into())])
             }
+            Self::GivenCrs => NoticeText::term(
+                "the in-place reader takes the coordinate system from the TIFF header, which names none that can be placed, so it is read with the \"crs\" given instead",
+            ),
         }
     }
 }
@@ -2136,7 +2201,7 @@ pub(crate) fn add_named_bytes_read(
         return Err(JPEG2000_WEB_LIMITATION.into());
     }
     if raster::is_raster_name(&name) {
-        let crs = ascii_crs(p, &name)?;
+        let crs = given_crs(p, &name, scan)?;
         let bytes = std::sync::Arc::new(bytes);
         // A PDF's page, kept so the project reads the same page from its copy again.
         let page = pdf_page(&name, p)?;
@@ -2145,7 +2210,7 @@ pub(crate) fn add_named_bytes_read(
             None if wants_pdf_layers(&name, p, page.as_deref(), scan)? => Some(read_shared_pdf(&name, bytes.clone(), page.as_deref())?),
             drawn => drawn,
         };
-        let ignored = raster::elevation_ignores(&name, ps(p, "layer"), ps(p, "crs"));
+        let ignored = raster::elevation_ignores(&name, ps(p, "layer"), ps(p, "crs")).or_else(|| scan_ignores_crs(p, &name, scan));
         let drawn = match drawn {
             Some(DownloadRead::Layers(all)) => {
                 let title = ps(p, "name").map(str::trim).filter(|n| !n.is_empty());
@@ -2180,9 +2245,10 @@ pub(crate) fn add_named_bytes_read(
         let scaled = super::layer::scaled(p);
         rustgis_map::raster::physical_units(&mut r, scaled);
         let title = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| r.name.clone());
+        let keep_crs = keeps_crs(&name, scan, &r);
         let mut rl = RasterLayer::from_shared(r, name, bytes).with_scaled(scaled);
         rl.subdataset = page;
-        rl.crs = crs.map(str::to_string);
+        rl.crs = crs.filter(|_| keep_crs).map(str::to_string);
         return add_file_raster(s, &title, rl, zoom, None);
     }
     // An MBTiles archive: held in memory and drawn as a tile layer.
