@@ -983,7 +983,7 @@ pub(crate) fn places_as_wkt(proj4: &str, wkt: &str) -> bool {
     let (Ok(by_def), Ok(by_wkt)) = (transformer_of(proj4), transformer_of_wkt(wkt)) else { return false };
     // Where its data are: the centre of its geographic system's area of use (a datum's
     // transformations are chosen by place), else the projection's centre.
-    let area = terrio_crs::SpatialRef::from_wkt(wkt).geographic_code().and_then(|c| u16::try_from(c).ok()).and_then(area_centre);
+    let area = super::wkt::spatial_ref_of_wkt(wkt).geographic_code().and_then(|c| u16::try_from(c).ok()).and_then(area_centre);
     let centre = area.unwrap_or_else(|| by_wkt.params().map_or(Coord::new(0.0, 0.0), |p| Coord::new(p.lon_0 + p.prime_meridian, p.lat_0)));
     let mut compared = false;
     for (dx, dy) in [(0.0, 0.0), (2.0, 2.0), (-2.0, -2.0), (3.0, -1.0), (-1.0, 3.0)] {
@@ -1024,7 +1024,7 @@ pub fn transformer_of_wkt(wkt: &str) -> Result<Transformer, String> {
 
 /// [`transformer_of_wkt`]'s transformer, built.
 fn build_wkt(wkt: &str) -> Result<Transformer, String> {
-    build_sr(&terrio_crs::SpatialRef::from_wkt(wkt))
+    build_sr(&super::wkt::spatial_ref_of_wkt(wkt))
 }
 
 /// The transformer of an EPSG code, from terrio-crs's EPSG catalog, which transforms the code's
@@ -1604,7 +1604,7 @@ pub fn area_of_use(crs: Crs) -> Option<Coord> {
         Crs::Custom(_) => {
             let d = crs.custom_def()?;
             let sr = match &d.wkt {
-                Some(w) => terrio_crs::SpatialRef::from_wkt(w),
+                Some(w) => super::wkt::spatial_ref_of_wkt(w),
                 None => terrio_crs::SpatialRef::from_proj4(&format!("{} +type=crs", d.proj4)).ok()?,
             };
             sr.geographic_code().and_then(|c| u16::try_from(c).ok()).and_then(area_centre)
@@ -2652,7 +2652,7 @@ impl Transformer {
             Ok(p) => p,
             Err(e) if !sr.is_earth() => {
                 let own = sr.geographic_wkt().ok_or(e)?;
-                pair(&terrio_crs::SpatialRef::from_wkt(&own))?
+                pair(&super::wkt::spatial_ref_of_wkt(&own))?
             }
             Err(e) => return Err(e),
         };
@@ -2665,7 +2665,7 @@ impl Transformer {
         let own = (!geographic && !own_shift)
             .then(|| sr.geographic_wkt())
             .flatten()
-            .map(|g| own_geographic(sr).unwrap_or_else(|| terrio_crs::SpatialRef::from_wkt(&g)))
+            .map(|g| own_geographic(sr).unwrap_or_else(|| super::wkt::spatial_ref_of_wkt(&g)))
             .filter(|g| !g.same_as(&wgs84))
             .and_then(|g| {
                 let unproject = terrio_crs::Transformer::new(sr, &g).ok()?.with_warning_handler(record_warning);

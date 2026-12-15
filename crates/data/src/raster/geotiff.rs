@@ -826,7 +826,7 @@ fn terrio_keys(d: &CustomCrs) -> Option<(Vec<u16>, Vec<f64>, String)> {
     // A system with a shift of its own keeps it: terrio-crs writes its own keys or its declared
     // code with GeogTOWGS84GeoKey (2062), never a code it is only identified as.
     let sr = match &d.wkt {
-        Some(w) => terrio_crs::SpatialRef::from_wkt(w),
+        Some(w) => super::wkt::spatial_ref_of_wkt(w),
         None => terrio_crs::SpatialRef::from_proj4(&format!("{} +type=crs", d.proj4)).ok()?,
     };
     let tags = sr.to_geokeys().ok()?.encode().ok()?;
