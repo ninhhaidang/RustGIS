@@ -301,13 +301,13 @@ fn class_breaks(layer: &mut Layer, r: &Value, g: GeometryType, pictures: &mut Pi
     };
     infos.sort_by(|a, b| a.0.total_cmp(&b.0));
     // A class whose upper bound one before has is never drawn: what it holds is in that one.
-    // Listed again the same way (its lower bound, label and symbol), the map and its legend are
+    // Listed again the same way (its bounds, label and symbol), the map and its legend are
     // as ArcGIS's: no loss; otherwise that one is left out (#4456).
     let (mut differ, mut same) = (false, false);
     infos.dedup_by(|b, a| {
         let repeat = b.0 == a.0;
         if repeat {
-            if same_class(a.1, b.1, &["classMinValue", "label", "symbol"]) {
+            if same_class(a.1, b.1, &["classMinValue", "classMaxValue", "label", "symbol"]) {
                 same = true;
             } else {
                 differ = true;
@@ -429,8 +429,45 @@ fn class_value(v: &Value, ty: FieldType) -> Option<String> {
 
 /// Whether two classes' entries have the same `keys`: absent and `null` alike.
 fn same_class(a: &Value, b: &Value, keys: &[&str]) -> bool {
-    let of = |v: &Value, k: &str| v.get(k).filter(|v| !v.is_null()).cloned();
-    keys.iter().all(|k| of(a, k) == of(b, k))
+    keys.iter().all(|k| same_json(a.get(k).unwrap_or(&Value::Null), b.get(k).unwrap_or(&Value::Null), 0))
+}
+
+/// JSON equality with numeric spelling ignored, including inside symbols. Bound recursion
+/// even for values constructed by callers rather than read by the depth-limited JSON parser.
+fn same_json(a: &Value, b: &Value, depth: usize) -> bool {
+    if depth > 128 {
+        return false;
+    }
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => {
+            let integer = |n: &serde_json::Number| n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from));
+            match (integer(a), integer(b)) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => a.as_f64() == b.as_f64(),
+                (a_int, b_int) => {
+                    let (integer, float) = if let Some(i) = a_int {
+                        (i, b.as_f64())
+                    } else if let Some(i) = b_int {
+                        (i, a.as_f64())
+                    } else {
+                        return false;
+                    };
+                    // Compare in i128, not f64: rounding a large integer could hide a difference.
+                    float.is_some_and(|f| {
+                        f.is_finite()
+                            && f.fract() == 0.0
+                            && (-18446744073709551616.0..18446744073709551616.0).contains(&f)
+                            && f as i128 == integer
+                    })
+                }
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b, depth + 1)),
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same_json(a, b, depth + 1)))
+        }
+        _ => a == b,
+    }
 }
 
 /// A legend label (`key`), when there is one, as one typed by hand is kept (one line, at most
@@ -1509,6 +1546,74 @@ mod tests {
                 ("classes with the upper bound of one before, left out", ""),
                 "{again}"
             );
+        }
+    }
+
+    #[test]
+    fn distinct_large_class_bounds_remain_a_loss() {
+        use rustgis_data::Value as V;
+        let symbol = json!({"type": "esriSFS", "style": "esriSFSSolid", "color": [255, 0, 0, 255]});
+        let entry = |max: u64| json!({"classMinValue": 0, "classMaxValue": max, "label": "Low", "symbol": symbol});
+        let info = json!({"renderer": {"type": "classBreaks", "field": "CODE", "minValue": 0,
+            "classBreakInfos": [entry(9007199254740992), entry(9007199254740993)]}});
+        let (_, notes) = styled_rows(with_rows(GeometryType::Polygon, FieldType::Integer, &[("A", V::Int(9))]), info);
+        assert_eq!(notes.losses(), "classes with the upper bound of one before, left out");
+        assert_eq!(notes.as_arcgis(), "");
+    }
+
+    #[test]
+    fn numeric_class_equality_is_exact_and_structural() {
+        for (a, b) in [
+            (json!(0), json!(-0.0)),
+            (json!(-9), json!(-9.0)),
+            (json!(9007199254740992u64), json!(9007199254740992.0)),
+            (json!(i64::MIN), json!(-9223372036854775808.0)),
+            (json!(18446744073709549568u64), json!(18446744073709549568.0)),
+            (json!({"a": [9, {"b": 0}]}), json!({"a": [9.0, {"b": -0.0}]})),
+        ] {
+            assert!(same_json(&a, &b, 0), "{a} != {b}");
+            assert!(same_json(&b, &a, 0), "{b} != {a}");
+        }
+        for (a, b) in [
+            (json!(9007199254740993u64), json!(9007199254740992.0)),
+            (json!(u64::MAX), json!(18446744073709551616.0)),
+            (json!(i64::MAX), json!(9223372036854775808.0)),
+            (json!(-9), json!(-9.5)),
+            (json!(9), json!("9")),
+            (json!([0, 1]), json!([1.0, 0.0])),
+            (json!({"a": null}), json!({})),
+            (json!([0]), json!([0.0, 1])),
+        ] {
+            assert!(!same_json(&a, &b, 0), "{a} == {b}");
+            assert!(!same_json(&b, &a, 0), "{b} == {a}");
+        }
+    }
+
+    #[test]
+    fn repeated_classes_ignore_only_numeric_representation() {
+        use rustgis_data::Value as V;
+        for (integer, decimal) in [(json!(0), json!(0.0)), (json!(9.0), json!(9))] {
+            for kind in ["uniqueValue", "classBreaks"] {
+                let symbol = |number: Value| {
+                    json!({"type": "esriSFS", "style": "esriSFSSolid",
+                    "color": [255, 0, 0, 255], "outline": {"type": "esriSLS", "width": number}})
+                };
+                let entry = |number: Value| {
+                    json!({"value": "A", "label": "Low", "symbol": symbol(number.clone()),
+                    "classMinValue": number, "classMaxValue": if number.is_f64() { json!(10.0) } else { json!(10) }})
+                };
+                let key = if kind == "uniqueValue" { "uniqueValueInfos" } else { "classBreakInfos" };
+                let info = json!({"renderer": {"type": kind, "field1": "NAME", "field": "CODE",
+                    "minValue": integer, key: [entry(integer.clone()), entry(decimal.clone())]}});
+                let (_, notes) = styled_rows(with_rows(GeometryType::Polygon, FieldType::Integer, &[("A", V::Int(9))]), info);
+                assert_eq!(notes.losses(), "", "{kind}: {}", notes.text());
+                let expected = if kind == "uniqueValue" {
+                    "values listed again the same way, drawn once, as ArcGIS draws them"
+                } else {
+                    "classes listed again the same way, drawn once, as ArcGIS draws them"
+                };
+                assert_eq!(notes.as_arcgis(), expected, "{kind}");
+            }
         }
     }
 
