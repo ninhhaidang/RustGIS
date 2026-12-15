@@ -104,6 +104,11 @@ error_codes! {
         "The operating system reported that an allocation could not be satisfied.",
         "Close other programs or work on a smaller part of the data, for example by filtering or clipping first.",
     ),
+    SourceAccessDenied => (
+        "error.source-access-denied",
+        "A database source requires a login or refused the supplied login.",
+        "Check the connection credentials and whether the account is authorized to log in to this database. Reconnect with an authorized account.",
+    ),
     MissingParameter => (
         "error.missing-parameter",
         "A required command parameter was not supplied.",

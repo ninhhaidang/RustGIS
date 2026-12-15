@@ -37,6 +37,12 @@ A requested file, folder or program could not be found.
 
 **What to do:** Check the path and whether the file was moved or removed. Restore it or choose an existing path.
 
+### `error.source-access-denied` { #error.source-access-denied }
+
+A database source requires a login or refused the supplied login.
+
+**What to do:** Check the connection credentials and whether the account is authorized to log in to this database. Reconnect with an authorized account.
+
 ### `error.permission-denied` { #error.permission-denied }
 
 The operating system refused access to a file or folder.

@@ -95,7 +95,7 @@ pub(super) fn tables_and_geodatabase(
                     }
                     super::request_password(s, c);
                 }
-                Err(format!("{}: {error}", database.short()))
+                Err(error.with_context(database.short()))
             }
         }
     }

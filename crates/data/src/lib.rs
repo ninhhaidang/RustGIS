@@ -112,7 +112,7 @@ pub enum DataError {
     Io(#[source] std::io::Error),
     #[error("{0}")]
     Format(String),
-    /// The server refused the login: no password, or a wrong one.
+    /// The database requires a login or refused it (credentials or account authorization).
     #[error("{0}")]
     Login(String),
     #[error("unsupported file type: {0}")]
@@ -134,6 +134,7 @@ impl DataError {
     pub fn code(&self) -> Option<error::ErrorCode> {
         match self {
             Self::Io(error) => error::ErrorCode::of_io(error),
+            Self::Login(_) => Some(error::ErrorCode::SourceAccessDenied),
             _ => None,
         }
     }
@@ -304,6 +305,8 @@ mod secret_redaction_tests {
         let e = DataError::Login("server echoed sentinel twice sentinel".into()).redact_secret("sentinel");
         assert!(matches!(e, DataError::Login(_)));
         assert_eq!(e.to_string(), "server echoed ******** twice ********");
+        assert_eq!(e.code(), Some(error::ErrorCode::SourceAccessDenied));
+        assert_eq!(e.with_context("database"), "[error.source-access-denied] database: server echoed ******** twice ********");
         let e = DataError::Format("sentinel".into()).redact_secret("sentinel");
         assert!(matches!(e, DataError::Format(_)));
         assert_eq!(DataError::Login("unchanged".into()).redact_secret("").to_string(), "unchanged");
