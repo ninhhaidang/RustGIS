@@ -2492,7 +2492,7 @@ fn check_glr_report(job: &Job, report: &str) {
     }
     assert_eq!(
         r.messages,
-        ["glr report: the report holds 2 tables of different widths, each read under its own header: 'glr report', 'glr report term'"]
+        ["glr report: the report holds 2 tables of different widths, 2 read under their own headers: 'glr report', 'glr report term'"]
     );
     let Output::Layers(layers) = r.output else { panic!("expected tables") };
     let [OutputLayer::Table(model), OutputLayer::Table(terms)] = layers.as_slice() else { panic!("{layers:?}") };
@@ -2654,7 +2654,8 @@ fn the_passes_over_a_staged_csv_stop_for_cancel() {
 }
 
 /// A report whose tables each hold a non-finite number gives one notice for the output with the
-/// count of all of them; a table that can't be read is left out of the note, which says why.
+/// count of all of them; a table that can't be read is left out of the note and its emptied count,
+/// and says why.
 #[test]
 fn a_split_report_says_its_emptied_values_once_and_lists_only_tables_read() {
     let job = Job {
@@ -2672,8 +2673,10 @@ fn a_split_report_says_its_emptied_values_once_and_lists_only_tables_read() {
     let [loss] = r.losses.as_slice() else { panic!("{:?}", r.losses) };
     assert_eq!(loss.code, LossCode::DroppedValue);
     assert_eq!(loss.text, "Out: 3 values the tool wrote as NaN or infinite in a column of numbers, read as empty");
-    assert_eq!(r.messages, ["Out: the report holds 2 tables of different widths, each read under its own header: 'Out', 'Out term'"]);
-    // Cancelled while its second table is read, the first is kept and the note lists it alone.
+    assert_eq!(r.messages, ["Out: the report holds 2 tables of different widths, 2 read under their own headers: 'Out', 'Out term'"]);
+    // Cancelled while its second table is read, the first is kept and the note lists it alone;
+    // the DroppedValue notice counts only the first table's emptied value even when cancellation
+    // hits inside `load` after the second table's non-finite values were emptied.
     struct CancelAfter(std::sync::atomic::AtomicUsize);
     impl rustgis_data::progress::Probe for CancelAfter {
         fn cancelled(&self) -> bool {
@@ -2689,14 +2692,28 @@ fn a_split_report_says_its_emptied_values_once_and_lists_only_tables_read() {
             let _probe = rustgis_data::progress::install(Some(std::sync::Arc::new(CancelAfter(asked.into()))));
             let r = finish(&job, &mut [("out.csv".into(), report.as_bytes().to_vec())], &[], None);
             let Output::Layers(layers) = r.output else { panic!("expected tables") };
-            (layers.len(), r.messages)
+            (layers.len(), r.messages, r.losses)
         })
         .collect();
-    let one = said.iter().find(|(n, _)| *n == 1).unwrap_or_else(|| panic!("{said:?}"));
-    assert!(one.1.iter().any(|m| m.starts_with("Out term:") && m.contains("cancel")), "{:?}", one.1);
-    assert!(
-        one.1.contains(&"Out: the report holds 2 tables of different widths, each read under its own header: 'Out'".to_string()),
-        "{:?}",
-        one.1
-    );
+    let ones: Vec<_> = said.iter().filter(|(n, _, _)| *n == 1).collect();
+    // `non_finite_cells_emptied` checks Cancel twice (count pass, rewrite pass); more than two
+    // `n == 1` entries (with a full `n == 2` run after) means later entries cancelled inside `load`
+    // after the second table's emptying had already returned.
+    assert!(ones.len() > 2, "{said:?}");
+    assert!(said.iter().any(|(n, _, _)| *n == 2), "{said:?}");
+    for (n, _, losses) in &said {
+        if *n == 0 {
+            assert!(losses.is_empty(), "{losses:?}");
+        }
+    }
+    for (_, messages, losses) in ones {
+        assert!(messages.iter().any(|m| m.starts_with("Out term:") && m.contains("cancel")), "{messages:?}");
+        assert!(
+            messages.contains(&"Out: the report holds 2 tables of different widths, 1 read under its own header: 'Out'".to_string()),
+            "{messages:?}"
+        );
+        let [loss] = losses.as_slice() else { panic!("{losses:?}") };
+        assert_eq!(loss.code, LossCode::DroppedValue);
+        assert_eq!(loss.text, "Out: 1 value the tool wrote as NaN or infinite in a column of numbers, read as empty");
+    }
 }

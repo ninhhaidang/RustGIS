@@ -2036,12 +2036,18 @@ fn block_name(output: &str, bytes: &[u8], block: &std::ops::Range<usize>, taken:
 /// read says why).
 fn blocks_note(output: &str, tables: usize, read: &[String]) -> String {
     let names: Vec<String> = read.iter().map(|n| format!("'{n}'")).collect();
-    format!("{output}: the report holds {tables} tables of different widths, each read under its own header: {}", names.join(", "))
+    format!(
+        "{output}: the report holds {tables} tables of different widths, {} read under {}: {}",
+        read.len(),
+        if read.len() == 1 { "its own header" } else { "their own headers" },
+        names.join(", ")
+    )
 }
 
 /// [`load`], for a staged `.csv` output (or one table of it) first with its cells that aren't a
 /// finite number emptied in numeric columns ([`non_finite_cells_emptied`]), counted in `emptied`
-/// for the output's one notice ([`emptied_note`]). Any other output is read as it is.
+/// only when [`load`] reads the table, for the output's one notice ([`emptied_note`]). Any other
+/// output is read as it is.
 #[expect(clippy::too_many_arguments, reason = "load's arguments, and the count for the output's one notice")]
 fn load_csv_part(
     file_name: &str,
@@ -2054,16 +2060,20 @@ fn load_csv_part(
     emptied: &mut usize,
 ) -> Option<OutputLayer> {
     let csv = Path::new(file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"));
-    if csv {
+    let part_emptied = if csv {
         match non_finite_cells_emptied(bytes) {
-            Ok(n) => *emptied += n,
+            Ok(n) => n,
             Err(e) => {
                 messages.push(format!("{layer_name}: {e}"));
                 return None;
             }
         }
-    }
-    load(file_name, bytes, layer_name, job, dir, messages, losses)
+    } else {
+        0
+    };
+    let layer = load(file_name, bytes, layer_name, job, dir, messages, losses)?;
+    *emptied += part_emptied;
+    Some(layer)
 }
 
 /// The one notice for an output's cells read as empty ([`load_csv_part`]), all its tables
