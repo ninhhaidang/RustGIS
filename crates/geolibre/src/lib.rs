@@ -249,14 +249,14 @@ fn field_kind(name: &str) -> Option<ParamKind> {
     }
 }
 
-/// What the runner's guess makes of a parameter it has no type for, corrected (#4063, #4244).
+/// What the runner's guess makes of a parameter it has no type for, corrected (#4063, #4244, #4499).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Misread {
     /// A choice of these values, guessed an output file.
     Choice(&'static [&'static str]),
     /// A checkbox, guessed an input raster or an output file.
     Bool,
-    /// A number, guessed an output file.
+    /// A number, guessed an input raster or an output file.
     Number,
     /// One raster layer, guessed text or an output file.
     Raster,
@@ -265,10 +265,11 @@ enum Misread {
 /// The runner guesses the type of a parameter its tool doesn't declare from the name and
 /// description (whitebox-wasm's `infer_param_schema`), and gets these wrong. In 1.8.1's manifests
 /// (#4063), `output_mode` is an output file, `maintain_dimensions` an input raster (its description
-/// says "raster") and `composite` text. In 1.8.3's (#4244), the parameters below are output files:
-/// most are named `destination`, `out_…` or `output_…`. Each is corrected only while the manifest
-/// still gives that guess (`role` and `data` are its `io_role` and `data_kind`), so a runner that
-/// declares another type wins.
+/// says "raster") and `composite` text. In 1.8.3's (#4244, #4499), the parameters below are
+/// guessed as output files (most named `destination`, `out_…` or `output_…`) or input rasters
+/// (`cell_size`, `greytones`). Each is corrected only while the manifest still gives that guess
+/// (`role` and `data` are its `io_role` and `data_kind`), so a runner that declares another type
+/// wins.
 fn misread(id: &str, name: &str, role: Option<&str>, data: Option<&str>) -> Option<Misread> {
     match (id, name, role, data) {
         ("panchromatic_sharpening", "output_mode", Some("output"), _) => Some(Misread::Choice(&["packed", "bands"])),
@@ -288,6 +289,24 @@ fn misread(id: &str, name: &str, role: Option<&str>, data: Option<&str>) -> Opti
         ("split_lidar", "min_pts", Some("output"), _) => Some(Misread::Number),
         // A legacy flag the tool no longer acts on, offered so no file path is passed for it.
         ("lidar_kappa", "output_class_accuracy", Some("output"), _) => Some(Misread::Bool),
+        // Input-role raster guesses in 1.8.3's manifests that are numbers (#4499).
+        (
+            "ordinary_kriging"
+            | "simple_kriging"
+            | "universal_kriging"
+            | "local_kriging"
+            | "spacetime_kriging"
+            | "getis_ord_gi_star_raster"
+            | "local_morans_i_lisa_raster"
+            | "geographically_weighted_regression_raster"
+            | "inhomogeneous_intensity_raster"
+            | "spatial_error_regression_raster"
+            | "spatial_lag_regression_raster",
+            "cell_size",
+            Some("input"),
+            Some("raster"),
+        )
+        | ("piecewise_contrast_stretch", "greytones", Some("input"), Some("raster")) => Some(Misread::Number),
         _ => None,
     }
 }

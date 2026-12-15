@@ -497,6 +497,121 @@ fn output_named_parameters_get_their_types() {
     assert_eq!(prepare_with(&spec, &meta, &f, &json!({"output_mode": "nodes"})).unwrap().argv("/work"), ["--output=/work/output.tif"]);
 }
 
+/// Numeric parameters guessed as input rasters in 1.8.3's manifests become optional numbers, and
+/// only while the manifest still gives that guess (#4499).
+#[test]
+fn input_raster_guessed_numbers_get_their_types() {
+    let f = Fixture::new();
+    let guessed_raster = |name: &str| {
+        json!({
+            "name": name,
+            "io_role": "input",
+            "data_kind": "raster",
+            "required": false,
+            "schema": {"kind": "input", "dataset": {"kind": "raster"}}
+        })
+    };
+    let field_of = |m: &Value, name: &str| spec_of(m).unwrap().0.params.iter().find(|p| p.name == name);
+
+    // All 11 tools whose `cell_size` is guessed as an input raster in 1.8.3.
+    let cell_size_tools = [
+        "ordinary_kriging",
+        "simple_kriging",
+        "universal_kriging",
+        "local_kriging",
+        "spacetime_kriging",
+        "getis_ord_gi_star_raster",
+        "local_morans_i_lisa_raster",
+        "geographically_weighted_regression_raster",
+        "inhomogeneous_intensity_raster",
+        "spatial_error_regression_raster",
+        "spatial_lag_regression_raster",
+    ];
+    for id in cell_size_tools {
+        let manifest = json!({
+            "id": id,
+            "display_name": label_of(id),
+            "category": "Raster",
+            "params": [
+                {"name": "input", "io_role": "input", "data_kind": "vector", "required": true, "schema": {"kind": "input"}},
+                {"name": "base_raster", "io_role": "input", "data_kind": "raster", "required": false, "schema": {"kind": "input"}},
+                guessed_raster("cell_size"),
+                {"name": "output", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}}
+            ]
+        });
+        let field = field_of(&manifest, "cell_size").unwrap();
+        assert_eq!((field.kind, field.required), (ParamKind::Number, false), "{id}");
+        let (spec, meta) = spec_of(&manifest).unwrap();
+        // Both JSON numbers and form text reach the runner as `--cell_size=1000`, with no `base_raster`.
+        for value in [json!(1000), json!("1000"), json!(" 1000 ")] {
+            let params = rustgis_analysis::resolve_params(&spec, &json!({"input": "pts", "cell_size": value})).unwrap();
+            let job = prepare_with(&spec, &meta, &f, &params).unwrap();
+            let argv = job.argv("/work");
+            assert!(argv.contains(&"--cell_size=1000".to_string()), "{id} {value}: {argv:?}");
+            assert_eq!(job.files.len(), 1, "{id}: only the vector input is staged");
+        }
+    }
+
+    // `piecewise_contrast_stretch`'s `greytones` is also guessed as an input raster.
+    let stretch = json!({
+        "id": "piecewise_contrast_stretch",
+        "display_name": "Piecewise Contrast Stretch",
+        "category": "Raster",
+        "params": [
+            {"name": "input", "io_role": "input", "data_kind": "raster", "required": true, "schema": {"kind": "input"}},
+            guessed_raster("greytones"),
+            {"name": "output", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}}
+        ]
+    });
+    let field = field_of(&stretch, "greytones").unwrap();
+    assert_eq!((field.kind, field.required), (ParamKind::Number, false));
+    let (spec, meta) = spec_of(&stretch).unwrap();
+    for value in [json!(256), json!("256"), json!(" 256 ")] {
+        let params = rustgis_analysis::resolve_params(&spec, &json!({"input": "dem", "greytones": value})).unwrap();
+        let job = prepare_with(&spec, &meta, &f, &params).unwrap();
+        let argv = job.argv("/work");
+        assert!(argv.contains(&"--greytones=256".to_string()), "{value}: {argv:?}");
+        assert_eq!(job.files.len(), 1, "only the raster input is staged");
+    }
+
+    // Guard: a manifest already declaring `cell_size` or `greytones` as a number is unaffected,
+    // and one declaring another type (such as string) keeps that type rather than being overridden.
+    let declared_number = json!({
+        "id": "ordinary_kriging",
+        "display_name": "Ordinary Kriging",
+        "category": "Raster",
+        "params": [
+            {"name": "input", "io_role": "input", "data_kind": "vector", "required": true, "schema": {"kind": "input"}},
+            {"name": "cell_size", "data_kind": "number", "required": false, "schema": {"kind": "number"}},
+            {"name": "output", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}}
+        ]
+    });
+    assert!(misread("ordinary_kriging", "cell_size", Some("input"), Some("number")).is_none());
+    let (spec, meta) = spec_of(&declared_number).unwrap();
+    assert_eq!(spec.params.iter().find(|p| p.name == "cell_size").map(|p| (p.kind, p.required)), Some((ParamKind::Number, false)));
+    let job = prepare_with(&spec, &meta, &f, &json!({"input": "pts", "cell_size": 1000})).unwrap();
+    assert!(job.argv("/work").contains(&"--cell_size=1000".to_string()));
+
+    let mut declared_string = declared_number;
+    declared_string["params"][1] = json!({"name": "cell_size", "data_kind": "string", "required": false, "schema": {"kind": "string"}});
+    assert_eq!(field_of(&declared_string, "cell_size").map(|p| p.kind), Some(ParamKind::Text));
+
+    let mut stretch_declared = stretch.clone();
+    stretch_declared["params"][1] = json!({"name": "greytones", "data_kind": "number", "required": false, "schema": {"kind": "number"}});
+    assert!(misread("piecewise_contrast_stretch", "greytones", Some("input"), Some("number")).is_none());
+    assert_eq!(field_of(&stretch_declared, "greytones").map(|p| p.kind), Some(ParamKind::Number));
+    stretch_declared["params"][1] = json!({"name": "greytones", "data_kind": "string", "required": false, "schema": {"kind": "string"}});
+    assert_eq!(field_of(&stretch_declared, "greytones").map(|p| p.kind), Some(ParamKind::Text));
+
+    // Another tool's input-raster parameter of these names keeps the runner's reading.
+    let other = json!({
+        "id": "other_tool",
+        "params": [guessed_raster("cell_size"), guessed_raster("greytones")]
+    });
+    assert_eq!(field_of(&other, "cell_size").map(|p| p.kind), Some(ParamKind::RasterLayer));
+    assert_eq!(field_of(&other, "greytones").map(|p| p.kind), Some(ParamKind::RasterLayer));
+}
+
 #[test]
 fn composite_bands_runner_preserves_selected_band_order() {
     let Some(mut f) = setup() else { return };
