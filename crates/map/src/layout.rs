@@ -973,6 +973,9 @@ impl Layout {
                             *shape = FrameShape::Rectangle;
                         }
                     }
+                    if let FrameShape::Layer { buffer, .. } = shape {
+                        *buffer = finite_or(*buffer, 0.0).clamp(-MAX_FRAME_SHAPE_BUFFER, MAX_FRAME_SHAPE_BUFFER);
+                    }
                     // A file with `grids` alone (only a hand-edited one): its first is `grid`, so
                     // what is required of several is required of two.
                     if grid.is_none() && !grids.is_empty() {

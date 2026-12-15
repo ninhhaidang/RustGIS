@@ -4,17 +4,27 @@ use super::*;
 
 /// A map frame's `shape` as `p` gives it: a rectangle (none given), circle, ellipse, a polygon or
 /// lasso of `points` in the frame's unit square, or the polygons of a layer of the frame's map
-/// that a `where` picks (#3457), an object `{"layer", "where"?}`.
-pub(in crate::cmd::layout) fn frame_shape(p: &Value) -> Result<FrameShape, String> {
+/// that a `where` picks (#3457), grown by a `buffer` of millimetres on the page (shrunk when it is
+/// negative), an object `{"layer", "where"?, "buffer"?}`.
+pub(crate) fn frame_shape(p: &Value) -> Result<FrameShape, String> {
     if let Some(o) = p.get("shape").and_then(Value::as_object) {
         let layer = o.get("layer").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty());
-        let layer = layer.ok_or("shape is {\"layer\": name, \"where\"?: filter} when it is an object, and this one names no layer")?;
+        let layer = layer
+            .ok_or("shape is {\"layer\": name, \"where\"?: filter, \"buffer\"?: mm} when it is an object, and this one names no layer")?;
         let filter = match o.get("where") {
             None | Some(Value::Null) => None,
             Some(Value::String(w)) => Some(w.trim()).filter(|w| !w.is_empty()).map(str::to_string),
             Some(_) => return Err("a frame shape's where is a filter's text".into()),
         };
-        return Ok(FrameShape::Layer { layer: layer.to_string(), filter });
+        let most = rustgis_map::layout::MAX_FRAME_SHAPE_BUFFER;
+        let buffer = match o.get("buffer") {
+            None | Some(Value::Null) => 0.0,
+            Some(b) => b
+                .as_f64()
+                .filter(|b| b.abs() <= most)
+                .ok_or_else(|| format!("a frame shape's buffer is millimetres on the page, from -{most} (inward) to {most} (outward)"))?,
+        };
+        return Ok(FrameShape::Layer { layer: layer.to_string(), filter, buffer });
     }
     Ok(match given_name(p, "shape", "rectangle, circle, ellipse, polygon or lasso, or {\"layer\": name}")?.unwrap_or("rectangle") {
         "rectangle" => FrameShape::Rectangle,
@@ -52,7 +62,7 @@ pub(in crate::cmd::layout) fn frame_shape(p: &Value) -> Result<FrameShape, Strin
 /// (`Outline::of`) for the draws that follow, which read it again only after the layer is edited.
 pub(in crate::cmd::layout) fn say_frame_shape(s: &mut Session, li: usize, id: u32) {
     let Some(e) = s.project.layouts.get(li).and_then(|l| l.element(id)) else { return };
-    let ElementKind::MapFrame { map, shape: FrameShape::Layer { layer, filter }, .. } = &e.kind else { return };
+    let ElementKind::MapFrame { map, shape: FrameShape::Layer { layer, filter, .. }, .. } = &e.kind else { return };
     let Some(m) = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)) else { return };
     let name = if e.name.trim().is_empty() { "Map Frame" } else { e.name.as_str() };
     let said = if m.projection.is_globe() {

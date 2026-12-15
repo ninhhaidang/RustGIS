@@ -393,13 +393,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   is worked out each time the frame is drawn, so it follows a pan, a zoom, a new scale or bearing
   and edits to the layer; holes are kept, and polygons that overlap are joined into one map,
   though the border runs along each polygon's own edge. Polygons that reach past the frame are
-  cut to its box, and no border is drawn along the box there. Outside it
+  cut to its box, and no border is drawn along the box there. A **Buffer** in millimetres on the
+  page (`"buffer": 2` in the shape, from -100 to 100) widens the outline by that much all round,
+  with round corners, or narrows it when it is negative, so the margin is the same at any scale;
+  where the frame's box cuts the polygons, the cut stays at the box. With a buffer, polygons that
+  overlap are joined first, so the border runs round them as one; detail finer than 0.1 mm on the
+  page is left out, and gaps and holes up to 0.3 mm wide (twice the buffer, for an outward
+  one under 0.15 mm) are closed, so the hairline gaps thinning
+  leaves between neighbours don't open when they are narrowed (wider ones, which polygons reaching
+  far past the frame can leave, do). Outside it
   the page and the elements under the frame show through, and the frame's border runs along it.
   The outline is thinned as a block diagram's cut is: rings narrower than its spacing are left
   out, which is said when the shape is set, and it stops at 85.05° north and south. The frame's box
   stays a rectangle for moving and aligning. A frame whose map has no polygon layer of that name
   (or more than one), whose layer is read in place, whose filter doesn't read or picks no
-  polygon, whose polygons lie wholly outside it or can't all be placed, or that is on a globe, is
+  polygon, whose polygons lie wholly outside it or can't all be placed, whose inward buffer leaves
+  nothing of them in the frame, whose buffer is too much to work out (a wide one round
+  thousands of corners, of many separate polygons or a detailed outline, or any round thousands of
+  polygons that overlap: use a smaller buffer, or a filter that takes fewer), or that is on a globe, is
   drawn as its rectangle, and that is said
   ([`changed.frame-shape`](loss-codes.md#changed.frame-shape)). Removing the layer says which
   layout elements named it, as it does for tables and charts, and renaming it renames it in the

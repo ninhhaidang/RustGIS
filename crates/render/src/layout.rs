@@ -887,7 +887,7 @@ fn draw_page(
                 let view = View { width: fw, height: fh, pixels_per_point: fppp, camera: cam, sky: false };
                 // A frame shaped by a layer's polygons is cut to them as they lie on it (#3457);
                 // when they can't shape it, it is drawn as its rectangle, and that is said.
-                let rings = layer_rings(map, &view, shape)
+                let rings = layer_rings(map, &view, shape, (e.w, e.h))
                     .and_then(|placed| placed.map_err(|why| crate::approximations::frame_shape_unmet(&why)).ok());
                 let outline = match (&rings, shape) {
                     (Some(rings), _) => Drawn::Rings(rings),

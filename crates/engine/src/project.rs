@@ -171,6 +171,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-map-graticule",
     "layout-extent-fill",
     "layout-frame-layer-shape",
+    "layout-frame-shape-buffer",
     "layout-legend-order",
     "layout-legend-column-breaks",
     "layout-legend-one-row",

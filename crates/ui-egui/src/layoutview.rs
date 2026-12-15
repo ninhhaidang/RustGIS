@@ -1017,7 +1017,7 @@ fn save_fields(app: &mut RustGisApp, keys: Vec<format::DraftKey>) {
         let shape_layer = match field {
             Field::Own(format::SHAPE_FILTER) => {
                 app.session.project.layouts.get(*l).and_then(|x| x.element(*id)).and_then(|e| match &e.kind {
-                    ElementKind::MapFrame { shape: FrameShape::Layer { layer, .. }, .. } => Some(layer.clone()),
+                    ElementKind::MapFrame { shape: FrameShape::Layer { layer, buffer, .. }, .. } => Some((layer.clone(), *buffer)),
                     _ => None,
                 })
             }
@@ -1025,7 +1025,7 @@ fn save_fields(app: &mut RustGisApp, keys: Vec<format::DraftKey>) {
         };
         if let Some(text) = format::send(app, &key, &current, text) {
             let mut p = match shape_layer {
-                Some(layer) => json!({"shape": {"layer": layer, "where": text}}),
+                Some((layer, buffer)) => json!({"shape": {"layer": layer, "where": text, "buffer": buffer}}),
                 None => format::field_change(&key.2, &current, text),
             };
             p["layout"] = json!(key.0);

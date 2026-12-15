@@ -25,13 +25,19 @@ pub enum FrameShape {
     /// takes one) that `filter` picks among the rows its definition query keeps (all of them
     /// without one), as the frame draws them at its centre, scale and bearing (#3457): worked out
     /// each time the frame is drawn, so it follows the map and the layer. The frame's box stays
-    /// its rectangle.
+    /// its rectangle. `buffer` widens the polygons by that many millimetres on the page, or narrows
+    /// them when it is negative, so the margin is the same at any scale; left out when it is none.
     Layer {
         layer: String,
         #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
         filter: Option<String>,
+        #[serde(default, skip_serializing_if = "super::is_zero")]
+        buffer: f64,
     },
 }
+
+/// The widest a buffer round a frame's polygons can be, outward or inward: millimetres on the page.
+pub const MAX_FRAME_SHAPE_BUFFER: f64 = 100.0;
 
 impl FrameShape {
     /// The outline as points in the frame's unit square: for a shape taken from a layer, the

@@ -41,7 +41,7 @@ mod frame;
 #[cfg(test)]
 pub(crate) use frame::scale_box_auto;
 use frame::*;
-pub(crate) use frame::{frame_zoom_layers, frame_zoom_map, frame_zoom_target};
+pub(crate) use frame::{frame_shape, frame_zoom_layers, frame_zoom_map, frame_zoom_target};
 #[cfg(test)]
 pub(crate) use text::text_fit_losses;
 mod inputs;
@@ -209,7 +209,7 @@ pub fn commands() -> Vec<C> {
             r##"{"layout"?, "page"?: page id (including "slide-16x9"|"slide-4x3", landscape only when named; saved pages keep dimensions, so an orientation-only edit can turn any page), "orientation"?: "landscape"|"portrait", "width"?: mm, "height"?: mm, "decimal"?: "."|"," (the decimal mark of the numbers its surrounds print), "date"?: "yyyy-mm-dd"|"dd/mm/yyyy" (how its texts' {date} reads; left out: as it was), "color"?: "#RRGGBB" (the page's colour, painted under every element in the view and every export; opaque only; null or #FFFFFF: white, the default; left out: as it was)}"##,
         ),
         C::new("layout.addFrame", "Map Frame", "Publish › Map Frames", add_frame).inputs(add_frame_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layout"?, "shape"?: "rectangle"|"circle"|"ellipse"|"polygon"|"lasso"|{"layer": polygon layer of its map, "where"?: filter} (the layer's polygons that the filter picks among those its definition query keeps, as the frame draws them: cut to them, its border along them, the page showing outside them; drawn as its rectangle, and said, when they can't shape it), "points"?: [[u, v], …] (polygon/lasso, 0..1 across the frame), "map"?: name, "mapGraticule"?: bool (default true; false leaves the map's own graticule out of the frame, the map view keeping it), "x"?, "y"?, "w"?, "h"?: mm}"#,
+            r#"{"layout"?, "shape"?: "rectangle"|"circle"|"ellipse"|"polygon"|"lasso"|{"layer": polygon layer of its map, "where"?: filter, "buffer"?: mm, -100 to 100} (the layer's polygons that the filter picks among those its definition query keeps, as the frame draws them, grown by the buffer on the page or shrunk when it is negative: cut to them, its border along them, the page showing outside them; drawn as its rectangle, and said, when they can't shape it), "points"?: [[u, v], …] (polygon/lasso, 0..1 across the frame), "map"?: name, "mapGraticule"?: bool (default true; false leaves the map's own graticule out of the frame, the map view keeping it), "x"?, "y"?, "w"?, "h"?: mm}"#,
         ),
         C::new("layout.addElement", "Add Element", "Publish › Map Surrounds", add_element).inputs(element_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
             concat!(
@@ -422,7 +422,7 @@ pub fn commands() -> Vec<C> {
                 r##""extentIndicator"?: {"of"?: frame id, "color"?, "width"?: points (1/96 inch), "fill"?: "#RRGGBB"|"#RRGGBBAA"|null, "remove"?: bool} | false (map frame: restyles one of its extent indicators, or removes it with "remove": true; "of" is the id of the frame that indicator outlines and may be omitted when there is only one; false removes them all), "##,
                 r##""extentNumbers"?: bool (map frame: numbers its extent indicators 1, 2, 3… in their order, each in its outline's colour at the outline's centre; none where that centre is off the frame or behind a globe's horizon, for an outline in a clear colour, or for a frame with no outline, one showing the whole globe; refused for other elements), "##,
                 r##""mapGraticule"?: bool (map frame: false leaves its map's own graticule out, the map view keeping it; true draws it where the map has it on; refused for other elements), "##,
-                r##""shape"?: "rectangle"|"circle"|"ellipse"|"polygon"|"lasso"|{"layer", "where"?} (map frame: as layout.addFrame takes it), "points"?: [[u, v], …] (map frame: a polygon or lasso shape's corners, 0..1 across the frame, given with its "shape"), "border"?: {"color"?: "#RRGGBB"|"#RRGGBBAA", "width"?: points (1/96 inch), 0 to 20, 0 for none} | null (map frame: the outline along its shape, default #303030 and 0.8, the keys not given keeping theirs; null gives the default back; refused for other elements), "##,
+                r##""shape"?: "rectangle"|"circle"|"ellipse"|"polygon"|"lasso"|{"layer", "where"?, "buffer"?} (map frame: as layout.addFrame takes it), "points"?: [[u, v], …] (map frame: a polygon or lasso shape's corners, 0..1 across the frame, given with its "shape"), "border"?: {"color"?: "#RRGGBB"|"#RRGGBBAA", "width"?: points (1/96 inch), 0 to 20, 0 for none} | null (map frame: the outline along its shape, default #303030 and 0.8, the keys not given keeping theirs; null gives the default back; refused for other elements), "##,
                 r##""section"?: {"name": the section line it changes, "newName"?, "direction"?, "at"?, "color"?, "width"?, "dash"? ([] or null for solid), as in layout.addElement, the keys not given keeping theirs, "remove"?: true to remove it} (map frame; refused for other elements), "##,
                 r##""layer"?: name|id (colorbar: "" for the top visible raster with a colour scale, not drawn by classes), "##,
                 r##""field"?, "##,

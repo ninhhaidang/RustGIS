@@ -12,7 +12,7 @@ fn shape_of(s: &Session, id: u32) -> FrameShape {
 }
 
 fn layer_shape(layer: &str, filter: Option<&str>) -> FrameShape {
-    FrameShape::Layer { layer: layer.into(), filter: filter.map(str::to_string) }
+    FrameShape::Layer { layer: layer.into(), filter: filter.map(str::to_string), buffer: 0.0 }
 }
 
 /// The world sample with a blank layout.
@@ -47,6 +47,27 @@ fn a_frame_takes_its_shape_from_a_layer_by_script() {
     let text = s.run("layout.addElement", &json!({"kind": "text"})).unwrap()["element"].as_u64().unwrap();
     let refused = s.run("layout.update", &json!({"element": text, "shape": {"layer": "Countries"}})).unwrap_err();
     assert!(refused.contains("only map frames have a shape"), "{refused}");
+}
+
+/// A buffer in millimetres on the page, either way, goes with the shape and comes back with Undo;
+/// one past the widest, or that isn't a number, is refused.
+#[test]
+fn a_frame_shapes_buffer_is_set_by_script() {
+    let mut s = world_layout();
+    let id = s.run("layout.addFrame", &json!({"shape": {"layer": "Countries", "buffer": 2.5}})).unwrap()["element"].as_u64().unwrap();
+    let buffered = |buffer: f64| FrameShape::Layer { layer: "Countries".into(), filter: None, buffer };
+    assert_eq!(shape_of(&s, id as u32), buffered(2.5));
+    for buffer in [-100.0, 100.0, 0.0] {
+        s.run("layout.update", &json!({"element": id, "shape": {"layer": "Countries", "buffer": buffer}})).unwrap();
+        assert_eq!(shape_of(&s, id as u32), buffered(buffer));
+    }
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(shape_of(&s, id as u32), buffered(100.0));
+    for bad in [json!(100.5), json!(-101), json!("2"), json!(true)] {
+        let refused = s.run("layout.update", &json!({"element": id, "shape": {"layer": "Countries", "buffer": bad}})).unwrap_err();
+        assert!(refused.contains("buffer is millimetres on the page, from -100 (inward) to 100 (outward)"), "{bad}: {refused}");
+    }
+    assert_eq!(shape_of(&s, id as u32), buffered(100.0));
 }
 
 #[test]
@@ -126,6 +147,11 @@ fn a_frame_shaped_by_a_layer_is_required_by_the_project() {
     let id = s.run("layout.addFrame", &json!({"shape": {"layer": "Countries"}})).unwrap()["element"].clone();
     let r = requires(&mut s);
     assert!(r.as_array().is_some_and(|r| r.contains(&json!("layout-frame-layer-shape"))), "{r}");
+    assert!(!r.as_array().is_some_and(|r| r.contains(&json!("layout-frame-shape-buffer"))), "{r}");
+    // A reader that knows the shape but not its buffer would drop the buffer and save without it.
+    s.run("layout.update", &json!({"element": id, "shape": {"layer": "Countries", "buffer": -2}})).unwrap();
+    let r = requires(&mut s);
+    assert!(r.as_array().is_some_and(|r| r.contains(&json!("layout-frame-shape-buffer"))), "{r}");
     s.run("layout.update", &json!({"element": id, "shape": "circle"})).unwrap();
     let r = requires(&mut s);
     assert!(!r.as_array().is_some_and(|r| r.contains(&json!("layout-frame-layer-shape"))), "{r}");

@@ -8,7 +8,7 @@ use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
     CoordFormat, Element, ElementKind, FrameShape, GRID_LABEL_INK, Grid, GridKind, GridStyle, LabelPosition, Layout, MAX_FRAME_SCALE,
-    MAX_GRID_WIDTH, MAX_GRIDS, MAX_SECTIONS, MAX_TICK_MM, MIN_FRAME_SCALE, Orientation, Section, SectionLine,
+    MAX_FRAME_SHAPE_BUFFER, MAX_GRID_WIDTH, MAX_GRIDS, MAX_SECTIONS, MAX_TICK_MM, MIN_FRAME_SCALE, Orientation, Section, SectionLine,
 };
 use serde_json::{Value, json};
 
@@ -478,10 +478,10 @@ pub(super) fn frame_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
 }
 
 /// A map frame's shape (#3457): a rectangle, circle or ellipse, or the polygons of one of its map's
-/// layers, those a filter picks when one is typed. A polygon or lasso is drawn with the layout's
-/// tools, so it is shown here but not offered. The layers offered are those a frame can take its
-/// shape from, as a block diagram takes polygons (`walls_layer`): polygons, held whole, and the only
-/// layer of their name.
+/// layers, those a filter picks when one is typed, grown or shrunk by a buffer. A polygon or lasso
+/// is drawn with the layout's tools, so it is shown here but not offered. The layers offered are
+/// those a frame can take its shape from, as a block diagram takes polygons (`walls_layer`):
+/// polygons, held whole, and the only layer of their name.
 fn frame_shape_rows(
     app: &mut RustGisApp,
     ui: &mut Ui,
@@ -520,12 +520,17 @@ fn frame_shape_rows(
                     update(app, json!({"shape": name}));
                 }
             }
+            // Another layer keeps the buffer.
+            let buffer = match shape {
+                FrameShape::Layer { buffer, .. } => *buffer,
+                _ => 0.0,
+            };
             for layer in &layers {
                 let on = matches!(shape, FrameShape::Layer { layer: l, .. } if l.eq_ignore_ascii_case(layer));
                 let label = crate::i18n::fmt("Polygons of {layer}", &[("layer", layer.as_str())]);
                 // Its own layer picked again keeps its filter.
                 if ui.selectable_label(on, label).clicked() && !on {
-                    update(app, json!({"shape": {"layer": layer}}));
+                    update(app, json!({"shape": {"layer": layer, "buffer": buffer}}));
                 }
             }
         })
@@ -534,12 +539,30 @@ fn frame_shape_rows(
         .on_hover_text(tl!("A polygon layer of the frame's map gives the frame its outline, following the map."));
     ui.end_row();
     // Which of its polygons, in the language of queries; empty: all of them.
-    if let FrameShape::Layer { layer, filter } = shape {
+    if let FrameShape::Layer { layer, filter, buffer } = shape {
         let input_label = ui.label(tl!("Filter"));
         let current = filter.clone().unwrap_or_default();
         let hint = tl!("All its polygons");
         if let Some(typed) = hinted_text_field(app, ui, (li, id, super::SHAPE_FILTER), &current, false, Some(hint), input_label.id) {
-            update(app, json!({"shape": {"layer": layer, "where": typed}}));
+            update(app, json!({"shape": {"layer": layer, "where": typed, "buffer": buffer}}));
+        }
+        ui.end_row();
+        // How far the outline is widened on the page, or narrowed when negative.
+        let input_label = ui.label(tl!("Buffer"));
+        let mut b = *buffer;
+        let drag = Dragged::lend(ui, number_key(li, id, "shapeBuffer"), &mut b);
+        let most = MAX_FRAME_SHAPE_BUFFER;
+        let r = ui
+            .add(egui::DragValue::new(&mut b).update_while_editing(false).range(-most..=most).speed(0.1).max_decimals(1).suffix(" mm"))
+            .labelled_by(input_label.id)
+            .on_hover_text(tl!("Widens the outline by this much on the page, or narrows it when negative."));
+        if drag.settled(ui, &r, &mut b) && (b - buffer).abs() > 1e-6 {
+            // With the shape as it is now: a filter sent above in this same frame is kept.
+            let now = app.session.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind);
+            if let Some(ElementKind::MapFrame { shape: FrameShape::Layer { layer, filter, .. }, .. }) = now {
+                let p = json!({"shape": {"layer": layer, "where": filter, "buffer": b}});
+                update(app, p);
+            }
         }
         ui.end_row();
     }

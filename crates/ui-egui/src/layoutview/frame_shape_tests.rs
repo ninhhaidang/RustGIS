@@ -2,7 +2,7 @@
 
 use crate::RustGisApp;
 use egui::Key;
-use egui::accesskit::Role;
+use egui::accesskit::{Action, ActionData, ActionRequest, Role};
 use egui::vec2;
 use egui_kittest::kittest::{NodeT, Queryable};
 use rustgis_engine::map::layout::{ElementKind, FrameShape};
@@ -60,7 +60,7 @@ fn a_frame_is_shaped_by_a_layer_from_its_format_pane() {
     assert!(h.query_by_role_and_label(Role::TextInput, "Filter").is_none(), "no filter for a rectangle");
     let depth = h.state().session.undo_depth();
     pick(&mut h, "Polygons of Countries");
-    assert_eq!(shape(&h, li, id), FrameShape::Layer { layer: "Countries".into(), filter: None });
+    assert_eq!(shape(&h, li, id), FrameShape::Layer { layer: "Countries".into(), filter: None, buffer: 0.0 });
     assert_eq!(h.state().session.undo_depth(), depth + 1);
     assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Shape").value().as_deref(), Some("Polygons of Countries"));
     // Picking the shape it has changes nothing.
@@ -72,7 +72,7 @@ fn a_frame_is_shaped_by_a_layer_from_its_format_pane() {
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(3);
-    let brazil = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Brazil'".into()) };
+    let brazil = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Brazil'".into()), buffer: 0.0 };
     assert_eq!(shape(&h, li, id), brazil);
     // Picking its layer again keeps the filter.
     pick(&mut h, "Polygons of Countries");
@@ -118,5 +118,88 @@ fn a_typed_filter_is_saved_with_the_drafts() {
     h.get_by_label("Filter").type_text("NAME = 'Chile'");
     h.run_steps(2);
     super::commit_drafts(h.state_mut());
-    assert_eq!(shape(&h, li, id), FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Chile'".into()) });
+    assert_eq!(shape(&h, li, id), FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Chile'".into()), buffer: 0.0 });
+}
+
+/// Sets the Buffer box to `mm`, as a screen reader does.
+fn set_buffer(h: &mut Harness, mm: f64) {
+    let (node, tree) = h.get_by_role_and_label(Role::SpinButton, "Buffer").accesskit_node().locate();
+    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_tree: tree,
+        target_node: node,
+        data: Some(ActionData::NumericValue(mm)),
+    }));
+    h.run_steps(3);
+}
+
+/// Types `filter` in the Filter box, left focused and unsent.
+fn type_filter(h: &mut Harness, filter: &str) {
+    h.get_by_label("Filter").focus();
+    h.run_steps(2);
+    h.get_by_label("Filter").type_text(filter);
+    h.run_steps(2);
+}
+
+/// The Buffer box sets how far the outline is widened, or narrowed, keeping the filter; the
+/// filter, sent or saved with the drafts, and another layer keep the buffer, and a buffer is
+/// kept within the widest.
+#[test]
+fn a_frames_buffer_is_set_from_its_format_pane_and_kept() {
+    let (mut h, li, id) = pane();
+    assert!(h.query_by_role_and_label(Role::SpinButton, "Buffer").is_none(), "no buffer for a rectangle");
+    pick(&mut h, "Polygons of Countries");
+    let shaped = |layer: &str, filter: Option<&str>, buffer: f64| FrameShape::Layer {
+        layer: layer.into(),
+        filter: filter.map(str::to_string),
+        buffer,
+    };
+    set_buffer(&mut h, 3.0);
+    assert_eq!(shape(&h, li, id), shaped("Countries", None, 3.0));
+    type_filter(&mut h, "NAME = 'Brazil'");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(shape(&h, li, id), shaped("Countries", Some("NAME = 'Brazil'"), 3.0), "the filter keeps the buffer");
+    set_buffer(&mut h, -1.5);
+    assert_eq!(shape(&h, li, id), shaped("Countries", Some("NAME = 'Brazil'"), -1.5), "the buffer keeps the filter");
+    h.get_by_label("Filter").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get_by_label("Filter").type_text("NAME = 'Chile'");
+    h.run_steps(2);
+    super::commit_drafts(h.state_mut());
+    assert_eq!(shape(&h, li, id), shaped("Countries", Some("NAME = 'Chile'"), -1.5), "the saved draft keeps the buffer");
+    h.run_steps(3);
+    pick(&mut h, "Polygons of Lakes");
+    assert_eq!(shape(&h, li, id), shaped("Lakes", None, -1.5), "another layer keeps the buffer");
+    set_buffer(&mut h, 500.0);
+    assert_eq!(shape(&h, li, id), shaped("Lakes", None, 100.0));
+}
+
+/// A screen reader can focus Buffer and set it in one frame, while a filter is typed but not sent:
+/// the filter is sent as its box loses the focus, and the buffer is set with it.
+#[test]
+fn a_buffer_set_as_the_filter_loses_the_focus_keeps_the_filter_typed() {
+    let (mut h, li, id) = pane();
+    pick(&mut h, "Polygons of Countries");
+    type_filter(&mut h, "NAME = 'Brazil'");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    type_filter(&mut h, "x");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get_by_label("Filter").type_text("NAME = 'Chile'");
+    h.run_steps(2);
+    let brazil = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Brazil'".into()), buffer: 0.0 };
+    assert_eq!(shape(&h, li, id), brazil, "the typed filter isn't sent yet");
+    // Put in one frame's input: the harness gives each event it queues a frame of its own.
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::SpinButton, "Buffer").accesskit_node().locate();
+    for (action, data) in [(Action::Focus, None), (Action::SetValue, Some(ActionData::NumericValue(3.0)))] {
+        let request = ActionRequest { action, target_tree, target_node, data };
+        h.input_mut().events.push(egui::Event::AccessKitActionRequest(request));
+    }
+    h.run_steps(3);
+    let chile = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Chile'".into()), buffer: 3.0 };
+    assert_eq!(shape(&h, li, id), chile);
 }

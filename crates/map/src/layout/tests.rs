@@ -1227,6 +1227,20 @@ fn hostile_layouts_are_repaired() {
         }
         _ => panic!("frame expected"),
     }
+    // A buffer round a frame's polygons (#3457) is kept in range, and one past the widest is
+    // brought into it.
+    let buffered = |l: &mut Layout, buffer: f64| {
+        if let ElementKind::MapFrame { shape, .. } = &mut l.elements[0].kind {
+            *shape = FrameShape::Layer { layer: "A".into(), filter: None, buffer };
+        }
+    };
+    buffered(&mut l, -2.0);
+    assert!(l.clamp().is_empty(), "a buffer in range is no repair");
+    buffered(&mut l, -500.0);
+    assert_eq!(l.clamp().elements_adjusted, 1);
+    assert!(
+        matches!(&l.elements[0].kind, ElementKind::MapFrame { shape: FrameShape::Layer { buffer, .. }, .. } if *buffer == -MAX_FRAME_SHAPE_BUFFER)
+    );
     assert!(
         matches!(&l.elements[1].kind, ElementKind::Text { size, letter_spacing, .. } if *size <= 400.0 && *letter_spacing == MIN_LETTER_SPACING)
     );
@@ -2981,15 +2995,15 @@ fn legend_hidden_classes_save_only_when_set_and_load_into_range() {
     assert_eq!((saved["a"].as_array().unwrap().len(), cut), (MAX_LEGEND_LABELS, 1));
 }
 
-/// A frame shaped by a layer's polygons (#3457) is saved by the layer's name and its filter, left
-/// out when it has none, and its outline is its box until it is drawn.
+/// A frame shaped by a layer's polygons (#3457) is saved by the layer's name, its filter and its
+/// buffer, each left out when it has none, and its outline is its box until it is drawn.
 #[test]
 fn a_frame_shape_from_a_layer_is_saved_by_name_and_filter() {
-    let shape = FrameShape::Layer { layer: "Maciço".into(), filter: Some("nome = 'Caparaó'".into()) };
+    let shape = FrameShape::Layer { layer: "Maciço".into(), filter: Some("nome = 'Caparaó'".into()), buffer: 2.5 };
     let text = serde_json::to_string(&shape).unwrap();
-    assert_eq!(text, r#"{"Layer":{"layer":"Maciço","where":"nome = 'Caparaó'"}}"#);
+    assert_eq!(text, r#"{"Layer":{"layer":"Maciço","where":"nome = 'Caparaó'","buffer":2.5}}"#);
     assert_eq!(serde_json::from_str::<FrameShape>(&text).unwrap(), shape);
-    let all = FrameShape::Layer { layer: "Maciço".into(), filter: None };
+    let all = FrameShape::Layer { layer: "Maciço".into(), filter: None, buffer: 0.0 };
     assert_eq!(serde_json::to_string(&all).unwrap(), r#"{"Layer":{"layer":"Maciço"}}"#);
     assert_eq!(serde_json::from_str::<FrameShape>(r#"{"Layer":{"layer":"Maciço"}}"#).unwrap(), all);
     assert_eq!(all.outline(), FrameShape::Rectangle.outline());

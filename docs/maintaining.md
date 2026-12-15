@@ -705,6 +705,13 @@ require it too (a string shape needs nothing there), and so does a saved `layout
 `report.existingTemplate` carrying such a frame requires it as well, and a layout file
 (`.rgislayout`) with one lists it in its header.
 
+Projects with a map frame whose polygons have a buffer round them (`buffer` beside the shape's
+`layer`) also require `layout-frame-shape-buffer`, so a reader that knows the shape but not its
+buffer refuses them instead of drawing the polygons' own outline and saving the frame without it
+(#3457). A saved `layout.addFrame` or `layout.update` requires it when its `shape` gives a `buffer`
+other than 0, and a saved `layout.import` or `report.existingTemplate` when the layout text it
+carries inline holds such a frame; a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that shows feature counts (`show_counts` on a legend element) require
 `layout-legend-counts`, so an older reader refuses them instead of drawing no numbers and saving
 the legend again without the setting (#3237). Saved `layout.addElement` and `layout.update`
