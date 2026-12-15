@@ -510,7 +510,7 @@ pub fn text_key(action: Action) -> Option<KeyboardShortcut> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgis_engine::{Project, Session};
+    use rustgis_engine::{Project, Session, data::error::ErrorCode};
 
     /// Every item runs a command that exists, with parameters that parse; a fixed shortcut isn't
     /// one the keymap gives another command (Select All forwards its own); every shortcut shown
@@ -536,7 +536,10 @@ mod tests {
                     } else if !NOT_RUN.contains(&id) {
                         // A ui.* command the app doesn't know says so.
                         if let Err(e) = app.run(id, params) {
-                            assert!(!e.starts_with("unknown command"), "{label}: {e}");
+                            assert!(
+                                !e.starts_with("unknown command") && ErrorCode::from_message(&e) != Some(ErrorCode::UnknownCommand),
+                                "{label}: {e}"
+                            );
                         }
                     }
                     seen += 1;

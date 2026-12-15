@@ -698,7 +698,11 @@ impl<'a> Builder<'a> {
             self.bind(&mut n, params, None)?;
             return Ok(n);
         }
-        let spec = *self.s.registry.get(id).ok_or_else(|| format!("unknown command '{id}'"))?;
+        let spec = *self
+            .s
+            .registry
+            .get(id)
+            .ok_or_else(|| rustgis_data::error::ErrorCode::UnknownCommand.message(format!("unknown command '{id}'")))?;
         // `~` and a relative path are resolved first, so the node's effects, its bound files and
         // the access check all see the file the command will use (#3390).
         let resolved = self.s.given_paths(self.agent, id, params)?;

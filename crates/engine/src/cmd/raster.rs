@@ -54,7 +54,7 @@ pub(crate) fn need_raster(s: &Session) -> Option<&'static str> {
         Some(l) if l.raster.as_ref().is_some_and(|r| r.data.is_some()) => None,
         Some(l) if l.raster.as_ref().is_some_and(|r| r.overview_reading()) => Some(OVERVIEW_PENDING),
         Some(l) if l.is_raster() => Some("the raster's data couldn't be read"),
-        _ => Some("select a raster layer in the Layers pane first"),
+        _ => Some(super::NO_ACTIVE_RASTER),
     }
 }
 

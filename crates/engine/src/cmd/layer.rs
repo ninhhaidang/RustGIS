@@ -867,7 +867,7 @@ fn need_polygon_features(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if !l.is_raster() && l.has_geometry(GeometryType::Polygon) && !l.graphics => None,
         Some(_) => Some("this works on layers containing polygons"),
-        None => Some("select a layer containing polygons in the Layers pane first"),
+        None => Some(super::NO_ACTIVE_POLYGONS),
     }
 }
 

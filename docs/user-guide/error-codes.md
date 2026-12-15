@@ -11,7 +11,7 @@ Python data-loss warnings. Not every ordinary error has a code yet.
 
 The command identifier is not registered in this RustGIS session.
 
-**What to do:** Check the identifier with rustgis-cli commands.
+**What to do:** Check the command identifier in Command Search or in the list returned by rustgis-cli commands.
 
 ### `error.layer-not-found` { #error.layer-not-found }
 

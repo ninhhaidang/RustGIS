@@ -32,7 +32,7 @@ error_codes! {
     UnknownCommand => (
         "error.unknown-command",
         "The command identifier is not registered in this RustGIS session.",
-        "Check the identifier with rustgis-cli commands.",
+        "Check the command identifier in Command Search or in the list returned by rustgis-cli commands.",
     ),
     LayerNotFound => (
         "error.layer-not-found",

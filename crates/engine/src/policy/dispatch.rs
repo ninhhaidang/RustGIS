@@ -339,7 +339,9 @@ impl Session {
                         if let Some(target) = landing_layer {
                             s.reclaim_rooms();
                             let pending = s.room_pending();
-                            let spec = s.registry.get(command).ok_or("no such command")?;
+                            let spec = s.registry.get(command).ok_or_else(|| {
+                                rustgis_data::error::ErrorCode::UnknownCommand.message(format!("unknown command '{command}'"))
+                            })?;
                             let label = spec.label;
                             if let Some(current) = s.room_for_edit(command, true, label, target, None, &params)? {
                                 if pending && current.count > 0 {

@@ -46934,6 +46934,9 @@ fn ordinary_error_codes_reach_command_results() {
     let mut session = Session::new(Project::default());
     let unknown = session.run("not-a-command", &serde_json::json!({})).unwrap_err();
     assert_eq!(ErrorCode::from_message(&unknown), Some(ErrorCode::UnknownCommand));
+    let scoped = session.authorize("not-a-command", &json!({})).err().unwrap();
+    assert_eq!(ErrorCode::from_message(&scoped), Some(ErrorCode::UnknownCommand), "{scoped}");
+    assert!(scoped.contains("unknown command 'not-a-command'"));
     let absent = session.run("layer.zoomTo", &serde_json::json!({"layer": "missing layer"})).unwrap_err();
     assert_eq!(ErrorCode::from_message(&absent), Some(ErrorCode::LayerNotFound));
     assert!(absent.contains("missing layer"));
@@ -46944,6 +46947,52 @@ fn ordinary_error_codes_reach_command_results() {
     assert!(missing_id.contains("no layer with id 9999"));
     let missing_raster = session.run("raster.reliefPreset", &serde_json::json!({"layer": 9999, "preset": "alpine"})).unwrap_err();
     assert_eq!(ErrorCode::from_message(&missing_raster), Some(ErrorCode::LayerNotFound));
+}
+
+#[test]
+fn selection_condition_codes_distinguish_absence_from_wrong_type() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = Session::new(Project::default());
+    for command in ["raster.info", "layer.noFill", "layer.restoreFill"] {
+        for active in [None, Some(u32::MAX)] {
+            s.active_layer = active;
+            let error = s.run(command, &json!({})).unwrap_err();
+            assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::NoActiveLayer), "{command}: {error}");
+        }
+        let error = s.run(command, &json!({"layer": "missing"})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::LayerNotFound), "{error}");
+    }
+    let points =
+        s.map_mut().add_layer(rustgis_map::Layer::new(0, rustgis_data::Dataset::new("points", rustgis_data::GeometryType::Point, vec![])));
+    for command in ["raster.info", "layer.noFill"] {
+        s.active_layer = Some(points);
+        let active_error = s.run(command, &json!({})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&active_error), None, "{active_error}");
+        s.active_layer = None;
+        for layer in [json!("points"), json!(["points"])] {
+            let error = s.run(command, &json!({"layer": layer})).unwrap_err();
+            assert_eq!(error, active_error);
+        }
+    }
+    // A refused shape conversion resolves the target inside its preview before reporting
+    // the editing condition. The preview uses its actual numeric layer-id representation.
+    s.map_mut().editing.settings.enabled = false;
+    let error = s.run("edit.applyShapeConversion", &json!({"preview": {"layer": u32::MAX}, "confirm": true})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::LayerNotFound), "{error}");
+    let polygons = s
+        .map_mut()
+        .add_layer(rustgis_map::Layer::new(0, rustgis_data::Dataset::new("polygons", rustgis_data::GeometryType::Polygon, vec![])));
+    s.active_layer = None;
+    s.run("layer.noFill", &json!({"layer": polygons})).unwrap();
+
+    let mut s = with_raster();
+    let raster = s.active_layer.unwrap();
+    s.active_layer = None;
+    s.run("raster.info", &json!({"layer": raster})).unwrap();
+    s.map_mut().layer_mut(raster).unwrap().raster.as_mut().unwrap().data = None;
+    let error = s.run("raster.info", &json!({"layer": raster})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), None, "{error}");
+    assert!(error.contains("couldn't be read"), "{error}");
 }
 
 #[test]

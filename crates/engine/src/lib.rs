@@ -2634,26 +2634,35 @@ impl Session {
         self.conditions(&spec, params).0
     }
 
-    /// Preserve a named-layer failure when conditions refuse the command, before attaching
-    /// the command label. Table selectors keep their own semantics; only the shared absence
-    /// condition is classified as no selection (a type-specific refusal can also mean wrong type).
+    /// Preserve named-layer failures and classify known selection conditions only when their
+    /// resolved target is absent. In particular, the raster prompt also refuses vector layers.
     pub(crate) fn condition_error(&self, spec: &CommandSpec, params: &Value, why: &str) -> String {
         let layer_params = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
-        if cmd::table_given_as_layer(self, layer_params).is_none() {
-            let first;
-            let layer_params = match layer_params.get("layer") {
-                Some(Value::Array(layers)) => {
-                    first = serde_json::json!({"layer": layers.first()});
-                    &first
-                }
-                _ => layer_params,
-            };
-            if let Some(Err(error)) = cmd::given_layer(self.map(), layer_params, "layer") {
-                return error;
+        let table = cmd::table_given_as_layer(self, layer_params).is_some();
+        let first;
+        let layer_params = match layer_params.get("layer") {
+            Some(Value::Array(layers)) => {
+                first = serde_json::json!({"layer": layers.first()});
+                &first
             }
-        }
+            _ => layer_params,
+        };
+        let named = if table {
+            None
+        } else {
+            match cmd::given_layer(self.map(), layer_params, "layer") {
+                Some(Err(error)) => return error,
+                Some(Ok(layer)) => Some(layer),
+                None => None,
+            }
+        };
+        let target = named.or_else(|| self.active_layer.and_then(|id| self.map().layer(id)));
         let detail = format!("{}: {why}", spec.label);
-        if why == cmd::NO_ACTIVE_LAYER { rustgis_data::error::ErrorCode::NoActiveLayer.message(detail) } else { detail }
+        if !table && target.is_none() && matches!(why, cmd::NO_ACTIVE_LAYER | cmd::NO_ACTIVE_RASTER | cmd::NO_ACTIVE_POLYGONS) {
+            rustgis_data::error::ErrorCode::NoActiveLayer.message(detail)
+        } else {
+            detail
+        }
     }
 
     /// Command `spec`'s conditions with `params`, and the layer and table they name. Layer
