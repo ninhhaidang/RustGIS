@@ -120,7 +120,9 @@ tiles: Terrarium (`terrarium`, as the free
 `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`) or Mapbox
 Terrain-RGB (`mapbox`, also MapTiler's). **View › Scene › Terrain** turns it on from the active
 layer (make the DEM the active layer first) and off again; a notice names the layer and says to
-tilt the map. `map.terrain` sets it: `{"layer": "DEM"}`, or `{}` for the active raster layer when
+tilt the map. Its arrow opens a menu for the exaggeration and a block diagram (below): whether to cut
+one, its box (the DEM's extent, or the current map view; over elevation tiles, only the view), its
+depth and the walls' colour. `map.terrain` sets it: `{"layer": "DEM"}`, or `{}` for the active raster layer when
 no terrain is on, or `{"tiles": "https://…/{z}/{x}/{y}.png", "encoding": "terrarium"}`, with `"exaggeration"`
 (0 to 20, default 1) to stretch the heights; `{"exaggeration": 2}` alone changes only that, and
 `{"off": true}` flattens the map again. Terrain is saved with the project and shows in exported

@@ -540,6 +540,12 @@ pub fn raster_footprint(r: &Raster) -> Option<[f64; 4]> {
     (b.iter().all(|v| v.is_finite()) && b[0] < b[2] && b[1] < b[3]).then_some(b)
 }
 
+/// Whether the box `e` (`[xmin, ymin, xmax, ymax]`, Web Mercator) lies off a DEM's `footprint`
+/// ([`raster_footprint`]), touching it at most: such a box reaches none of the DEM's heights.
+pub fn box_off_footprint(e: [f64; 4], footprint: [f64; 4]) -> bool {
+    e[2] <= footprint[0] || e[0] >= footprint[2] || e[3] <= footprint[1] || e[1] >= footprint[3]
+}
+
 /// The x and the y of a DEM's four corners in Web Mercator, each sorted; `None` when a corner
 /// can't be placed.
 fn raster_corners(r: &Raster) -> Option<([f64; 4], [f64; 4])> {

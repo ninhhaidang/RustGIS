@@ -129,6 +129,21 @@ fn surfaces() -> Vec<Surface> {
         let surface = Surface::new(name, vec![("ui.tab", json!({"tab": tab.clone()}))], move |a, _| a.ui.tab == tab);
         all.push(if home { surface.bare() } else { surface.whole() });
     }
+    // View with terrain on and a block cut to a box: the Terrain button's menu (a block's controls), which
+    // the sample's flat map leaves disabled. Over elevation tiles, so no DEM layer is needed.
+    let terrain = json!({"tiles": "https://example.com/{z}/{x}/{y}.png", "exaggeration": 2,
+        "block": {"extent": [-8412303, 692092, -8403954, 697691], "depth": 400}});
+    all.push(
+        Surface::new("ribbon View, terrain block", vec![("ui.tab", json!({"tab": "View"})), ("map.terrain", terrain)], |a, _| {
+            a.ui.tab == "View" && a.session.map().view.terrain.as_ref().is_some_and(|t| t.block.is_some())
+        })
+        .whole()
+        // The terrain command's own notice is not this surface's, but a refused command is: say it, then clear.
+        .then(|app, _| {
+            assert!(!app.session.notices.iter().any(|n| n.error), "the terrain surface's commands were refused");
+            app.session.notices.clear();
+        }),
+    );
     for pane in PANES {
         let commands = pane_command(pane).map(|id| vec![cities.clone(), (id, Value::Null)]).unwrap_or_default();
         all.push(Surface::new(format!("pane {pane:?}"), commands, move |a, _| a.ui.right == Some(pane)));
