@@ -361,9 +361,9 @@ pub struct Style {
     pub reference_scale: Option<f64>,
     pub labels: Option<Labeling>,
     /// Its polygons raised (QGIS's 2.5D renderer), the height in the layer's units until
-    /// [`Style::check_extrusion`] makes it metres where the layer is added; `Some(None)`: a 2.5D
-    /// renderer whose height can't be read, so the polygons lie flat (one the layer had is taken
-    /// off).
+    /// [`Style::check_extrusion`] makes it metres where the layer is added; `Some(None)`: the
+    /// polygons lie flat, one the layer had taken off (a 2.5D renderer whose height can't be read,
+    /// or a renderer that draws nothing).
     pub extrusion: Option<Option<crate::effects::Extrusion>>,
     /// What the extrusion draws otherwise than QGIS (its angle, walls, shadow), noted where it was
     /// read and taken back where the layer it goes on lies flat. Import metadata only.
@@ -400,6 +400,10 @@ pub struct Style {
     /// taken back where the layer they go on draws neither ([`Style::not_grouped`]). Import
     /// metadata only.
     pub grouping_notes: Vec<(NoteKind, Option<LossCode>, String)>,
+    /// Its renderer draws no feature (QGIS's null renderer, a rule-based one with no rule that
+    /// draws, or categories by an expression that doesn't read with none switched on): a point cluster or displacement renderer around it has no point to group, as in
+    /// QGIS. Import metadata only.
+    pub draws_nothing: bool,
     /// Its diagram: a pie or bar chart on each feature.
     pub diagram: Option<crate::DiagramSettings>,
     /// The scaled diagram's original classification, for checking once the destination fields

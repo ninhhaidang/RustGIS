@@ -5918,3 +5918,178 @@ fn rule_values_past_the_classes_kept_are_noted() {
     read_style(qml, "points", &mut report).unwrap();
     assert!(report.notes.is_empty(), "{:?}", report.notes);
 }
+
+/// A rule-based renderer with the rules `rules` and one marker symbol, `0`, as QGIS writes it.
+fn rule_renderer(rules: &str) -> String {
+    format!(
+        r#"<renderer-v2 type="RuleRenderer" symbollevels="0" enableorderby="0" forceraster="0"><rules key="{{root}}">{rules}</rules>
+        <symbols><symbol type="marker" name="0" alpha="1"><layer class="SimpleMarker" enabled="1" pass="0"><Option type="Map">
+        <Option type="QString" name="color" value="0,0,255,255"/><Option type="QString" name="name" value="circle"/>
+        <Option type="QString" name="size" value="4"/></Option></layer></symbol></symbols></renderer-v2>"#
+    )
+}
+
+#[test]
+fn rules_none_of_which_draws_draw_nothing() {
+    let hidden = Renderer::Single(symbol::hidden());
+    // Every rule switched off (#4608), a switched-off rule with a rule under it, a rule with no
+    // symbol, and no rule: QGIS draws no feature, and neither does RustGIS, with nothing to say.
+    for rules in [
+        r#"<rule key="{r1}" symbol="0" active="0" label="off"/>"#,
+        r#"<rule key="{r1}" active="0"><rule key="{r2}" filter="TRUE" symbol="0"/></rule>"#,
+        r#"<rule key="{r1}" filter="TRUE" label="no symbol"/>"#,
+        "",
+    ] {
+        let qml = format!(r#"<qgis version="3.34.0">{}</qgis>"#, rule_renderer(rules));
+        let mut report = Report::default();
+        let s = read_style(&qml, "pts", &mut report).unwrap();
+        assert_eq!(s.renderer.as_ref(), Some(&hidden), "{rules}");
+        assert!(report.notes.is_empty(), "{rules}: {:?}", report.notes);
+        // The layer's own symbol goes, as with QGIS's null renderer.
+        let mut l = rule_points(&[("a", 1, "p")]);
+        assert_ne!(l.renderer, hidden);
+        s.apply(&mut l);
+        assert_eq!(l.renderer, hidden, "{rules}");
+        // A polygon layer raised before lies flat: nothing of it is drawn.
+        let mut l = crate::Layer::new(1, rustgis_data::Dataset::new("p", rustgis_data::GeometryType::Polygon, Vec::new()));
+        l.extrusion = Some(crate::effects::Extrusion::default());
+        s.apply(&mut l);
+        assert!(l.extrusion.is_none() && l.renderer == hidden, "{rules}");
+    }
+    // One rule that draws beside one switched off: its symbol.
+    let qml = format!(
+        r#"<qgis version="3.34.0">{}</qgis>"#,
+        rule_renderer(r#"<rule key="{r1}" symbol="0" active="0"/><rule key="{r2}" symbol="0"/>"#)
+    );
+    let s = read_style(&qml, "pts", &mut Report::default()).unwrap();
+    assert!(matches!(s.renderer, Some(Renderer::Single(sym)) if sym.fill == Rgba::rgb(0, 0, 255)), "{:?}", s.renderer);
+    // Rules nested deeper than RustGIS reads, left out and said: one of them may draw, so nothing
+    // is hidden on their account.
+    let deep = format!("{}{}", r#"<rule filter="TRUE">"#.repeat(40) + r#"<rule filter="TRUE" symbol="0"/>"#, "</rule>".repeat(40));
+    let mut report = Report::default();
+    let s = read_style(&format!(r#"<qgis version="3.34.0">{}</qgis>"#, rule_renderer(&deep)), "pts", &mut report).unwrap();
+    assert_ne!(s.renderer.as_ref(), Some(&hidden));
+    assert!(report.notes.iter().any(|n| n.text.contains("nested more than 32 deep")), "{:?}", report.notes);
+}
+
+#[test]
+fn a_cluster_or_displacement_round_a_renderer_that_draws_nothing_groups_nothing() {
+    let hidden = Renderer::Single(symbol::hidden());
+    let centre = r#"<symbol type="marker" name="centerSymbol" alpha="1"><layer class="SimpleMarker" enabled="1"><Option type="Map">
+        <Option type="QString" name="color" value="255,0,0,255"/></Option></layer></symbol>"#;
+    let off = rule_renderer(r#"<rule key="{r1}" symbol="0" active="0" label="off"/>"#);
+    // Categories by an expression that doesn't read, none switched on: every feature drawn as
+    // nothing, said.
+    let categories = r#"<renderer-v2 type="categorizedSymbol" attr=""><categories><category value="a" symbol="0" render="false"/></categories>
+        <symbols><symbol type="marker" name="0"><layer class="SimpleMarker" enabled="1"/></symbol></symbols></renderer-v2>"#;
+    for wrapper in ["pointCluster", "pointDisplacement"] {
+        for inner in [off.as_str(), r#"<renderer-v2 type="nullSymbol"/>"#, categories] {
+            let qml = format!(
+                r#"<qgis version="3.34.0"><renderer-v2 type="{wrapper}" tolerance="10" toleranceUnit="MM">{inner}{centre}</renderer-v2></qgis>"#
+            );
+            let mut report = Report::default();
+            let s = read_style(&qml, "pts", &mut report).unwrap();
+            assert!(s.cluster.is_none() && s.displacement.is_none() && s.grouping_notes.is_empty(), "{wrapper}: {:?}", s.grouping_notes);
+            assert_eq!(s.renderer.as_ref(), Some(&hidden), "{wrapper}");
+            let said = if inner == categories {
+                vec![
+                    "its classes by the expression ``, empty or too long to read: every feature drawn as nothing: no category is drawn"
+                        .to_string(),
+                ]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(report.notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>(), said, "{wrapper}");
+            // A layer grouped before is grouped no more: it draws nothing.
+            let mut l = rule_points(&[("a", 1, "p"), ("a", 2, "q")]);
+            l.aggregation = Some(crate::effects::Aggregation {
+                cluster: Some(crate::effects::Cluster::default()),
+                ..crate::effects::Aggregation::bins(true, 24.0)
+            });
+            s.apply(&mut l);
+            assert!(l.clusters().is_none() && l.renderer == hidden, "{wrapper}: {:?}", l.aggregation);
+        }
+        // Round a rule that draws, it groups as before.
+        let on = rule_renderer(r#"<rule key="{r1}" symbol="0"/>"#);
+        let qml = format!(
+            r#"<qgis version="3.34.0"><renderer-v2 type="{wrapper}" tolerance="10" toleranceUnit="MM">{on}{centre}</renderer-v2></qgis>"#
+        );
+        let s = read_style(&qml, "pts", &mut Report::default()).unwrap();
+        let cluster = wrapper == "pointCluster";
+        assert_eq!((s.cluster.is_some(), s.displacement.is_some()), (cluster, !cluster), "{wrapper}");
+    }
+}
+
+#[test]
+fn a_shadow_left_out_is_said_only_to_be_left_out() {
+    use rustgis_data::loss::LossCode;
+    let on = r#"<Option type="Map"><Option name="enabled" value="1"/></Option>"#;
+    // A stack with a drop shadow (and `more` effects before it) over its symbols.
+    let stack = |shadow: &str, more: &str| {
+        format!(
+            r#"<effect enabled="1" type="effectStack">{more}<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/>{shadow}</Option></effect><effect type="drawSource">{on}</effect></effect>"#
+        )
+    };
+    // Blended normally, as RustGIS draws a shadow; with no mode, QGIS's multiply, which it doesn't.
+    let normal = stack(r#"<Option name="blend_mode" value="0"/>"#, "");
+    let multiply = stack("", "");
+    let marker = r#"<symbols><symbol type="marker" name="0" alpha="1"><layer class="SimpleMarker" enabled="1"><Option type="Map"/></layer></symbol></symbols>"#;
+    let qml = |outer: &str, inner: &str| {
+        format!(
+            r#"<qgis version="3.34.0"><renderer-v2 type="pointCluster" tolerance="3" toleranceUnit="MM">{outer}<renderer-v2 type="singleSymbol">{inner}{marker}</renderer-v2></renderer-v2></qgis>"#
+        )
+    };
+    let read = |outer: &str, inner: &str| {
+        let mut report = Report::default();
+        let s = read_style(&qml(outer, inner), "pts", &mut report).unwrap();
+        let coded: Vec<(LossCode, String)> = report.notes.iter().filter_map(|n| Some((n.loss?, n.text.clone()))).collect();
+        (s, coded)
+    };
+    let left_out = (LossCode::DroppedStyleEffect, "a shadow or glow of the renderer inside another renderer that has its own".to_string());
+    let blending = (LossCode::ApproximatedStyleEffect, "drop shadows' blending modes, drawn as RustGIS blends them".to_string());
+    // The outer shadow drawn as it is, the inner one left out (#4608): only that it is left out.
+    let (s, coded) = read(&normal, &multiply);
+    assert_eq!(coded, std::slice::from_ref(&left_out));
+    assert!(s.shadow.flatten().is_some());
+    // The outer one alone: nothing said.
+    assert_eq!(read(&normal, "").1, []);
+    // The inner one alone is drawn: how, said.
+    assert_eq!(read("", &multiply).1, [blending]);
+    // What the inner stack holds that RustGIS draws none of is left out too, and said.
+    let (_, coded) =
+        read(&normal, &stack("", r#"<effect type="innerShadow"><Option type="Map"><Option name="enabled" value="1"/></Option></effect>"#));
+    assert_eq!(coded, [(LossCode::DroppedStyleEffect, "draw effects RustGIS hasn't: inner shadows".to_string()), left_out.clone()]);
+    // Of an inner shadow and glow, the glow is taken and the shadow left out: how the glow is
+    // drawn (as QGIS draws it here, nothing to say), not how the shadow would be.
+    let glow = r#"<effect type="outerGlow"><Option type="Map"><Option name="enabled" value="1"/></Option></effect>"#;
+    let (s, coded) = read(&normal, &stack("", glow));
+    assert!(s.glow.flatten().is_some());
+    assert_eq!(coded, std::slice::from_ref(&left_out));
+    // The one left out drawn over the symbols, the one taken under them: nothing said of drawing
+    // over them, nor the other way round (the wrapper's glow, the inner shadow taken).
+    let shadow_fx = r#"<effect type="dropShadow"><Option type="Map"><Option name="enabled" value="1"/><Option name="blend_mode" value="0"/></Option></effect>"#;
+    let source = format!(r#"<effect type="drawSource">{on}</effect>"#);
+    let inner = format!(r#"<effect enabled="1" type="effectStack">{glow}{source}{shadow_fx}</effect>"#);
+    let (s, coded) = read(&normal, &inner);
+    assert!(s.glow.flatten().is_some());
+    assert_eq!(coded, std::slice::from_ref(&left_out));
+    // The one taken drawn over the symbols: said.
+    let inner = format!(r#"<effect enabled="1" type="effectStack">{source}{glow}{shadow_fx}</effect>"#);
+    let over = (LossCode::ApproximatedStyleEffect, "drop shadows and outer glows drawn over its symbols, drawn under them".to_string());
+    assert_eq!(read(&normal, &inner).1, [over, left_out.clone()]);
+    let outer_glow = format!(r#"<effect enabled="1" type="effectStack">{glow}{source}</effect>"#);
+    let inner = format!(r#"<effect enabled="1" type="effectStack">{shadow_fx}{source}{glow}</effect>"#);
+    let (s, coded) = read(&outer_glow, &inner);
+    assert!(s.shadow.flatten().is_some());
+    assert_eq!(coded, std::slice::from_ref(&left_out));
+    // An inner stack with no Source effect, both of its kinds the wrapper's: only left out. Taken,
+    // it is said to be drawn with its symbols.
+    let both = format!(r#"<effect enabled="1" type="effectStack">{shadow_fx}{glow}{source}</effect>"#);
+    let no_source = format!(r#"<effect enabled="1" type="effectStack">{shadow_fx}{glow}</effect>"#);
+    assert_eq!(read(&both, &no_source).1, std::slice::from_ref(&left_out));
+    let without = (
+        LossCode::ApproximatedStyleEffect,
+        "a shadow or glow drawn without its symbols (no Source effect with it), drawn with them".to_string(),
+    );
+    assert_eq!(read("", &no_source).1, [without]);
+}

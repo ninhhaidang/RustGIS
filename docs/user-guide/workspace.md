@@ -365,11 +365,13 @@ Each layer keeps its look:
   their symbols, RustGIS with the first's: the notes say how many such features the layer has. A
   rule whose filter can't be read on the layer is left out, noted by its label; when none can be,
   or there are more than 200 rules, or they are too long for one expression, every feature is
-  drawn with the first rule's symbol, noted. The inverted polygon and merged feature renderers
+  drawn with the first rule's symbol, noted; when no rule draws (each switched off, or none with
+  a symbol), nothing is drawn, as with QGIS's null renderer (an extrusion the layer had is taken
+  off). The inverted polygon and merged feature renderers
   are drawn by the renderer inside them, noted. The point cluster renderer becomes
   [clusters](cartography.md#layer-effects) on a point layer and the point displacement renderer
   [displacement](cartography.md#layer-effects), each drawing its points with the renderer inside
-  it: its distance in millimetres, points, pixels or inches as points, held to 1 to 200 (one in
+  it (around a renderer that draws nothing, nothing is grouped): its distance in millimetres, points, pixels or inches as points, held to 1 to 200 (one in
   map units or metres, which RustGIS can't group by, as QGIS's default 3 mm, noted); a cluster's
   symbol as the circle (its first simple marker's size, fill and outline colour) and the number
   written on it (a font marker writing `@cluster_size`, in its colour, at four fifths of the

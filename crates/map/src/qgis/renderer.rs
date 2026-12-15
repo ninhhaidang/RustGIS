@@ -72,8 +72,9 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
         }
     }
     // The renderer's own effect is the layer's, drawn under all of it as QGIS draws it; a wrapper's
-    // wins over the one inside it, read after.
-    if let Some(fx) = super::effects::read(r, reference, layer, report)
+    // wins over the one inside it, read after: how the one inside would be drawn isn't said.
+    let had = (style.shadow.flatten().is_some(), style.glow.flatten().is_some());
+    if let Some(fx) = super::effects::read_taking(r, reference, layer, report, (!had.0, !had.1))
         && take_effects(style, fx)
     {
         super::effects::dropped(report, layer, "a shadow or glow of the renderer inside another renderer that has its own");
@@ -121,11 +122,7 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
             };
             single(style, &c);
         }
-        "nullSymbol" => {
-            style.renderer = Some(Renderer::Single(symbol::hidden()));
-            style.line_strokes = Some(Vec::new());
-            style.fill_layers = Some(Vec::new());
-        }
+        "nullSymbol" => nothing_drawn(style),
         "categorizedSymbol" => categorized(r, layer, style, report, &sym),
         "graduatedSymbol" => graduated(r, layer, style, report, &sym),
         "RuleRenderer" => rules(r, layer, style, report, &sym),
@@ -134,7 +131,10 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
             if let Some(inner) = child(r, "renderer-v2").filter(|_| depth < 8) {
                 read_depth(inner, layer, style, report, depth + 1);
             }
-            grouping(r, kind, layer, style, report);
+            // Around a renderer that draws no point, QGIS groups none: nor does RustGIS.
+            if !style.draws_nothing {
+                grouping(r, kind, layer, style, report);
+            }
         }
         "invertedPolygonRenderer" | "mergedFeatureRenderer" => {
             report.approximated(layer, format!("its {} renderer, drawn by the renderer inside it", wrapper_name(kind)));
@@ -1052,7 +1052,10 @@ fn categorized(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym
                     layer,
                     format!("its classes by the expression `{shown}`, empty or too long to read: every feature drawn {drawn}"),
                 );
-                single(style, &c.unwrap_or_else(switched_off));
+                match c {
+                    Some(c) => single(style, &c),
+                    None => nothing_drawn(style),
+                }
                 return;
             };
             // Its first drawn category is taken below, for where the expression can't be read.
@@ -1253,7 +1256,8 @@ impl Rule<'_, '_> {
 fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &SymbolOf) {
     let mut leaves = Vec::new();
     let mut left = 0;
-    if let Some(root) = child(r, "rules") {
+    let root = child(r, "rules");
+    if let Some(root) = root {
         flatten(root, Vec::new(), (None, None), Vec::new(), &mut leaves, 0, &mut left);
     }
     if left > 0 {
@@ -1273,6 +1277,12 @@ fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &Sym
     // Rules that draw: those with a symbol and not switched off.
     let drawn: Vec<&Rule> =
         leaves.iter().filter(|l| l.node.attribute("symbol").is_some() && l.node.attribute("active") != Some("0")).collect();
+    // None draws (each switched off, or with no symbol): QGIS draws no feature, as its null
+    // renderer. (Not where rules past those read were left out, said above: one of them may draw.)
+    if drawn.is_empty() && root.is_some() && left == 0 {
+        nothing_drawn(style);
+        return;
+    }
     // Every rule picks values of one field (an else rule for the rest), at every scale: Unique
     // Values.
     let mut field: Option<String> = None;
@@ -1360,6 +1370,17 @@ fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &Sym
     if let Some(c) = first {
         single(style, &c);
     }
+}
+
+/// No feature drawn: QGIS's null renderer, a rule-based one with no rule that draws, and
+/// categories by an expression that doesn't read with none switched on. An extrusion the layer
+/// had is taken off: its roofs and walls would still be drawn.
+fn nothing_drawn(style: &mut Style) {
+    style.renderer = Some(Renderer::Single(symbol::hidden()));
+    style.line_strokes = Some(Vec::new());
+    style.fill_layers = Some(Vec::new());
+    style.extrusion = Some(None);
+    style.draws_nothing = true;
 }
 
 /// One symbol for every feature, with its stacked strokes and fills.
