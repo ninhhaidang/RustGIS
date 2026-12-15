@@ -271,6 +271,14 @@ pub(crate) fn orbit_work(s: &Session, p: &Value) -> Result<super::exports::Work,
     let n = frames as usize;
     let (mut map, view_size) = (s.map().detached(), s.view_size);
     let start = map.camera.bearing;
+    // Its frames turn but keep their scale: all hold as much of the view (#4600).
+    let middle = super::share::middle_only(
+        "The orbit",
+        &format!("{w:.0} × {h:.0} frames"),
+        "they show",
+        super::share::view_held(map.camera, view_size, Some(w), Some(h)),
+        false,
+    );
     Ok(Box::new(move || {
         let mut shadows = Vec::new();
         let written = (|| {
@@ -283,6 +291,7 @@ pub(crate) fn orbit_work(s: &Session, p: &Value) -> Result<super::exports::Work,
             let bytes = made?;
             // What the frames said of their cast shadows, once for the export.
             shadows = super::share::shadow_warnings("The orbit", said);
+            shadows.extend(middle);
             rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
             Ok(json!({"path": path, "frames": n, "turn": turn, "bytes": bytes.len()}))
         })();

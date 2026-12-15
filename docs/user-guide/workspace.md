@@ -891,13 +891,13 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
 - **Thumbnails** for the project and for each map, from the view or an image.
 - **Animation**: add keyframes (views), play them, and export the moves as a zip of PNG frames
   on desktop (the path must end in `.zip`). Each frame is 640 × 400 pixels; `animation.export`'s `width` (64 to 1920) and
-  `height` (64 to 1080) each change one side, the other keeping its default. A frame shows the map
+  `height` (64 to 1080) each change one side, the other keeping its default, and `fps` (1 to 30, 10 by default) sets the frames a second. A value outside its range, or one that isn't a number, is refused, naming the range. A frame shows the map
   view at its current size, at each keyframe's centre, scale, bearing and pitch, fitted into the frame as an
   exported map is: a frame of another shape shows more ground on both sides of one axis, and a
   frame smaller than the view is drawn at a smaller scale, which layer and label scale ranges
   follow. That scale stops at the map's farthest and closest zooms: a frame far smaller than a
   view already zoomed out near the farthest shows only the middle of the view, cut on one side
-  or both, which the export says, and a frame larger than a view at the closest zoom shows more ground round it.
+  or both, which the export says (`dropped.view-extent`), as Export Map, Export Orbit and the time animation do for theirs, and a frame larger than a view at the closest zoom shows more ground round it. A frame whose centre the map's projection can't place, such as one on the way to a keyframe outside a UTM zone, ends the export with an error naming the keyframes it falls between; nothing is written.
   Between two keyframes the view turns the short way round (from 350° to 10° it turns 20°
   through north) and tilts as smoothly as it moves. A keyframe added before RustGIS kept bearing
   and pitch follows the view's own as it is when the animation plays or is exported. A project
@@ -939,8 +939,10 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
       back), `time.fields` (a layer's date fields) and `time.unbind`:
       `rustgis-cli run --cmd 'layer.addData={"path":"quakes.csv"}' --cmd 'time.bind={"layer":"quakes","unit":"year","show":"cumulative"}' --cmd 'time.goTo={"date":"2018"}'`.
     - **Export** on desktop writes the steps as an animated GIF (`time.export` also writes a zip of PNG
-      frames). The slider, its window and the bindings are saved with the project; the off button
-      turns it off and every feature shows again.
+      frames). Its `width` (64 to 1920, 640 by default), `height` (64 to 1080, 400 by default) and
+      `speed` (16 to 60000 milliseconds a frame, the slider's by default) are refused outside their
+      ranges, or when they aren't numbers. The slider, its window and the bindings are saved with
+      the project; the off button turns it off and every feature shows again.
 - **Time Series**: a Zarr variable's values through time at points clicked on the map, as lines on
   one chart; see [Zarr stores](data.md#zarr-stores).
 - **Profile**: elevation profiles along clicked points or selected lines, auto-completed to the

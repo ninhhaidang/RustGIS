@@ -467,8 +467,68 @@ fn is_turned(bearing: f64) -> bool {
     b.min(360.0 - b) > 1e-9
 }
 
+/// How much of the view of `(vw, vh)` points a frame of `width` × `height` that [`export_view`]
+/// draws at `camera` holds, each side as a share: under 1 on a side where fitting the view in would
+/// zoom the map out past its farthest zoom ([`rustgis_map::camera::MAX_RES`]), which holds the
+/// frame to the middle of the view (#4600). Each side apart, as a frame of another shape is cut on
+/// one side only.
+pub(super) fn view_held(camera: rustgis_map::camera::Camera, (vw, vh): (f64, f64), width: Option<f64>, height: Option<f64>) -> (f64, f64) {
+    let fin = |v: Option<f64>| v.filter(|x| x.is_finite());
+    let (width, height) = (fin(width), fin(height));
+    // As `export_view` sizes the frame; without a size it is the view itself.
+    if (width.is_none() && height.is_none()) || !camera.res.is_finite() {
+        return (1.0, 1.0);
+    }
+    let w = width.unwrap_or(vw).clamp(LEAST_POINTS, MOST_POINTS);
+    let h = height.unwrap_or(vh).clamp(LEAST_POINTS, MOST_POINTS);
+    let most = rustgis_map::camera::MAX_RES;
+    if camera.res * (vw / w).max(vh / h) <= most {
+        return (1.0, 1.0);
+    }
+    let held = |frame: f64, view: f64| (frame * most / (view * camera.res)).min(1.0);
+    (held(w, vw), held(h, vh))
+}
+
+/// [`view_held`] for a GeoTIFF of a turned view, drawn north up over the box around its frame
+/// ([`geotiff_work`]): how much of the box around the view that box holds. It holds the whole view
+/// where it holds its box, which a turned frame cut on one side may (#4600).
+fn box_held(camera: rustgis_map::camera::Camera, view_size: (f64, f64), width: Option<f64>, height: Option<f64>) -> (f64, f64) {
+    if view_held(camera, view_size, width, height) == (1.0, 1.0) {
+        return (1.0, 1.0);
+    }
+    let frame = export_view(camera, view_size, width, height, None);
+    let (fw, fh) = camera.rotated_size(frame.width, frame.height);
+    let (vw, vh) = camera.rotated_size(view_size.0, view_size.1);
+    let held = |frame_side: f64, view_side: f64| (frame_side * frame.camera.res / (view_side * camera.res)).min(1.0);
+    (held(fw, vw), held(fh, vh))
+}
+
+/// The `dropped.view-extent` loss of a frame export that holds only `held` of the view
+/// ([`view_held`]), `None` when it holds all of it: `what` names the export, `into` its frames
+/// ("640 × 400 frames"), `shows` how they show the view ("it shows"), and `least` says the share is
+/// the least of several frames'.
+pub(super) fn middle_only(what: &str, into: &str, shows: &str, (wide, high): (f64, f64), least: bool) -> Option<Note> {
+    // Rounded down, so a side held all but a sliver doesn't read 100%.
+    let cut: Vec<String> = [(wide, "width"), (high, "height")]
+        .into_iter()
+        .filter(|(held, _)| *held < 1.0)
+        .map(|(held, side)| format!("{:.0}% of its {side}", (held * 100.0).floor()))
+        .collect();
+    (!cut.is_empty()).then(|| {
+        Note::loss(
+            rustgis_data::loss::LossCode::DroppedViewExtent,
+            format!(
+                "{what}: the map can't zoom out far enough to fit the view into {into}, so {shows} only the middle of the view, {}{}",
+                if least { "as little as " } else { "" },
+                cut.join(" and ")
+            ),
+        )
+    })
+}
+
 /// The view an export of the map at `camera` draws, in a view of `(vw, vh)` points: a requested
-/// size keeps the same ground extent, and `dpi` sets the pixels per point.
+/// size keeps the same ground extent, and `dpi` sets the pixels per point. Past the map's farthest
+/// zoom the frame holds only the middle of the view ([`view_held`] says how much).
 fn export_view(
     camera: rustgis_map::camera::Camera,
     (vw, vh): (f64, f64),
@@ -555,8 +615,20 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
         }
         None => dpi,
     };
+    // A size too small for the map's farthest zoom holds only the middle of the view (#4600).
+    let middle = {
+        let (vw, vh) = s.view_size;
+        let fin = |v: Option<f64>, or: f64| v.filter(|v| v.is_finite()).unwrap_or(or).clamp(LEAST_POINTS, MOST_POINTS);
+        let into = format!("{:.0} × {:.0} points", fin(width, vw), fin(height, vh));
+        let camera = s.map().camera;
+        if tif && is_turned(camera.bearing) {
+            middle_only(&path, &into, "its north-up picture shows", box_held(camera, s.view_size, width, height), false)
+        } else {
+            middle_only(&path, &into, "it shows", view_held(camera, s.view_size, width, height), false)
+        }
+    };
     if tif {
-        return geotiff_work(s, path, export_view(s.map().camera, s.view_size, width, height, dpi), cog, sized);
+        return geotiff_work(s, path, export_view(s.map().camera, s.view_size, width, height, dpi), cog, (sized, middle));
     }
     if cog {
         return Err("cog is for a GeoTIFF (.tif or .tiff) export".into());
@@ -574,6 +646,7 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
             });
             let png = png?;
             shadows = shadow_warnings(&path, said);
+            shadows.extend(middle);
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let bytes = png.len();
             held = super::exports::place(download.is_some(), &path, png)?;
@@ -591,15 +664,15 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
 /// scale bar and credits, which sit on the screen), RGB (a drawn view is opaque), placed on the
 /// ground in the map's projection, the credits in its Copyright tag. What may have left gaps in
 /// it (tiles still on their way, tile layers that failed) is said: on the ground a gap looks like
-/// data. A turned view is drawn north up over the box around it, and says so; a tilted view, the
-/// globe and a map of another body are refused, as no grid of square pixels in one coordinate
-/// system holds them.
+/// data; so is a size that holds only the middle of the view (`middle`, #4600). A turned view is
+/// drawn north up over the box around it, and says so; a tilted view, the globe and a map of
+/// another body are refused, as no grid of square pixels in one coordinate system holds them.
 fn geotiff_work(
     s: &Session,
     path: String,
     view: View,
     cog: bool,
-    sized: Vec<(rustgis_data::diagnostics::Severity, String)>,
+    (sized, middle): (Vec<(rustgis_data::diagnostics::Severity, String)>, Option<Note>),
 ) -> Result<Work, String> {
     let m = s.map();
     let crs = map_crs(m)?;
@@ -640,7 +713,7 @@ fn geotiff_work(
         let written = (|| {
             let placed = rustgis_render::render_placed(&mut map, &view)?;
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            gaps = placed.gaps.into_iter().map(|note| note.prefixed(&path)).collect();
+            gaps = placed.gaps.into_iter().map(|note| note.prefixed(&path)).chain(middle).collect();
             let credits = placed.credits;
             // The drawn picture is dropped once its bands are made, before the raster's
             // statistics and the file's encoding.

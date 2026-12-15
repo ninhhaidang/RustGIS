@@ -184,13 +184,17 @@ pub fn commands() -> Vec<C> {
             if !path.to_ascii_lowercase().ends_with(".zip") {
                 return Err("path must end in .zip (PNG frames); video and GIF aren't written by animation.export".into());
             }
-            let bytes = animation_zip(s, p)?;
+            let (bytes, middle) = animation_zip(s, p)?;
             rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
+            // Said of a file written.
+            if let Some(note) = middle {
+                s.say(note);
+            }
             s.retain_written_notices(written);
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }).inputs(map_render_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
         .view()
-        .params(r#"{"path": "*.zip", "fps"?: 1..30, "width"?: px (64 to 1920, 640 by default), "height"?: px (64 to 1080, 400 by default)} (the map view at its current size, at each keyframe's centre, scale, bearing and pitch, is fitted into each frame, as share.exportMap does)"#),
+        .params(r#"{"path": "*.zip", "fps"?: 1..30, "width"?: px (64 to 1920, 640 by default), "height"?: px (64 to 1080, 400 by default)} (a value outside its range is refused; the map view at its current size, at each keyframe's centre, scale, bearing and pitch, is fitted into each frame, as share.exportMap does)"#),
         // Profiles.
         C::new("profile.create", "Create Profile", "View › Profile Viewing", |s, p| {
             let pts = points(p)?;
@@ -656,13 +660,15 @@ fn selected_lines(s: &Session, p: &Value, all: bool) -> Result<(Vec<Vec<Coord>>,
 }
 
 /// Every keyframe-to-keyframe move rendered as PNG frames in a zip.
-fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
+fn animation_zip(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Option<rustgis_data::loss::Note>), String> {
     let keys = s.map().animation.clone();
     if keys.len() < 2 {
         return Err("add at least two keyframes".into());
     }
-    let fps = f(p, "fps").unwrap_or(10.0).clamp(1.0, 30.0);
-    let (w, h) = (f(p, "width").unwrap_or(640.0).clamp(64.0, 1920.0), f(p, "height").unwrap_or(400.0).clamp(64.0, 1080.0));
+    let number = |key, default, range, unit| super::time::in_range(p, "Export Animation", key, default, range, unit);
+    let fps = number("fps", 10.0, (1.0, 30.0), "frames a second")?;
+    let w = number("width", 640.0, (64.0, 1920.0), "pixels")?;
+    let h = number("height", 400.0, (64.0, 1080.0), "pixels")?;
     // The frames as they will be made (each move rounded, plus the last), within a count and a
     // pixel budget (every PNG is held until the zip is written).
     let count: usize = keys.windows(2).map(|w| w.get(1).map_or(1, |k| (k.seconds * fps).round().max(1.0) as usize)).sum::<usize>() + 1;
@@ -676,25 +682,27 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
     // at the keyframe's scale (#4225).
     let mut frames = Vec::new();
     let mut n = 0;
-    // The least of the view's width and height a frame holds, where the fit would zoom out past
-    // the map's farthest zoom (`Camera::clamp`), which holds the frame to the middle of the view:
-    // said once. Each side apart, as a frame of another shape is cut on one side only.
-    let (vw, vh) = s.view_size;
-    let fit = (vw / w).max(vh / h);
+    // The least of the view's width and height a frame holds ([`super::share::view_held`]), said
+    // once.
+    let view_size = s.view_size;
     let (mut least_wide, mut least_high) = (1.0f64, 1.0f64);
-    let mut render = |s: &mut Session, c: Coord, scale: f64, (bearing, pitch): (f64, f64)| -> Result<(), String> {
+    // A centre the map's projection can't place ends the export (#4600): drawn at the last centre
+    // placed, the frame would be off the keyframes' path. `between` names the keyframes.
+    let unplaced = |c: Coord, between: String| {
+        format!(
+            "the map's projection can't place the centre of a frame {between} ({:.4}, {:.4}): set the keyframes where the projection holds the path between them, or show the map in a world projection",
+            c.x, c.y
+        )
+    };
+    let mut render = |s: &mut Session, mc: Coord, scale: f64, (bearing, pitch): (f64, f64)| -> Result<(), String> {
         let m = s.map_mut();
-        if let Some(mc) = m.to_map(c) {
-            m.camera.center = mc;
-        }
+        m.camera.center = mc;
         m.set_scale(scale);
         m.camera.set_bearing(bearing);
         m.camera.set_pitch(pitch);
-        if m.camera.res * fit > rustgis_map::camera::MAX_RES {
-            let held = |frame: f64, view: f64| frame * rustgis_map::camera::MAX_RES / (view * m.camera.res);
-            least_wide = least_wide.min(held(w, vw));
-            least_high = least_high.min(held(h, vh));
-        }
+        let (wide, high) = super::share::view_held(m.camera, view_size, Some(w), Some(h));
+        least_wide = least_wide.min(wide);
+        least_high = least_high.min(high);
         let png = super::share::map_png_unsaid(s, Some(w), Some(h), Some(96.0))?;
         n += 1;
         frames.push((format!("frame_{n:04}.png"), png));
@@ -703,7 +711,7 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
     // What the frames say of their cast shadows and credits is said once, about the animation.
     let result = super::share::saying_shadows(s, "The animation", |s| {
         let mut result = Ok(());
-        'frames: for pair in keys.windows(2) {
+        'frames: for (k, pair) in keys.windows(2).enumerate() {
             let [a, b2] = pair else { continue };
             let steps = (b2.seconds * fps).round().max(1.0) as usize;
             for i in 0..steps {
@@ -715,7 +723,23 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
                 // Bearing and pitch eased as the centre is; a keyframe saved without them keeps
                 // the camera's (#4497).
                 let turn = Keyframe::turn_between(a, b2, e, (saved.bearing, saved.pitch));
-                if let Err(e) = render(s, c, sc, turn) {
+                let Some(mc) = s.map().to_map(c) else {
+                    // Counted from 1, with the indexes `animation.remove` takes, from 0.
+                    let between = if i == 0 {
+                        format!("at keyframe {} of {} (animation.remove's index {k})", k + 1, keys.len())
+                    } else {
+                        format!(
+                            "between keyframes {} and {} of {} (animation.remove's indexes {k} and {})",
+                            k + 1,
+                            k + 2,
+                            keys.len(),
+                            k + 1
+                        )
+                    };
+                    result = Err(unplaced(c, between));
+                    break 'frames;
+                };
+                if let Err(e) = render(s, mc, sc, turn) {
                     result = Err(e);
                     break 'frames;
                 }
@@ -724,29 +748,20 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
         if result.is_ok()
             && let Some(last) = keys.last()
         {
-            result = render(s, last.center, last.scale, Keyframe::turn_between(last, last, 1.0, (saved.bearing, saved.pitch)));
+            result = match s.map().to_map(last.center) {
+                Some(mc) => render(s, mc, last.scale, Keyframe::turn_between(last, last, 1.0, (saved.bearing, saved.pitch))),
+                None => {
+                    Err(unplaced(last.center, format!("at keyframe {0} of {0} (animation.remove's index {1})", keys.len(), keys.len() - 1)))
+                }
+            };
         }
         result
     });
     s.map_mut().camera = saved;
     result?;
-    // Rounded down, so a side held all but a sliver doesn't read 100%.
-    let cut: Vec<String> = [(least_wide, "width"), (least_high, "height")]
-        .into_iter()
-        .filter(|(held, _)| *held < 1.0)
-        .map(|(held, side)| format!("{:.0}% of its {side}", (held * 100.0).floor()))
-        .collect();
-    if !cut.is_empty() {
-        s.notify_loss(
-            rustgis_data::loss::LossCode::DroppedViewExtent,
-            format!(
-            "The animation: the map can't zoom out far enough to fit the view into {w:.0} × {h:.0} frames at every keyframe, so some frames show only the middle of the view, as little as {}",
-                cut.join(" and ")
-            )
-            .into(),
-        );
-    }
-    rustgis_data::zip::write(&frames)
+    let into = format!("{w:.0} × {h:.0} frames at every keyframe");
+    let middle = super::share::middle_only("The animation", &into, "some frames show", (least_wide, least_high), true);
+    Ok((rustgis_data::zip::write(&frames)?, middle))
 }
 
 /// The project's size and the session's state (Diagnostic Monitor). Read-only, so the monitor can
