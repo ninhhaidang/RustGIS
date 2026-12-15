@@ -54,6 +54,11 @@ error_codes! {
         "The requested standalone table is not in the current project.",
         "Check the table name or id in the current project. Reopen the source or choose an existing table.",
     ),
+    MissingProgram => (
+        "error.missing-program",
+        "A required external program or its launch dependency could not be found when starting it.",
+        "Check that the external program used by this operation and its runtime dependencies are installed. Check its configured program folder and PATH, then retry.",
+    ),
     FileNotFound => (
         "error.file-not-found",
         "A requested file, folder or program could not be found.",
@@ -102,6 +107,11 @@ pub(crate) fn uncoded_with_context(message: &str, context: impl std::fmt::Displa
     if context.starts_with('[') { format!("\"{context}\": {message}") } else { format!("{context}: {message}") }
 }
 
+/// Marks only a failed program launch, keeping the operating system's diagnostic intact.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct MissingProgram(#[source] pub(crate) std::io::Error);
+
 impl ErrorCode {
     /// A typed terminal I/O failure; guard refusals and carried cancellation retain their own
     /// meaning instead of becoming generic filesystem errors.
@@ -113,6 +123,9 @@ impl ErrorCode {
                 .is_some_and(|error| matches!(error, crate::DataError::Cancelled))
         {
             return None;
+        }
+        if error.get_ref().is_some_and(|inner| inner.is::<MissingProgram>()) {
+            return Some(Self::MissingProgram);
         }
         Self::from_io_kind(error.kind())
     }

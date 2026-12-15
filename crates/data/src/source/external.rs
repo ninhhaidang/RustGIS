@@ -181,7 +181,15 @@ fn run(
     use std::io::Read;
     use std::process::Stdio;
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
-    let mut child = c.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // With a custom working directory, NotFound could name that directory instead.
+    let launch_only = c.get_current_dir().is_none();
+    let mut child = c.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| {
+        if launch_only && error.kind() == std::io::ErrorKind::NotFound {
+            std::io::Error::new(error.kind(), crate::error::MissingProgram(error))
+        } else {
+            error
+        }
+    })?;
     // Never joined: a descendant holding the pipe without reading it mustn't hold the caller.
     if let (Some(bytes), Some(mut pipe)) = (input, child.stdin.take()) {
         let writer = std::thread::Builder::new().spawn(move || {
@@ -378,6 +386,47 @@ mod tests {
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(seconds)))
             .unwrap();
+    }
+
+    /// Exercise the real launch path and the public typed/string adapters without PATH edits.
+    #[test]
+    fn missing_launch_has_a_code_but_missing_files_keep_their_own_cause() {
+        use crate::{DataError, error::ErrorCode};
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent-program");
+        let error = output(Command::new(&absent), std::time::Duration::from_secs(10), "test program").unwrap_err();
+        let legacy = format!("i/o: {error}");
+        let error = DataError::from(error);
+        assert_eq!(error.to_string(), legacy);
+        assert_eq!(error.code(), Some(ErrorCode::MissingProgram));
+        assert_eq!(ErrorCode::from_message(&error.with_context("GDAL")), Some(ErrorCode::MissingProgram));
+        assert_eq!(ErrorCode::from_message(&error.to_string()), None);
+
+        let file = DataError::from(std::fs::read(&absent).unwrap_err());
+        assert_eq!(file.code(), Some(ErrorCode::FileNotFound));
+        let mut command = Command::new(&absent);
+        command.current_dir(&absent);
+        let ambiguous = DataError::from(output(command, std::time::Duration::from_secs(10), "test").unwrap_err());
+        assert_eq!(ambiguous.code(), Some(ErrorCode::FileNotFound));
+        let legacy = DataError::Format("GDAL: missing program".into());
+        assert_eq!(legacy.code(), None);
+        assert_eq!(ErrorCode::from_message(&legacy.with_context("test")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_started_program_can_succeed_or_fail_without_a_missing_program_code() {
+        for status in [0, 7] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("exit {status}")]);
+            let result = output(command, std::time::Duration::from_secs(10), "test").unwrap();
+            assert_eq!(result.status.code(), Some(status));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("not-executable");
+        std::fs::write(&program, "exit 0").unwrap();
+        let error = crate::DataError::from(output(Command::new(program), std::time::Duration::from_secs(10), "test").unwrap_err());
+        assert_eq!(error.code(), Some(crate::error::ErrorCode::PermissionDenied));
     }
 
     /// A durable cache folder that is only named as a workspace keeps its conversions; a real
