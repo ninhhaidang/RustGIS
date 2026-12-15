@@ -25,6 +25,12 @@ The requested layer is not in the current map.
 
 **What to do:** Check the layer name or id in the current map. Reopen the source or select a layer that still exists.
 
+### `error.wrong-layer-type` { #error.wrong-layer-type }
+
+The target layer is not the feature or raster layer required by the command.
+
+**What to do:** Choose a layer of the type named in the message. If the command specifies a layer, change or remove that layer name or ID before trying again.
+
 ### `error.no-active-layer` { #error.no-active-layer }
 
 The command needs a layer, but no existing layer is selected.

@@ -44,6 +44,11 @@ error_codes! {
         "The requested layer is not in the current map.",
         "Check the layer name or id in the current map. Reopen the source or select a layer that still exists.",
     ),
+    WrongLayerType => (
+        "error.wrong-layer-type",
+        "The target layer is not the feature or raster layer required by the command.",
+        "Choose a layer of the type named in the message. If the command specifies a layer, change or remove that layer name or ID before trying again.",
+    ),
     NoActiveLayer => (
         "error.no-active-layer",
         "The command needs a layer, but no existing layer is selected.",

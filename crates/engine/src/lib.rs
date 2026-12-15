@@ -2638,14 +2638,14 @@ impl Session {
         self.conditions(&spec, params).0
     }
 
-    /// Preserve named-layer failures and classify known selection conditions only when their
-    /// resolved target is absent. In particular, the raster prompt also refuses vector layers.
+    /// Preserve named-layer failures and classify shared selection conditions against their
+    /// resolved target. Raster loading and geometry prerequisites remain separate causes.
     pub(crate) fn condition_error(&self, spec: &CommandSpec, params: &Value, why: &str) -> String {
         let layer_params = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
         let table = cmd::table_given_as_layer(self, layer_params).is_some();
         let first;
         let layer_params = match layer_params.get("layer") {
-            Some(Value::Array(layers)) => {
+            Some(Value::Array(layers)) if !self.condition_uses_default(spec, layer_params) => {
                 first = serde_json::json!({"layer": layers.first()});
                 &first
             }
@@ -2660,13 +2660,13 @@ impl Session {
                 None => None,
             }
         };
-        // A command accepting a standalone table must report its failed lookup before the
-        // selection prompt that ran without that missing table as its condition target.
-        if why == cmd::NO_ACTIVE_LAYER
+        // Preserve an explicit standalone-table error before classifying a layer selection
+        // or type refusal that ran without that table as its condition target.
+        if matches!(why, cmd::NO_ACTIVE_LAYER | cmd::FEATURE_LAYER_REQUIRED)
             && params.get("layer").is_none_or(Value::is_null)
+            && params.get("table").is_some_and(|table| !table.is_null())
             && spec.param_keys().is_some_and(|keys| keys.contains(&"table"))
             && let Err(error) = self.table_index(params)
-            && rustgis_data::error::ErrorCode::from_message(&error) == Some(rustgis_data::error::ErrorCode::TableNotFound)
         {
             return error;
         }
@@ -2674,6 +2674,14 @@ impl Session {
         let detail = format!("{}: {why}", spec.label);
         if !table && target.is_none() && matches!(why, cmd::NO_ACTIVE_LAYER | cmd::NO_ACTIVE_RASTER | cmd::NO_ACTIVE_POLYGONS) {
             rustgis_data::error::ErrorCode::NoActiveLayer.message(detail)
+        } else if !table
+            && target.is_some_and(|layer| match why {
+                cmd::NO_ACTIVE_RASTER | cmd::RASTER_LAYER_REQUIRED => !layer.is_raster(),
+                cmd::FEATURE_LAYER_REQUIRED => layer.is_raster(),
+                _ => false,
+            })
+        {
+            rustgis_data::error::ErrorCode::WrongLayerType.message(detail)
         } else {
             detail
         }
@@ -2684,14 +2692,7 @@ impl Session {
     /// the active one; a command that takes a standalone table is checked against the one they
     /// name.
     fn conditions(&mut self, spec: &CommandSpec, params: &Value) -> (Option<&'static str>, Option<u32>, Option<u32>) {
-        // Apply carries its explicit target inside the preview, even when another layer is
-        // active. Conditions and the streamed-edit preflight must judge that same target.
-        let layer_params = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
-        let named = match layer_params.get("layer") {
-            Some(serde_json::Value::Array(list)) => list.first().and_then(|v| self.layer_id(&serde_json::json!({"layer": v})).ok()),
-            Some(_) => self.layer_id(layer_params).ok(),
-            None => None,
-        };
+        let named = self.named_condition_layer(spec, params);
         let active = self.active_layer;
         if named.is_some() {
             self.active_layer = named;
@@ -2699,6 +2700,28 @@ impl Session {
         let (blocked, table) = self.check_conditions(spec, params);
         self.active_layer = active;
         (blocked.unwrap_or(Some("unavailable")), named, table)
+    }
+
+    /// The named target used by conditions, including list and preview parameters.
+    fn named_condition_layer(&self, spec: &CommandSpec, params: &Value) -> Option<u32> {
+        // Apply carries its explicit target inside the preview, even when another layer is
+        // active. Conditions and the streamed-edit preflight must judge that same target.
+        let layer_params = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
+        match layer_params.get("layer") {
+            Some(serde_json::Value::Array(_)) if self.condition_uses_default(spec, layer_params) => None,
+            Some(serde_json::Value::Array(list)) => list.first().and_then(|v| self.layer_id(&serde_json::json!({"layer": v})).ok()),
+            Some(_) => self.layer_id(layer_params).ok(),
+            None => None,
+        }
+    }
+
+    /// A single-layer owner can treat a non-scalar selector as its active/default layer.
+    /// Native and admitted read conditions preserve that same reviewed target.
+    fn condition_uses_default(&self, spec: &CommandSpec, params: &Value) -> bool {
+        params.get("layer").is_some_and(Value::is_array)
+            && spec
+                .inputs
+                .is_some_and(|inputs| inputs(&cmd::InputSource::input_context(self), params).is_ok_and(|inputs| inputs.uses_default))
     }
 
     /// Command `spec`'s conditions, checked against the standalone table `params` name, if any

@@ -16,7 +16,7 @@ use crate::{CmdResult, CommandSpec as C, Session};
 fn need_raster(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if l.is_raster() => None,
-        Some(_) => Some("this works on raster layers"),
+        Some(_) => Some(super::RASTER_LAYER_REQUIRED),
         None => Some(super::NO_ACTIVE_LAYER),
     }
 }

@@ -387,12 +387,7 @@ impl Session {
     /// Preserves ordinary command conditions for the admitted read's layer or table selector.
     fn check_read_command(&mut self, op: &Authorized<CommandOp>) -> Result<(), String> {
         let CommandOp::Registered { spec, params } = op.op() else { return Err("not a registered read command".into()) };
-        // The first of a list of layers (Zoom To Layer's, pinned as it was asked), as ordinary
-        // dispatch checks it.
-        let named = match params.get("layer") {
-            Some(Value::Array(list)) => list.first().and_then(|v| self.layer_id(&json!({"layer": v})).ok()),
-            _ => self.layer_id(params).ok(),
-        };
+        let named = self.named_condition_layer(spec, params);
         let active = self.active_layer;
         if named.is_some() {
             self.active_layer = named;

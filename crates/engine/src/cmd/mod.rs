@@ -554,6 +554,8 @@ pub(crate) fn take_unread_bools() -> Option<String> {
 /// Shared absence reported by layer conditions before command execution.
 pub(crate) const NO_ACTIVE_LAYER: &str = "select a layer in the Layers pane first";
 pub(crate) const NO_ACTIVE_RASTER: &str = "select a raster layer in the Layers pane first";
+pub(crate) const FEATURE_LAYER_REQUIRED: &str = "this works on feature layers, not rasters";
+pub(crate) const RASTER_LAYER_REQUIRED: &str = "this works on raster layers";
 pub(crate) const NO_ACTIVE_POLYGONS: &str = "select a layer containing polygons in the Layers pane first";
 
 pub(crate) fn need_layer(s: &Session) -> Option<&'static str> {
@@ -573,7 +575,7 @@ pub(crate) fn need_layer_or_table(s: &Session) -> Option<&'static str> {
 pub(crate) fn need_feature_layer(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if !l.is_raster() => None,
-        Some(_) => Some("this works on feature layers, not rasters"),
+        Some(_) => Some(FEATURE_LAYER_REQUIRED),
         None => Some(NO_ACTIVE_LAYER),
     }
 }

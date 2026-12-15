@@ -1552,6 +1552,9 @@ mod tests {
             })
             .view(),
         );
+        let points = s
+            .map_mut()
+            .add_layer(rustgis_map::Layer::new(0, rustgis_data::Dataset::new("points", rustgis_data::GeometryType::Point, vec![])));
         let fetches = fetch::Calls::for_plugin("eng-declared");
         let mut bridge = Bridge::new(&mut s, plugin, fetches);
         let error = bridge.call("noSuchCommand", &json!({})).unwrap_err();
@@ -1560,6 +1563,7 @@ mod tests {
         for (params, code) in [
             (json!({}), rustgis_data::error::ErrorCode::NoActiveLayer),
             (json!({"layer": "missing raster"}), rustgis_data::error::ErrorCode::LayerNotFound),
+            (json!({"layer": points}), rustgis_data::error::ErrorCode::WrongLayerType),
         ] {
             let error = bridge.call("raster.info", &params).unwrap_err();
             assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(code), "{error}");
