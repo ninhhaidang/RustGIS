@@ -2595,16 +2595,95 @@ impl Stretch {
         max: Option<f64>,
         stats: Option<&BandStats>,
     ) -> Option<Stretch> {
-        let pct = |v: Option<f64>| v.unwrap_or(0.5).clamp(0.0, 49.0);
+        let pct = |v: Option<f64>| Ranged::ClipLow.nearest(v.unwrap_or(0.5));
         Some(match code.trim().to_ascii_lowercase().replace([' ', '_', '-'], "").as_str() {
             "none" => Stretch::None,
             "minmax" | "minimummaximum" => Stretch::MinMax,
             "custom" | "custommin/max" => Stretch::custom(min.or(stats.map(|s| s.min))?, max.or(stats.map(|s| s.max))?),
             "percentclip" => Stretch::PercentClip { low: pct(low), high: pct(high) },
-            "standarddeviation" | "stddev" => Stretch::StandardDeviation { n: n.unwrap_or(2.0).clamp(0.1, 10.0) },
+            "standarddeviation" | "stddev" => Stretch::StandardDeviation { n: Ranged::Deviations.nearest(n.unwrap_or(2.0)) },
             "histogramequalize" | "histogramequalization" => Stretch::HistogramEqualize,
             _ => return None,
         })
+    }
+}
+
+/// A number of a raster's stretch or enhancement that has a range (#4577).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ranged {
+    /// A Percent Clip's `low`.
+    ClipLow,
+    /// A Percent Clip's `high`.
+    ClipHigh,
+    /// A Standard Deviation's `n`.
+    Deviations,
+    Brightness,
+    Contrast,
+    Gamma,
+}
+
+/// A value [`RasterStyle::bring_into_range`] changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BroughtIn {
+    pub what: Ranged,
+    pub was: f64,
+    pub now: f64,
+}
+
+impl Ranged {
+    /// The least and the most `raster.stretch` and `raster.enhance` take.
+    pub fn range(self) -> (f64, f64) {
+        match self {
+            Ranged::ClipLow | Ranged::ClipHigh => (0.0, 49.0),
+            Ranged::Deviations | Ranged::Gamma => (0.1, 10.0),
+            Ranged::Brightness | Ranged::Contrast => (-100.0, 100.0),
+        }
+    }
+
+    /// The value of the range nearest to `v` (not a number stays so).
+    pub fn nearest(self, v: f64) -> f64 {
+        let (least, most) = self.range();
+        v.clamp(least, most)
+    }
+
+    /// Sets `v` to the nearest value of the range, or to the default when it isn't a number, and
+    /// adds the change to `changed`. A value in range stays as it is.
+    fn bring(self, v: &mut f64, changed: &mut Vec<BroughtIn>) {
+        let (least, most) = self.range();
+        if (least..=most).contains(v) {
+            return;
+        }
+        let default = match self {
+            Ranged::ClipLow | Ranged::ClipHigh => 0.5,
+            Ranged::Deviations => 2.0,
+            Ranged::Brightness | Ranged::Contrast => 0.0,
+            Ranged::Gamma => 1.0,
+        };
+        let now = if v.is_nan() { default } else { self.nearest(*v) };
+        changed.push(BroughtIn { what: self, was: *v, now });
+        *v = now;
+    }
+}
+
+/// `v` for a notice: as it is written, and with an exponent when it is very large or very small
+/// ("20", "0.1", "1e300"), where all its digits would fill the notice.
+pub fn short_num(v: f64) -> String {
+    let text = format!("{v:?}");
+    text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
+}
+
+impl Stretch {
+    /// Brings a Percent Clip's ends and a Standard Deviation's `n` into their ranges, adding what
+    /// changed to `changed`.
+    fn bring_into_range(&mut self, changed: &mut Vec<BroughtIn>) {
+        match self {
+            Stretch::PercentClip { low, high } => {
+                Ranged::ClipLow.bring(low, changed);
+                Ranged::ClipHigh.bring(high, changed);
+            }
+            Stretch::StandardDeviation { n } => Ranged::Deviations.bring(n, changed),
+            Stretch::None | Stretch::MinMax | Stretch::Custom { .. } | Stretch::HistogramEqualize => {}
+        }
     }
 }
 
@@ -2940,18 +3019,15 @@ impl Default for RasterDefaults {
 
 impl RasterDefaults {
     /// Settings read from a file or preference, made safe to use: a custom stretch falls back to
-    /// the default one and parameters are clamped to what `raster.stretch` accepts.
-    pub fn sanitized(mut self) -> RasterDefaults {
-        self.stretch = match self.stretch {
-            Stretch::Custom { .. } => Stretch::default(),
-            Stretch::PercentClip { low, high } => {
-                let pct = |v: f64| if v.is_finite() { v.clamp(0.0, 49.0) } else { 0.5 };
-                Stretch::PercentClip { low: pct(low), high: pct(high) }
-            }
-            Stretch::StandardDeviation { n } => Stretch::StandardDeviation { n: if n.is_finite() { n.clamp(0.1, 10.0) } else { 2.0 } },
-            st => st,
-        };
-        self
+    /// the default one and parameters are brought into what `raster.stretch` accepts. Gives those
+    /// it changed too, for the caller to say.
+    pub fn sanitized(mut self) -> (RasterDefaults, Vec<BroughtIn>) {
+        if matches!(self.stretch, Stretch::Custom { .. }) {
+            self.stretch = Stretch::default();
+        }
+        let mut changed = Vec::new();
+        self.stretch.bring_into_range(&mut changed);
+        (self, changed)
     }
 }
 
@@ -3389,6 +3465,18 @@ impl RasterStyle {
             }
             RasterRenderer::Rgb { .. } | RasterRenderer::Colormap { .. } => {}
         }
+    }
+
+    /// Brings the stretch's percentages or deviations, the brightness, the contrast and the gamma
+    /// into the ranges their commands take, giving those it changed (a file can hold any number,
+    /// #4577): a Percent Clip whose two cuts meet, or a negative `n`, would draw every cell alike.
+    pub fn bring_into_range(&mut self) -> Vec<BroughtIn> {
+        let mut changed = Vec::new();
+        self.stretch.bring_into_range(&mut changed);
+        Ranged::Brightness.bring(&mut self.brightness, &mut changed);
+        Ranged::Contrast.bring(&mut self.contrast, &mut changed);
+        Ranged::Gamma.bring(&mut self.gamma, &mut changed);
+        changed
     }
 
     /// Keeps band numbers inside the raster and replaces an unavailable Colormap renderer
@@ -5686,6 +5774,43 @@ mod tests {
         assert_eq!(serde_json::from_value::<RasterStyle>(json).unwrap(), rl.style);
         let plain = serde_json::to_value(RasterStyle::default_for(&r)).unwrap();
         assert!(plain.get("mask").is_none(), "no mask, nothing saved");
+    }
+
+    /// A style's numbers past their ranges are brought to the nearest in them, one that isn't a
+    /// number to its default, and each change is given; those in range stay as they are (#4577).
+    #[test]
+    fn a_style_past_its_ranges_is_brought_into_them() {
+        let mut style = RasterStyle::placeholder();
+        let was = style.clone();
+        assert_eq!(style.bring_into_range(), []);
+        assert_eq!(style, was);
+        let clip = |low, high| Stretch::PercentClip { low, high };
+        let deviations = |n| Stretch::StandardDeviation { n };
+        for (given, want, changes) in [
+            (clip(0.0, 49.0), clip(0.0, 49.0), 0),
+            (clip(60.0, 49.0), clip(49.0, 49.0), 1),
+            (clip(-1.0, f64::INFINITY), clip(0.0, 49.0), 2),
+            (clip(f64::NAN, f64::NEG_INFINITY), clip(0.5, 0.0), 2),
+            (deviations(0.1), deviations(0.1), 0),
+            (deviations(-1.0), deviations(0.1), 1),
+            (deviations(1e20), deviations(10.0), 1),
+            (deviations(f64::NAN), deviations(2.0), 1),
+        ] {
+            style.stretch = given;
+            assert_eq!(style.bring_into_range().len(), changes, "{given:?}");
+            assert_eq!(style.stretch, want, "{given:?}");
+            // The default style for new rasters alike.
+            let (defaults, changed) = RasterDefaults { stretch: given, ..Default::default() }.sanitized();
+            assert_eq!((defaults.stretch, changed.len()), (want, changes), "{given:?}");
+        }
+        assert_eq!([20.0, 0.1, -3.0, -1e20, 1e300, 1e-300].map(short_num), ["20", "0.1", "-3", "-1e20", "1e300", "1e-300"]);
+        (style.brightness, style.contrast, style.gamma) = (f64::NAN, -100.5, 0.0);
+        let changed = style.bring_into_range();
+        assert_eq!(
+            changed.iter().map(|c| (c.what, c.now)).collect::<Vec<_>>(),
+            [(Ranged::Brightness, 0.0), (Ranged::Contrast, -100.0), (Ranged::Gamma, 0.1)]
+        );
+        assert_eq!((style.brightness, style.contrast, style.gamma), (0.0, -100.0, 0.1));
     }
 
     #[test]

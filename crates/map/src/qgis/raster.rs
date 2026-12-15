@@ -16,7 +16,7 @@ use rustgis_data::loss::LossCode;
 use super::{NoteKind, Report, child, color};
 use crate::Rgba;
 use crate::color::{CustomRamp, Ramp, RampKind};
-use crate::raster::{MAX_UNIQUE_VALUES, RasterMask, RasterRenderer, RasterStyle, Resampling, Stretch};
+use crate::raster::{MAX_UNIQUE_VALUES, Ranged, RasterMask, RasterRenderer, RasterStyle, Resampling, Stretch, short_num};
 use crate::symbology::{ClassMethod, MAX_LABEL, fmt_num, normalize_label};
 
 /// The most bands a QGIS renderer is read naming (RustGIS's bands are checked against the file
@@ -126,7 +126,7 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
                     clip(enh[0], *a, &mut mask);
                     Stretch::custom_bands([*a, *b, *c])
                 }
-                _ => dynamic(r).unwrap_or(Stretch::None),
+                _ => dynamic(r).map_or(Stretch::None, |(st, _)| st),
             };
             (RasterRenderer::Rgb { red, green, blue }, stretch)
         }
@@ -168,6 +168,18 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
     transparency(r, &mut mask, layer, report);
     no_data(node, &mut mask, layer, report);
     let (brightness, contrast, gamma) = brightness_contrast(pipe);
+    let mut held = |what: &str, v: f64, (lo, hi): (f64, f64)| {
+        let to = v.clamp(lo, hi);
+        if to != v {
+            let text = format!("its raster {what} of {}, drawn as {}", short_num(v), short_num(to));
+            report.lost(layer, NoteKind::Approximated, LossCode::ChangedRepaired, text);
+        }
+        to
+    };
+    // QGIS's brightness runs -255 to 255, RustGIS's -100 to 100; contrast is -100 to 100 in both.
+    let brightness = held("brightness", brightness, (-255.0, 255.0)) / 2.55;
+    let contrast = held("contrast", contrast, Ranged::Contrast.range());
+    let gamma = held("gamma", gamma, Ranged::Gamma.range());
     let mut style = RasterStyle {
         renderer,
         stretch,
@@ -181,8 +193,14 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
         curve: Default::default(),
     };
     note_hue_saturation(pipe, layer, report);
+    let worked_out = dynamic(r);
     style.dra =
-        dynamic(r).is_some() && matches!(style.stretch, Stretch::MinMax | Stretch::PercentClip { .. } | Stretch::StandardDeviation { .. });
+        worked_out.is_some() && matches!(style.stretch, Stretch::MinMax | Stretch::PercentClip { .. } | Stretch::StandardDeviation { .. });
+    if style.dra
+        && let Some((_, Some(note))) = worked_out
+    {
+        report.lost(layer, NoteKind::Approximated, LossCode::ChangedRepaired, note);
+    }
     Some(style)
 }
 
@@ -193,17 +211,12 @@ fn note_alpha_band(r: Node, layer: &str, report: &mut Report) {
     }
 }
 
-/// Brightness (−100..100), contrast (−100..100) and gamma (0.1..10) from `<brightnesscontrast>`,
-/// or their neutral defaults `(0.0, 0.0, 1.0)` when absent.
+/// Brightness, contrast and gamma as `<brightnesscontrast>` holds them, in QGIS's units, or their
+/// neutral defaults `(0.0, 0.0, 1.0)` when absent.
 fn brightness_contrast(pipe: Node) -> (f64, f64, f64) {
     let Some(bc) = child(pipe, "brightnesscontrast") else { return (0.0, 0.0, 1.0) };
     let num = |k: &str| bc.attribute(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
-    // QGIS's brightness runs -255 to 255, RustGIS's -100 to 100; contrast is -100 to 100 in both.
-    (
-        num("brightness").map_or(0.0, |b| (b / 2.55).clamp(-100.0, 100.0)),
-        num("contrast").map_or(0.0, |c| c.clamp(-100.0, 100.0)),
-        num("gamma").map_or(1.0, |g| g.clamp(0.1, 10.0)),
-    )
+    (num("brightness").unwrap_or(0.0), num("contrast").unwrap_or(0.0), num("gamma").unwrap_or(1.0))
 }
 
 /// Notes when `<huesaturation>` changes saturation, greyscale, colourise or invert.
@@ -395,15 +408,16 @@ fn stretch_of(r: Node, e: Option<Node>, mask: &mut RasterMask) -> Stretch {
         Some(b) => {
             clip(e, b, mask);
             // Bounds worked out from the canvas follow the view: RustGIS's dynamic range.
-            dynamic(r).unwrap_or(Stretch::custom(b[0], b[1]))
+            dynamic(r).map_or(Stretch::custom(b[0], b[1]), |(st, _)| st)
         }
         None => Stretch::None,
     }
 }
 
 /// The stretch QGIS works out again as the view changes (`<minMaxOrigin>` with a canvas extent),
-/// as RustGIS's (its dynamic range adjustment then on).
-fn dynamic(r: Node) -> Option<Stretch> {
+/// as RustGIS's (its dynamic range adjustment then on), and what to note when its cut or its
+/// deviations are past what RustGIS takes.
+fn dynamic(r: Node) -> Option<(Stretch, Option<String>)> {
     let o = child(r, "minMaxOrigin")?;
     let text = |t: &str| child(o, t).and_then(|n| n.text()).map(str::trim);
     if !matches!(text("extent"), Some("CurrentCanvas" | "UpdatedCanvas")) {
@@ -411,13 +425,23 @@ fn dynamic(r: Node) -> Option<Stretch> {
     }
     let num = |t: &str| text(t).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
     match text("limits")? {
-        "MinMax" => Some(Stretch::MinMax),
+        "MinMax" => Some((Stretch::MinMax, None)),
         "CumulativeCut" => {
-            let low = num("cumulativeCutLower").unwrap_or(0.02) * 100.0;
-            let high = (1.0 - num("cumulativeCutUpper").unwrap_or(0.98)) * 100.0;
-            Some(Stretch::PercentClip { low: low.clamp(0.0, 49.0), high: high.clamp(0.0, 49.0) })
+            let (lower, upper) = (num("cumulativeCutLower").unwrap_or(0.02), num("cumulativeCutUpper").unwrap_or(0.98));
+            // Compared as QGIS holds them: worked out as percentages, 0.49 and 0.51 may round past 49.
+            let (from, to) = (lower.clamp(0.0, 0.49), upper.clamp(0.51, 1.0));
+            let note = ((from, to) != (lower, upper))
+                .then(|| format!("its raster cumulative cut from {} to {}, drawn from {from} to {to}", short_num(lower), short_num(upper)));
+            let stretch = Stretch::PercentClip { low: (from * 100.0).clamp(0.0, 49.0), high: ((1.0 - to) * 100.0).clamp(0.0, 49.0) };
+            Some((stretch, note))
         }
-        "StdDev" => Some(Stretch::StandardDeviation { n: num("stdDevFactor").unwrap_or(2.0).clamp(0.1, 10.0) }),
+        "StdDev" => {
+            let given = num("stdDevFactor").unwrap_or(2.0);
+            let n = Ranged::Deviations.nearest(given);
+            let note =
+                (n != given).then(|| format!("its raster stretch of {} standard deviations, drawn as {}", short_num(given), short_num(n)));
+            Some((Stretch::StandardDeviation { n }, note))
+        }
         _ => None,
     }
 }

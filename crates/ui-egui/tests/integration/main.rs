@@ -3,6 +3,7 @@
 mod autosave;
 mod capture_layout;
 mod coordinate_readout;
+mod default_raster_style;
 mod define_projection;
 mod diagnostics;
 mod geolibre_projects;

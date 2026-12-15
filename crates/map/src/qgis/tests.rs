@@ -1461,6 +1461,59 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
     }
 }
 
+/// A raster's brightness, contrast, gamma, cumulative cut or deviations past what RustGIS takes is
+/// drawn as the nearest it does, and noted with both values and a loss code, as a file's are; at
+/// the ends of the ranges nothing is.
+#[test]
+fn raster_settings_past_rustgis_ranges_are_noted() {
+    use crate::raster::Stretch;
+    let read = |origin: &str, pipe: &str| {
+        let gray = format!(
+            r#"<rasterrenderer type="singlebandgray" grayBand="1"><minMaxOrigin><extent>UpdatedCanvas</extent>{origin}</minMaxOrigin>
+              <contrastEnhancement><minValue>10</minValue><maxValue>200</maxValue><algorithm>StretchToMinimumMaximum</algorithm></contrastEnhancement></rasterrenderer>"#
+        );
+        let mut report = Report::default();
+        let s = read_style(&raster_qml(&gray, pipe), "R", &mut report).unwrap().raster.unwrap();
+        let notes: Vec<_> = report.notes.into_iter().map(|n| (n.kind, n.loss, n.text)).collect();
+        (s, notes)
+    };
+    let cut = |lower: &str, upper: &str| {
+        format!(
+            "<limits>CumulativeCut</limits><cumulativeCutLower>{lower}</cumulativeCutLower><cumulativeCutUpper>{upper}</cumulativeCutUpper>"
+        )
+    };
+    let deviations = |n: &str| format!("<limits>StdDev</limits><stdDevFactor>{n}</stdDevFactor>");
+    let enhanced = |b: &str, c: &str, g: &str| format!(r#"<brightnesscontrast brightness="{b}" contrast="{c}" gamma="{g}"/>"#);
+    let noted =
+        |texts: &[&str]| texts.iter().map(|t| (NoteKind::Approximated, Some(LossCode::ChangedRepaired), t.to_string())).collect::<Vec<_>>();
+
+    let (s, notes) = read(&cut("0.6", "0.98"), &enhanced("300", "-101", "20"));
+    assert_eq!((s.brightness, s.contrast, s.gamma), (100.0, -100.0, 10.0));
+    assert!(matches!(s.stretch, Stretch::PercentClip { low: 49.0, high } if (high - 2.0).abs() < 1e-9), "{:?}", s.stretch);
+    assert_eq!(
+        notes,
+        noted(&[
+            "its raster brightness of 300, drawn as 255",
+            "its raster contrast of -101, drawn as -100",
+            "its raster gamma of 20, drawn as 10",
+            "its raster cumulative cut from 0.6 to 0.98, drawn from 0.49 to 0.98",
+        ])
+    );
+    let (s, notes) = read(&deviations("12"), "");
+    assert_eq!(s.stretch, Stretch::StandardDeviation { n: 10.0 });
+    assert_eq!(notes, noted(&["its raster stretch of 12 standard deviations, drawn as 10"]));
+    for (origin, pipe) in [
+        (cut("0", "1"), enhanced("255", "100", "10")),
+        (cut("0.49", "0.51"), enhanced("-255", "-100", "0.1")),
+        (deviations("0.1"), String::new()),
+        (deviations("10"), String::new()),
+    ] {
+        let (mut s, notes) = read(&origin, &pipe);
+        assert_eq!(notes, [], "{origin} {pipe}");
+        assert_eq!(s.bring_into_range(), [], "{origin} {pipe}: it opens again as it is");
+    }
+}
+
 /// `singlebandcolordata` (web tiles and pre-coloured RGBA rasters) leaves the layer in RustGIS's
 /// default look with no note, while still reading opacity and noting pipe/renderer adjustments
 /// RustGIS doesn't apply there; unknown renderers stay noted as skipped.

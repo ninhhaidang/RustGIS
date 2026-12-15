@@ -1007,6 +1007,9 @@ pub struct Session {
     /// How rasters added from now on are drawn (`raster.setDefaultStyle`; kept with the app's
     /// preferences, not the project).
     pub raster_defaults: rustgis_map::RasterDefaults,
+    /// Raised each time `raster.setDefaultStyle` chooses a default, the one in use included, so the
+    /// app keeps that choice over a preference that was brought into range as it was read (#4577).
+    pub raster_defaults_chosen: u64,
     /// The favourite arrangement of publication layouts (`layout.arrangement`, #1379): a name or a
     /// corner for each surround, kept with the app's preferences, not the project.
     pub layout_favourite: serde_json::Value,
@@ -1744,6 +1747,7 @@ impl Session {
             database_logins: connections::DatabaseLogins::default(),
             web_logins: service_logins::SessionLogins::new(),
             raster_defaults: rustgis_map::RasterDefaults::default(),
+            raster_defaults_chosen: 0,
             layout_favourite: serde_json::Value::String("classic".into()),
             layout_arrangements: serde_json::Map::new(),
             relief_presets: serde_json::Map::new(),

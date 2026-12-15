@@ -496,7 +496,9 @@ Each layer keeps its look:
   paletted as Unique Values, multiband colour as RGB and hillshade as Shaded Relief; with the
   contrast enhancement's bounds as the stretch (following the view when QGIS works them out from
   the canvas), brightness, contrast and gamma, bilinear resampling, and the values its
-  transparency, clipping and no-data settings hide as the raster's mask.
+  transparency, clipping and no-data settings hide as the raster's mask. One of these numbers past
+  what RustGIS takes is drawn as the nearest it does, noted with the loss code
+  [`changed.repaired`](loss-codes.md#changed.repaired).
 - **Labels**: simple and rule-based, each rule a label class whose SQL clause is its filter and
   its parents' (an else rule's: none of its siblings'), with the text's field, size, colour,
   bold, italic and letter spacing, its font family (drawn in it where it is installed, else in

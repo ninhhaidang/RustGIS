@@ -1950,6 +1950,12 @@ With a raster layer selected in Layers, the **Style** and **Data** tabs show its
 | Style › Enhancement | Brightness, contrast, gamma; a tone **Curve** (in the Symbology pane) |
 | Data | Raster information (size, bands, statistics, coordinate system) and Export Raster (GeoTIFF) |
 
+Percent Clip takes 0 to 49 % at each end, Standard Deviation 0.1 to 10, brightness and contrast
+−100 to 100, and gamma 0.1 to 10. A project, map, layer file or offline map holding one past its
+range, as one edited by hand can, opens with it at the nearest end of the range. A notice for each
+of these settings gives the layers, the value in the file and the one drawn (`changed.repaired`).
+Past five layers it names the first five and counts the rest.
+
 **Classify** draws one band in classes, worked out by the same methods as Graduated Colors, or
 typed by hand with **Manual** (`raster.symbology` with `"method": "manual", "breaks": [5, 10, 15]`):
 each number is a class's upper bound, the band's largest value closes the last class, and at most

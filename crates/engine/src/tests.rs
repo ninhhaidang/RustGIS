@@ -306,6 +306,10 @@ mod layout_off_page;
 #[path = "tests/layout_element_names.rs"]
 mod layout_element_names;
 
+/// A raster's stretch and enhancement past their ranges in a file (#4577).
+#[path = "tests/raster_ranges.rs"]
+mod raster_ranges;
+
 /// Where the tests' plugins folder keeps what plugins remember: not the user's.
 fn plugin_settings_dir() -> std::path::PathBuf {
     rustgis_plugins::store::dir().unwrap().join("settings")

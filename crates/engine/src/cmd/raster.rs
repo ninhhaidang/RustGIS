@@ -9,8 +9,8 @@ use rustgis_data::raster::{self, Raster};
 use rustgis_geom::Extent;
 use rustgis_map::curve::{self, Channel, ToneCurve};
 use rustgis_map::raster::{
-    Flats, GENERALIZE_MAX, Normalizer, RasterLayer, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, Stretch, classify_manual,
-    classify_masked, unique_values,
+    BroughtIn, Flats, GENERALIZE_MAX, Normalizer, Ranged, RasterLayer, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, Stretch,
+    classify_manual, classify_masked, short_num, unique_values,
 };
 use rustgis_map::{ClassMethod, Ramp, RasterDefaults};
 use serde_json::{Value, json};
@@ -101,9 +101,9 @@ pub fn commands() -> Vec<C> {
             .params(r#"{"layer"?, "red"?: a whole band number from 1, "green"?: a whole band number from 1, "blue"?: a whole band number from 1, "preset"?: "natural"|"colorInfrared"}"#),
         C::new("raster.enhance", "Enhancement", "Style › Enhancement", |s, p| {
             let (br, co, ga) = (
-                f(p, "brightness").map(|v| v.clamp(-100.0, 100.0)),
-                f(p, "contrast").map(|v| v.clamp(-100.0, 100.0)),
-                f(p, "gamma").map(|v| v.clamp(0.1, 10.0)),
+                f(p, "brightness").map(|v| Ranged::Brightness.nearest(v)),
+                f(p, "contrast").map(|v| Ranged::Contrast.nearest(v)),
+                f(p, "gamma").map(|v| Ranged::Gamma.nearest(v)),
             );
             // A value past its range, or not a number, is refused before any is set (#4221).
             kept(p, "brightness", br, "brightness takes -100 to 100")?;
@@ -614,9 +614,64 @@ fn set_default_style(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(name) = ps(p, "resampling") {
         d.resampling = Resampling::from_name(name).ok_or_else(|| format!("unknown resampling '{name}'"))?;
     }
-    s.raster_defaults = d.sanitized();
+    use_default_style(s, d);
+    let flag = |k: &str| b(p, k) == Some(true);
+    if flag("reset")
+        || flag("fromLayer")
+        || b(p, "invert").is_some()
+        || ["ramp", "stretch", "resampling"].iter().any(|k| ps(p, k).is_some())
+    {
+        s.raster_defaults_chosen = s.raster_defaults_chosen.wrapping_add(1);
+    }
     notify_left_aside(s, p, ps(p, "stretch"), b(p, "fromLayer") == Some(true));
     Ok(default_style_json(&s.raster_defaults))
+}
+
+/// Makes `d` the session's default raster style, saying what of it had to change: a number past
+/// the range its command takes is brought into it, and a custom stretch, in one raster's own
+/// units, is left out. The app reads its saved preference with it.
+pub fn use_default_style(s: &mut Session, d: RasterDefaults) {
+    let code = rustgis_data::loss::LossCode::ChangedRepaired;
+    if matches!(d.stretch, Stretch::Custom { .. }) {
+        let text = "The default raster style held a custom stretch, in one raster's own units, so it was changed to the built-in stretch";
+        s.notify_loss(code, NoticeText::term(text));
+    }
+    let (d, changed) = d.sanitized();
+    s.raster_defaults = d;
+    for (setting, (lowest, highest), values) in by_setting(&changed) {
+        let text = NoticeText::format(
+            "The default raster style had its {setting} outside {lowest} to {highest}, so it was changed: {values}",
+            [("setting", setting), ("lowest", lowest.to_string().into()), ("highest", highest.to_string().into()), ("values", values)],
+        );
+        s.notify_loss(code, text);
+    }
+}
+
+/// The values [`RasterStyle::bring_into_range`] changed in one style, by setting (a Percent Clip's
+/// two ends are one): its name, its range, and each value's "{was} is now {now}".
+fn by_setting(changed: &[BroughtIn]) -> Vec<(NoticeText, (f64, f64), NoticeText)> {
+    let named = |what: Ranged| match what {
+        Ranged::ClipLow | Ranged::ClipHigh => "Percent Clip",
+        Ranged::Deviations => "Standard Deviation",
+        Ranged::Brightness => "brightness",
+        Ranged::Contrast => "contrast",
+        Ranged::Gamma => "gamma",
+    };
+    let value = |c: &BroughtIn| {
+        let key = match c.what {
+            Ranged::ClipLow => "low {was} is now {now}",
+            Ranged::ClipHigh => "high {was} is now {now}",
+            _ => "{was} is now {now}",
+        };
+        NoticeText::format(key, [("was", short_num(c.was).into()), ("now", short_num(c.now).into())])
+    };
+    changed
+        .chunk_by(|a, b| named(a.what) == named(b.what))
+        .filter_map(|of_one| {
+            let what = of_one.first()?.what;
+            Some((NoticeText::term(named(what)), what.range(), NoticeText::list(of_one.iter().map(value))))
+        })
+        .collect()
 }
 
 /// The default raster style as `raster.setDefaultStyle` takes it.
@@ -2879,7 +2934,9 @@ fn relief_aerial(v: Option<f64>) -> Result<f64, String> {
 /// pixels are still being read is recorded, and both said as they land ([`say_landed_reliefs`]).
 /// Its light adapted to the landforms (#3149) likewise, within 0 to 45°
 /// ([`say_adapt_out_of_range`]), and its light colours (#3772)
-/// the command would refuse are made usable too ([`repair_relief_light_colours`]).
+/// the command would refuse are made usable too ([`repair_relief_light_colours`]). A raster's
+/// stretch and enhancement, whatever its symbology, go with them ([`say_style_out_of_range`]), so every
+/// raster layer passes here, not only a Shaded Relief.
 pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: impl Fn(&rustgis_map::Layer) -> bool) {
     let (mut generalized, mut textured, mut holes, mut odd, mut landing) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for m in s.project.maps.get_mut(range.clone()).unwrap_or_default() {
@@ -2933,7 +2990,49 @@ pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<us
     say_holes(s, &holes);
     say_out_of_range(s, &odd);
     repair_relief_light_colours(s, range.clone(), &which);
-    say_adapt_out_of_range(s, range, &which);
+    say_adapt_out_of_range(s, range.clone(), &which);
+    say_style_out_of_range(s, range, &which);
+}
+
+/// Brings into range a Percent Clip, Standard Deviation, brightness, contrast or gamma that
+/// `raster.stretch` or `raster.enhance` would refuse, in the layers `which` picks of the maps
+/// `range` (#4577): a file can hold any number, and a Percent Clip whose two cuts meet draws the
+/// layer flat grey. Said as a loss (`changed.repaired`), one notice for each setting, with the
+/// layers (the first few, and how many more), the values the file held and those drawn.
+fn say_style_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: &impl Fn(&rustgis_map::Layer) -> bool) {
+    // Each setting with its range and the layers it changed on, in the order of the first.
+    let mut said: Vec<(NoticeText, (f64, f64), Vec<NoticeText>)> = Vec::new();
+    for m in s.project.maps.get_mut(range).unwrap_or_default() {
+        let map = m.name.clone();
+        for l in m.layers.iter_mut().filter(|l| which(l)) {
+            let Some(rl) = l.raster.as_mut() else { continue };
+            for (setting, limits, values) in by_setting(&rl.style.bring_into_range()) {
+                let layer = NoticeText::format(
+                    "{layer} in {map} ({values})",
+                    [("layer", l.name.clone().into()), ("map", map.clone().into()), ("values", values)],
+                );
+                match said.iter_mut().find(|(of, ..)| *of == setting) {
+                    Some((.., layers)) => layers.push(layer),
+                    None => said.push((setting, limits, vec![layer])),
+                }
+            }
+        }
+    }
+    for (setting, (lowest, highest), layers) in said {
+        let key = if layers.len() == 1 {
+            "{count} raster layer had its {setting} outside {lowest} to {highest}, so it was changed: {layers}"
+        } else {
+            "{count} raster layers had their {setting} outside {lowest} to {highest}, so each was changed: {layers}"
+        };
+        let args = [
+            ("count", layers.len().to_string().into()),
+            ("setting", setting),
+            ("lowest", lowest.to_string().into()),
+            ("highest", highest.to_string().into()),
+            ("layers", NoticeText::list_capped(layers)),
+        ];
+        s.notify_loss(rustgis_data::loss::LossCode::ChangedRepaired, NoticeText::format(key, args));
+    }
 }
 
 /// A Shaded Relief's light colours (#3772) the command would refuse, in the layers `which` picks
