@@ -407,6 +407,10 @@ mod tests {
         let mut command = Command::new(&absent);
         command.current_dir(&absent);
         let ambiguous = DataError::from(output(command, std::time::Duration::from_secs(10), "test").unwrap_err());
+        // A missing working directory may be what was not found: never call it a missing program.
+        assert_ne!(ambiguous.code(), Some(ErrorCode::MissingProgram));
+        // Unix reports it as NotFound; Windows as an invalid directory name, which has no code.
+        #[cfg(unix)]
         assert_eq!(ambiguous.code(), Some(ErrorCode::FileNotFound));
         let legacy = DataError::Format("GDAL: missing program".into());
         assert_eq!(legacy.code(), None);

@@ -323,6 +323,9 @@ pub(crate) struct PickKept {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl PickKept {
+    /// The pending state `ui` holds now. Only the desktop's picker (and the tests) snapshot it:
+    /// Android and iOS have no `rfd` picker, so there it would be dead code.
+    #[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
     pub(crate) fn of(ui: &UiState) -> Self {
         Self {
             open: ui.pending_open,
