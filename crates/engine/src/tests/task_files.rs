@@ -66,7 +66,7 @@ fn a_task_file_of_a_newer_format_is_refused() {
     let mut s = Session::new(Project::default());
     let text = with("format", json!(crate::project::READ_FORMAT + 1));
     let err = import(&mut s, &text).unwrap_err();
-    assert_eq!(err, "this task was saved by a newer RustGIS (format 3). Update RustGIS to open it.");
+    assert_eq!(err, "[error.unsupported-document-version] this task was saved by a newer RustGIS (format 3). Update RustGIS to open it.");
     assert!(s.project.tasks.is_empty(), "nothing imported");
 }
 

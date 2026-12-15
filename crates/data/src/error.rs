@@ -79,6 +79,11 @@ error_codes! {
         "A write failed because the disk was full or its storage quota was used up.",
         "Free space or quota, or save to another disk. Check the result before relying on an incomplete output.",
     ),
+    UnsupportedDocumentVersion => (
+        "error.unsupported-document-version",
+        "The saved document uses a format version this RustGIS cannot read.",
+        "Update RustGIS to open the document. Keep the original file unchanged until a compatible version can read it.",
+    ),
     ReadOnly => (
         "error.read-only",
         "A write targeted a read-only disk or folder.",

@@ -7,6 +7,12 @@ Use `rustgis-cli explain CODE` for the same explanation offline.
 These are separate from [loss codes](loss-codes.md): they do not use `--allow` or turn into
 Python data-loss warnings. Not every ordinary error has a code yet.
 
+### `error.unsupported-document-version` { #error.unsupported-document-version }
+
+The saved document uses a format version this RustGIS cannot read.
+
+**What to do:** Update RustGIS to open the document. Keep the original file unchanged until a compatible version can read it.
+
 ### `error.unknown-command` { #error.unknown-command }
 
 The command identifier is not registered in this RustGIS session.

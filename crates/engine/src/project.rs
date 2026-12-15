@@ -1493,7 +1493,8 @@ pub(crate) fn check_format(text: &str, kind: &str) -> Result<(), String> {
     }
     let header: FileFormat = serde_json::from_str(text).map_err(|e| format!("not a RustGIS {kind}: {e}"))?;
     if header.format > u64::from(READ_FORMAT) {
-        return Err(format!("this {kind} was saved by a newer RustGIS (format {}). Update RustGIS to open it.", header.format));
+        let detail = format!("this {kind} was saved by a newer RustGIS (format {}). Update RustGIS to open it.", header.format);
+        return Err(rustgis_data::error::ErrorCode::UnsupportedDocumentVersion.message(detail));
     }
     requires_known(&header.requires, kind, "open")
 }
