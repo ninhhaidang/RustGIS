@@ -2306,3 +2306,255 @@ fn mosaic_says_it_keeps_one_inputs_cells_where_they_overlap() {
     // A language pack's text for the runner's summary isn't given for RustGIS's own.
     assert!(is_own_summary(own) && !is_own_summary(runner));
 }
+
+/// Generalized Linear Regression's report holds a model block of 3 columns, then a term block of
+/// 6 (#4501). Read as one CSV, the terms lost their statistic, probability and VIF; each block is
+/// now its own table, under its own header, with every value, and nothing is said lost.
+#[test]
+fn a_report_of_tables_of_different_widths_keeps_every_column() {
+    let job = Job {
+        tool: "generalized_linear_regression".into(),
+        name: "Generalized Linear Regression".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("report.csv".into(), "glr report".into())],
+        crs: Crs::from_epsg(31983).unwrap(),
+        notes: Vec::new(),
+        staging: None,
+    };
+    // As the runner's `report_csv` writes it (1.8.3): fourteen model rows, then the terms, the
+    // Intercept's VIF written as NaN. The same with Windows line ends, an empty VIF and numbers
+    // written in full (`9.9e-31`).
+    let model = "section,name,value\nmodel,family,gaussian\nmodel,observations,50\nmodel,terms,3\nmodel,aic,150.204\n\
+model,aicc,151.093\nmodel,log_likelihood,-71.102\nmodel,deviance,44.5\nmodel,null_deviance,849.6\nmodel,r2,0.947594\n\
+model,adjusted_r2,0.945364\nmodel,residual_ss,44.5\nkoenker,statistic,1.204\nkoenker,df,2\nkoenker,probability,0.547\n";
+    let terms = "term,coefficient,std_error,statistic,probability,vif\n\
+Intercept,2.52181603,1.01745244,2.479000,0.016800,NaN\n\
+a,1.98638761,0.07181598,27.659000,9.9e-31,1.024146\n\
+b,-1.42175201,0.12489157,-11.384000,4.1e-15,1.024146\n";
+    for report in [format!("{model}{terms}"), format!("{model}{}", terms.replace("NaN", "")).replace('\n', "\r\n")] {
+        check_glr_report(&job, &report);
+    }
+}
+
+fn check_glr_report(job: &Job, report: &str) {
+    assert_eq!(csv_blocks(report.as_bytes()).unwrap().len(), 2, "the report is split in two");
+    let r = finish(job, &mut [("report.csv".into(), report.as_bytes().to_vec())], &[], None);
+    // The Intercept's VIF the runner writes as NaN is read as empty, which is said.
+    if report.contains("NaN") {
+        let [loss] = r.losses.as_slice() else { panic!("{:?}", r.losses) };
+        assert_eq!(loss.code, LossCode::DroppedValue);
+        assert_eq!(loss.text, "glr report: 1 value the tool wrote as NaN or infinite in a column of numbers, read as empty");
+    } else {
+        assert!(r.losses.is_empty(), "{:?}", r.losses);
+    }
+    assert_eq!(
+        r.messages,
+        ["glr report: the report holds 2 tables of different widths, each read under its own header: 'glr report', 'glr report term'"]
+    );
+    let Output::Layers(layers) = r.output else { panic!("expected tables") };
+    let [OutputLayer::Table(model), OutputLayer::Table(terms)] = layers.as_slice() else { panic!("{layers:?}") };
+    assert_eq!(model.name, "glr report");
+    assert_eq!(model.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["section", "name", "value"]);
+    assert_eq!(model.features.len(), 14);
+    assert_eq!(model.features.value(13, 1), &rustgis_data::Value::Text("probability".into()));
+    assert_eq!(terms.name, "glr report term");
+    assert_eq!(
+        terms.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        ["term", "coefficient", "std_error", "statistic", "probability", "vif"]
+    );
+    assert_eq!(terms.features.len(), 3);
+    let num = |row: usize, col: usize| terms.features.value(row, col).as_f64();
+    assert_eq!(terms.features.value(0, 0), &rustgis_data::Value::Text("Intercept".into()));
+    assert_eq!(num(0, 1), Some(2.52181603));
+    assert_eq!(num(0, 2), Some(1.01745244));
+    assert_eq!(num(0, 3), Some(2.479));
+    assert_eq!(num(0, 4), Some(0.0168));
+    assert!(terms.features.value(0, 5).is_null(), "{:?}", terms.features.value(0, 5));
+    assert_eq!(num(1, 3), Some(27.659));
+    assert_eq!(num(1, 4), Some(9.9e-31));
+    assert_eq!(num(1, 5), Some(1.024146));
+    assert_eq!(num(2, 1), Some(-1.42175201));
+    assert_eq!(num(2, 3), Some(-11.384));
+    assert_eq!(num(2, 4), Some(4.1e-15));
+    assert_eq!(num(2, 5), Some(1.024146));
+}
+
+/// A CSV of one width, with quoted commas and line breaks, and one with a ragged row (coming back
+/// to its width), are each one block, read as any CSV is: the split is only for distinct widths.
+#[test]
+fn csv_blocks_split_only_where_the_width_changes_for_good() {
+    assert_eq!(csv_blocks(b"a,b\n1,2\n3,4\n").unwrap(), vec![0..12]);
+    let quoted = b"a,b\n\"x,y\",2\n\"line\nbreak, too\",3\n";
+    assert_eq!(csv_blocks(quoted).unwrap(), vec![0..quoted.len()]);
+    let ragged = b"a,b,c\n1,2,3\n4,5\n6,7,8\n";
+    assert_eq!(csv_blocks(ragged).unwrap(), vec![0..ragged.len()]);
+    assert_eq!(csv_blocks(b"").unwrap(), vec![0..0]);
+    let two = b"a,b\n1,2\n\nc,d,e\n3,4,5";
+    assert_eq!(csv_blocks(two).unwrap(), [0..9, 9..two.len()]);
+    // Rows that change width for good partway are one table: the first of the new width is a
+    // row, not a header (a number in it, or nothing under it, or the first table has no row).
+    for permanent in [
+        &b"a,b,c\n1,2,3\n4,5,6,7\n8,9,10,11\n"[..],
+        b"a,b,c\n1,2,3\nx,y,z,w\n",
+        b"a,b,c\nx,y,z,w\n1,2,3,4\n",
+        b"a,b,c\n1,2,3\nx,,,\n4,5,6,7\n",
+    ] {
+        assert_eq!(csv_blocks(permanent).unwrap(), vec![0..permanent.len()], "{}", String::from_utf8_lossy(permanent));
+    }
+    // A header that says its names in quotes, as some writers do, is still one.
+    let quoted_header = b"a,b\n1,2\n\"t\",\"x\",\"y\"\nq,3,4\n";
+    assert_eq!(csv_blocks(quoted_header).unwrap(), [0..8, 8..quoted_header.len()]);
+    // A later block whose first cell is empty, or names a table already added, is numbered.
+    assert_eq!(block_name("r", b",x,y\n", &(0..5), &["r".into()]), "r 2");
+    assert_eq!(block_name("r", b"t,x\n", &(0..4), &["r".into(), "r t".into()]), "r 3");
+    // A file of one width (a table output) reads as before: one table, nothing said.
+    let job = Job {
+        tool: "t".into(),
+        name: "T".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("out.csv".into(), "Out".into())],
+        crs: Crs::LonLat,
+        notes: Vec::new(),
+        staging: None,
+    };
+    let r = finish(&job, &mut [("out.csv".into(), ragged.to_vec())], &[], None);
+    let Output::Layers(layers) = r.output else { panic!("expected a table") };
+    assert!(matches!(layers.as_slice(), [OutputLayer::Table(t)] if t.name == "Out" && t.features.len() == 3), "{layers:?}");
+    assert!(r.messages.iter().all(|m| !m.contains("tables of different widths")), "{:?}", r.messages);
+}
+
+/// Only a non-finite cell in a column of numbers is emptied, and the header and a text column
+/// that says `NaN` are left as written.
+#[test]
+fn non_finite_cells_are_emptied_only_in_columns_of_numbers() {
+    let mut text = b"a,b\n1,x\n2,NaN\n".to_vec();
+    assert_eq!(non_finite_cells_emptied(&mut text).unwrap(), 0);
+    assert_eq!(text, b"a,b\n1,x\n2,NaN\n");
+    let mut csv = b"nan,name,v\r\nNaN,NaN,1\r\n2,\"x,\ny\",-inf\r\n\"3\",y,inf".to_vec();
+    assert_eq!(non_finite_cells_emptied(&mut csv).unwrap(), 3);
+    assert_eq!(String::from_utf8(csv).unwrap(), "nan,name,v\r\n,NaN,1\r\n2,\"x,\ny\",\r\n\"3\",y,");
+    // A column with a cell that isn't UTF-8 (Latin-1 text) is text: its NaN stays, and the
+    // output says no loss.
+    let latin1 = b"v,name\n1,S\xe3o Paulo\n2,NaN\n".to_vec();
+    let mut text = latin1.clone();
+    assert_eq!(non_finite_cells_emptied(&mut text).unwrap(), 0);
+    assert_eq!(text, latin1);
+    let job = Job {
+        tool: "t".into(),
+        name: "T".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("out.csv".into(), "Out".into())],
+        crs: Crs::LonLat,
+        notes: Vec::new(),
+        staging: None,
+    };
+    let r = finish(&job, &mut [("out.csv".into(), latin1)], &[], None);
+    assert!(r.losses.iter().all(|l| !l.text.contains("NaN or infinite")), "{:?}", r.losses);
+    // The only cell of a line stays a row.
+    // Every spelling the runner may write, in any case, signed or not; nothing like them.
+    for word in ["nan", "NaN", "-nan", "+NAN", "inf", "-Inf", "+inf", "Infinity", "-infinity", "+INFINITY"] {
+        assert!(non_finite_cell(word), "{word}");
+    }
+    for word in ["", "n", "na", "infinit", "--inf", "+-nan", "nan1", "1", "-"] {
+        assert!(!non_finite_cell(word), "{word}");
+    }
+    let mut one = b"v\r\nNaN\r\n1\ninf".to_vec();
+    assert_eq!(non_finite_cells_emptied(&mut one).unwrap(), 2);
+    assert_eq!(one, b"v\r\n\"\"\r\n1\n\"\"");
+}
+
+/// The passes over a staged CSV stop for Cancel, looked at once a MiB, and the output is said to
+/// be cancelled rather than read; asked often enough, it is read.
+#[test]
+fn the_passes_over_a_staged_csv_stop_for_cancel() {
+    /// Cancelled once asked `.0` times.
+    struct CancelAfter(std::sync::atomic::AtomicUsize);
+    impl rustgis_data::progress::Probe for CancelAfter {
+        fn cancelled(&self) -> bool {
+            let left = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            self.0.store(left.saturating_sub(1), std::sync::atomic::Ordering::SeqCst);
+            left == 0
+        }
+        fn begin(&self, _: u64) {}
+        fn advance(&self, _: u64) {}
+    }
+    // Two and a half MiB with a NaN to empty: three looks in each of its four passes.
+    let csv = format!("v\nNaN\n{}", "1\n".repeat(5 << 18));
+    let job = Job {
+        tool: "t".into(),
+        name: "T".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("out.csv".into(), "Out".into())],
+        crs: Crs::LonLat,
+        notes: Vec::new(),
+        staging: None,
+    };
+    let run = |asked: usize| {
+        let _probe = rustgis_data::progress::install(Some(std::sync::Arc::new(CancelAfter(asked.into()))));
+        finish(&job, &mut [("out.csv".into(), csv.clone().into_bytes())], &[], None)
+    };
+    for asked in [0, 2, 3, 5, 6, 8] {
+        let r = run(asked);
+        assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{asked}: {:?}", r.output);
+        assert!(r.messages.iter().any(|m| m.starts_with("Out:") && m.contains("cancel")), "{asked}: {:?}", r.messages);
+    }
+    let r = run(usize::MAX);
+    let Output::Layers(layers) = r.output else { panic!("expected a table") };
+    let [OutputLayer::Table(t)] = layers.as_slice() else { panic!("expected one table") };
+    assert_eq!(t.features.len(), (5 << 18) + 1);
+    assert!(t.features.value(0, 0).is_null(), "{:?}", t.features.value(0, 0));
+    assert_eq!(t.features.value(1, 0), &rustgis_data::Value::Int(1));
+    assert_eq!(r.losses.len(), 1, "{:?}", r.losses);
+}
+
+/// A report whose tables each hold a non-finite number gives one notice for the output with the
+/// count of all of them; a table that can't be read is left out of the note, which says why.
+#[test]
+fn a_split_report_says_its_emptied_values_once_and_lists_only_tables_read() {
+    let job = Job {
+        tool: "t".into(),
+        name: "T".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("out.csv".into(), "Out".into())],
+        crs: Crs::LonLat,
+        notes: Vec::new(),
+        staging: None,
+    };
+    let report = "a,b\nx,NaN\ny,2\nterm,c,d\nz,inf,1\nw,NaN,2\n";
+    let r = finish(&job, &mut [("out.csv".into(), report.as_bytes().to_vec())], &[], None);
+    let [loss] = r.losses.as_slice() else { panic!("{:?}", r.losses) };
+    assert_eq!(loss.code, LossCode::DroppedValue);
+    assert_eq!(loss.text, "Out: 3 values the tool wrote as NaN or infinite in a column of numbers, read as empty");
+    assert_eq!(r.messages, ["Out: the report holds 2 tables of different widths, each read under its own header: 'Out', 'Out term'"]);
+    // Cancelled while its second table is read, the first is kept and the note lists it alone.
+    struct CancelAfter(std::sync::atomic::AtomicUsize);
+    impl rustgis_data::progress::Probe for CancelAfter {
+        fn cancelled(&self) -> bool {
+            let left = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            self.0.store(left.saturating_sub(1), std::sync::atomic::Ordering::SeqCst);
+            left == 0
+        }
+        fn begin(&self, _: u64) {}
+        fn advance(&self, _: u64) {}
+    }
+    let said: Vec<_> = (0..32)
+        .map(|asked| {
+            let _probe = rustgis_data::progress::install(Some(std::sync::Arc::new(CancelAfter(asked.into()))));
+            let r = finish(&job, &mut [("out.csv".into(), report.as_bytes().to_vec())], &[], None);
+            let Output::Layers(layers) = r.output else { panic!("expected tables") };
+            (layers.len(), r.messages)
+        })
+        .collect();
+    let one = said.iter().find(|(n, _)| *n == 1).unwrap_or_else(|| panic!("{said:?}"));
+    assert!(one.1.iter().any(|m| m.starts_with("Out term:") && m.contains("cancel")), "{:?}", one.1);
+    assert!(
+        one.1.contains(&"Out: the report holds 2 tables of different widths, each read under its own header: 'Out'".to_string()),
+        "{:?}",
+        one.1
+    );
+}
