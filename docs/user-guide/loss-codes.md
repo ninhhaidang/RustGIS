@@ -765,6 +765,14 @@ A web style draws part of a layer's symbology differently from the map, such as 
 
 **What to do:** Set the layer's symbology to what the style can draw (for widths by a field, Scaling In a straight line, and no Width expression over them), then share or export the style again.
 
+### `approximated.service-style` { #approximated.service-style }
+
+A map or feature service layer's own symbology was drawn otherwise than the service draws it, or left out in part or in whole, such as a symbol size or line width past RustGIS's largest drawn at it, hatched fills or dashed outlines drawn solid, a marker's angle or offset left out, a picture marker drawn as a circle, or a description that couldn't be read, so the layer has RustGIS's single symbol.
+
+**Where you see it:** adding an ArcGIS map or feature service layer, whose description gives its symbology (`drawingInfo`): by `service.add`, by address (`layer.addUrl` or Add Data › From URL, read as a service, which `layer.addDownload` adds), from a plugin's service download, or from a portal or web map item, which adds its layers by their services' addresses. A description that can't be read, or isn't read for an address that asks for its own `resultOffset` or `resultRecordCount`, is said with this code too: the layer is drawn with RustGIS's single symbol. Its symbol sizes and line widths, given in points of 1/72 inch, are converted to RustGIS's points of 1/96 inch before they are held to the largest marker (80, which is 60 of ArcGIS's) and the widest line (50, which is 37.5 of ArcGIS's). The notice names the layer and lists each part drawn otherwise, with how many times it came up (one symbol can bring a part up more than once, such as a fill colour and an outline colour that can't be read). Values that a renderer with no default symbol doesn't list are not drawn, as ArcGIS draws them: that is said in a notice of its own, without this code.
+
+**What to do:** Check the layer against the service's own map, and set its symbology by hand (Symbology pane) where it matters; the notice lists what was drawn otherwise.
+
 ### `approximated.pdf-font` { #approximated.pdf-font }
 
 PDF text may be drawn with a substitute font, or not drawn, because a font the page chooses can't be read or isn't in the file.

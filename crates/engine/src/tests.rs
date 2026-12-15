@@ -18883,7 +18883,7 @@ fn an_arcgis_layer_comes_in_with_its_services_symbology() {
             "fields": [{"name": "OBJECTID", "type": "esriFieldTypeOID"}], "drawingInfo": drawing})
         .to_string()
     };
-    let schools = json!({"renderer": {"type": "simple", "symbol": {"type": "esriSMS", "style": "esriSMSSquare", "color": [230, 0, 0, 255], "size": 10,
+    let schools = json!({"renderer": {"type": "simple", "symbol": {"type": "esriSMS", "style": "esriSMSSquare", "color": [230, 0, 0, 255], "size": 12,
         "outline": {"color": [0, 0, 0, 255], "width": 1}}, "visualVariables": [{"type": "sizeInfo", "field": "OBJECTID"}]}, "transparency": 25});
     let server = Server::new(vec![
         Route::new(&layer(0), &described(schools)),
@@ -18900,15 +18900,14 @@ fn an_arcgis_layer_comes_in_with_its_services_symbology() {
     s.run("service.add", &json!({"url": url, "layer": "Schools", "text": service})).unwrap();
     let schools = s.map().layer_by_name("Schools").unwrap();
     let rustgis_map::Renderer::Single(sym) = schools.renderer else { panic!("{:?}", schools.renderer) };
-    assert_eq!((sym.marker, sym.fill, sym.size), (rustgis_map::symbology::Marker::Square, rustgis_map::Rgba::rgb(230, 0, 0), 10.0));
+    // 12 ArcGIS points (1/72 inch) are 16 of RustGIS's (1/96 inch), as ArcGIS draws it (#4456).
+    assert_eq!((sym.marker, sym.fill, sym.size), (rustgis_map::symbology::Marker::Square, rustgis_map::Rgba::rgb(230, 0, 0), 16.0));
+    assert_eq!(sym.stroke_width, (96.0 / 72.0) as f32);
     assert_eq!(schools.transparency, 25.0);
-    let texts: Vec<_> = s.notices.iter().map(|n| n.text.as_str()).collect();
-    assert!(
-        texts.contains(
-            &"Schools: the service's symbology came in, except: sizes, colours or rotations by value (visual variables), left out"
-        ),
-        "{texts:?}"
-    );
+    // What it draws otherwise is a loss, coded, so that a strict run, Python and MCP see it.
+    let said = "Schools: the service's symbology came in, except: sizes, colours or rotations by value (visual variables), left out";
+    let notice = s.notices.iter().find(|n| n.text == said);
+    assert_eq!(notice.and_then(|n| n.loss()), Some(rustgis_data::loss::LossCode::ApproximatedServiceStyle), "{:?}", s.notices);
     s.run("service.add", &json!({"url": url, "layer": "Plain", "text": service})).unwrap();
     let plain = s.map().layer_by_name("Plain").unwrap();
     let rustgis_map::Renderer::Single(sym) = &plain.renderer else { panic!("{:?}", plain.renderer) };
@@ -18917,9 +18916,11 @@ fn an_arcgis_layer_comes_in_with_its_services_symbology() {
     s.run("service.add", &json!({"url": url, "layer": "Broken", "text": service})).unwrap();
     let broken = s.map().layer_by_name("Broken").unwrap();
     assert!(matches!(&broken.renderer, rustgis_map::Renderer::Single(_)), "{:?}", broken.renderer);
-    let texts: Vec<_> = s.notices.iter().map(|n| n.text.as_str()).filter(|t| t.starts_with("Broken")).collect();
     let (failed, drawn) = ("Broken: its service's symbology, which RustGIS couldn't read (", "), drawn with RustGIS's single symbol");
-    assert!(texts.iter().any(|t| t.starts_with(failed) && t.contains("404") && t.ends_with(drawn)), "{texts:?}");
+    let unread = s.notices.iter().find(|n| n.text.starts_with(failed) && n.text.contains("404") && n.text.ends_with(drawn));
+    // All of it left out: the coded loss a part left out is (#4456); "Plain", whose description
+    // gives no symbology, has none (above).
+    assert_eq!(unread.and_then(|n| n.loss()), Some(rustgis_data::loss::LossCode::ApproximatedServiceStyle), "{:?}", s.notices);
 }
 
 /// An ArcGIS service's picture markers draw their images, checked as `layer.marker` checks one:
@@ -18956,7 +18957,7 @@ fn an_arcgis_services_picture_markers_draw_their_images() {
     let [(_, school), (_, stop), (_, park)] = classes.as_slice() else { panic!("{classes:?}") };
     assert!(matches!(school.marker, Marker::Picture(p) if p.base64() == png), "{school:?}");
     assert!(matches!(park.marker, Marker::Picture(p) if p.base64() == svg && rustgis_render::picture_marker_draws(p)), "{park:?}");
-    assert_eq!((school.size, stop.marker), (12.0, Marker::Circle));
+    assert_eq!((school.size, stop.marker), (16.0, Marker::Circle));
     let texts: Vec<_> = s.notices.iter().map(|n| n.text.as_str()).collect();
     let said = "Places: the service's symbology came in, except: picture markers whose image isn't a PNG, JPEG or SVG RustGIS reads, drawn as circles";
     assert!(texts.contains(&said), "{texts:?}");

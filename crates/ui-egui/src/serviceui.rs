@@ -571,7 +571,13 @@ fn drawn(app: &mut RustGisApp, landed: &mut Landed, step: &mut Step) {
                 params.insert("drawingInfo".to_string(), drawing);
             }
         }
-        Some(Err(note)) => noted(app, landed, Some(note)),
+        // All of the service's symbology left out: the loss a part left out is coded with (#4456).
+        Some(Err(note)) => {
+            let name = landed.params.get("name").and_then(Value::as_str).filter(|n| !n.is_empty());
+            let shown = name.map(str::to_string).unwrap_or_else(|| rustgis_engine::sources::address_in_message(&landed.url));
+            let text = i18n::fmt("{name}: {note}", &[("name", &shown), ("note", &note)]);
+            app.session.say(rustgis_engine::data::loss::Note::loss(rustgis_engine::data::loss::LossCode::ApproximatedServiceStyle, text));
+        }
         None => {}
     }
 }

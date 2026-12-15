@@ -632,11 +632,11 @@ RustGIS measures sizes in two kinds of point, and both are shown as "pt":
 
 So a size from ArcGIS Pro, QGIS or a style guide, where every point is 1/72 inch, is typed as is
 for text and multiplied by 4/3 for a symbol or a line: a 3 pt marker is 4 here, a 0.75 pt line
-is 1. Styles imported from QGIS are converted already. The symbols of an ArcGIS map or feature
-service layer are not converted yet, a known gap, so for now they draw at 3/4 of the size the
-service gives them. In the panes, both read "pt", and a size in points of 1/96 inch says so when
-the pointer rests on it. The command help names these sizes as points of 1/96 inch; a length it
-gives in points with no more is a text's.
+is 1. Styles imported from QGIS, and the symbols of an ArcGIS map or feature service layer, are
+converted when they come in: a service's 9 pt marker is 12 here, as large as ArcGIS draws it.
+In the panes, both read "pt", and a size in points of 1/96 inch says so when the pointer rests
+on it. The command help names these sizes as points of 1/96 inch; a length it gives in points
+with no more is a text's.
 
 ### Reference scale
 

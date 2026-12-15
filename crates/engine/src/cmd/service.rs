@@ -617,7 +617,7 @@ fn added_layers(r: &Value) -> Vec<u32> {
 
 /// Gives the layers an add's result `r` names the symbology their ArcGIS service's description
 /// sets (`drawing`, its `drawingInfo`), and says, by the layer's `name`, what of it RustGIS draws
-/// otherwise (#2080).
+/// otherwise (#2080), as an `approximated.service-style` loss.
 pub(crate) fn apply_drawing_info(s: &mut Session, r: &Value, name: &str, drawing: &Value) {
     let mut notes = rustgis_map::arcgis_style::Notes::default();
     // A new image is checked as `layer.marker` checks one: decoded once for the run, in its
@@ -628,8 +628,17 @@ pub(crate) fn apply_drawing_info(s: &mut Session, r: &Value, name: &str, drawing
             rustgis_map::arcgis_style::apply(l, drawing, &readable, &mut notes);
         }
     }
-    if !notes.is_empty() {
-        s.notify(format!("{name}: the service's symbology came in, except: {}", notes.text()), false);
+    // What was drawn otherwise is a loss (a size past RustGIS's largest drawn at it, a hatch
+    // drawn solid…), coded so that a strict run, Python and MCP see it; what is drawn as ArcGIS
+    // draws it (values a renderer with no default symbol doesn't list, not drawn) is only said (#4456).
+    let losses = notes.losses();
+    if !losses.is_empty() {
+        let text = format!("{name}: the service's symbology came in, except: {losses}");
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedServiceStyle, text.into());
+    }
+    let as_arcgis = notes.as_arcgis();
+    if !as_arcgis.is_empty() {
+        s.notify(format!("{name}: the service's symbology came in, with {as_arcgis}"), false);
     }
 }
 
@@ -789,8 +798,11 @@ pub(crate) fn add_service_layer(
     mark_service_source(s, &r, url);
     match &drawing {
         Some(Ok(drawing)) => apply_drawing_info(s, &r, name, drawing),
-        // Why the service's symbology couldn't be read (#2152).
-        Some(Err(note)) => s.notify(format!("{name}: {note}"), false),
+        // Why the service's symbology couldn't be read (#2152): all of it left out, the loss
+        // `apply_drawing_info` codes for a part (#4456).
+        Some(Err(note)) => {
+            s.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::ApproximatedServiceStyle, format!("{name}: {note}")))
+        }
         None => {}
     }
     Ok(r)

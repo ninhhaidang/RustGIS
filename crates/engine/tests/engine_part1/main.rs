@@ -14970,12 +14970,48 @@ fn a_service_download_is_added_with_the_drawing_info_given() {
     }
     let zones = s.map().layer_by_name("Zones").unwrap();
     let rustgis_map::Renderer::Single(sym) = zones.renderer else { panic!("{:?}", zones.renderer) };
-    assert_eq!((sym.fill, sym.stroke, sym.stroke_width), (rustgis_map::Rgba::rgb(0, 92, 230), rustgis_map::Rgba::rgb(255, 255, 255), 2.0));
+    assert_eq!(
+        (sym.fill, sym.stroke, sym.stroke_width),
+        (rustgis_map::Rgba::rgb(0, 92, 230), rustgis_map::Rgba::rgb(255, 255, 255), (2.0 * 96.0 / 72.0) as f32)
+    );
     let texts: Vec<_> = s.notices.iter().map(|n| n.text.as_str()).collect();
     assert!(texts.contains(&"Zones: the service's symbology came in, except: hatched fills, drawn solid"), "{texts:?}");
     let other = s.map().layer_by_name("Not a service").unwrap();
     let rustgis_map::Renderer::Single(sym) = &other.renderer else { panic!("{:?}", other.renderer) };
     assert!(sym.default_seed(other.geometry_type()).is_some(), "RustGIS's own symbol: {sym:?}");
+}
+
+/// A unique-value renderer with no default symbol draws nothing for the values it doesn't list, as
+/// ArcGIS draws it: that is said, but as no loss, so a strict run doesn't stop on a style drawn as
+/// it is; one drawn otherwise (a hatch drawn solid) is a coded loss (#4456).
+#[test]
+fn only_what_a_service_layer_draws_otherwise_is_a_loss() {
+    let answer = r#"{"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"KIND": "a"}, "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}},
+        {"type": "Feature", "properties": {"KIND": "b"}, "geometry": {"type": "Polygon", "coordinates": [[[2, 0], [3, 0], [3, 1], [2, 0]]]}}]}"#;
+    let fill = |style: &str| json!({"type": "esriSFS", "style": style, "color": [0, 92, 230, 255]});
+    let code = Some(rustgis_data::loss::LossCode::ApproximatedServiceStyle);
+    let mut s = new_session(Project::default());
+    for (name, style) in [("Kinds", "esriSFSSolid"), ("Hatched", "esriSFSCross")] {
+        let drawing =
+            json!({"renderer": {"type": "uniqueValue", "field1": "KIND", "uniqueValueInfos": [{"value": "a", "symbol": fill(style)}]}});
+        let id = s.download_started();
+        assert!(s.download_landed(id, answer.as_bytes().to_vec()));
+        let url = format!("https://x.org/arcgis/rest/services/{name}/FeatureServer/0/query?f=geojson");
+        s.run("layer.addDownload", &json!({"id": id, "url": url, "name": name, "service": true, "drawingInfo": drawing})).unwrap();
+    }
+    let of = |name: &str| {
+        s.notices.iter().filter(|n| n.text.starts_with(&format!("{name}: "))).map(|n| (n.text.as_str(), n.loss())).collect::<Vec<_>>()
+    };
+    let unlisted = "the service's symbology came in, with features of values it doesn't list, not drawn, as ArcGIS draws them";
+    assert_eq!(of("Kinds"), [(format!("Kinds: {unlisted}").as_str(), None)]);
+    assert_eq!(
+        of("Hatched"),
+        [
+            ("Hatched: the service's symbology came in, except: hatched fills, drawn solid", code),
+            (format!("Hatched: {unlisted}").as_str(), None)
+        ]
+    );
 }
 
 /// `service.layers` with `filter` searches every layer read, not only the first 2000 it lists, and

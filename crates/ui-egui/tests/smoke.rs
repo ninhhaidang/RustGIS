@@ -4193,8 +4193,16 @@ fn a_service_layer_from_the_app_comes_in_with_its_services_symbology() {
     wait_for_ogc(&mut h, |app| app.session.map().layer_by_name("Hydrants").is_some());
     let hydrants = h.state().session.map().layer_by_name("Hydrants").unwrap();
     let Renderer::Single(sym) = hydrants.renderer else { panic!("{:?}", hydrants.renderer) };
-    assert_eq!((sym.marker, sym.fill, sym.size), (Marker::Triangle, Rgba::rgb(0, 112, 255), 12.0));
+    // 12 ArcGIS points are 16 of RustGIS's (#4456).
+    assert_eq!((sym.marker, sym.fill, sym.size), (Marker::Triangle, Rgba::rgb(0, 112, 255), 16.0));
     assert_eq!(hydrants.transparency, 40.0);
+    // Read whole, nothing is lost or said (#4456).
+    let notices = &h.state().session.notices;
+    assert!(
+        !notices.iter().any(|n| n.text.starts_with("Hydrants")
+            || n.loss() == Some(rustgis_ui_egui::rustgis_engine::data::loss::LossCode::ApproximatedServiceStyle)),
+        "{notices:?}"
+    );
 }
 
 /// An ArcGIS layer added from the app whose description couldn't be read, or whose query asks for
@@ -4217,7 +4225,14 @@ fn a_service_layer_from_the_app_says_why_its_services_symbology_didnt_come_in() 
         let added = app.session.map().layer_by_name(name).unwrap();
         assert!(matches!(&added.renderer, Renderer::Single(_)), "{:?}", added.renderer);
         let said = format!("{name}: its service's symbology, {why}");
-        assert!(app.session.notices.iter().any(|n| n.text.starts_with(&said)), "{:?}", app.session.notices);
+        // All of it left out: the coded loss a part left out is (#4456).
+        let notice = app.session.notices.iter().find(|n| n.text.starts_with(&said));
+        assert_eq!(
+            notice.and_then(|n| n.loss()),
+            Some(rustgis_ui_egui::rustgis_engine::data::loss::LossCode::ApproximatedServiceStyle),
+            "{:?}",
+            app.session.notices
+        );
     }
 }
 
