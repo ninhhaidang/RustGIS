@@ -46945,3 +46945,43 @@ fn ordinary_error_codes_reach_command_results() {
     let missing_raster = session.run("raster.reliefPreset", &serde_json::json!({"layer": 9999, "preset": "alpine"})).unwrap_err();
     assert_eq!(ErrorCode::from_message(&missing_raster), Some(ErrorCode::LayerNotFound));
 }
+
+#[test]
+fn missing_file_error_codes_reach_file_commands_and_their_diagnostic_records() {
+    use rustgis_data::error::ErrorCode;
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = Dir(std::env::temp_dir().join(format!("rustgis-file-error-codes-{}-{nanos}", std::process::id())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let mut session = Session::new(Project::default());
+    for (command, file, stream) in [
+        ("layer.addData", "missing.geojson", false),
+        ("layer.addData", "streamed-missing.geojson", true),
+        ("info.fileLayers", "missing.gpx", false),
+        ("info.fileColumns", "missing.csv", false),
+    ] {
+        let path = dir.0.join(file);
+        session.diagnostics.clear();
+        let mut params = json!({"path": path});
+        if stream {
+            params["stream"] = json!(true);
+        }
+        let error = session.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::FileNotFound), "{command}: {error}");
+        assert!(error.contains(file), "{error}");
+        assert!(session.map().layers.is_empty());
+        let records = session.diagnostics.records();
+        let record = records.last().unwrap();
+        assert_eq!(record.severity, rustgis_data::diagnostics::Severity::Error);
+        assert_eq!(ErrorCode::from_message(&record.message), Some(ErrorCode::FileNotFound));
+        assert!(record.message.contains(file));
+    }
+    let directory = session.run("info.fileColumns", &json!({"path": dir.0})).unwrap_err();
+    assert!(directory.contains("not a regular file"), "{directory}");
+    assert_eq!(ErrorCode::from_message(&directory), None);
+}

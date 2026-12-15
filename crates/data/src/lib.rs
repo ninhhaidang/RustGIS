@@ -129,6 +129,23 @@ pub enum DataError {
 pub type Result<T> = std::result::Result<T, DataError>;
 
 impl DataError {
+    /// A known ordinary failure at a typed boundary. Display stays unchanged until an adapter
+    /// explicitly preserves this code; unrelated string wrappers cannot bury a new prefix.
+    pub fn code(&self) -> Option<error::ErrorCode> {
+        match self {
+            Self::Io(error) => error::ErrorCode::of_io(error),
+            _ => None,
+        }
+    }
+
+    /// Add caller context and keep the typed code at the front of an adopted string API.
+    pub fn with_context(&self, context: impl std::fmt::Display) -> String {
+        match self.code() {
+            Some(code) => code.message(format!("{context}: {self}")),
+            None => error::ErrorCode::with_context(&self.to_string(), context),
+        }
+    }
+
     /// A coordinate conversion's error ([`Dataset::in_lonlat`], [`Dataset::hold_in`], …, which
     /// say it in words): [`DataError::Cancelled`] when it stopped for Cancel, else a format error.
     pub fn of_conversion(e: String) -> Self {
@@ -212,6 +229,37 @@ mod unplaced_out_tests;
 #[cfg(test)]
 mod io_text_tests {
     use super::*;
+
+    #[test]
+    fn typed_io_context_codes_the_cause_and_preserves_plain_display_and_source() {
+        use crate::error::ErrorCode as C;
+        use std::io::{Error, ErrorKind as K};
+        for (kind, code) in [
+            (K::NotFound, C::FileNotFound),
+            (K::PermissionDenied, C::PermissionDenied),
+            (K::StorageFull, C::StorageFull),
+            (K::QuotaExceeded, C::StorageFull),
+            (K::ReadOnlyFilesystem, C::ReadOnly),
+            (K::FileTooLarge, C::FileTooLarge),
+            (K::OutOfMemory, C::OutOfMemory),
+        ] {
+            let error = DataError::from(Error::new(kind, "system detail"));
+            assert_eq!(error.code(), Some(code));
+            assert!(C::from_message(&error.to_string()).is_none());
+            let coded = error.with_context("input.geojson");
+            assert_eq!(C::from_message(&coded), Some(code));
+            assert!(coded.contains("input.geojson") && coded.contains("system detail"), "{coded}");
+            assert_eq!(std::error::Error::source(&error).map(ToString::to_string).as_deref(), Some("system detail"));
+        }
+        let unclassified = DataError::from(Error::other("specific cause not provided"));
+        assert_eq!(unclassified.code(), None);
+        assert_eq!(unclassified.with_context("input.geojson"), "input.geojson: i/o: specific cause not provided");
+        let cancelled = Error::other(DataError::Cancelled);
+        assert_eq!(C::of_io(&cancelled), None);
+        let cancelled = DataError::from(cancelled);
+        assert!(matches!(cancelled, DataError::Cancelled));
+        assert_eq!(cancelled.with_context("input.geojson"), "input.geojson: cancelled");
+    }
 
     #[test]
     fn a_failure_of_the_computer_says_what_to_do_and_keeps_the_systems_words() {

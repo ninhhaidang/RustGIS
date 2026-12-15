@@ -24,3 +24,39 @@ The requested layer is not in the current map.
 The command needs a layer, but no existing layer is selected.
 
 **What to do:** Select a layer in the Layers pane, or give the command a layer name or id.
+
+### `error.file-not-found` { #error.file-not-found }
+
+A requested file, folder or program could not be found.
+
+**What to do:** Check the path and whether the file was moved or removed. Restore it or choose an existing path.
+
+### `error.permission-denied` { #error.permission-denied }
+
+The operating system refused access to a file or folder.
+
+**What to do:** Check the file and folder permissions, or choose a location you can read or write.
+
+### `error.storage-full` { #error.storage-full }
+
+A write failed because the disk was full or its storage quota was used up.
+
+**What to do:** Free space or quota, or save to another disk. Check the result before relying on an incomplete output.
+
+### `error.read-only` { #error.read-only }
+
+A write targeted a read-only disk or folder.
+
+**What to do:** Choose a writable location, or make the intended disk or folder writable before retrying.
+
+### `error.file-too-large` { #error.file-too-large }
+
+A file exceeded the size the operating system or filesystem permits.
+
+**What to do:** Write the output in smaller pieces, or choose a filesystem that supports larger files.
+
+### `error.out-of-memory` { #error.out-of-memory }
+
+The operating system reported that an allocation could not be satisfied.
+
+**What to do:** Close other programs or work on a smaller part of the data, for example by filtering or clipping first.
