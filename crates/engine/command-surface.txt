@@ -587,6 +587,7 @@ stac.addFootprints footprints name?
 stac.addIndex item index? formula? bbox? cellSize? name? ran?
 stac.area path? layer? buffer? unit?
 stac.collections url? connection? anonymous?
+stac.download items asset? folder anonymous?
 stac.search url? collections? bbox? intersects? layer? buffer? unit? datetime? limit? maxCloud? sortby? phase? properties? footprints? connection? anonymous?
 style.add path? text? data?
 style.apply layer? name

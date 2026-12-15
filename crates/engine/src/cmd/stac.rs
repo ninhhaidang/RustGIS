@@ -352,7 +352,7 @@ fn search_static(s: &mut Session, p: &Value, root: &str) -> CmdResult {
 }
 
 /// The item a command names: given whole, or by its address.
-fn item(p: &Value, anonymous: bool) -> Result<Item, String> {
+pub(super) fn item(p: &Value, anonymous: bool) -> Result<Item, String> {
     if let Some(v) = p.get("item").filter(|v| v.is_object()) {
         // Given whole (by the assistant or a plugin, maybe from another answer): it came from no
         // address, so its assets may only be public web addresses.

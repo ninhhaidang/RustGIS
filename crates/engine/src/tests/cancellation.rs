@@ -159,6 +159,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         }
     }
 
+    let stac = super::serve_stac_items(&["a", "b"]).0;
     let exports = [
         ("data.convert", json!({"layer": "Cities", "format": "geojson", "path": out("converted.geojson")})),
         ("share.exportLayer", json!({"layer": "Cities", "path": out("cities.geojson")})),
@@ -178,6 +179,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("report.export", json!({"path": out("report.pdf"), "dpi": 36})),
         ("source.publish", json!({"layer": "towns"})),
         ("offline.package", json!({"path": out("crew.rgisfield")})),
+        ("stac.download", json!({"items": [{"url": format!("{stac}/a.json")}, {"url": format!("{stac}/b.json")}], "folder": out("stac")})),
         ("project.save", json!({"path": out("saved.rgis")})),
         ("project.saveAs", json!({"path": out("saved-as.rgis")})),
     ];

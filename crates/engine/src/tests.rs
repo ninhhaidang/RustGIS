@@ -17127,6 +17127,68 @@ fn serve_files(files: Vec<(String, Vec<u8>)>) -> (String, std::sync::Arc<std::sy
     (base, asked)
 }
 
+/// Serves a STAC item `<id>.json` for each id, its `data` asset `<id>.tif` beside it holding the
+/// id's bytes (none for the id `empty`); returns the base address and the paths asked for.
+fn serve_stac_items(ids: &[&str]) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let mut files = Vec::new();
+    for id in ids {
+        let item = json!({"type": "Feature", "stac_version": "1.0.0", "id": id, "geometry": null,
+            "properties": {"datetime": "2025-01-01T00:00:00Z"}, "links": [],
+            "assets": {"data": {"href": format!("./{id}.tif"), "type": "image/tiff", "roles": ["data"]}}});
+        files.push((format!("/{id}.json"), item.to_string().into_bytes()));
+        let held = if *id == "empty" { Vec::new() } else { id.as_bytes().to_vec() };
+        files.push((format!("/{id}.tif"), held));
+    }
+    serve_files(files)
+}
+
+/// Download STAC Assets saves each item's asset, keeps what is already there, names the items it
+/// couldn't get, and fails when it gets none.
+#[test]
+fn stac_download_saves_each_items_asset() {
+    use rustgis_data::loss::LossCode;
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-download-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (base, asked) = serve_stac_items(&["a", "b"]);
+    let url = |id: &str| json!({"url": format!("{base}/{id}.json")});
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let before = (s.undo_depth(), s.dirty());
+    let r = s.run("stac.download", &json!({"items": [url("a"), url("b")], "folder": dir})).unwrap();
+    // Saving files edits nothing: no Undo step, and the project isn't marked unsaved.
+    assert_eq!((s.undo_depth(), s.dirty()), before, "{r}");
+    assert_eq!((r["downloaded"].as_u64(), r["reused"].as_u64(), r["failed"].as_u64()), (Some(2), Some(0), Some(0)), "{r}");
+    let saved: Vec<_> = r["files"].as_array().unwrap().iter().map(|f| std::fs::read(f.as_str().unwrap()).unwrap()).collect();
+    assert_eq!(saved, [b"a".to_vec(), b"b".to_vec()], "{r}");
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()), "{:?}", s.notices_since(mark));
+    // Again, with one that isn't there: the two are kept and not fetched, the third is named.
+    asked.lock().unwrap().clear();
+    let mark = s.notice_mark();
+    let r = s.run("stac.download", &json!({"items": [url("a"), url("b"), url("gone")], "folder": dir})).unwrap();
+    assert_eq!((r["downloaded"].as_u64(), r["reused"].as_u64(), r["failed"].as_u64()), (Some(0), Some(2), Some(1)), "{r}");
+    assert!(asked.lock().unwrap().iter().all(|p| !p.ends_with(".tif")), "{asked:?}");
+    let notices = s.notices_since(mark);
+    let left: Vec<_> = notices.iter().filter(|n| n.loss() == Some(LossCode::DroppedFeature)).collect();
+    assert!(left.len() == 1 && left[0].text.contains("1 of 3"), "{notices:?}");
+    // None got: an error, and no folder left behind.
+    let empty = dir.join("none").join("deeper");
+    let why = s.run("stac.download", &json!({"items": [url("gone")], "folder": empty})).unwrap_err();
+    assert!(why.contains("nothing was downloaded") && !dir.join("none").exists(), "{why}");
+    // An empty answer is a failure, not a file to keep.
+    let (base, _) = serve_stac_items(&["empty"]);
+    let nothing = dir.join("nothing");
+    let why = s.run("stac.download", &json!({"items": [{"url": format!("{base}/empty.json")}], "folder": nothing})).unwrap_err();
+    assert!(why.contains("sent no bytes") && !nothing.exists(), "{why}");
+    // A name too long for a file is cut, and said.
+    let long = "n".repeat(170);
+    let (base, _) = serve_stac_items(&[&long]);
+    let mark = s.notice_mark();
+    s.run("stac.download", &json!({"items": [{"url": format!("{base}/{long}.json")}], "folder": dir})).unwrap();
+    let notices = s.notices_since(mark);
+    assert!(notices.iter().any(|n| n.loss() == Some(LossCode::ChangedCut)), "{notices:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A registry that lists a platform's package RustGIS can't use (#1821) says so, with which;
 /// one read whole says nothing.
 #[test]
@@ -28465,6 +28527,7 @@ fn params_name_every_key_a_command_reads() {
         ("source.publish", "path"),
         ("share.analyzeGeoLens", "path"),
         ("share.publishGeoLens", "path"),
+        ("stac.download", "path"),
         ("sources.remove", "name"),
         ("sources.remove", "extra"),
     ];

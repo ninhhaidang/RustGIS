@@ -112,6 +112,21 @@ and `stac.addAsset` with an item returned by `stac.search` (`"item"`) or an item
 rustgis-cli run --cmd 'stac.search={"collections":"sentinel-2-c1-l2a","bbox":[7.4,46.9,7.5,47],"datetime":"2024-07-01/2024-07-31","maxCloud":20}' --cmd 'stac.addAsset={"url":"https://earth-search.aws.element84.com/v1/collections/sentinel-2-c1-l2a/items/S2B_T32TLS_20240727T103439_L2A","asset":"scl"}'
 ```
 
+### Downloading several items
+
+On the desktop, tick the box beside each result you want (**Select all** ticks them all), then
+choose **Download selected** and a folder. Each ticked item saves the asset chosen on its card,
+with progress by file and Cancel. Cancelling removes what that run had saved. Each file's name ends
+in a short code made from its address, so files from different places don't overwrite each other;
+a file already downloaded from the same address is kept and not fetched again, and a notice says
+how many. A very long name is cut short, and a notice says so. Items that fail are named in
+a notice and the others are saved. A file over 512 MB is not downloaded. An item on a private
+network that has no address of its own can't be ticked.
+The files are saved, not added to the map: add them with **Add Data**.
+
+From the command line or Python it is `stac.download`, with `items` (as `stac.search` returns
+them, or `{"url": …}`), an optional `asset` key and a `folder`.
+
 ### Searching by shape
 
 A bounding box isn't always the area you mean. In STAC Search (desktop) build a **Search area**
