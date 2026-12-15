@@ -1925,9 +1925,12 @@ click them on the map:
 | Embeddings | The features most like the selected one, by their numeric attributes |
 | Data Interop | KML, GPX, CSV with WKT, GeoJSON or CSV |
 
-Data Engineering and Exploratory Analysis use every resident row, independently of the
-layer's selection and map filters. Embeddings also compares and standardizes numeric values
-over every resident row; the selection supplies its reference when `row` is omitted or null.
+Data Engineering uses every resident row, independently of the layer's selection and map filters.
+Exploratory Analysis follows the layer's definition query (independently of selection), leaving
+out hidden rows with a notice and reporting `rows`, `definitionQuery` and `hiddenByQuery`; an
+unreadable definition query is ignored with a notice. Embeddings also compares and standardizes
+numeric values over every resident row; the selection supplies its reference when `row` is
+omitted or null.
 An explicit `row` must be a zero-based whole number in the layer. `count` must be a whole number
 from 1 to 1000; omitting it or passing null uses 10. Invalid values are refused without changing
 selection.

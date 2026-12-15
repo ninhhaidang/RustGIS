@@ -1,0 +1,275 @@
+//! `data.explore`: histograms and correlations honor the layer's definition query (#4518).
+use super::*;
+use rustgis_data::{Dataset, Field, FieldType, Geometry, Value as V};
+
+/// The four points of #4518: `v` = 1, 2, 3, 4.
+fn pontos() -> Session {
+    let mut s = Session::new(Project::default());
+    let fc = json!({
+        "type": "FeatureCollection",
+        "features": (1..=4).map(|v| json!({
+            "type": "Feature",
+            "properties": {"v": v},
+            "geometry": {"type": "Point", "coordinates": [-45.0 + v as f64 * 0.1, -20.0]}
+        })).collect::<Vec<_>>()
+    });
+    s.run("layer.addDataText", &json!({"fileName": "pontos.geojson", "text": fc.to_string()})).unwrap();
+    s
+}
+
+fn explore(s: &mut Session, p: Value) -> Value {
+    s.run("data.explore", &p).unwrap()
+}
+
+#[test]
+fn definition_query_filters_histograms_and_clearing_restores_all_rows() {
+    let mut s = pontos();
+    s.run("layer.definitionQuery", &json!({"layer": "pontos", "where": "v > 2"})).unwrap();
+    let mark = s.notice_mark();
+    let v = explore(&mut s, json!({"layer": "pontos", "fields": ["v"], "bins": 2}));
+    assert_eq!(v["rows"], 2, "{v}");
+    assert!(v.get("selected").is_none(), "{v}");
+    assert_eq!((v["definitionQuery"].clone(), v["hiddenByQuery"].clone()), (json!(true), json!(2)));
+    assert_eq!(v["histograms"][0]["min"], 3.0);
+    assert_eq!(v["histograms"][0]["max"], 4.0);
+    assert_eq!(v["histograms"][0]["counts"], json!([1, 1]));
+    let notices = s.notices_since(mark);
+    let said: Vec<&str> = notices.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["pontos: the exploration of 'v' leaves out the 2 feature(s) its definition query hides"]);
+    assert!(notices.iter().all(|n| n.loss().is_none() && !n.error), "the layer's data is intact");
+    assert!(matches!(
+        &notices[0].localized,
+        Some(crate::notice_text::NoticeText::Format {
+            key: "{layer}: the exploration of {fields} leaves out the {count} feature(s) its definition query hides",
+            args,
+        }) if args
+            == &[
+                ("layer", crate::notice_text::NoticeText::Plain("pontos".into())),
+                ("fields", crate::notice_text::NoticeText::Plain("'v'".into())),
+                ("count", crate::notice_text::NoticeText::Plain("2".into())),
+            ]
+    ));
+
+    // Matches `table.statistics` on the same filtered layer (not windowed, so both count rows alike).
+    let stats = s.run("table.statistics", &json!({"layer": "pontos", "field": "v"})).unwrap();
+    assert_eq!((v["rows"].clone(), v["hiddenByQuery"].clone()), (stats["rows"].clone(), stats["hiddenByQuery"].clone()));
+    assert_eq!((v["histograms"][0]["min"].clone(), v["histograms"][0]["max"].clone()), (stats["min"].clone(), stats["max"].clone()));
+
+    // Clearing the definition query restores all 4 rows with no notice.
+    s.run("layer.definitionQuery", &json!({"layer": "pontos", "where": ""})).unwrap();
+    let mark = s.notice_mark();
+    let all = explore(&mut s, json!({"layer": "pontos", "fields": ["v"], "bins": 2}));
+    assert_eq!(all["rows"], 4, "{all}");
+    assert_eq!((all["definitionQuery"].clone(), all["hiddenByQuery"].clone()), (json!(false), json!(0)));
+    assert_eq!(all["histograms"][0]["min"], 1.0);
+    assert_eq!(all["histograms"][0]["max"], 4.0);
+    assert_eq!(all["histograms"][0]["counts"], json!([2, 2]));
+    assert!(s.notices_since(mark).is_empty(), "clean unfiltered exploration gives no notice");
+}
+
+#[test]
+fn correlation_matrix_uses_only_rows_kept_by_definition_query() {
+    let mut s = Session::new(Project::default());
+    let mut ds = Dataset::new(
+        "pairs",
+        rustgis_data::GeometryType::Point,
+        vec![Field::new("x", FieldType::Double), Field::new("y", FieldType::Double), Field::new("keep", FieldType::Integer)],
+    );
+    // Kept rows have r = +1; hidden rows have r = -1 so all rows together have r = 0.
+    let rows = [(1.0, 1.0, 1), (2.0, 2.0, 1), (3.0, 3.0, 1), (1.0, 3.0, 0), (2.0, 2.0, 0), (3.0, 1.0, 0)];
+    for (i, (x, y, k)) in rows.into_iter().enumerate() {
+        ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(i as f64, 0.0))), vec![V::Float(x), V::Float(y), V::Int(k)]);
+    }
+    crate::cmd::layer::add_dataset(&mut s, ds);
+
+    let unfiltered = explore(&mut s, json!({"layer": "pairs", "fields": ["x", "y"]}));
+    assert!(unfiltered["correlation"][0][1].as_f64().unwrap().abs() < 1e-12, "{unfiltered}");
+
+    s.run("layer.definitionQuery", &json!({"layer": "pairs", "where": "keep = 1"})).unwrap();
+    let mark = s.notice_mark();
+    let filtered = explore(&mut s, json!({"layer": "pairs", "fields": ["x", "y"]}));
+    assert_eq!(
+        (filtered["rows"].clone(), filtered["definitionQuery"].clone(), filtered["hiddenByQuery"].clone()),
+        (json!(3), json!(true), json!(3))
+    );
+    assert!((filtered["correlation"][0][1].as_f64().unwrap() - 1.0).abs() < 1e-12, "{filtered}");
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["pairs: the exploration of 'x', 'y' leaves out the 3 feature(s) its definition query hides"]);
+}
+
+#[test]
+fn selection_does_not_limit_explored_rows() {
+    let mut s = pontos();
+    let baseline = explore(&mut s, json!({"layer": "pontos", "fields": ["v"], "bins": 2}));
+    s.run("select.rows", &json!({"layer": "pontos", "rows": [0], "mode": "new"})).unwrap();
+    let mark = s.notice_mark();
+    assert_eq!(explore(&mut s, json!({"layer": "pontos", "fields": ["v"], "bins": 2})), baseline);
+    assert!(s.notices_since(mark).is_empty());
+
+    s.run("layer.definitionQuery", &json!({"layer": "pontos", "where": "v > 2"})).unwrap();
+    let mark = s.notice_mark();
+    let filtered = explore(&mut s, json!({"layer": "pontos", "fields": ["v"], "bins": 2}));
+    assert_eq!((filtered["rows"].clone(), filtered["hiddenByQuery"].clone()), (json!(2), json!(2)));
+    assert_eq!(filtered["histograms"][0]["counts"], json!([1, 1]));
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["pontos: the exploration of 'v' leaves out the 2 feature(s) its definition query hides"]);
+}
+
+#[test]
+fn query_matching_all_hiding_all_and_unreadable_query_behave_cleanly() {
+    let mut s = pontos();
+    // Query matching every row: definitionQuery is true, hiddenByQuery is 0, no notice.
+    s.run("layer.definitionQuery", &json!({"layer": "pontos", "where": "v > 0"})).unwrap();
+    let mark = s.notice_mark();
+    let keep_all = explore(&mut s, json!({"layer": "pontos", "fields": ["v"], "bins": 2}));
+    assert_eq!(
+        (keep_all["rows"].clone(), keep_all["definitionQuery"].clone(), keep_all["hiddenByQuery"].clone()),
+        (json!(4), json!(true), json!(0))
+    );
+    assert!(s.notices_since(mark).is_empty(), "query keeping all rows emits no notice");
+
+    // Query hiding every row: 0 rows, null min/max, zero counts, plain notice.
+    s.run("layer.definitionQuery", &json!({"layer": "pontos", "where": "v > 100"})).unwrap();
+    let mark = s.notice_mark();
+    let hide_all = explore(&mut s, json!({"layer": "pontos", "fields": ["v"], "bins": 2}));
+    assert_eq!(
+        (hide_all["rows"].clone(), hide_all["definitionQuery"].clone(), hide_all["hiddenByQuery"].clone()),
+        (json!(0), json!(true), json!(4))
+    );
+    assert_eq!((hide_all["histograms"][0]["min"].clone(), hide_all["histograms"][0]["max"].clone()), (Value::Null, Value::Null));
+    assert_eq!(hide_all["histograms"][0]["counts"], json!([0, 0]));
+    assert_eq!(hide_all["correlation"], json!([[null]]));
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["pontos: the exploration of 'v' leaves out the 4 feature(s) its definition query hides"]);
+
+    // Unreadable definition query: falls back to all rows and reports AssumedNoQuery.
+    let id = s.map().layer_by_name("pontos").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().definition_query = Some("nope > 2".into());
+    let mark = s.notice_mark();
+    let fallback = explore(&mut s, json!({"layer": "pontos", "fields": ["v"], "bins": 2}));
+    assert_eq!(
+        (fallback["rows"].clone(), fallback["definitionQuery"].clone(), fallback["hiddenByQuery"].clone()),
+        (json!(4), json!(false), json!(0))
+    );
+    assert_eq!(fallback["histograms"][0]["counts"], json!([2, 2]));
+    let why = rustgis_data::rows::Query::compile(Some("nope > 2"), &s.map().layer(id).unwrap().dataset).err().unwrap();
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, [format!("1 layer with an unreadable definition query; reading without that query: pontos: {why}")]);
+    let codes: Vec<_> = s.notices_since(mark).iter().map(|n| n.loss()).collect();
+    assert_eq!(codes, [Some(rustgis_data::loss::LossCode::AssumedNoQuery)]);
+}
+
+#[test]
+fn many_fields_notice_is_concise_and_command_is_read_only() {
+    let mut s = Session::new(Project::default());
+    let mut ds = Dataset::new(
+        "wide",
+        rustgis_data::GeometryType::Point,
+        vec![
+            Field::new("a", FieldType::Integer),
+            Field::new("b", FieldType::Integer),
+            Field::new("c", FieldType::Integer),
+            Field::new("d", FieldType::Integer),
+        ],
+    );
+    for v in 1..=3 {
+        ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(v as f64, 0.0))), vec![V::Int(v), V::Int(v), V::Int(v), V::Int(v)]);
+    }
+    crate::cmd::layer::add_dataset(&mut s, ds);
+    s.run("layer.definitionQuery", &json!({"layer": "wide", "where": "a > 1"})).unwrap();
+    let (depth, dirty) = (s.undo_depth(), s.dirty());
+    let mark = s.notice_mark();
+    let res = explore(&mut s, json!({"layer": "wide"}));
+    assert_eq!((res["rows"].clone(), res["hiddenByQuery"].clone()), (json!(2), json!(1)));
+    assert_eq!((s.undo_depth(), s.dirty()), (depth, dirty), "read only: no undo step or dirty flag");
+    let notices = s.notices_since(mark);
+    let said: Vec<&str> = notices.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["wide: the exploration of 4 fields leaves out the 1 feature(s) its definition query hides"]);
+    assert!(notices.iter().all(|n| n.loss().is_none() && !n.error));
+    assert!(matches!(
+        &notices[0].localized,
+        Some(crate::notice_text::NoticeText::Format {
+            key: "{layer}: the exploration of {fields} fields leaves out the {count} feature(s) its definition query hides",
+            args,
+        }) if args
+            == &[
+                ("layer", crate::notice_text::NoticeText::Plain("wide".into())),
+                ("fields", crate::notice_text::NoticeText::Plain("4".into())),
+                ("count", crate::notice_text::NoticeText::Plain("1".into())),
+            ]
+    ));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn windowed_layer_row_number_matches_map_visibility() {
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let mut ds = Dataset::new("sites", rustgis_data::GeometryType::Point, vec![Field::new("v", FieldType::Integer)]);
+    for v in 1..=100 {
+        ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(-40.0, 0.0))), vec![V::Int(v)]);
+    }
+    ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(20.0, 0.0))), vec![V::Int(101)]);
+    ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(20.5, 0.0))), vec![V::Int(102)]);
+
+    let path = std::env::temp_dir().join(format!("rustgis-engine-explore-row-number-{}.geojson", std::process::id()));
+    let _remove = Remove(path.clone());
+    std::fs::write(&path, rustgis_data::io::to_geojson(&ds).to_string()).unwrap();
+
+    let source = rustgis_data::source::geojson::GeoJsonSource::open_path(&path, "sites").unwrap();
+    let reader = rustgis_map::source::SourceLayer::from_path(path.to_string_lossy(), None, Box::new(source));
+    let mut s = Session::new(Project::default());
+    let id = s.map().layers.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+    let mut layer = rustgis_map::Layer::new_streamed(id, reader);
+    let view = rustgis_geom::Extent::new(19.0, -1.0, 22.0, 1.0);
+    layer.sync_source(&view, true);
+    assert!(layer.dataset.windowed);
+    assert_eq!(layer.dataset.features.len(), 2);
+    s.map_mut().layers.push(layer);
+
+    // Source records 101 and 102 sit at resident rows 0 and 1: both pass `@row_number > 100`.
+    s.run("layer.definitionQuery", &json!({"layer": id, "where": "@row_number > 100"})).unwrap();
+    s.map_mut().layer_mut(id).unwrap().sync_source(&view, true);
+    assert_eq!(s.map().layer(id).unwrap().visible_rows(), [true, true]);
+    let mark = s.notice_mark();
+    let kept_both = explore(&mut s, json!({"layer": id, "fields": ["v"], "bins": 2}));
+    assert_eq!(
+        (kept_both["rows"].clone(), kept_both["definitionQuery"].clone(), kept_both["hiddenByQuery"].clone()),
+        (json!(2), json!(true), json!(0))
+    );
+    assert_eq!((kept_both["histograms"][0]["min"].clone(), kept_both["histograms"][0]["max"].clone()), (json!(101.0), json!(102.0)));
+    assert!(s.notices_since(mark).is_empty(), "all resident rows pass the query");
+
+    // Only source record 102 passes `@row_number > 101`.
+    s.run("layer.definitionQuery", &json!({"layer": id, "where": "@row_number > 101"})).unwrap();
+    s.map_mut().layer_mut(id).unwrap().sync_source(&view, true);
+    assert_eq!(s.map().layer(id).unwrap().visible_rows(), [false, true]);
+    let mark = s.notice_mark();
+    let kept_one = explore(&mut s, json!({"layer": id, "fields": ["v"], "bins": 2}));
+    assert_eq!(
+        (kept_one["rows"].clone(), kept_one["definitionQuery"].clone(), kept_one["hiddenByQuery"].clone()),
+        (json!(1), json!(true), json!(1))
+    );
+    assert_eq!((kept_one["histograms"][0]["min"].clone(), kept_one["histograms"][0]["max"].clone()), (json!(102.0), json!(102.0)));
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["sites: the exploration of 'v' leaves out the 1 feature(s) its definition query hides"]);
+
+    // Neither resident row passes `@row_number <= 100`.
+    s.run("layer.definitionQuery", &json!({"layer": id, "where": "@row_number <= 100"})).unwrap();
+    s.map_mut().layer_mut(id).unwrap().sync_source(&view, true);
+    assert_eq!(s.map().layer(id).unwrap().visible_rows(), [false, false]);
+    let mark = s.notice_mark();
+    let kept_none = explore(&mut s, json!({"layer": id, "fields": ["v"], "bins": 2}));
+    assert_eq!(
+        (kept_none["rows"].clone(), kept_none["definitionQuery"].clone(), kept_none["hiddenByQuery"].clone()),
+        (json!(0), json!(true), json!(2))
+    );
+    assert_eq!((kept_none["histograms"][0]["min"].clone(), kept_none["histograms"][0]["max"].clone()), (Value::Null, Value::Null));
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["sites: the exploration of 'v' leaves out the 2 feature(s) its definition query hides"]);
+}

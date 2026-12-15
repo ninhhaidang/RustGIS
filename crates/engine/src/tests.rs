@@ -135,6 +135,9 @@ mod review_boundaries;
 #[path = "tests/table_statistics.rs"]
 mod table_statistics;
 
+#[path = "tests/data_explore.rs"]
+mod data_explore;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/block_model.rs"]
 mod block_model;
