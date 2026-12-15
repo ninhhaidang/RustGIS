@@ -1276,7 +1276,7 @@ pub(crate) fn save_as_work(s: &Session, p: &Value) -> Result<super::exports::Wor
 
 /// `path` as the project file a save writes (`.rgis` added when it has no extension), refused
 /// when it names another kind of file.
-pub(crate) fn project_path(path: PathBuf) -> Result<PathBuf, String> {
+pub fn project_path(path: PathBuf) -> Result<PathBuf, String> {
     let path = if path.extension().is_none() { path.with_extension(crate::project::EXTENSION) } else { path };
     if !crate::project::is_project_file(&path.to_string_lossy()) {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();

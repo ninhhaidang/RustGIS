@@ -7,6 +7,7 @@ mod plugin_paths;
 mod read_budget;
 mod relative_paths;
 mod reproducible_exports;
+mod save_target;
 mod saved_secrets;
 mod strict;
 mod threads;
