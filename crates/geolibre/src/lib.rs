@@ -1005,11 +1005,24 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
     // system (a UTM zone). So it would move the layer, not label it (#4193). Refused before
     // anything is staged; the built-in Define Projection labels the layer's own numbers. A file
     // named by its path is passed as it is, so its own numbers are labelled, as before.
-    if id == ASSIGN_PROJECTION_VECTOR && input_names(meta, params)?.into_iter().any(|n| inputs.dataset(n).is_some()) {
-        return Err(format!(
-            "{}: RustGIS stages the layer in a working system, not in its own coordinates, so this tool would label the wrong numbers and move the layer; use Define Projection (`layer.defineProjection` with \"layer\" and \"crs\"), which keeps the layer's own numbers and gives them the system",
-            spec.name
-        ));
+    if id == ASSIGN_PROJECTION_VECTOR {
+        let names = input_names(meta, params)?;
+        // A raster layer is held with an empty feature dataset, so it was refused as a vector
+        // layer is, and pointed to Define Projection, which refuses rasters (#4596). It is the
+        // wrong kind of input, refused as staging refuses a raster for vector data (#4242), and
+        // Assign Projection Raster is the tool that labels a raster.
+        if let Some(raster) = names.iter().find(|n| inputs.is_raster(n)) {
+            return Err(format!(
+                "{}: '{raster}' is a raster layer, and this tool takes vector data; use Assign Projection Raster for a raster",
+                spec.name
+            ));
+        }
+        if names.into_iter().any(|n| inputs.dataset(n).is_some()) {
+            return Err(format!(
+                "{}: RustGIS stages the layer in a working system, not in its own coordinates, so this tool would label the wrong numbers and move the layer; use Define Projection (`layer.defineProjection` with \"layer\" and \"crs\"), which keeps the layer's own numbers and gives them the system",
+                spec.name
+            ));
+        }
     }
     let value_of = |name: &str| value_of(params, name);
     let names = rustgis_analysis::layer_list;

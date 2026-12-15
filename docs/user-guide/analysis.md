@@ -1859,9 +1859,10 @@ list syntax, and check the tool's own help for what a weight field left blank me
 - **Assign Projection Vector** is refused on a map layer: the layer reaches it in the working
   system above, not in its own coordinates, so it would label the wrong numbers and move the
   layer. Use [Define Projection](data-formats.md#define-projection) (`layer.defineProjection`),
-  which keeps the layer's own numbers and gives them the system. A file named by its path is
-  passed as it is, and runs as before. **Assign Projection Raster** runs as usual: a raster is
-  passed in its own system.
+  which keeps the layer's own numbers and gives them the system. A raster layer given to it is
+  refused as the wrong kind of input, naming Assign Projection Raster (Define Projection takes
+  feature layers only). A file named by its path is passed as it is, and runs as before.
+  **Assign Projection Raster** runs as usual: a raster is passed in its own system.
 - Tools that take several layers (a composite's bands, a mosaic's tiles) list them in order:
   **Add** picks a layer, and ▲ ▼ change its place (the order of the bands, for a composite). From
   the command line, name them separated by `;`: `"inputs":"red;green;blue"`. In the desktop app

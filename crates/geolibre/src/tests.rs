@@ -1965,6 +1965,57 @@ fn assign_projection_vector_is_refused_for_define_projection() {
     assert_eq!((staged.crs, staged.transform), (f.dem.crs, f.dem.transform), "the DEM as it is, in its own system");
 }
 
+/// Assign Projection Vector given a raster layer refuses it as the wrong kind of input and names
+/// Assign Projection Raster (#4596). The map holds a raster layer with an empty feature dataset, so
+/// it was refused as a vector layer would be, with advice to use Define Projection, which refuses
+/// rasters. A raster whose pixels are still being read is refused the same way, and a vector layer
+/// still gets the Define Projection advice.
+#[test]
+fn assign_projection_vector_on_a_raster_names_assign_projection_raster() {
+    /// The fixture's layers as the map holds them: a raster layer has an empty feature dataset.
+    struct AsMapped {
+        f: Fixture,
+        empty: Dataset,
+    }
+    impl Inputs for AsMapped {
+        fn dataset(&self, layer: &str) -> Option<&Dataset> {
+            if matches!(layer, "dem" | "unread") { Some(&self.empty) } else { self.f.dataset(layer) }
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &[]
+        }
+        fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
+            self.f.raster(layer)
+        }
+        fn is_raster(&self, layer: &str) -> bool {
+            matches!(layer, "dem" | "unread")
+        }
+    }
+    let inputs = AsMapped { f: Fixture::new(), empty: Dataset::new("dem", rustgis_data::GeometryType::None, vec![]) };
+    let manifest = json!({
+        "id": "assign_projection_vector", "display_name": "Assign Projection Vector", "category": "Projection", "summary": "",
+        "params": [
+            {"name": "input", "io_role": "input", "data_kind": "vector", "required": true, "schema": {"kind": "input"}},
+            {"name": "epsg", "data_kind": "number", "required": true, "schema": {"kind": "scalar"}},
+            {"name": "output", "io_role": "output", "data_kind": "vector", "required": true, "schema": {"kind": "output"}}
+        ]
+    });
+    let (spec, meta) = spec_of(&manifest).unwrap();
+    let refused = |input: &str| {
+        let params = rustgis_analysis::resolve_params(&spec, &json!({"input": input, "epsg": 32723})).unwrap();
+        prepare_with(&spec, &meta, &inputs, &params).unwrap_err()
+    };
+    for raster in ["dem", "unread"] {
+        assert_eq!(
+            refused(raster),
+            format!(
+                "Assign Projection Vector: '{raster}' is a raster layer, and this tool takes vector data; use Assign Projection Raster for a raster"
+            )
+        );
+    }
+    assert!(refused("pts").contains("use Define Projection (`layer.defineProjection`"), "{}", refused("pts"));
+}
+
 /// A run says which system the map's vector layers were staged in, and is refused where the data
 /// reach far enough from the zone's meridian that a tool that measures on the plane measures too
 /// large (#4195).
