@@ -318,3 +318,48 @@ fn permission_review_source_preferences_require_file_permission() {
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
 }
+
+/// Script and task contexts retain the dispatcher's explicit ordinary error code.
+#[test]
+fn script_task_errors_keep_codes_and_context() {
+    use rustgis_data::error::ErrorCode;
+    isolate_plugins();
+    for (command, params, code) in [
+        ("no.such", json!({}), ErrorCode::UnknownCommand),
+        ("layer.rename", json!({"layer":"Absent", "name":"Renamed"}), ErrorCode::LayerNotFound),
+        ("layer.rename", json!({"name":"Renamed"}), ErrorCode::NoActiveLayer),
+    ] {
+        let mut s = Session::new(Project::default());
+        let script = format!("{command} {params}");
+        let error = s.run("script.run", &json!({"script":script})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(code), "{error}");
+        assert_eq!(crate::cmd::workflows::script_error_at(&script, &error), Some((1, None)));
+        // A locally authored task can contain a script and preserve its nested context.
+        task(&mut s, "Nested", json!([{"title":"Inner", "command":"script.run", "params":{"script":script}}]));
+        let error = s.run("task.run", &json!({"task":"Nested"})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(code), "{error}");
+        assert!(error.contains("step 1 (Inner): line 1"), "{error}");
+        assert!(!s.task_running);
+        // A task read from a project can carry an identifier no longer registered.
+        s.project.tasks[0].steps[0].command = command.into();
+        s.project.tasks[0].steps[0].params = params;
+        let error = s.run("task.run", &json!({"task":"Nested"})).unwrap_err();
+        if code == ErrorCode::UnknownCommand {
+            assert_eq!(ErrorCode::from_message(&error), None, "{error}");
+            assert!(error.contains("which a task from a file can't do"), "{error}");
+        } else {
+            assert_eq!(ErrorCode::from_message(&error), Some(code), "{error}");
+        }
+        assert!(error.contains("step 1"), "{error}");
+        assert!(!s.task_running);
+    }
+    assert_eq!(crate::cmd::workflows::script_error_at("no.such {}", "[error.invented] line 1: refused"), None);
+    let mut s = Session::new(Project::default());
+    let error = s.run("task.new", &json!({"name":"Unknown", "steps":[{"title":"Missing", "command":"no.such"}]})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::UnknownCommand));
+    task(&mut s, "Accepted", json!([{"title":"Rename", "command":"map.rename", "params":{"name":"Accepted"}}]));
+    s.run("task.run", &json!({"task":"Accepted"})).unwrap();
+    assert_eq!(s.map().name, "Accepted");
+    assert!(s.run("script.run", &json!({"script":"map.rename {\"name\":\"Script accepted\"}"})).is_ok());
+    assert_eq!(s.map().name, "Script accepted");
+}

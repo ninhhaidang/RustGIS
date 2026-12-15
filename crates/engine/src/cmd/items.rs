@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
+use rustgis_data::error::ErrorCode;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType};
 use rustgis_map::color::RampKind;
 use rustgis_map::palette::{RampFormat, read_ramps};
@@ -280,7 +281,7 @@ pub fn commands() -> Vec<C> {
             };
             for st in &steps {
                 if s.registry.get(&st.command).is_none() {
-                    return Err(format!("step '{}' runs an unknown command '{}'", st.title, st.command));
+                    return Err(ErrorCode::UnknownCommand.message(format!("step '{}' runs an unknown command '{}'", st.title, crate::project_log::log_identifier(&st.command))));
                 }
             }
             // A task from the history leaves out the runs it can't replay, and keeps its first
@@ -1339,7 +1340,13 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
                 st.command
             ));
         }
-        let spec = *s.registry.get(&st.command).ok_or_else(|| format!("step {} runs an unknown command '{}'", i + 1, st.command))?;
+        let spec = *s.registry.get(&st.command).ok_or_else(|| {
+            ErrorCode::UnknownCommand.message(format!(
+                "step {} runs an unknown command '{}'",
+                i + 1,
+                crate::project_log::log_identifier(&st.command)
+            ))
+        })?;
         // As when run directly, a step naming a layer is checked against that layer.
         if st.params.get("layer").is_some()
             && let Ok(id) = s.layer_id(&st.params)
@@ -1349,7 +1356,7 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
         // And a step naming a standalone table, against that table.
         let blocked = s.check_conditions(&spec, &st.params).0.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         if let Some(why) = blocked {
-            return Err(format!("step {} ({}): {why}", i + 1, st.title));
+            return Err(ErrorCode::with_context(&s.condition_error(&spec, &st.params, why), format!("step {} ({})", i + 1, st.title)));
         }
         // A step that panics fails the task instead of the app (the whole task is one undo step).
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1357,7 +1364,7 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
             s.invoke(op, crate::policy::Txn::Shared)
         }))
         .unwrap_or_else(|payload| Err(crate::bug(&st.command, payload.as_ref())))
-        .map_err(|e| format!("step {} ({}): {e}", i + 1, st.title))?;
+        .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.title)))?;
         done.push(json!({"step": i, "title": st.title, "result": r}));
     }
     // An undo step only when a step edited ([`Session::shared_step`]); run inside a script, the

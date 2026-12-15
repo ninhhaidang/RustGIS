@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use rustgis_analysis::{network, rasterops};
+use rustgis_data::error::ErrorCode;
 #[cfg(not(target_arch = "wasm32"))]
 use rustgis_data::raster::pam;
 use rustgis_data::raster::{Crs, Raster};
@@ -1792,7 +1793,9 @@ fn run_script_here(s: &mut Session, p: &Value, prepared: bool) -> CmdResult {
     }
     let mut out = Vec::new();
     for (n, id, params) in lines {
-        let spec = *s.registry.get(&id).ok_or_else(|| format!("line {n}: unknown command '{id}'"))?;
+        let spec = *s.registry.get(&id).ok_or_else(|| {
+            ErrorCode::UnknownCommand.message(format!("line {n}: unknown command '{}'", crate::project_log::log_identifier(&id)))
+        })?;
         let (mutates, label) = (spec.mutates, spec.label);
         // On a copy of the session ([`ahead_on_copy`]): from a line that may reach outside it,
         // the run here runs the rest.
@@ -1809,14 +1812,19 @@ fn run_script_here(s: &mut Session, p: &Value, prepared: bool) -> CmdResult {
         // And a line naming a standalone table, against that table.
         let (blocked, table) = s.check_conditions(&spec, &params);
         if let Some(why) = blocked.unwrap_or_else(|panic| std::panic::resume_unwind(panic)) {
-            return Err(format!("line {n}: {id}: {why}"));
+            return Err(ErrorCode::with_context(
+                &s.condition_error(&spec, &params, why),
+                format!("line {n}: {}", crate::project_log::log_identifier(&id)),
+            ));
         }
         // As Session::run does: an edit to a layer read in place would be lost at its next read
         // (an edit of a table edits no layer).
         if let Some(e) = s.streamed_edit(&id, mutates, label, if table.is_some() { None } else { s.active_layer }) {
-            return Err(format!("line {n}: {e}"));
+            return Err(ErrorCode::with_context(&e, format!("line {n}")));
         }
-        let op = s.authorize(&id, &params).map_err(|e| format!("line {n} ({id}): {e}"))?;
+        let op = s
+            .authorize(&id, &params)
+            .map_err(|e| ErrorCode::with_context(&e, format!("line {n} ({})", crate::project_log::log_identifier(&id))))?;
         let invoke = |s: &mut Session| steps_of(s, |s| s.invoke(op, crate::policy::Txn::Shared));
         #[cfg(not(target_arch = "wasm32"))]
         let r = if super::edit::table_edit_in_background(&id).is_some() && params.get("table").is_some_and(|t| !t.is_null()) {
@@ -1826,7 +1834,7 @@ fn run_script_here(s: &mut Session, p: &Value, prepared: bool) -> CmdResult {
         };
         #[cfg(target_arch = "wasm32")]
         let r = invoke(s);
-        let r = r.map_err(|e| format!("line {n}: {id}: {e}"))?;
+        let r = r.map_err(|e| ErrorCode::with_context(&e, format!("line {n}: {}", crate::project_log::log_identifier(&id))))?;
         out.push(json!({"line": n, "command": id, "result": r}));
     }
     // An undo step only when a line edited ([`Session::shared_step`]); run inside a task, the
@@ -1883,6 +1891,8 @@ pub fn script_commands(script: &str) -> Result<Vec<(usize, String, Value)>, Stri
 /// under its permissions. The refusal of `check_prepared_prefix`, from a run ahead or the run that
 /// uses it, does name its line and is marked like any other stop.
 pub fn script_error_at(script: &str, error: &str) -> Option<(usize, Option<usize>)> {
+    // Only a recognized explicit code may precede the line context.
+    let error = if ErrorCode::from_message(error).is_some() { error.split_once("] ")?.1 } else { error };
     let rest = error.strip_prefix("line ")?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     if !rest[digits..].starts_with([':', ' ']) {
