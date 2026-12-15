@@ -2222,7 +2222,10 @@ fn line_markers<'a>(v: &'a Value, new: Option<&mut Vec<&'a str>>) -> Result<Line
 }
 
 pub(crate) fn s_req<'a>(p: &'a Value, k: &str) -> Result<&'a str, String> {
-    ps(p, k).ok_or_else(|| format!("{k} is required"))
+    ps(p, k).ok_or_else(|| {
+        let detail = if p.get(k).is_none() { format!("{k} is required") } else { format!("{k} must be a string") };
+        super::required_parameter(p, k, &detail)
+    })
 }
 
 /// Applies `f` to the layer named by `p` (default: active layer).

@@ -47022,6 +47022,17 @@ fn missing_file_error_codes_reach_file_commands_and_their_diagnostic_records() {
     let dir = Dir(std::env::temp_dir().join(format!("rustgis-file-error-codes-{}-{nanos}", std::process::id())));
     std::fs::create_dir(&dir.0).unwrap();
     let mut session = Session::new(Project::default());
+    // No layer prerequisite: these refusals reach the required path at command ingress.
+    for command in ["layer.addData", "info.fileLayers", "info.fileColumns"] {
+        for (params, code, detail) in [
+            (json!({}), ErrorCode::MissingParameter, "path is required"),
+            (json!({"path": true}), ErrorCode::InvalidParameter, "path must be a string"),
+            (json!({"path": null}), ErrorCode::InvalidParameter, "path must be a string"),
+        ] {
+            let error = session.run(command, &params).unwrap_err();
+            assert_eq!(error, code.message(detail), "{command}");
+        }
+    }
     for (command, file, stream) in [
         ("layer.addData", "missing.geojson", false),
         ("layer.addData", "streamed-missing.geojson", true),
@@ -47100,4 +47111,39 @@ fn parameter_error_codes_reach_command_results() {
     assert!(session.run("project.logCommands", &json!({"on": false})).is_ok());
     assert!(session.run("map.move", &json!({"name": map_name, "to": "0"})).is_ok());
     assert!(session.run("map.basemap", &json!({"name": "none", "color": null})).is_ok());
+}
+
+#[test]
+fn required_text_error_codes_keep_text_and_layer_failures_separate() {
+    use rustgis_data::error::ErrorCode;
+    let mut session = Session::new(Project::default());
+    for (params, code, detail) in [
+        (json!({}), ErrorCode::MissingParameter, "fileName is required"),
+        (json!({"fileName": false}), ErrorCode::InvalidParameter, "fileName must be a string"),
+        (json!({"fileName": "data.geojson"}), ErrorCode::MissingParameter, "text is required"),
+        (json!({"fileName": "data.geojson", "text": null}), ErrorCode::InvalidParameter, "text must be a string"),
+    ] {
+        let error = session.run("layer.addDataText", &params).unwrap_err();
+        assert_eq!(error, code.message(detail));
+    }
+    // Empty text still passes s_req and reaches the format reader.
+    let error = session.run("layer.addDataText", &json!({"fileName": "data.geojson", "text": ""})).unwrap_err();
+    assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::MissingParameter));
+    assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidParameter));
+    assert!(error.contains("data.geojson"), "{error}");
+    let error = session.run("layer.addSample", &json!({"name": ""})).unwrap_err();
+    assert_eq!(error, "no sample ''");
+    // This command resolves its layer before reading crs; preserve that order.
+    let error = session.run("layer.defineProjection", &json!({"crs": null})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::NoActiveLayer), "{error}");
+    let error = session.run("layer.defineProjection", &json!({"layer": "missing", "crs": null})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::LayerNotFound), "{error}");
+    session.run("layer.addSample", &json!({"name": "cities"})).unwrap();
+    for (params, code, detail) in [
+        (json!({}), ErrorCode::MissingParameter, "crs is required"),
+        (json!({"crs": null}), ErrorCode::InvalidParameter, "crs must be a string"),
+    ] {
+        let error = session.run("layer.defineProjection", &params).unwrap_err();
+        assert_eq!(error, code.message(detail));
+    }
 }
