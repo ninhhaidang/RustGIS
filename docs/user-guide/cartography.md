@@ -915,6 +915,46 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   label's colour, over its halo. Labels along lines and labels with an icon aren't moved
   (`labels.placement={"layer": "Cities", "callout": 60}`; `true` keeps the length, `false` turns
   them off).
+- **Repel** (by command): a point's or a polygon's labels that crowd are moved apart together, as
+  R's ggrepel does in a plot, not one at a time. The labels are placed as usual first, callouts
+  included. Then the labels of classes that repel, whatever their layer, that were left out or put
+  at another of their positions, and those round them (also one a callout moved), start again at
+  their own places and are moved in steps. A label that overlaps another label, the point of another
+  labelled feature or an obstacle is pushed off it (of two labels, the heavier class's moves less),
+  and one that overlaps nothing is pulled back towards its own place. Labels of classes that don't
+  repel and labels moved by hand push but stay where they are. To keep the labels off the points of
+  a layer without labels, make it an obstacle (`obstacleWeight`). The result is used only where it
+  shows more of those labels than the usual placement did, and no label that placement showed is
+  lost. A line, in the label's colour, joins a label moved off its own place to its feature. The
+  steps are counted, not timed, and nothing is random, so the same map and view give the same
+  labels; locked labels stay where repel put them
+  (`labels.placement={"layer": "Cities", "repel": true}`; `false` or `null` turns it off).
+
+    The settings are given as an object, set over those the class has, or over the defaults; `true`
+    or an empty object turns repel on with those. These are the defaults, with lengths in points of
+    1/96 inch, as a symbol's. A value out of its range is refused:
+    `"repel": {"boxPadding": 2, "pointPadding": 1, "direction": "both", "maxOverlaps": 10, "minSegment": 4, "maxIterations": 2000}`.
+
+    - **boxPadding** (0 to 50): the room two moved labels keep between them, besides their
+      clearances.
+    - **pointPadding** (0 to 50): more room a label keeps off the other points.
+    - **direction**: `"x"` or `"y"` moves the labels along that axis only, for a row or a column of
+      names.
+    - **maxOverlaps** (0 to 1000): a label crowded where it starts by more than this many others
+      (labels, points and parts of obstacles; a turned or curved label counts once for each piece
+      of it met) is left out, unless the usual placement showed it; `null` sets no limit.
+    - **minSegment** (0 to 500): how far from its point (a polygon's label point) a moved label
+      ends before a line joins them. In a class with callouts the line is drawn from 1 point away,
+      and it may be longer than the callouts' longest.
+    - **maxIterations** (1 to 10,000): the most steps the labels are moved in.
+
+    Labels along a line, turned, curved or moved by hand aren't moved apart, nor are those of a
+    class with Show all labels or Remove duplicates; a label made smaller or put on two lines to
+    fit stays as it was placed. At most 300 labels are moved together in a view. A notice counts
+    the labels that can't be moved for how they are drawn, and others the crowded labels past the
+    300, past the work one drawing allows, or whose feature is out of sight in a tilted view
+    ([`approximated.label-repel`](loss-codes.md#approximated.label-repel)).
+
 - **Move Label** (Labeling tab › Label Placement): drag a label to where it should be, as with
   QGIS's Move Label tool. It stays there as the map moves (kept by its feature, in longitude and
   latitude, and saved with the project), is drawn whatever is under it, and the other labels keep
@@ -1143,7 +1183,9 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   its text end follows the text, and turning **Callouts** off on the annotation hides the lines. The
   conversion says how many labels keep their feature's place, and how many lines it couldn't keep
   (a point with no longitude and latitude). A project with these lines requires the `label-callout-from`
-  capability: an older version refuses it instead of drawing the annotation without them.
+  capability: an older version refuses it instead of drawing the annotation without them. The lines
+  of labels moved apart by Repel are kept only where the class has callouts on; the conversion says
+  how many it left out.
 - **Label classes** label different features differently, such as large cities in larger text.
   Each class has a SQL clause choosing its features, and its own field, text symbol, placement
   and visibility range. Each class labels every feature its clause matches, the **Default**

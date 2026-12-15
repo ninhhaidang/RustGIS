@@ -451,13 +451,14 @@ the moves belong to.
 ### `dropped.callout-line` { #dropped.callout-line }
 
 A callout's line back to its feature was left out: Convert To Annotation could not give the feature's
-point in longitude and latitude, a saved callout line setting of a label class did not read when a
-project was opened, the fields its lines start at were deleted or are missing from the layer a style
-was put on, or a layer no longer gives them as numbers (a service refreshed, a source replaced, a
-project opened or a layer file added). The label is drawn without that line.
+point in longitude and latitude, or converted labels moved apart (repel) whose class has callouts
+off, a saved callout line setting of a label class did not read when a project was opened, the
+fields its lines start at were deleted or are missing from the layer a style was put on, or a layer
+no longer gives them as numbers (a service refreshed, a source replaced, a project opened or a layer
+file added). The label is drawn without that line.
 
-**Where you see it:** converting a layer's labels (`labels.convert`) whose class has callouts, for
-a label with a line; opening a project whose label class holds a callout line setting that is
+**Where you see it:** converting a layer's labels (`labels.convert`) whose class has callouts or
+repels, for a label with a line; opening a project whose label class holds a callout line setting that is
 not two field names; deleting `FROM_X` or `FROM_Y` from an annotation; or applying a style or
 pasting symbology onto a layer without the annotation fields (repairing a data source without them,
 or with them as text, is refused instead). Refreshing a service, replacing a GeoPackage table's
@@ -466,7 +467,8 @@ keeps the setting and says so: the labels are drawn without a line, and the line
 the fields do.
 
 **What to do:** Convert the layer again in a coordinate system that can give longitude and
-latitude, or draw the line yourself; for a saved setting, convert the layer's labels again.
+latitude, or draw the line yourself; for a saved setting, convert the layer's labels again; for
+labels moved apart (repel), undo the conversion, turn the class's callouts on and convert again.
 
 ### `dropped.hidden-fill` { #dropped.hidden-fill }
 

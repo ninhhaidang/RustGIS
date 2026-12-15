@@ -273,9 +273,10 @@ A label class with an overrun (`labels.placement` with an `overrun`) requires `l
 layer, a saved style or a saved `labels.placement` step: an older reader would place the labels with
 the usual overrun and save the layer again without the setting, or run the step without it.
 
-A label class that repels its crowded labels (its `repel` settings) requires `label-repel`, in a
-layer or a saved style: an older reader would place the labels one at a time and save the layer
-again without the setting.
+A label class that repels its crowded labels (`labels.placement` with `repel` on) requires
+`label-repel`, in a layer, a saved style or a saved `labels.placement` step: an older reader would
+place the labels one at a time and save the layer again without the setting, or run the step
+without it.
 
 A label class starting its callout lines at fields (`callout_from`, set by Convert To Annotation for
 the labels the map draws a line from) requires `label-callout-from`, in a layer or a saved style: an older
