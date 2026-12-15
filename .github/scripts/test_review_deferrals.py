@@ -251,6 +251,21 @@ class ReviewOutcomes(unittest.TestCase):
             body = "> Example\n" + blank + "\nReview outcome: fixed abc1234"
             self.assertEqual(self.advisory(thread(finding(BUG, "bug"), reply(body))), [])
 
+    def test_nested_quoted_blank_lines_end_lazy_paragraphs(self):
+        for blank in ["> >", ">> ", " > > >\t"]:
+            body = "> > Example\n" + blank + "\nReview outcome: fixed abc1234"
+            self.assertEqual(self.advisory(thread(finding(BUG, "bug"), reply(body))), [], blank)
+        body = "> > Example\n> > still quoted\nReview outcome: fixed abc1234"
+        self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), reply(body)))), 1)
+
+    def test_atx_headings_interrupt_lazy_quotes(self):
+        for heading in ["# Decision", "   ###### Decision", "##"]:
+            body = "> Example\n" + heading + "\nReview outcome: fixed abc1234"
+            self.assertEqual(self.advisory(thread(finding(BUG, "bug"), reply(body))), [], heading)
+        for text in ["#not a heading", "####### Not a heading", "    # Decision"]:
+            body = "> Example\n" + text + "\nReview outcome: fixed abc1234"
+            self.assertEqual(len(self.advisory(thread(finding(BUG, "bug"), reply(body)))), 1, text)
+
     def test_main_keeps_advisories_separate_from_blocking_deferrals(self):
         for replies, status in [((), 0), ((DEFER,), 1)]:
             output = io.StringIO()

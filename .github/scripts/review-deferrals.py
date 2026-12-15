@@ -154,9 +154,9 @@ def outcome_text(body):
         if not stripped:
             quoted = False
         if stripped.startswith(">"):
-            quoted = bool(stripped[1:].strip())
+            quoted = re.fullmatch(r"(?:>[ \t]*)+", stripped) is None
             continue
-        if marker and not stripped.startswith(">"):
+        if marker or re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", line):
             quoted = False
         if quoted:
             continue  # Includes a lazy continuation of a quoted paragraph.
