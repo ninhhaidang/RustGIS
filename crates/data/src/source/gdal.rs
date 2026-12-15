@@ -1297,12 +1297,14 @@ mod tests {
                 }
             }
         }
-        let empties = dir.path().join("empties.geojsonl");
+        let empties = dir.path().join("[error.file-not-found] roads.geojsonl");
         std::fs::write(&empties, format!("{empty}\n{empty}\n")).unwrap();
         // A file of only empty polygons converts to nothing: the error says how many were left out.
         for _ in 0..2 {
-            let error = convert_in(&dir.path().join("cache"), &empties, None, None).unwrap_err().to_string();
-            assert!(error.contains("empties: GDAL conversion left out 2 of 2 source features"), "{error}");
+            let error = convert_in(&dir.path().join("cache"), &empties, None, None).unwrap_err();
+            let message = error.with_context(empties.display());
+            assert!(message.contains("[error.file-not-found] roads: GDAL conversion left out 2 of 2 source features"), "{message}");
+            assert_eq!(crate::error::ErrorCode::from_message(&message), None, "a layer label is not a typed cause: {message}");
         }
         // A cached conversion whose header can't be read is said, and the layer still comes back.
         // Repair refuses malformed geometry rather than installing a partial conversion.

@@ -142,7 +142,7 @@ impl DataError {
     pub fn with_context(&self, context: impl std::fmt::Display) -> String {
         match self.code() {
             Some(code) => code.message(format!("{context}: {self}")),
-            None => error::ErrorCode::with_context(&self.to_string(), context),
+            None => error::uncoded_with_context(&self.to_string(), context),
         }
     }
 
@@ -259,6 +259,21 @@ mod io_text_tests {
         let cancelled = DataError::from(cancelled);
         assert!(matches!(cancelled, DataError::Cancelled));
         assert_eq!(cancelled.with_context("input.geojson"), "input.geojson: cancelled");
+    }
+
+    #[test]
+    fn format_error_labels_cannot_supply_a_typed_io_code() {
+        use crate::error::ErrorCode as C;
+        let detail = "[error.file-not-found] roads: GDAL conversion left out 2 of 2 source features";
+        let error = DataError::Format(detail.into());
+        assert_eq!(error.code(), None);
+        for context in ["input.geojsonl", "[error.permission-denied] input.geojsonl"] {
+            let message = error.with_context(context);
+            assert_eq!(C::from_message(&message), None, "{message}");
+            assert!(message.contains(detail), "{message}");
+        }
+        // Explicit string diagnostics still preserve their code through a wrapper.
+        assert_eq!(C::from_message(&C::with_context(detail, "input.geojsonl")), Some(C::FileNotFound));
     }
 
     #[test]

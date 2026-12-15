@@ -1762,8 +1762,8 @@ pub(crate) type GdalRead = Result<(rustgis_data::raster::gdal::Converted, Raster
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_gdal(path: &str, layer: Option<&str>, crs: Option<&str>, scaled: bool) -> GdalRead {
     use rustgis_data::raster::gdal;
-    let c = gdal::convert(Path::new(path), layer, crs).map_err(|e| format!("{path}: {e}"))?;
-    let mut r = raster::read_converted(Path::new(path), &c).map_err(|e| format!("{path}: {e}"))?;
+    let c = gdal::convert(Path::new(path), layer, crs).map_err(|e| e.with_context(path))?;
+    let mut r = raster::read_converted(Path::new(path), &c).map_err(|e| e.with_context(path))?;
     rustgis_map::raster::physical_units(&mut r, scaled);
     Ok((c, r))
 }

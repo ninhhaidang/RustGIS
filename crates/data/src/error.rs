@@ -86,6 +86,12 @@ error_codes! {
     ),
 }
 
+// Typed errors without a classified cause can contain arbitrary file or layer names.
+pub(crate) fn uncoded_with_context(message: &str, context: impl std::fmt::Display) -> String {
+    let context = context.to_string();
+    if context.starts_with('[') { format!("\"{context}\": {message}") } else { format!("{context}: {message}") }
+}
+
 impl ErrorCode {
     /// A typed terminal I/O failure; guard refusals and carried cancellation retain their own
     /// meaning instead of becoming generic filesystem errors.
@@ -120,10 +126,7 @@ impl ErrorCode {
     pub fn with_context(message: &str, context: impl std::fmt::Display) -> String {
         match Self::split_message(message) {
             Some((code, detail)) => code.message(format!("{context}: {detail}")),
-            None => {
-                let context = context.to_string();
-                if context.starts_with('[') { format!("\"{context}\": {message}") } else { format!("{context}: {message}") }
-            }
+            None => uncoded_with_context(message, context),
         }
     }
 

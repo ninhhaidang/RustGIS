@@ -2472,19 +2472,50 @@ fn read_gdb_rasters(path: &str, raster_names: Vec<String>, crs: Option<&str>, sc
     GdbRastersRead::Ready(converted)
 }
 
+/// Keep both failed reads, preferring the final fallback's explicit code over the native
+/// typed cause. Context (including file names) never supplies a code.
+#[cfg(not(target_arch = "wasm32"))]
+fn gdal_fallback_error(path: &str, native: &rustgis_data::DataError, fallback: &str) -> String {
+    use rustgis_data::error::ErrorCode;
+    let context = format!("{path}: {native}; through GDAL");
+    let message = ErrorCode::with_context(fallback, context);
+    if ErrorCode::from_message(fallback).is_none()
+        && let Some(code) = native.code()
+    {
+        return code.message(message);
+    }
+    message
+}
+
+/// A combined failure has one code only when every failed read has that same code.
+#[cfg(not(target_arch = "wasm32"))]
+fn gdb_failed_error(path: &str, failed: &[String]) -> String {
+    use rustgis_data::error::ErrorCode;
+    let Some(first) = failed.first() else { return ErrorCode::with_context("nothing could be added", path) };
+    if failed.len() == 1 {
+        return first.clone();
+    }
+    let code = ErrorCode::from_message(first);
+    if code.is_some() && failed.iter().all(|failure| ErrorCode::from_message(failure) == code) {
+        return failed.join("; ");
+    }
+    ErrorCode::with_context(&format!("several datasets couldn't be added: {}", failed.join("; ")), path)
+}
+
 /// Adds a File Geodatabase's feature classes, tables and raster datasets (`"layer"` picks one).
 /// Feature classes and tables are read without GDAL (falling back to GDAL's vector route when
 /// needed); raster datasets are read through GDAL 3.7+'s `OpenFileGDB` raster route into a cached
 /// COG, or skipped with one notice when GDAL 3.7+ isn't available.
 #[cfg(not(target_arch = "wasm32"))]
 fn add_geodatabase(s: &mut Session, p: &Value, path: &str) -> CmdResult {
+    use rustgis_data::error::ErrorCode;
     let layer = ps(p, "layer").map(str::trim).filter(|l| !l.is_empty());
     let read = match rustgis_data::filegdb::read_dir(Path::new(path), layer) {
         Ok(read) => read,
         Err(e) if rustgis_data::source::gdal::available() => {
-            return add_gdal(s, p, path).map_err(|g| format!("{path}: {e}; through GDAL: {g}"));
+            return add_gdal(s, p, path).map_err(|g| gdal_fallback_error(path, &e, &g));
         }
-        Err(e) => return Err(format!("{path}: {e}")),
+        Err(e) => return Err(e.with_context(path)),
     };
     if read.rasters.is_empty() {
         scaled_ignored(s, p, SCALED_NO_BANDS);
@@ -2526,7 +2557,7 @@ fn add_geodatabase(s: &mut Session, p: &Value, path: &str) -> CmdResult {
         }
         match gdal.then(|| add_gdal(s, &q, path)) {
             Some(Ok(r)) => results.push(r),
-            Some(Err(g)) => failed.push(format!("{path}: {table} not read: {why}; through GDAL: {g}")),
+            Some(Err(g)) => failed.push(ErrorCode::with_context(&g, format!("{path}: {table} not read: {why}; through GDAL"))),
             None if rustgis_data::RUNS_PROGRAMS => failed.push(format!("{path}: {table} not read: {why} (GDAL, when installed, reads it)")),
             // Installing GDAL is no help where no program runs (a phone, #1902).
             None => failed
@@ -2592,7 +2623,7 @@ fn add_geodatabase(s: &mut Session, p: &Value, path: &str) -> CmdResult {
     if results.is_empty() {
         failed.extend(raster_failed.into_iter().map(|(_, e)| e));
         failed.extend(rasters);
-        return Err(if failed.is_empty() { format!("{path}: nothing could be added") } else { failed.join("; ") });
+        return Err(gdb_failed_error(path, &failed));
     }
     // Something was added: the layers read natively that couldn't be and unread tables are still
     // said, and any raster datasets left out (unavailable, probe failure, or conversion failure) as
@@ -3405,8 +3436,14 @@ fn read_whole(p: &Value, path: &str) -> WholeRead {
 #[cfg(not(target_arch = "wasm32"))]
 fn read_shapefile_with(path: &str, name: &str, crs: Option<rustgis_data::raster::Crs>, encoding: Option<&str>) -> WholeRead {
     read_synced(path, || {
-        let mut read = rustgis_data::io::read_shapefile_with_encoding(Path::new(path), name, crs, encoding)
-            .map_err(|e| if crs.is_some() { e.to_string() } else { whole_read_error(path, e) })?;
+        let mut read = rustgis_data::io::read_shapefile_with_encoding(Path::new(path), name, crs, encoding).map_err(|e| {
+            if crs.is_some() {
+                // Keep the CRS reader's own diagnostics; typed I/O failures also name the path.
+                if matches!(&e, rustgis_data::DataError::Io(_)) { e.with_context(path) } else { e.to_string() }
+            } else {
+                whole_read_error(path, e)
+            }
+        })?;
         read.0.source = Some(path.to_string());
         Ok(read)
     })
@@ -4479,8 +4516,12 @@ fn listed_layers(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 return Ok(out);
             }
-            Err(_) if rustgis_data::source::gdal::available() => {}
-            Err(e) => return Err(err(e)),
+            Err(e) if rustgis_data::source::gdal::available() => {
+                let layers = rustgis_data::source::gdal::layers(Path::new(path))
+                    .map_err(|g| gdal_fallback_error(path, &e, &g.with_context(path)))?;
+                return Ok(json!({"count": layers.len(), "layers": layers}));
+            }
+            Err(e) => return Err(e.with_context(path)),
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -5272,7 +5313,7 @@ fn large_osm(path: &str) -> bool {
 fn add_gdal(s: &mut Session, p: &Value, path: &str) -> CmdResult {
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
     let (converted, failed) =
-        rustgis_data::source::gdal::convert(Path::new(path), ps(p, "layer"), crs).map_err(|e| format!("{path}: {e}"))?;
+        rustgis_data::source::gdal::convert(Path::new(path), ps(p, "layer"), crs).map_err(|e| e.with_context(path))?;
     // Layers GDAL couldn't convert are said, so the file isn't taken for whole.
     for f in failed {
         s.notify(format!("{path}: {f}"), true);
@@ -11762,6 +11803,60 @@ pub(crate) fn external_dataset_selector(command: &str) -> bool {
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn failed_gdal_fallback_preserves_causes_and_known_codes() {
+        use rustgis_data::{DataError, error::ErrorCode as C};
+        use std::io::{Error, ErrorKind};
+        let native = DataError::Io(Error::new(ErrorKind::PermissionDenied, "native detail"));
+        let final_io = DataError::Io(Error::new(ErrorKind::NotFound, "fallback detail"));
+        let path = "[error.storage-full] roads.gdb";
+        let final_message = final_io.with_context(path);
+        let combined = super::gdal_fallback_error(path, &native, &final_message);
+        assert_eq!(C::from_message(&combined), Some(C::FileNotFound));
+        assert!(combined.contains(path) && combined.contains("native detail") && combined.contains("fallback detail"), "{combined}");
+        let unknown = DataError::Format("unclassified fallback".into());
+        let combined = super::gdal_fallback_error(path, &native, &unknown.with_context(path));
+        assert_eq!(C::from_message(&combined), Some(C::PermissionDenied));
+        assert!(combined.contains("native detail") && combined.contains("unclassified fallback"), "{combined}");
+        let unclassified = DataError::Format("[error.read-only] native text".into());
+        let combined = super::gdal_fallback_error(path, &unclassified, &unknown.with_context(path));
+        assert_eq!(C::from_message(&combined), None, "{combined}");
+        let combined = super::gdal_fallback_error(path, &unclassified, &final_message);
+        assert_eq!(C::from_message(&combined), Some(C::FileNotFound));
+        let other = DataError::Io(Error::other("other system failure"));
+        let combined = super::gdal_fallback_error(path, &other, &unknown.with_context(path));
+        assert_eq!(C::from_message(&combined), None, "{combined}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn geodatabase_failure_aggregation_keeps_only_a_shared_code() {
+        use rustgis_data::error::ErrorCode as C;
+        let missing = C::FileNotFound.message("missing table");
+        let denied = C::PermissionDenied.message("unreadable raster");
+        let path = "[error.storage-full] roads.gdb";
+        for failures in
+            [vec![missing.clone(), denied.clone()], vec![denied.clone(), missing.clone()], vec![missing.clone(), "plain failure".into()]]
+        {
+            let error = super::gdb_failed_error(path, &failures);
+            assert_eq!(C::from_message(&error), None, "{error}");
+            for failure in failures {
+                assert!(error.contains(&failure), "{error}");
+            }
+        }
+        let error = super::gdb_failed_error(path, &[missing.clone(), C::FileNotFound.message("missing raster")]);
+        assert_eq!(C::from_message(&error), Some(C::FileNotFound));
+        assert_eq!(super::gdb_failed_error(path, std::slice::from_ref(&missing)), missing);
+        assert_eq!(C::from_message(&super::gdb_failed_error(path, &[])), None);
+        // GDAL's version-check failure names the absolute source before its untyped error.
+        let source = std::path::absolute(path).unwrap();
+        let fallback = rustgis_data::DataError::Format(format!("{}: unsupported GDAL version", source.display()));
+        let native = rustgis_data::DataError::Format("unclassified native failure".into());
+        let error = super::gdal_fallback_error(path, &native, &fallback.with_context(path));
+        assert_eq!(C::from_message(&error), None, "{error}");
+    }
 
     /// A read made ahead is keyed without the address's password, and still by its address.
     #[cfg(not(target_arch = "wasm32"))]
