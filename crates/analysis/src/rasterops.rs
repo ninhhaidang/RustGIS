@@ -1199,6 +1199,74 @@ fn viewshed_on(
     Ok(Viewshed { cells: out, through_gaps: through_gaps.into_inner(), read_nearest: read_nearest.into_inner() })
 }
 
+/// Refuses a cell size an interpolation's grid can't be made with: one that isn't above zero and,
+/// in degrees, one wider than the world, such as one given in metres. Its one cell was centred
+/// far past the world's longitudes, and rounding could put it past a pole too (#4592). A geographic
+/// `crs` is EPSG:4326, as in [`grid_over`].
+pub(crate) fn usable_cell(cell: f64, crs: Crs) -> Result<(), String> {
+    if !(cell.is_finite() && cell > 0.0) {
+        return Err("the cell size must be positive".into());
+    }
+    if crs.is_geographic() && cell > 360.0 {
+        return Err(format!(
+            "a cell of {cell}° is wider than the world (360°); give the cell size in degrees, the units of the system the raster is made in ({})",
+            crs.label()
+        ));
+    }
+    Ok(())
+}
+
+/// A grid of `cell` over `extent`, laid from its top-left corner: its columns and rows, the
+/// northing or latitude of its top edge, and what it leaves out. The rows are rounded up to whole
+/// cells. In degrees, a row whose centre would lie past a pole is left out, and the note says
+/// where the grid stops instead (#4592): rounding up reached past the south pole, and a raster
+/// named as the extent can reach half its cell past the north one. Under a cell so large that no
+/// row would be centred within the poles, one row is, on the pole: it covers the extent up to it.
+///
+/// A geographic `crs` is always EPSG:4326 here, so its units are degrees: the interpolations refuse
+/// any other geographic system for their grid ([`crate::projected_crs`]), one in grads included.
+pub(crate) fn grid_over(extent: &Extent, cell: f64, crs: Crs) -> (usize, usize, f64, Option<String>) {
+    let (w, h) = ((extent.width() / cell).ceil().max(1.0) as usize, (extent.height() / cell).ceil().max(1.0) as usize);
+    // A count past what `usize` holds is left for the callers to refuse: the rows past a pole
+    // can't be told from the others in it.
+    if !crs.is_geographic() || h == usize::MAX {
+        return (w, h, extent.max_y, None);
+    }
+    // The rows at the top centred past the north pole, and the end of those centred within the
+    // south one. A row centred on a pole is kept: a global grid registered on its cells' centres
+    // has one there, which rounding (90.025 - 90) / 0.05 would put a hair past it. The hair, in
+    // rows, is at most 1e-10°: less than a raster named as an extent may reach past the pole.
+    let on_the_pole = (1e-10 / cell).min(1e-9);
+    let skip = ((extent.max_y - 90.0) / cell - 0.5 - on_the_pole).ceil().max(0.0) as usize;
+    let last = ((extent.max_y + 90.0) / cell - 0.5 + on_the_pole).floor();
+    // Clamped before the cast: a tiny cell puts `last` past what `usize` holds, and adding one
+    // after a saturating cast would overflow; the grid's size is then refused by its callers.
+    let end = if last < 0.0 { 0 } else { (last + 1.0).min(h as f64) as usize };
+    if end <= skip {
+        return (w, 1, extent.max_y.clamp(cell / 2.0 - 90.0, cell / 2.0 + 90.0), None);
+    }
+    let top = extent.max_y - skip as f64 * cell;
+    let bottom = top - (end - skip) as f64 * cell;
+    let mut cut = Vec::new();
+    if skip > 0 {
+        cut.push(format!("starts at {}, below the extent's {}", latitude(top), latitude(extent.max_y)));
+    }
+    // A row left out only because rounding up added it to an extent the grid already covers says
+    // nothing.
+    if end < h && bottom > extent.min_y + on_the_pole * cell {
+        cut.push(format!("stops at {}, short of the extent's {}", latitude(bottom), latitude(extent.min_y)));
+    }
+    let note = (!cut.is_empty())
+        .then(|| format!("the grid {}, as a further row of {cell}° cells would be centred past the pole", cut.join(" and ")));
+    (w, end - skip, top, note)
+}
+
+/// A latitude as a notice gives it: degrees north or south, to a millionth.
+pub(crate) fn latitude(y: f64) -> String {
+    let v = (y.abs() * 1e6).round() / 1e6;
+    format!("{v}°{}", if y < 0.0 && v > 0.0 { "S" } else { "N" })
+}
+
 /// Inverse distance weighted interpolation of point values onto a grid in `crs`, from each cell's
 /// `neighbours` nearest points, or from every point (as QGIS does) when it is 0. The points,
 /// extent and cell size are in `crs`: degrees for longitude/latitude, where east-west distances
@@ -1420,13 +1488,11 @@ fn idw_on(
             None => "interpolation needs at least two points with values".into(),
         });
     }
-    if !(cell.is_finite() && cell > 0.0) {
-        return Err("the cell size must be positive".into());
-    }
+    usable_cell(cell, crs)?;
     if extent.is_empty() {
         return Err("the area to interpolate over is empty".into());
     }
-    let (w, h) = ((extent.width() / cell).ceil().max(1.0) as usize, (extent.height() / cell).ceil().max(1.0) as usize);
+    let (w, h, top, pole_note) = grid_over(extent, cell, crs);
     if w.saturating_mul(h) > max_pixels() / 4 {
         return Err(format!("{w} × {h} cells is too many, more than this computer's {}; use a larger cell size", max_pixels() / 4));
     }
@@ -1502,7 +1568,7 @@ fn idw_on(
             )
         },
         |(near, pace, dy2): &mut (Vec<crate::knn::Candidate>, crate::control::Pace, [f64; IDW_BLOCK]), row, out: &mut [f32]| {
-            let y = extent.max_y - (row as f64 + 0.5) * cell;
+            let y = top - (row as f64 + 0.5) * cell;
             let x = |col: usize| extent.min_x + (col as f64 + 0.5) * cell;
             // East-west degrees shrink with latitude, which only changes by row; a projected
             // system's units don't.
@@ -1568,10 +1634,11 @@ fn idw_on(
     if let n @ 1.. = unfound.into_inner() {
         return Err(format!("IDW: {n} nearest-point lookups found no point; nothing was made"));
     }
-    let gt = GeoTransform { origin_x: extent.min_x, origin_y: extent.max_y, pixel_width: cell, pixel_height: -cell };
+    let gt = GeoTransform { origin_x: extent.min_x, origin_y: top, pixel_width: cell, pixel_height: -cell };
     let mut r = Raster::new(name, w as u32, h as u32, vec![data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
         .map_err(|e| e.to_string())?;
     finite.push_losses(&mut r);
+    r.lost.extend(pole_note.map(|n| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedCells, n)));
     if let Some(note) = past_f32_note(past.into_inner()) {
         r.lost.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, note));
     }
@@ -3935,6 +4002,48 @@ impl Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grid in degrees leaves out a row centred past a pole and says where it starts or stops
+    /// instead (#4592): at the top, a box reaching half a degree past the north pole; at the bottom,
+    /// rows rounded up past the south one. A projected grid and one that fits are as they were, and
+    /// a cell too large for any row to be centred within the poles gives one row centred on the pole.
+    #[test]
+    fn a_grid_in_degrees_leaves_out_rows_centred_past_a_pole() {
+        let (w, h, top, note) = grid_over(&Extent::new(0.0, -10.0, 10.0, 90.5), 0.25, Crs::LonLat);
+        assert_eq!((w, h, top), (40, 400, 90.0));
+        assert_eq!(
+            note.as_deref(),
+            Some("the grid starts at 90°N, below the extent's 90.5°N, as a further row of 0.25° cells would be centred past the pole")
+        );
+        let (_, h, top, note) = grid_over(&Extent::new(-180.0, -90.0, 180.0, 90.0), 25.0, Crs::LonLat);
+        assert_eq!((h, top), (7, 90.0));
+        assert!(note.is_some_and(|n| n.starts_with("the grid stops at 85°S, short of the extent's 90°S")));
+        assert_eq!(grid_over(&Extent::new(-180.0, -80.0, 180.0, 80.0), 10.0, Crs::LonLat), (36, 16, 80.0, None));
+        assert_eq!(grid_over(&Extent::new(0.0, -1e7, 1e6, 1e7), 3e6, Crs::WebMercator), (1, 7, 1e7, None));
+        // A global grid of 0.05° or 0.9° cells registered on their centres, named as the extent,
+        // reaches half a cell past each pole: its rows centred on the poles are kept.
+        for cell in [0.05, 0.9] {
+            let e = Extent::new(-180.0 - cell / 2.0, -90.0 - cell / 2.0, 180.0 + cell / 2.0, 90.0 + cell / 2.0);
+            let (_, h, top, note) = grid_over(&e, cell, Crs::LonLat);
+            assert_eq!((h, top, note), ((180.0 / cell).round() as usize + 1, e.max_y, None), "{cell}");
+        }
+        // A cell so small that the rows to the south pole are past what `usize` holds: clamped, not
+        // an overflow, and the grid is the extent's own (its size is refused by the callers). On a
+        // 32-bit target that is already a cell of 1e-8°, over a grid of only 10 × 11.
+        let (_, h, _, note) = grid_over(&Extent::new(0.0, 45.0, 1e-7, 45.000_000_1), 1e-8, Crs::LonLat);
+        assert!((10..=11).contains(&h) && note.is_none(), "{h} {note:?}");
+        let (w, h, _, note) = grid_over(&Extent::new(0.0, 0.0, 1.0, 1.0), 1e-300, Crs::LonLat);
+        assert_eq!((w, h, note), (usize::MAX, usize::MAX, None));
+        // Nor is the grid cut at the pole down to one row when every count is past it.
+        assert_eq!(grid_over(&Extent::new(0.0, -90.5, 1e-20, 90.5), 1e-20, Crs::LonLat), (1, usize::MAX, 90.5, None));
+        // An extent by a pole under a cell larger than it is high, whose one row would be centred
+        // past the pole: it is centred on it, and covers the extent as far as the pole. What the
+        // second one asks for past 90.5° is no place, and no tool passes such an extent.
+        assert_eq!(grid_over(&Extent::new(0.0, -90.0, 10.0, -89.9), 1.0, Crs::LonLat), (10, 1, -89.5, None));
+        assert_eq!(grid_over(&Extent::new(0.0, 89.9, 10.0, 90.6), 1.0, Crs::LonLat), (10, 1, 90.5, None));
+        // A latitude that rounds to the equator is on neither side of it.
+        assert_eq!((latitude(-1e-7), latitude(-1e-6)), ("0°N".to_string(), "0.000001°S".to_string()));
+    }
 
     /// [`band_math_guarded`] on `threads` threads (none: as many as pay off).
     fn band_math_on(threads: Option<usize>, r: &Raster, expr: &str, undefined: &[Undefined]) -> Result<(Vec<f32>, usize, usize), String> {

@@ -626,6 +626,16 @@ impl Crs {
         }
     }
 
+    /// Degrees per unit of a geographic system's coordinates: 1 for one in degrees, 0.9 for one
+    /// held in grads (100 to a right angle); 1 for a system that isn't geographic or whose
+    /// conversion can't be made.
+    pub fn degrees_per_unit(self) -> f64 {
+        match self.transformer().map(|t| t.kind) {
+            Ok(Kind::Terrio(live)) => live.first.unit,
+            _ => 1.0,
+        }
+    }
+
     /// Metres per unit of its coordinates: 1 for a system in metres, 0.3048 for one in feet,
     /// 0.304800609601219 for one in US survey feet; 1 when its conversion gives none (longitude/
     /// latitude, whose degrees are no length, and Web Mercator) or can't be made (a layer held in

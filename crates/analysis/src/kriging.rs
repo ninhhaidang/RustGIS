@@ -346,13 +346,11 @@ fn kriging_on(
             None => "kriging needs at least two points with values".into(),
         });
     }
-    if !(cell.is_finite() && cell > 0.0) {
-        return Err("the cell size must be positive".into());
-    }
+    crate::rasterops::usable_cell(cell, crs)?;
     if extent.is_empty() {
         return Err("the area to interpolate over is empty".into());
     }
-    let (w, h) = ((extent.width() / cell).ceil().max(1.0) as usize, (extent.height() / cell).ceil().max(1.0) as usize);
+    let (w, h, top, pole_note) = crate::rasterops::grid_over(extent, cell, crs);
     if w.saturating_mul(h) > max_pixels() / 4 {
         return Err(format!("{w} × {h} cells is too many, more than this computer's {}; use a larger cell size", max_pixels() / 4));
     }
@@ -415,9 +413,9 @@ fn kriging_on(
         scratch,
         |(candidates, near, buffers, pace), row, (pred, var): (&mut [f32], &mut [f32])| {
             // East-west degrees shrink with latitude; a projected system's units don't.
-            let kx = if geographic { (extent.max_y - (row as f64 + 0.5) * cell).to_radians().cos().abs().max(1e-6) } else { 1.0 };
+            let kx = if geographic { (top - (row as f64 + 0.5) * cell).to_radians().cos().abs().max(1e-6) } else { 1.0 };
             for (col, (pred, var)) in pred.iter_mut().zip(var.iter_mut()).enumerate() {
-                let c = Coord::new(extent.min_x + (col as f64 + 0.5) * cell, extent.max_y - (row as f64 + 0.5) * cell);
+                let c = Coord::new(extent.min_x + (col as f64 + 0.5) * cell, top - (row as f64 + 0.5) * cell);
                 let visited = index.nearest(c, kx, k, candidates);
                 // A wide row of many points takes long without a cap: Cancel is looked at within it.
                 if pace.stop(visited.saturating_add(k3)) {
@@ -443,10 +441,11 @@ fn kriging_on(
         return Err(format!("Kriging: {n} nearest-point lookups found no point; nothing was made"));
     }
 
-    let gt = GeoTransform { origin_x: extent.min_x, origin_y: extent.max_y, pixel_width: cell, pixel_height: -cell };
+    let gt = GeoTransform { origin_x: extent.min_x, origin_y: top, pixel_width: cell, pixel_height: -cell };
     let mut r = Raster::new(name, w as u32, h as u32, vec![pred_data, var_data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
         .map_err(|e| e.to_string())?;
     finite.push_losses(&mut r);
+    r.lost.extend(pole_note.map(|n| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedCells, n)));
     // Named as the tool names its two outputs: the prediction, and `{name}_variance`.
     for (band, past) in [(name.to_string(), past_pred), (format!("{name}_variance"), past_var)] {
         if let Some(note) = crate::rasterops::past_f32_note(past.into_inner()) {

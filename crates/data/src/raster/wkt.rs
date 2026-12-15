@@ -4648,6 +4648,8 @@ pub(crate) mod tests {
         }
         assert!(t.to_lonlat(Coord::new(1.0, 100.5)).is_none());
         assert!((super::angle_unit_degrees(wkt) - 0.9).abs() < 1e-12);
+        let per_unit = [read_wkt(wkt).unwrap().0, Crs::Epsg(4807), Crs::LonLat, Crs::WebMercator].map(Crs::degrees_per_unit);
+        assert!(per_unit.iter().zip([0.9, 0.9, 1.0, 1.0]).all(|(u, want)| (u - want).abs() < 1e-9), "{per_unit:?}");
         // Of a bound system's source, not its prime meridian's degrees.
         let bound = r#"BOUNDCRS[SOURCECRS[GEOGCRS["NTF (Paris)",DATUM["x",ELLIPSOID["Clarke 1880 (IGN)",6378249.2,293.466021293627]],PRIMEM["Paris",2.33722917,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,2],AXIS["lon",east],AXIS["lat",north],ANGLEUNIT["grad",0.0157079632679489]]],TARGETCRS[GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563]],CS[ellipsoidal,2],AXIS["lat",north],AXIS["lon",east],ANGLEUNIT["degree",0.0174532925199433]]],ABRIDGEDTRANSFORMATION["t",METHOD["Geocentric translations",ID["EPSG",9603]],PARAMETER["X-axis translation",-168],PARAMETER["Y-axis translation",-60],PARAMETER["Z-axis translation",320]]]"#;
         assert!((super::angle_unit_degrees(bound) - 0.9).abs() < 1e-12);

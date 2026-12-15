@@ -890,6 +890,8 @@ past a latitude of ±90 or a longitude of ±360, whether an extent is given or t
 around the points. The error counts them and names Define Projection, to give
 the layer the system its coordinates are in; when only some points are wrong, fix those.
 
+In degrees, no cell of the three is centred past a pole. The box around points at or near one is padded only up to it. A row that would be centred past a pole is left out, and a notice says where the grid starts or stops instead (`dropped.cells`): the last row, when the cell size doesn't divide the latitudes, or the first, when a raster named as the extent reaches half its cell past the north pole. Under a cell size too large for any row to be centred within the poles, as over points spanning less than a cell by the south pole, the grid is one row centred on the pole. A cell size of more than 360°, such as one given in metres, is refused. A grid made in Web Mercator over an extent reaching past 85.05°, a layer's or the environment's, stops there too, and a notice (`dropped.cells`) gives the latitudes asked for and those the grid covers; an extent wholly past that latitude is refused, naming a polar system that holds it.
+
 **Ordinary Kriging** (`kriging`) estimates both a value and its uncertainty. Set `input` and a
 numeric `field`, then choose a `model`: **Spherical** (default), **Exponential** or **Gaussian**.
 `neighbours` defaults to 12 (minimum 2, capped at 32). Optional `nugget`, `sill` and `range`
