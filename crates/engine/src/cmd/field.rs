@@ -2341,6 +2341,7 @@ mod tests {
 
     /// The phone receives the style document; its web sources still need a connection.
     #[test]
+    #[cfg_attr(not(unix), expect(clippy::single_element_loop, reason = "the second name is made on Unix only"))]
     fn field_package_carries_a_local_style_file() {
         for (file_name, packed_name) in [
             ("style.json", "style.json"),

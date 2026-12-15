@@ -219,19 +219,18 @@ fn unique() -> String {
     )
 }
 fn regular(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| {
-        if !m.file_type().is_file() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o022 != 0 {
-                return false;
-            }
-        }
-        true
-    })
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && private(&m))
+}
+/// On Unix, owned by this user and writable by no one else.
+#[cfg(unix)]
+fn private(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o022 == 0
+}
+/// Elsewhere, any regular file: there is no Unix owner or mode to check.
+#[cfg(not(unix))]
+fn private(_: &std::fs::Metadata) -> bool {
+    true
 }
 fn owned(name: &str) -> bool {
     if let Some(key) = name.strip_prefix("rg-index-v1-").and_then(|s| s.strip_suffix(".sqlite")) {

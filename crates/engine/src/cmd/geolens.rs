@@ -402,7 +402,7 @@ mod desktop {
             getrandom::fill(&mut b).map_err(|e| format!("no random numbers for a temporary folder: {e}"))?;
             let random: String = b.iter().map(|x| format!("{x:02x}")).collect();
             let dir = std::env::temp_dir().join(format!("rustgis-geolens-{}-{random}", std::process::id()));
-            #[cfg_attr(not(unix), allow(unused_mut))]
+            #[cfg_attr(not(unix), expect(unused_mut, reason = "the folder's mode is set on Unix only"))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
