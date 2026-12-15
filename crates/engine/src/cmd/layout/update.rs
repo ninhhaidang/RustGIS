@@ -581,7 +581,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                 Some(ElementKind::Line { head, .. }) => *head,
                 _ => *head,
             };
-            Some(line_at_angle((e.x + e.w / 2.0, e.y + e.h / 2.0), length, angle, head))
+            Some(checked_line_at_angle((e.x + e.w / 2.0, e.y + e.h / 2.0), length, angle, head)?)
         }
     };
     let map_name = match ps(p, "map") {

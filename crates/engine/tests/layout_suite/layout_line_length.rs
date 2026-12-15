@@ -1,4 +1,4 @@
-//! A line's or arrow's `length` without an `angle` (#4206).
+//! A line's or arrow's `length` with or without an `angle`.
 
 use super::*;
 use rustgis_map::layout::{Element, ElementKind, LineDir, LineHead};
@@ -140,6 +140,46 @@ fn an_angle_that_cannot_draw_a_short_length_is_refused_and_changes_nothing() {
         assert_eq!(s.project.layouts[0], before, "{p} mutated the layout");
         assert_eq!(s.undo_depth(), depth, "{p} pushed an undo step");
     }
+}
+
+#[test]
+fn updating_a_line_refuses_a_length_its_angle_cannot_draw() {
+    let (mut s, e) = added("landscape", "line", json!({"length": 0.1})).unwrap();
+    let depth = s.undo_depth();
+    for (angle, length) in [(90, 0.1), (45, 0.3)] {
+        let p = json!({"element": e.id, "angle": angle, "length": length});
+        let err = s.run("layout.update", &p).unwrap_err();
+        assert_eq!(err, format!("length {length} mm at {angle}° is too short to draw at that angle"));
+        assert_eq!(s.project.layouts[0].element(e.id), Some(&e));
+        assert_eq!(s.undo_depth(), depth);
+    }
+
+    // Turning the existing 0.1 mm line would shorten it too.
+    let err = s.run("layout.update", &json!({"element": e.id, "angle": 90})).unwrap_err();
+    assert!(err.contains("at 90° is too short to draw at that angle"), "{err}");
+    assert_eq!(s.project.layouts[0].element(e.id), Some(&e));
+    assert_eq!(s.undo_depth(), depth);
+
+    s.run("layout.update", &json!({"element": e.id, "angle": 90, "length": 20})).unwrap();
+    let upright = s.project.layouts[0].element(e.id).unwrap().clone();
+    assert_eq!(dir(&upright).0, LineDir::Vertical);
+    near(upright.h, 20.0);
+
+    // Changing only the length keeps the current angle.
+    let err = s.run("layout.update", &json!({"element": e.id, "length": 0.1})).unwrap_err();
+    assert!(err.contains("is too short to draw at that angle"), "{err}");
+    assert_eq!(s.project.layouts[0].element(e.id), Some(&upright));
+}
+
+#[test]
+fn turning_a_diagonal_longer_than_the_length_limit_does_not_shorten_it() {
+    // Each side of the box fits, but its diagonal exceeds the 5000 mm maximum.
+    let (mut s, e) = added("landscape", "line", json!({"dir": "rising", "w": 4000, "h": 4000})).unwrap();
+    let depth = s.undo_depth();
+    let err = s.run("layout.update", &json!({"element": e.id, "angle": 90})).unwrap_err();
+    assert!(err.contains("too long"), "{err}");
+    assert_eq!(s.project.layouts[0].element(e.id), Some(&e));
+    assert_eq!(s.undo_depth(), depth);
 }
 
 #[test]

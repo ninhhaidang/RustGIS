@@ -178,6 +178,24 @@ pub(in crate::cmd::layout) const LINE_LENGTH_MM: (f64, f64) = (0.1, 5000.0);
 /// 1.3 mm or longer is always within it, a diagonal one is exact).
 const LINE_LENGTH_SLACK_MM: f64 = MIN_ELEMENT_MM / 2.0;
 
+type AngledLine = ((f64, f64, f64, f64), LineDir, LineHead);
+
+/// Adding and updating a line must both refuse a length the snapped box cannot draw.
+pub(in crate::cmd::layout) fn checked_line_at_angle(
+    center: (f64, f64),
+    length: f64,
+    angle: f64,
+    head: LineHead,
+) -> Result<AngledLine, String> {
+    let (rect, dir, head) = line_at_angle(center, length, angle, head);
+    if (line_length(rect, dir) - length).abs() > LINE_LENGTH_SLACK_MM {
+        // Turning an existing diagonal can supply a length above the limit even if both sides fit.
+        let size = if length > LINE_LENGTH_MM.1 { "long" } else { "short" };
+        return Err(format!("length {length} mm at {angle}° is too {size} to draw at that angle"));
+    }
+    Ok((rect, dir, head))
+}
+
 /// A diagonal line's default box is this much as high as it is wide.
 const DIAGONAL_ASPECT: f64 = 0.6;
 
@@ -967,11 +985,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                     }
                     // The box is exact for the angle and length: place() would resize it.
                     let length = given_length.unwrap_or(len);
-                    let ((x, y, w, h), dir, head) = line_at_angle((pw / 2.0, ph / 2.0), length, angle, head);
-                    // A short line at an angle the snap to level or upright changes isn't drawn as asked.
-                    if (line_length((x, y, w, h), dir) - length).abs() > LINE_LENGTH_SLACK_MM {
-                        return Err(format!("length {length} mm at {angle}° is too short to draw at that angle"));
-                    }
+                    let ((x, y, w, h), dir, head) = checked_line_at_angle((pw / 2.0, ph / 2.0), length, angle, head)?;
                     let (x, y) = (f(p, "x").unwrap_or(x), f(p, "y").unwrap_or(y));
                     if x.abs() > 5000.0 || y.abs() > 5000.0 {
                         return Err("element positions are up to 5000 mm".into());
