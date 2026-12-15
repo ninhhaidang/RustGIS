@@ -264,7 +264,8 @@ fn data_mut(s: &mut Session, t: Target) -> Result<&mut Dataset, String> {
 
 /// Field `name`'s index in the data of `t` ([`field_in`]).
 fn field_of(s: &Session, t: Target, name: &str) -> Result<usize, String> {
-    field_in(&data(s, t)?.fields, name)?.ok_or_else(|| format!("no field named '{name}'"))
+    field_in(&data(s, t)?.fields, name)?
+        .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{name}'")))
 }
 
 /// The field a command that changes a field's values, or the field itself, names
@@ -2806,6 +2807,52 @@ fn split_op(e: &str) -> (&str, Option<char>, Option<&str>) {
 mod tests {
     use super::*;
     use rustgis_data::{Dataset, Field};
+
+    #[test]
+    fn named_field_and_table_lookup_errors_keep_their_codes() {
+        use rustgis_data::error::ErrorCode;
+        let mut s = Session::new(crate::Project::default());
+        let ds = Dataset::new("lookup", GeometryType::None, vec![Field::new("n", FieldType::Double)]);
+        let table = s.project.add_table(ds.clone());
+        let layer = s.map_mut().add_dataset(ds);
+        for target in [json!({"layer": layer}), json!({"table": table}), json!({"table": "lookup"})] {
+            let mut p = target.clone();
+            p["field"] = json!("gone");
+            let error = s.run("edit.fieldAlias", &p).unwrap_err();
+            assert_eq!(error, "[error.field-not-found] no field named 'gone'");
+            assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::FieldNotFound));
+            p["field"] = json!("n");
+            p["alias"] = json!("Number");
+            let result = s.run("edit.fieldAlias", &p).unwrap();
+            assert_eq!(result["alias"], "Number");
+            // An absent or malformed field parameter isn't a failed field lookup.
+            for field in [Json::Null, json!(true)] {
+                p["field"] = field;
+                let error = s.run("edit.fieldAlias", &p).unwrap_err();
+                assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::FieldNotFound));
+            }
+        }
+        for (table, detail) in
+            [(json!("gone"), "no standalone table named 'gone'"), (json!(4294967295u64), "no standalone table with id 4294967295")]
+        {
+            let error = s.run("edit.fieldAlias", &json!({"table": table, "field": "n"})).unwrap_err();
+            assert_eq!(error, format!("[error.table-not-found] {detail}"));
+            assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::TableNotFound));
+        }
+        for table in [json!(true), json!(-1), json!(1.5), json!({})] {
+            let error = s.run("edit.fieldAlias", &json!({"table": table, "field": "n"})).unwrap_err();
+            assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::TableNotFound));
+        }
+        // Ambiguous field names remain a distinct refusal, not a missing field.
+        s.map_mut()
+            .layer_mut(layer)
+            .unwrap()
+            .dataset
+            .fields
+            .extend([Field::new("Name", FieldType::Text), Field::new("NAME", FieldType::Text)]);
+        let error = s.run("edit.fieldAlias", &json!({"layer": layer, "field": "name"})).unwrap_err();
+        assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::FieldNotFound));
+    }
 
     /// What a tally of one write says in a preview (`WriteLosses::previewed`) is what the preview
     /// says of the same result when it holds it (`held`, then `Loss::previewed`): the two readings

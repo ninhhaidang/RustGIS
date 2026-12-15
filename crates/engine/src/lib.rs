@@ -2656,6 +2656,16 @@ impl Session {
                 None => None,
             }
         };
+        // A command accepting a standalone table must report its failed lookup before the
+        // selection prompt that ran without that missing table as its condition target.
+        if why == cmd::NO_ACTIVE_LAYER
+            && params.get("layer").is_none_or(Value::is_null)
+            && spec.param_keys().is_some_and(|keys| keys.contains(&"table"))
+            && let Err(error) = self.table_index(params)
+            && rustgis_data::error::ErrorCode::from_message(&error) == Some(rustgis_data::error::ErrorCode::TableNotFound)
+        {
+            return error;
+        }
         let target = named.or_else(|| self.active_layer.and_then(|id| self.map().layer(id)));
         let detail = format!("{}: {why}", spec.label);
         if !table && target.is_none() && matches!(why, cmd::NO_ACTIVE_LAYER | cmd::NO_ACTIVE_RASTER | cmd::NO_ACTIVE_POLYGONS) {
@@ -5331,11 +5341,12 @@ impl Session {
     pub fn table_index(&self, p: &Value) -> Result<usize, String> {
         let tables = &self.project.tables;
         match p.get("table") {
-            Some(Value::Number(n)) => n
-                .as_u64()
-                .and_then(|id| tables.iter().position(|t| u64::from(t.id) == id))
-                .ok_or_else(|| format!("no standalone table with id {n}")),
-            Some(Value::String(s)) => project::find_table(tables, s).ok_or_else(|| format!("no standalone table named '{s}'")),
+            Some(Value::Number(n)) => n.as_u64().and_then(|id| tables.iter().position(|t| u64::from(t.id) == id)).ok_or_else(|| {
+                let detail = format!("no standalone table with id {n}");
+                if n.as_u64().is_some() { rustgis_data::error::ErrorCode::TableNotFound.message(detail) } else { detail }
+            }),
+            Some(Value::String(s)) => project::find_table(tables, s)
+                .ok_or_else(|| rustgis_data::error::ErrorCode::TableNotFound.message(format!("no standalone table named '{s}'"))),
             _ => Err("give the table's name or id (\"table\")".to_string()),
         }
     }

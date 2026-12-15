@@ -44,6 +44,16 @@ error_codes! {
         "The command needs a layer, but no existing layer is selected.",
         "Select a layer in the Layers pane, or give the command a layer name or id.",
     ),
+    FieldNotFound => (
+        "error.field-not-found",
+        "The requested field is not in the resolved layer or standalone table.",
+        "Check the field name in the target data. Choose an existing field or add it before retrying.",
+    ),
+    TableNotFound => (
+        "error.table-not-found",
+        "The requested standalone table is not in the current project.",
+        "Check the table name or id in the current project. Reopen the source or choose an existing table.",
+    ),
     FileNotFound => (
         "error.file-not-found",
         "A requested file, folder or program could not be found.",
