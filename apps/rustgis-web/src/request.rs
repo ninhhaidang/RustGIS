@@ -101,13 +101,20 @@ pub(crate) fn earthdata_refused(status: u16, carries: bool, answered: &str) -> b
 }
 
 /// Why a ranged answer isn't read as the range asked for, as on the desktop: a `206` whose
-/// `Content-Range` names other octets than the range asked for ([`cache::other_octets`], #4126).
+/// `Content-Range` names other octets than the range (#4126) or the last bytes (#4590) asked for
+/// ([`cache::other_part`]).
 /// Cross-origin, the page reads that header only when the server's CORS rules expose it; unread,
 /// the answer is taken as it was before.
-pub(crate) fn other_octets_refused(url: &str, range: Option<(u64, u64)>, status: u16, content_range: Option<&str>) -> Option<String> {
+pub(crate) fn other_octets_refused(
+    url: &str,
+    range: Option<(u64, u64)>,
+    tail: Option<u64>,
+    status: u16,
+    content_range: Option<&str>,
+) -> Option<String> {
     use rustgis_ui_egui::rustgis_engine::data::diagnostics::message_with_address;
-    let asked = range.filter(|_| status == 206)?;
-    cache::other_octets(asked, content_range).map(|why| message_with_address(url, &why))
+    let why = cache::other_part(range, tail, content_range).filter(|_| status == 206)?;
+    Some(message_with_address(url, &why))
 }
 
 /// How a request treats a redirect, given whether it carries credentials and whether the Earthdata
@@ -451,7 +458,7 @@ mod tests {
             ("bytes 0-5/100", "the server answered octets 0-5, not the 0-9 asked for"),
         ] {
             assert_eq!(
-                other_octets_refused(url, Some((0, 9)), 206, Some(header)).as_deref(),
+                other_octets_refused(url, Some((0, 9)), None, 206, Some(header)).as_deref(),
                 Some(format!("https://example.com/a.tif: {said}").as_str()),
                 "{header}"
             );
@@ -465,7 +472,15 @@ mod tests {
             (None, 206, Some("bytes 10-19/100")),
         ];
         for (range, status, header) in unchanged {
-            assert_eq!(other_octets_refused(url, range, status, header), None, "{range:?} {status} {header:?}");
+            assert_eq!(other_octets_refused(url, range, None, status, header), None, "{range:?} {status} {header:?}");
+        }
+        // The last bytes asked for (#4590): the file's first ones are refused, its last ones aren't.
+        assert_eq!(
+            other_octets_refused(url, None, Some(10), 206, Some("bytes 0-9/100")).as_deref(),
+            Some("https://example.com/a.tif: the server answered octets 0-9, not the last 10 asked for")
+        );
+        for (status, header) in [(206, Some("bytes 90-99/100")), (206, Some("bytes 0-5/6")), (206, None), (200, Some("bytes 0-9/100"))] {
+            assert_eq!(other_octets_refused(url, None, Some(10), status, header), None, "{status} {header:?}");
         }
     }
 }

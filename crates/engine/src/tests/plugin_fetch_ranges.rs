@@ -12,7 +12,8 @@ fn octets(len: usize) -> Vec<u8> {
 const FILE: usize = 4096;
 
 /// A server on this computer: `/file` and `/utf8` ("aé") answer `Range` headers (206,
-/// `Content-Range`), `/ignores` answers every request whole (200), `/small` is 50 octets whole,
+/// `Content-Range`), `/first` answers the last octets with the first ones and `/long` adds 64
+/// octets to what it names, `/ignores` answers every request whole (200), `/small` is 50 octets whole,
 /// `/json3` a 3 MB JSON document and `/huge` one octet past [`MAX_ASKED`]. Each request's `Range`
 /// header (or `-` without one) is recorded.
 fn serve_ranges() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -39,10 +40,11 @@ fn serve_ranges() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
             log.lock().unwrap().push(range.clone().unwrap_or_else(|| "-".into()));
             let whole = |body: Vec<u8>| ("200 OK", String::new(), body);
             let (status, extra, body) = match path.as_str() {
-                "/file" | "/utf8" => {
-                    let file = if path == "/file" { octets(FILE) } else { "aé".as_bytes().to_vec() };
+                "/file" | "/utf8" | "/first" | "/long" => {
+                    let file = if path == "/utf8" { "aé".as_bytes().to_vec() } else { octets(FILE) };
                     let len = file.len();
                     let span = range.as_deref().and_then(|r| match r.split_once('-')? {
+                        ("", n) if path == "/first" => Some((0, n.parse::<usize>().ok()?.min(len) - 1)),
                         ("", n) => Some((len - n.parse::<usize>().ok()?.min(len), len - 1)),
                         (a, b) => Some((a.parse().ok()?, b.parse::<usize>().ok()?.min(len - 1))),
                     });
@@ -50,7 +52,7 @@ fn serve_ranges() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                         Some((a, b)) => (
                             "206 Partial Content",
                             format!("Content-Range: bytes {a}-{b}/{len}\r\n"),
-                            file.get(a..=b).unwrap_or_default().to_vec(),
+                            [file.get(a..=b).unwrap_or_default(), if path == "/long" { &[b'X'; 64] } else { &[] }].concat(),
                         ),
                         None => whole(file),
                     }
@@ -159,6 +161,30 @@ fn plugins_fetch_byte_ranges() {
     assert_eq!(decoded(&small), octets(50));
     fetch_mode(false, true);
     rustgis_plugins::unload("eng-fetch-range");
+}
+
+/// A server answering other octets than a plugin asked for, the file's first for its last or more
+/// than the range, is an error naming them, never the plugin's answer (#4590).
+#[test]
+fn plugins_never_fetch_other_octets_than_they_asked_for() {
+    let mut s = world();
+    plugin("eng-fetch-other", &["network"]);
+    let (base, _) = serve_ranges();
+    fetch_mode(true, true);
+    for (path, part, said) in [
+        ("first", json!({"tail": 16}), "the server answered octets 0-15, not the last 16 asked for"),
+        ("long", json!({"tail": 16}), "the server answered more octets than the last 16 asked for"),
+        ("long", json!({"range": [1000, 1009]}), "the server answered more octets than the 1000-1009 asked for"),
+    ] {
+        let url = format!("{base}/{path}");
+        let mut asked = part.clone();
+        asked["url"] = json!(url);
+        asked["encoding"] = json!("base64");
+        let e = forward(&mut s, "eng-fetch-other", "host.fetch", asked).unwrap_err();
+        assert_eq!(e, format!("Forward: {url}: {said}"), "{part}");
+    }
+    fetch_mode(false, true);
+    rustgis_plugins::unload("eng-fetch-other");
 }
 
 /// Every new parameter out of bounds or of the wrong type is an error, before anything is fetched.

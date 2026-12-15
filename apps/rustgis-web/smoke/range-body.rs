@@ -7,7 +7,7 @@ mod body;
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
 export async function response(kind) {
-    if (kind === 'gzip') return fetch('/gzip');
+    if (kind.startsWith('gzip')) return fetch('/' + kind);
     globalThis.rangeReads = 0;
     globalThis.rangeCancelled = false;
     if (kind === 'empty') return new Response(null);
@@ -38,7 +38,7 @@ export async function response(kind) {
             if (kind === 'rejected') return Promise.reject(new Error('cancel refused'));
         }
     }, {highWaterMark: 0});
-    return new Response(stream, kind === 'header' ? {headers: {'Content-Length': '5'}} : {});
+    return new Response(stream, kind === 'header' ? {headers: {'Content-Length': '5'}} : kind === 'partial-unknown' ? {status: 206} : {});
 }
 export function cancelledAfter(reads) { return globalThis.rangeCancelled && globalThis.rangeReads === reads; }
 export function cancelled() { return globalThis.rangeCancelled; }
@@ -58,16 +58,31 @@ extern "C" {
 
 #[cfg(target_arch = "wasm32")]
 async fn run() -> Result<usize, String> {
-    use body::Error::{HeaderTooLarge, Range, TooLarge};
+    use body::Error::{HeaderTooLarge, LongerPart, Range, TooLarge};
     use wasm_bindgen::JsCast as _;
-    // Same production range/status/budget inputs as fetch_reached. A valid 206 isn't capped
-    // by an ignored-range limit; equal-budget prefixes preserve #4007's budget-error behavior.
+    // Same production range/status/budget inputs as fetch_reached. A 206 holds at most the part
+    // asked for (#4590); equal-budget prefixes preserve #4007's budget-error behavior.
     let cases = [
         ("gzip", 1024, Some((0, 3)), None, Ok(4)),
+        // A file stored gzipped and answered whole (206), by a `Content-Range` counting the octets it
+        // takes, or with none a page can read; the first ones of a longer file aren't.
+        ("gzip-whole", 1024, Some((0, 99)), None, Ok(200)),
+        ("gzip-whole", 1024, None, Some(100), Ok(200)),
+        ("gzip-hidden", 1024, Some((0, 99)), None, Ok(200)),
+        ("gzip-hidden", 1024, None, Some(100), Ok(200)),
+        ("gzip-part", 1024, Some((0, 99)), None, Err(LongerPart)),
         ("empty", 1024, Some((0, 3)), None, Ok(0)),
         ("fits", 1024, Some((0, 3)), None, Ok(4)),
-        ("partial", 1024, Some((1, 2)), None, Ok(4)),
-        ("partial-header", 4, Some((0, 2)), None, Err(HeaderTooLarge(5))),
+        ("partial", 1024, Some((1, 4)), None, Ok(4)),
+        ("partial", 1024, Some((1, 9)), None, Ok(4)),
+        ("partial", 1024, None, Some(4), Ok(4)),
+        ("partial", 1024, Some((1, 2)), None, Err(LongerPart)),
+        ("partial", 1024, None, Some(3), Err(LongerPart)),
+        ("partial", 3, Some((1, 4)), None, Err(TooLarge(3))),
+        ("partial-header", 4, Some((0, 2)), None, Err(LongerPart)),
+        ("partial-header", 4, None, Some(8), Err(HeaderTooLarge(5))),
+        ("partial-unknown", 1024, Some((1, 4)), None, Err(LongerPart)),
+        ("partial-unknown", 1024, None, Some(3), Err(LongerPart)),
         ("header", 1024, Some((0, 3)), None, Err(Range)),
         ("unknown", 1024, Some((0, 3)), None, Err(Range)),
         ("pending", 1024, Some((0, 3)), None, Err(Range)),
@@ -99,9 +114,9 @@ async fn run() -> Result<usize, String> {
         // A suffix retains #4007's one-byte probe: a five-byte chunk at that limit is
         // followed by one more pull. Ignored prefixes and ordinary budgets stop on pull one.
         let pulls = if tail == Some(4) && range.is_none() { 2 } else { 1 };
-        if matches!(kind, "unknown" | "pending" | "rejected")
+        if matches!(kind, "unknown" | "pending" | "rejected" | "partial-unknown")
             && expected.is_err()
-            && range.is_none_or(|(a, _)| a == 0)
+            && (kind == "partial-unknown" || range.is_none_or(|(a, _)| a == 0))
             && !cancelled_after(pulls)
         {
             return Err(format!("{kind}: did not cancel after {pulls} overflowing chunk(s)"));

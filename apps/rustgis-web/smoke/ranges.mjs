@@ -32,6 +32,14 @@ const server = createServer((req, res) => {
     res.end(compressed);
     return;
   }
+  if (['/gzip-whole', '/gzip-hidden', '/gzip-part'].includes(req.url)) {
+    const compressed = gzipSync(Buffer.alloc(200, 'x'));
+    const last = compressed.length - 1;
+    const range = {'/gzip-whole': `bytes 0-${last}/${last + 1}`, '/gzip-part': `bytes 0-${last}/900`}[req.url];
+    res.writeHead(206, {'Content-Encoding': 'gzip', 'Content-Length': compressed.length, ...(range && {'Content-Range': range})});
+    res.end(compressed);
+    return;
+  }
   const file = new URL(req.url, 'http://localhost').pathname.slice(1) || 'index.html';
   if (!file.split('/').every(part => /^[\w.-]+$/.test(part) && part !== '..')) { res.writeHead(404).end(); return; }
   try {
