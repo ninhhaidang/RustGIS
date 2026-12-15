@@ -34,8 +34,25 @@ Based on the RustGIS user guide, Analysis › Geoprocessing tools
    when the chain is long. A tool with several outputs (`split`, one layer per split area) lists
    them all among the layers it added: pick the layer the next step needs, or run that step on
    each.
-3. **The selection:** tools process only the selected features when a layer has a selection. Clear it
-   with `select.clear` first unless the user meant the selection.
+3. **The selection:** clear a selection only if it limits the tool's input and the user wants the
+   whole layer or table. For any layer whose selection could limit the features read (including
+   the `select` layer below), check `list_layers` first if the user wants all its features.
+   If it reports `"streamed": true` for that layer, stop before clearing or running the tool.
+   Explain that a selection can return on the next read even when `"selected": 0`. Ask before
+   using Load All Features (`layer.loadAll`), which loads the whole layer into memory and clears
+   its selection.
+   To clear the selection on a fully loaded layer `L` alone, use
+   `select.rows` `{"layer": L, "rows": [], "mode": "subset"}`.
+   The default mode clears other layers' selections too.
+   For a standalone table `T` (for example, the input to `xyTableToPoint`), clear only its selection
+   with `select.byAttributes` `{"table": T, "where": "1 = 0", "mode": "subset"}`.
+   `selectByAttributes` and the default `new` mode of `selectByLocation` replace the input layer's
+   selection and clear selections on other layers. For `selectByLocation` with `add`, `remove` or
+   `subset`, keep the input selection so the tool can combine it with the matches.
+   If the `select` layer has a selection, `selectByLocation` matches against only those features.
+   If the user wants all selecting features, clear that selection with `select.rows` as above
+   when the layers differ or the mode is `new`. If both roles share a selection in `add`, `remove`
+   or `subset`, clearing it would discard the input selection too. Keep it and ask how to proceed.
 4. **Units:** `buffer` distances take `units`. Check `describe_tool` for the default and say which
    you used.
 5. **Check:** read the output with `list_layers` (feature count) or `read_features` before going on,

@@ -43,8 +43,14 @@ Based on the RustGIS user guide, Analysis › Imagery (`read_doc` `{"page": "use
      `"expression": "(b4-b3)/(b4+b3)"` over one raster's bands; `remap` and `threshold` make classes.
 4. **By zone.** `gp.zonalStats` `{"raster": R, "polygons": Z, "stats": ["mean", "count"], "output": N}` adds a copy of the
    polygons with a field per statistic (`stats` defaults to mean, min, max, sum, count and stddev; `bands` to band 1).
-   The polygons need not be in the raster's coordinate system. Only the selected polygons are used when the layer has a
-   selection: clear it first with `select.clear` unless the user meant it. A cell counts when its centre is inside the
+   The polygons need not be in the raster's coordinate system. When `Z` has a selection, only the selected polygons
+   are used. If the user wants all polygons, check `list_layers` first. If it reports `"streamed": true`
+   for `Z`, stop before clearing or running the tool. Explain that a selection can return on the next
+   read even when `"selected": 0`. Ask before using Load All Features (`layer.loadAll`), which loads
+   the whole polygon layer into memory and clears its selection.
+   If the user wants all polygons in a fully loaded layer, clear only that layer's selection with
+   `select.rows` `{"layer": Z, "rows": [], "mode": "subset"}`.
+   The default mode clears other layers' selections too. A cell counts when its centre is inside the
    polygon, and a polygon with a count of 0 has empty statistics: it lies off the raster, over cells without a value,
    is too small to hold a cell centre, or its geometry is invalid. For the area of each land-cover class in each zone
    use the `tabulateArea` tool (`describe_tool`, then `run_tool`): the mean of class codes means nothing.
