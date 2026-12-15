@@ -54,8 +54,8 @@ pub use raster::{RasterClassRow, RasterDefaults, RasterLayer, RasterRenderer, Ra
 pub use shapes::Shapes;
 pub use symbology::{
     ArrowHalf, ArrowHeads, ClassMethod, Classer, FontName, Glyph, LabelBackground, LabelClass, LabelGuide, LabelKey, LabelMatcher,
-    LabelPlacement, Labeling, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, Marker, MarkerRotation, Picture, Placements,
-    Renderer, SquareSide, SquareTo, Symbol,
+    LabelPlacement, LabelRepel, Labeling, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, Marker, MarkerRotation, Picture,
+    Placements, Renderer, RepelDirection, SquareSide, SquareTo, Symbol,
 };
 pub use tiles::{TileKind, TileLayer};
 

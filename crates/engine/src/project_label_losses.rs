@@ -263,6 +263,8 @@ struct Class {
     stack: Option<serde_json::Value>,
     #[serde(default)]
     min_size: Option<serde_json::Value>,
+    #[serde(default)]
+    repel: Option<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -303,6 +305,8 @@ struct Labels {
     stack: Option<serde_json::Value>,
     #[serde(default)]
     min_size: Option<serde_json::Value>,
+    #[serde(default)]
+    repel: Option<serde_json::Value>,
     #[serde(default)]
     classes: Vec<Class>,
 }
@@ -395,6 +399,17 @@ fn adjusted_duplicates(value: Option<&serde_json::Value>) -> bool {
 /// a number); null is off.
 fn adjusted_min_size(value: Option<&serde_json::Value>) -> bool {
     value.is_some_and(|v| !v.is_null() && v.as_f64().is_none_or(|n| !rustgis_map::symbology::LABEL_SIZE.contains(&n)))
+}
+
+/// How many of a repel's (#4528) settings don't read: one for a repel that isn't settings (read as
+/// off), or each of its settings that doesn't read (left at its default, as
+/// [`rustgis_map::LabelRepel::read`] has it); null is off.
+fn unread_repel(value: Option<&serde_json::Value>) -> usize {
+    match value {
+        None | Some(serde_json::Value::Null) => 0,
+        Some(serde_json::Value::Object(o)) => rustgis_map::LabelRepel::read(o).1,
+        Some(_) => 1,
+    }
 }
 
 /// How much of its line a fitted label is spread over (#2265) that isn't a number (read as the
@@ -525,7 +540,7 @@ fn count<'a>(
     let mut classes = ClassLosses::default();
     let (mut moves, mut callouts, mut offsets, mut flags, mut squares, mut stretches) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut guides, mut weights, mut clearances, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
-    let (mut obstacles, mut stacks, mut least, mut overruns) = (0usize, 0usize, 0usize, 0usize);
+    let (mut obstacles, mut stacks, mut least, mut overruns, mut repels) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut callout_lines = 0usize;
     let mut diagrams = rustgis_map::diagram::DiagramAudit::default();
     for layer in raw {
@@ -540,6 +555,7 @@ fn count<'a>(
         flags = flags.saturating_add(usize::from(damaged_flag(labels.show_all.as_ref())));
         stacks = stacks.saturating_add(usize::from(damaged_flag(labels.stack.as_ref())));
         least = least.saturating_add(usize::from(adjusted_min_size(labels.min_size.as_ref())));
+        repels = repels.saturating_add(unread_repel(labels.repel.as_ref()));
         weights = weights.saturating_add(usize::from(adjusted_weight(labels.weight.as_ref())));
         // An obstacle weight (#3526) is held to the same whole numbers.
         obstacles = obstacles.saturating_add(usize::from(adjusted_weight(labels.obstacle_weight.as_ref())));
@@ -557,6 +573,7 @@ fn count<'a>(
             flags = flags.saturating_add(usize::from(damaged_flag(class.show_all.as_ref())));
             stacks = stacks.saturating_add(usize::from(damaged_flag(class.stack.as_ref())));
             least = least.saturating_add(usize::from(adjusted_min_size(class.min_size.as_ref())));
+            repels = repels.saturating_add(unread_repel(class.repel.as_ref()));
             weights = weights.saturating_add(usize::from(adjusted_weight(class.weight.as_ref())));
             clearances = clearances.saturating_add(usize::from(adjusted_clearance(class.clearance.as_ref())));
             duplicates = duplicates.saturating_add(usize::from(adjusted_duplicates(class.remove_duplicates.as_ref())));
@@ -618,6 +635,18 @@ fn count<'a>(
         messages.push(format!("{name}: {stretches} label stretch setting(s) out of range or not a number adjusted while opening {what}"));
     }
     let mut coded = Vec::new();
+    if repels > 0 {
+        coded.push((
+            ReadPart::Labels,
+            ReadNotice::loss(
+                LossCode::ChangedRepaired,
+                format!(
+                    "{name}: {repels} label repel setting(s) that didn't read turned off or left at their defaults while opening {what}"
+                )
+                .into(),
+            ),
+        ));
+    }
     if classes.expressions > 0 {
         coded.push((
             ReadPart::Labels,

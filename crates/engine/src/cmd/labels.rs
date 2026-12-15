@@ -1282,11 +1282,15 @@ pub(crate) fn same_class_list(a: &Labeling, b: &Labeling) -> bool {
 }
 
 /// Whether a lock taken with the layer's labels still names those of `b`: the same classes, listed
-/// alike, putting their point labels in the same places, with unchanged overlap, callouts and moves.
+/// alike, putting their point labels in the same places, with unchanged overlap, callouts, repel
+/// and moves.
 pub(crate) fn lock_holds(l: &Layer, b: &Labeling) -> bool {
     same_class_list(&l.labels, b)
         && same_places(l, b)
-        && l.labels.in_order().zip(b.in_order()).all(|(x, y)| x.show_all == y.show_all && x.callout == y.callout && x.moved == y.moved)
+        && l.labels
+            .in_order()
+            .zip(b.in_order())
+            .all(|(x, y)| x.show_all == y.show_all && x.callout == y.callout && x.repel == y.repel && x.moved == y.moved)
 }
 
 /// Whether the layer's classes and those of `b` (listed alike) put their labels in the same places.
@@ -1931,9 +1935,10 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         // On its point, never round it: an annotation stays where it is (#1011).
         c.placement = LabelPlacement::Center;
         c.other_positions = false;
-        // And on one line.
+        // And on one line, not moved again.
         c.stack = false;
         c.min_size = None;
+        c.repel = None;
         // The places read already include it. Paused, none were read, so it stays.
         if placing {
             c.offset = [0.0; 2];
