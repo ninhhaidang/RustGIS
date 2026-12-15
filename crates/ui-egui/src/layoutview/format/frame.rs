@@ -3,6 +3,7 @@
 use super::GRID_CRS;
 use super::*;
 use crate::RustGisApp;
+use crate::points::Unit;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
@@ -245,9 +246,10 @@ fn grid_properties(
                     .range(0.0..=MAX_GRID_WIDTH)
                     .speed(0.05)
                     .max_decimals(2)
-                    .suffix(" pt"),
+                    .suffix(Unit::SymbolPt.suffix()),
             )
             .labelled_by(input_label.id);
+        let r = Unit::SymbolPt.hint(r);
         if drag.settled(ui, &r, &mut w) && (w - g.width).abs() > 1e-9 {
             set(app, json!({"width": w}));
         }

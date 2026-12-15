@@ -5,6 +5,7 @@
 //! down its box, its line spacing and its case. It edits the values it is lent and says what was
 //! settled; each caller runs its own command.
 
+use crate::points::Unit;
 use egui::{Color32, Ui, vec2};
 use rustgis_engine::map::layout::{
     FontFamily, MAX_LETTER_SPACING, MAX_LINE_SPACING, MIN_LETTER_SPACING, MIN_LINE_SPACING, TextAlign, TextCase, TextHalo, TextVAlign,
@@ -243,7 +244,7 @@ pub fn show(
                     .update_while_editing(false)
                     .range(rustgis_engine::map::graphics::FONT_SIZE)
                     .speed(0.2)
-                    .suffix(" pt"),
+                    .suffix(Unit::TextPt.suffix()),
             )
             .labelled_by(input_label.id);
         // Named for assistive technology, as its label sits in the other column.
@@ -372,7 +373,7 @@ pub fn show(
                         .range(MIN_LETTER_SPACING..=MAX_LETTER_SPACING)
                         .speed(0.1)
                         .max_decimals(1)
-                        .suffix(" pt"),
+                        .suffix(Unit::TextPt.suffix()),
                 )
                 .labelled_by(input_label.id);
             let now = *ls;
@@ -432,7 +433,7 @@ pub(crate) fn halo_rows(
     let mut width = halo.width;
     let drag = crate::widgets::Dragged::lend(ui, id.with("halo_width"), &mut width);
     let r = ui
-        .add(egui::DragValue::new(&mut width).update_while_editing(false).range(HALO_WIDTH).speed(0.05).suffix(" pt"))
+        .add(egui::DragValue::new(&mut width).update_while_editing(false).range(HALO_WIDTH).speed(0.05).suffix(Unit::TextPt.suffix()))
         .labelled_by(input_label.id);
     if drag.settled(ui, &r, &mut width) && (width - halo.width).abs() > 1e-6 {
         update(app, json!({"haloWidth": width}));

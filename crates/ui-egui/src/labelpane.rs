@@ -6,6 +6,7 @@
 //! ribbon's label groups edit and choose the same one (#858). The map-wide settings (Lock, Pause,
 //! View Unplaced) are on the ribbon only, and Convert on the ribbon and the layer's menu.
 
+use crate::points::Unit;
 use egui::{CornerRadius, RichText, Ui, vec2};
 use rustgis_engine::map::symbology::{
     DEFAULT_LABEL_CLASS, HALO_WIDTH, LABEL_SIZE, LabelClass, Labeling, MAX_LABEL_CLASSES, label_class_name,
@@ -511,7 +512,7 @@ fn text_symbol(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         // go runs the command once, so a drag is one undo step.
         let mut size = f64::from(c.it.size);
         let r = ui
-            .add(egui::DragValue::new(&mut size).update_while_editing(false).range(LABEL_SIZE).speed(0.1).suffix(" pt"))
+            .add(egui::DragValue::new(&mut size).update_while_editing(false).range(LABEL_SIZE).speed(0.1).suffix(Unit::TextPt.suffix()))
             .labelled_by(input_label.id);
         let id = l.id;
         crate::ribbon::live_drag(
@@ -602,7 +603,7 @@ fn background(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         let input_label = ui.label(tl!(label));
         let mut v = f64::from(cur);
         let r = ui
-            .add(egui::DragValue::new(&mut v).update_while_editing(false).range(range.clone()).speed(0.05).suffix(" pt"))
+            .add(egui::DragValue::new(&mut v).update_while_editing(false).range(range.clone()).speed(0.05).suffix(Unit::TextPt.suffix()))
             .labelled_by(input_label.id);
         crate::ribbon::live_drag(
             app,
@@ -714,7 +715,7 @@ fn letter_spacing(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
     let (lo, hi) = (rustgis_engine::map::layout::MIN_LETTER_SPACING, rustgis_engine::map::layout::MAX_LETTER_SPACING);
     let mut spacing = f64::from(c.it.spacing);
     let r = ui
-        .add(egui::DragValue::new(&mut spacing).update_while_editing(false).range(lo..=hi).speed(0.05).suffix(" pt"))
+        .add(egui::DragValue::new(&mut spacing).update_while_editing(false).range(lo..=hi).speed(0.05).suffix(Unit::TextPt.suffix()))
         .labelled_by(input_label.id);
     let id = l.id;
     crate::ribbon::live_drag(
@@ -762,7 +763,7 @@ fn halo_style(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         let Some(width) = c.it.halo_width else { return };
         let mut w = f64::from(width);
         let r = ui
-            .add(egui::DragValue::new(&mut w).update_while_editing(false).range(HALO_WIDTH).speed(0.05).suffix(" pt"))
+            .add(egui::DragValue::new(&mut w).update_while_editing(false).range(HALO_WIDTH).speed(0.05).suffix(Unit::TextPt.suffix()))
             .labelled_by(input_label.id);
         let id = l.id;
         crate::ribbon::live_drag(
@@ -896,7 +897,7 @@ fn shrink_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class, help: &st
                             .speed(0.1)
                             .max_decimals(1)
                             .prefix(format!("{} ", tl!("down to")))
-                            .suffix(" pt"),
+                            .suffix(Unit::TextPt.suffix()),
                     )
                     .labelled_by(boxed.id)
                     .on_hover_text(tl!("The smallest size the label shrinks to."));
@@ -1146,10 +1147,10 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
                         .range(LABEL_CLEARANCE)
                         .speed(0.1)
                         .max_decimals(1)
-                        .suffix(" pt"),
+                        .suffix(Unit::SymbolPt.suffix()),
                 )
-                .labelled_by(input_label.id)
-                .on_hover_text(tl!("The room this class's labels keep free of other labels."));
+                .labelled_by(input_label.id);
+            let r = Unit::SymbolPt.hint_with(r, tl!("The room this class's labels keep free of other labels."));
             if drag.settled(ui, &r, &mut v) && label_clearance(v) != c.it.clearance {
                 run(app, "labels.placement", c.params(json!({"clearance": label_clearance(v)})));
             }
@@ -1180,10 +1181,11 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
                             .speed(1.0)
                             .max_decimals(0)
                             .prefix(format!("{} ", tl!("within")))
-                            .suffix(" pt"),
+                            .suffix(Unit::SymbolPt.suffix()),
                     )
-                    .labelled_by(input_label.id)
-                    .on_hover_text(tl!("How close two labels of one text may be before the one placed later is left out."));
+                    .labelled_by(input_label.id);
+                let r =
+                    Unit::SymbolPt.hint_with(r, tl!("How close two labels of one text may be before the one placed later is left out."));
                 // An edit that ends in the frame the box changes yields to the box (#2847).
                 if drag.settled(ui, &r, &mut v) && !toggled && label_duplicates(v) != within {
                     run(app, "labels.placement", c.params(json!({"removeDuplicates": label_duplicates(v)})));
@@ -1214,10 +1216,10 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
                         .speed(1.0)
                         .max_decimals(0)
                         .prefix(format!("{} ", tl!("at most")))
-                        .suffix(" pt"),
+                        .suffix(Unit::SymbolPt.suffix()),
                 )
-                .labelled_by(input_label.id)
-                .on_hover_text(tl!("The longest a callout's line may be."));
+                .labelled_by(input_label.id);
+            let r = Unit::SymbolPt.hint_with(r, tl!("The longest a callout's line may be."));
             crate::ribbon::live_drag(
                 app,
                 ui,
@@ -1263,7 +1265,7 @@ fn repeat(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
                         .max_decimals(1)
                         // The space stays out of the key: the whitespace hook strips it from catalog lines.
                         .prefix(format!("{} ", tl!("every")))
-                        .suffix(" pt"),
+                        .suffix(Unit::TextPt.suffix()),
                 )
                 .labelled_by(input_label.id);
             crate::ribbon::live_drag(
@@ -1305,7 +1307,13 @@ fn line_offset(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         ui.horizontal(|ui| {
             let mut v = f64::from(cur.abs());
             let r = ui
-                .add(egui::DragValue::new(&mut v).update_while_editing(false).range(0.0..=*LABEL_OFFSET.end()).speed(0.1).suffix(" pt"))
+                .add(
+                    egui::DragValue::new(&mut v)
+                        .update_while_editing(false)
+                        .range(0.0..=*LABEL_OFFSET.end())
+                        .speed(0.1)
+                        .suffix(Unit::TextPt.suffix()),
+                )
                 .labelled_by(input_label.id)
                 .on_hover_text(tl!("How far the label sits from the line, to the text's nearest edge; 0 is on the line."));
             crate::ribbon::live_drag(
@@ -1364,7 +1372,7 @@ fn overrun_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
                             .range(LABEL_OVERRUN)
                             .speed(0.5)
                             .max_decimals(1)
-                            .suffix(" pt"),
+                            .suffix(Unit::TextPt.suffix()),
                     )
                     .labelled_by(boxed.id);
                 if drag.settled(ui, &r, &mut v)
@@ -1387,7 +1395,7 @@ fn offset(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
             let input_label = ui.label(tl!(label));
             let mut v = f64::from(cur.get(i).copied().unwrap_or(0.0));
             let r = ui
-                .add(egui::DragValue::new(&mut v).update_while_editing(false).range(LABEL_OFFSET).speed(0.1).suffix(" pt"))
+                .add(egui::DragValue::new(&mut v).update_while_editing(false).range(LABEL_OFFSET).speed(0.1).suffix(Unit::TextPt.suffix()))
                 .labelled_by(input_label.id)
                 .on_hover_text(tl!("A label along a line isn't moved."));
             crate::ribbon::live_drag(

@@ -1742,6 +1742,76 @@ fn a_symbol_point_is_a_ninety_sixth_of_an_inch_and_the_help_says_so() {
     for named in [r#""width"?: points|null (1/96 inch;"#, r#""offset"?: points (1/96 inch;"#] {
         assert!(strokes.contains(named), "{named} in {strokes:?}");
     }
+    // So do the other symbol lengths (#4205): line marks, fill patterns, diagrams, effects,
+    // aggregations, graphics, layout outlines, and the three label lengths drawn as a symbol's.
+    for (cmd, key) in [
+        ("layer.symbolBy", "size"),
+        ("layer.symbolBy", "strokeWidth"),
+        ("layer.diagram", "size"),
+        ("layer.diagram", "outline"),
+        ("layer.shadow", "dx"),
+        ("layer.shadow", "dy"),
+        ("layer.shadow", "blur"),
+        ("layer.glow", "spread"),
+        ("layer.glow", "blur"),
+        ("layer.aggregation", "size"),
+        ("layer.aggregation", "distance"),
+        ("layer.aggregation", "ringWidth"),
+        ("layer.aggregation", "gap"),
+        ("layer.aggregation", "centerSize"),
+        ("layer.aggregation", "symbolSize"),
+        ("layer.aggregation", "radius"),
+        ("graphics.add", "width"),
+        ("graphics.add", "size"),
+        ("graphics.style", "width"),
+        ("graphics.style", "size"),
+        ("graphics.edit", "width"),
+        ("graphics.edit", "size"),
+        ("labels.placement", "clearance"),
+        ("labels.placement", "removeDuplicates"),
+        ("labels.placement", "callout"),
+        ("layout.addElement", "barOutline"),
+        ("layout.update", "barOutline"),
+        ("layout.update", "border"),
+        ("layout.update", "extentIndicator"),
+        ("layout.addElement", "dash"),
+        ("layout.update", "dash"),
+        ("layout.addElement", "background"),
+        ("layout.addElement", "patchHeight"),
+        ("layout.addElement", "patchWidth"),
+        ("layout.update", "patchWidth"),
+        ("layout.addElement", "of"),
+        ("layer.aggregation", "radiusUnit"),
+        ("layout.addElement", "lineWidth"),
+    ] {
+        let text = entry(cmd, key);
+        assert!(text.contains("1/96 inch"), "{cmd} {key}: {text:?}");
+    }
+    for named in [
+        r#""dash"?: [points (1/96 inch)"#,
+        r#""size"?: points (1/96 inch; a marker's size"#,
+        r#""interval"?: points (1/96 inch;"#,
+        r#""offsetAlong"?: points (1/96 inch;"#,
+        r#""averageAngle"?: points (1/96 inch;"#,
+        r#""startWidth"?: points (1/96 inch;"#,
+        r#""endWidth"?: points (1/96 inch;"#,
+        r#""headLength"?: points (1/96 inch;"#,
+        r#""headThickness"?: points (1/96 inch;"#,
+    ] {
+        assert!(strokes.contains(named), "{named} in {strokes:?}");
+    }
+    let fills = entry("layer.fillLayers", "fills");
+    for named in [
+        r#""spacing"?: points (1/96 inch)"#,
+        r#""width"?: a hatch line's width in points of 1/96 inch"#,
+        r#""offset"?: points (1/96 inch)"#,
+        r#""size"?: a marker's size in points of 1/96 inch"#,
+        r#""outlineWidth"?: points (1/96 inch)"#,
+        r#""displacement"?: [across, down] points (1/96 inch)"#,
+        r#""distance"?: points|null (1/96 inch;"#,
+    ] {
+        assert!(fills.contains(named), "{named} in {fills:?}");
+    }
 }
 
 /// A layer of points read from GeoJSON, one for each value given, in that order: the integer

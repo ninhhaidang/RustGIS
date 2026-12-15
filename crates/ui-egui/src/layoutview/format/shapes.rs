@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::RustGisApp;
+use crate::points::Unit;
 use crate::widgets::Dragged;
 use egui::Ui;
 use rustgis_engine::map::layout::{Element, ElementKind, LineHead, line_angle};
@@ -29,8 +30,16 @@ pub(super) fn shape_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
     let mut wd = *width;
     let drag = Dragged::lend(ui, drag_key("width"), &mut wd);
     let r = ui
-        .add(egui::DragValue::new(&mut wd).update_while_editing(false).range(0.0..=50.0).speed(0.1).max_decimals(1).suffix(" pt"))
+        .add(
+            egui::DragValue::new(&mut wd)
+                .update_while_editing(false)
+                .range(0.0..=50.0)
+                .speed(0.1)
+                .max_decimals(1)
+                .suffix(Unit::SymbolPt.suffix()),
+        )
         .labelled_by(input_label.id);
+    let r = Unit::SymbolPt.hint(r);
     if drag.settled(ui, &r, &mut wd) && (wd - width).abs() > 1e-6 {
         update(app, json!({"width": wd}));
     }
@@ -59,8 +68,16 @@ pub(super) fn line_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Elemen
     let mut wd = *width;
     let drag = Dragged::lend(ui, drag_key("width"), &mut wd);
     let r = ui
-        .add(egui::DragValue::new(&mut wd).update_while_editing(false).range(0.1..=50.0).speed(0.1).max_decimals(1).suffix(" pt"))
+        .add(
+            egui::DragValue::new(&mut wd)
+                .update_while_editing(false)
+                .range(0.1..=50.0)
+                .speed(0.1)
+                .max_decimals(1)
+                .suffix(Unit::SymbolPt.suffix()),
+        )
         .labelled_by(input_label.id);
+    let r = Unit::SymbolPt.hint(r);
     if drag.settled(ui, &r, &mut wd) && (wd - width).abs() > 1e-6 {
         update(app, json!({"width": wd}));
     }

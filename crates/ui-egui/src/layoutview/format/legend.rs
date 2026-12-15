@@ -4,6 +4,7 @@ use super::checklist::{Details, Mark, Pick, Row, Spec, checklist};
 use super::legend_breaks::{break_change, break_mark, one_row_change};
 use super::*;
 use crate::RustGisApp;
+use crate::points::Unit;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
@@ -193,7 +194,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         ),
     ];
     for (label, field, current, range, hover) in patch_boxes {
-        if let Some(pt) = points_row(ui, label, drag_key(field), current, range, Some(hover)) {
+        if let Some(pt) = points_row(ui, label, drag_key(field), current, range, Unit::SymbolPt, Some(hover)) {
             update(app, json!({field: pt}));
         }
     }
@@ -246,7 +247,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     }
     // Its layer names' points; the labels, title, rows and swatches follow (#2581, #4210).
     let hint = tl!("The size of the layer names. Class labels and the subtitle are drawn at 17/18 of it");
-    if let Some(pt) = points_row(ui, tl!("Text size"), drag_key("textSize"), *text_size, LAYOUT_TEXT_SIZE, Some(hint)) {
+    if let Some(pt) = points_row(ui, tl!("Text size"), drag_key("textSize"), *text_size, LAYOUT_TEXT_SIZE, Unit::TextPt, Some(hint)) {
         update(app, json!({"textSize": pt}));
     }
     // Each level of its texts over that size (#3676).
