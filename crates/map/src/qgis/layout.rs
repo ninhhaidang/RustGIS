@@ -147,6 +147,8 @@ pub(super) struct Tally {
     oversized: usize,
     polygon_fills: usize,
     joined_lines: usize,
+    /// Lines with an arrow line, drawn as their symbol's top layer.
+    arrow_lines: usize,
     unplaced: usize,
     over: usize,
     pixels: usize,
@@ -1387,7 +1389,10 @@ fn line_item(
         match item.children().find(|c| c.has_tag_name("symbol")) {
             Some(s) => {
                 let c = symbol::read_alone(s, "", &mut tally.notes);
-                let dash = c.strokes.first().and_then(|st| st.dash);
+                // The top layer's, as its colour and width are.
+                let dash = c.strokes.last().and_then(|st| st.dash);
+                // (A line is drawn as its symbol's top layer, an arrow as its body: said once.)
+                tally.arrow_lines += usize::from(c.strokes.iter().any(|st| st.arrow.is_some()));
                 (fade(c.symbol.stroke), f64::from(c.symbol.stroke_width), dash)
             }
             None => (fade(Rgba::rgb(0, 0, 0)), 0.3 * crate::layout::PT_PER_MM, None),
@@ -1578,6 +1583,17 @@ impl Tally {
             if n > 0 {
                 report.lost("", NoteKind::Skipped, code, format!("its print layouts' {what} ({n})"));
             }
+        }
+        if self.arrow_lines > 0 {
+            report.lost(
+                "",
+                NoteKind::Approximated,
+                LossCode::ApproximatedArrowLine,
+                format!(
+                    "its print layouts' lines with an arrow line, drawn as one line in their top layer's colour, width and dashes (an arrow as wide as its body), without heads, outline, offset, markers or the layers under it ({})",
+                    self.arrow_lines
+                ),
+            );
         }
         for (n, what) in skipped {
             if n > 0 {

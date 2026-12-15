@@ -708,6 +708,47 @@ fn arrowheads_go_on_the_edges_drawn() {
     assert_eq!(heads, vec![LineHead::Both]);
 }
 
+/// A line with an arrow line is drawn as its top layer's line (an arrow as its body), its heads,
+/// outline, offset and the layers under the top left out, said once with the arrow's loss code,
+/// whether the arrow is on top or under another layer; a simple line isn't.
+#[test]
+fn a_layout_lines_arrow_is_said() {
+    let dashed = r#"<layer class="SimpleLine" enabled="1"><Option type="Map"><Option name="line_color" value="0,0,255,255"/><Option name="line_style" value="dash"/></Option></layer>"#;
+    let arrow = r#"<layer class="ArrowLine" enabled="1"><Option type="Map"><Option name="arrow_width" value="2"/></Option>
+        <symbol type="fill" name="@0@0" alpha="1"><layer class="SimpleFill" enabled="1"><Option type="Map"><Option name="color" value="255,0,0,255"/><Option name="outline_style" value="no"/></Option></layer></symbol></layer>"#;
+    let simple =
+        r#"<layer class="SimpleLine" enabled="1"><Option type="Map"><Option name="line_color" value="0,0,255,255"/></Option></layer>"#;
+    // Bottom first: an arrow on a dashed line, an arrow under a line, a simple line, a dashed line
+    // on a simple one and under it.
+    for (layers, said, dashed_top) in [
+        (format!("{dashed}{arrow}"), true, false),
+        (format!("{arrow}{simple}"), true, false),
+        (simple.to_string(), false, false),
+        (format!("{simple}{dashed}"), false, true),
+        (format!("{dashed}{simple}"), false, false),
+    ] {
+        let qgs = format!(
+            r#"<qgis><Layouts><Layout name="A"><LayoutItem type="65645" position="1,1,mm" size="10,1,mm"><nodes><node x="0" y="0"/><node x="10" y="0"/></nodes>
+            <symbol type="line" name="" alpha="1">{layers}</symbol></LayoutItem></Layout></Layouts></qgis>"#
+        );
+        let mut report = Report::default();
+        let p = read(&qgs, &mut report);
+        let noted = report.notes.iter().any(|n| {
+            n.text.contains("lines with an arrow line, drawn as one line in their top layer's colour, width and dashes")
+                && n.text.ends_with("(1)")
+                && n.loss == Some(rustgis_data::loss::LossCode::ApproximatedArrowLine)
+        });
+        assert_eq!(noted, said, "{layers}: {:?}", report.notes);
+        // The dash is the top layer's, as its colour and width are: none on an arrow.
+        let dash = p.layouts[0]
+            .layout
+            .elements
+            .iter()
+            .find_map(|e| if let ElementKind::Line { dash, .. } = &e.kind { Some(dash.is_some()) } else { None });
+        assert_eq!(dash, Some(dashed_top), "{layers}");
+    }
+}
+
 /// An item narrower than an element can be is widened to it, and said; one of a usual size isn't.
 #[test]
 fn tiny_items_are_said() {

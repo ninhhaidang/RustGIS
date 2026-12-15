@@ -1668,6 +1668,60 @@ fn annotations_carry_over_as_graphics() {
     }
 }
 
+/// An annotation's line symbol of an arrow line is drawn as the arrow's body, in one colour.
+#[test]
+fn an_annotations_arrow_line_is_drawn_as_its_body() {
+    // The styled annotations' first line, its simple line swapped for an arrow line with no outline.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/qgis/generated/qgs");
+    let text = std::fs::read_to_string(root.join("annotations-styled.qgs")).unwrap();
+    let start = text.find(r#"<layer class="SimpleLine" enabled="1" id="{29d5d8ec"#).unwrap();
+    let end = start + text[start..].find("</layer>").unwrap() + "</layer>".len();
+    let arrow = format!(
+        r#"<layer class="ArrowLine" enabled="1" pass="0"><Option type="Map"><Option name="arrow_width" value="2"/><Option name="arrow_start_width" value="1"/></Option>{}</layer>"#,
+        arrow_fill("1", "200,100,0,255", "0,0,0,255", "0.3", "no")
+    );
+    let text = format!("{}{arrow}{}", &text[..start], &text[end..]);
+    let mut report = Report::default();
+    let project = read_project(&text, "/p/qgs", &mut report).unwrap();
+    let layer = project.layers.iter().find(|l| l.kind == "annotation").unwrap();
+    let line = layer.annotations.iter().find(|a| a.graphic.outline == Some(Rgba::rgb(200, 100, 0))).unwrap();
+    assert_eq!(line.graphic.kind, "line");
+    // Its widest body (2 mm), not its outline's width, which it hasn't.
+    assert!((line.graphic.width.unwrap() - 2.0 * 96.0 / 25.4).abs() < 1e-3, "{line:?}");
+    // The fixture's one other plain symbol is said; the arrow isn't counted with it.
+    assert!(report.notes.iter().any(|n| n.text.starts_with("an annotation's symbol of dashes, offsets, patterns")), "{:?}", report.notes);
+    // Said as an arrow alone (not also as a plain symbol): its heads left out, with its code.
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.text.contains("symbol with an arrow line, drawn as one plain line in its top layer's colour and width")
+                && n.loss == Some(rustgis_data::loss::LossCode::ApproximatedArrowLine)),
+        "{:?}",
+        report.notes
+    );
+    // A body wider than a graphic's line goes is cut to it when it becomes one, said.
+    let wide = text.replace(r#"<Option name="arrow_width" value="2"/>"#, r#"<Option name="arrow_width" value="25"/>"#);
+    let mut report = Report::default();
+    let project = read_project(&wide, "/p/qgs", &mut report).unwrap();
+    let layer = project.layers.iter().find(|l| l.kind == "annotation").unwrap();
+    let line = layer.annotations.iter().find(|a| a.graphic.outline == Some(Rgba::rgb(200, 100, 0))).unwrap();
+    assert!(crate::graphics::cut(&line.graphic), "{line:?}");
+    assert!(report.notes.iter().any(|n| n.kind == NoteKind::Approximated && n.text.contains("line larger")), "{:?}", report.notes);
+    // An arrow with an offset, which the graphic's line hasn't, is said by the same one note (the
+    // plain note stays the fixture's one other symbol's: the arrow isn't counted in it).
+    let offset = text
+        .replace(r#"<Option name="arrow_width" value="2"/>"#, r#"<Option name="arrow_width" value="2"/><Option name="offset" value="1"/>"#);
+    let mut report = Report::default();
+    read_project(&offset, "/p/qgs", &mut report).unwrap();
+    assert!(report.notes.iter().any(|n| n.text.starts_with("an annotation's symbol of dashes, offsets")), "{:?}", report.notes);
+    assert!(
+        report.notes.iter().any(|n| n.text.contains("without heads, outline, offset, dashes, markers or the layers under it")),
+        "{:?}",
+        report.notes
+    );
+}
+
 /// A point text without an alignment (a file from before QGIS wrote one) is left aligned, as
 /// QGIS reads it; a picture naming no file and a huge font are noted.
 #[test]
@@ -1927,6 +1981,271 @@ fn marker_and_hashed_lines_carry_over_as_strokes_of_marks() {
     assert_eq!(s.line_strokes.unwrap()[1].markers.unwrap().at, Placements::VERTICES);
     let said = |kind: NoteKind, part: &str| report.notes.iter().any(|n| n.kind == kind && n.text.contains(part));
     assert!(said(NoteKind::Approximated, "curve points") && said(NoteKind::Skipped, "\"somethingnew\""), "{:?}", report.notes);
+}
+
+/// A line style of one arrow line, its settings `arrow` (QGIS's `Option`s) and its fill symbol's
+/// layers `fill`, as QGIS 4.4.0 saves them.
+fn arrow_qml(line_alpha: &str, arrow: &str, fill: &str) -> String {
+    format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols>
+      <symbol type="line" name="0" alpha="{line_alpha}">
+        <layer class="ArrowLine" enabled="1" pass="0"><Option type="Map">{arrow}</Option>{fill}</layer>
+      </symbol></symbols></renderer-v2></qgis>"#
+    )
+}
+
+/// A simple fill of colour `color`, outlined in `outline` `width` mm wide (`style`), in a fill
+/// symbol of opacity `alpha`.
+fn arrow_fill(alpha: &str, color: &str, outline: &str, width: &str, style: &str) -> String {
+    format!(
+        r#"<symbol type="fill" name="@0@0" alpha="{alpha}"><layer class="SimpleFill" enabled="1" pass="0"><Option type="Map">
+          <Option name="color" type="QString" value="{color}"/><Option name="style" type="QString" value="solid"/>
+          <Option name="outline_color" type="QString" value="{outline}"/><Option name="outline_style" type="QString" value="{style}"/>
+          <Option name="outline_width" type="QString" value="{width}"/><Option name="outline_width_unit" type="QString" value="MM"/>
+        </Option></layer></symbol>"#
+    )
+}
+
+#[test]
+fn arrow_lines_carry_over_as_arrows() {
+    use crate::symbology::{ArrowHalf, ArrowHeads, LineArrow};
+    let mm = 96.0 / 25.4;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let read = |qml: &str| {
+        let mut report = Report::default();
+        let strokes = read_style(qml, "Flows", &mut report).unwrap().line_strokes.unwrap_or_default();
+        (strokes, report)
+    };
+    let said = |report: &Report, kind: NoteKind, part: &str| report.notes.iter().any(|n| n.kind == kind && n.text.contains(part));
+    // As QGIS 4.4.0 saves its case B with an offset: heads at both ends, the left half, straight,
+    // one arrow per part, every size in its own unit.
+    let settings = r#"<Option name="arrow_start_width" type="QString" value="1"/><Option name="arrow_start_width_unit" type="QString" value="MM"/>
+        <Option name="arrow_type" type="QString" value="1"/><Option name="arrow_width" type="QString" value="2"/>
+        <Option name="arrow_width_unit" type="QString" value="MM"/><Option name="head_length" type="QString" value="3"/>
+        <Option name="head_length_unit" type="QString" value="MM"/><Option name="head_thickness" type="QString" value="12"/>
+        <Option name="head_thickness_unit" type="QString" value="Point"/><Option name="head_type" type="QString" value="2"/>
+        <Option name="is_curved" type="QString" value="0"/><Option name="is_repeated" type="QString" value="0"/>
+        <Option name="offset" type="QString" value="-1.5"/><Option name="offset_unit" type="QString" value="MM"/>
+        <Option name="ring_filter" type="QString" value="0"/>"#;
+    let (strokes, report) =
+        read(&arrow_qml("1", settings, &arrow_fill("1", "21,101,192,255,rgb:0.08,0.4,0.75,1", "0,0,0,255", "0.2", "solid")));
+    assert_eq!(strokes.len(), 1, "{strokes:?}");
+    let (s, a) = (strokes[0], strokes[0].arrow.unwrap());
+    assert_eq!((a.heads, a.half, a.curved, a.per_segment), (ArrowHeads::Both, ArrowHalf::Left, false, false));
+    assert!(near(a.start_width, mm) && near(a.end_width, 2.0 * mm) && near(a.head_length, 3.0 * mm), "{a:?}");
+    // 12 points: QGIS's points are 1/72 inch.
+    assert!(near(a.head_thickness, 12.0 * 96.0 / 72.0), "{a:?}");
+    assert_eq!((s.color, a.outline), (Some(Rgba::rgb(21, 101, 192)), Some(Rgba::rgb(0, 0, 0))));
+    assert!(near(s.width.unwrap(), 0.2 * mm) && near(s.offset, -1.5 * mm), "{s:?}");
+    assert!(s.markers.is_none() && s.dash.is_none());
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+
+    // Settings QGIS leaves out take a new QGIS arrow's; the line's and its fill's opacity fade
+    // both colours; an outline that isn't drawn is none.
+    let (strokes, report) = read(&arrow_qml("0.5", "", &arrow_fill("0.5", "255,0,0,255", "0,0,255,255", "0.3", "no")));
+    let (s, a) = (strokes[0], strokes[0].arrow.unwrap());
+    assert_eq!(a, LineArrow::default());
+    assert_eq!((s.color, s.offset), (Some(Rgba::new(255, 0, 0, 64)), 0.0));
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    let (strokes, _) = read(&arrow_qml("0.5", "", &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid")));
+    assert_eq!(strokes[0].arrow.unwrap().outline, Some(Rgba::new(0, 0, 255, 128)));
+
+    // A hairline outline (no width) is a point wide; sizes past RustGIS's are its largest: said.
+    let big =
+        r#"<Option name="head_length" value="50"/><Option name="head_length_unit" value="MM"/><Option name="arrow_width" value="-1"/>"#;
+    let (strokes, report) = read(&arrow_qml("1", big, &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0", "solid")));
+    let (s, a) = (strokes[0], strokes[0].arrow.unwrap());
+    assert_eq!((s.width, a.outline), (Some(1.0), Some(Rgba::rgb(0, 0, 255))));
+    assert_eq!((a.head_length, a.end_width), (crate::symbology::MAX_ARROW_SIZE, 0.0));
+    assert!(said(&report, NoteKind::Approximated, "hairline outlines of arrow lines"), "{:?}", report.notes);
+    assert!(said(&report, NoteKind::Approximated, "arrow line widths and heads outside 0 to 100 points"), "{:?}", report.notes);
+    // Each with its loss code, so `--strict`, Python and MCP see it.
+    assert!(report.notes.iter().all(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedArrowLine)), "{:?}", report.notes);
+    // A negative length alone is said too, as is one too large to turn into points.
+    let odd = r#"<Option name="arrow_width" value="-1"/><Option name="head_length" value="1e308"/><Option name="head_type" value="7"/>"#;
+    let (strokes, report) = read(&arrow_qml("1", odd, &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid")));
+    let a = strokes[0].arrow.unwrap();
+    assert_eq!((a.end_width, a.head_length, a.heads), (0.0, crate::symbology::MAX_ARROW_SIZE, ArrowHeads::End));
+    assert!(said(&report, NoteKind::Approximated, "arrow line widths and heads outside 0 to 100 points"), "{:?}", report.notes);
+    assert!(said(&report, NoteKind::Approximated, "heads of a kind RustGIS doesn't read (7)"), "{:?}", report.notes);
+    // A long unread value is quoted in part.
+    let long = format!(r#"<Option name="arrow_type" value="{}"/>"#, "x".repeat(500));
+    let (_, report) = read(&arrow_qml("1", &long, &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid")));
+    assert!(said(&report, NoteKind::Approximated, &format!("({}…), drawn whole", "x".repeat(16))), "{:?}", report.notes);
+    // As are curve and repeat settings that don't read: taken as on, QGIS's default.
+    let (strokes, report) = read(&arrow_qml(
+        "1",
+        r#"<Option name="is_curved" value="abc"/><Option name="is_repeated" value="true"/>"#,
+        &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid"),
+    ));
+    let a = strokes[0].arrow.unwrap();
+    assert!(a.curved && a.per_segment, "{a:?}");
+    assert!(said(&report, NoteKind::Approximated, "curve or repeat settings RustGIS doesn't read (abc)"), "{:?}", report.notes);
+    assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+    // An outline wider, or an offset further, than any stroke goes is drawn at that limit, as it
+    // would read back from a saved project: said.
+    let far = r#"<Option name="offset" value="-80"/><Option name="offset_unit" value="MM"/>"#;
+    let (strokes, report) = read(&arrow_qml("1", far, &arrow_fill("1", "255,0,0,255", "0,0,255,255", "60", "solid")));
+    assert_eq!((strokes[0].width, strokes[0].offset), (Some(crate::symbology::MAX_STROKE_WIDTH), -crate::symbology::MAX_STROKE_OFFSET));
+    assert!(said(&report, NoteKind::Approximated, "outlines wider than 50 points, drawn 50 wide"), "{:?}", report.notes);
+    assert!(said(&report, NoteKind::Approximated, "offsets past 100 points, drawn 100 points to their side"), "{:?}", report.notes);
+    // An offset too large to turn into points is past the limit, not none; an outline width too
+    // large to turn isn't used (here, a hairline), said.
+    let huge = r#"<Option name="offset" value="-1e308"/><Option name="offset_unit" value="MM"/>"#;
+    let (strokes, report) = read(&arrow_qml("1", huge, &arrow_fill("1", "255,0,0,255", "0,0,255,255", "1e308", "solid")));
+    assert_eq!((strokes[0].width, strokes[0].offset), (Some(1.0), -crate::symbology::MAX_STROKE_OFFSET));
+    assert!(
+        said(&report, NoteKind::Approximated, "outline widths too large or not a number")
+            && said(&report, NoteKind::Approximated, "offsets past"),
+        "{:?}",
+        report.notes
+    );
+    // So is one too large for a float either way, one not a number (`NaN`, `abc`), a simple line's in the fill
+    // symbol, or a transparent layer's below a shown hairline (which stays a hairline).
+    let infinite = arrow_fill("1", "255,0,0,255", "0,0,255,255", "1e400", "solid");
+    let below = arrow_fill("1", "255,0,0,255", "0,0,255,255", "-1e400", "solid");
+    let nan = arrow_fill("1", "255,0,0,255", "0,0,255,255", "NaN", "solid");
+    let text = arrow_fill("1", "255,0,0,255", "0,0,255,255", "abc", "solid");
+    let line = arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid").replace(
+        "<layer class=\"SimpleFill\"",
+        "<layer class=\"SimpleLine\" enabled=\"1\"><Option type=\"Map\"><Option name=\"line_width\" value=\"1e308\"/></Option></layer><layer class=\"SimpleFill\"",
+    );
+    let hidden = arrow_fill("1", "255,0,0,255", "0,0,255,255", "0", "solid").replace(
+        "<layer class=\"SimpleFill\"",
+        "<layer class=\"SimpleFill\" enabled=\"1\"><Option type=\"Map\"><Option name=\"outline_color\" value=\"0,0,0,0\"/><Option name=\"outline_width\" value=\"1e308\"/></Option></layer><layer class=\"SimpleFill\"",
+    );
+    for fill in [&infinite, &below, &nan, &text, &line, &hidden] {
+        let (strokes, report) = read(&arrow_qml("1", "", fill));
+        assert!(strokes[0].width.is_some_and(|w| w < 1.2), "{strokes:?}");
+        assert!(said(&report, NoteKind::Approximated, "outline widths too large or not a number"), "{:?}", report.notes);
+    }
+    assert_eq!(read(&arrow_qml("1", "", &hidden)).0[0].width, Some(1.0));
+    // An offset that isn't a number is none, said.
+    let (strokes, report) =
+        read(&arrow_qml("1", r#"<Option name="offset" value="abc"/>"#, &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid")));
+    assert_eq!(strokes[0].offset, 0.0);
+    assert!(said(&report, NoteKind::Approximated, "offsets that don't read as a number"), "{:?}", report.notes);
+    // As is one too large for a float, which reads as infinite.
+    let past = r#"<Option name="offset" value="-1e400"/><Option name="head_length" value="1e400"/>"#;
+    let (strokes, report) = read(&arrow_qml("1", past, &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid")));
+    assert_eq!(
+        (strokes[0].offset, strokes[0].arrow.unwrap().head_length),
+        (-crate::symbology::MAX_STROKE_OFFSET, crate::symbology::MAX_ARROW_SIZE)
+    );
+    assert!(
+        said(&report, NoteKind::Approximated, "offsets past") && !said(&report, NoteKind::Approximated, "don't read"),
+        "{:?}",
+        report.notes
+    );
+    // A shown outline of no width is a hairline, whatever width a layer whose outline is off has.
+    let two = arrow_fill("1", "255,0,0,255", "0,0,255,255", "0", "solid").replace(
+        "<layer class=\"SimpleFill\"",
+        "<layer class=\"SimpleFill\" enabled=\"1\"><Option type=\"Map\"><Option name=\"outline_style\" value=\"no\"/><Option name=\"outline_width\" value=\"0.26\"/></Option></layer><layer class=\"SimpleFill\"",
+    );
+    let (strokes, report) = read(&arrow_qml("1", "", &two));
+    assert_eq!(strokes[0].width, Some(1.0));
+    assert!(said(&report, NoteKind::Approximated, "filled with a pattern or several layers"), "{:?}", report.notes);
+    assert!(
+        said(&report, NoteKind::Approximated, "hairline") && !said(&report, NoteKind::Approximated, "outlines wider"),
+        "{:?}",
+        report.notes
+    );
+    // Only the limit passed is said: the offset alone, the outline alone.
+    let (_, report) = read(&arrow_qml("1", far, &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid")));
+    assert!(!said(&report, NoteKind::Approximated, "outlines wider than"), "{:?}", report.notes);
+    assert!(said(&report, NoteKind::Approximated, "offsets past"), "{:?}", report.notes);
+    let (_, report) = read(&arrow_qml("1", "", &arrow_fill("1", "255,0,0,255", "0,0,255,255", "60", "solid")));
+    assert!(
+        said(&report, NoteKind::Approximated, "outlines wider than") && !said(&report, NoteKind::Approximated, "offsets past"),
+        "{:?}",
+        report.notes
+    );
+    // A length that isn't a number takes a new QGIS arrow's, said.
+    let (strokes, report) = read(&arrow_qml(
+        "1",
+        r#"<Option name="head_length" value="abc"/>"#,
+        &arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid"),
+    ));
+    assert_eq!(strokes[0].arrow.unwrap().head_length, LineArrow::default().head_length);
+    assert!(said(&report, NoteKind::Approximated, "don't read as a number"), "{:?}", report.notes);
+    assert!(!said(&report, NoteKind::Approximated, "widths and heads outside"), "{:?}", report.notes);
+
+    // An arrow line as a line pattern fill's line: a hatch as wide as its body, said.
+    let fill = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="fill" name="0" alpha="1">
+        <layer class="LinePatternFill" enabled="1"><Option type="Map"><Option name="distance" value="5"/></Option>
+          <symbol type="line" name="@0@0" alpha="1"><layer class="ArrowLine" enabled="1"><Option type="Map"><Option name="arrow_width" value="2"/></Option>{}</layer></symbol>
+        </layer></symbol></symbols></renderer-v2></qgis>"#,
+        arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "no")
+    );
+    let mut report = Report::default();
+    let fills = read_style(&fill, "Areas", &mut report).unwrap().fill_layers.unwrap_or_default();
+    let hatch = fills.iter().find_map(|f| match f.pattern {
+        crate::fills::FillPattern::Hatch { width, .. } => Some((f.color, width)),
+        _ => None,
+    });
+    let (color, width) = hatch.unwrap_or_else(|| panic!("{fills:?}"));
+    assert_eq!(color, Some(Rgba::rgb(255, 0, 0)));
+    assert!(near(width, 2.0 * mm), "{width}");
+    assert!(said(&report, NoteKind::Approximated, "arrow lines in line pattern fills"), "{:?}", report.notes);
+    assert!(said(&report, NoteKind::Approximated, "without heads or outline"), "{:?}", report.notes);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.text.contains("without heads") && n.loss == Some(rustgis_data::loss::LossCode::ApproximatedArrowLine)),
+        "{:?}",
+        report.notes
+    );
+    // A body wider than a hatch goes: the widest hatch, as the note says.
+    let wide = fill.replace(r#"<Option name="arrow_width" value="2"/>"#, r#"<Option name="arrow_width" value="25"/>"#);
+    let fills = read_style(&wide, "Areas", &mut Report::default()).unwrap().fill_layers.unwrap_or_default();
+    assert!(
+        fills.iter().any(|f| matches!(f.pattern, crate::fills::FillPattern::Hatch { width, .. } if width == crate::fills::MAX_HATCH_WIDTH)),
+        "{fills:?}"
+    );
+
+    // A pattern fill is filled in its colour; an arrow line without its fill symbol is left out.
+    let hatched = arrow_fill("1", "255,0,0,255", "0,0,255,255", "0.3", "solid")
+        .replace(r#"<Option name="style" type="QString" value="solid"/>"#, r#"<Option name="style" type="QString" value="b_diagonal"/>"#);
+    let (strokes, report) = read(&arrow_qml("1", "", &hatched));
+    assert!(strokes[0].arrow.is_some());
+    assert!(said(&report, NoteKind::Approximated, "arrow lines filled with a pattern"), "{:?}", report.notes);
+    let (strokes, report) = read(&arrow_qml("1", "", ""));
+    assert!(strokes.is_empty(), "{strokes:?}");
+    assert!(said(&report, NoteKind::Skipped, "arrow lines without their fill symbol"), "{:?}", report.notes);
+    assert!(report.notes.iter().all(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedArrowLine)), "{:?}", report.notes);
+}
+
+/// Symbols inside symbols, nested past any real file (arrow lines in line pattern fills, or fill
+/// symbols in line pattern fills), are read to a depth and left out past it, said, so the reading
+/// stays well within a thread's stack.
+#[test]
+fn symbols_nested_past_a_depth_are_left_out_not_overflowing() {
+    for (open, close) in [
+        (
+            r#"<layer class="LinePatternFill" enabled="1"><symbol type="line" name="l" alpha="1"><layer class="ArrowLine" enabled="1"><symbol type="fill" name="f" alpha="1">"#,
+            "</symbol></layer></symbol></layer>",
+        ),
+        (r#"<layer class="LinePatternFill" enabled="1"><symbol type="fill" name="f" alpha="1">"#, "</symbol></layer>"),
+    ] {
+        // Under the 256 elements a document may nest at all.
+        let deep = 200 / open.matches('<').count();
+        let qml = format!(
+            r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="fill" name="0" alpha="1">{}{}</symbol></symbols></renderer-v2></qgis>"#,
+            open.repeat(deep),
+            close.repeat(deep)
+        );
+        let mut report = Report::default();
+        let read = read_style(&qml, "Deep", &mut report);
+        assert!(read.is_ok(), "{:?}", read.err());
+        assert!(
+            report.notes.iter().any(|n| n.text.contains("symbols nested deeper than 64 elements")
+                && n.loss == Some(rustgis_data::loss::LossCode::DroppedSymbolLayers)),
+            "{:?}",
+            report.notes
+        );
+    }
 }
 
 #[test]
@@ -2924,6 +3243,62 @@ fn data_defined_symbol_settings_carry_over_as_expressions() {
     let s = read_style(&doubled, "roads", &mut report).unwrap();
     assert!(s.symbol_by.is_none_or(|b| b.stroke.is_none() && b.stroke_width.is_none()));
     assert!(report.notes.iter().any(|n| n.text.contains("line of several strokes")), "{:?}", report.notes);
+    // So is a lone arrow line's (its colour and outline are its fill symbol's), with its own code.
+    let arrow = line.replace(r#"<layer class="SimpleLine" enabled="1">"#, r#"<layer class="ArrowLine" enabled="1">"#).replace(
+        "</layer>\n        </symbol>",
+        &format!("{}</layer>\n        </symbol>", arrow_fill("1", "255,0,0,255", "0,0,0,255", "0.3", "solid")),
+    );
+    let mut report = Report::default();
+    let s = read_style(&arrow, "roads", &mut report).unwrap();
+    // Beside another stroke too: the colour may be the arrow's.
+    let beside = arrow.replace(
+        r#"<layer class="ArrowLine" enabled="1">"#,
+        r#"<layer class="SimpleLine" enabled="1"><Option type="Map"><Option name="line_color" value="0,0,255,255"/></Option></layer><layer class="ArrowLine" enabled="1">"#,
+    );
+    let mut two = Report::default();
+    let mixed = read_style(&beside, "roads", &mut two).unwrap();
+    assert!(mixed.line_strokes.is_some_and(|l| l.len() == 2 && l[1].arrow.is_some()));
+    assert!(
+        two.notes.iter().any(|n| n.text == "data-defined colours and widths of lines with arrow lines"
+            && n.loss == Some(rustgis_data::loss::LossCode::DroppedArrowLine)),
+        "{:?}",
+        two.notes
+    );
+    // QGIS 2's `dd_properties`, on an arrow line or on its fill symbol's layer: coded as an arrow's.
+    let legacy = r#"<dd_properties><Option type="Map"><Option name="active" value="true"/></Option></dd_properties>"#;
+    for qml in [
+        arrow_qml("1", "", &arrow_fill("1", "255,0,0,255", "0,0,0,255", "0.3", "solid"))
+            .replace("</Option><symbol", &format!("</Option>{legacy}<symbol")),
+        arrow_qml("1", "", &arrow_fill("1", "255,0,0,255", "0,0,0,255", "0.3", "solid"))
+            .replace("</Option></layer></symbol>", &format!("</Option>{legacy}</layer></symbol>")),
+    ] {
+        let mut old = Report::default();
+        read_style(&qml, "roads", &mut old).unwrap();
+        assert!(
+            old.notes.iter().any(|n| n.text.starts_with("data-defined settings of arrow lines")
+                && n.loss == Some(rustgis_data::loss::LossCode::DroppedArrowLine)),
+            "{qml}: {:?}",
+            old.notes
+        );
+        assert!(!old.notes.iter().any(|n| n.text.starts_with("data-defined symbol settings")), "{:?}", old.notes);
+    }
+    // (And its own settings by expression, such as its width: left out, coded as an arrow's.)
+    let widths = arrow.replace("outlineWidth", "arrowWidth");
+    let mut wide = Report::default();
+    read_style(&widths, "roads", &mut wide).unwrap();
+    assert!(
+        wide.notes.iter().any(|n| n.text.starts_with("data-defined settings of arrow lines")
+            && n.loss == Some(rustgis_data::loss::LossCode::DroppedArrowLine)),
+        "{:?}",
+        wide.notes
+    );
+    assert!(s.line_strokes.is_some_and(|l| l.len() == 1 && l[0].arrow.is_some()));
+    assert!(
+        report.notes.iter().any(|n| n.text == "data-defined colours and widths of lines with arrow lines"
+            && n.loss == Some(rustgis_data::loss::LossCode::DroppedArrowLine)),
+        "{:?}",
+        report.notes
+    );
     // Classes: one sized by expression, one not; left out (applied to every feature, they would
     // change the other's), said. A see-through symbol's expression colour is drawn opaque, said.
     let marker = |name: &str, props: &str| {

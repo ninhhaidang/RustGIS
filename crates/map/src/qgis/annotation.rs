@@ -14,11 +14,12 @@
 
 use roxmltree::Node;
 
-use super::{Report, child, color, labels, symbol};
+use super::{NoteKind, Report, child, color, labels, symbol};
 use crate::Rgba;
 use crate::graphics::{self, Graphic};
 use crate::layout::TextAlign;
 use rustgis_data::Geometry;
+use rustgis_data::loss::LossCode;
 use rustgis_geom::Coord;
 
 /// The most items read from one annotation layer.
@@ -111,6 +112,8 @@ struct Reading {
     plain_symbols: usize,
     /// Markers of other shapes than a circle.
     round_markers: usize,
+    /// Symbols with an arrow line, drawn as their top layers' lines.
+    arrows: usize,
     /// Text settings RustGIS's text graphics have no place for, by name.
     unread_text: Vec<&'static str>,
 }
@@ -119,6 +122,18 @@ impl Reading {
     fn notes(&self, layer: &str, report: &mut Report) {
         // One or `count` of them, each in its own words.
         let n = |count: usize, one: &str, many: &str| if count == 1 { one.to_string() } else { format!("{count} {many}") };
+        if self.arrows > 0 {
+            report.lost(
+                layer,
+                NoteKind::Approximated,
+                LossCode::ApproximatedArrowLine,
+                n(
+                    self.arrows,
+                    "an annotation's symbol with an arrow line, drawn as one plain line in its top layer's colour and width (an arrow as wide as its body), without heads, outline, offset, dashes, markers or the layers under it",
+                    "annotations' symbols with an arrow line, drawn as one plain line in their top layer's colour and width (an arrow as wide as its body), without heads, outline, offset, dashes, markers or the layers under it",
+                ),
+            );
+        }
         let mut skipped = |text: String| report.skipped(layer, text);
         if self.off > 0 {
             skipped(n(
@@ -323,7 +338,10 @@ fn item_graphics(item: Node, dir: &str, layer: &str, read: &mut Reading, report:
             let mut g = Graphic::new(shape, geometry);
             if let Some(c) = symbol_of(want, report) {
                 let s = c.symbol;
-                read.plain_symbols += usize::from(c.stacked() || c.fills.len() > 1);
+                // A symbol with an arrow line is said once, as one (its note covers the rest).
+                let arrow = c.strokes.iter().any(|s| s.arrow.is_some());
+                read.plain_symbols += usize::from(!arrow && (c.stacked() || c.fills.len() > 1));
+                read.arrows += usize::from(arrow);
                 read.round_markers += usize::from(kind == "marker" && s.marker != crate::Marker::Circle);
                 match kind {
                     "linestring" => {

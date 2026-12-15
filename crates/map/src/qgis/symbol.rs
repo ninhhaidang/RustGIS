@@ -10,9 +10,11 @@ use crate::Rgba;
 use crate::fills::{FillLayer, FillPattern, GradientPoint, GradientShape, Spread, Stop, Stops};
 use crate::symbol_by::SymbolBy;
 use crate::symbology::{
-    Dash, Glyph, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MAX_DASH_STEPS, MAX_PICTURES, MAX_PICTURES_BYTES, MAX_STROKES,
-    Marker, MarkerRotation, Picture, Placements, Symbol,
+    ArrowHalf, ArrowHeads, Dash, Glyph, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MAX_ARROW_SIZE, MAX_DASH_STEPS,
+    MAX_PICTURES, MAX_PICTURES_BYTES, MAX_STROKE_OFFSET, MAX_STROKE_WIDTH, MAX_STROKES, Marker, MarkerRotation, Picture, Placements,
+    Symbol,
 };
+use rustgis_data::loss::LossCode;
 
 /// A symbol layer's settings by name.
 type Props = Vec<(String, String)>;
@@ -51,9 +53,10 @@ pub struct Outline {
 
 impl Converted {
     /// Whether the strokes say more than the symbol's single line does: more than one, or one
-    /// shifted sideways, dashed or of markers.
+    /// shifted sideways, dashed, of markers or an arrow.
     pub fn stacked(&self) -> bool {
-        self.strokes.len() > 1 || self.strokes.iter().any(|s| s.offset != 0.0 || s.dash.is_some() || s.markers.is_some())
+        self.strokes.len() > 1
+            || self.strokes.iter().any(|s| s.offset != 0.0 || s.dash.is_some() || s.markers.is_some() || s.arrow.is_some())
     }
 }
 
@@ -106,6 +109,28 @@ pub(super) fn left_out<'a>(
     effects
 }
 
+/// The note of an arrow line's data-defined settings, or of its fill symbol's, RustGIS doesn't take.
+const ARROW_SETTINGS: &str = "data-defined settings of arrow lines (colours, widths, heads, offsets, kinds)";
+
+/// Whether `node` is an arrow line or inside one (its fill symbol and that symbol's layers).
+fn in_arrow(node: Node) -> bool {
+    node.ancestors().any(|a| a.has_tag_name("layer") && a.attribute("class") == Some("ArrowLine"))
+}
+
+/// A file's value as a note quotes it: its first 16 characters, so a long one neither fills the
+/// note nor keeps a note of its own for each.
+fn echoed(value: &str) -> String {
+    let mut shown: String = value.chars().take(16).collect();
+    if value.chars().nth(16).is_some() {
+        shown.push('…');
+    }
+    shown
+}
+
+/// The most elements a symbol may be nested in, in its file, to be read: a symbol of a project or
+/// layout sits about 10 deep, and each pattern fill or arrow line around it adds 2.
+pub(super) const MAX_SYMBOL_DEPTH: usize = 64;
+
 /// [`read`] for the symbol inside a pattern fill (its hatch lines, its markers): the shadows and
 /// glows of its layers' draw effects, which RustGIS draws only under a whole layer, are noted.
 fn read_inner(sym: Node, reference: Option<f64>, layer: &str, report: &mut Report) -> Converted {
@@ -127,6 +152,25 @@ pub(super) fn read(sym: Node, reference: Option<f64>, turned: bool, levels: bool
 /// [`read`], its draw effects' shadows and glows drawn (`drawn`) or left out: then how they would
 /// be drawn isn't said, only the effects RustGIS has none of.
 fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn: bool, layer: &str, report: &mut Report) -> Converted {
+    // Symbols inside symbols (pattern fills' and arrow lines' own) are read only so deep, well
+    // within a thread's stack (a document nests at most 256 elements). Said, and drawn as none.
+    if sym.ancestors().filter(|n| n.is_element()).count() > MAX_SYMBOL_DEPTH {
+        report.lost(
+            layer,
+            NoteKind::Skipped,
+            LossCode::DroppedSymbolLayers,
+            format!("symbols nested deeper than {MAX_SYMBOL_DEPTH} elements in their file"),
+        );
+        return Converted {
+            symbol: hidden(),
+            strokes: Vec::new(),
+            rotation: None,
+            by: SymbolBy::default(),
+            fills: Vec::new(),
+            outline_level: None,
+            effects: Vec::new(),
+        };
+    }
     // Noted once for the symbol, whichever of its opacities (its own, an image layer's, a marker
     // line's) is see-through.
     let seen = report.noted(layer, NoteKind::Approximated, SEE_THROUGH_IMAGES);
@@ -174,7 +218,11 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
         let active = active_properties(node);
         // A layout `active_properties` doesn't read (QGIS 2's `dd_properties`) is still noted.
         if active.is_empty() && data_defined_on(node) {
-            report.skipped(layer, "data-defined symbol settings (from fields or expressions)");
+            if in_arrow(node) {
+                report.lost(layer, NoteKind::Skipped, LossCode::DroppedArrowLine, ARROW_SETTINGS);
+            } else {
+                report.skipped(layer, "data-defined symbol settings (from fields or expressions)");
+            }
         }
         for (name, property) in active {
             match field_angle(property).filter(|_| is_marker && name == "angle") {
@@ -192,6 +240,9 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
                         report.approximated(layer, "data-defined settings of one symbol layer, applied to the whole symbol");
                     }
                 }
+                // An arrow line's own (its widths, heads, offset, kinds) or its fill symbol's: with
+                // the arrow's code.
+                None if in_arrow(node) => report.lost(layer, NoteKind::Skipped, LossCode::DroppedArrowLine, ARROW_SETTINGS),
                 None => report.skipped(layer, "data-defined symbol settings (from fields or expressions)"),
             }
         }
@@ -267,7 +318,13 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
     }
     // A line of stacked strokes draws each with its own colour and width.
     if sym.attribute("type") == Some("line") && out.stacked() && (by.stroke.is_some() || by.stroke_width.is_some()) {
-        report.skipped(layer, "data-defined colours and widths of a line of several strokes");
+        // (A lone arrow is stacked too, and its colour and outline are its fill symbol's: with an
+        // arrow among the strokes, the setting may be its own, so it is said with the arrow's code.)
+        if out.strokes.iter().any(|s| s.arrow.is_some()) {
+            report.lost(layer, NoteKind::Skipped, LossCode::DroppedArrowLine, "data-defined colours and widths of lines with arrow lines");
+        } else {
+            report.skipped(layer, "data-defined colours and widths of a line of several strokes");
+        }
         (by.stroke, by.stroke_width) = (None, None);
     }
     // Marks scale with the symbol's size, its largest layer's: the expression, taken from one
@@ -310,6 +367,9 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
         s.color = s.color.map(fade);
         if let Some(m) = &mut s.markers {
             m.outline = m.outline.map(fade);
+        }
+        if let Some(a) = &mut s.arrow {
+            a.outline = a.outline.map(fade);
         }
     }
     for f in &mut out.fills {
@@ -549,7 +609,19 @@ fn fill(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
                         if strokes.iter().any(|st| st.dash.is_some() || st.markers.is_some()) {
                             report.approximated(layer, "dashed and marker lines in line pattern fills, drawn solid");
                         }
-                        strokes.iter().map(|st| (st.color, st.width)).collect()
+                        if strokes.iter().any(|st| st.arrow.is_some()) {
+                            report.lost(
+                                layer,
+                                NoteKind::Approximated,
+                                LossCode::ApproximatedArrowLine,
+                                format!(
+                                    "arrow lines in line pattern fills, drawn as plain lines as wide as the arrow's body (at most {} points), without heads or outline",
+                                    crate::fills::MAX_HATCH_WIDTH
+                                ),
+                            );
+                        }
+                        // An arrow's hatch: its body, filled in its colour (its stroke's width is its outline's).
+                        strokes.iter().map(|st| (st.color, st.arrow.map(|a| a.start_width.max(a.end_width)).or(st.width))).collect()
                     }
                     _ => vec![(None, None)],
                 };
@@ -880,7 +952,7 @@ fn line(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
                 );
             }
             class @ ("MarkerLine" | "HashLine") => strokes.extend(along(*l, p, class == "HashLine", reference, levels, layer, report)),
-            "ArrowLine" => report.skipped(layer, "arrow lines"),
+            "ArrowLine" => strokes.extend(arrow_line(*l, p, reference, levels, layer, report)),
             other => report.skipped(layer, format!("{other} line symbol layers")),
         }
     }
@@ -898,11 +970,218 @@ fn line(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
     let symbol = match top {
         Some(s) => {
             let c = s.color.unwrap_or(Rgba::new(0, 0, 0, 0));
-            Symbol { fill: c, stroke: c, stroke_width: s.width.unwrap_or(1.0), size: 0.0, marker: Marker::Circle }
+            // An arrow's line is its body, filled in its colour (its stroke's width is its outline's).
+            // (A body past a line's widest is cut where the symbol is drawn as a line, and said.)
+            let width = s.arrow.map_or_else(|| s.width.unwrap_or(1.0), |a| a.start_width.max(a.end_width));
+            Symbol { fill: c, stroke: c, stroke_width: width, size: 0.0, marker: Marker::Circle }
         }
         None => hidden(),
     };
     Converted { symbol, strokes, rotation: None, by: SymbolBy::default(), fills: Vec::new(), outline_level: None, effects: Vec::new() }
+}
+
+/// An arrow line (its settings `p`) as a stroke drawing an arrow: filled in its fill symbol's
+/// colour, outlined in its outline's colour and width. `None` for one without its fill symbol.
+fn arrow_line(l: Node, p: &Props, reference: Option<f64>, levels: bool, layer: &str, report: &mut Report) -> Option<LineStroke> {
+    let Some(sym) = l.children().find(|c| c.has_tag_name("symbol")) else {
+        report.lost(layer, NoteKind::Skipped, LossCode::DroppedArrowLine, "arrow lines without their fill symbol");
+        return None;
+    };
+    // QGIS's new arrow: 1 mm wide, a 1.5 mm head.
+    let mm = |v: f32| v * 96.0 / 25.4;
+    let mut out_of_range = false;
+    let mut length = |k: &str, default: f32, report: &mut Report| {
+        // Turned into points here, not by `size`, which takes a negative length or one too large
+        // to turn as 0: such a one is the nearest RustGIS draws (said).
+        let Some(text) = prop(p, k) else { return default };
+        // (A number too large for a float, `1e400`, reads as infinite: past the largest.)
+        let Some(raw) = text.trim().parse::<f64>().ok().filter(|v| !v.is_nan()) else {
+            report.lost(
+                layer,
+                NoteKind::Approximated,
+                LossCode::ApproximatedArrowLine,
+                "arrow line widths and heads that don't read as a number, drawn as a new QGIS arrow's",
+            );
+            return default;
+        };
+        let unit = prop(p, &format!("{k}_unit")).or(prop(p, SYMBOL_UNIT));
+        let pt = super::in_points(raw, unit, reference, layer, report);
+        let max = f64::from(MAX_ARROW_SIZE);
+        out_of_range |= !(0.0..=max).contains(&pt);
+        if pt.is_nan() { 0.0 } else { pt.clamp(0.0, max) as f32 }
+    };
+    let start_width = length("arrow_start_width", mm(1.0), report);
+    let end_width = length("arrow_width", mm(1.0), report);
+    let head_length = length("head_length", mm(1.5), report);
+    let head_thickness = length("head_thickness", mm(1.5), report);
+    if out_of_range {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedArrowLine,
+            format!("arrow line widths and heads outside 0 to {MAX_ARROW_SIZE} points, drawn at the nearest"),
+        );
+    }
+    // On unless `0` or `false`, QGIS's default when left out; another value is noted.
+    let on = |k: &str, report: &mut Report| match prop(p, k).map(str::trim) {
+        None | Some("1" | "true") => true,
+        Some("0" | "false") => false,
+        Some(other) => {
+            report.lost(
+                layer,
+                NoteKind::Approximated,
+                LossCode::ApproximatedArrowLine,
+                format!("arrow lines' curve or repeat settings RustGIS doesn't read ({}), taken as on", echoed(other)),
+            );
+            true
+        }
+    };
+    let fill = convert(sym, reference, false, false, false, layer, report);
+    if !fill.effects.is_empty() {
+        super::effects::dropped(report, layer, "drop shadows and outer glows of an arrow line's fill");
+    }
+    if fill.by != SymbolBy::default() {
+        report.lost(
+            layer,
+            NoteKind::Skipped,
+            LossCode::DroppedArrowLine,
+            "data-defined colours and outline widths of an arrow line's fill",
+        );
+    }
+    // Several layers, or a pattern: the colour a legend shows for them, and one of their outlines
+    // (said, not matched to QGIS's drawing of each).
+    let layers = sym.children().filter(|c| c.has_tag_name("layer") && c.attribute("enabled") != Some("0")).count();
+    if !fill.fills.is_empty() || layers > 1 {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedArrowLine,
+            "arrow lines filled with a pattern or several layers, filled in one colour with one outline",
+        );
+    }
+    let s = fill.symbol;
+    // An outline width too large to turn into points (`1e308` mm, `-1e400`) or not a number (`NaN`, `abc`)
+    // isn't used: `fill` reads it as 0 (a hairline) or as QGIS's default. Said, not guessed at, for
+    // any layer of the fill symbol.
+    let unit = sym.attribute("outputUnit");
+    let unreadable =
+        sym.children().filter(|c| c.has_tag_name("layer") && c.attribute("enabled") != Some("0")).map(|c| settings(c, unit)).any(|p| {
+            [("outline_width", "outline_style"), ("line_width", "line_style")].iter().any(|(k, style)| {
+                prop(&p, style) != Some("no")
+                    && prop(&p, k).is_some_and(|v| match v.trim().parse::<f64>() {
+                        // (`abc`: QGIS's default, as `fill` reads it.)
+                        Err(_) => true,
+                        Ok(v) => {
+                            let unit = prop(&p, &format!("{k}_unit")).or(prop(&p, SYMBOL_UNIT));
+                            v != 0.0 && !super::in_points(v, unit, reference, layer, &mut Report::default()).is_finite()
+                        }
+                    })
+            })
+        });
+    if unreadable {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedArrowLine,
+            "arrow line outline widths too large or not a number, drawn as a hairline or QGIS's default width",
+        );
+    }
+    let (outline, width) = match (s.stroke.a() > 0, s.stroke_width > 0.0) {
+        (true, true) => (Some(s.stroke), s.stroke_width),
+        // QGIS's outline of no width is a hairline: one pixel at 96 dpi is a point.
+        (true, false) => {
+            report.lost(
+                layer,
+                NoteKind::Approximated,
+                LossCode::ApproximatedArrowLine,
+                "hairline outlines of arrow lines, drawn 1 point wide",
+            );
+            (Some(s.stroke), 1.0)
+        }
+        (false, _) => (None, 0.0),
+    };
+    let arrow = LineArrow {
+        start_width,
+        end_width,
+        head_length,
+        head_thickness,
+        heads: match prop(p, "head_type").map(str::trim) {
+            Some("1") => ArrowHeads::Start,
+            Some("2") => ArrowHeads::Both,
+            None | Some("0") => ArrowHeads::End,
+            Some(other) => {
+                report.lost(
+                    layer,
+                    NoteKind::Approximated,
+                    LossCode::ApproximatedArrowLine,
+                    format!("arrow lines' heads of a kind RustGIS doesn't read ({}), drawn at the end", echoed(other)),
+                );
+                ArrowHeads::End
+            }
+        },
+        half: match prop(p, "arrow_type").map(str::trim) {
+            Some("1") => ArrowHalf::Left,
+            Some("2") => ArrowHalf::Right,
+            None | Some("0") => ArrowHalf::Whole,
+            Some(other) => {
+                report.lost(
+                    layer,
+                    NoteKind::Approximated,
+                    LossCode::ApproximatedArrowLine,
+                    format!("arrow lines of a kind RustGIS doesn't read ({}), drawn whole", echoed(other)),
+                );
+                ArrowHalf::Whole
+            }
+        },
+        curved: on("is_curved", report),
+        per_segment: on("is_repeated", report),
+        outline,
+    };
+    let stroke = LineStroke {
+        color: Some(s.fill),
+        width: Some(width),
+        // Positive to the right of the line's direction, as a simple line's.
+        // (Turned here, not by `offset`, which takes one too large to turn as none: it goes past
+        // the furthest, which the clamp below says.)
+        offset: match prop(p, "offset").map(|v| v.trim().parse::<f64>().ok().filter(|v| !v.is_nan())) {
+            None => 0.0,
+            Some(None) => {
+                report.lost(
+                    layer,
+                    NoteKind::Approximated,
+                    LossCode::ApproximatedArrowLine,
+                    "arrow line offsets that don't read as a number, drawn on the line",
+                );
+                0.0
+            }
+            Some(Some(v)) => {
+                let pt = super::in_points(v, prop(p, "offset_unit").or(prop(p, SYMBOL_UNIT)), reference, layer, report);
+                if pt.is_nan() { 0.0 } else { pt.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32 }
+            }
+        },
+        level: pass_of(l, levels, layer, report),
+        arrow: Some(arrow),
+        ..LineStroke::default()
+    };
+    // Kept within what any stroke takes, so it reads back the same from a saved project (said).
+    let clamped = stroke.clamped();
+    if clamped.width != stroke.width {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedArrowLine,
+            format!("arrow lines' outlines wider than {MAX_STROKE_WIDTH} points, drawn {MAX_STROKE_WIDTH} wide"),
+        );
+    }
+    if clamped.offset != stroke.offset {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedArrowLine,
+            format!("arrow lines' offsets past {MAX_STROKE_OFFSET} points, drawn {MAX_STROKE_OFFSET} points to their side"),
+        );
+    }
+    Some(clamped)
 }
 
 /// A marker line (`hash` false) or hashed line as strokes of markers or hash marks along the line:

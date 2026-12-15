@@ -420,7 +420,12 @@ Each layer keeps its look:
   caps, joins, dashes and the symbol's opacity; a line's simple lines as stacked strokes, its
   rendering passes as their levels when the renderer draws in symbol levels; marker and hashed
   lines as strokes of markers or hash marks, at their places (intervals, vertices, the ends, the
-  middle), turned with the line, their markers' offsets and angles kept; font markers as
+  middle), turned with the line, their markers' offsets and angles kept; arrow lines as strokes
+  drawing an [arrow](cartography.md#symbology) of their widths, heads, half, curve and placement,
+  filled in their fill symbol's colour and outlined in its outline's (a fill of a pattern or of
+  several layers in its one colour, a hairline outline 1 point wide, noted with the loss codes
+  [`approximated.arrow-line`](loss-codes.md#approximated.arrow-line) and
+  [`dropped.arrow-line`](loss-codes.md#dropped.arrow-line)); font markers as
   characters of their font, on points and along lines; raster image and SVG markers as
   [image markers](cartography.md#symbology) of their PNG, JPEG or SVG (embedded in the file, or a
   file of their own, relative to the project's folder or, in a style, to the style's; an SVG in its
@@ -632,7 +637,7 @@ length or justified, values outside a graduated renderer's ranges in its first o
 such as `layerid` that RustGIS doesn't read, groups showing one layer at a time as ordinary groups,
 a group layer's opacity applied to each of its layers and its blending mode drawn as Normal, a
 relation on several pairs of fields related by the first, features shown over time from a start date
-alone, events lasting a fixed time shown at their date, a layer accumulating its features over time, features at the very end of a time step) and what was skipped (arrow lines, group layers' draw effects, other data-defined
+alone, events lasting a fixed time shown at their date, a layer accumulating its features over time, features at the very end of a time step) and what was skipped (group layers' draw effects, other data-defined
 settings, draw effects other than drop shadows and outer glows, label callouts, contours and other raster
 renderers RustGIS has no match for, PostGIS and SQL Server tables, WFS and other sources
 RustGIS doesn't read, virtual layers with other queries, histogram, stacked bar and text diagrams, joins, virtual fields, a layer's other styles,
