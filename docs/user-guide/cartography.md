@@ -1133,6 +1133,17 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   of two), which can be some way from where the label was drawn: its angle, curve, repeats and
   distance from the line are left out, and the conversion says how many, and how many of them
   belong to a class that repeats along lines (each becomes one point).
+  A label the map draws a line from back to its feature (one a callout moved, or one moved by hand
+  in a class with callouts; not one along a line, which becomes a point at its line's middle
+  vertex and gets none) keeps that line: the annotation gets two number fields,
+  `FROM_X` and `FROM_Y`, holding the feature's place in longitude and latitude as the map drew it,
+  and its classes draw the line from there to the text, with the length and style of the class's
+  callouts at the conversion. The fields exist only when the map draws such a line, and are empty
+  for the other labels. When you move an annotation point by hand, the line stays on the feature and
+  its text end follows the text, and turning **Callouts** off on the annotation hides the lines. The
+  conversion says how many labels keep their feature's place, and how many lines it couldn't keep
+  (a point with no longitude and latitude). A project with these lines requires the `label-callout-from`
+  capability: an older version refuses it instead of drawing the annotation without them.
 - **Label classes** label different features differently, such as large cities in larger text.
   Each class has a SQL clause choosing its features, and its own field, text symbol, placement
   and visibility range. Each class labels every feature its clause matches, the **Default**

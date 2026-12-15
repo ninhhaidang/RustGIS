@@ -3596,6 +3596,12 @@ pub struct LabelClass {
     /// none keeps every label in its spot. Labels along lines aren't moved.
     #[serde(default, deserialize_with = "de_callout", skip_serializing_if = "Option::is_none")]
     pub callout: Option<f32>,
+    /// Where a callout's line starts, per feature (#4558): the fields holding its longitude and
+    /// latitude (WGS 84, as a moved label's place is kept), as a converted annotation keeps its
+    /// feature's place (the label itself is on the annotation's point). A feature with either
+    /// empty starts it at its own point.
+    #[serde(default, deserialize_with = "de_callout_from", skip_serializing_if = "Option::is_none")]
+    pub callout_from: Option<[String; 2]>,
     /// The line layer a point's label is turned square to when placed
     /// [`Perpendicular`](LabelPlacement::Perpendicular) (#2263); none labels it as `Auto`.
     #[serde(default, deserialize_with = "de_square_to", skip_serializing_if = "Option::is_none")]
@@ -3705,6 +3711,13 @@ fn de_moved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MovedLabel>, D
 }
 
 impl LabelClass {
+    /// Whether this class has a callout line setting `ds` can't give: a field it starts at is
+    /// missing or isn't numeric. The map then draws its labels without a line, from their own point.
+    pub fn callout_line_unread(&self, ds: &Dataset) -> bool {
+        // With callouts off the class draws no line, so its line fields are not needed.
+        self.callout.is_some() && self.callout_from.as_ref().is_some_and(|f| !callout_fields_read(ds, f))
+    }
+
     /// Where feature `id`'s label was moved to by hand, if it was.
     pub fn moved_to(&self, id: u64) -> Option<[f64; 2]> {
         self.moved.binary_search_by_key(&id, |m| m.id).ok().and_then(|i| self.moved.get(i)).map(|m| m.at)
@@ -3745,6 +3758,12 @@ pub const DEFAULT_CALLOUT: f32 = 40.0;
 /// A callout's longest line as a class keeps it, within [`CALLOUT_REACH`]; none for no number.
 pub fn callout_reach(v: f64) -> Option<f32> {
     v.is_finite().then(|| v.clamp(*CALLOUT_REACH.start(), *CALLOUT_REACH.end()) as f32)
+}
+
+/// Reads two field names; anything else, or a blank name, is none.
+fn de_callout_from<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[String; 2]>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<[String; 2]>(v).ok().filter(|f| f.iter().all(|n| !n.trim().is_empty())))
 }
 
 /// Reads positive finite lengths within the supported range; damaged and disabled values stay off.
@@ -4483,6 +4502,7 @@ impl LabelClass {
             clearance: DEFAULT_LABEL_CLEARANCE,
             remove_duplicates: None,
             callout: None,
+            callout_from: None,
             square_to: None,
             guide: None,
             fit: LabelFit::Off,
@@ -4640,10 +4660,48 @@ impl Labeling {
         moved
     }
 
+    /// The classes whose callout line setting can't be read on `ds` (see
+    /// [`LabelClass::callout_line_unread`]), by name. Every route that changes a layer's fields or
+    /// brings labels from elsewhere asks this one place (#4558), then drops the setting
+    /// ([`Labeling::drop_callout_lines`]) where it can't come back or keeps it and says so where it can.
+    pub fn callout_lines_unread(&self, ds: &Dataset) -> Vec<String> {
+        self.in_order().filter(|c| c.callout_line_unread(ds)).map(|c| c.name.clone()).collect()
+    }
+
+    /// The note for a layer whose callout line settings `ds` can't give, kept and drawn without a
+    /// line until the fields return; none when every setting reads.
+    pub fn callout_lines_note(&self, ds: &Dataset) -> Option<rustgis_data::loss::Note> {
+        let n = self.callout_lines_unread(ds).len();
+        (n > 0).then(|| {
+            rustgis_data::loss::Note::loss(
+                rustgis_data::loss::LossCode::DroppedCalloutLine,
+                format!("{n} label class(es) have callout lines that start at fields the layer doesn't give now, so their labels are drawn without a line until the fields return"),
+            )
+        })
+    }
+
+    /// Takes the callout line setting off every class `unread` says of, returning their names: it is
+    /// saved data, so each one is said, whether or not the class draws lines at the moment.
+    pub fn drop_callout_lines(&mut self, unread: impl Fn(&[String; 2]) -> bool) -> Vec<String> {
+        let mut dropped = Vec::new();
+        for c in std::iter::once(&mut self.default).chain(self.classes.iter_mut()) {
+            if c.callout_from.as_ref().is_some_and(&unread) {
+                c.callout_from = None;
+                dropped.push(c.name.clone());
+            }
+        }
+        dropped
+    }
+
     /// Off, on the first text field that looks like a name, with only its Default class.
     pub fn default_for(ds: &Dataset) -> Labeling {
         Labeling { enabled: false, default: LabelClass::default_for(ds), classes: Vec::new(), obstacle_weight: 0 }
     }
+}
+
+/// Whether both of a callout line's fields are numeric fields of `ds`.
+pub fn callout_fields_read(ds: &Dataset, fields: &[String; 2]) -> bool {
+    fields.iter().all(|name| ds.field_index(name).and_then(|i| ds.fields.get(i)).is_some_and(|f| f.ty.is_numeric()))
 }
 
 /// Whether `c`'s text is an expression that reads on `ds`, so its field doesn't give its text.

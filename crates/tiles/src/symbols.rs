@@ -100,6 +100,9 @@ pub struct Collide {
     /// Locked after a callout moved it: how far (points) it stays moved from its place, its line
     /// drawn back to its feature.
     pub callout_offset: Option<[f32; 2]>,
+    /// Its feature's place was kept with it (a converted annotation, #4558): the label stays where
+    /// it is and its line is drawn from that place, however far, as for a label moved by hand.
+    pub callout_kept: bool,
     /// Moved by hand (the Move Label tool): placed where it was put, whatever is under it, and
     /// placed first, so the others keep off it.
     pub pinned: bool,
@@ -123,6 +126,7 @@ impl Default for Collide {
             callout_anchor: None,
             callout: None,
             callout_offset: None,
+            callout_kept: false,
             pinned: false,
             source: None,
         }

@@ -837,6 +837,9 @@ pub(super) struct LabelsPut {
     /// Classes whose field the layer doesn't have, labelling another of its fields instead: the
     /// class, the field it named and the field it labels (#4382).
     repointed: Vec<(String, String, String)>,
+    /// Classes whose callout lines started at fields the layer doesn't have: the setting is
+    /// dropped (#4558).
+    callout_lines: usize,
 }
 
 /// Gives `l` the labels `labels` (a style's, or a copied layer's), keeping its own saved moves, which name
@@ -850,7 +853,15 @@ pub(super) fn put_labels(l: &mut Layer, mut labels: rustgis_map::symbology::Labe
     // Compared with the layer as it stands, its moves still in it.
     let relock = !super::labels::lock_holds(l, &labels);
     l.labels = labels;
-    let mut put = LabelsPut { foreign, lost, relock, repointed: Vec::new() };
+    let mut put = LabelsPut { foreign, lost, relock, repointed: Vec::new(), callout_lines: 0 };
+    // Callout lines from fields the layer can't give come from another layer, so they can't come
+    // back: the setting goes whatever state the layer's labels are in (kept, it would name fields
+    // that aren't there), and is said, as saved data (#4558). Pasted symbology is
+    // dropped here too: the paste refuses a missing field only when the copied labels are on.
+    // (A layer whose fields come later, from its source, as when opening: nothing is dropped.)
+    if !l.fields_come_later() {
+        put.callout_lines = l.labels.drop_callout_lines(|f| !rustgis_map::symbology::callout_fields_read(&l.dataset, f)).len();
+    }
     if as_given {
         return put;
     }
@@ -873,6 +884,22 @@ pub(super) fn put_labels(l: &mut Layer, mut labels: rustgis_map::symbology::Labe
     put
 }
 
+/// `t` with its brackets turned into look-alikes: the redactor reads `<Null>` or `{"a":1}` as the
+/// start of a body and cuts a notice there (#4220).
+fn turned_brackets(t: &str) -> String {
+    t.chars()
+        .map(|c| match c {
+            '<' => '\u{2039}',
+            '>' => '\u{203a}',
+            '{' => '\u{ff5b}',
+            '}' => '\u{ff5d}',
+            '[' => '\u{ff3b}',
+            ']' => '\u{ff3d}',
+            c => c,
+        })
+        .collect()
+}
+
 /// The notice, coded [`LossCode::ChangedLabelField`](rustgis_data::loss::LossCode::ChangedLabelField),
 /// for label classes in `what` ("style Roads") on a field the layer doesn't have (or on none):
 /// each class, the field it named and the field it labels now (blank: none). Names are said with
@@ -881,25 +908,14 @@ pub(super) fn put_labels(l: &mut Layer, mut labels: rustgis_map::symbology::Labe
 /// characters (a class) or 100 (a field, longer than any a layer gets), and the rest counted, so
 /// the notice stays within what a notice keeps.
 pub(crate) fn label_field_notice(what: &str, repointed: &[(String, String, String)]) -> String {
-    let turned = |t: String| {
-        t.chars()
-            .map(|c| match c {
-                '<' => '\u{2039}',
-                '>' => '\u{203a}',
-                '{' => '\u{ff5b}',
-                '}' => '\u{ff5d}',
-                '[' => '\u{ff3b}',
-                ']' => '\u{ff3d}',
-                c => c,
-            })
-            .collect::<String>()
-    };
-    let safe = |t: &str| turned(crate::clip(t, 100));
+    let safe = |t: &str| turned_brackets(&crate::clip(t, 100));
     let field = |f: &str| if f.is_empty() { "no field".to_string() } else { format!("'{}'", safe(f)) };
     let mut classes: Vec<String> = repointed
         .iter()
         .take(CLASSES_SAID)
-        .map(|(class, named, now)| format!("{} labels {} in place of {}", turned(crate::clip(class, 180)), field(now), field(named)))
+        .map(|(class, named, now)| {
+            format!("{} labels {} in place of {}", turned_brackets(&crate::clip(class, 180)), field(now), field(named))
+        })
         .collect();
     let more = repointed.len().saturating_sub(CLASSES_SAID);
     if more > 0 {
@@ -910,6 +926,15 @@ pub(crate) fn label_field_notice(what: &str, repointed: &[(String, String, Strin
 
 /// The most label classes [`label_field_notice`] names.
 const CLASSES_SAID: usize = 4;
+
+/// Class names for a notice's argument: the first few, each clipped, and how many more.
+pub(crate) fn class_names_said(names: &[String]) -> String {
+    let mut said: Vec<String> = names.iter().take(CLASSES_SAID).map(|n| turned_brackets(&crate::clip(n, 100))).collect();
+    if names.len() > CLASSES_SAID {
+        said.push(format!("and {} more", names.len() - CLASSES_SAID));
+    }
+    said.join(", ")
+}
 
 impl LabelsPut {
     /// Put back on the layer they were copied from: the moves left out name its own features,
@@ -926,6 +951,7 @@ impl LabelsPut {
         self.lost = self.lost.saturating_add(other.lost);
         self.relock |= other.relock;
         self.repointed.extend(other.repointed);
+        self.callout_lines = self.callout_lines.saturating_add(other.callout_lines);
     }
 
     /// Says what couldn't be carried over, and frees the label lock if the moves no longer hold
@@ -946,6 +972,13 @@ impl LabelsPut {
         if !self.repointed.is_empty() {
             let text = label_field_notice(what, &self.repointed);
             s.notify_loss(rustgis_data::loss::LossCode::ChangedLabelField, text.into());
+        }
+        if self.callout_lines > 0 {
+            let text = crate::notice_text::NoticeText::format(
+                "{n} label class(es) in {what} had callout line settings that start at fields the layer doesn't give as numbers, so they are dropped",
+                [("n", self.callout_lines.to_string().into()), ("what", turned_brackets(&crate::clip(what, 100)).into())],
+            );
+            s.notify_loss(rustgis_data::loss::LossCode::DroppedCalloutLine, text);
         }
     }
 }

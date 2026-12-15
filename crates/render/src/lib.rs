@@ -2945,6 +2945,8 @@ fn draw_fields(layer: &rustgis_map::Layer) -> Option<Vec<usize>> {
     expressions.extend([by.size.as_deref(), by.fill.as_deref(), by.stroke.as_deref(), by.stroke_width.as_deref(), by.angle.as_deref()]);
     for class in layer.labels.in_order().filter(|_| layer.labels.enabled) {
         names.extend([Some(class.field.as_str()), class.guide.as_ref().and_then(|guide| guide.field.as_deref())]);
+        // The fields a callout's line starts at (#4558).
+        names.extend(class.callout_from.iter().flatten().map(|name| Some(name.as_str())));
         expressions.extend([
             class.where_.as_deref(),
             class.by.text.as_deref(),
@@ -8466,6 +8468,22 @@ fn render_frame_attempt(
             } else {
                 Vec::new()
             };
+            // Each class's two fields a callout's line starts at (#4558), looked up once.
+            let label_from: Vec<Option<[usize; 2]>> = if labels.enabled && !display.paused {
+                let field = |name: &String| ds_ptr.field_index(name);
+                // Only two numeric fields: the notices say a line is drawn only for those.
+                labels
+                    .in_order()
+                    .map(|c| {
+                        c.callout_from
+                            .as_ref()
+                            .filter(|f| rustgis_map::symbology::callout_fields_read(ds_ptr, f))
+                            .and_then(|[x, y]| Some([field(x)?, field(y)?]))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             // For each class: `None` when it labels nothing here, else its field (if it has one).
             let label_fields: Vec<Option<Option<usize>>> = if labels.enabled && !display.paused {
                 labels
@@ -8706,6 +8724,19 @@ fn render_frame_attempt(
                         // Its feature's place, for a callout's line back to it: off the screen too
                         // when the label was moved into view.
                         let mut anchor = point.or_else(|| moved.and_then(|_| ctx.screen(c)));
+                        // A converted annotation keeps its feature's place in two fields (in longitude
+                        // and latitude, as a moved label's place is): the line starts there (#4558).
+                        let from = label_from.get(ci).copied().flatten().filter(|_| class.callout.is_some()).and_then(|[fx, fy]| {
+                            let at = |i: usize| ds_ptr.value(row, i).as_f64();
+                            let c = Coord::new(at(fx)?, at(fy)?);
+                            // (A NaN or infinite value is no place; the flat branch checks it below.)
+                            if !(c.x.is_finite() && c.y.is_finite()) {
+                                return None;
+                            }
+                            let c = if globe.is_some() { Some(c) } else { flat.forward_checked(c) }?;
+                            ctx.screen(c)
+                        });
+                        anchor = from.or(anchor);
                         // (Along a line, the label is put on its stretch in view below.)
                         let (x, y) = point.unwrap_or_default();
                         let Some(fi) = label_fields.get(ci).copied().flatten() else { continue };
@@ -9225,6 +9256,7 @@ fn render_frame_attempt(
                             // isn't in view.
                             if let Some((fx, fy)) = first
                                 && !own_seen
+                                && from.is_none()
                             {
                                 anchor = Some((f64::from(fx), f64::from(fy)));
                             }
@@ -9530,6 +9562,7 @@ fn render_frame_attempt(
                                         },
                                         callout_anchor: anchor.map(|(ax, ay)| [ax as f32 - lx, ay as f32 - ly]),
                                         callout_offset: lock.as_ref().and_then(|k| k.get(&key)).and_then(|won| won.callout),
+                                        callout_kept: from.is_some(),
                                         pinned: moved.is_some(),
                                         source: fid.map(|id| (lid, id, ci as u32)),
                                         ..Default::default()
@@ -11798,6 +11831,14 @@ fn place_labels_with_previews(
                     show_text = true;
                     l.collide.callout = Some(relative(&l, line));
                 }
+            }
+            // Its feature's place kept with it and no callout moved it: its line from there.
+            if collide.callout_kept
+                && l.collide.callout.is_none()
+                && let Some(f) = feature.filter(|_| collide.callout_reach > 0.0)
+                && let Some(line) = callout_line(&text_edges(&l), f)
+            {
+                l.collide.callout = Some(relative(&l, line));
             }
             // Checked where it ends up, after a callout moved it: a duplicate takes no room and isn't
             // shown as unplaced, even when it was also short of room, as being a duplicate comes first.

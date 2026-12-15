@@ -212,6 +212,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (labels().any(|c| c.min_size.is_some()), "label-shrink"),
         // And overruns (#4442).
         (labels().any(|c| c.overrun.is_some()), "label-overrun"),
+        // And a callout line starting at fields (#4558).
+        (labels().any(|c| c.callout_from.is_some()), "label-callout-from"),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -3025,6 +3027,12 @@ fn overruns_labels(layer: &Layer) -> bool {
     layer.labels.in_order().any(|c| c.overrun.is_some())
 }
 
+/// Whether a layer's label classes start their callout lines at fields (#4558): an older reader would
+/// start them at the annotation's own point, and save the layer again without the setting.
+fn callouts_from_fields(layer: &Layer) -> bool {
+    layer.labels.in_order().any(|c| c.callout_from.is_some())
+}
+
 /// Whether a layer's label classes have a minimum size (#3898): an older reader would drop it, and
 /// place and save the labels at their size only.
 fn shrinks_labels(layer: &Layer) -> bool {
@@ -3187,6 +3195,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (stacks_labels(layer), "label-stack"),
         (shrinks_labels(layer), "label-shrink"),
         (overruns_labels(layer), "label-overrun"),
+        (callouts_from_fields(layer), "label-callout-from"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
         (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
@@ -3230,6 +3239,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut obstructing = false;
     let mut shrunk = false;
     let mut overrunning = false;
+    let mut callouts_from = false;
     let mut dbf_encoding = false;
     let mut lidar_crs = false;
     let mut parquet_columns = false;
@@ -3264,6 +3274,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         stacked |= map.layers.iter().any(stacks_labels);
         shrunk |= map.layers.iter().any(shrinks_labels);
         overrunning |= map.layers.iter().any(overruns_labels);
+        callouts_from |= map.layers.iter().any(callouts_from_fields);
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
         lidar_crs |= map.layers.iter().any(has_lidar_crs_override);
         parquet_columns |= map.layers.iter().any(has_parquet_columns);
@@ -3382,6 +3393,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (stacked, "label-stack"),
         (shrunk, "label-shrink"),
         (overrunning, "label-overrun"),
+        (callouts_from, "label-callout-from"),
         (crisp, "tile-resampling"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),

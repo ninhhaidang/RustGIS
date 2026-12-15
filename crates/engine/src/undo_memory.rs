@@ -91,6 +91,9 @@ fn labeling_buffers(labels: &rustgis_map::Labeling) -> usize {
         {
             add(block(text.capacity()));
         }
+        for name in class.callout_from.iter().flatten() {
+            add(block(name.capacity()));
+        }
         add(tree_bytes(&class.abbreviations));
         for (word, abbreviation) in &class.abbreviations {
             add(block(word.capacity()));
@@ -1173,6 +1176,7 @@ mod tests {
                         rustgis_map::label_by::LabelBy { text: Some(text()), size: Some(text()), color: Some(text()), angle: Some(text()) };
                     class.square_to = Some(rustgis_map::symbology::SquareTo { layer: text(), within: 1.0, side: Default::default() });
                     class.guide = Some(rustgis_map::symbology::LabelGuide { layer: text(), field: Some(text()) });
+                    class.callout_from = Some([text(), text()]);
                     class.abbreviations.insert(text(), text());
                     labels.classes.push(labels.default.clone());
                     let symbol = Symbol::default_for(GeometryType::Point, 0);
@@ -1217,7 +1221,7 @@ mod tests {
                         stroke_repairs: Default::default(),
                         levels_unread: 0,
                     });
-                    (if family == "graduated" { 32 } else { 38 }, 256 * size_of::<(f64, Rgba)>())
+                    (if family == "graduated" { 36 } else { 42 }, 256 * size_of::<(f64, Rgba)>())
                 }
             };
             let added = super::owned_buffer_bytes(&project) - before;

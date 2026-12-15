@@ -6,9 +6,9 @@ use super::*;
 use crate::project::{ModelStep, StyleItem, layer_file_bytes, map_file_bytes, model_capabilities};
 use rustgis_map::{LabelGuide, Layer};
 
-/// The label keys of #3589, the guide line of #3763 stacking (#3779), a minimum size (#3898) and an overrun (#4442): what a class is given and
+/// The label keys of #3589, the guide line of #3763 stacking (#3779), a minimum size (#3898) and an overrun (#4442) and a callout line from fields (#4558): what a class is given and
 /// the capability it needs.
-const LABEL_KEYS: [(&str, &str); 7] = [
+const LABEL_KEYS: [(&str, &str); 8] = [
     ("weight", "label-weight"),
     ("clearance", "label-clearance"),
     ("duplicates", "label-duplicates"),
@@ -16,6 +16,7 @@ const LABEL_KEYS: [(&str, &str); 7] = [
     ("stack", "label-stack"),
     ("min_size", "label-shrink"),
     ("overrun", "label-overrun"),
+    ("callout_from", "label-callout-from"),
 ];
 
 /// A point layer whose default label class has `key` set away from what an older reader keeps, or
@@ -30,6 +31,7 @@ fn layer(key: Option<&str>) -> Layer {
         Some("stack") => class.stack = true,
         Some("min_size") => class.min_size = Some(6.0),
         Some("overrun") => class.overrun = Some(30.0),
+        Some("callout_from") => class.callout_from = Some(["FROM_X".into(), "FROM_Y".into()]),
         Some("guide") => class.guide = Some(LabelGuide { layer: "Rivers".into(), field: None }),
         _ => {}
     }

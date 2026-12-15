@@ -139,6 +139,34 @@ fn a_service_refresh_says_which_label_classes_moved_off_a_dropped_field() {
     assert!(notes[0].ends_with("in place of 'dropped'"), "{notes:?}");
 }
 
+/// A service refresh that leaves a class's callout line fields without their columns keeps the
+/// setting (the columns may come back) and says its labels are drawn without a line; a class whose
+/// fields are still there says nothing (#4558).
+#[test]
+fn a_service_refresh_keeps_callout_lines_whose_fields_the_service_dropped_and_says_so() {
+    let server = super::ogc_server::Server::group_fixture();
+    let mut s = Session::new(crate::Project::default());
+    s.run("service.import", &json!({"url": server.root()})).unwrap();
+    let id = s.map().layer_by_name("Places").unwrap().id;
+    let line = |names: [&str; 2]| Some(names.map(String::from));
+    // (The fixture has no numeric field, so a refresh that keeps a readable setting can't be shown here.)
+    s.map_mut().layer_mut(id).unwrap().labels.enabled = true;
+    s.map_mut().layer_mut(id).unwrap().labels.default.callout = Some(60.0);
+    s.map_mut().layer_mut(id).unwrap().labels.default.callout_from = line(["dropped_x", "dropped_y"]);
+    let mark = s.notice_mark();
+    s.run("service.refresh", &json!({"layer": id})).unwrap();
+    let notes = coded(&s, mark, LossCode::DroppedCalloutLine);
+    assert_eq!(notes.len(), 1, "{:?}", said(&s, mark));
+    assert!(notes[0].starts_with("1 label class(es) in the refreshed service layers"), "{notes:?}");
+    assert!(notes[0].contains("drawn without a line until the fields return"), "{notes:?}");
+    assert!(s.map().layer(id).unwrap().labels.default.callout_from.is_some(), "kept: the fields may come back");
+    // Labels that are off draw nothing, so no line is lost and nothing is said.
+    s.map_mut().layer_mut(id).unwrap().labels.enabled = false;
+    let mark = s.notice_mark();
+    s.run("service.refresh", &json!({"layer": id})).unwrap();
+    assert!(coded(&s, mark, LossCode::DroppedCalloutLine).is_empty(), "{:?}", said(&s, mark));
+}
+
 /// Many classes on missing fields, with long names, are said in a notice of bounded size that the
 /// redactor keeps whole: the first five named, the rest counted. A class that named no field says
 /// so rather than quoting a blank name.

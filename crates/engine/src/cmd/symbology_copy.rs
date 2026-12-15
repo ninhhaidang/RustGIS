@@ -43,7 +43,7 @@ struct FeatureLook {
     geometry: GeometryType,
     /// Every field it names that the layer copied from has, with its type there: the renderer's,
     /// the size's, the chart's, the marker angle's, and with labels on each label class's text and
-    /// guide field, hidden classes too. A layer it is pasted on has each, of the same kind.
+    /// guide field and callout line fields, hidden classes too. A layer it is pasted on has each, of the same kind.
     fields: Vec<(String, FieldType)>,
     /// The where clauses and expressions of the label classes that read on the layer copied from.
     label_expressions: Vec<String>,
@@ -127,6 +127,10 @@ fn named_fields(l: &Layer, label_expressions: &[String]) -> Vec<(String, FieldTy
                 names.push(&c.field);
             }
             names.extend(c.guide.iter().filter_map(|g| g.field.as_deref()));
+            // (With callouts off a class draws no line, so it needs no line fields.)
+            if c.callout.is_some() {
+                names.extend(c.callout_from.iter().flatten().map(String::as_str));
+            }
         }
     }
     let mut fields: Vec<(String, FieldType)> = Vec::new();

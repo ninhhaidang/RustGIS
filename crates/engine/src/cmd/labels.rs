@@ -326,6 +326,8 @@ struct Built {
     flattened: usize,
     repeated: usize,
     not_placed: usize,
+    kept_callouts: usize,
+    lost_callouts: usize,
     astray: usize,
     unplaced: usize,
     unplaced_features: usize,
@@ -1468,6 +1470,22 @@ pub(crate) fn has_label_text(l: &rustgis_map::Layer, scale: f64) -> bool {
     })
 }
 
+/// What a label the map draws a callout line from keeps of it: the point its line starts at, and
+/// whether the line is lost because that point couldn't be given in longitude and latitude, which
+/// is counted and said (#4558). A label with no line, or not placed, loses nothing.
+fn kept_line(drawn: Option<&Site>) -> (Option<Coord>, bool) {
+    let from = drawn.and_then(|site| site.from);
+    (from, drawn.is_some() && from.is_none())
+}
+
+/// The notice for `n` callout lines of layer `name` that couldn't be kept.
+fn lost_lines_note(name: &str, n: usize) -> NoticeText {
+    NoticeText::format(
+        "{name}: {n} callout line(s) couldn't be kept (the feature's point couldn't be given in longitude and latitude), so those labels have no line",
+        [("name", name.to_string().into()), ("n", n.to_string().into())],
+    )
+}
+
 /// A label as the map placed it: its middle in longitude/latitude, its angle in degrees
 /// clockwise when it was turned, and the form it took to fit (#3779, #3898).
 struct Site {
@@ -1478,6 +1496,11 @@ struct Site {
     text: Option<String>,
     /// Its size, before its layer's reference scale, when smaller than its own.
     size: Option<f32>,
+    /// A callout moved it: the map draws its line back to the feature (#4558).
+    callout: bool,
+    /// Where that line starts, in longitude/latitude: the feature's place as the map drew it (its
+    /// projected label point, not the one worked out here), kept so a line drawn again starts there.
+    from: Option<Coord>,
 }
 
 /// Where the map, as it stands and in a view the size of the command's, puts each of layer `l`'s
@@ -1565,7 +1588,32 @@ fn placed_sites(
                 (drawn < full - 0.01).then_some(drawn)
             });
             let text = label.text.contains('\n').then(|| label.text.clone());
-            Some(((k.1, k.2), Site { at, angle: angle.map(|a| (a.to_degrees() + turn).rem_euclid(360.0)), text, size }))
+            // A label along a line is laid out its own way and gets no line from a point: the rows
+            // below give it none, so it doesn't call for the line fields either.
+            let along_line = label.collide.callout.is_some()
+                && mine.is_some_and(|&(_, row)| {
+                    l.labels.in_order().nth(k.2).is_some_and(|c| c.placement.along_line())
+                        && matches!(l.dataset.features.row(row).and_then(|f| f.geometry()), Some(Geometry::Line(_)))
+                });
+            let from = label.collide.callout.and(label.collide.callout_anchor).and_then(|[ax, ay]| {
+                let (x, y) = (f64::from(label.x + ax), f64::from(label.y + ay));
+                match &globe {
+                    Some(globe) => globe.inverse(x, y),
+                    None => map.to_lonlat(camera.to_map(x, y, width, height)),
+                }
+                .filter(|c| c.is_finite())
+            });
+            Some((
+                (k.1, k.2),
+                Site {
+                    at,
+                    angle: angle.map(|a| (a.to_degrees() + turn).rem_euclid(360.0)),
+                    text,
+                    size,
+                    callout: label.collide.callout.is_some() && !along_line,
+                    from,
+                },
+            ))
         })
         .collect())
 }
@@ -1687,6 +1735,13 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         || sites.iter().any(|((_, i), site)| site.angle.is_some() && along_only.get(*i) == Some(&false));
     // A label drawn smaller to fit keeps that size in SIZE too.
     let size_field = by_size || sites.values().any(|site| site.size.is_some());
+    // A label the map draws a line from back to its feature (its class has callouts: one a callout
+    // moved, or one moved by hand) keeps that point in FROM_X and FROM_Y, for its line (#4558).
+    let class_list: Vec<&rustgis_map::LabelClass> = l.labels.in_order().collect();
+    let by_callout = |i: usize| class_list.get(i).is_some_and(|c| c.visible && c.callout.is_some());
+    let callout_fields = sites.iter().any(|((_, i), site)| site.callout && by_callout(*i));
+    // Labels a callout moved that keep their feature's point.
+    let (mut kept_callouts, mut lost_callouts) = (0usize, 0usize);
     // Texts cut to their most characters, said once.
     let mut cut = 0usize;
     // Labels along lines made upright points on them (not those moved by hand), and of them those
@@ -1698,6 +1753,11 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         if on {
             out_fields.push(Field::new(name, kind));
         }
+    }
+    // After SIZE, COLOR and ANGLE: Dataset::push is positional, in the order the values are attached.
+    if callout_fields {
+        out_fields.push(Field::new("FROM_X", FieldType::Double));
+        out_fields.push(Field::new("FROM_Y", FieldType::Double));
     }
     let mut ds = Dataset::new(g.name.clone().unwrap_or_else(|| format!("{} Annotation", l.name)), GeometryType::Point, out_fields);
     // Made in the labelled layer's own coordinates when it holds them in a projected system, as
@@ -1835,6 +1895,16 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
                 };
                 attrs.push(number(angle));
             }
+            if callout_fields {
+                // The feature's own point, in longitude and latitude, for a label the map draws a line from.
+                let moved_by_callout = by_callout(i) && !along_line;
+                let drawn = site.filter(|site| moved_by_callout && site.callout);
+                let (from, lost) = kept_line(drawn);
+                kept_callouts += usize::from(from.is_some());
+                lost_callouts += usize::from(lost);
+                let [x, y] = from.map_or([Attr::Null, Attr::Null], |c| [Attr::Float(c.x), Attr::Float(c.y)]);
+                attrs.extend([x, y]);
+            }
             ds.push(Some(Geometry::Point(at)), attrs);
             let flat = moved_to.is_none() && along_line;
             flattened += usize::from(flat);
@@ -1873,6 +1943,9 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         // Not along a line any more, so its distance from one goes too (#1187).
         c.line_offset = 0.0;
         c.overrun = None;
+        // The line of a label a callout moved starts at its feature's point (#4558).
+        // Only a class that draws lines: one with callouts off has none to start.
+        c.callout_from = (callout_fields && c.callout.is_some()).then(|| ["FROM_X".to_owned(), "FROM_Y".to_owned()]);
         // The annotations' ids aren't the features': each moved label is already at its place.
         c.moved.clear();
         // Each class picks the points it labelled, Default too once there are others (#732):
@@ -1914,6 +1987,8 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         flattened,
         repeated,
         not_placed,
+        kept_callouts,
+        lost_callouts,
         astray: astray.get(),
         unplaced: unplaced.get(),
         unplaced_features,
@@ -1939,6 +2014,8 @@ fn land(s: &mut Session, id: u32, built: Built) -> CmdResult {
         flattened,
         repeated,
         not_placed,
+        kept_callouts,
+        lost_callouts,
         astray,
         unplaced,
         unplaced_features,
@@ -2011,6 +2088,13 @@ fn land(s: &mut Session, id: u32, built: Built) -> CmdResult {
             [("name", ds.name.clone().into()), ("n", not_placed.to_string().into())],
         )
     });
+    let callouts_kept_note = (kept_callouts > 0).then(|| {
+        NoticeText::format(
+            "{name}: {n} label(s) with a line to their feature keep their point for that line; a label whose text covers its point draws none",
+            [("name", ds.name.clone().into()), ("n", kept_callouts.to_string().into())],
+        )
+    });
+    let callouts_lost_note = (lost_callouts > 0).then(|| lost_lines_note(&ds.name, lost_callouts));
     if let Some(held) = held {
         s.notify(held, false);
     }
@@ -2048,6 +2132,12 @@ fn land(s: &mut Session, id: u32, built: Built) -> CmdResult {
     if let Some(note) = not_placed_note {
         s.notify_loss(rustgis_data::loss::LossCode::ChangedPosition, note);
     }
+    if let Some(note) = callouts_lost_note {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedCalloutLine, note);
+    }
+    if let Some(note) = callouts_kept_note {
+        s.notify_text(note, false);
+    }
     for note in [flattened_note, repeated_note].into_iter().flatten() {
         s.notify_text(note, false);
     }
@@ -2061,4 +2151,30 @@ fn land(s: &mut Session, id: u32, built: Built) -> CmdResult {
         unread.say(s);
     }
     Ok(json!({"layer": new_id, "annotations": n}))
+}
+
+#[cfg(test)]
+mod callout_line_tests {
+    use super::*;
+
+    fn site(callout: bool, from: Option<Coord>) -> Site {
+        Site { at: None, angle: None, text: None, size: None, callout, from }
+    }
+
+    /// A line whose start the map couldn't give in longitude and latitude (the inverse projection
+    /// failed or wasn't finite) is lost and counted; one that has it is kept; a label with no line
+    /// or not placed loses nothing (#4558).
+    #[test]
+    fn a_line_without_a_start_is_lost_and_one_with_it_is_kept() {
+        let start = Coord::new(1.5, -2.5);
+        assert_eq!(kept_line(Some(&site(true, Some(start)))), (Some(start), false));
+        assert_eq!(kept_line(Some(&site(true, None))), (None, true));
+        assert_eq!(kept_line(None), (None, false), "not placed: no line either side");
+    }
+
+    #[test]
+    fn the_lost_line_notice_names_the_layer_and_the_count() {
+        let said = lost_lines_note("Cities", 3).english();
+        assert!(said.starts_with("Cities: 3 callout line(s) couldn't be kept"), "{said}");
+    }
 }

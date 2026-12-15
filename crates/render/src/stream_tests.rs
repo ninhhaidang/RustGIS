@@ -2725,6 +2725,25 @@ fn shapefile_draw_fields_match_resident_pixels() {
     assert_eq!(rendered.pixmap.data(), expected.pixmap.data());
 }
 
+/// A streamed draw reads the fields a label class's callout line starts at (#4558).
+#[test]
+fn a_streamed_draw_reads_the_callout_line_fields() {
+    let ds = Dataset::new(
+        "lines",
+        GeometryType::Point,
+        vec![Field::new("spare", FieldType::Text), Field::new("FROM_X", FieldType::Double), Field::new("FROM_Y", FieldType::Double)],
+    );
+    let mut map = Map::new("lines");
+    map.basemap = rustgis_map::Basemap::Blank;
+    map.add_dataset(ds);
+    let layer = &mut map.layers[0];
+    layer.labels.enabled = true;
+    layer.labels.default.field = "spare".into();
+    assert_eq!(draw_fields(layer), Some(vec![0]));
+    layer.labels.default.callout_from = Some(["FROM_X".into(), "FROM_Y".into()]);
+    assert_eq!(draw_fields(layer), Some(vec![0, 1, 2]));
+}
+
 /// A broad interactive draw says when it samples, and a zoomed view within the same
 /// layer renders every match once the independent index count is below the cap.
 #[test]
