@@ -1318,6 +1318,16 @@ impl Layer {
         self.counted(None)
     }
 
+    /// The fields a whole read ([`Layer::load_all_counted`]) names and types now, from the
+    /// source's header alone, without reading its rows: a caller that keeps an earlier read
+    /// compares them, as the saved fields, and the filters that decide whether a text field is
+    /// read as dates, can change them. `None` for a layer not read in place, or a source that
+    /// gives no header.
+    pub fn whole_read_fields(&self) -> Result<Option<Vec<rustgis_data::Field>>, String> {
+        let Some(copy) = self.open_source()? else { return Ok(None) };
+        copy.info().map(|info| self.fields_from_source(&info.fields, info.format)).transpose()
+    }
+
     /// [`Layer::load_all_counted`] for a caller that can hold only `budget` bytes of features: a
     /// larger source is refused with `refusal` ([`rustgis_data::source::materialize_up_to`]).
     pub fn load_all_counted_up_to(&self, budget: u64, refusal: &str) -> Result<(Dataset, Unreadable), String> {

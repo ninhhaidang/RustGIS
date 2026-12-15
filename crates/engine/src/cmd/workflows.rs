@@ -1463,6 +1463,8 @@ pub(crate) fn ahead_on_copy(s: &Session, command: &'static str, p: &Value) -> su
     let (project, trusted) = (s.project.clone(), s.trusted_models.clone());
     let readers = s.undo_memory.readers();
     let retained = readers.retain(crate::undo_memory::allocations(&project));
+    // The copy takes and keeps the session's whole reads: a model's tools read a layer once.
+    let kept_read = s.kept_read.clone();
     // The copy follows the extensions turned on or off here (#1752).
     let extensions = s.extensions().clone();
     let (view_size, active_layer, opened, p) = (s.view_size, s.active_layer, s.opened, p.clone());
@@ -1493,6 +1495,7 @@ pub(crate) fn ahead_on_copy(s: &Session, command: &'static str, p: &Value) -> su
         // process holds (#2431): it neither measures nor adds them again.
         copy.undo_memory.memory = None;
         copy.undo_memory.use_readers(readers);
+        copy.kept_read = kept_read;
         copy.sync_policy_generation();
         copy.tools_ahead = Some(super::gp::Ahead::Recording(Vec::new()));
         copy.files_ahead = Some(super::gp::FilesAhead::Recording(Vec::new()));

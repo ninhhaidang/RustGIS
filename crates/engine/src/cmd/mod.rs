@@ -37,6 +37,7 @@ pub mod imagery;
 pub(crate) mod in_blocks;
 mod info_chart;
 pub mod items;
+pub(crate) mod kept_read;
 pub mod labels;
 pub mod layer;
 pub mod layer_copy;

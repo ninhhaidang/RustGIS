@@ -294,6 +294,13 @@ struct Accounting {
     rooms: u128,
 }
 
+/// What running jobs have reserved and not yet made (their planned output and [`Holding::reserve_room`]),
+/// which the system's free-memory reading may not show yet.
+pub fn reserved() -> u64 {
+    let total = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    u64::try_from(total.reserved.saturating_add(total.rooms)).unwrap_or(u64::MAX)
+}
+
 /// The memory the process holds now: what every live [`Holding`] says.
 pub fn held() -> u64 {
     let total = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
