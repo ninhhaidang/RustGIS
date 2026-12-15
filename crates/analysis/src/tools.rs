@@ -6391,7 +6391,12 @@ fn select_by_location_with_work_limit(inp: &dyn Inputs, p: &Json, limit: usize, 
     let mut messages = vec![format!("Selected {n} features in {}", ds.name)];
     let without = ds.features.rows().filter(|f| f.geometry().is_none()).count();
     if without > 0 {
-        messages.push(format!("{without} of {} features lack geometry, so they are not selected", ds.features.len()));
+        // With Add or Remove a feature keeps the selection it had: it is left as it was, not "not
+        // selected" (#4595).
+        let mode = s(p, "mode").trim();
+        let keeps = mode.eq_ignore_ascii_case("add") || mode.eq_ignore_ascii_case("remove");
+        let what = if keeps { "are left as they were" } else { "are not selected" };
+        messages.push(format!("{without} of {} features lack geometry, so they {what}", ds.features.len()));
     }
     if picked.len() < chosen.len() {
         messages.push(format!(
@@ -21292,6 +21297,27 @@ mod tests {
         match res.output {
             Output::Selection { rows, .. } => assert_eq!(rows, vec![0]),
             _ => panic!("expected selection"),
+        }
+    }
+
+    /// Features without geometry are "not selected" by New and Subset, and left as they were by Add and
+    /// Remove, which keep the selection they had (#4595).
+    #[test]
+    fn select_by_location_says_what_becomes_of_features_without_geometry_by_selection_type() {
+        let mut polys = Dataset::new("polys", GeometryType::Polygon, vec![]);
+        polys.push(Some(sq(0.0, 0.0, 2.0)), vec![]);
+        let mut pts = Dataset::new("pts", GeometryType::Point, vec![]);
+        pts.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), vec![]);
+        pts.push(None, vec![]);
+        let m = Map(HashMap::from([("polys".to_string(), polys), ("pts".to_string(), pts)]));
+        for (mode, said) in [
+            ("new", "1 of 2 features lack geometry, so they are not selected"),
+            ("subset", "1 of 2 features lack geometry, so they are not selected"),
+            ("add", "1 of 2 features lack geometry, so they are left as they were"),
+            ("Remove", "1 of 2 features lack geometry, so they are left as they were"),
+        ] {
+            let res = crate::run("selectByLocation", &m, &serde_json::json!({"input": "pts", "select": "polys", "mode": mode})).unwrap();
+            assert!(res.messages.iter().any(|t| t == said), "{mode}: {:?}", res.messages);
         }
     }
 

@@ -690,7 +690,8 @@ fn complete(
     {
         full_ids.insert(now, ids);
     }
-    fit_to_windows(s, &mut result, &full_ids);
+    let keeps = keeps_selection(&run.tool, &run.params);
+    fit_to_windows(s, &mut result, &full_ids, keeps);
     s.pending.push(crate::PendingRun {
         inputs: Vec::new(),
         id,
@@ -1320,12 +1321,18 @@ fn read_layers(s: &Session, spec: &rustgis_analysis::ToolSpec, resolved: &Value)
         .collect()
 }
 
+/// Whether a tool's selection leaves the selection a feature had when the tool doesn't reach it: Select
+/// By Location with the Add or Remove selection type (#4595).
+fn keeps_selection(tool: &str, params: &Value) -> bool {
+    tool == "selectByLocation" && matches!(super::select::mode(params), super::select::Mode::Add | super::select::Mode::Remove)
+}
+
 /// Fits a tool's result to the map: a selection made on the complete streamed source becomes
 /// rows of the current window, and a selection leaves out the features the map doesn't draw at its
 /// scale (the layer's definition query, time window and display filters; the Select tools read the
 /// whole layer). An update from a selection is still
 /// refused: it would replace the complete source with just those selected features.
-fn fit_to_windows(s: &Session, res: &mut Result<rustgis_analysis::ToolResult, String>, full_ids: &FullIds) {
+fn fit_to_windows(s: &Session, res: &mut Result<rustgis_analysis::ToolResult, String>, full_ids: &FullIds, keeps: bool) {
     if let Ok(r) = res
         && let Output::Selection { layer, rows } = &mut r.output
         && let Some(full) = full_ids.get(&layer.to_ascii_lowercase())
@@ -1337,7 +1344,9 @@ fn fit_to_windows(s: &Session, res: &mut Result<rustgis_analysis::ToolResult, St
         if gone > 0 {
             // Still streamed: outside the window. Loaded whole since: deleted meanwhile.
             let place = if l.is_streamed() { "are outside the part of it read for the view" } else { "were deleted while it ran" };
-            r.messages.push(format!("{gone} of the features selected in {layer} {place}, and aren't selected"));
+            // With Add or Remove they keep the selection they had, so they are left as they were (#4595).
+            let outcome = if keeps && l.is_streamed() { "so they are left as they were" } else { "and aren't selected" };
+            r.messages.push(format!("{gone} of the features selected in {layer} {place}, {outcome}"));
         }
     }
     if let Ok(r) = res
@@ -1349,8 +1358,10 @@ fn fit_to_windows(s: &Session, res: &mut Result<rustgis_analysis::ToolResult, St
         rows.retain(|row| drawn.get(*row).is_none_or(|d| *d));
         let hidden = before - rows.len();
         if hidden > 0 {
-            r.messages
-                .push(format!("{hidden} of the features selected in {layer} aren't drawn (its definition query, time window or display filters hide them), and aren't selected"));
+            let outcome = if keeps { "so they are left as they were" } else { "and aren't selected" };
+            r.messages.push(format!(
+                "{hidden} of the features selected in {layer} aren't drawn (its definition query, time window or display filters hide them), {outcome}"
+            ));
         }
     }
     if let Ok(r) = res
@@ -4327,7 +4338,8 @@ pub(crate) fn execute(
     };
     pin.current()?;
     continuation.check()?;
-    fit_to_windows(s, &mut res, &ids);
+    let keeps = keeps_selection(spec.id, params);
+    fit_to_windows(s, &mut res, &ids, keeps);
     let applied = apply_with(s, run_of(t0), kept(), res, millis, opts);
     #[cfg(not(target_arch = "wasm32"))]
     if let Ok((out, _)) = &applied
@@ -9392,6 +9404,20 @@ mod raster_input_tests {
             let out = s.run("gp.finish", &json!({"id": pending_id})).unwrap();
             assert_eq!(out, json!({"selected": 1}));
             assert_eq!(sel(&s, pts_id), vec![2]);
+        }
+
+        // A feature the definition query hides that the select layer reaches keeps its selection with
+        // Add and Remove: the notice says it is left as it was, not that it "isn't selected"; New and
+        // Subset do drop it (#4595).
+        s.run("layer.definitionQuery", &json!({"layer": "pts", "where": "id >= 2"})).unwrap();
+        for mode in ["add", "remove"] {
+            let (_, said) = run_loc(&mut s, json!({"input": "pts", "select": "west", "mode": mode}));
+            assert!(said.iter().any(|m| m.contains("aren't drawn") && m.ends_with("so they are left as they were")), "{mode}: {said:?}");
+            assert!(said.iter().all(|m| !m.contains("aren't selected")), "{mode}: {said:?}");
+        }
+        for mode in ["new", "subset"] {
+            let (_, said) = run_loc(&mut s, json!({"input": "pts", "select": "west", "mode": mode}));
+            assert!(said.iter().any(|m| m.contains("aren't drawn") && m.ends_with("and aren't selected")), "{mode}: {said:?}");
         }
     }
 }
