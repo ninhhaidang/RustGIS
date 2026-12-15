@@ -701,7 +701,7 @@ pub struct Project {
 
 /// The layers a project taking its system from the first layer added has looked at, by instance
 /// id: those looked at (each once, by the innermost step that added it), and rasters added whose
-/// pixels were still to come.
+/// pixels were still to come and that weren't drawn from a header that says their system.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FirstLayerSeen {
     pub(crate) considered: std::collections::HashSet<u64>,

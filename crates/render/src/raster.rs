@@ -400,8 +400,9 @@ pub(crate) fn draw_preview(
 ) -> Result<bool, String> {
     use rustgis_tiles::cog;
     // The full raster's rotation and a view-wide DRA stretch need the whole image's look: a turned
-    // layer is left out until its overview lands, and says so rather than drawing nothing.
-    if turned(style.rotation) {
+    // layer is left out until its overview lands, and says so rather than drawing nothing. The
+    // globe draws no raster turned (`draw`), so nothing is left out there.
+    if turned(style.rotation) && place_is_flat(&place) {
         return Err(if tiles_only {
             "its rotation can't be drawn from the file's tiles; use Reload Data to read its overview".into()
         } else {
@@ -2249,8 +2250,12 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn preview_pixels(path: &std::path::Path, grid: &Raster, style: &RasterStyle, view: &View, opacity: f32) -> Pixmap {
+        preview_pixels_at(path, grid, style, view, opacity, Place::Flat(&Flat::Mercator, "EPSG:3857"))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn preview_pixels_at(path: &std::path::Path, grid: &Raster, style: &RasterStyle, view: &View, opacity: f32, place: Place) -> Pixmap {
         let (w, h) = view.pixel_size();
-        let place = Place::Flat(&Flat::Mercator, "EPSG:3857");
         let deadline = web_time::Instant::now() + web_time::Duration::from_secs(8);
         loop {
             let generation = rustgis_tiles::cache::generation();
@@ -2312,6 +2317,30 @@ mod tests {
         for x in 14..18 {
             assert_eq!(scaled.pixel(x, 16).unwrap().alpha(), alpha, "opacity at the 2× tile boundary");
         }
+    }
+
+    /// The globe draws a raster without its rotation, so a turned one is drawn there from its
+    /// tiles as one that isn't turned, not left out until its overview lands.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn desktop_preview_on_the_globe_draws_a_turned_raster_as_the_globe_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turned.tif");
+        let raster = crate::testing::grid(Crs::LonLat, (-20.0, 20.0), 40.0 / 512.0, (512, 512), |x, y| x + y).unwrap();
+        rustgis_data::raster::cogwrite::write_file(&raster, 0, &path).unwrap();
+        let address = path.to_str().unwrap();
+        let info = rustgis_tiles::cog::info_blocking(address).unwrap();
+        let mut grid = rustgis_tiles::cog::raster::display_grid(address, &info, false).unwrap();
+        grid.bands[0].stats = raster.bands[0].stats.clone();
+        let camera = Camera::new(Coord::new(0.0, 0.0), 80_000.0);
+        let view = View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera, sky: false };
+        let globe = Globe::new(&view.camera, view.width, view.height);
+        let plain = RasterStyle::default_for(&raster);
+        let turned = RasterStyle { rotation: 30.0, ..plain.clone() };
+        let drawn = |style: &RasterStyle| preview_pixels_at(&path, &grid, style, &view, 1.0, Place::Globe(&globe));
+        let reference = drawn(&plain);
+        assert!(reference.pixel(32, 32).unwrap().alpha() > 0, "the reference draws the raster");
+        assert!(drawn(&turned).data() == reference.data(), "the rotation changed the globe's preview");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

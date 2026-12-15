@@ -1901,7 +1901,9 @@ immutable object address when the server cannot expose a validator.
 
 On the desktop, a large tiled GeoTIFF with usable overviews opens in place. The map draws tiles
 from the part in view while the overview loads in the background. Cancel in the status bar stops
-the overview read. The map can still draw source tiles within its cache budget.
+the overview read. The map can still draw source tiles within its cache budget. A raster turned
+meanwhile (`raster.rotation`) isn't drawn from its tiles on a flat map: the map leaves it out, says
+so, and draws it turned once the overview is ready (after Cancel, use **Reload Data**).
 
 In the desktop and phone apps, `layer.addData` can return before the overview is ready, with
 `"pending": true` and null `width` and `height`. This applies to every caller in those apps: the

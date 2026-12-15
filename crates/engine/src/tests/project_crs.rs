@@ -738,3 +738,104 @@ fn a_layer_made_from_another_the_project_system_cant_hold_stays_in_longitude_lat
     assert_eq!(s.map().layer_by_name("Pts").unwrap().dataset.coord_crs(), Crs::LonLat);
     assert!(!out.iter().any(|m| m.contains("kept in")), "{out:?}");
 }
+
+/// A raster of 2 × 2 pixels around Bern, in UTM zone 32 north.
+#[cfg(not(target_arch = "wasm32"))]
+fn utm_raster() -> rustgis_data::raster::Raster {
+    let transform =
+        rustgis_data::raster::GeoTransform { origin_x: 380_000.0, origin_y: 5_200_000.0, pixel_width: 10.0, pixel_height: -10.0 };
+    let gray = rustgis_data::raster::ColorHint::Gray;
+    rustgis_data::raster::Raster::new("scene", 2, 2, vec![vec![1.0, 2.0, 3.0, 4.0]], transform, Crs::Epsg(32632), None, gray, "Float32")
+        .unwrap()
+}
+
+/// Adds the raster whose header gave `grid` as Add Data does on the desktop: drawn from its tiles
+/// while its overview reads. Gives what lands the overview.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_preview(s: &mut Session, grid: rustgis_data::raster::Raster) -> rustgis_map::raster::OverviewRead {
+    let spec = *s.registry.get("layer.addData").unwrap();
+    let watch = crate::cmd::project::first_layer_watch(s, &spec);
+    let mut finish = None;
+    let layer = rustgis_map::RasterLayer::opening_tiled("/nowhere/scene.tif".into(), grid, false, |done| finish = Some(done));
+    s.map_mut().add_raster("scene", layer);
+    if let Some(watch) = watch {
+        crate::cmd::project::take_first_layer_system(s, &watch);
+    }
+    finish.unwrap()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_raster_drawn_from_its_header_gives_its_system_before_the_layer_added_next() {
+    let (dir, path) = lv95_file("preview");
+    let mut s = Session::new(Project::default());
+    s.run("project.coordinateSystem", &json!({"fromFirstLayer": true})).unwrap();
+    let mark = s.notice_mark();
+    let finish = add_preview(&mut s, utm_raster());
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    assert!(s.map().layer_by_name("scene").unwrap().raster.as_ref().unwrap().is_reading());
+    assert_eq!(s.project.coordinate_system, Some(Crs::Epsg(32632)));
+    // Its pixels landing change nothing, and it was said once, as it was added.
+    finish(Ok((utm_raster(), false)));
+    s.notice_landed_rasters();
+    s.run("project.rename", &json!({"name": "Later"})).unwrap();
+    assert_eq!(s.project.coordinate_system, Some(Crs::Epsg(32632)));
+    let said: Vec<_> =
+        s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.starts_with("The project's coordinate system")).collect();
+    assert_eq!(
+        said,
+        ["The project's coordinate system is now EPSG:32632, from layer 'scene': new maps are drawn in it and new layers held in it"]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_raster_whose_header_says_no_system_waits_for_its_pixels() {
+    let assumed = {
+        let mut r = utm_raster();
+        (r.crs, r.crs_assumed) = (Crs::LonLat, true);
+        r
+    };
+    let unplaced = {
+        let mut r = utm_raster();
+        r.georeferenced = false;
+        r
+    };
+    for (case, grid) in [("assumed", assumed), ("unplaced", unplaced)] {
+        let mut s = Session::new(Project::default());
+        s.run("project.coordinateSystem", &json!({"fromFirstLayer": true})).unwrap();
+        let finish = add_preview(&mut s, grid);
+        s.run("project.rename", &json!({"name": "Waiting"})).unwrap();
+        assert_eq!(s.project.coordinate_system, None, "{case}");
+        finish(Ok((utm_raster(), false)));
+        s.notice_landed_rasters();
+        s.run("project.rename", &json!({"name": "Landed"})).unwrap();
+        assert_eq!(s.project.coordinate_system, Some(Crs::Epsg(32632)), "{case}");
+    }
+}
+
+/// `raster.rotation` while the overview is read: the map leaves the layer out and says why, as it
+/// does any turned layer drawn from its tiles, and the angle is there once the pixels land.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_rotation_set_on_a_raster_drawn_from_its_header_is_kept_when_its_pixels_land() {
+    let mut s = Session::new(Project::default());
+    let finish = add_preview(&mut s, utm_raster());
+    assert_eq!(s.run("raster.rotation", &json!({"layer": "scene", "angle": 30})).unwrap(), json!({"angle": 30.0}));
+    let view = crate::render::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera: s.map().camera, sky: false };
+    let frame = crate::render::render(s.map_mut(), &view).unwrap();
+    assert_eq!(frame.tile_errors, ["scene: its rotation is drawn once its overview has been read"]);
+    finish(Ok((utm_raster(), false)));
+    s.notice_landed_rasters();
+    let rotation = |s: &Session| {
+        let raster = s.map().layer_by_name("scene").unwrap().raster.as_ref().unwrap();
+        assert!(raster.data.is_some());
+        raster.style.rotation
+    };
+    assert_eq!(rotation(&s), 30.0);
+    // Undo gives the layer back as it was before the rotation; its pixels have landed for it too.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.notice_landed_rasters();
+    assert_eq!(rotation(&s), 0.0);
+}

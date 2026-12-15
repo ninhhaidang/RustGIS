@@ -1072,10 +1072,11 @@ takes it back with the layer. A tool's output gives none. A feature layer in WGS
 whether its file names it or names no system and it is taken for longitude/latitude, so a later
 layer in a projected system gives its own; nor does a raster read as WGS 84 because its coordinates
 look like degrees. A raster that names WGS 84 or another system in degrees gives that, and new maps
-then stay in Web Mercator. A raster read in place gives its system once its pixels have arrived, at the next
-change to the project. The setting and the option are saved with the project;
-an older RustGIS refuses a project that has them (it needs `project-crs`) rather than saving it
-again without them.
+then stay in Web Mercator. A large GeoTIFF file the app draws while its overview loads gives the
+system its header names as it is added; another raster read in place gives its system once its
+pixels have arrived, at the next change to the project. The setting and the option are saved with
+the project; an older RustGIS refuses a project that has them (it needs `project-crs`) rather than
+saving it again without them.
 
 In the **Coordinate Systems** window, **Use the project's** and **Use the first layer's** pick the
 project's system or that of the map's first layer with one, and Apply draws the map in it.

@@ -463,11 +463,13 @@ impl RasterLayer {
         if !self.restyle {
             return self.style.clone();
         }
+        // Set on the layer, not found from its pixels, so it is the stand-in's too.
+        let rotation = self.style.rotation;
         if let Some(style) = self.look.as_ref().and_then(|look| RasterStyle::for_look(grid, look)) {
-            return style;
+            return RasterStyle { rotation, ..style };
         }
         let defaults = self.pending_defaults();
-        let mut style = RasterStyle::default_with(grid, &defaults);
+        let mut style = RasterStyle { rotation, ..RasterStyle::default_with(grid, &defaults) };
         default_rgb_style(&mut style, grid, defaults.stretch, defaults.resampling);
         style
     }
@@ -1326,6 +1328,7 @@ impl RasterLayer {
                     self.look_lost = RasterStyle::look_lost(&raster, look);
                 }
                 if std::mem::take(&mut self.restyle) {
+                    let rotation = self.style.rotation;
                     let look = look.and_then(|look| RasterStyle::for_look(&raster, &look));
                     match look {
                         Some(style) => self.set_explicit_style(style),
@@ -1335,6 +1338,9 @@ impl RasterLayer {
                             self.apply_default_rgb(&raster, defaults.stretch, defaults.resampling);
                         }
                     }
+                    // The look is the file's or its address's; the rotation was set while they were
+                    // read (`raster.rotation`), and stays.
+                    self.style.rotation = rotation;
                 } else {
                     self.repair_style(&raster);
                 }
@@ -5133,6 +5139,35 @@ mod tests {
         layer.style.mask = RasterMask { values: vec![3.0], min: Some(0.0), max: Some(8.0), inside: false };
         layer.style.curve.all = vec![[0, 0], [128, 64], [255, 255]];
         layer
+    }
+
+    /// A rotation doesn't depend on the pixels, so one set while the overview is read is in the
+    /// preview's style and kept as the pixels land: in the file's own look or its address's, after
+    /// a read that failed, and in a project saved meanwhile. The rest of the style is the look the
+    /// pixels give.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_rotation_set_while_the_overview_reads_is_kept_as_it_lands() {
+        let ranged = AddressLook { bands: Vec::new(), range: Some((1.0, 5.0)) };
+        for look in [None, Some(ranged)] {
+            let mut finish = None;
+            let mut layer = RasterLayer::opening_tiled("dem.tif".into(), dem(), false, |done| finish = Some(done));
+            layer.look = look;
+            let mut plain = layer.clone();
+            layer.style.rotation = 30.0;
+            assert_eq!(layer.preview_style(&dem()), RasterStyle { rotation: 30.0, ..plain.preview_style(&dem()) });
+            // Saved before the pixels landed, read again by the project opened.
+            let mut reopened: RasterLayer = serde_json::from_str(&serde_json::to_string(&layer).unwrap()).unwrap();
+            reopened.land(Err("no answer".into()));
+            assert_eq!(reopened.style.rotation, 30.0);
+            reopened.land(Ok(Arc::new(dem())));
+            finish.unwrap()(Ok((dem(), false)));
+            assert!(!layer.poll_reload() && !plain.poll_reload());
+            assert_eq!(plain.style.rotation, 0.0);
+            let turned = RasterStyle { rotation: 30.0, ..plain.style.clone() };
+            assert_eq!(layer.style, turned);
+            assert_eq!(reopened.style, turned);
+        }
     }
 
     #[test]

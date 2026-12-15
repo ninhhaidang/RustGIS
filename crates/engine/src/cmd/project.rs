@@ -1437,9 +1437,10 @@ const ADDS_DATA: &[&str] = &["map.import", "layer.paste", "offline.open"];
 /// `None`, and nothing is looked at. A tool's output isn't a layer added: a raster made from one
 /// whose system was assumed would name WGS 84 as if it had been given. Undo and Redo change
 /// nothing (they are views of history), and a project opened or started brings its own setting.
-/// A raster added with its pixels still to come (read in place, or from a server) says no system
-/// until they land: [`take_first_layer_system`] keeps it waiting, and any later step that changes
-/// the project, not only one adding data, looks at those waiting.
+/// A raster added with its pixels still to come (read in place, or from a server) gives none until
+/// they land, unless it is drawn meanwhile from a header that says its system (a large GeoTIFF
+/// file's): [`take_first_layer_system`] keeps it waiting, and any later step that changes the
+/// project, not only one adding data, looks at those waiting.
 ///
 /// [`Project::crs_from_first_layer`]: crate::project::Project::crs_from_first_layer
 pub(crate) fn first_layer_watch(s: &Session, spec: &crate::CommandSpec) -> Option<FirstLayerWatch> {
@@ -1480,7 +1481,8 @@ pub fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs>
 /// After a step: the project takes the coordinate system of the first layer it added that has
 /// one, in the maps' order, and says so ([`first_layer_watch`]). Each layer is looked at once, by
 /// the innermost step that added it, so a step around it (a script and its lines) doesn't take it
-/// again; rasters whose pixels are still to come wait. What was looked at is kept with the project
+/// again; a raster whose pixels are still to come waits for them, unless the header it is drawn
+/// from already says its system. What was looked at is kept with the project
 /// ([`crate::project::FirstLayerSeen`]), so Undo and a rolled-back command restore it.
 pub(crate) fn take_first_layer_system(s: &mut Session, FirstLayerWatch { opened, before, adds_data }: &FirstLayerWatch) {
     if s.opened != *opened || !s.project.crs_from_first_layer || s.project.coordinate_system.is_some() {
@@ -1494,13 +1496,14 @@ pub(crate) fn take_first_layer_system(s: &mut Session, FirstLayerWatch { opened,
         if !candidate || p.first_layer.considered.contains(&id) {
             continue;
         }
-        if l.raster.as_ref().is_some_and(|r| r.data.is_none()) {
+        let system = layer_system(l);
+        if system.is_none() && l.raster.as_ref().is_some_and(|r| r.data.is_none()) {
             waiting.push(id);
             continue;
         }
         p.first_layer.considered.insert(id);
         if found.is_none() {
-            found = layer_system(l).map(|crs| (crs, l.name.clone()));
+            found = system.map(|crs| (crs, l.name.clone()));
         }
     }
     // Waiting: those still to come, and only layers still in the project (Undo restores the list
