@@ -19,9 +19,12 @@ pub const MAX_IMAGE: usize = 22 << 20;
 pub const WIDTH: f64 = 254.0;
 pub const HEIGHT: f64 = 142.875;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Presentation {
+    /// Process-local identity, kept by undo snapshots but never stored in a project.
+    #[serde(skip)]
+    instance: Instance,
     pub name: String,
     /// Page size in millimetres.
     pub width: f64,
@@ -29,13 +32,46 @@ pub struct Presentation {
     pub pages: Vec<Page>,
 }
 
+/// Identifies a live presentation, whatever its name or place among the project's presentations.
+/// Not part of the presentation's value: ones that differ only by it are equal.
+#[derive(Clone, Copy, Debug)]
+struct Instance(u64);
+
+impl Default for Instance {
+    fn default() -> Self {
+        Instance(crate::next_layer_instance())
+    }
+}
+
+impl PartialEq for Instance {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl PartialEq for Presentation {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.width == other.width && self.height == other.height && self.pages == other.pages
+    }
+}
+
 impl Default for Presentation {
     fn default() -> Self {
-        Presentation { name: "Presentation".into(), width: WIDTH, height: HEIGHT, pages: Vec::new() }
+        Presentation { instance: Instance::default(), name: "Presentation".into(), width: WIDTH, height: HEIGHT, pages: Vec::new() }
     }
 }
 
 impl Presentation {
+    /// Identifies this live presentation, whatever its name or place among the project's presentations.
+    pub fn instance_id(&self) -> u64 {
+        self.instance.0
+    }
+
+    /// Starts a distinct live presentation after copying one. Undo snapshots keep the original identity.
+    pub fn renew_instance_id(&mut self) {
+        self.instance = Instance::default();
+    }
+
     /// Bounds a presentation read from a file, returning counts of discarded content.
     pub fn clamp(&mut self) -> crate::content::ContentRepairs {
         let mut repairs = crate::content::ContentRepairs::default();

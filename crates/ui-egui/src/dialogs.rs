@@ -107,6 +107,15 @@ pub struct Dialogs {
     pub mode: &'static str,
     /// Export Features' GeoPackage destination: one of [`GPKG_MODES`]' codes (empty: a new file).
     pub gpkg_mode: &'static str,
+    /// Export Orbit's file picker is open: the button stays disabled until it answers.
+    pub orbit_picking: bool,
+    /// The request id owning `orbit_picking`, so a stale answer cannot clear a newer picker.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "the browser has no system file picker"))]
+    pub(crate) orbit_request: Option<u64>,
+    /// Export Features' or Export Table's file picker is open: the button waits for it.
+    pub export_picking: bool,
+    /// The request id owning `export_picking`, so a stale answer cannot clear a newer picker.
+    pub(crate) export_request: Option<u64>,
     /// The layer Export Features was opened on (its id and instance), exported whatever is
     /// selected while the dialog stays open.
     pub export_layer: Option<(u32, u64)>,
@@ -166,6 +175,13 @@ pub enum DxfSource {
 }
 
 impl Dialogs {
+    /// Replaces the whole dialog state with `next`, advancing the opening generation from this
+    /// one so a picker answering for the old dialog cannot match the replacement.
+    pub(crate) fn replace_with(&mut self, mut next: Self) {
+        next.opened = self.opened.wrapping_add(1);
+        *self = next;
+    }
+
     /// Opens Add Field, Calculate Field or Export Table (`which`) on standalone table `id`.
     pub fn open_on_table(&mut self, which: &str, s: &Session, id: u32) -> Result<(), String> {
         // The name kept is a `&'static str`, as `open` keeps it.
@@ -866,7 +882,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 // A file picker cancelled keeps the dialog open, the values typed still in it:
                 // `ui.exportOrbit` answers null when no file was picked.
                 let mut picked = true;
-                close = buttons(app, ui, "Export…", |app| {
+                close = buttons_enabled(app, ui, "Export…", !app.dialogs.orbit_picking, |app| {
                     // Empty keeps the command's default; anything else must be a number, which
                     // the command checks against its range.
                     let mut p = json!({});
@@ -1261,7 +1277,11 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
     if into_existing {
         ui.label(egui::RichText::new(tl!("Pick the GeoPackage next. Its other tables are kept.")).small().weak());
     }
-    buttons(app, ui, if web { "Download" } else { "Export…" }, |app| {
+    let mut started = false;
+    let mut submitted = false;
+    let clicked = buttons_enabled(app, ui, if web { "Download" } else { "Export…" }, !app.dialogs.export_picking, |app| {
+        submitted = true;
+        app.dialogs.error = None;
         let mut p = json!({"format": app.dialogs.mode});
         let (command, key, target) = if table {
             ("ui.exportTable", "table", app.dialogs.export_table)
@@ -1276,8 +1296,11 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
             p["mode"] = json!(app.dialogs.gpkg_mode);
             p["tableName"] = json!(app.dialogs.text);
         }
-        app.run(command, p).map(|_| ())
-    })
+        let result = app.run(command, p)?;
+        started = web || !result.is_null();
+        Ok(())
+    });
+    clicked && (started || !submitted)
 }
 
 /// Add Delimited Text's separators: (code, name).
@@ -2693,6 +2716,22 @@ fn add_for_editing(app: &mut RustGisApp, address: String) -> Result<(), String> 
     app.run("pg.addLayer", p).map(|_| ())
 }
 
+/// Picks the GeoPackage file to add a feature table from.
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_gpkg_file(app: &mut RustGisApp) {
+    let opened = app.dialogs.opened;
+    let _ = app.ask_open_file(None, &["gpkg"], Some(tl!("GeoPackage")), move |app, picked| {
+        if let Some(path) = picked {
+            if app.dialogs.open != Some("gpkgAddLayer") || app.dialogs.opened != opened {
+                crate::stale_pick(app, crate::tl!("the dialog"));
+                return Ok(Value::Null);
+            }
+            app.dialogs.a = path;
+        }
+        Ok(Value::Null)
+    });
+}
+
 /// Load one GeoPackage feature table whole, to be edited and saved back to its file.
 fn gpkg_add_layer(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     ui.label(egui::RichText::new(tl!("Loads one feature table of a GeoPackage on this computer (up to 100,000 rows) so its edits can be saved back to that table with Edit › Save to GeoPackage. It needs an INTEGER PRIMARY KEY.")).weak());
@@ -2702,10 +2741,8 @@ fn gpkg_add_layer(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut app.dialogs.a).desired_width(260.0)).labelled_by(input_label.id);
             #[cfg(not(target_arch = "wasm32"))]
-            if ui.button(tl!("Browse…")).clicked()
-                && let Some(path) = pick_open(&["gpkg"], tl!("GeoPackage"))
-            {
-                app.dialogs.a = path;
+            if ui.button(tl!("Browse…")).clicked() {
+                pick_gpkg_file(app);
             }
         });
         ui.end_row();
@@ -2932,6 +2969,40 @@ fn gpkg_discard(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     })
 }
 
+/// Picks a PMTiles or MBTiles archive for Add Tile Layer.
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_tile_archive(app: &mut RustGisApp) {
+    let opened = app.dialogs.opened;
+    let _ = app.ask_open_file(None, &["pmtiles", "mbtiles"], Some(tl!("Tile archive")), move |app, picked| {
+        if let Some(path) = picked {
+            if app.dialogs.open != Some("addTiles") || app.dialogs.opened != opened {
+                crate::stale_pick(app, crate::tl!("the dialog"));
+                return Ok(Value::Null);
+            }
+            app.dialogs.mode = if path.to_ascii_lowercase().ends_with(".mbtiles") { "mbtiles" } else { "pmtiles" };
+            app.dialogs.text = path;
+        }
+        Ok(Value::Null)
+    });
+}
+
+/// Picks a saved MapLibre style file for Add Tile Layer.
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_style_file(app: &mut RustGisApp) {
+    let opened = app.dialogs.opened;
+    let _ = app.ask_open_file(None, &["json"], Some(tl!("MapLibre style")), move |app, picked| {
+        if let Some(path) = picked {
+            if app.dialogs.open != Some("addTiles") || app.dialogs.opened != opened {
+                crate::stale_pick(app, crate::tl!("the dialog"));
+                return Ok(Value::Null);
+            }
+            app.dialogs.mode = "style";
+            app.dialogs.text = path;
+        }
+        Ok(Value::Null)
+    });
+}
+
 /// Add Tile Layer: an XYZ/TMS/WMS template, vector tiles or a MapLibre style by address.
 fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     use rustgis_engine::map::TileKind;
@@ -2946,21 +3017,15 @@ fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             );
             // A PMTiles or MBTiles file on this computer (the web app reads PMTiles archives from
             // web addresses, and MBTiles files through Add Data).
-            if !cfg!(target_arch = "wasm32")
-                && ui.button(tl!("Tile Archive File…")).clicked()
-                && let Some(path) = pick_open(&["pmtiles", "mbtiles"], tl!("Tile archive"))
-            {
-                app.dialogs.mode = if path.to_ascii_lowercase().ends_with(".mbtiles") { "mbtiles" } else { "pmtiles" };
-                app.dialogs.text = path;
+            #[cfg(not(target_arch = "wasm32"))]
+            if ui.button(tl!("Tile Archive File…")).clicked() {
+                pick_tile_archive(app);
             }
             // A MapLibre style saved on this computer, such as one exported from a style editor
             // (#2388): its tiles still come from the web addresses it names.
-            if !cfg!(target_arch = "wasm32")
-                && ui.button(tl!("Style File…")).on_hover_text(tl!("A MapLibre style (.json) on this computer.")).clicked()
-                && let Some(path) = pick_open(&["json"], tl!("MapLibre style"))
-            {
-                app.dialogs.mode = "style";
-                app.dialogs.text = path;
+            #[cfg(not(target_arch = "wasm32"))]
+            if ui.button(tl!("Style File…")).on_hover_text(tl!("A MapLibre style (.json) on this computer.")).clicked() {
+                pick_style_file(app);
             }
         });
         ui.end_row();

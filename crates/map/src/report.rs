@@ -14,9 +14,12 @@ pub const MIN_PAGE: f64 = 100.0;
 pub const MAX_PAGE: f64 = 2000.0;
 
 /// A report on one layer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Report {
+    /// Process-local identity, kept by undo snapshots but never stored in a project.
+    #[serde(skip)]
+    instance: Instance,
     pub name: String,
     pub title: String,
     /// The layer reported on, by name (empty in a report template).
@@ -48,9 +51,48 @@ pub struct Report {
     pub sections: Vec<Section>,
 }
 
+/// Identifies a live report, whatever its name or place among the project's reports. Not part of
+/// the report's value: reports that differ only by it are equal.
+#[derive(Clone, Copy, Debug)]
+struct Instance(u64);
+
+impl Default for Instance {
+    fn default() -> Self {
+        Instance(crate::next_layer_instance())
+    }
+}
+
+impl PartialEq for Instance {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl PartialEq for Report {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.title == other.title
+            && self.layer == other.layer
+            && self.where_clause == other.where_clause
+            && self.selected_only == other.selected_only
+            && self.width == other.width
+            && self.height == other.height
+            && self.fields == other.fields
+            && self.groups == other.groups
+            && self.sort == other.sort
+            && self.descending == other.descending
+            && self.stats == other.stats
+            && self.picture_field == other.picture_field
+            && self.attachments_field == other.attachments_field
+            && self.chart == other.chart
+            && self.sections == other.sections
+    }
+}
+
 impl Default for Report {
     fn default() -> Self {
         Report {
+            instance: Instance::default(),
             name: "Report".into(),
             title: String::new(),
             layer: String::new(),
@@ -72,6 +114,16 @@ impl Default for Report {
 }
 
 impl Report {
+    /// Identifies this live report, whatever its name or place among the project's reports.
+    pub fn instance_id(&self) -> u64 {
+        self.instance.0
+    }
+
+    /// Starts a distinct live report after copying one. Undo snapshots keep the original identity.
+    pub fn renew_instance_id(&mut self) {
+        self.instance = Instance::default();
+    }
+
     /// Bounds a report read from a file, returning counts of discarded content.
     pub fn clamp(&mut self) -> crate::content::ContentRepairs {
         let mut repairs = crate::content::ContentRepairs::default();

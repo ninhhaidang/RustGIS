@@ -1971,6 +1971,65 @@ const CAPTURE_MIN_DPI: f64 = 36.0;
 /// hands over on coming back is taken whole into a track.
 pub const FIXES_KEPT: usize = 200_000;
 
+/// Removes offline areas made for a field package that wasn't saved, and marks the project
+/// unsaved when that changes what it holds.
+fn rollback_offline_areas(app: &mut RustGisApp, ids: &[String]) {
+    let before = app.session.project.offline_areas.len();
+    rustgis_engine::cmd::field::forget_areas(&mut app.session, ids);
+    if app.session.project.offline_areas.len() != before {
+        app.session.mark_unsaved();
+    }
+}
+
+/// Says a path picked for an action was not used because what it was for changed meanwhile.
+pub(crate) fn stale_pick(app: &mut RustGisApp, what: &str) {
+    app.session.notify(i18n::fmt("Not used: {what} changed while the picker was open. Choose it again.", &[("what", what)]), true);
+}
+
+/// Clears an Export Features/Table picker's pending state, returning whether the dialog still
+/// owns the answer (for a direct call without a dialog this is always true).
+fn export_dialog_answered(app: &mut RustGisApp, dialog: Option<(u64, &'static str, u64)>) -> bool {
+    let Some((opened, name, request)) = dialog else { return true };
+    let owned = app.dialogs.export_request == Some(request);
+    if owned {
+        app.dialogs.export_picking = false;
+        app.dialogs.export_request = None;
+    }
+    owned && app.dialogs.opened == opened && app.dialogs.open == Some(name)
+}
+
+/// Starts an export whose path was picked, closing its dialog on success or showing the refusal
+/// in the dialog so its settings stay; a direct command call returns the refusal.
+fn export_pick_started(app: &mut RustGisApp, command: &'static str, args: Value, dialog: bool) -> Result<Value, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let result = exportjob::start(app, command, args);
+    #[cfg(target_arch = "wasm32")]
+    let result = app.run(command, args);
+    if dialog {
+        match result {
+            Ok(answer) => {
+                app.dialogs.open = None;
+                Ok(answer)
+            }
+            Err(e) => {
+                app.dialogs.error = Some(e);
+                Ok(Value::Null)
+            }
+        }
+    } else {
+        result
+    }
+}
+
+/// Whether an export target captured with a picker is still the same one in the same project/map.
+fn export_target_alive(app: &RustGisApp, table: bool, id: u32, instance: Option<u64>, opened: u64, owner: &dialogs::MapOwner) -> bool {
+    if table {
+        app.session.opened == opened && app.session.project.table(id).map(|t| t.instance_id()) == instance
+    } else {
+        owner.holds(&app.session) && app.session.map().layer(id).map(|l| l.instance_id()) == instance
+    }
+}
+
 impl RustGisApp {
     /// Updates the live position if this fix is recent and accurate enough. Queues every fix
     /// for tracking and averaging (the oldest dropped past [`FIXES_KEPT`]).
@@ -2032,6 +2091,10 @@ fn replaces_live_position(current: rustgis_engine::platform::Fix, fix: rustgis_e
     let shown = current.accuracy.unwrap_or(f64::INFINITY);
     fix.accuracy.unwrap_or(f64::INFINITY) <= shown * 2.0
 }
+
+/// Runs when a desktop save, folder or plain-open picker answers; `None` is cancellation.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+type PathThen = Box<dyn FnOnce(&mut RustGisApp, Option<String>) -> Result<Value, String>>;
 
 pub struct RustGisApp {
     pub session: Session,
@@ -2175,6 +2238,16 @@ pub struct RustGisApp {
     relay_arrived: relayshot::Arrived,
     /// The frame's context, retained for native relay wakes and browser surface-read completion.
     frame_ctx: Option<egui::Context>,
+    /// Continuations of desktop save/folder/plain-open dialogs in flight, by request id.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    path_thens: std::collections::HashMap<u64, PathThen>,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    next_path_then: u64,
+    /// Counts Export Orbit picker requests so a stale answer cannot clear a newer one's state.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "the browser has no system file picker"))]
+    orbit_request_next: u64,
+    /// Counts Export Features/Table picker requests so a stale answer cannot clear a newer one's state.
+    export_request_next: u64,
     /// Live Symbology class-colour picker drag preview (#314, #889), held on the app so external
     /// commands (MCP relay, plugins, file bridge, `run`) never capture an uncommitted preview in
     /// undo history and map switches clean up the preview in its originating map.
@@ -2534,6 +2607,12 @@ impl RustGisApp {
             #[cfg(not(target_arch = "wasm32"))]
             connect: Default::default(),
             frame_ctx: None,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            path_thens: std::collections::HashMap::new(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            next_path_then: 1,
+            orbit_request_next: 1,
+            export_request_next: 1,
             class_color_drag: None,
             label_color_drag: None,
             label_size_drag: None,
@@ -2852,6 +2931,112 @@ impl RustGisApp {
                 ctx.request_repaint();
             });
         }));
+    }
+
+    /// Shows the desktop's async picker for a save, folder or plain-open prompt and keeps `then`
+    /// until its answer; `purpose` builds the picker purpose from its request id and prompt.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    fn ask_desktop_path(
+        &mut self,
+        purpose: impl FnOnce(u64, &filedialog::Prompt) -> String,
+        prompt: filedialog::Prompt,
+        then: PathThen,
+    ) -> Result<Value, String> {
+        let id = self.next_path_then;
+        self.next_path_then = self.next_path_then.wrapping_add(1);
+        self.path_thens.insert(id, then);
+        let purpose = purpose(id, &prompt);
+        if let Some(open) = &self.services.open_async {
+            open(&purpose);
+            return Ok(Value::Null);
+        }
+        // No picker installed though one was expected: answer as a cancelled picker would.
+        match self.path_thens.remove(&id) {
+            Some(then) => then(self, None),
+            None => Ok(Value::Null),
+        }
+    }
+
+    /// Asks for a save path with the desktop's async picker, or the sync stub in tests; `then`
+    /// runs with the chosen path, or `None` when cancelled.
+    pub(crate) fn ask_save(
+        &mut self,
+        name: &str,
+        exts: &[&str],
+        label: &str,
+        then: impl FnOnce(&mut RustGisApp, Option<String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        if self.services.path_picker {
+            let prompt = filedialog::Prompt {
+                title: None,
+                name: Some(name.to_string()),
+                exts: exts.iter().map(|ext| (*ext).to_string()).collect(),
+                label: Some(label.to_string()),
+            };
+            return self.ask_desktop_path(filedialog::save_purpose, prompt, Box::new(then));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let picked = dialogs::pick_save(name, exts, label);
+        #[cfg(target_arch = "wasm32")]
+        let picked = dialogs::pick_save(name, exts, label);
+        then(self, picked)
+    }
+
+    /// Asks for a folder, optionally with the system dialog's title.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "the browser has no folder picker"))]
+    pub(crate) fn ask_folder(
+        &mut self,
+        title: Option<&str>,
+        then: impl FnOnce(&mut RustGisApp, Option<String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        if self.services.path_picker {
+            let prompt = filedialog::Prompt { title: title.map(str::to_string), ..Default::default() };
+            return self.ask_desktop_path(filedialog::folder_purpose, prompt, Box::new(then));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let picked = {
+            let _ = title;
+            dialogs::pick_folder()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let picked = {
+            let _ = title;
+            dialogs::pick_folder()
+        };
+        then(self, picked)
+    }
+
+    /// Asks for a plain file to open (not through the purpose-routed open picker).
+    pub(crate) fn ask_open_file(
+        &mut self,
+        title: Option<&str>,
+        exts: &[&str],
+        label: Option<&str>,
+        then: impl FnOnce(&mut RustGisApp, Option<String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        if self.services.path_picker {
+            let prompt = filedialog::Prompt {
+                title: title.map(str::to_string),
+                name: None,
+                exts: exts.iter().map(|ext| (*ext).to_string()).collect(),
+                label: label.map(str::to_string),
+            };
+            return self.ask_desktop_path(filedialog::open_file_purpose, prompt, Box::new(then));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let picked = {
+            let _ = title;
+            dialogs::pick_open(exts, label.unwrap_or(""))
+        };
+        #[cfg(target_arch = "wasm32")]
+        let picked: Option<String> = {
+            let _ = (title, exts, label);
+            None
+        };
+        then(self, picked)
     }
 
     /// Waits for a requested face and the frame that activates it, then checks the actual
@@ -3700,6 +3885,26 @@ impl RustGisApp {
         }
     }
 
+    /// Runs the continuation waiting for a save, folder or plain-open picker purpose. Returns
+    /// whether the answer was one of those (and so was handled here).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    fn answer_path_then(&mut self, purpose: &str, paths: &[std::path::PathBuf]) -> bool {
+        let Some(id) = filedialog::purpose_id(purpose) else { return false };
+        let path = paths.first().map(|path| path.display().to_string());
+        let mark = self.session.notice_mark();
+        let result = match self.path_thens.remove(&id) {
+            Some(then) => then(self, path),
+            None => Ok(Value::Null),
+        };
+        if let Err(e) = result {
+            let text = Session::redacted(&e);
+            if !self.session.notices_since(mark).iter().any(|notice| notice.error && notice.text == text.as_str()) {
+                self.session.notify_redacted(text, true);
+            }
+        }
+        true
+    }
+
     /// Takes paths the desktop's asynchronous picker returned and opens them in the window.
     #[cfg(not(target_arch = "wasm32"))]
     fn take_picked_paths(&mut self, ctx: &egui::Context) {
@@ -3710,6 +3915,11 @@ impl RustGisApp {
         let mut held = 0usize;
         for picked in arrived {
             let PickedPaths { purpose, paths, kept } = picked;
+            // Save/folder/plain-open pickers run their own continuation, keyed by request id.
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            if self.answer_path_then(&purpose, &paths) {
+                continue;
+            }
             // The answer owns the state its request set, even when another picker overwrote the
             // single pending slots meanwhile.
             kept.restore_for(&purpose, &mut self.ui);
@@ -6203,8 +6413,12 @@ impl RustGisApp {
                 if cfg!(target_arch = "wasm32") {
                     return Err(i18n::fmt("Loading a theme file needs the desktop app", &[]));
                 }
-                let Some(path) = dialogs::pick_open(&["json"], tl!("A theme file")) else { return Ok(Value::Null) };
-                self.load_theme_file(std::path::Path::new(&path))?;
+                return self.ask_open_file(None, &["json"], Some(tl!("A theme file")), |app, picked| {
+                    if let Some(path) = picked {
+                        app.load_theme_file(std::path::Path::new(&path))?;
+                    }
+                    Ok(Value::Null)
+                });
             }
             "ui.scale" => {
                 if !p.is_null() && !p.as_object().is_some_and(|params| params.keys().all(|key| key == "factor")) {
@@ -6729,14 +6943,72 @@ impl RustGisApp {
             }
             "ui.saveAs" => {
                 let name = format!("{}.rgis", self.session.project.name);
-                if let Some(path) = dialogs::pick_save(&name, &["rgis"], tl!("RustGIS project")) {
-                    return self.run("project.saveAs", json!({"path": path}));
+                let opened = self.session.opened;
+                let owns_after_save = std::mem::take(&mut self.save_prompt.save_as_for_prompt);
+                if self.save_prompt.save_as_picker {
+                    if owns_after_save {
+                        self.save_prompt.after_save = None;
+                        self.save_prompt.after_save_picker = false;
+                        self.save_prompt.save_as_for_prompt = false;
+                    }
+                    return Err(tl!("A Save As picker is already open.").to_string());
                 }
+                self.save_prompt.save_as_picker = true;
+                let result = self.ask_save(&name, &["rgis"], tl!("RustGIS project"), move |app, picked| {
+                    app.save_prompt.save_as_picker = false;
+                    let clear = |app: &mut RustGisApp| {
+                        if owns_after_save {
+                            app.save_prompt.after_save = None;
+                            app.save_prompt.after_save_picker = false;
+                        }
+                    };
+                    let Some(path) = picked else {
+                        if owns_after_save {
+                            clear(app);
+                        } else {
+                            crate::saveprompt::save_as_ended(app);
+                        }
+                        return Ok(Value::Null);
+                    };
+                    if app.session.opened != opened {
+                        stale_pick(app, tl!("the project"));
+                        if owns_after_save {
+                            clear(app);
+                        } else {
+                            crate::saveprompt::save_as_ended(app);
+                        }
+                        return Ok(Value::Null);
+                    }
+                    let r = app.run("project.saveAs", json!({"path": path}));
+                    if owns_after_save {
+                        if r.is_ok() {
+                            app.save_prompt.after_save_picker = false;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if !exportjob::saving(app) {
+                                crate::saveprompt::saved_off_frame(app, true);
+                            }
+                        } else {
+                            clear(app);
+                        }
+                    } else if r.is_ok() {
+                        crate::saveprompt::save_as_started(app);
+                    } else {
+                        crate::saveprompt::save_as_ended(app);
+                    }
+                    r
+                });
+                if result.is_err() && self.save_prompt.save_as_picker {
+                    self.save_prompt.save_as_picker = false;
+                    crate::saveprompt::save_as_ended(self);
+                }
+                return result;
             }
             // Layouts: export (PDF/PNG/SVG), print, save and import layout files, draw frames.
             "ui.exportLayout" | "ui.printLayout" => {
                 let li = self.session.active_layout.ok_or("open a layout first")?;
                 let name = self.session.project.layouts.get(li).map(|l| l.name.clone()).unwrap_or_default();
+                let opened = self.session.opened;
+                let layout_instance = self.session.project.layouts.get(li).map(|l| l.instance_id());
                 let print = id == "ui.printLayout";
                 // Print is always a PDF at 300 dpi; Export takes a format and a resolution.
                 let format = match p.get("format").filter(|v| !v.is_null()) {
@@ -6769,15 +7041,27 @@ impl RustGisApp {
                         Some(_) => (&["pdf"], tl!("PDF")),
                         None => (&["pdf", "png", "svg"], tl!("PDF, PNG or SVG")),
                     };
-                    if let Some(path) = dialogs::pick_save(&format!("{name}.{}", exts[0]), exts, kinds) {
-                        // Drawn on a thread of its own, with progress and Cancel in the status bar.
-                        let dpi = dpi.unwrap_or_else(|| json!(200));
-                        let params = json!({"layout": li, "path": path, "dpi": dpi, "georeference": self.ui.pdf_georeference});
-                        #[cfg(not(target_arch = "wasm32"))]
-                        return exportjob::start(self, "layout.export", params);
-                        #[cfg(target_arch = "wasm32")]
-                        return self.run("layout.export", params);
-                    }
+                    let suggested = format!("{name}.{}", exts[0]);
+                    let dpi = dpi.unwrap_or_else(|| json!(200));
+                    let georeference = self.ui.pdf_georeference;
+                    return self.ask_save(&suggested, exts, kinds, move |app, picked| {
+                        if let Some(path) = picked {
+                            let current = (app.session.opened == opened)
+                                .then(|| app.session.project.layouts.iter().position(|l| Some(l.instance_id()) == layout_instance))
+                                .flatten();
+                            let Some(current) = current else {
+                                stale_pick(app, tl!("the project or layout"));
+                                return Ok(Value::Null);
+                            };
+                            // Drawn on a thread of its own, with progress and Cancel in the status bar.
+                            let params = json!({"layout": current, "path": path, "dpi": dpi, "georeference": georeference});
+                            #[cfg(not(target_arch = "wasm32"))]
+                            return exportjob::start(app, "layout.export", params);
+                            #[cfg(target_arch = "wasm32")]
+                            return app.run("layout.export", params);
+                        }
+                        Ok(Value::Null)
+                    });
                 }
             }
             "ui.newReport" => {
@@ -6802,25 +7086,55 @@ impl RustGisApp {
             "ui.exportReport" => {
                 let i = rustgis_engine::cmd::report::index(&self.session, p)?;
                 let name = self.session.project.reports.get(i).map(|r| r.name.clone()).unwrap_or_default();
+                let opened = self.session.opened;
+                let report_instance = self.session.project.reports.get(i).map(|r| r.instance_id());
                 if self.services.download.is_some() {
                     return self.run_offering("report.export", &format!("{name}.pdf"), json!({"report": i, "dpi": 150}), None);
-                } else if let Some(path) = dialogs::pick_save(&format!("{name}.pdf"), &["pdf", "png"], tl!("PDF or PNG")) {
-                    // Drawn on a thread of its own, with progress and Cancel in the status bar: a
-                    // layer read in place is read whole for it.
-                    let params = json!({"report": i, "path": path, "dpi": 200});
-                    #[cfg(not(target_arch = "wasm32"))]
-                    return exportjob::start(self, "report.export", params);
-                    #[cfg(target_arch = "wasm32")]
-                    return self.run("report.export", params);
+                } else {
+                    let suggested = format!("{name}.pdf");
+                    return self.ask_save(&suggested, &["pdf", "png"], tl!("PDF or PNG"), move |app, picked| {
+                        if let Some(path) = picked {
+                            let current = (app.session.opened == opened)
+                                .then(|| app.session.project.reports.iter().position(|r| Some(r.instance_id()) == report_instance))
+                                .flatten();
+                            let Some(current) = current else {
+                                stale_pick(app, tl!("the project or report"));
+                                return Ok(Value::Null);
+                            };
+                            // Drawn on a thread of its own, with progress and Cancel in the status bar: a
+                            // layer read in place is read whole for it.
+                            let params = json!({"report": current, "path": path, "dpi": 200});
+                            #[cfg(not(target_arch = "wasm32"))]
+                            return exportjob::start(app, "report.export", params);
+                            #[cfg(target_arch = "wasm32")]
+                            return app.run("report.export", params);
+                        }
+                        Ok(Value::Null)
+                    });
                 }
             }
             "ui.saveLayout" => {
                 let li = self.session.active_layout.ok_or("open a layout first")?;
                 let l = self.session.project.layouts.get(li).cloned().ok_or("open a layout first")?;
+                let opened = self.session.opened;
+                let layout_instance = l.instance_id();
                 if self.services.download.is_some() {
                     return self.run_offering("layout.save", &format!("{}.rgislayout", l.name), json!({"layout": li}), None);
-                } else if let Some(path) = dialogs::pick_save(&format!("{}.rgislayout", l.name), &["rgislayout"], tl!("RustGIS layout")) {
-                    return self.run("layout.save", json!({"layout": li, "path": path}));
+                } else {
+                    let suggested = format!("{}.rgislayout", l.name);
+                    return self.ask_save(&suggested, &["rgislayout"], tl!("RustGIS layout"), move |app, picked| {
+                        if let Some(path) = picked {
+                            let current = (app.session.opened == opened)
+                                .then(|| app.session.project.layouts.iter().position(|l| l.instance_id() == layout_instance))
+                                .flatten();
+                            let Some(current) = current else {
+                                stale_pick(app, tl!("the project or layout"));
+                                return Ok(Value::Null);
+                            };
+                            return app.run("layout.save", json!({"layout": current, "path": path}));
+                        }
+                        Ok(Value::Null)
+                    });
                 }
             }
             "ui.importLayout" => {
@@ -6876,18 +7190,25 @@ impl RustGisApp {
                 if kind == "fieldPackage" && self.reads_off_frame && self.services.download.is_none() {
                     exportjob::idle(self)?;
                     let name = rustgis_engine::cmd::field::suggested_name(&self.session, p);
-                    let Some(path) = dialogs::pick_save(&name, &["rgisfield"], tl!("RustGIS field package")) else {
-                        return Ok(Value::Null);
-                    };
-                    let mut params = p.clone();
-                    if let Some(fields) = params.as_object_mut() {
-                        fields.remove("kind");
-                        fields.insert("path".into(), json!(path));
-                    }
-                    return self.run("offline.package", params);
+                    let p = p.clone();
+                    let owner = dialogs::MapOwner::of(&self.session);
+                    return self.ask_save(&name, &["rgisfield"], tl!("RustGIS field package"), move |app, picked| {
+                        let Some(path) = picked else { return Ok(Value::Null) };
+                        if !owner.holds(&app.session) {
+                            stale_pick(app, tl!("the project or map"));
+                            return Ok(Value::Null);
+                        }
+                        let mut params = p;
+                        if let Some(fields) = params.as_object_mut() {
+                            fields.remove("kind");
+                            fields.insert("path".into(), json!(path));
+                        }
+                        app.run("offline.package", params)
+                    });
                 }
                 // A field package makes an offline area first: one not saved after all goes again.
                 let areas = self.session.project.offline_areas.len();
+                let opened = self.session.opened;
                 let session = &mut self.session;
                 let (name, bytes, notes) =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rustgis_engine::cmd::items::item_output(session, kind, p)))
@@ -6897,6 +7218,7 @@ impl RustGisApp {
                             rustgis_engine::cmd::field::forget_new_areas(&mut self.session, areas);
                             self.session.notify(e.clone(), true);
                         })?;
+                let made_areas: Vec<String> = self.session.project.offline_areas.iter().skip(areas).map(|a| a.id.clone()).collect();
                 if self.services.download.is_some() {
                     // Not handed over (the failure is said): the area made for it goes too.
                     if self.download(&name, bytes) {
@@ -6904,29 +7226,41 @@ impl RustGisApp {
                             self.session.say(note);
                         }
                     } else {
-                        rustgis_engine::cmd::field::forget_new_areas(&mut self.session, areas);
+                        rollback_offline_areas(self, &made_areas);
+                    }
+                    // An offline area made for the package is a change to the project, to be saved:
+                    // Bring Back needs it. (Saving here runs no command, so nothing else marks it.)
+                    if made_areas.iter().any(|id| self.session.project.offline_areas.iter().any(|a| a.id == *id)) {
+                        self.session.mark_unsaved();
                     }
                 } else {
                     let (ext, label) =
                         rustgis_engine::cmd::items::ITEMS.iter().find(|i| i.0 == kind).map_or(("json", "File"), |i| (i.1, i.2));
-                    match dialogs::pick_save(&name, &[ext], tl!(label)) {
-                        Some(path) => {
-                            if let Err(e) = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes) {
-                                rustgis_engine::cmd::field::forget_new_areas(&mut self.session, areas);
-                                return Err(e.to_string());
+                    let label = tl!(label).to_string();
+                    return self.ask_save(&name, &[ext], &label, move |app, picked| {
+                        let Some(path) = picked else {
+                            if app.session.opened == opened {
+                                rollback_offline_areas(app, &made_areas);
                             }
-                            for note in notes {
-                                self.session.say(note);
-                            }
-                            self.session.notify(i18n::fmt("Saved {name}", &[("name", &path)]), false);
+                            return Ok(Value::Null);
+                        };
+                        if app.session.opened != opened {
+                            stale_pick(app, tl!("the project"));
+                            return Ok(Value::Null);
                         }
-                        None => rustgis_engine::cmd::field::forget_new_areas(&mut self.session, areas),
-                    }
-                }
-                // An offline area made for the package is a change to the project, to be saved:
-                // Bring Back needs it. (Saving here runs no command, so nothing else marks it.)
-                if self.session.project.offline_areas.len() > areas {
-                    self.session.mark_unsaved();
+                        if let Err(e) = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes) {
+                            rollback_offline_areas(app, &made_areas);
+                            return Err(e.to_string());
+                        }
+                        for note in notes {
+                            app.session.say(note);
+                        }
+                        app.session.notify(i18n::fmt("Saved {name}", &[("name", &path)]), false);
+                        if made_areas.iter().any(|id| app.session.project.offline_areas.iter().any(|a| a.id == *id)) {
+                            app.session.mark_unsaved();
+                        }
+                        Ok(Value::Null)
+                    });
                 }
             }
             "ui.openItem" => {
@@ -6950,8 +7284,18 @@ impl RustGisApp {
             }
             "ui.addFolder" => {
                 #[cfg(not(target_arch = "wasm32"))]
-                if let Some(dir) = crate::filedialog::FileDialog::new().pick_folder() {
-                    return self.run("project.addFolder", json!({"path": dir.display().to_string()}));
+                {
+                    let opened = self.session.opened;
+                    return self.ask_folder(None, move |app, picked| {
+                        if let Some(dir) = picked {
+                            if app.session.opened != opened {
+                                stale_pick(app, tl!("the project"));
+                                return Ok(Value::Null);
+                            }
+                            return app.run("project.addFolder", json!({"path": dir}));
+                        }
+                        Ok(Value::Null)
+                    });
                 }
                 #[cfg(target_arch = "wasm32")]
                 return Err("folder connections need the desktop app".into());
@@ -7143,16 +7487,38 @@ impl RustGisApp {
                     return self.run("ui.saveItem", json!({"kind": kind}));
                 }
                 let (ext, label) = rustgis_engine::cmd::sharing::KINDS.iter().find(|k| k.0 == kind).map_or(("bin", "File"), |k| (k.1, k.2));
-                let name = match kind {
-                    "webLayer" | "webStyle" | "locator" => {
-                        self.session.active_layer.and_then(|id| self.session.map().layer(id)).map(|l| l.name.clone())
+                let layer_kind = matches!(kind, "webLayer" | "webStyle" | "locator");
+                let layer =
+                    self.session.active_layer.and_then(|id| self.session.map().layer(id)).map(|l| (l.id, l.instance_id(), l.name.clone()));
+                if layer_kind && layer.is_none() {
+                    return Err(tl!("select a layer in the Layers pane first").to_string());
+                }
+                let name = if layer_kind { layer.as_ref().map(|(_, _, name)| name.clone()) } else { Some(self.session.map().name.clone()) }
+                    .unwrap_or_else(|| "shared".into());
+                let suggested = format!("{name}.{ext}");
+                let owner = dialogs::MapOwner::of(&self.session);
+                return self.ask_save(&suggested, &[ext], tl!(label), move |app, picked| {
+                    if let Some(path) = picked {
+                        if !owner.holds(&app.session) {
+                            stale_pick(app, tl!("the project or map"));
+                            return Ok(Value::Null);
+                        }
+                        let mut params = json!({"path": path});
+                        // Only a layer's kinds depend on the active layer; a map-level share doesn't.
+                        if layer_kind {
+                            let alive = layer
+                                .as_ref()
+                                .filter(|(id, instance, _)| app.session.map().layer(*id).is_some_and(|l| l.instance_id() == *instance));
+                            let Some((id, _, _)) = alive else {
+                                stale_pick(app, tl!("the layer"));
+                                return Ok(Value::Null);
+                            };
+                            params["layer"] = json!(id);
+                        }
+                        return app.run(cmd, params);
                     }
-                    _ => Some(self.session.map().name.clone()),
-                }
-                .unwrap_or_else(|| "shared".into());
-                if let Some(path) = dialogs::pick_save(&format!("{name}.{ext}"), &[ext], tl!(label)) {
-                    return self.run(cmd, json!({"path": path}));
-                }
+                    Ok(Value::Null)
+                });
             }
             "ui.newPresentation" | "ui.newNotebook" => {
                 let (cmd, pane) = if id == "ui.newPresentation" {
@@ -7197,12 +7563,27 @@ impl RustGisApp {
             "ui.exportPresentation" => {
                 let i = rustgis_engine::cmd::presentation::index(&self.session, p)?;
                 let name = self.session.project.presentations.get(i).map(|r| r.name.clone()).unwrap_or_default();
+                let opened = self.session.opened;
+                let presentation_instance = self.session.project.presentations.get(i).map(|r| r.instance_id());
                 if self.services.download.is_some() {
                     return self.run_offering("presentation.export", &format!("{name}.html"), json!({"presentation": i, "dpi": 110}), None);
-                } else if let Some(path) =
-                    dialogs::pick_save(&format!("{name}.html"), &["html", "pdf", "png"], tl!("Slideshow, PDF or PNG"))
-                {
-                    return self.run("presentation.export", json!({"presentation": i, "path": path}));
+                } else {
+                    let suggested = format!("{name}.html");
+                    return self.ask_save(&suggested, &["html", "pdf", "png"], tl!("Slideshow, PDF or PNG"), move |app, picked| {
+                        if let Some(path) = picked {
+                            let current = (app.session.opened == opened)
+                                .then(|| {
+                                    app.session.project.presentations.iter().position(|r| Some(r.instance_id()) == presentation_instance)
+                                })
+                                .flatten();
+                            let Some(current) = current else {
+                                stale_pick(app, tl!("the project or presentation"));
+                                return Ok(Value::Null);
+                            };
+                            return app.run("presentation.export", json!({"presentation": current, "path": path}));
+                        }
+                        Ok(Value::Null)
+                    });
                 }
             }
             // `ui.modelBuilder` is its old id, which scripts may still call.
@@ -7328,9 +7709,17 @@ impl RustGisApp {
                     return Err("exporting animations needs the desktop app".into());
                 }
                 let name = format!("{} animation.zip", self.session.map().name);
-                if let Some(path) = dialogs::pick_save(&name, &["zip"], tl!("PNG frames (zip)")) {
-                    return self.run("animation.export", json!({"path": path}));
-                }
+                let owner = dialogs::MapOwner::of(&self.session);
+                return self.ask_save(&name, &["zip"], tl!("PNG frames (zip)"), move |app, picked| {
+                    if let Some(path) = picked {
+                        if !owner.holds(&app.session) {
+                            stale_pick(app, tl!("the project or map"));
+                            return Ok(Value::Null);
+                        }
+                        return app.run("animation.export", json!({"path": path}));
+                    }
+                    Ok(Value::Null)
+                });
             }
             // Export Orbit's dialog, its parameters in `p`: the file picked, then the frames drawn
             // on a thread of their own, with progress and Cancel in the status bar.
@@ -7349,12 +7738,51 @@ impl RustGisApp {
                 };
                 rustgis_engine::cmd::view::check_orbit_params(&args)?;
                 exportjob::idle(self)?;
+                if self.dialogs.orbit_picking {
+                    return Err(tl!("A file picker is already open.").to_string());
+                }
                 let name = format!("{} orbit.gif", self.session.map().name);
                 // No file picked answers null, and the dialog stays open.
-                if let Some(path) = dialogs::pick_save(&name, &["gif", "zip"], tl!("Animated GIF or PNG frames (zip)")) {
-                    args["path"] = json!(path);
-                    return exportjob::start(self, "map.exportOrbit", args);
+                let dialog = self.dialogs.open == Some("exportOrbit");
+                let opened = self.dialogs.opened;
+                let owner = dialogs::MapOwner::of(&self.session);
+                let request = self.orbit_request_next;
+                self.orbit_request_next = self.orbit_request_next.wrapping_add(1);
+                if dialog {
+                    self.dialogs.orbit_picking = true;
+                    self.dialogs.orbit_request = Some(request);
                 }
+                return self.ask_save(&name, &["gif", "zip"], tl!("Animated GIF or PNG frames (zip)"), move |app, picked| {
+                    if !dialog {
+                        let Some(path) = picked else { return Ok(Value::Null) };
+                        if !owner.holds(&app.session) {
+                            stale_pick(app, tl!("the project or map"));
+                            return Ok(Value::Null);
+                        }
+                        args["path"] = json!(path);
+                        return exportjob::start(app, "map.exportOrbit", args);
+                    }
+                    if app.dialogs.orbit_request == Some(request) {
+                        app.dialogs.orbit_picking = false;
+                        app.dialogs.orbit_request = None;
+                    }
+                    let Some(path) = picked else { return Ok(Value::Null) };
+                    if app.dialogs.opened != opened || app.dialogs.open != Some("exportOrbit") || !owner.holds(&app.session) {
+                        stale_pick(app, tl!("the project, map or Export Orbit dialog"));
+                        return Ok(Value::Null);
+                    }
+                    args["path"] = json!(path);
+                    match exportjob::start(app, "map.exportOrbit", args) {
+                        Ok(answer) => {
+                            app.dialogs.open = None;
+                            Ok(answer)
+                        }
+                        Err(e) => {
+                            app.dialogs.error = Some(e);
+                            Ok(Value::Null)
+                        }
+                    }
+                });
             }
             "ui.magnifier" => self.map.magnifier = p.get("on").and_then(Value::as_bool).unwrap_or(!self.map.magnifier),
             "ui.layoutSelect" => self.layout.selected = p.get("element").and_then(Value::as_u64).map(|v| v as u32),
@@ -7443,35 +7871,72 @@ impl RustGisApp {
                     self.session.notify(why.clone(), true);
                     return Err(why);
                 }
-                if let Some(path) = dialogs::pick_save(&name, &["tif", "tiff"], tl!("GeoTIFF")) {
-                    let params = match tile.filter(|_| tiles.is_some()) {
-                        Some(i) => json!({"path": path, "tiles": i}),
-                        None => json!({"path": path}),
-                    };
-                    // Written on a thread of its own, with progress and Cancel in the status bar.
-                    #[cfg(not(target_arch = "wasm32"))]
-                    return exportjob::start(self, "share.exportRaster", params);
-                    #[cfg(target_arch = "wasm32")]
-                    return self.run("share.exportRaster", params);
-                }
+                let tile = tile.filter(|_| tiles.is_some());
+                let owner = dialogs::MapOwner::of(&self.session);
+                let tile_target = tile.and_then(|i| self.session.map().tiles.get(i).map(|t| (i, t.id.clone(), t.kind)));
+                let layer_target = if tile_target.is_none() {
+                    self.session.active_layer.and_then(|id| self.session.map().layer(id)).map(|l| (l.id, l.instance_id()))
+                } else {
+                    None
+                };
+                return self.ask_save(&name, &["tif", "tiff"], tl!("GeoTIFF"), move |app, picked| {
+                    if let Some(path) = picked {
+                        if !owner.holds(&app.session) {
+                            stale_pick(app, tl!("the project or map"));
+                            return Ok(Value::Null);
+                        }
+                        let alive = if let Some((i, id, kind)) = &tile_target {
+                            app.session.map().tiles.get(*i).is_some_and(|t| t.id == *id && t.kind == *kind)
+                        } else if let Some((id, instance)) = layer_target {
+                            app.session.map().layer(id).is_some_and(|l| l.instance_id() == instance)
+                        } else {
+                            false
+                        };
+                        if !alive {
+                            stale_pick(app, tl!("the layer or tile layer"));
+                            return Ok(Value::Null);
+                        }
+                        let params = match tile {
+                            Some(i) => json!({"path": path, "tiles": i}),
+                            None => match layer_target {
+                                Some((id, _)) => json!({"path": path, "layer": id}),
+                                None => json!({"path": path}),
+                            },
+                        };
+                        // Written on a thread of its own, with progress and Cancel in the status bar.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        return exportjob::start(app, "share.exportRaster", params);
+                        #[cfg(target_arch = "wasm32")]
+                        return app.run("share.exportRaster", params);
+                    }
+                    Ok(Value::Null)
+                });
             }
             "ui.exportMap" => {
                 let name = format!("{}.png", self.session.map().name);
+                let owner = dialogs::MapOwner::of(&self.session);
                 // A .tif is the view placed on the ground (a GeoTIFF), without the scale bar.
-                if let Some(path) = dialogs::pick_save(&name, &["png", "tif", "tiff"], tl!("PNG image or GeoTIFF")) {
-                    // 192 DPI, or the most a view too large for it holds (the export says so).
-                    let args = json!({"path": path, "dpi": 192, "fit": true});
-                    // Drawn on a thread of its own, with progress and Cancel in the status bar;
-                    // here while a style added with its own view loads, as the command waits for
-                    // it to move the map there first.
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if self.session.style_view.is_none() {
-                        return exportjob::start(self, "share.exportMap", args);
+                return self.ask_save(&name, &["png", "tif", "tiff"], tl!("PNG image or GeoTIFF"), move |app, picked| {
+                    if let Some(path) = picked {
+                        if !owner.holds(&app.session) {
+                            stale_pick(app, tl!("the project or map"));
+                            return Ok(Value::Null);
+                        }
+                        // 192 DPI, or the most a view too large for it holds (the export says so).
+                        let args = json!({"path": path, "dpi": 192, "fit": true});
+                        // Drawn on a thread of its own, with progress and Cancel in the status bar;
+                        // here while a style added with its own view loads, as the command waits for
+                        // it to move the map there first.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if app.session.style_view.is_none() {
+                            return exportjob::start(app, "share.exportMap", args);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        exportjob::idle(app)?;
+                        return app.run("share.exportMap", args);
                     }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    exportjob::idle(self)?;
-                    return self.run("share.exportMap", args);
-                }
+                    Ok(Value::Null)
+                });
             }
             "ui.exportLayer" | "ui.annotationExport" | "ui.exportTable" => {
                 let annotation_export = id == "ui.annotationExport";
@@ -7487,38 +7952,81 @@ impl RustGisApp {
                 let gpkg = rustgis_engine::cmd::share::gpkg_table(p, &ext)?;
                 let id = if table { self.export_table_target(p)? } else { self.export_target(p)? };
                 let name = self.export_file_name(id, &ext, table, annotation_export)?;
-                let arguments = |path: String| {
+                let opened = self.session.opened;
+                let owner = dialogs::MapOwner::of(&self.session);
+                let target_instance = if table {
+                    self.session.project.table(id).map(|t| t.instance_id())
+                } else {
+                    self.session.map().layer(id).map(|l| l.instance_id())
+                };
+                let dialog_name = if table && self.dialogs.open == Some("exportTable") {
+                    Some("exportTable")
+                } else if !table && !annotation_export && self.dialogs.open == Some("exportLayer") {
+                    Some("exportLayer")
+                } else {
+                    None
+                };
+                if dialog_name.is_some() && self.dialogs.export_picking {
+                    return Err(tl!("A file picker is already open.").to_string());
+                }
+                let dialog = dialog_name.map(|name| {
+                    let request = self.export_request_next;
+                    self.export_request_next = self.export_request_next.wrapping_add(1);
+                    self.dialogs.export_picking = true;
+                    self.dialogs.export_request = Some(request);
+                    (self.dialogs.opened, name, request)
+                });
+                let base = json!({"mode": p.get("mode").cloned(), "tableName": p.get("tableName").cloned()});
+                if gpkg.mode != rustgis_engine::data::io::GpkgMode::NewFile {
+                    let base = base.clone();
+                    let owner = owner.clone();
+                    return self.ask_open_file(None, &["gpkg"], Some(label), move |app, picked| {
+                        let dialog_ok = export_dialog_answered(app, dialog);
+                        let Some(path) = picked else { return Ok(Value::Null) };
+                        if !dialog_ok {
+                            stale_pick(app, tl!("the export dialog"));
+                            return Ok(Value::Null);
+                        }
+                        if !export_target_alive(app, table, id, target_instance, opened, &owner) {
+                            stale_pick(app, if table { tl!("the project or table") } else { tl!("the project, map or layer") });
+                            return Ok(Value::Null);
+                        }
+                        let mut args = json!({"path": path});
+                        args[target_key] = json!(id);
+                        for key in ["mode", "tableName"] {
+                            if let Some(v) = base.get(key).filter(|v| !v.is_null()) {
+                                args[key] = v.clone();
+                            }
+                        }
+                        export_pick_started(app, command, args, dialog.is_some())
+                    });
+                }
+                let ext_for_path = ext.clone();
+                return self.ask_save(&name, &[ext.as_str()], label, move |app, picked| {
+                    let dialog_ok = export_dialog_answered(app, dialog);
+                    let Some(path) = picked else { return Ok(Value::Null) };
+                    if !dialog_ok {
+                        stale_pick(app, tl!("the export dialog"));
+                        return Ok(Value::Null);
+                    }
+                    if !export_target_alive(app, table, id, target_instance, opened, &owner) {
+                        stale_pick(app, if table { tl!("the project or table") } else { tl!("the project, map or layer") });
+                        return Ok(Value::Null);
+                    }
+                    // The format chosen decides: its extension is added unless it was typed (a dot
+                    // in the name, as in "U.S. Cities", isn't taken for one).
+                    let typed = std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case(&ext_for_path));
+                    let path = if typed { path } else { format!("{path}.{ext_for_path}") };
                     let mut args = json!({"path": path});
                     args[target_key] = json!(id);
                     for key in ["mode", "tableName"] {
-                        if let Some(v) = p.get(key) {
+                        if let Some(v) = base.get(key).filter(|v| !v.is_null()) {
                             args[key] = v.clone();
                         }
                     }
-                    args
-                };
-                if gpkg.mode != rustgis_engine::data::io::GpkgMode::NewFile {
-                    if let Some(path) = dialogs::pick_open(&["gpkg"], label) {
-                        let args = arguments(path);
-                        #[cfg(not(target_arch = "wasm32"))]
-                        return exportjob::start(self, command, args);
-                        #[cfg(target_arch = "wasm32")]
-                        return self.run(command, args);
-                    }
-                    return Ok(Value::Null);
-                }
-                if let Some(path) = dialogs::pick_save(&name, &[ext.as_str()], label) {
-                    // The format chosen decides: its extension is added unless it was typed (a dot
-                    // in the name, as in "U.S. Cities", isn't taken for one).
-                    let typed = std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case(&ext));
-                    let path = if typed { path } else { format!("{path}.{ext}") };
                     // Written on a thread of its own, with progress and Cancel in the status bar.
-                    let args = arguments(path);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    return exportjob::start(self, command, args);
-                    #[cfg(target_arch = "wasm32")]
-                    return self.run(command, args);
-                }
+                    export_pick_started(app, command, args, dialog.is_some())
+                });
             }
             // Add Zarr Variable, connected to a store (a link, a script).
             "ui.addZarr" => {
@@ -7562,21 +8070,33 @@ impl RustGisApp {
                 if which == "calculateGeometry" {
                     let id = self.session.layer_id(p)?;
                     let form = geometrycalc::Form::new(&self.session, id)?;
-                    self.dialogs = dialogs::Dialogs { open: Some("calculateGeometry"), geometry: Some(form), ..Default::default() };
+                    self.dialogs.replace_with(dialogs::Dialogs {
+                        open: Some("calculateGeometry"),
+                        geometry: Some(form),
+                        ..Default::default()
+                    });
                     return Ok(Value::Null);
                 }
                 if which == "publicationWizard" {
                     // Opened again while open, it keeps what was entered.
                     if self.dialogs.open != Some("publicationWizard") || self.dialogs.publication.is_none() {
                         let draft = publicationwizard::Draft::new(&self.session);
-                        self.dialogs = dialogs::Dialogs { open: Some("publicationWizard"), publication: Some(draft), ..Default::default() };
+                        self.dialogs.replace_with(dialogs::Dialogs {
+                            open: Some("publicationWizard"),
+                            publication: Some(draft),
+                            ..Default::default()
+                        });
                     }
                     return Ok(Value::Null);
                 }
                 if which == "offlineConflicts" {
                     let area = p.get("area").and_then(Value::as_str).ok_or_else(|| tl!("Name the offline area.").to_string())?;
                     let form = conflictsui::Form::new(&self.session, area)?;
-                    self.dialogs = dialogs::Dialogs { open: Some("offlineConflicts"), conflicts: Some(form), ..Default::default() };
+                    self.dialogs.replace_with(dialogs::Dialogs {
+                        open: Some("offlineConflicts"),
+                        conflicts: Some(form),
+                        ..Default::default()
+                    });
                     return Ok(Value::Null);
                 }
                 if matches!(which, "repairSource" | "repairTiles") {
@@ -7608,7 +8128,7 @@ impl RustGisApp {
                             return Err(e);
                         }
                     };
-                    self.dialogs = dialogs::Dialogs { open: Some("repairSource"), repair: Some(form), ..Default::default() };
+                    self.dialogs.replace_with(dialogs::Dialogs { open: Some("repairSource"), repair: Some(form), ..Default::default() });
                     return Ok(Value::Null);
                 }
                 // A Web Data service opens in the right pane, beside the map it searches.
@@ -15180,6 +15700,79 @@ mod desktop_path_picker_tests {
     }
 
     #[test]
+    fn a_save_path_runs_its_own_continuation_and_cancel_runs_none() {
+        let (mut app, inbox, asked) = app_with_path_picker();
+        let ctx = egui::Context::default();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        app.ask_save("out.csv", &["csv"], "CSV", move |_app, picked| {
+            log.lock().unwrap().push(picked);
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let purpose = asked.lock().unwrap().last().cloned().unwrap();
+        assert!(purpose.starts_with("save:"));
+        assert!(seen.lock().unwrap().is_empty(), "no continuation runs until the picker answers");
+        // Two save pickers can be open together and each answer reaches its own continuation.
+        let seen_second = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log_second = seen_second.clone();
+        app.ask_save("other.csv", &["csv"], "CSV", move |_app, picked| {
+            log_second.lock().unwrap().push(picked);
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let purpose_second = asked.lock().unwrap().last().cloned().unwrap();
+        inbox.lock().unwrap().push(PickedPaths::new(purpose_second, vec!["/tmp/other.csv".into()]));
+        inbox.lock().unwrap().push(PickedPaths::new(purpose, Vec::new()));
+        app.take_picked_paths(&ctx);
+        assert_eq!(*seen.lock().unwrap(), [None], "cancelling one save leaves it unrun");
+        assert_eq!(*seen_second.lock().unwrap(), [Some("/tmp/other.csv".to_string())]);
+    }
+
+    #[test]
+    fn an_orbit_picker_keeps_its_dialog_open_on_cancel_and_closes_on_a_path() {
+        let (mut app, inbox, asked) = app_with_path_picker();
+        let ctx = egui::Context::default();
+        app.run("ui.dialog", json!({"name": "exportOrbit"})).unwrap();
+        app.run("ui.exportOrbit", json!({"frames": 3, "turn": 90, "width": 96, "height": 64})).unwrap();
+        assert!(app.dialogs.orbit_picking, "the dialog's button waits for the picker");
+        let purpose = asked.lock().unwrap().last().cloned().unwrap();
+        inbox.lock().unwrap().push(PickedPaths::new(purpose, Vec::new()));
+        app.take_picked_paths(&ctx);
+        assert!(!app.dialogs.orbit_picking);
+        assert_eq!(app.dialogs.open, Some("exportOrbit"), "cancelling leaves the dialog open");
+    }
+
+    #[test]
+    fn a_folder_path_and_a_plain_open_path_run_their_continuations() {
+        let (mut app, inbox, asked) = app_with_path_picker();
+        let ctx = egui::Context::default();
+        app.ask_folder(Some("Pick a folder"), |app, picked| {
+            if let Some(path) = picked {
+                app.gp.values.insert("folder", path);
+            }
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let folder_purpose = asked.lock().unwrap().last().cloned().unwrap();
+        assert!(folder_purpose.starts_with("folder:"));
+        app.ask_open_file(Some("Pick a file"), &["txt"], Some("Text"), |app, picked| {
+            if let Some(path) = picked {
+                app.gp.values.insert("file", path);
+            }
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let file_purpose = asked.lock().unwrap().last().cloned().unwrap();
+        assert!(file_purpose.starts_with("openfile:"));
+        inbox.lock().unwrap().push(PickedPaths::new(folder_purpose, vec!["/tmp/folder".into()]));
+        inbox.lock().unwrap().push(PickedPaths::new(file_purpose, vec!["/tmp/file.txt".into()]));
+        app.take_picked_paths(&ctx);
+        assert_eq!(app.gp.values.get("folder").map(String::as_str), Some("/tmp/folder"));
+        assert_eq!(app.gp.values.get("file").map(String::as_str), Some("/tmp/file.txt"));
+    }
+
+    #[test]
     fn a_project_path_waits_while_a_model_import_asks() {
         let (mut app, inbox, _asked) = app_with_path_picker();
         app.run("ui.modelDesigner", Value::Null).unwrap();
@@ -15236,6 +15829,98 @@ mod desktop_path_picker_tests {
             "{:?}",
             app.session.notices
         );
+    }
+
+    #[test]
+    fn a_direct_save_as_cancel_keeps_another_waiting_prompt() {
+        let (mut app, inbox, asked) = app_with_path_picker();
+        app.save_prompt.after_save = Some(saveprompt::Discard::Quit);
+        app.run("ui.saveAs", Value::Null).unwrap();
+        let purpose = asked.lock().unwrap().last().cloned().unwrap();
+        inbox.lock().unwrap().push(PickedPaths::new(purpose, Vec::new()));
+        app.take_picked_paths(&egui::Context::default());
+        assert_eq!(app.save_prompt.after_save, Some(saveprompt::Discard::Quit), "another request's waiting action is kept");
+        assert!(!app.quit_requested);
+    }
+
+    #[test]
+    fn a_layout_export_answer_after_a_project_replacement_is_dropped() {
+        let (mut app, inbox, asked) = app_with_path_picker();
+        app.run("layout.new", json!({"page": "a4", "template": "map"})).unwrap();
+        app.run("ui.exportLayout", json!({"format": "png", "dpi": 96})).unwrap();
+        let purpose = asked.lock().unwrap().last().cloned().unwrap();
+        assert!(purpose.starts_with("save:"));
+        app.run("project.new", Value::Null).unwrap();
+        inbox.lock().unwrap().push(PickedPaths::new(purpose, vec!["/tmp/stale-layout.png".into()]));
+        app.take_picked_paths(&egui::Context::default());
+        assert!(app.export_job.is_none(), "a replaced project's layout is not exported");
+        assert!(
+            app.session
+                .notices
+                .iter()
+                .any(|notice| notice.text.contains("Not used: the project or layout changed while the picker was open")),
+            "{:?}",
+            app.session.notices
+        );
+    }
+
+    #[test]
+    fn a_stale_orbit_answer_does_not_clear_a_newer_picker() {
+        let (mut app, inbox, asked) = app_with_path_picker();
+        let ctx = egui::Context::default();
+        app.run("ui.dialog", json!({"name": "exportOrbit"})).unwrap();
+        app.run("ui.exportOrbit", json!({"frames": 3, "turn": 90, "width": 96, "height": 64})).unwrap();
+        let old = asked.lock().unwrap().last().cloned().unwrap();
+        // The dialog is reopened and a second picker starts before the first answers.
+        app.run("ui.dialog", json!({"name": "exportOrbit"})).unwrap();
+        assert!(!app.dialogs.orbit_picking);
+        app.run("ui.exportOrbit", json!({"frames": 3, "turn": 90, "width": 96, "height": 64})).unwrap();
+        let new = asked.lock().unwrap().last().cloned().unwrap();
+        assert!(app.dialogs.orbit_picking);
+        inbox.lock().unwrap().push(PickedPaths::new(old, vec!["/tmp/old.gif".into()]));
+        app.take_picked_paths(&ctx);
+        assert!(app.dialogs.orbit_picking, "the newer picker still owns the disabled button");
+        assert_eq!(app.dialogs.open, Some("exportOrbit"));
+        assert!(
+            app.session.notices.iter().any(|notice| notice.text.contains("Not used: the project, map or Export Orbit dialog")),
+            "{:?}",
+            app.session.notices
+        );
+        inbox.lock().unwrap().push(PickedPaths::new(new, Vec::new()));
+        app.take_picked_paths(&ctx);
+        assert!(!app.dialogs.orbit_picking);
+    }
+
+    #[test]
+    fn an_export_dialog_stays_open_while_its_picker_is_pending() {
+        let (mut app, inbox, asked) = app_with_path_picker();
+        app.session.active_layer = app.session.map().layers.first().map(|l| l.id);
+        app.run("ui.dialog", json!({"name": "exportLayer"})).unwrap();
+        app.dialogs.mode = "geojson";
+        app.run("ui.exportLayer", json!({"format": "geojson"})).unwrap();
+        assert!(app.dialogs.export_picking);
+        assert_eq!(app.dialogs.open, Some("exportLayer"));
+        assert!(
+            app.run("ui.exportLayer", json!({"format": "geojson"})).unwrap_err().contains("already open"),
+            "a second Export click waits for the picker"
+        );
+        let purpose = asked.lock().unwrap().last().cloned().unwrap();
+        inbox.lock().unwrap().push(PickedPaths::new(purpose, Vec::new()));
+        app.take_picked_paths(&egui::Context::default());
+        assert!(!app.dialogs.export_picking);
+        assert_eq!(app.dialogs.open, Some("exportLayer"), "cancelling keeps the settings");
+    }
+
+    #[test]
+    fn an_export_target_must_still_be_the_same_layer_in_the_same_map() {
+        let (mut app, _inbox, _asked) = app_with_path_picker();
+        let layer = app.session.map().layers[0].id;
+        let instance = app.session.map().layer(layer).unwrap().instance_id();
+        let opened = app.session.opened;
+        let owner = dialogs::MapOwner::of(&app.session);
+        assert!(export_target_alive(&app, false, layer, Some(instance), opened, &owner));
+        app.run("map.new", json!({"name": "Other"})).unwrap();
+        assert!(!export_target_alive(&app, false, layer, Some(instance), opened, &owner));
     }
 }
 

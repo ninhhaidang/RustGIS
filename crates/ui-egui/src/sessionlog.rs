@@ -316,18 +316,21 @@ fn save(app: &mut RustGisApp) {
         }
         return;
     }
-    let Some(path) = crate::dialogs::pick_save("session-log.csv", &["csv", "jsonl"], tl!("Session log")) else {
-        // Cancelled: nothing was saved.
-        return;
-    };
-    // A name typed without an extension is saved as CSV, the first kind offered.
-    let mut params = json!({"path": path});
-    if std::path::Path::new(&path).extension().is_none() {
-        params["format"] = "csv".into();
-    }
-    if let Err(e) = app.run("project.exportLog", params) {
-        app.session.notify(e, true);
-    }
+    let _ = app.ask_save("session-log.csv", &["csv", "jsonl"], tl!("Session log"), move |app, picked| {
+        let Some(path) = picked else {
+            // Cancelled: nothing was saved.
+            return Ok(Value::Null);
+        };
+        // A name typed without an extension is saved as CSV, the first kind offered.
+        let mut params = json!({"path": path});
+        if std::path::Path::new(&path).extension().is_none() {
+            params["format"] = "csv".into();
+        }
+        if let Err(e) = app.run("project.exportLog", params) {
+            app.session.notify(e, true);
+        }
+        Ok(Value::Null)
+    });
 }
 
 #[cfg(test)]

@@ -2062,14 +2062,22 @@ pub(crate) fn project_in(text: &str, dir: &Path) -> Result<Project, String> {
     project_in_within(text, dir, crate::render::rustgis_tiles::address::Reach::Local, false).map(|(p, _)| p)
 }
 
+/// Removes the offline areas with the given ids that a field package just made, when it wasn't
+/// saved after all (the save was cancelled or failed). Says so; areas made by another action
+/// meanwhile (even with the same name) stay.
+pub fn forget_areas(s: &mut Session, made: &[String]) {
+    for id in made {
+        let Some(pos) = s.project.offline_areas.iter().position(|area| area.id == *id) else { continue };
+        let name = s.project.offline_areas.remove(pos).name;
+        s.notify(format!("The field package wasn't saved, so its offline area '{name}' was removed too"), false);
+    }
+}
+
 /// Removes the offline areas past the first `had` of this project: those a field package just made,
 /// when it wasn't saved after all (the save was cancelled or failed). Says so.
 pub fn forget_new_areas(s: &mut Session, had: usize) {
-    let made: Vec<String> = s.project.offline_areas.iter().skip(had).map(|a| a.name.clone()).collect();
-    for name in made {
-        s.project.offline_areas.retain(|a| a.name != name);
-        s.notify(format!("The field package wasn't saved, so its offline area '{name}' was removed too"), false);
-    }
+    let made: Vec<String> = s.project.offline_areas.iter().skip(had).map(|a| a.id.clone()).collect();
+    forget_areas(s, &made);
 }
 
 /// Refuses `path` when it is the open project's own file (or the field package it was opened
@@ -2587,6 +2595,22 @@ mod tests {
         let mark = s.notice_mark();
         package(&mut s, &json!({"name": "Alone"})).unwrap();
         assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("stayed in this project")));
+    }
+
+    #[test]
+    fn forgetting_the_areas_a_package_made_keeps_another_area_with_the_same_name() {
+        let mut s = sample();
+        package(&mut s, &json!({"name": "Cancelled"})).unwrap();
+        let made: Vec<String> = s.project.offline_areas.iter().filter(|a| a.name == "Cancelled").map(|a| a.id.clone()).collect();
+        // Remove the area, then make a later package with the same name.
+        s.run("offline.remove", &json!({"name": "Cancelled"})).unwrap();
+        package(&mut s, &json!({"name": "Cancelled"})).unwrap();
+        let later = s.project.offline_areas.iter().find(|a| a.name == "Cancelled").map(|a| a.id.clone()).unwrap();
+        assert!(!made.contains(&later));
+        let mark = s.notice_mark();
+        forget_areas(&mut s, &made);
+        assert!(s.project.offline_areas.iter().any(|a| a.id == later), "the later package's area stays");
+        assert!(s.notices_since(mark).is_empty(), "the old area was already gone");
     }
 
     #[test]

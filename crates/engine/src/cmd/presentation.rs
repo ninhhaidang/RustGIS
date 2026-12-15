@@ -26,7 +26,8 @@ pub fn commands() -> Vec<C> {
             let given = super::within("name", "a presentation's name", ps(p, "name").unwrap_or("Presentation").trim(), 200)?;
             let title = page_title(ps(p, "title").unwrap_or(&s.project.name))?;
             let (name, cut) = unique_name(s, "New Presentation", "the name given", &given);
-            let mut pres = Presentation { name: name.clone(), ..Presentation::default() };
+            let mut pres = Presentation::default();
+            pres.name = name.clone();
             // A title page to start from.
             pres.pages.push(Page {
                 title,

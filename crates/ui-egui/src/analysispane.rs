@@ -343,23 +343,49 @@ fn combo(ui: &mut Ui, id: &str, name: &str, value: &mut String, options: &[Strin
 /// downloads, the command's file is offered instead.
 fn convert_layer(app: &mut RustGisApp) -> Result<(), String> {
     let format = app.workflow.format.clone();
-    let ext = if format == "wkt" { "csv" } else { &format };
-    let name = format!("{}.{ext}", app.workflow.layer);
-    let mut params = json!({"layer": app.workflow.layer, "format": format});
+    let layer = app.workflow.layer.clone();
+    let ext = if format == "wkt" { "csv".to_string() } else { format.clone() };
+    let name = format!("{layer}.{ext}");
+    let mut params = json!({"layer": layer, "format": format});
     if app.services.download.is_some() {
         app.run_offering("data.convert", &name, params, None)?;
-    } else if let Some(path) = crate::dialogs::pick_save(&name, &[ext], tl!("Converted data")) {
-        params["path"] = json!(path);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            crate::exportjob::start(app, "data.convert", params)?;
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            app.session.run("data.convert", &params)?;
-        }
+        Ok(())
+    } else {
+        let owner = crate::dialogs::MapOwner::of(&app.session);
+        let layer_target = app.session.map().layer_by_name(&layer).map(|l| (l.id, l.instance_id()));
+        let layer = app.workflow.layer.clone();
+        let format = app.workflow.format.clone();
+        let section = app.workflow.section;
+        app.ask_save(&name, &[ext.as_str()], tl!("Converted data"), move |app, picked| {
+            let Some(path) = picked else { return Ok(Value::Null) };
+            let alive = layer_target.filter(|(id, instance)| {
+                owner.holds(&app.session) && app.session.map().layer(*id).is_some_and(|l| l.instance_id() == *instance)
+            });
+            let Some((layer_id, _)) = alive else {
+                crate::stale_pick(app, crate::tl!("the project, map, layer or format"));
+                return Ok(Value::Null);
+            };
+            if app.workflow.layer != layer || app.workflow.format != format {
+                crate::stale_pick(app, crate::tl!("the project, map, layer or format"));
+                return Ok(Value::Null);
+            }
+            params["layer"] = json!(layer_id);
+            params["path"] = json!(path);
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = crate::exportjob::start(app, "data.convert", params).map(|_| ());
+            #[cfg(target_arch = "wasm32")]
+            let result = app.session.run("data.convert", &params).map(|_| ());
+            if let Err(e) = result {
+                if app.workflow.section == section {
+                    app.workflow.error = Some(e);
+                } else {
+                    app.session.notify(e, true);
+                }
+            }
+            Ok(Value::Null)
+        })
+        .map(|_| ())
     }
-    Ok(())
 }
 
 /// Runs a workflow's command: on the desktop the slow ones on a thread of their own
@@ -1262,7 +1288,10 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             }
             combo(ui, "wf_xf", "Format", &mut app.workflow.format, &formats);
             if ui.button(tl!("Convert…")).clicked() {
-                app.workflow.error = convert_layer(app).err();
+                app.workflow.error = None;
+                if let Err(e) = convert_layer(app) {
+                    app.workflow.error = Some(e);
+                }
             }
         }
         "environments" => {
@@ -1691,11 +1720,19 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         match app.session.run("imagery.mesh", &params) {
                             Ok(v) => {
                                 let bytes = v["text"].as_str().unwrap_or("").as_bytes().to_vec();
-                                if let Some(path) = crate::dialogs::pick_save(&name, &["obj"], tl!("3D mesh")) {
-                                    app.workflow.error = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes)
+                                let section = app.workflow.section;
+                                let _ = app.ask_save(&name, &["obj"], tl!("3D mesh"), move |app, picked| {
+                                    let Some(path) = picked else { return Ok(Value::Null) };
+                                    let error = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes)
                                         .err()
                                         .map(|e| e.to_string());
-                                }
+                                    if app.workflow.section == section {
+                                        app.workflow.error = error;
+                                    } else if let Some(error) = error {
+                                        app.session.notify(error, true);
+                                    }
+                                    Ok(Value::Null)
+                                });
                             }
                             Err(e) => app.workflow.error = Some(e),
                         }
@@ -1775,6 +1812,7 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
     heading(ui, "Join tiles of one grid into one raster");
     ui.label(egui::RichText::new(tl!("Where tiles overlap, the first in the list with data wins.")).small().weak());
     let opened = (app.session.opened, app.session.map().name.to_ascii_lowercase());
+    let owner = opened.clone();
     let m = &mut app.workflow.mosaic;
     // Another project opened, however it came, or another map shown (the one shown deleted, or
     // renamed, too): the list's layers were the old map's, a same-named one too, so they leave
@@ -1824,17 +1862,18 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         m.add = left.first().cloned().unwrap_or_default();
     }
     // Wrapped: Add File… goes below in a narrow pane rather than past its edge.
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut add_file = false;
+    #[cfg(target_arch = "wasm32")]
+    let add_file = false;
     ui.horizontal_wrapped(|ui| {
         combo(ui, "wf_mosaic_add", "Raster layer", &mut m.add, &left);
         if ui.add_enabled(!m.add.is_empty(), egui::Button::new(tl!("Add"))).clicked() {
             m.inputs.push((std::mem::take(&mut m.add), false));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if ui.button(tl!("Add File…")).on_hover_text(tl!("A raster file, read as the mosaic runs: it isn't added to the map")).clicked()
-            && let Some(path) = crate::dialogs::pick_open(rustgis_engine::data::raster::READ_EXTENSIONS, tl!("Rasters"))
-            && !m.inputs.iter().any(|(n, f)| *f && *n == path)
-        {
-            m.inputs.push((path, true));
+        if ui.button(tl!("Add File…")).on_hover_text(tl!("A raster file, read as the mosaic runs: it isn't added to the map")).clicked() {
+            add_file = true;
         }
     });
     // A listed layer whose name another layer has too (renamed, or moved before it, since it was
@@ -1866,38 +1905,66 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         ui.add(egui::TextEdit::singleline(&mut m.name).hint_text(crate::i18n::shaped(&named)).desired_width(160.0)).labelled_by(label.id);
     });
     #[cfg(not(target_arch = "wasm32"))]
-    ui.horizontal(|ui| {
-        let label = ui.label(tl!("GeoTIFF"));
-        let shown = std::path::Path::new(&m.path).file_name().and_then(|f| f.to_str()).unwrap_or(&m.path);
-        if m.path.is_empty() {
-            ui.label(egui::RichText::new(tl!("None")).weak());
-        } else {
-            ui.label(shown).on_hover_text(m.path.as_str());
-        }
+    {
         let file = format!("{}.tif", [m.name.trim(), &named].into_iter().find(|n| !n.is_empty()).unwrap_or("mosaic"));
-        if ui.button(tl!("Choose…")).on_hover_text(tl!("Write the mosaic to a GeoTIFF too")).labelled_by(label.id).clicked()
-            && let Some(path) = crate::dialogs::pick_save(&file, &["tif", "tiff"], tl!("GeoTIFF"))
-        {
-            m.path = path;
-        }
-        if !m.path.is_empty() && ui.small_button("×").on_hover_text(tl!("Write no file")).clicked() {
-            m.path.clear();
-        }
-    });
-    let ready = m.inputs.len() >= 2 && clash.is_none();
+        let path = m.path.clone();
+        ui.horizontal(|ui| {
+            let label = ui.label(tl!("GeoTIFF"));
+            let shown = std::path::Path::new(&path).file_name().and_then(|f| f.to_str()).unwrap_or(&path);
+            if path.is_empty() {
+                ui.label(egui::RichText::new(tl!("None")).weak());
+            } else {
+                ui.label(shown).on_hover_text(path.as_str());
+            }
+            if ui.button(tl!("Choose…")).on_hover_text(tl!("Write the mosaic to a GeoTIFF too")).labelled_by(label.id).clicked() {
+                let opened = app.session.opened;
+                let before = path.clone();
+                let _ = app.ask_save(&file, &["tif", "tiff"], tl!("GeoTIFF"), move |app, picked| {
+                    if let Some(path) = picked {
+                        if app.session.opened != opened || app.workflow.mosaic.path != before {
+                            crate::stale_pick(app, crate::tl!("the project or mosaic output"));
+                            return Ok(Value::Null);
+                        }
+                        app.workflow.mosaic.path = path;
+                    }
+                    Ok(Value::Null)
+                });
+            }
+            if !path.is_empty() && ui.small_button("×").on_hover_text(tl!("Write no file")).clicked() {
+                app.workflow.mosaic.path.clear();
+            }
+        });
+    }
+    let ready = app.workflow.mosaic.inputs.len() >= 2 && clash.is_none();
     let button = ui.add_enabled(ready, egui::Button::new(tl!("Mosaic")));
     let why =
         if clash.is_some() { tl!("Another layer has a listed layer's name: rename one of them") } else { tl!("Add two or more rasters") };
     if button.on_disabled_hover_text(why).clicked() {
-        let mut p = json!({"inputs": m.inputs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()});
-        if !m.name.trim().is_empty() {
-            p["name"] = json!(m.name.trim());
+        let mut p = json!({"inputs": app.workflow.mosaic.inputs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()});
+        if !app.workflow.mosaic.name.trim().is_empty() {
+            p["name"] = json!(app.workflow.mosaic.name.trim());
         }
-        if !m.path.is_empty() {
-            p["path"] = json!(m.path);
+        if !app.workflow.mosaic.path.is_empty() {
+            p["path"] = json!(app.workflow.mosaic.path);
         }
         run(app, "raster.mosaic", p);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if add_file {
+        let _ = app.ask_open_file(None, rustgis_engine::data::raster::READ_EXTENSIONS, Some(tl!("Rasters")), move |app, picked| {
+            let Some(path) = picked else { return Ok(Value::Null) };
+            if app.session.opened != owner.0 || app.session.map().name.to_ascii_lowercase() != owner.1 {
+                crate::stale_pick(app, crate::tl!("the project or map"));
+                return Ok(Value::Null);
+            }
+            if !app.workflow.mosaic.inputs.iter().any(|(n, f)| *f && *n == path) {
+                app.workflow.mosaic.inputs.push((path, true));
+            }
+            Ok(Value::Null)
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (add_file, owner);
 }
 
 /// Whether the catalog's cube `id` is a STAC collection, read where the map is (a Zarr variable is

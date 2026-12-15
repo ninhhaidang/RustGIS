@@ -1154,6 +1154,18 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
     registry_card(app, ui, t);
 }
 
+/// Loads an unpacked plugin from the folder picked.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_plugin_folder(app: &mut RustGisApp, picked: Option<String>) -> Result<serde_json::Value, String> {
+    let Some(dir) = picked else { return Ok(serde_json::Value::Null) };
+    let r = app.run("plugin.install", json!({"path": dir}));
+    app.plugins.message = Some(match r {
+        Ok(v) => (true, crate::i18n::fmt("Loaded {name} from its folder.", &[("name", v["name"].as_str().unwrap_or_default())])),
+        Err(e) => (false, e),
+    });
+    Ok(serde_json::Value::Null)
+}
+
 /// Installing from a file, and on the desktop from a plugin folder.
 fn install_card(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
     card(ui, t, |ui| {
@@ -1173,15 +1185,8 @@ fn install_card(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
                 .button(tl!("Add Plugin Folder…"))
                 .on_hover_text(tl!("Load an unpacked plugin from its folder while you develop it."))
                 .clicked()
-                && let Some(dir) = crate::filedialog::FileDialog::new().set_title(tl!("Plugin folder")).pick_folder()
             {
-                let r = app.run("plugin.install", json!({"path": dir.display().to_string()}));
-                app.plugins.message = Some(match r {
-                    Ok(v) => {
-                        (true, crate::i18n::fmt("Loaded {name} from its folder.", &[("name", v["name"].as_str().unwrap_or_default())]))
-                    }
-                    Err(e) => (false, e),
-                });
+                let _ = app.ask_folder(Some(tl!("Plugin folder")), add_plugin_folder);
             }
         });
     });

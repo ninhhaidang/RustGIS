@@ -917,7 +917,7 @@ impl Durable for rustgis_map::presentation::Presentation {
     /// Offers classified whole fields once, before any live mutation.
     fn prepare(&self, p: &mut Prepare<'_>) {
         use rustgis_map::presentation::{Page, PageKind};
-        let Self { name: _, width: _, height: _, pages } = self;
+        let Self { name: _, width: _, height: _, pages, .. } = self;
         for (i, Page { title: _, kind, notes: _, seconds: _ }) in pages.iter().enumerate() {
             match kind {
                 PageKind::Video { source, poster: _, caption: _ } => p.string(Leaf::Video(i), source, true, false),

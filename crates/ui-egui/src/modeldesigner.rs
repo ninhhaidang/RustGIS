@@ -546,12 +546,16 @@ fn export(app: &mut RustGisApp) {
             let bytes = v["text"].as_str().unwrap_or("").as_bytes().to_vec();
             if app.services.download.is_some() {
                 app.download_bytes(&name, bytes);
-            } else if let Some(path) = crate::dialogs::pick_save(&name, &["json"], tl!("RustGIS model")) {
-                if let Err(e) = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes) {
-                    app.mb.log(e.to_string(), LogKind::Error);
-                } else {
-                    app.mb.log(crate::i18n::fmt("Exported to {path}.", &[("path", &path)]), LogKind::Ok);
-                }
+            } else {
+                let _ = app.ask_save(&name, &["json"], tl!("RustGIS model"), move |app, picked| {
+                    let Some(path) = picked else { return Ok(Value::Null) };
+                    if let Err(e) = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes) {
+                        app.mb.log(e.to_string(), LogKind::Error);
+                    } else {
+                        app.mb.log(crate::i18n::fmt("Exported to {path}.", &[("path", &path)]), LogKind::Ok);
+                    }
+                    Ok(Value::Null)
+                });
             }
         }
         Err(e) => app.mb.log(e, LogKind::Error),

@@ -603,6 +603,20 @@ fn zone_result(app: &mut RustGisApp, ui: &mut Ui) {
     }
 }
 
+/// Exports the spectral profile as CSV to the path picked.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_spectral_csv(app: &mut RustGisApp) {
+    let text = csv(&app.workflow.spectral);
+    let _ = app.ask_save("spectral_profile.csv", &["csv"], tl!("Spectral profile"), move |app, picked| {
+        let Some(path) = picked else { return Ok(Value::Null) };
+        app.workflow.spectral.message = Some(match std::fs::write(&path, text) {
+            Ok(()) => (crate::i18n::fmt("Saved {path}", &[("path", &path)]), false),
+            Err(e) => (crate::i18n::fmt("{path}: {error}", &[("path", &path), ("error", &e.to_string())]), true),
+        });
+        Ok(Value::Null)
+    });
+}
+
 /// The section: the raster, Pick Points, the chart and its points.
 pub fn section(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.add_space(6.0);
@@ -689,14 +703,8 @@ pub fn section(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 app.workflow.spectral.clear();
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if ui.add_enabled(!app.workflow.spectral.samples.is_empty(), egui::Button::new(tl!("Export CSV…"))).clicked()
-                && let Some(path) = crate::dialogs::pick_save("spectral_profile.csv", &["csv"], tl!("Spectral profile"))
-            {
-                let sp = &mut app.workflow.spectral;
-                sp.message = Some(match std::fs::write(&path, csv(sp)) {
-                    Ok(()) => (crate::i18n::fmt("Saved {path}", &[("path", &path)]), false),
-                    Err(e) => (crate::i18n::fmt("{path}: {error}", &[("path", &path), ("error", &e.to_string())]), true),
-                });
+            if ui.add_enabled(!app.workflow.spectral.samples.is_empty(), egui::Button::new(tl!("Export CSV…"))).clicked() {
+                export_spectral_csv(app);
             }
         }
     });

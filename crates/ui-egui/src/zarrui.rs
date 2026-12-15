@@ -278,11 +278,20 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         let r = ui.add(egui::TextEdit::singleline(&mut app.ui.zarr.address).hint_text("https://…/store.zarr").desired_width(380.0));
         go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         #[cfg(not(target_arch = "wasm32"))]
-        if ui.button(crate::tl!("Folder…")).clicked()
-            && let Some(d) = crate::filedialog::FileDialog::new().pick_folder()
-        {
-            app.ui.zarr.address = d.display().to_string();
-            go = true;
+        if ui.button(crate::tl!("Folder…")).clicked() {
+            let opened = app.dialogs.opened;
+            let _ = app.ask_folder(None, move |app, picked| {
+                if let Some(d) = picked {
+                    if app.dialogs.open != Some("zarr") || app.dialogs.opened != opened {
+                        crate::stale_pick(app, crate::tl!("the Zarr dialog"));
+                        return Ok(Value::Null);
+                    }
+                    app.ui.zarr.address = d;
+                    app.ui.zarr.title = None;
+                    connect(app);
+                }
+                Ok(Value::Null)
+            });
         }
         go |= ui.add_enabled(!app.ui.zarr.busy(), egui::Button::new(crate::tl!("Connect"))).clicked();
     });

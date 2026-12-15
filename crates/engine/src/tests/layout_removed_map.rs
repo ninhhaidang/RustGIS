@@ -51,7 +51,9 @@ fn file_showing(maps: &[&str]) -> Value {
             seconds: 5.0,
         })
         .collect();
-    let pres = Presentation { name: "Filed".into(), pages, ..Presentation::default() };
+    let mut pres = Presentation::default();
+    pres.name = "Filed".into();
+    pres.pages = pages;
     json!({"text": serde_json::to_string(&pres).unwrap()})
 }
 

@@ -44,6 +44,16 @@ pub(crate) struct SavePromptState {
     /// What waits for the desktop's save on its thread ([`crate::exportjob::saving`]): done once
     /// it has saved the project, asked again if the project changed meanwhile.
     pub(crate) after_save: Option<Discard>,
+    /// The Save As picker for `after_save` is open: a close request waits for it rather than
+    /// asking again.
+    pub(crate) after_save_picker: bool,
+    /// Set while `save_then` starts `ui.save`; `ui.saveAs` takes it so only that Save As owns the
+    /// waiting `after_save`.
+    pub(crate) save_as_for_prompt: bool,
+    /// A standalone Save As picker is open (not started by the save prompt).
+    pub(crate) save_as_picker: bool,
+    /// A close request arrived while a standalone Save As picker was open.
+    pub(crate) close_after_save_as: bool,
     /// The documents picked projects were copied from, by the copy's path, that a phone may write
     /// back to ([`RustGisApp::picked_document`]).
     documents: std::collections::HashMap<std::path::PathBuf, String>,
@@ -259,6 +269,10 @@ pub(crate) fn waiting(app: &RustGisApp) -> bool {
 /// cancelled save leaves it, as a failed save does.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn saved_off_frame(app: &mut RustGisApp, saved: bool) {
+    // A Save As picker is still waiting for its answer: a save landing meanwhile isn't its own.
+    if app.save_prompt.after_save_picker {
+        return;
+    }
     let Some(what) = app.save_prompt.after_save.take() else { return };
     if !saved {
         return;
@@ -272,6 +286,36 @@ pub(crate) fn saved_off_frame(app: &mut RustGisApp, saved: bool) {
         app.save_prompt.changed = true;
     } else {
         proceed(app, what);
+    }
+}
+
+/// A standalone Save As picked a path and started writing. If a close waited for it, close once
+/// the save lands (or now when the save ran synchronously).
+pub(crate) fn save_as_started(app: &mut RustGisApp) {
+    if !app.save_prompt.close_after_save_as {
+        return;
+    }
+    app.save_prompt.close_after_save_as = false;
+    app.save_prompt.after_save = Some(Discard::Quit);
+    #[cfg(not(target_arch = "wasm32"))]
+    if !saving(app) {
+        saved_off_frame(app, true);
+    }
+}
+
+/// A standalone Save As was cancelled or failed to start. If a close waited for it, ask about
+/// unsaved changes or finish closing when clean; cancelling is not a successful save.
+pub(crate) fn save_as_ended(app: &mut RustGisApp) {
+    if !app.save_prompt.close_after_save_as {
+        return;
+    }
+    app.save_prompt.close_after_save_as = false;
+    if saving(app) {
+        app.save_prompt.after_save = Some(Discard::Quit);
+    } else if app.session.dirty() {
+        ask(app, Discard::Quit);
+    } else {
+        proceed(app, Discard::Quit);
     }
 }
 
@@ -293,13 +337,19 @@ pub(crate) fn close_requested(app: &mut RustGisApp, ctx: &egui::Context) {
     // A save under way would be cancelled as the app closes, a Save As of a project with nothing
     // unsaved too: it closes once the save is written, or asks about what changed since Save
     // was asked.
-    let writing = saving(app);
+    let awaiting_prompt_picker = app.save_prompt.after_save_picker && app.save_prompt.after_save.is_some();
+    let awaiting_save_as = app.save_prompt.save_as_picker && !app.save_prompt.after_save_picker;
+    let writing = saving(app) || awaiting_prompt_picker || awaiting_save_as;
     if !writing && !unsaved_here(app) {
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     // `ui.quit` asked the shell to close: it would ask again each frame.
     app.quit_requested = false;
+    if awaiting_save_as {
+        app.save_prompt.close_after_save_as = true;
+        return;
+    }
     if writing {
         app.save_prompt.after_save = Some(Discard::Quit);
         return;
@@ -369,7 +419,10 @@ pub(crate) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         Answer::Save => save_then(app, what),
         Answer::DontSave => proceed(app, what),
         // Cancel cancels a close asked while a save writes as well.
-        Answer::Cancel => app.save_prompt.after_save = None,
+        Answer::Cancel => {
+            app.save_prompt.after_save = None;
+            app.save_prompt.after_save_picker = false;
+        }
     }
 }
 
@@ -388,6 +441,21 @@ fn save_then(app: &mut RustGisApp, what: Discard) {
         // A quit asked meanwhile goes first, as it does when asking.
         if app.save_prompt.after_save != Some(Discard::Quit) {
             app.save_prompt.after_save = Some(what);
+        }
+        return;
+    }
+    // A project with no file yet opens Save As: its picker answers later, so what waited stays
+    // with the save until it lands (or is cancelled).
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.services.path_picker && app.services.save_project.is_none() && app.session.path.is_none() {
+        app.save_prompt.after_save = Some(what);
+        app.save_prompt.after_save_picker = true;
+        app.save_prompt.save_as_for_prompt = true;
+        if let Err(error) = app.run("ui.save", Value::Null) {
+            app.save_prompt.save_as_for_prompt = false;
+            app.save_prompt.after_save_picker = false;
+            app.save_prompt.after_save = None;
+            app.session.notify(error, true);
         }
         return;
     }
@@ -640,6 +708,75 @@ mod tests {
         PICKED.with(|p| *p.borrow_mut() = Some(file.display().to_string()));
         click(&mut h, "Save");
         assert!(file.exists() && !h.state().session.dirty() && h.state().quit_requested);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save on a new project under the async desktop picker keeps what waited for the save, and
+    /// answers the picker later; cancelling the picker keeps the project and drops what waited.
+    #[test]
+    fn save_on_a_new_project_with_an_async_picker_continues_after_the_answer() {
+        let dir = folder("async-save-as");
+        let file = dir.join("atlas.rgis");
+        let mut h = launch();
+        frames(&mut h, 2);
+        h.state_mut().services.path_picker = true;
+        h.state_mut().reads_off_frame = true;
+        let inbox: crate::PathInbox = Default::default();
+        h.state_mut().services.path_inbox = Some(inbox.clone());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        h.state_mut().services.open_async = Some(Box::new(move |purpose| log.lock().unwrap().push(purpose.to_string())));
+        edit(&mut h, "Edited");
+        close_window(&mut h);
+        frames(&mut h, 2);
+        click(&mut h, "Save");
+        assert_eq!(h.state().save_prompt.after_save, Some(Discard::Quit));
+        assert!(!h.state().quit_requested && h.state().session.dirty());
+        let purpose = asked.lock().unwrap().last().cloned().expect("Save As was asked");
+        inbox.lock().unwrap().push(crate::PickedPaths::new(purpose, Vec::new()));
+        frames(&mut h, 2);
+        assert_eq!(h.state().save_prompt.after_save, None);
+        assert!(!h.state().quit_requested && h.state().session.dirty(), "cancelling Save As keeps the project");
+        close_window(&mut h);
+        frames(&mut h, 2);
+        click(&mut h, "Save");
+        let purpose = asked.lock().unwrap().last().cloned().expect("Save As was asked again");
+        inbox.lock().unwrap().push(crate::PickedPaths::new(purpose, vec![file.clone()]));
+        frames(&mut h, 2);
+        land_save(&mut h);
+        assert!(file.exists(), "the picked file was not written: {:?}", h.state().session.notices);
+        assert!(!h.state().session.dirty(), "the project is still dirty");
+        assert!(h.state().quit_requested, "the quit did not go on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Closing while a standalone Save As picker is open waits; writing the picked copy then
+    /// closes the window once the write lands.
+    #[test]
+    fn closing_with_a_standalone_save_as_picker_waits_for_its_copy() {
+        let dir = folder("standalone-async-save-as");
+        let file = dir.join("copy.rgis");
+        let mut h = launch();
+        frames(&mut h, 2);
+        h.state_mut().services.path_picker = true;
+        h.state_mut().reads_off_frame = true;
+        let inbox: crate::PathInbox = Default::default();
+        h.state_mut().services.path_inbox = Some(inbox.clone());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        h.state_mut().services.open_async = Some(Box::new(move |purpose| log.lock().unwrap().push(purpose.to_string())));
+        assert!(!h.state().session.dirty());
+        h.state_mut().run("ui.saveAs", Value::Null).unwrap();
+        assert!(h.state().save_prompt.save_as_picker);
+        close_window(&mut h);
+        assert!(close_cancelled(&h), "the close waits for the pending Save As");
+        assert!(!h.state().quit_requested);
+        let purpose = asked.lock().unwrap().last().cloned().expect("Save As was asked");
+        inbox.lock().unwrap().push(crate::PickedPaths::new(purpose, vec![file.clone()]));
+        frames(&mut h, 2);
+        land_save(&mut h);
+        assert!(file.exists(), "the copy was written: {:?}", h.state().session.notices);
+        assert!(h.state().quit_requested, "the window closes after the copy is written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

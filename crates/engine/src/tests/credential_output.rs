@@ -234,16 +234,15 @@ fn marked() -> Session {
             jupyter: None,
         }],
     });
-    s.project.presentations.push(Presentation {
-        name: "Credentials".into(),
-        pages: vec![Page {
-            title: DATA.into(),
-            kind: PageKind::Video { source: url, poster: None, caption: DATA.into() },
-            notes: DATA.into(),
-            seconds: 5.0,
-        }],
-        ..Default::default()
-    });
+    let mut pres = Presentation::default();
+    pres.name = "Credentials".into();
+    pres.pages = vec![Page {
+        title: DATA.into(),
+        kind: PageKind::Video { source: url, poster: None, caption: DATA.into() },
+        notes: DATA.into(),
+        seconds: 5.0,
+    }];
+    s.project.presentations.push(pres);
     s
 }
 
@@ -730,16 +729,15 @@ fn peer_video_credential_losses_are_counted() {
         (Peer::Bridge, private.as_str(), "https://h.invalid/other.mp4", 1),
     ] {
         let mut project = Project::default();
-        project.presentations.push(Presentation {
-            name: "Video".into(),
-            pages: vec![Page {
-                title: "Video".into(),
-                kind: PageKind::Video { source: source.into(), poster: None, caption: String::new() },
-                notes: String::new(),
-                seconds: 5.0,
-            }],
-            ..Default::default()
-        });
+        let mut pres = Presentation::default();
+        pres.name = "Video".into();
+        pres.pages = vec![Page {
+            title: "Video".into(),
+            kind: PageKind::Video { source: source.into(), poster: None, caption: String::new() },
+            notes: String::new(),
+            seconds: 5.0,
+        }];
+        project.presentations.push(pres);
         let mut s = Session::new(project);
         let (text, _) = s.peer_text(peer).unwrap();
         assert!(!text.contains(SECRET));

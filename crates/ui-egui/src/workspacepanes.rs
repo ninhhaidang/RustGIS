@@ -908,6 +908,20 @@ fn summarise(app: &mut RustGisApp, ui: &mut Ui) {
 /// The most series the Time Series pane keeps (one line each).
 const MAX_SERIES: usize = 6;
 
+/// Exports the time series as CSV to the path picked.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_series_csv(app: &mut RustGisApp) {
+    let text = series_csv(&app.ws.series);
+    let _ = app.ask_save("time_series.csv", &["csv"], tl!("Time series"), move |app, picked| {
+        let Some(path) = picked else { return Ok(Value::Null) };
+        app.ws.message = Some(match std::fs::write(&path, text) {
+            Ok(()) => (crate::i18n::fmt("Saved {path}", &[("path", &path)]), false),
+            Err(e) => (crate::i18n::fmt("{path}: {error}", &[("path", &path), ("error", &e.to_string())]), true),
+        });
+        Ok(Value::Null)
+    });
+}
+
 /// A Zarr variable's time series at points clicked on the map (opengeos/RustGIS#555): a line a
 /// point, the time slider's step marked, and a click on the chart takes the slider there.
 pub fn time_series(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
@@ -955,13 +969,8 @@ pub fn time_series(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 app.ws.series.clear();
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if ui.button(tl!("Export CSV…")).clicked()
-                && let Some(path) = crate::dialogs::pick_save("time_series.csv", &["csv"], tl!("Time series"))
-            {
-                app.ws.message = Some(match std::fs::write(&path, series_csv(&app.ws.series)) {
-                    Ok(()) => (crate::i18n::fmt("Saved {path}", &[("path", &path)]), false),
-                    Err(e) => (format!("{path}: {e}"), true),
-                });
+            if ui.button(tl!("Export CSV…")).clicked() {
+                export_series_csv(app);
             }
         }
     });

@@ -328,7 +328,7 @@ pub fn open_new(app: &mut RustGisApp, kind: &str) -> Result<(), String> {
         app,
         State { kind: kind.into(), credentials: if kind == "s3" { "keys".into() } else { String::new() }, ..Default::default() },
     );
-    app.dialogs = crate::dialogs::Dialogs { open: Some("newConnection"), ..Default::default() };
+    app.dialogs.replace_with(crate::dialogs::Dialogs { open: Some("newConnection"), ..Default::default() });
     Ok(())
 }
 
@@ -352,7 +352,7 @@ pub fn open_edit(app: &mut RustGisApp, id: &str) -> Result<(), String> {
             ..Default::default()
         },
     );
-    app.dialogs = crate::dialogs::Dialogs { open: Some("editConnection"), ..Default::default() };
+    app.dialogs.replace_with(crate::dialogs::Dialogs { open: Some("editConnection"), ..Default::default() });
     Ok(())
 }
 
@@ -1141,7 +1141,7 @@ pub(crate) fn choose(app: &mut RustGisApp, request: LoginRequest) {
         return;
     }
     replace_form(app, State { request: Some(request), ..Default::default() });
-    app.dialogs = crate::dialogs::Dialogs { open: Some("chooseConnection"), ..Default::default() };
+    app.dialogs.replace_with(crate::dialogs::Dialogs { open: Some("chooseConnection"), ..Default::default() });
 }
 
 pub(crate) fn chooser(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
@@ -1232,7 +1232,7 @@ fn poll_requests(app: &mut RustGisApp) {
         }
         if request.kind == WEB && request.reason == LoginReason::Connection {
             replace_form(app, State { request: Some(request), ..Default::default() });
-            app.dialogs = crate::dialogs::Dialogs { open: Some("chooseConnection"), ..Default::default() };
+            app.dialogs.replace_with(crate::dialogs::Dialogs { open: Some("chooseConnection"), ..Default::default() });
             break;
         }
         let list = candidates(app, &request);
@@ -1996,12 +1996,22 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             }
         }
     }
-    if from_sde
-        && let Some(path) = crate::dialogs::pick_open(&["sde"], tl!("ArcGIS Pro connection file"))
-        && let Err(e) = fill_from_sde(app, &path)
-    {
-        app.dialogs.info = None;
-        app.dialogs.error = Some(e);
+    if from_sde {
+        let open = app.dialogs.open;
+        let opened = app.dialogs.opened;
+        let _ = app.ask_open_file(None, &["sde"], Some(tl!("ArcGIS Pro connection file")), move |app, picked| {
+            if let Some(path) = picked {
+                if app.dialogs.open != open || app.dialogs.opened != opened {
+                    crate::stale_pick(app, crate::tl!("the connection dialog"));
+                    return Ok(Value::Null);
+                }
+                if let Err(e) = fill_from_sde(app, &path) {
+                    app.dialogs.info = None;
+                    app.dialogs.error = Some(e);
+                }
+            }
+            Ok(Value::Null)
+        });
     }
     if logout && let Some(id) = app.ui.connection.id.clone() {
         match app.run("connection.logout", json!({"id":id})) {
@@ -2214,7 +2224,7 @@ pub fn open_chooser(app: &mut RustGisApp) -> Result<(), String> {
     ch.picked.clear();
     ch.error = None;
     ch.auto = false;
-    app.dialogs = crate::dialogs::Dialogs { open: Some("s3Connections"), ..Default::default() };
+    app.dialogs.replace_with(crate::dialogs::Dialogs { open: Some("s3Connections"), ..Default::default() });
     Ok(())
 }
 

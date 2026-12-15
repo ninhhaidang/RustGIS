@@ -649,6 +649,26 @@ fn local_agents_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn skill_done(app: &mut RustGisApp, r: Result<String, String>) {
+    app.assistant.skills_message = match r {
+        Ok(m) if m.is_empty() => None,
+        Ok(m) => Some((true, m)),
+        Err(e) => Some((false, e)),
+    };
+    assistant::sync_skills(app, true);
+}
+
+/// Adds the picked skill file or folder and says what happened.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_skill_path(app: &mut RustGisApp, picked: Option<String>) -> Result<serde_json::Value, String> {
+    let Some(path) = picked else { return Ok(serde_json::Value::Null) };
+    let r = rustgis_assistant::skills::add(&rustgis_assistant::skills::Places::here(), std::path::Path::new(&path))
+        .map(|names| crate::i18n::fmt("Added: {names}", &[("names", &names.join(", "))]));
+    skill_done(app, r);
+    Ok(serde_json::Value::Null)
+}
+
 /// The Skills list: every skill and where it comes from, a switch for each, and adding and
 /// removing the user's (desktop).
 #[cfg(not(target_arch = "wasm32"))]
@@ -685,20 +705,16 @@ fn skills_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         }
         // Wrapped, so the buttons never widen the settings past the pane.
         ui.horizontal_wrapped(|ui| {
-            let mut picked = None;
             if ui.button(tl!("Add skill…")).clicked() {
-                picked = crate::filedialog::FileDialog::new()
-                    .set_title(tl!("Add skill…"))
-                    .add_filter(tl!("Skill (SKILL.md or .zip)"), &["md", "zip"])
-                    .pick_file();
+                let _ = app.ask_open_file(
+                    Some(tl!("Add skill…")),
+                    &["md", "zip"],
+                    Some(tl!("Skill (SKILL.md or .zip)")),
+                    add_skill_path,
+                );
             }
             if ui.button(tl!("Add folder…")).clicked() {
-                picked = crate::filedialog::FileDialog::new().set_title(tl!("Add folder…")).pick_folder();
-            }
-            if let Some(path) = picked {
-                done = Some(
-                    skills::add(&Places::here(), &path).map(|names| crate::i18n::fmt("Added: {names}", &[("names", &names.join(", "))])),
-                );
+                let _ = app.ask_folder(Some(tl!("Add folder…")), add_skill_path);
             }
             if ui.button(tl!("Open folder")).clicked()
                 && let Some(dir) = Places::here().user
@@ -721,12 +737,7 @@ fn skills_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             .color(t.text_dim),
         );
         if let Some(r) = done {
-            app.assistant.skills_message = match r {
-                Ok(m) if m.is_empty() => None,
-                Ok(m) => Some((true, m)),
-                Err(e) => Some((false, e)),
-            };
-            assistant::sync_skills(app, true);
+            skill_done(app, r);
         }
         if let Some((ok, m)) = &app.assistant.skills_message {
             ui.label(RichText::new(m).small().color(if *ok { t.text_dim } else { t.red }));

@@ -1112,26 +1112,25 @@ mod tests {
                     (4, 0)
                 }
                 "reports" => {
-                    project.reports.push(Report {
-                        name: text(),
-                        title: text(),
-                        layer: text(),
-                        where_clause: text(),
-                        fields: vec![text()],
-                        groups: vec![text()],
-                        sort: Some(text()),
-                        stats: vec![Stat { field: text(), kind: Default::default() }],
-                        picture_field: Some(text()),
-                        attachments_field: Some(text()),
-                        chart: Some(ReportChart { category: text(), value: Some(text()) }),
-                        sections: vec![
-                            Section::Page { title: text(), text: text(), end: false },
-                            Section::Layout { layout: text(), end: false },
-                            Section::Related { report: text() },
-                            Section::Subreport { relationship: text(), fields: vec![text()] },
-                        ],
-                        ..Default::default()
-                    });
+                    let mut report = Report::default();
+                    report.name = text();
+                    report.title = text();
+                    report.layer = text();
+                    report.where_clause = text();
+                    report.fields = vec![text()];
+                    report.groups = vec![text()];
+                    report.sort = Some(text());
+                    report.stats = vec![Stat { field: text(), kind: Default::default() }];
+                    report.picture_field = Some(text());
+                    report.attachments_field = Some(text());
+                    report.chart = Some(ReportChart { category: text(), value: Some(text()) });
+                    report.sections = vec![
+                        Section::Page { title: text(), text: text(), end: false },
+                        Section::Layout { layout: text(), end: false },
+                        Section::Related { report: text() },
+                        Section::Subreport { relationship: text(), fields: vec![text()] },
+                    ];
+                    project.reports.push(report);
                     (18, 0)
                 }
                 "shared" => {

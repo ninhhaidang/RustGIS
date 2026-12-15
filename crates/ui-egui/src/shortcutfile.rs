@@ -180,6 +180,17 @@ fn document(app: &RustGisApp) -> Result<String, String> {
 }
 
 /// UI command boundary: file import previews by default; confirmation commits a complete merge.
+/// Asks where to save the exported shortcuts on the desktop and writes them there.
+#[cfg(not(target_arch = "wasm32"))]
+fn ask_export_path(app: &mut RustGisApp, text: String) -> Result<Value, String> {
+    app.ask_save("rustgis-shortcuts.json", &["json"], tl!("Keyboard shortcuts"), move |_app, picked| {
+        if let Some(path) = picked {
+            rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), text.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        Ok(Value::Null)
+    })
+}
+
 pub fn run(app: &mut RustGisApp, id: &str, p: &Value) -> Result<Value, String> {
     match id {
         "ui.shortcuts.import" => {
@@ -226,8 +237,9 @@ pub fn run(app: &mut RustGisApp, id: &str, p: &Value) -> Result<Value, String> {
             } else if !p.get("text").and_then(Value::as_bool).unwrap_or(false) {
                 if let Some(download) = &app.services.download {
                     download("rustgis-shortcuts.json", std::sync::Arc::new(text.as_bytes().to_vec()))?;
-                } else if let Some(path) = dialogs::pick_save("rustgis-shortcuts.json", &["json"], tl!("Keyboard shortcuts")) {
-                    rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), text.as_bytes()).map_err(|e| e.to_string())?;
+                } else {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ask_export_path(app, text.clone())?;
                 }
             }
             Ok(json!({"text":text}))

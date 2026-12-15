@@ -578,7 +578,9 @@ fn new_report(s: &mut Session, p: &Value) -> CmdResult {
             None => "New Report: the report's name is made from the layer's name and keeps its first 200 characters".to_string(),
         });
     }
-    let mut r = Report { name, layer: layer.name.clone(), ..Report::default() };
+    let mut r = Report::default();
+    r.name = name;
+    r.layer = layer.name.clone();
     // A title made from a long layer name keeps its first 500 characters, as a title given must.
     let title_cut = title.is_none() && layer.name.chars().count() > 500;
     r.title = title.unwrap_or_else(|| layer.name.chars().take(500).collect());

@@ -23,9 +23,12 @@ pub struct State {
     open: Option<Dialog>,
     /// The values each dialog had when last closed: opened again, it starts from them.
     kept: HashMap<(String, String), Map<String, Value>>,
+    /// Counts openings so a picker answering for an older dialog can be told apart.
+    next_id: u64,
 }
 
 struct Dialog {
+    id: u64,
     plugin: String,
     command: String,
     values: Map<String, Value>,
@@ -90,7 +93,9 @@ pub fn open(app: &mut RustGisApp, p: &Value) -> Result<Value, String> {
             .collect(),
         None => defaults,
     };
+    state.next_id = state.next_id.wrapping_add(1);
     state.open = Some(Dialog {
+        id: state.next_id,
         plugin: key.0,
         command: key.1,
         values,
@@ -250,6 +255,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     let Some(c) = m.commands.iter().find(|c| c.id == d.command) else { return };
     let lang = app.lang().code().to_string();
     let id = rustgis_engine::plugins::command_id(&d.plugin, &d.command);
+    let field_form = FieldForm { dialog: d.id, m, lang: &lang };
     // A run that ended without an answer: another project opened before it started, or its
     // downloads never came. The notices say which.
     if let Some(params) = &d.asked
@@ -330,7 +336,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                             if !f.help.is_empty() {
                                 label = label.on_hover_text(m.translate(&lang, &f.help));
                             }
-                            field(app, ui, f, &mut d.values, &mut d.texts, layer.as_deref(), m, &lang).labelled_by(label.id);
+                            field(app, ui, &field_form, f, &mut d.values, &mut d.texts, layer.as_deref()).labelled_by(label.id);
                             if layer_kind(&f.kind).is_some() {
                                 layer = d.values.get(&f.name).and_then(Value::as_str).map(str::to_string);
                             }
@@ -528,15 +534,22 @@ fn number(text: &str) -> Option<Value> {
     rustgis_engine::plugins::form_number(text)
 }
 
+/// The dialog a form is drawn in, for its fields' pickers to update it when they answer.
+#[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "the browser has no file pickers"))]
+struct FieldForm<'a> {
+    dialog: u64,
+    m: &'a rustgis_engine::plugins::Manifest,
+    lang: &'a str,
+}
+
 fn field(
-    app: &RustGisApp,
+    app: &mut RustGisApp,
     ui: &mut Ui,
+    form: &FieldForm<'_>,
     f: &ParamDecl,
     values: &mut Map<String, Value>,
     texts: &mut HashMap<String, String>,
     layer: Option<&str>,
-    m: &rustgis_engine::plugins::Manifest,
-    lang: &str,
 ) -> egui::Response {
     let id = ("plugin_form_field", f.name.as_str());
     if let Some(kind) = layer_kind(&f.kind) {
@@ -598,7 +611,8 @@ fn field(
             r
         }
         "choice" => {
-            let options: Vec<(String, String)> = f.choices.iter().map(|c| (c.clone(), m.translate(lang, c).to_string())).collect();
+            let options: Vec<(String, String)> =
+                f.choices.iter().map(|c| (c.clone(), form.m.translate(form.lang, c).to_string())).collect();
             combo(ui, id, values, &f.name, &options, f.required || f.default.is_some(), None)
         }
         "bool" => {
@@ -611,7 +625,7 @@ fn field(
             }
             r
         }
-        "folder" | "file" => path_field(ui, f, values, m.translate(lang, &f.label)),
+        "folder" | "file" => path_field(app, ui, form, f, values),
         // `text`.
         _ => {
             let mut s = values.get(&f.name).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -624,24 +638,78 @@ fn field(
     }
 }
 
+/// Picks the folder or file-to-write path for a path field and puts it in the open dialog, or in
+/// `slot` while the dialog is taken out for this frame (a synchronous test picker answers then).
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_path_field(
+    app: &mut RustGisApp,
+    form: &FieldForm<'_>,
+    f: &ParamDecl,
+    typed: &str,
+    slot: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    sync: &std::rc::Rc<std::cell::Cell<bool>>,
+) {
+    let slot = slot.clone();
+    let sync = sync.clone();
+    let dialog = form.dialog;
+    let field_name = f.name.clone();
+    let then = move |app: &mut RustGisApp, picked: Option<String>| -> Result<Value, String> {
+        if let Some(path) = picked {
+            let open = app.ui.plugin_dialog.open.as_ref().map(|d| d.id);
+            if open == Some(dialog) {
+                if let Some(d) = app.ui.plugin_dialog.open.as_mut() {
+                    d.values.insert(field_name, json!(path));
+                }
+            } else if open.is_none() && sync.get() {
+                // No open dialog while this frame draws it (sync test picker).
+                *slot.borrow_mut() = Some(path);
+            } else {
+                crate::stale_pick(app, crate::tl!("the plugin dialog"));
+            }
+        }
+        Ok(Value::Null)
+    };
+    if f.kind == "folder" {
+        let _ = app.ask_folder(None, then);
+    } else {
+        let exts: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
+        let typed = typed.to_string();
+        let file_name = crate::panes::save_name(Some(&typed), f.default.as_ref().and_then(Value::as_str), &exts);
+        let _ = app.ask_save(&file_name, &exts, form.m.translate(form.lang, &f.label), then);
+    }
+}
+
 /// A `folder`, or a `file` to write (`mode` `save`): a path box, typed in or picked with the
 /// system's dialog (the desktop only, as only process plugins have these). The command gets the
 /// path alone, and none while the box is empty.
-fn path_field(ui: &mut Ui, f: &ParamDecl, values: &mut Map<String, Value>, label: &str) -> egui::Response {
+fn path_field(app: &mut RustGisApp, ui: &mut Ui, form: &FieldForm<'_>, f: &ParamDecl, values: &mut Map<String, Value>) -> egui::Response {
     let mut path = values.get(&f.name).and_then(Value::as_str).unwrap_or_default().to_string();
     let hint = if f.kind == "folder" { tl!("folder path") } else { tl!("file path") };
     let button = if f.kind == "folder" { tl!("Browse") } else { tl!("Save As") };
-    let mut picked = None;
+    let mut browse = false;
     let r = ui
         .horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut path).hint_text(hint).desired_width(220.0));
             if cfg!(not(target_arch = "wasm32")) && ui.button(button).clicked() {
-                // A cancelled picker leaves the box as it was.
-                picked = pick(f, &path, label);
+                browse = true;
             }
             r
         })
         .inner;
+    let picked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let sync = std::rc::Rc::new(std::cell::Cell::new(false));
+        if browse {
+            sync.set(true);
+            pick_path_field(app, form, f, &path, &picked, &sync);
+            sync.set(false);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (app, form, browse);
+    // A cancelled picker leaves the box as it was.
+    let picked = picked.borrow_mut().take();
     if let Some(p) = picked {
         path = p;
     } else if !r.changed() {
@@ -653,25 +721,6 @@ fn path_field(ui: &mut Ui, f: &ParamDecl, values: &mut Map<String, Value>, label
         values.insert(f.name.clone(), json!(path));
     }
     r
-}
-
-/// The folder or the place to write the file that the system's dialog gives for `f`, or `None`
-/// when cancelled. Save As starts with the file name typed, else the field's `default`, else
-/// `output` with its first extension.
-#[cfg(not(target_arch = "wasm32"))]
-fn pick(f: &ParamDecl, typed: &str, label: &str) -> Option<String> {
-    if f.kind == "folder" {
-        return crate::dialogs::pick_folder();
-    }
-    let exts: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
-    let name = crate::panes::save_name(Some(&typed.to_string()), f.default.as_ref().and_then(Value::as_str), &exts);
-    crate::dialogs::pick_save(&name, &exts, label)
-}
-
-/// The browser has no file dialogs, and no process plugins to ask for one.
-#[cfg(target_arch = "wasm32")]
-fn pick(_: &ParamDecl, _: &str, _: &str) -> Option<String> {
-    None
 }
 
 #[cfg(test)]
