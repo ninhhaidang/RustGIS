@@ -21,6 +21,8 @@ use i_overlay9::core::overlay_rule::OverlayRule;
 use i_overlay9::float::overlay::{FloatOverlay, OverlayOptions};
 use i_overlay9::float::string_overlay::FloatStringOverlay;
 use i_overlay9::i_float::adapter::FloatPointAdapter;
+use i_overlay9::mesh::float::outline::offset::OutlineOffset as _;
+use i_overlay9::mesh::float::style::OutlineStyle;
 use i_overlay9::string::clip::ClipRule;
 
 /// What an operation keeps of two areas.
@@ -137,11 +139,7 @@ fn multipolygon(shapes: Vec<Vec<Vec<Point>>>, near: Near) -> MultiPolygon<f64> {
     MultiPolygon::new(shapes.into_iter().map(polygon).collect())
 }
 
-/// The step of the grid the points are rounded to: half the larger side of their extent, `h`, is
-/// about 2^29 steps (2^(29 - round(log2 h)) steps a unit of the coordinates). `None` when there is no
-/// such grid: an extent that is empty, not finite, or so large or so small that the scale or the step
-/// isn't a finite number.
-pub fn grid_step(pts: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
+fn grid_step_bits(pts: impl Iterator<Item = (f64, f64)>, bits: f64) -> Option<f64> {
     let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (x, y) in pts {
         if !(x.is_finite() && y.is_finite()) {
@@ -153,9 +151,17 @@ pub fn grid_step(pts: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
     if !(half.is_finite() && half > 0.0) {
         return None;
     }
-    let e = 29.0 - half.log2().round();
+    let e = bits - half.log2().round();
     let (scale, step) = (e.exp2(), (-e).exp2());
     (scale.is_normal() && step.is_normal()).then_some(step)
+}
+
+/// The step of the grid the points are rounded to: half the larger side of their extent, `h`, is
+/// about 2^29 steps (2^(29 - round(log2 h)) steps a unit of the coordinates). `None` when there is no
+/// such grid: an extent that is empty, not finite, or so large or so small that the scale or the step
+/// isn't a finite number.
+pub fn grid_step(pts: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
+    grid_step_bits(pts, 29.0)
 }
 
 /// The grid for `pts`, at [`grid_step`]'s step: coordinates up to 2^29.5 steps from its middle, within
@@ -167,18 +173,47 @@ fn adapter<'a>(pts: impl Iterator<Item = &'a Point> + Clone) -> Adapter {
         .unwrap_or_else(|| Adapter::with_iter_conservative(pts))
 }
 
-/// Runs `rule` on paths of finite coordinates.
-fn overlay(mut subject: Vec<Vec<Point>>, mut clip: Vec<Vec<Point>>, rule: OverlayRule, fill: FillRule) -> MultiPolygon<f64> {
+/// Runs `rule` on paths of finite coordinates, using `i64` (about 2^59 steps from the middle to
+/// either side) when `fine` is true and the extent fits its coordinate budget, otherwise `i32`.
+fn overlay_with(
+    mut subject: Vec<Vec<Point>>,
+    mut clip: Vec<Vec<Point>>,
+    rule: OverlayRule,
+    fill: FillRule,
+    fine: bool,
+) -> MultiPolygon<f64> {
     let near = Near::of(points(&subject, &clip).copied());
     near.bring(&mut subject);
     near.bring(&mut clip);
-    let grid = adapter(points(&subject, &clip));
     let room = count(&subject).saturating_add(count(&clip));
+    if fine
+        && let Some(grid) = grid_step_bits(points(&subject, &clip).map(|&[x, y]| (x, y)), 59.0).and_then(|step| {
+            FloatPointAdapter::<Point, i64>::try_with_iter_and_scale_and_coordinate_bits(points(&subject, &clip), step.recip(), 60).ok()
+        })
+    {
+        let shapes = FloatOverlay::new_custom(grid, OverlayOptions::<f64, i64>::ogc(), Default::default(), room)
+            .unsafe_add_source(&subject, ShapeType::Subject)
+            .unsafe_add_source(&clip, ShapeType::Clip)
+            .overlay(rule, fill);
+        return multipolygon(shapes, near);
+    }
+    let grid = adapter(points(&subject, &clip));
     let shapes = FloatOverlay::new_custom(grid, OverlayOptions::<f64, i32>::ogc(), Default::default(), room)
         .unsafe_add_source(&subject, ShapeType::Subject)
         .unsafe_add_source(&clip, ShapeType::Clip)
         .overlay(rule, fill);
     multipolygon(shapes, near)
+}
+
+/// Runs `rule` on paths of finite coordinates.
+fn overlay(subject: Vec<Vec<Point>>, clip: Vec<Vec<Point>>, rule: OverlayRule, fill: FillRule) -> MultiPolygon<f64> {
+    overlay_with(subject, clip, rule, fill, false)
+}
+
+/// Intersection of `a` and `b` on an `i64` grid (about `2^59` steps from the middle to either
+/// side), avoiding `i32` grid-rounding slivers across continent-scale polygons.
+pub fn intersection_fine(a: &MultiPolygon<f64>, b: &MultiPolygon<f64>) -> MultiPolygon<f64> {
+    overlay_with(paths(&a.0), paths(&b.0), OverlayRule::Intersect, FillRule::EvenOdd, true)
 }
 
 /// Polygons the overlay operations take: one, or several.
@@ -231,6 +266,89 @@ pub trait Overlay {
     }
 }
 
+fn offset_scale(pts: impl Iterator<Item = Point>, delta: f64) -> Option<f64> {
+    let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for [x, y] in pts {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        (lo_x, lo_y, hi_x, hi_y) = (lo_x.min(x), lo_y.min(y), hi_x.max(x), hi_y.max(y));
+    }
+    let half = (hi_x - lo_x).max(hi_y - lo_y) * 0.5;
+    if !(half.is_finite() && half > 0.0) {
+        return None;
+    }
+    // Use the finest grid inside the existing coordinate budget. A fixed number of cells per
+    // radius can round a band just above `2 * delta` down to the erosion diameter and erase it.
+    // The offset bounds stay well inside `i64`'s 61-bit coordinate budget; fall back if even this
+    // grid cannot express `delta`.
+    let scale = (2.0_f64.powi(56)) / (half + 2.0 * delta);
+    (scale.is_normal() && (delta * scale) >= 1.0).then_some(scale)
+}
+
+/// Removes parts narrower than `2 * half_width` from `mp` by eroding `-half_width` and dilating
+/// the surviving cores back by `+half_width`. Drops polygons with non-finite coordinates or
+/// exteriors of fewer than three vertices; runs two outline passes without a Cancel check inside
+/// and returns `mp` unopened if the scale cannot resolve `half_width` or an outline step fails.
+pub fn open(mp: &MultiPolygon<f64>, half_width: f64) -> MultiPolygon<f64> {
+    if mp.0.is_empty() || !half_width.is_finite() || half_width <= 0.0 {
+        return mp.clone();
+    }
+    let mut shapes: Vec<Vec<Vec<Point>>> =
+        mp.0.iter()
+            .filter(|p| finite(p))
+            .filter_map(|p| {
+                let mut rings = Vec::with_capacity(1 + p.interiors().len());
+                for (hole, ring) in std::iter::once((false, p.exterior())).chain(p.interiors().iter().map(|r| (true, r))) {
+                    let pts = path(ring);
+                    if pts.len() < 3 {
+                        if hole {
+                            continue;
+                        }
+                        return None;
+                    }
+                    rings.push(pts);
+                }
+                Some(rings)
+            })
+            .collect();
+    if shapes.is_empty() {
+        return MultiPolygon::new(Vec::new());
+    }
+    let near = Near::of(shapes.iter().flatten().flatten().copied());
+    for shape in &mut shapes {
+        near.bring(shape);
+        // Orient rings after `Near::bring` scales tiny coordinates into ordinary range so
+        // sub-underflow rings receive the right winding.
+        for (idx, pts) in shape.iter_mut().enumerate() {
+            let area = double_area(pts);
+            let wrong_winding = if idx > 0 { area > 0.0 } else { area < 0.0 };
+            if wrong_winding {
+                pts.reverse();
+            }
+        }
+    }
+    let delta = half_width * near.by;
+    if !delta.is_finite() || delta <= 0.0 {
+        return mp.clone();
+    }
+    let Some(scale) = offset_scale(shapes.iter().flatten().flatten().copied(), delta) else {
+        return mp.clone();
+    };
+    let Ok(eroded) = shapes.outline_custom_fixed_scale_as::<i64>(&OutlineStyle::new(-delta), OverlayOptions::<f64, i64>::ogc(), scale)
+    else {
+        return mp.clone();
+    };
+    if eroded.is_empty() {
+        return MultiPolygon::new(Vec::new());
+    }
+    let Ok(dilated) = eroded.outline_custom_fixed_scale_as::<i64>(&OutlineStyle::new(delta), OverlayOptions::<f64, i64>::ogc(), scale)
+    else {
+        return mp.clone();
+    };
+    multipolygon(dilated, near)
+}
+
 impl Overlay for Polygon<f64> {
     fn polygons(&self) -> &[Polygon<f64>] {
         std::slice::from_ref(self)
@@ -256,12 +374,23 @@ fn double_area(path: &[Point]) -> f64 {
 fn encloses_nothing(path: &[Point], double_area: f64, on: &Grid) -> bool {
     let length: f64 = path.iter().zip(path.iter().cycle().skip(1)).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])).sum();
     let some = on.step.is_some_and(|step| double_area.abs() > 2.0 * (2.0 * length + path.len() as f64 * step) * step);
-    let on_grid = || {
-        FloatOverlay::new_custom(on.adapter.clone(), OverlayOptions::<f64, i32>::ogc(), Default::default(), path.len())
-            .unsafe_add_source(path, ShapeType::Subject)
-            .overlay(OverlayRule::Subject, FillRule::NonZero)
-    };
-    !some && on_grid().is_empty()
+    if some {
+        return false;
+    }
+    match &on.adapter {
+        GridAdapter::I32(adapter) => {
+            FloatOverlay::new_custom(adapter.clone(), OverlayOptions::<f64, i32>::ogc(), Default::default(), path.len())
+                .unsafe_add_source(path, ShapeType::Subject)
+                .overlay(OverlayRule::Subject, FillRule::NonZero)
+                .is_empty()
+        }
+        GridAdapter::I64(adapter) => {
+            FloatOverlay::new_custom(adapter.clone(), OverlayOptions::<f64, i64>::ogc(), Default::default(), path.len())
+                .unsafe_add_source(path, ShapeType::Subject)
+                .overlay(OverlayRule::Subject, FillRule::NonZero)
+                .is_empty()
+        }
+    }
 }
 
 /// The union of `polys`, which may overlap and wind either way. Each ring is oriented by its signed
@@ -275,19 +404,37 @@ where
     P: IntoIterator<Item = &'a Polygon<f64>>,
     P::IntoIter: Clone,
 {
+    union_all_with(polys, false)
+}
+
+/// [`union_all`] on an `i64` grid (about `2^59` steps from the middle to either side), avoiding
+/// `i32` grid-rounding pinholes across large polygons.
+pub fn union_all_fine<'a, P>(polys: P) -> MultiPolygon<f64>
+where
+    P: IntoIterator<Item = &'a Polygon<f64>>,
+    P::IntoIter: Clone,
+{
+    union_all_with(polys, true)
+}
+
+fn union_all_with<'a, P>(polys: P, fine: bool) -> MultiPolygon<f64>
+where
+    P: IntoIterator<Item = &'a Polygon<f64>>,
+    P::IntoIter: Clone,
+{
     let polys = polys.into_iter().filter(|p| finite(p));
     // Brought near first, so that orienting and measuring a ring are the same at any size.
     let all = || polys.clone().flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors())).flat_map(|r| &r.0);
     if all().all(|c| ordinary(c.x) && ordinary(c.y)) {
-        return union_near(polys);
+        return union_near(polys, fine);
     }
     let near = Near::of(all().map(|c| [c.x, c.y]));
     // A stray tiny coordinate among ordinary ones needs nothing, and no copy.
     if near == Near::AS_IS {
-        return union_near(polys);
+        return union_near(polys, fine);
     }
     let moved: Vec<Polygon<f64>> = polys.map(|p| p.map_coords(|c| near.to([c.x, c.y]).into())).collect();
-    union_near(moved.iter()).map_coords(|c| near.back([c.x, c.y]).into())
+    union_near(moved.iter(), fine).map_coords(|c| near.back([c.x, c.y]).into())
 }
 
 /// Whether a coordinate is of a size the engine takes as it is.
@@ -296,14 +443,16 @@ fn ordinary(v: f64) -> bool {
 }
 
 /// [`union_all`] of polygons within range.
-fn union_near<'a>(polys: impl Iterator<Item = &'a Polygon<f64>> + Clone) -> MultiPolygon<f64> {
+fn union_near<'a>(polys: impl Iterator<Item = &'a Polygon<f64>> + Clone, fine: bool) -> MultiPolygon<f64> {
     let mut holed = false;
-    let mut on = Grid::of(polys.clone().inspect(|p| holed |= !p.interiors().is_empty()).flat_map(|p| &p.exterior().0).map(|c| [c.x, c.y]));
+    let mut on =
+        Grid::of(polys.clone().inspect(|p| holed |= !p.interiors().is_empty()).flat_map(|p| &p.exterior().0).map(|c| [c.x, c.y]), fine);
     let mut subject = rings(polys.clone(), &on);
     // A hole outside every exterior can make the grid coarser, one that holds fewer exteriors. Each
     // time round it is at least twice as coarse.
-    let coarser =
-        |subject: &[Vec<Point>], on: &Grid| holed.then(|| Grid::of(subject.iter().flatten().copied())).filter(|all| all.step > on.step);
+    let coarser = |subject: &[Vec<Point>], on: &Grid| {
+        holed.then(|| Grid::of(subject.iter().flatten().copied(), fine)).filter(|all| all.step > on.step)
+    };
     while let Some(all) = coarser(&subject, &on) {
         on = all;
         // Not two copies at a time.
@@ -312,22 +461,35 @@ fn union_near<'a>(polys: impl Iterator<Item = &'a Polygon<f64>> + Clone) -> Mult
     }
     // Exteriors run counterclockwise and holes clockwise, by area, except rings of zero area. The
     // fill is positive whichever ring comes first.
-    overlay(subject, Vec::new(), OverlayRule::Subject, FillRule::Positive)
+    overlay_with(subject, Vec::new(), OverlayRule::Subject, FillRule::Positive, fine)
+}
+
+#[derive(Clone)]
+enum GridAdapter {
+    I32(Adapter),
+    I64(FloatPointAdapter<Point, i64>),
 }
 
 /// The grid of points, and its step.
 struct Grid {
     step: Option<f64>,
-    adapter: Adapter,
+    adapter: GridAdapter,
 }
 
 impl Grid {
-    fn of(pts: impl Iterator<Item = Point>) -> Self {
+    fn of(pts: impl Iterator<Item = Point>, fine: bool) -> Self {
         // The corners of their extent have the same grid.
         let start = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         let (lo, hi) = pts.fold(start, |(lo, hi), [x, y]| ([lo[0].min(x), lo[1].min(y)], [hi[0].max(x), hi[1].max(y)]));
         let corners = if lo[0] <= hi[0] { [lo, hi] } else { [[0.0; 2]; 2] };
-        Grid { step: grid_step(corners.iter().map(|&[x, y]| (x, y))), adapter: adapter(corners.iter()) }
+        if fine
+            && let Some(step) = grid_step_bits(corners.iter().map(|&[x, y]| (x, y)), 59.0)
+            && let Ok(i64_adapter) =
+                FloatPointAdapter::<Point, i64>::try_with_iter_and_scale_and_coordinate_bits(corners.iter(), step.recip(), 60)
+        {
+            return Grid { step: Some(step), adapter: GridAdapter::I64(i64_adapter) };
+        }
+        Grid { step: grid_step(corners.iter().map(|&[x, y]| (x, y))), adapter: GridAdapter::I32(adapter(corners.iter())) }
     }
 }
 
@@ -495,5 +657,76 @@ mod tests {
             let cut = MultiLineString::new(vec![vec![(0.25, 0.5), (0.5, 0.5), (bad, 0.5), (1e12, 0.5)].into()]);
             assert_eq!(square.clip(&cut, false).0, [LineString::from(vec![(0.25, 0.5), (0.5, 0.5)])]);
         }
+    }
+
+    #[test]
+    fn open_strips_thin_slivers_and_keeps_connected_core() {
+        // A 9 km × 0.3 mm strip vanishes under a 0.5 mm opening.
+        let strip = geo::Rect::new((0.0, 0.0), (9_000.0, 0.0003)).to_polygon();
+        assert!(open(&MultiPolygon::new(vec![strip.clone()]), 0.0005).0.is_empty());
+        // A 2 m × 2 m square joined to the end of that strip keeps only the ~4 m² core.
+        let core = geo::Rect::new((0.0, 0.0), (2.0, 2.0)).to_polygon();
+        let joined = strip.union(&core);
+        assert_eq!(joined.0.len(), 1);
+        let opened = open(&joined, 0.0005);
+        assert_eq!(opened.0.len(), 1);
+        assert!((opened.unsigned_area() - 4.0).abs() < 1e-3, "{}", opened.unsigned_area());
+        // An annulus 1000 m across with a 0.5 mm wall (area ≈ 3.14 m²) vanishes too.
+        let ring = |r: f64| -> LineString<f64> {
+            (0..64)
+                .map(|i| {
+                    let a = f64::from(i) * std::f64::consts::TAU / 64.0;
+                    (r * a.cos(), r * a.sin())
+                })
+                .collect::<Vec<_>>()
+                .into()
+        };
+        let annulus = Polygon::new(ring(1000.0005), vec![ring(1000.0)]);
+        assert!(annulus.unsigned_area() > 1.0);
+        assert!(open(&MultiPolygon::new(vec![annulus]), 0.0005).0.is_empty());
+    }
+
+    #[test]
+    fn open_strips_slivers_far_from_origin() {
+        // `FloatPointAdapter` centers around `(min + max) / 2` before multiplying by `scale`,
+        // so slivers far from `(0, 0)` neither overflow `i64` nor fail `offset_scale`.
+        let strip_1e11 = geo::Rect::new((1e11, 1e11), (1e11 + 10.0, 1e11 + 0.0003)).to_polygon();
+        assert!(open(&MultiPolygon::new(vec![strip_1e11]), 0.0005).0.is_empty());
+        let strip_4e13_y0 = geo::Rect::new((4e13, 0.0), (4e13 + 20.0, 0.0003)).to_polygon();
+        assert!(open(&MultiPolygon::new(vec![strip_4e13_y0]), 0.0005).0.is_empty());
+        // A 10 m × 10 m core far from the origin survives alongside a ~1 cm strip (above ULP at 4e13).
+        let strip_4e13 = geo::Rect::new((4e13, 4e13), (4e13 + 100.0, 4e13 + 0.016)).to_polygon();
+        let core_4e13 = geo::Rect::new((4e13, 4e13), (4e13 + 10.0, 4e13 + 10.0)).to_polygon();
+        let opened = open(&strip_4e13.union(&core_4e13), 0.02);
+        assert_eq!(opened.0.len(), 1);
+        assert!((opened.unsigned_area() - 100.0).abs() < 1.0, "{}", opened.unsigned_area());
+    }
+
+    #[test]
+    fn open_orients_tiny_clockwise_and_counterclockwise_squares_equivalently() {
+        let s = 2.0_f64.powi(-600);
+        let half_w = 2.0_f64.powi(-603);
+        let ccw = Polygon::new(LineString::from(vec![(0.0, 0.0), (s, 0.0), (s, s), (0.0, s), (0.0, 0.0)]), vec![]);
+        let cw = Polygon::new(LineString::from(vec![(0.0, 0.0), (0.0, s), (s, s), (s, 0.0), (0.0, 0.0)]), vec![]);
+        let open_ccw = open(&MultiPolygon::new(vec![ccw]), half_w);
+        let open_cw = open(&MultiPolygon::new(vec![cw]), half_w);
+        assert_eq!(open_ccw.0.len(), 1);
+        assert_eq!(open_cw.0.len(), 1);
+    }
+
+    #[test]
+    fn union_all_fine_keeps_holes_of_exterior_thinner_than_i32_step() {
+        // The i32 grid step for a 2e7 extent is 0.015625, so centering a 0.006-tall exterior
+        // inside one grid cell (`y = 0.005..0.011`) collapses it to a line on the ordinary grid
+        // (`union_all` produces no holes), whereas `union_all_fine` keeps its hole intact.
+        let holed = Polygon::new(
+            LineString::from(vec![(0.0, 0.005), (1000.0, 0.005), (1000.0, 0.011), (0.0, 0.011), (0.0, 0.005)]),
+            vec![LineString::from(vec![(10.0, 0.006), (990.0, 0.006), (990.0, 0.010), (10.0, 0.010), (10.0, 0.006)])],
+        );
+        let far = geo::Rect::new((20_000_000.0, 0.0), (20_000_100.0, 100.0)).to_polygon();
+        let ordinary = union_all([&holed, &far]);
+        assert!(ordinary.0.iter().all(|p| p.interiors().is_empty()), "ordinary union should collapse thin exterior's hole");
+        let fine = union_all_fine([&holed, &far]);
+        assert!(fine.0.iter().any(|p| !p.interiors().is_empty()), "fine union must keep thin exterior's hole");
     }
 }
