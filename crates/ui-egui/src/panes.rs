@@ -9048,7 +9048,8 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             }
         }
         RasterRenderer::Classify { band, method, ramp, breaks, classes, .. } => {
-            let k = if *classes > 0 { *classes } else { breaks.len() };
+            // Older projects kept only the breaks. With none, use one class as a mask change does.
+            let k = if *classes > 0 { *classes } else { breaks.len().max(1) };
             let (m, r) = (*method, ramp.name().to_string());
             let manual = m == ClassMethod::Manual;
             // Manual bounds go to another band without the one that closed them at this band's
@@ -9096,7 +9097,9 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                 ui.horizontal(|ui| {
                     let input_label = ui.label(tl!("Classes"));
                     let mut kk = k;
-                    let resp = ui.add(egui::DragValue::new(&mut kk).update_while_editing(false).range(1..=32)).labelled_by(input_label.id);
+                    // Keep an oversized saved count in range even on focus loss. The command checks edits.
+                    let count = egui::DragValue::new(&mut kk).update_while_editing(false).range(1..=32.max(k));
+                    let resp = ui.add(count).labelled_by(input_label.id);
                     if crate::widgets::changed(&resp) {
                         crate::widgets::one_step_per_press(app, &resp);
                         let _ =
@@ -13703,13 +13706,7 @@ pub(crate) mod tests {
         assert_eq!(drag(true), Some(vec![[0, 0], [255, 200]]), "the command's points survive the release");
     }
 
-    /// A raster Classify's bounds typed by hand (#4074) are edited in its style pane as Graduated
-    /// Colors' are: each bound has its field, Split the widest class adds one, and Manual is among
-    /// the methods, keeping the breaks of the method before it. Another band takes the bounds over.
-    #[test]
-    fn the_classify_pane_edits_manual_breaks() {
-        use egui::accesskit::Role;
-        use egui_kittest::kittest::Queryable;
+    fn classify_pane(edit: impl FnOnce(&mut RustGisApp, u32)) -> (egui_kittest::Harness<'static, RustGisApp>, u32) {
         use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
         let mut app = RustGisApp::with_sample();
         let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
@@ -13717,7 +13714,7 @@ pub(crate) mod tests {
         let r = Raster::new("pm25", 2, 2, bands, gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let id = app.session.map_mut().add_raster("pm25", rustgis_engine::map::RasterLayer::from_path(r, "pm25.tif"));
         app.session.active_layer = Some(id);
-        app.run("raster.symbology", json!({"layer": id, "type": "classify", "breaks": [5]})).unwrap();
+        edit(&mut app, id);
         let mut fonts = false;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 900.0)).build_ui_state(
             move |ui, app: &mut RustGisApp| {
@@ -13732,6 +13729,79 @@ pub(crate) mod tests {
             app,
         );
         h.run_steps(3);
+        (h, id)
+    }
+
+    #[test]
+    fn the_classify_pane_does_not_trim_an_oversized_count_on_open() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, id) = classify_pane(|app, id| {
+            app.run("raster.symbology", json!({"layer": id, "type": "classify", "method": "equalInterval"})).unwrap();
+            let rl = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
+            let RasterRenderer::Classify { classes, .. } = &mut rl.style.renderer else { panic!("expected Classify") };
+            *classes = 40;
+        });
+        let check = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            let rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
+            assert!(matches!(rl.style.renderer, RasterRenderer::Classify { classes: 40, band: 0, .. }));
+        };
+        check(&h);
+        // Focusing the count and leaving it untouched must not apply a new class count either.
+        h.get_by_role_and_label(Role::SpinButton, "Classes").click();
+        h.run_steps(3);
+        h.get_by_label("Primary symbology").click();
+        h.run_steps(3);
+        check(&h);
+        let mark = h.state().session.notice_mark();
+        h.get_by_role_and_label(Role::ComboBox, "Band").click();
+        h.run_steps(3);
+        h.get_by_label("Band 2").click();
+        h.run_steps(3);
+        check(&h);
+        let [notice] = h.state().session.notices_since(mark) else { panic!("expected one class count error") };
+        assert!(notice.error);
+        assert_eq!(notice.text, "classes 40: Classify takes a whole number of classes from 1 to 32");
+    }
+
+    #[test]
+    fn the_classify_pane_changes_band_and_method_with_no_saved_count_or_breaks() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        for (control, choice, band, method) in
+            [("Band", "Band 2", 1, ClassMethod::EqualInterval), ("Method", "Quantile", 0, ClassMethod::Quantile)]
+        {
+            let (mut h, id) = classify_pane(|app, id| {
+                app.run("raster.symbology", json!({"layer": id, "type": "classify", "method": "equalInterval"})).unwrap();
+                let rl = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
+                let RasterRenderer::Classify { classes, breaks, .. } = &mut rl.style.renderer else { panic!("expected Classify") };
+                *classes = 0;
+                breaks.clear();
+            });
+            let renderer = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+                h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap().style.renderer.clone()
+            };
+            // Just showing the pane must not reclassify the raster.
+            assert!(matches!(renderer(&h), RasterRenderer::Classify { classes: 0, breaks, .. } if breaks.is_empty()));
+            h.get_by_role_and_label(Role::ComboBox, control).click();
+            h.run_steps(3);
+            h.get_by_label(choice).click();
+            h.run_steps(3);
+            let RasterRenderer::Classify { band: got, method: how, classes, .. } = renderer(&h) else { panic!("expected Classify") };
+            assert_eq!((got, how, classes), (band, method, 1), "{control}");
+        }
+    }
+
+    /// A raster Classify's bounds typed by hand (#4074) are edited in its style pane as Graduated
+    /// Colors' are: each bound has its field, Split the widest class adds one, and Manual is among
+    /// the methods, keeping the breaks of the method before it. Another band takes the bounds over.
+    #[test]
+    fn the_classify_pane_edits_manual_breaks() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, id) = classify_pane(|app, id| {
+            app.run("raster.symbology", json!({"layer": id, "type": "classify", "breaks": [5]})).unwrap();
+        });
         let classes = |h: &egui_kittest::Harness<'_, RustGisApp>| match h.state().session.map().layer(id).and_then(|l| l.raster.as_ref()) {
             Some(rl) => match &rl.style.renderer {
                 RasterRenderer::Classify { method, breaks, .. } => (*method, breaks.clone()),
