@@ -103,6 +103,7 @@ mod plugin_summaries;
 mod frame_export_limits;
 #[path = "tests/heat_map.rs"]
 mod heat_map;
+mod inverted_polygons;
 mod keyframe_turn;
 mod label_convert_callout;
 mod label_convert_sites;

@@ -269,6 +269,13 @@ pub struct Layer {
     /// layers without per-feature styles ([`Layer::merges`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merged: bool,
+    /// A polygon layer filled outside its polygons (#882 piece 8d): each class's polygons are cut
+    /// out of the view and the rest filled with the class's symbol, for a mask around a study
+    /// area. Their outlines are drawn along each feature, or along the merged edges where the
+    /// layer is also [`Layer::merged`]. Selection, labels and editing keep the features
+    /// themselves. Drawn only without per-feature styles ([`Layer::inverts`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inverted: bool,
     /// A line layer's stacked strokes, drawn bottom first in place of its single stroke (none:
     /// the renderer's stroke alone). A point layer's are its marks: each stroke of markers draws
     /// its marker at the point, bottom first, in place of the symbol's (see
@@ -567,6 +574,7 @@ impl Layer {
             aggregation: _,
             extrusion: _,
             merged: _,
+            inverted: _,
             line_strokes: _,
             fill_layers: _,
             no_fill: _,
@@ -873,6 +881,7 @@ impl Layer {
             aggregation: None,
             extrusion: None,
             merged: false,
+            inverted: false,
             line_strokes: Vec::new(),
             fill_layers: Vec::new(),
             no_fill: None,
@@ -1551,12 +1560,50 @@ impl Layer {
     /// Proportional Symbols), and not a graphics layer.
     pub fn merges(&self) -> bool {
         self.merged
-            && !self.graphics
+            && self.styled_by_class()
+            && matches!(self.geometry_type(), rustgis_data::GeometryType::Polygon | rustgis_data::GeometryType::Polyline)
+    }
+
+    /// Whether its features of one class all look alike, as a merge or an inverted fill draws a
+    /// class as one shape: no per-feature expressions or size mapping, no Proportional Symbols, not
+    /// extruded, and not a graphics layer.
+    fn styled_by_class(&self) -> bool {
+        !self.graphics
             && self.symbol_by.is_empty()
             && self.size_by.is_none()
             && self.extrusion.is_none()
             && !matches!(self.renderer, Renderer::Proportional { .. })
-            && matches!(self.geometry_type(), rustgis_data::GeometryType::Polygon | rustgis_data::GeometryType::Polyline)
+    }
+
+    /// Whether it is filled outside its polygons ([`Layer::inverted`]): set, on a polygon layer
+    /// whose features of one class all look alike, as [`Layer::merges`] asks.
+    pub fn inverts(&self) -> bool {
+        self.inverted && self.styled_by_class() && self.geometry_type() == rustgis_data::GeometryType::Polygon
+    }
+
+    /// Why a polygon layer set to be filled outside its polygons ([`Layer::inverted`]) draws them
+    /// as they are on a map, on the globe when `globe`: styled feature by feature, extruded, read
+    /// in place from its file (`read_in_place`: a streamed batch is drawn from a copy without its
+    /// source), or the globe. `None` when it is filled outside them, isn't set to be, or isn't
+    /// such a layer. What `layer.invertPolygons` answers and the Symbology pane shows.
+    pub fn inverted_apart_on(&self, globe: bool, read_in_place: bool) -> Option<&'static str> {
+        if !self.inverted || self.graphics || self.geometry_type() != rustgis_data::GeometryType::Polygon {
+            None
+        } else if !self.inverts() {
+            Some(if matches!(self.renderer, Renderer::Proportional { .. }) {
+                "Proportional Symbols size each feature"
+            } else if self.extrusion.is_some() {
+                "an extruded layer stands each feature up on its own"
+            } else {
+                "symbols by expression or sizes by field style each feature"
+            })
+        } else if self.source.is_some() || read_in_place {
+            Some("it is read in place from its file, a batch and a view at a time: load all its features to fill outside them")
+        } else if globe {
+            Some("the globe draws each feature on its own: the flat map fills outside them")
+        } else {
+            None
+        }
     }
 
     /// Why a polygon or line layer set to merge its features draws them apart on a map, on the
@@ -5385,6 +5432,7 @@ impl Layer {
             aggregation: _,
             extrusion: _,
             merged: _,
+            inverted: _,
             line_strokes: _,
             fill_layers: _,
             no_fill: _,

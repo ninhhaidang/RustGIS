@@ -5311,6 +5311,31 @@ fn merge_features_box(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map
     }
 }
 
+/// The Symbology pane's Fill outside box (`layer.invertPolygons`) for a polygon layer `l`.
+fn fill_outside_box(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Layer) {
+    let mut on = l.inverted;
+    let tip = tl!(
+        "Fill the map outside the polygons with each class's symbol, for a mask around a study area; with Merge features, outlined along the merged edges only"
+    );
+    if ui.checkbox(&mut on, tl!("Fill outside")).on_hover_text(tip).changed() {
+        let _ = app.run("layer.invertPolygons", json!({"on": on}));
+    }
+}
+
+/// Under the Fill outside box: a layer set to be filled outside its polygons that draws them as
+/// they are ([`rustgis_engine::map::Layer::inverted_apart_on`]).
+fn inverted_but_drawn(ui: &mut Ui, l: &rustgis_engine::map::Layer, globe: bool, t: &Tokens) {
+    let Some(_) = l.inverted_apart_on(globe, l.source.is_some()) else { return };
+    let text = if !l.inverts() {
+        tl!("Not filled outside while features are styled one by one (by expression, by field or proportional) or extruded")
+    } else if l.source.is_some() {
+        tl!("Not filled outside while read in place from its file: Load All Features fills outside them")
+    } else {
+        tl!("Not filled outside on the globe: the flat map fills outside them")
+    };
+    ui.label(egui::RichText::new(text).size(11.0).color(t.text_dim));
+}
+
 /// Under the Merge features box: a layer set to merge whose features are styled one by one, so
 /// drawn apart.
 fn merged_but_apart(ui: &mut Ui, l: &rustgis_engine::map::Layer, globe: bool, t: &Tokens) {
@@ -5486,9 +5511,13 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             // On No Fill's row: the pane keeps its height.
             if g == GeometryType::Polygon {
                 merge_features_box(app, ui, &l, g);
+                fill_outside_box(app, ui, &l);
             }
         });
         merged_but_apart(ui, &l, app.session.map().projection.is_globe(), t);
+        if g == GeometryType::Polygon {
+            inverted_but_drawn(ui, &l, app.session.map().projection.is_globe(), t);
+        }
         ui.add_space(6.0);
     }
     if g == GeometryType::Polyline && !l.graphics {

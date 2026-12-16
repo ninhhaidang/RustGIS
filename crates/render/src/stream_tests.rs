@@ -3120,3 +3120,29 @@ fn a_layer_read_in_place_draws_its_features_apart_saying_so() {
         );
     }
 }
+
+/// A layer read in place, set to be filled outside its polygons, draws them as they are and says
+/// so (#882 piece 8d): streamed a chunk at a time (each chunk drawn from a copy without its
+/// source), or read a view at a time. Loaded, it says nothing.
+#[test]
+fn a_layer_read_in_place_draws_its_polygons_filled_saying_so() {
+    for kind in ["streamed", "windowed", "loaded"] {
+        let mut m = super::merge_tests::parcels("a", "a", false);
+        m.layers[0].inverted = true;
+        let layer = match kind {
+            "streamed" => streamed(&m.layers[0], 1),
+            "windowed" => windowed(&m.layers[0]),
+            _ => m.layers[0].clone(),
+        };
+        m.layers[0] = layer;
+        let v = View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 10.0), sky: false };
+        settle(&mut m, &v);
+        approximations::take();
+        render(&mut m, &v).unwrap();
+        let notes = approximations::take();
+        let said = notes
+            .iter()
+            .any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedPolygonsInverted) && n.text.contains("read in place"));
+        assert_eq!(said, kind != "loaded", "{kind}: {notes:?}");
+    }
+}

@@ -930,6 +930,29 @@ pub(crate) fn levels_by_batch(name: &str) {
     );
 }
 
+/// Layer `name`, set to be filled outside its polygons, draws them as they are, the setting kept:
+/// `why` ([`rustgis_map::Layer::inverted_apart_on`]: styled feature by feature, extruded, read in
+/// place, the globe).
+pub(crate) fn inverted_not_drawn(name: &str, why: &str) {
+    note_loss(
+        format!("{name}\0inverted kept\0{why}"),
+        LossCode::ApproximatedPolygonsInverted,
+        format!("{name}: it draws its polygons filled, not the map outside them, while {why}"),
+    );
+}
+
+/// Layer `name`, set to be filled outside its polygons, draws them as they are: copying the rings
+/// it cuts out of the view would take more memory than there is.
+pub(crate) fn inverted_past_memory(name: &str) {
+    note_loss(
+        format!("{name}\0inverted past memory"),
+        LossCode::ApproximatedPolygonsInverted,
+        format!(
+            "{name}: it draws its polygons filled, not the map outside them: their rings in view have more vertices than memory allows copying; zoom in, or filter or clip the layer to fewer features"
+        ),
+    );
+}
+
 /// Layer `name`, set to draw its features merged, draws them apart on the globe.
 pub(crate) fn merged_on_the_globe(name: &str) {
     note_loss(

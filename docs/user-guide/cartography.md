@@ -337,6 +337,33 @@ rather than drawing every outline. By command:
 layer.mergeFeatures={"layer":"Parcels","on":true}
 ```
 
+### Fill outside
+
+**Fill outside** in the Symbology pane fills a polygon layer's map outside its polygons rather than
+the polygons themselves, for a mask around a study area: each class's polygons are cut out of the
+view, and the rest of it is filled with the class's symbol, its fill, patterns and effects. The
+fill reaches the edges of the view, of an export and of a print layout's map, turned or not. Each
+feature keeps its outline; with **Merge features** on as well, the polygons of a class are merged
+first and only the merged edges are outlined. As QGIS draws it, a hole in a polygon is outside it
+and filled, and so is where two polygons of a class overlap, unless the layer merges them. Under
+Single Symbol the layer is filled even with none of its polygons in view; under Unique Values or
+Graduated Colors a class is filled while one of its polygons is in view, each class over the one
+before it in the class list, so a class shows only inside the polygons of the classes after it.
+Selection, identify, labels and editing keep the polygons themselves.
+
+As with merging, a layer styled feature by feature (symbols by expression, sizes by a field,
+Proportional Symbols) or extruded draws its polygons filled, the setting kept, and so do a layer
+read in place from its file and the globe; the pane says so, and a notice
+([`approximated.polygons-inverted`](loss-codes.md#approximated.polygons-inverted)). The rings cut
+out of the view are copied for each drawing: a layer whose rings in view have more vertices than
+memory allows copying draws its polygons filled too; zoom in, or filter or clip it. A project with
+such a layer records it (`polygons-inverted`), so a RustGIS release that can't draw it refuses the
+project rather than filling the study area itself. By command:
+
+```text
+layer.invertPolygons={"layer":"Study area","on":true}
+```
+
 ### Edit a class
 
 With Unique Values or Graduated Colors — and on rasters drawn with Unique Values, Colormap or

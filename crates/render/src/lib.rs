@@ -21,6 +21,7 @@ pub mod gpu_scene;
 mod gradient_fill;
 mod guide_labels;
 mod held_selection;
+mod inverted;
 mod label_places;
 pub mod layout;
 mod line_arrows;
@@ -3483,6 +3484,7 @@ fn render_tilted(
     let _glint = TiltGlint::set(ground.as_ref().and_then(|g| terrain::Glint::of(map, view, g)));
     let mut kept: Vec<(View, (f64, f64), Pixmap)> = Vec::new();
     let last = bands_of.len().saturating_sub(1);
+    let _whole = TiltedView::set(view, &bands_of);
     let (mut attribution, mut tiles_pending, mut tile_errors) = (Vec::<String>::new(), false, Vec::<String>::new());
     let (mut partial, mut pending_in_place) = (Vec::<(u32, String)>::new(), Vec::<u32>::new());
     let mut absences = tile_errors::Bands::default();
@@ -4098,6 +4100,7 @@ fn gpu_turned(
     let absent = Vec::new();
     let mut plain = true;
     let last = bands.len().saturating_sub(1);
+    let _whole = TiltedView::set(view, &bands);
     // Each band's frame cuts its layers into tiles of its own ground, the bands sharing the
     // scene's budget (`GpuBand`).
     let _held = GpuBandHeld::hold();
@@ -7540,6 +7543,72 @@ fn render_frame_attempt(
             };
             let drawn: &[Option<&Geometry>] = if merged.is_some() { &merged_drawn } else { &unmerged };
             let drawn_extents: &[Extent] = if merged.is_some() { &merged_extents } else { extents };
+            // Polygons filled outside ([`rustgis_map::Layer::inverted`], [`inverted`]): each class
+            // drawn as one polygon, the frame past the view with the class's rings (merged, where the
+            // layer merges) cut out of it, in place of one of the class's rows and in the classes'
+            // order; the other rows draw nothing. Labels, the selection and label obstacles keep the
+            // features themselves. On the flat map only, and not a layer read in place, whose
+            // batches would each fill the view; all said, as is a layer whose rings in view are
+            // more than memory allows copying.
+            if let Some(why) = layer.inverted_apart_on(on_globe, in_place) {
+                approximations::inverted_not_drawn(&layer.name, why);
+            }
+            let inverted = (layer.inverts() && !on_globe && !in_place)
+                .then(|| {
+                    // A tilted view's bands each show what the whole view does.
+                    let view_box = TILTED_VIEW.with(std::cell::Cell::get).unwrap_or_else(|| cull_extent(view, 0.0));
+                    // Its outline, a drop shadow's and an effect's reach, past the view by a
+                    // whole view each way: an outline as wide as the view stays outside it, at a
+                    // symbol reference scale too. The fill and the strokes are clipped to the
+                    // picture, so the room costs nothing drawn.
+                    let frame = ctx.cull.padded(1.0, 0.0);
+                    // The polygons cut out of it: those reaching a tenth of the culled view past it
+                    // (`ctx.cull`, itself `CULL_MARGIN` past the view), so further than the layer's
+                    // own polygons are drawn: no outline drawn without the fill is lost. Those
+                    // further out lie under the fill, out of sight, uncopied.
+                    let reach = ctx.cull.padded(0.1, 0.0);
+                    let classes = !matches!(layer.renderer, rustgis_map::Renderer::Single(_));
+                    let room = rustgis_map::merge::room(inverted::BYTES_PER_VERTEX);
+                    // Whether a class is in view is asked of its features, not of the shapes merged
+                    // from them: two polygons on either side of the view merge into one whose box
+                    // spans it.
+                    let seen = inverted::Seen { drawn: &unmerged, extents };
+                    let made =
+                        inverted::invert(drawn, drawn_extents, seen, &rows, |r| styler.class_key(r), classes, frame, reach, view_box, room);
+                    if made.is_err() {
+                        approximations::inverted_past_memory(&layer.name);
+                        // A frame kept from it would go on drawing the polygons filled, unsaid.
+                        shadow_left_out = true;
+                    }
+                    made.ok()
+                })
+                .flatten();
+            // A row of another kind (a point or line in a layer of polygons) draws as it is, after
+            // the fills: drawn in `in_order` after the hosts.
+            let (inverted_drawn, inverted_extents, others): (Vec<Option<&Geometry>>, Vec<Extent>, Vec<usize>) = match &inverted {
+                Some(inv) => {
+                    let polygon = |g: &Option<&Geometry>| matches!(g, Some(Geometry::Polygon(_)));
+                    let others: Vec<usize> =
+                        (0..drawn.len()).filter(|&r| drawn.get(r).is_some_and(|g| g.is_some() && !polygon(g))).collect();
+                    let mut d = vec![None; drawn.len()];
+                    let mut e = vec![Extent::EMPTY; drawn.len()];
+                    for &r in &others {
+                        let g = drawn.get(r).copied().flatten();
+                        d[r] = g;
+                        e[r] = drawn_extents.get(r).copied().unwrap_or_else(|| g.map_or(Extent::EMPTY, Geometry::extent));
+                    }
+                    for (shape, &host) in inv.shapes.iter().zip(&inv.hosts) {
+                        if let (Some(g), Some(x)) = (d.get_mut(host), e.get_mut(host)) {
+                            *g = Some(shape);
+                            *x = shape.extent();
+                        }
+                    }
+                    (d, e, others)
+                }
+                None => (Vec::new(), Vec::new(), Vec::new()),
+            };
+            let drawn: &[Option<&Geometry>] = if inverted.is_some() { &inverted_drawn } else { drawn };
+            let drawn_extents: &[Extent] = if inverted.is_some() { &inverted_extents } else { drawn_extents };
             // GPU-eligible: a plain vector layer drawn at full opacity with no mask, blend,
             // aggregation, extrusion or per-row graphics (an inert aggregation/extrusion on the
             // "wrong" geometry type still falls back — conservative and correct).
@@ -7550,8 +7619,10 @@ fn render_frame_attempt(
                 && layer.aggregation.is_none()
                 && layer.extrusion.is_none()
                 && !layer.graphics
-                // Merged shapes are drawn by the CPU, from the merge kept with the layer.
+                // Merged shapes are drawn by the CPU, from the merge kept with the layer, and so are
+                // the fills outside polygons.
                 && merged.is_none()
+                && inverted.is_none()
                 && !layer.has_strokes()
                 && !layer.has_fills()
                 // Outlines at a level of their own go down after every fill below it.
@@ -7797,7 +7868,12 @@ fn render_frame_attempt(
                     let level_room = if levels || fill_levels { *level_room_cell.get_or_init(levels_room) } else { 0 };
                     // Vertices drawn since the stop was last looked at (see `cancel`).
                     let mut since_look = 0usize;
-                    for (row, g) in drawn.iter().enumerate() {
+                    // A layer filled outside its polygons draws its classes in their order.
+                    let in_order: Box<dyn Iterator<Item = (usize, &Option<&Geometry>)>> = match &inverted {
+                        Some(inv) => Box::new(inv.hosts.iter().chain(&others).filter_map(|&r| Some((r, drawn.get(r)?)))),
+                        None => Box::new(drawn.iter().enumerate()),
+                    };
+                    for (row, g) in in_order {
                         // And every few thousand features, or vertices, of a large layer.
                         if (row % cancel::EVERY == 0 && row > 0 || since_look >= cancel::EVERY_VERTICES) && cancel::requested() {
                             break;
@@ -10913,6 +10989,32 @@ thread_local! {
     /// Whether this thread draws a globe's drape ([`render_globe_drape`]): a flat Web Mercator
     /// picture of what the globe shows, so drawn as the globe draws (merged features apart).
     static DRAPING_GLOBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The whole view a tilted view's bands make up while one of them is drawn ([`TiltedView`]):
+    /// what a layer filled outside its polygons asks a class's polygons to show in
+    /// ([`inverted::invert`]), not the band's alone.
+    static TILTED_VIEW: std::cell::Cell<Option<Extent>> = const { std::cell::Cell::new(None) };
+}
+
+/// While held, the bands of a tilted view drawn on this thread make up one view
+/// ([`TILTED_VIEW`]); dropped, as it was.
+struct TiltedView(Option<Extent>);
+
+impl TiltedView {
+    fn set(view: &View, bands: &[rustgis_map::camera::Band]) -> Self {
+        Self::of(bands.iter().map(|b| cull_extent(&band_view(view, b), 0.0)))
+    }
+
+    /// The bands drawn, each its own `views`' extent (a drape's grown by its margin).
+    fn of(views: impl Iterator<Item = Extent>) -> Self {
+        let whole = views.reduce(|a, b| a.union(&b));
+        Self(TILTED_VIEW.with(|t| t.replace(whole)))
+    }
+}
+
+impl Drop for TiltedView {
+    fn drop(&mut self) {
+        TILTED_VIEW.with(|t| t.set(self.0));
+    }
 }
 
 /// [`render_globe_drape`], the held layers it reads beside drawing them not yet counted.
@@ -11014,6 +11116,11 @@ fn render_tilt_drape_drawn(map: &mut Map, view: &View, margin: f64, max_side: u3
     let ground = terrain::Ground::of(map, &view.camera);
     let _water = BandWater::set(ground.as_ref().and_then(|g| g.water().cloned()));
     let _glint = TiltGlint::set(ground.as_ref().and_then(|g| terrain::Glint::of(map, view, g)));
+    // The whole of what the bands draw, each grown by the margin a pan shows.
+    let _whole = TiltedView::of(bands.iter().map(|b| {
+        let (camera, w, h) = drape_band(b, margin, ppp, max_side);
+        camera.extent(w, h)
+    }));
     for b in bands {
         let (camera, w, h) = drape_band(&b, margin, ppp, max_side);
         let v = View { width: w, height: h, pixels_per_point: ppp, camera, sky: false };
@@ -24464,6 +24571,8 @@ mod heat_tests;
 mod cluster_tests;
 #[cfg(test)]
 mod displacement_tests;
+#[cfg(test)]
+mod inverted_tests;
 #[cfg(test)]
 mod merge_tests;
 

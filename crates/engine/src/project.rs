@@ -229,6 +229,7 @@ pub const CAPABILITIES: &[&str] = &[
     "raster-scaled",
     POINT_CLUSTERS,
     FEATURES_MERGED,
+    POLYGONS_INVERTED,
     "layout-element-anchor",
     POINT_DISPLACEMENT,
     DISPLACEMENT_CENTRE_OUTLINE,
@@ -269,6 +270,9 @@ pub(crate) const POINT_CLUSTERS: &str = "point-clusters";
 /// A layer whose features of one class are merged before they're drawn (#882 piece 8d): an older
 /// reader would draw each feature with its own outline, and save it so.
 pub(crate) const FEATURES_MERGED: &str = "features-merged";
+/// A polygon layer filled outside its polygons (#882 piece 8d): an older reader would fill the
+/// polygons themselves, the study area a mask is around, and save it so.
+pub(crate) const POLYGONS_INVERTED: &str = "polygons-inverted";
 /// Renderer classes kept switched off (a QGIS style's unticked classes under its point cluster or
 /// displacement renderer, #882 piece 8c), left out of the layer's groups: an older reader would
 /// group them, and save the project without them.

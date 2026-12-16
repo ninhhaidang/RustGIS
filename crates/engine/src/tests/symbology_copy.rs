@@ -472,3 +472,15 @@ fn paste_symbology_merges_features_as_the_copied_layer_does() {
     s.run("layer.pasteSymbology", &json!({"layer": "Countries copy 2"})).unwrap();
     assert!(!s.map().layer_by_name("Countries copy 2").unwrap().merged, "apart again from a layer drawn apart");
 }
+
+#[test]
+fn paste_symbology_fills_outside_polygons_as_the_copied_layer_does() {
+    let mut s = with_copies();
+    s.run("layer.invertPolygons", &json!({"layer": "Countries copy", "on": true})).unwrap();
+    s.run("layer.copySymbology", &json!({"layer": "Countries copy"})).unwrap();
+    s.run("layer.pasteSymbology", &json!({"layer": "Countries copy 2"})).unwrap();
+    assert!(s.map().layer_by_name("Countries copy 2").unwrap().inverted, "filled outside on a layer that wasn't");
+    s.run("layer.copySymbology", &json!({"layer": "Countries"})).unwrap();
+    s.run("layer.pasteSymbology", &json!({"layer": "Countries copy 2"})).unwrap();
+    assert!(!s.map().layer_by_name("Countries copy 2").unwrap().inverted, "filled inside again");
+}

@@ -578,6 +578,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::HEAT_MAP, command_draws_heat_map),
     (super::POINT_CLUSTERS, command_draws_clusters),
     (super::FEATURES_MERGED, command_merges_features),
+    (super::POLYGONS_INVERTED, command_inverts_polygons),
     (super::POINT_DISPLACEMENT, command_displaces),
     (super::DISPLACEMENT_CENTRE_OUTLINE, command_outlines_centre),
     ("label-clearance", command_clears_labels),
@@ -3117,6 +3118,16 @@ fn has_dbf_encoding(layer: &Layer) -> bool {
     layer.dataset.dbf_encoding.is_some() || layer.source.as_ref().is_some_and(|s| s.dbf_encoding.is_some())
 }
 
+/// A `layer.invertPolygons` that fills outside a layer's polygons (#882 piece 8d), in a model or
+/// script too.
+fn command_inverts_polygons(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.invertPolygons" => params.get("on").and_then(Value::as_bool) != Some(false),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_inverts_polygons)),
+        _ => false,
+    }
+}
+
 /// A `layer.mergeFeatures` that merges a layer's features (#882 piece 8d), in a model or script too.
 fn command_merges_features(id: &str, params: &Value) -> bool {
     match id {
@@ -3235,6 +3246,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (heat_map(layer), super::HEAT_MAP),
         (clusters(layer), super::POINT_CLUSTERS),
         (layer.merged, super::FEATURES_MERGED),
+        (layer.inverted, super::POLYGONS_INVERTED),
         (displaced(layer), super::POINT_DISPLACEMENT),
         (outlines_centre(layer), super::DISPLACEMENT_CENTRE_OUTLINE),
         (layer.has_picture_markers(), "picture-markers"),
@@ -3328,6 +3340,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut heat = false;
     let mut clustered = false;
     let mut merged = false;
+    let mut inverted = false;
     let mut displacing = false;
     let mut texture = false;
     let mut raster_class_style = false;
@@ -3398,6 +3411,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         heat |= map.layers.iter().any(heat_map);
         clustered |= map.layers.iter().any(clusters);
         merged |= map.layers.iter().any(|l| l.merged);
+        inverted |= map.layers.iter().any(|l| l.inverted);
         displacing |= map.layers.iter().any(displaced);
         centre_outline |= map.layers.iter().any(outlines_centre);
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
@@ -3448,6 +3462,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (heat, super::HEAT_MAP),
         (clustered, super::POINT_CLUSTERS),
         (merged, super::FEATURES_MERGED),
+        (inverted, super::POLYGONS_INVERTED),
         (displacing, super::POINT_DISPLACEMENT),
         (centre_outline, super::DISPLACEMENT_CENTRE_OUTLINE),
         (pictures, "picture-markers"),
@@ -5168,6 +5183,8 @@ mod tests {
             (&[crate::project::POINT_CLUSTERS], "layer.aggregation", json!({"shape": "cluster"})),
             (&[crate::project::FEATURES_MERGED], "layer.mergeFeatures", json!({"layer": "Countries", "on": true})),
             (&[], "layer.mergeFeatures", json!({"layer": "Countries", "on": false})),
+            (&[crate::project::POLYGONS_INVERTED], "layer.invertPolygons", json!({"layer": "Countries", "on": true})),
+            (&[], "layer.invertPolygons", json!({"layer": "Countries", "on": false})),
             (&[crate::project::POINT_DISPLACEMENT], "layer.aggregation", json!({"shape": "displacement"})),
             (
                 &[crate::project::POINT_DISPLACEMENT, crate::project::DISPLACEMENT_CENTRE_OUTLINE],

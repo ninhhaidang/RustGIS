@@ -477,6 +477,27 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_feature_layer)
         .params(r#"{"layer"?, "on"?: bool (draw every feature's stacked strokes (a point layer's marks, a polygon layer's fills) of one level before the next, so casings join under the cores; a point with no marks draws its marker at level 0, a polygon with no stacked fills its fill; a layer read in place from its file draws its levels a batch of features at a time, and displaced points their marks a point at a time, both said), "outlineLevel"?: 0..255|null (a polygon layer's: the level its outlines draw at, over that level's fills, so they lie over every neighbour's fill; null: each with its own top fill)} (one of on and outlineLevel at least; the answer gives both)"#),
+        C::new("layer.invertPolygons", "Fill Outside Polygons", "Style › Drawing", |s, p| {
+            let on = b(p, "on").ok_or("give on (true or false)")?;
+            let id = s.layer_id(p)?;
+            let globe = s.map().projection.is_globe();
+            let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+            if l.geometry_type() != GeometryType::Polygon || l.graphics || l.is_raster() {
+                return Err("this works on polygon layers".into());
+            }
+            let same = l.inverted == on;
+            l.inverted = on;
+            // Where it is kept but not drawn: features of one class that look different.
+            let why = l.inverted_apart_on(globe, l.source.is_some());
+            let answer = json!({"on": l.inverted, "drawn": l.inverted && why.is_none(), "why": why});
+            // Set as it was already: nothing changed, so no step to undo.
+            if same {
+                s.request_only = true;
+            }
+            Ok(answer)
+        }).roles(&[]).effects(crate::policy::Effects::NONE)
+        .when(need_feature_layer)
+        .params(r#"{"layer"?, "on": bool (fill the map outside the layer's polygons with each class's symbol, for a mask around a study area: each class's polygons are cut out of the view and the rest filled, their outlines drawn along each feature, or along the merged edges where the layer also merges its features (layer.mergeFeatures); where a class's polygons overlap, or one has a hole, it is filled again; a class is drawn while one of its polygons is in view, a layer of a single symbol always; selection, identify, labels and editing keep the features themselves; kept but not drawn while symbols by expression, sizes by field or Proportional Symbols style each feature, the layer is extruded or read in place from its file, or the map is the globe, which the answer's drawn and why say, and the drawing's notice)}"#),
         C::new("layer.mergeFeatures", "Merge Features", "Style › Drawing", |s, p| {
             let on = b(p, "on").ok_or("give on (true or false)")?;
             let id = s.layer_id(p)?;
