@@ -614,8 +614,8 @@ loss_codes! {
     DroppedPackageItem => (
         "dropped.package-item",
         Dropped,
-        "An ArcGIS package held a geoprocessing toolbox (.atbx, .tbx, .pyt) or a style (.stylx, .style) that RustGIS does not use, so it was left out.",
-        "Use the toolbox or the style in ArcGIS; the package's data is added without them."
+        "An ArcGIS package held a geoprocessing toolbox (.atbx, .tbx, .pyt), an ArcGIS style (.stylx, .style), or a style beside a dataset or a text file (.qml, .sld), none of which is used when the package is added, so it was left out.",
+        "Use the toolbox or the ArcGIS style in ArcGIS; the package's data is added without them. A QGIS style (.qml) beside a file, with exactly its name, is applied when that file is added by itself, from the folder the package was unpacked to; apply one beside a geodatabase to its layers with Import QGIS Style. RustGIS does not read a .sld style."
     ),
     DroppedElement => (
         "dropped.element",

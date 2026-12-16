@@ -641,18 +641,37 @@ pub(crate) fn list(s: &mut Session, p: &Value) -> CmdResult {
             layers.push(name);
         }
     }
-    // One notice for the datasets whose layers couldn't be listed, with how many and the first few.
+    let mut out = json!({"count": layers.len(), "layers": layers, "folder": unpacked.folder.display().to_string()});
+    // One notice for the datasets whose layers couldn't be listed, with how many and the first few;
+    // in the answer too, for a picker, which lists in a session whose notices nobody reads.
     if let Some(first) = unlisted.first() {
         let text = if unlisted.len() == 1 {
             format!("{shown}: the layers of 1 dataset couldn't be listed, so it is listed by its name: {first}")
         } else {
-            let named = unlisted.iter().take(MAX_NAMED).cloned().collect::<Vec<_>>().join("; ");
-            let more = if unlisted.len() > MAX_NAMED { "; …" } else { "" };
+            // Each redacted by itself, then whole ones while they fit: together, errors that repeat a
+            // long path are more than the redactor reads, which then leaves the count out too. The
+            // rest of what it gives is for the words around them.
+            const ROOM: usize = rustgis_data::diagnostics::MAX_DETAILS_BYTES - 512;
+            let mut named = String::new();
+            let mut told = 0;
+            for dataset in unlisted.iter().take(MAX_NAMED) {
+                let dataset = Session::redacted(dataset);
+                if told > 0 && named.len() + dataset.as_str().len() > ROOM {
+                    break;
+                }
+                if told > 0 {
+                    named.push_str("; ");
+                }
+                named.push_str(dataset.as_str());
+                told += 1;
+            }
+            let more = if unlisted.len() > told { "; …" } else { "" };
             format!("{shown}: the layers of {} datasets couldn't be listed, so each is listed by its name: {named}{more}", unlisted.len())
         };
-        s.notify(text, false);
+        let text = Session::redacted(&text);
+        out["unlistedSaid"] = json!(text.as_str());
+        s.notify_redacted(text, false);
     }
-    let mut out = json!({"count": layers.len(), "layers": layers, "folder": unpacked.folder.display().to_string()});
     if !rasters.is_empty() {
         out["rasters"] = json!(rasters);
     }

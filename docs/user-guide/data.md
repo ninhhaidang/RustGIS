@@ -118,11 +118,13 @@ What isn't data is left out and said once, with its
 [loss code](loss-codes.md): the package's project, maps and layers (`.aprx`, `.mapx`, `.lyrx`,
 `dropped.package-document`), which RustGIS doesn't read yet, so the layers are added with
 RustGIS's own symbols, and its toolboxes and styles (`dropped.package-item`). A QGIS style
-(`.qml`) beside a dataset inside a package isn't applied either, as it is when the dataset is
-added by itself. A QGIS style beside the package file itself (`Chile.qml` beside
-`Chile.ppkx`) is applied to every layer the package adds, read as Add Data reads one beside any
-file. Data the package holds outside those folders, or in folders nested too deep or that can't be
-read, is counted and said too (`dropped.package-data`), as are its text files (`.txt`, `.dat`) and
+(`.qml`) beside a dataset or a text file inside a package isn't applied either, and is counted with
+them. One beside a file, with exactly its name (`roads.qml` beside `roads.shp`), is applied when
+that file is added by itself, from the folder the package was unpacked to; one beside a geodatabase
+(a folder) isn't, so apply it to its layers with Import QGIS Style. A QGIS style beside the package
+file itself (`Chile.qml` beside `Chile.ppkx`) is applied to every layer the package adds, read as
+Add Data reads one beside any file. Data the package holds outside those folders, or in folders nested
+too deep or that can't be read, is counted and said too (`dropped.package-data`), as are its text files (`.txt`, `.dat`) and
 an `.xml` that isn't a dataset's metadata: a text file may be a table or notes, which can't be told
 apart surely, so it isn't guessed. Add one by itself with `"layer"` and its path in the package
 (`p30/stations.txt`). The browser has no folder to unpack to,

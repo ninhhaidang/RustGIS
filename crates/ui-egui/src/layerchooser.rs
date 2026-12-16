@@ -302,6 +302,11 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                         let over = rustgis_engine::data::loss::LossCode::DroppedOverLimit;
                         app.session.say(rustgis_engine::data::loss::Note::loss(over, text));
                     }
+                    // A package's datasets whose layers couldn't be listed, offered by name: said
+                    // here, as one left unticked isn't read after.
+                    if let Some(text) = v["unlistedSaid"].as_str() {
+                        app.session.notify(text, false);
+                    }
                 }
                 // One that can't be read whole can only be linked.
                 c.link = v["link"]["copy"].as_bool().map(|copy| {
@@ -624,6 +629,17 @@ mod tests {
         assert_eq!(h.state().ui.choosing.first().map(|c| c.layers.len()), Some(2));
         let notices: Vec<_> = h.state().session.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
         assert_eq!(notices, [(said.to_string(), Some(rustgis_engine::data::loss::LossCode::DroppedOverLimit))]);
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        // A package's datasets whose layers couldn't be listed are offered by name, and said once.
+        let said = "Broken.ppkx: the layers of 2 datasets couldn't be listed, so each is listed by its name: a.gpkg; b.gpkg";
+        let mark = h.state().session.notice_mark();
+        let broken = json!({"count": 3, "layers": ["a.gpkg", "b.gpkg", "towns.geojson"], "unlistedSaid": said});
+        h.state_mut().ui.choosing.push(listed(opened, "/data/Broken.ppkx", Ok(broken)));
+        h.run_steps(2);
+        assert_eq!(h.state().ui.choosing.first().map(|c| c.layers.len()), Some(3));
+        let notices: Vec<_> = h.state().session.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+        assert_eq!(notices, [(said.to_string(), None)]);
         h.get_by_label("Cancel").click();
         h.run_steps(2);
         assert!(h.state().ui.choosing.is_empty());

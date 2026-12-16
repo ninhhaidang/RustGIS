@@ -1111,3 +1111,27 @@ fn a_folder_that_can_t_be_listed_is_counted_wherever_it_is() {
     let dir = folder_of(&["p30/a.geojson", "p30/.hidden/", "p20/.hidden/", ".hidden/"]);
     assert!(contents(dir.path()).unwrap().left_out.is_empty());
 }
+
+#[test]
+fn a_style_beside_a_dataset_is_counted_once_and_one_beside_nothing_isn_t() {
+    let dir = folder_of(&[
+        "p30/roads.shp",
+        "p30/roads.dbf",
+        "p30/Roads.QML",
+        "p30/dem.tif",
+        "p30/dem.sld",
+        "p30/chile.gdb/a00000001.gdbtable",
+        "p30/chile.qml",
+        "p30/stray.qml",
+        "p30/stations.txt",
+        "p30/stations.qml",
+        "p20/roads.shp",
+        "p20/roads.qml",
+        "p20/old.geojson",
+        "p20/old.qml",
+    ]);
+    let found = contents(dir.path()).unwrap();
+    assert_eq!(found.items, ["p30/chile.gdb", "p30/dem.tif", "p30/roads.shp"].map(PathBuf::from));
+    // The older folder's own dataset is counted; its styles are left out with it, which is said.
+    assert_eq!(found.left_out, [(LeftOut::Style, 4), (LeftOut::Outside, 1), (LeftOut::Text, 1)]);
+}
