@@ -9504,7 +9504,7 @@ mod clip_read_tests {
     use rustgis_geom::{Coord, Extent};
     use rustgis_map::source::SourceLayer;
 
-    fn fixture() -> (Dataset, Box<dyn FeatureSource>) {
+    fn clip_datasets() -> (Dataset, Dataset) {
         let mut mask = Dataset::new("Mask", GeometryType::Polygon, vec![]);
         mask.push(
             Some(Geometry::Polygon(vec![vec![vec![
@@ -9530,7 +9530,12 @@ mod clip_read_tests {
         input.push(None, vec![rustgis_data::Value::Int(4)]);
         let crs = Crs::from_epsg(32631).unwrap();
         input.hold_in(crs).unwrap();
-        let bytes = source::parquet::write_in(&input, crs).unwrap();
+        (mask, input)
+    }
+
+    fn fixture() -> (Dataset, Box<dyn FeatureSource>) {
+        let (mask, input) = clip_datasets();
+        let bytes = source::parquet::write_in(&input, input.coord_crs()).unwrap();
         (mask, source::open_bytes("roads.parquet", bytes, None).unwrap())
     }
 
@@ -9587,7 +9592,33 @@ mod clip_read_tests {
     #[test]
     fn clip_extent_read_matches_whole_read() {
         let (mask, handle) = fixture();
-        let mut narrowed = session(mask.clone(), handle);
+        let narrowed = session(mask.clone(), handle);
+        assert_clip_matches_whole(narrowed, mask, 3);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn clip_extent_read_uses_gpkg_index_and_falls_back_without_it() {
+        let dir = std::env::temp_dir().join(format!("rustgis-clip-gpkg-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("roads.gpkg");
+        let (mask, input) = clip_datasets();
+        source::gpkg::write_in(&input, &path, input.coord_crs()).unwrap();
+        for (indexed, expected) in [(true, 3), (false, 4)] {
+            if !indexed {
+                let db = rusqlite::Connection::open(&path).unwrap();
+                db.execute("DROP TABLE rtree_Roads_geom", []).unwrap();
+            }
+            let handle = source::open_path(&path, None).unwrap();
+            let mut streamed = Session::new(crate::Project::default());
+            streamed.map_mut().add_dataset(mask.clone());
+            streamed.map_mut().add_streamed("Roads", SourceLayer::from_path(path.to_string_lossy(), None, handle));
+            assert_clip_matches_whole(streamed, mask.clone(), expected);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn assert_clip_matches_whole(mut narrowed: Session, mask: Dataset, expected: usize) {
         let mut whole = Session::new(crate::Project::default());
         whole.map_mut().add_dataset(mask);
         let input = narrowed.map().layer_by_name("Roads").unwrap().load_all().unwrap();
@@ -9597,7 +9628,7 @@ mod clip_read_tests {
         let p = params();
         let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "clip");
         let (data, _) = streamed_inputs(narrowed.map(), spec, &p, false, None).unwrap();
-        assert_eq!(data["roads"].features.len(), 3);
+        assert_eq!(data["roads"].features.len(), expected);
         let cmd = json!({"tool": "clip", "params": p});
         narrowed.run("gp.run", &cmd).unwrap();
         whole.run("gp.run", &cmd).unwrap();

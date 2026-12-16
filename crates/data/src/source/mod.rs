@@ -1522,8 +1522,9 @@ fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Re
 /// Reads every matching feature and any rows without geometry, within the row and memory caps.
 /// An extent read can refuse a request a chunked whole read could satisfy: it has a row cap
 /// and holds read buffers across groups. On a source that can be walked, retry with the
-/// whole reader and its memory budget; when that fails too, the area read's own error is the one
-/// given. Cancellation stops either path.
+/// whole reader and its memory budget. When the whole read is refused for the budget too, the area
+/// read's error is given ([`area_or_whole`]); any other failure of the whole read is given as it
+/// is. Cancellation stops either path.
 pub fn materialize_extent(src: &std::sync::Arc<dyn FeatureSource>, req: &Request) -> Result<(Dataset, ReadReport)> {
     match materialize_bounded_extent(src, req) {
         Err(error) if src.visits_chunks() && !matches!(error, DataError::Cancelled) => {

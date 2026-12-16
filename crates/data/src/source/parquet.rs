@@ -97,6 +97,15 @@ impl Budget<'_> {
         Ok(())
     }
 
+    /// `e`, or the read budget's refusal when the read budget set `limit` and `e` is a refusal by
+    /// it from the column's reader ([`CheckedPages`], [`Pace`]), which has its own message.
+    fn page_refusal(&self, e: DataError) -> DataError {
+        match (self.over_read_budget, &e) {
+            (Some(refusal), DataError::Format(text)) if text.contains("decoded-column budget") => refusal(),
+            _ => e,
+        }
+    }
+
     /// The refusal of a charge of `bytes`. One over the whole limit is not met by smaller row groups
     /// (it is one value), so it says to simplify or split the value instead.
     fn refusal(&self, column: &str, bytes: u64) -> DataError {
@@ -1127,7 +1136,7 @@ impl ParquetSource {
             if by_read_budget {
                 budget.over_read_budget = Some(&area_too_large);
             }
-            let geoms = read_bytes(rg.as_ref(), self.geom_col, take, &budget)?;
+            let geoms = read_bytes(rg.as_ref(), self.geom_col, take, &budget).map_err(|e| budget.page_refusal(e))?;
             // A catalog's reader gives no notices, so a value dropped from a row is refused.
             if self.exact && geoms.iter().flatten().any(|b| wkb::has_zm(b)) {
                 return Err(DataError::Format(format!("GeoParquet: row group {g} has Z or M values, which RustGIS doesn't keep")));
@@ -1164,7 +1173,12 @@ impl ParquetSource {
                         .saturating_mul(std::mem::size_of::<Value>() + 1)
                         .saturating_add(self.field_cols.len().saturating_mul(std::mem::size_of::<ColumnValues>()));
                     budget.charge(slots, "query attribute storage")?;
-                    let cols = self.field_cols.iter().map(|&c| read_values(rg.as_ref(), c, take, &budget)).collect::<Result<Vec<_>>>()?;
+                    let cols = self
+                        .field_cols
+                        .iter()
+                        .map(|&c| read_values(rg.as_ref(), c, take, &budget))
+                        .collect::<Result<Vec<_>>>()
+                        .map_err(|e| budget.page_refusal(e))?;
                     if cols.iter().any(|c| c.values.len() != wanted) {
                         return Err(DataError::Format(format!("GeoParquet: row group {g} has columns shorter than its rows")));
                     }
@@ -1275,7 +1289,7 @@ impl ParquetSource {
                     // decoded using what earlier groups and fixed storage have left of the cap.
                     budget.left.set(budget.left.get().min(remaining / 2));
                 }
-                let attrs: Vec<ColumnValues> = self.fields_values(rg.as_ref(), &chosen, &budget)?;
+                let attrs: Vec<ColumnValues> = self.fields_values(rg.as_ref(), &chosen, &budget).map_err(|e| budget.page_refusal(e))?;
                 if attrs.iter().any(|a| a.values.len() != mine.len()) {
                     return Err(DataError::Format(format!("GeoParquet: row group {g} has columns shorter than its rows")));
                 }
@@ -1293,7 +1307,7 @@ impl ParquetSource {
                 charge(&sample.items, added, thinned, g)?;
                 continue;
             }
-            let attrs: Vec<ColumnValues> = self.fields_values(rg.as_ref(), take, &budget)?;
+            let attrs: Vec<ColumnValues> = self.fields_values(rg.as_ref(), take, &budget).map_err(|e| budget.page_refusal(e))?;
             // A column shorter than its row group (a truncated or corrupt file) would pair values
             // with the wrong rows: refuse it.
             if geoms.len() != wanted || attrs.iter().any(|a| a.values.len() != wanted) {
