@@ -249,18 +249,39 @@ impl Grid {
 
     /// A graticule label: `v` degrees of longitude (`lon`) or latitude, on lines `step` apart.
     ///
-    /// The Equator and prime meridian are `0°` (neither hemisphere), and so is the antimeridian
-    /// (`180°`). Decimal degrees show as many decimals as the step needs; degrees, minutes and
-    /// seconds leave out the minutes and seconds the step doesn't need.
+    /// Longitudes past ±180° (a map frame across the antimeridian) wrap into −180..180; those
+    /// inside it are used as given. A longitude that rounds to 0° or 180° at the shown precision
+    /// is unsigned; latitudes keep their N/S letter or sign as before. The Equator and prime
+    /// meridian are `0°` (neither hemisphere), and so is the antimeridian (`180°`). Decimal degrees
+    /// show as many decimals as the step needs; degrees, minutes and seconds leave out the minutes
+    /// and seconds the step doesn't need.
     pub fn label(&self, v: f64, lon: bool, step: f64) -> String {
+        // Subtracting whole turns keeps the value exact where `rem_euclid` would round it again;
+        // far out the whole-turn product rounds itself, and the plain remainder (exact) is used.
+        let v = if !lon || (-180.0..=180.0).contains(&v) {
+            v
+        } else if v.abs() < 4.5e15 {
+            v - 360.0 * ((v + 180.0) / 360.0).floor()
+        } else {
+            let r = v.rem_euclid(360.0);
+            if r > 180.0 { r - 360.0 } else { r }
+        };
         // A stepped loop accumulates `+= step`, so 0 and ±180 can be off by rounding error.
         let eps = step.abs().max(1e-9) * 1e-6;
         let a = v.abs();
-        let d = match self.format {
-            CoordFormat::Decimal => format!("{}°", decimal(a, step)),
-            CoordFormat::Dms => dms(a, step),
+        let (d, rounded_unsigned) = match self.format {
+            CoordFormat::Decimal => {
+                let s = decimal(a, step);
+                let u = s.parse::<f64>().is_ok_and(|r| r == 0.0 || r == 180.0);
+                (format!("{s}°"), u)
+            }
+            CoordFormat::Dms => {
+                let secs = (a * 3600.0).round();
+                let u = !secs.is_finite() || secs == 0.0 || secs == 180.0 * 3600.0;
+                (dms(a, step), u)
+            }
         };
-        let unsigned = a < eps || (a - 180.0).abs() < eps;
+        let unsigned = a < eps || (a - 180.0).abs() < eps || (lon && rounded_unsigned);
         if unsigned {
             d
         } else if self.hemisphere {

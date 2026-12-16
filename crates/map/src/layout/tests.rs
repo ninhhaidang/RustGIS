@@ -1641,6 +1641,53 @@ fn grid_labels_follow_the_format() {
 }
 
 #[test]
+fn grid_labels_wrap_longitudes_across_the_antimeridian() {
+    let g = Grid::default();
+    assert_eq!(g.label(182.0, true, 2.0), "178°W");
+    assert_eq!(g.label(185.0, true, 5.0), "175°W");
+    assert_eq!(g.label(-185.0, true, 5.0), "175°E");
+    assert_eq!(g.label(180.0, true, 5.0), "180°");
+    assert_eq!(g.label(-180.0, true, 5.0), "180°");
+    assert_eq!(g.label(540.0, true, 5.0), "180°");
+    assert_eq!(g.label(0.0, true, 5.0), "0°");
+    assert_eq!(g.label(360.0, true, 5.0), "0°");
+    assert_eq!(g.label(170.0, true, 5.0), "170°E");
+    // Values that round to 180° or 0° stay unsigned, never 180°W/-180° or 0°W/-0°.
+    assert_eq!(g.label(179.999_999_9, true, 0.01), "180.00°");
+    assert_eq!(g.label(-179.999_999_9, true, 0.01), "180.00°");
+    assert_eq!(g.label(180.000_000_1, true, 0.01), "180.00°");
+    assert_eq!(g.label(359.999_999_9, true, 0.01), "0.00°");
+    let signed = Grid { hemisphere: false, ..Grid::default() };
+    assert_eq!(signed.label(185.0, true, 5.0), "-175°");
+    assert_eq!(signed.label(-185.0, true, 5.0), "175°");
+    assert_eq!(signed.label(179.999_999_9, true, 0.01), "180.00°");
+    assert_eq!(signed.label(180.000_000_1, true, 0.01), "180.00°");
+    assert_eq!(signed.label(540.0, true, 5.0), "180°");
+    assert_eq!(signed.label(360.0, true, 5.0), "0°");
+    let dms = Grid { format: CoordFormat::Dms, ..Grid::default() };
+    assert_eq!(dms.label(185.5, true, 0.5), "174°30′W");
+    assert_eq!(dms.label(179.999_999_9, true, 0.25), "180°00′");
+    assert_eq!(dms.label(180.000_000_1, true, 0.25), "180°00′");
+    // Whole turns are subtracted, so a wrapped longitude labels like the same meridian in range.
+    assert_eq!(dms.label(180.001_25, true, 0.001_25), dms.label(-179.998_75, true, 0.001_25));
+    // A huge longitude keeps its remainder: 1e20 is 280° past whole turns, so 80°W.
+    assert_eq!(g.label(1e20, true, 1.0), "80°W");
+    // Latitude labels are unchanged (not wrapped).
+    assert_eq!(g.label(45.0, false, 15.0), "45°N");
+    assert_eq!(g.label(-45.0, false, 15.0), "45°S");
+    assert_eq!(g.label(90.0, false, 15.0), "90°N");
+    assert_eq!(g.label(-90.0, false, 15.0), "90°S");
+    assert_eq!(signed.label(-45.0, false, 15.0), "-45°");
+    assert_eq!(signed.label(45.0, false, 15.0), "45°");
+    // A latitude that rounds to 0 keeps its letter or sign; only longitudes take the rounded-unsigned rule.
+    assert_eq!(g.label(0.001, false, 0.01), "0.00°N");
+    assert_eq!(g.label(-0.001, false, 0.01), "0.00°S");
+    assert_eq!(signed.label(-0.001, false, 0.01), "-0.00°");
+    // An in-range longitude is formatted as given, not round-tripped through the wrap.
+    assert_eq!(dms.label(0.00125, true, 0.00125), "0°00′05″E");
+}
+
+#[test]
 fn surrounds_saved_before_their_options_open_as_they_were() {
     let arrow: ElementKind = serde_json::from_str(r#"{"NorthArrow":{"frame":3}}"#).unwrap();
     assert_eq!(arrow, ElementKind::north_arrow(3));
