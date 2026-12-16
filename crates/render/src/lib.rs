@@ -5407,6 +5407,14 @@ pub fn sync_tilted_view(map: &mut Map, view: &View) -> bool {
     sync_tilted(map, view, &bands, false, &Env::default())
 }
 
+/// Reads what a flat `view` shows of the map's streamed layers, without waiting, as drawing it
+/// does: takes in the reads that finished and starts those the view lacks. A copy of the map drawn
+/// off the UI thread then has nothing of its own to read. True while reads are still on their way.
+pub fn sync_view(map: &mut Map, view: &View) -> bool {
+    let scale = map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M;
+    map.sync_sources_in(&view_lonlat(map, view), view_own(map, view).as_ref(), scale, false, &Env::default())
+}
+
 /// Reads the streamed layers once for a tilted `view`: every layer drawn in one of its `bands`
 /// (each drawn at its own scale, coarser far away). Reads are kept per extent, so a layer drawn
 /// in two bands asks for the same extent twice and reads once. Returns whether a read is still
