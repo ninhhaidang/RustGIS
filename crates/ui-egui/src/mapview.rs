@@ -1611,6 +1611,9 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
             if tilted {
                 rustgis_engine::render::sync_tilted_view(app.session.map_mut(), &view);
             }
+            // The worker draws the reads just taken in: its frame's key says so, or the next frame
+            // would draw the same picture again.
+            let key = Key { shown: shown_layers(&app.session), ..key };
             let backend = if gpu_ok { rustgis_engine::render::Backend::GpuLive } else { rustgis_engine::render::Backend::Cpu };
             let upload = gpu_upload(app, gpu_ok);
             app.map.tilt_settle.start_prepared(ui.ctx(), key, app.session.map().clone(), view, backend, upload);
@@ -1651,7 +1654,9 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
                 let view = View { width: w, height: h, pixels_per_point: preview_ppp, camera: cam, sky: true };
                 if let Some(r) = rustgis_engine::render::render(app.session.map_mut(), &view) {
                     app.map.gpu_frame = None;
-                    show_frame(app, ui.ctx(), r, &view, (w, h), Key { draft: true, ..key }, time, false);
+                    // With the reads the preview took in as it drew (`Layer::sync_source`).
+                    let shown = shown_layers(&app.session);
+                    show_frame(app, ui.ctx(), r, &view, (w, h), Key { draft: true, shown, ..key }, time, false);
                 }
             }
         }
@@ -1859,6 +1864,7 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
             || app.map.key.is_some_and(|k| k.rev != key.rev || k.size != key.size))
     {
         let t0 = web_time::Instant::now();
+        let shown_before = app.map.last_render;
         let view = View { width: vw, height: vh, pixels_per_point: vppp as f64, camera: cam, sky: true };
         let mut rendered_gpu = false;
         // Tile pictures already drawn stand in for missing ones mid-motion, and pictures are
@@ -1920,6 +1926,16 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         }
         app.map.filling = lacks == Some(Unfinished::Next);
         app.map.render_ms = t0.elapsed().as_millis() as u64;
+        // Drawing it took in the reads of streamed layers that had finished (`Layer::sync_source`),
+        // which changes the layers' state in the key: the frame shows that state, so its key says
+        // so. Otherwise the next frame saw the key change and drew the same picture again, a
+        // second full redraw after every read (12 s on a 448k-parcel layer).
+        if app.map.last_render == time
+            && shown_before != time
+            && let Some(k) = app.map.key.as_mut()
+        {
+            k.shown = shown_layers(&app.session);
+        }
         let view = View { width: vw, height: vh, pixels_per_point: vppp as f64, camera: cam, sky: true };
         app.map.motion_cost = full_cost(t0.elapsed().as_secs_f64() * 1000.0, &view, (w, h), ppp);
         if motion.is_some() {
@@ -9226,6 +9242,90 @@ mod tests {
         // Held still: drawn at the new size.
         settled(&mut h, "the map was not drawn once the drag stopped");
         assert_ne!(h.state().map.key.map(|k| k.size), before);
+    }
+
+    /// A frame drawn on the UI thread takes in the streamed layers' finished reads as it draws, and
+    /// its key holds the layers as it drew them: the next frame doesn't draw the same picture again
+    /// (a second full redraw after every read, 12 s on a 448k-parcel layer).
+    #[test]
+    fn a_frame_that_takes_in_a_read_isnt_drawn_again() {
+        // Flat, drawn on the UI thread; tilted, drawn by a worker.
+        for pitch in [0.0, 30.0] {
+            drawn_once_for_a_read(pitch);
+        }
+    }
+
+    fn drawn_once_for_a_read(pitch: f64) {
+        // Removed however the test ends.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pts.geojson");
+        let features: Vec<String> = (0..50)
+            .map(|i| {
+                format!(
+                    r#"{{"type":"Feature","properties":{{"n":{i}}},"geometry":{{"type":"Point","coordinates":[{},{}]}}}}"#,
+                    i - 25,
+                    i % 10
+                )
+            })
+            .collect();
+        std::fs::write(&path, format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))).unwrap();
+        let mut app = RustGisApp::with_sample();
+        // Read off the UI thread, as on the desktop: a read lands between frames, and the next
+        // frame drawn takes it in.
+        app.reads_off_frame = true;
+        // No tiles: a map with tiles composes its frames off the UI thread.
+        app.run("map.basemap", serde_json::json!({"name": "blank"})).unwrap();
+        app.session.map_mut().camera.set_pitch(pitch);
+        let mut h =
+            egui_kittest::Harness::builder().with_size(vec2(1200.0, 700.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                app,
+            );
+        // Added once the harness has drawn its first frames, so each frame of the layer's is seen.
+        h.state_mut().run("layer.addData", serde_json::json!({"path": path, "name": "pts", "stream": true})).unwrap();
+        let mut last: Option<Key> = None;
+        // Whether the step drew the map.
+        let mut step = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+            let before = h.state().map.last_render;
+            h.step();
+            let drew = h.state().map.last_render != before;
+            if drew {
+                let k = h.state().map.key.unwrap();
+                // Drawn again with nothing changed but the layers' state the last frame took in.
+                if let Some(p) = last.filter(|p| !p.draft) {
+                    let same = Key { shown: p.shown, ..k };
+                    assert_ne!(same, p, "pitch {pitch}: the map was drawn again for the read the frame before took in");
+                }
+                last = Some(k);
+            }
+            drew
+        };
+        // Until the layer's read has landed and been drawn, and frames went by after that in
+        // which the same picture could be drawn again.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let read = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            h.state().session.map().layer_by_name("pts").is_some_and(|l| l.dataset.features.len() == 50)
+        };
+        let (mut drawn_after_read, mut after) = (false, 0);
+        while after < 20 {
+            assert!(std::time::Instant::now() < end, "pitch {pitch}: the read was never drawn");
+            std::thread::sleep(std::time::Duration::from_millis(2)); // test-wait: a read on its own thread
+            // A frame that draws the layer takes its finished read in as it draws.
+            drawn_after_read |= step(&mut h) && read(&h);
+            if drawn_after_read {
+                after += 1;
+            }
+        }
+        // A worker's frame still on its way is drawn and checked too, however long it takes.
+        while h.state().map.tilt_settle.busy() {
+            assert!(std::time::Instant::now() < end, "pitch {pitch}: the worker's frame never came back");
+            h.state_mut().map.tilt_settle.wait_for_result().expect("worker frame");
+            step(&mut h);
+        }
     }
 
     /// Frames drawn mid-motion stay at full resolution unless the map draws slowly, and even
