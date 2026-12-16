@@ -673,7 +673,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     page of a map series lists its own classes and a frame zoomed in on part of a layer lists
     that part's. A frame shaped as a circle, an ellipse, a polygon or a layer's shapes, one on
     the globe that shows the edge of the Earth, or one across the antimeridian or past the edge
-    of the world counts every feature at its scale. A raster drawn
+    of the world counts every feature at its scale, one without a shape too. Otherwise a feature
+    without a shape, or with an empty one, isn't counted, whether the frame shows all of the layer
+    or part of it. A raster drawn
     by classes is listed when its extent meets the frame, with the classes it holds anywhere.
     Graduated Colors and
     Proportional Symbols list their classes as they are (they are taken from the kept features

@@ -154,12 +154,16 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
 /// It runs on the UI thread, within the `layout.addElement` or `layout.update` that changed the
 /// legend: a notice belongs to that command's run. As before #4495, it classes every row the
 /// frame's layers draw and reads a layer read in place whole; on the frame's ground it also
-/// tests each row's shape for a turned frame or one that cuts a layer (a frame holding a layer
-/// whole needs no test, [`rustgis_map::Layer::on_ground_whole`]). In a release build, on two
-/// million points of three classes, the test added about 60 ms to the classing's 66 for a turned
-/// frame cutting the layer, and nothing for a frame holding it. A manual legend is measured in its own columns at its own size; a fitted one by the
-/// drawing's own fit ([`crate::render::layout::legend_fitted_mm`]), in the room its wrapped title leaves,
-/// so it says nothing when the page draws it whole and what it tried when it can't.
+/// tests each row's shape for a turned frame or one that cuts a layer. A frame holding a layer
+/// whole ([`rustgis_map::Layer::on_ground_whole`]) needs no test of its shapes, only one look at
+/// each row for a place (to its first), made once per geometry revision and kept until the
+/// geometry changes; a layer with a row that has none is tested as a cut one is. In a release
+/// build, on two million points of three classes, the test added about 60 ms to the classing's
+/// 66 for a turned frame cutting the layer, and nothing for a frame holding it before that look
+/// was added; the look's cost has not been measured. A manual legend is measured in its own
+/// columns at its own size; a fitted one by the drawing's own fit
+/// ([`crate::render::layout::legend_fitted_mm`]), in the room its wrapped title leaves, so it says
+/// nothing when the page draws it whole and what it tried when it can't.
 pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32) {
     let Some(l) = s.project.layouts.get(li) else { return };
     let Some(e) = l.element(id) else { return };
