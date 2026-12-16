@@ -590,6 +590,7 @@ fn say_opened_raster_losses(s: &mut Session) {
 
 fn repair_and_report_opened_views(s: &mut Session, report_views: bool) {
     say_conversion_fallbacks(s);
+    clamp_opened_terrain_exaggeration(s, 0..s.project.maps.len());
     drop_invalid_terrain_blocks(s);
     if report_views {
         say_terrain_blocks(s);
@@ -605,6 +606,41 @@ fn say_project_read_notices(s: &mut Session) {
         s.say_read(notice);
     }
     s.say_unread_styles();
+}
+
+/// A terrain saved with an exaggeration outside what it takes (a hand edit, a script) in the
+/// project's maps `range` is drawn at the nearest limit, and the map holds what is drawn, so the
+/// exports agree with the picture (#4561): as a project opens ([`reset`]) and as maps are imported
+/// (`map.import`). Said as `map.terrain` says it, but as a loss (`changed.repaired`: the file's value is replaced, which `--strict`, Python and MCP see), and once, counted, for several maps. The field
+/// bring-back reads a package's layers only, not its map's terrain.
+pub(crate) fn clamp_opened_terrain_exaggeration(s: &mut Session, range: std::ops::Range<usize>) {
+    use rustgis_data::loss::LossCode;
+    use rustgis_map::view::{MAX_EXAGGERATION, drawn_exaggeration};
+    let mut clamped: Vec<(String, f64, f64)> = Vec::new();
+    for m in s.project.maps.get_mut(range).unwrap_or_default() {
+        let Some(t) = m.view.terrain.as_mut() else { continue };
+        let drawn = drawn_exaggeration(t.exaggeration);
+        if t.exaggeration.is_finite() && t.exaggeration != drawn {
+            clamped.push((m.name.clone(), t.exaggeration, drawn));
+        }
+        // A value that is no number is set to 1, as the terrain draws it, without a word: the
+        // project text can't hold one (serde_json refuses 1e400), so no file reaches this.
+        t.exaggeration = drawn;
+    }
+    match clamped.as_slice() {
+        [] => {}
+        [(_, asked, drawn)] => s.notify_loss(LossCode::ChangedRepaired, super::view::exaggeration_clamped(*asked, *drawn)),
+        _ => {
+            let maps = NoticeText::list_capped(clamped.iter().map(|(map, asked, _)| format!("{map} ({asked})").into()).collect());
+            s.notify_loss(
+                LossCode::ChangedRepaired,
+                NoticeText::format(
+                    "Terrain: {count} maps have an exaggeration outside 0 to {max}, so each is drawn at the nearest limit: {maps}",
+                    [("count", clamped.len().to_string().into()), ("max", MAX_EXAGGERATION.to_string().into()), ("maps", maps)],
+                ),
+            );
+        }
+    }
 }
 
 fn drop_invalid_terrain_blocks(s: &mut Session) {

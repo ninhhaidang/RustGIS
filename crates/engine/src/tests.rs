@@ -8160,6 +8160,8 @@ fn terrain_exaggeration_clamp_gives_a_notice() {
     assert_eq!(v["exaggeration"], max);
     let notices = s.notices_since(mark);
     assert_eq!(notices.len(), 1, "{notices:?}");
+    // A parameter the command was given is no file's value repaired: information, with no loss code.
+    assert_eq!(notices[0].loss(), None);
     assert!(
         notices[0].text.contains("45")
             && notices[0].text.contains(&format!("0 to {max}"))

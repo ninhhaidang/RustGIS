@@ -368,3 +368,185 @@ fn walls_too_tall_for_their_pictures_are_said_to_be_squeezed() {
     let down = (0..east.width()).map(|x| longest(east.height(), &|y| dark(x, y))).max().unwrap_or(0);
     assert!(across >= 8 && across >= 3 * down, "dots {across} px across, {down} down");
 }
+
+/// The loss codes of the notices `s` holds about an exaggeration: a saved value repaired is a loss
+/// (`changed.repaired`), so `--strict`, Python and MCP see it (#4561).
+fn exaggeration_codes(s: &crate::Session) -> Vec<Option<rustgis_data::loss::LossCode>> {
+    s.notices
+        .iter()
+        .filter(|n| n.text.starts_with("Terrain: ") && n.text.contains("exaggeration") && n.text.contains("0 to"))
+        .map(|n| n.loss())
+        .collect()
+}
+
+/// The block session reopened from its own project with the terrain's saved exaggeration set to
+/// `saved` (as a hand edit or a script writes it), the notices that opening said about the
+/// exaggeration, and what `map.exportBlock` then wrote: the `extras`' exaggeration and the ground's
+/// highest point.
+fn reopened_at(saved: f64, name: &str) -> (crate::Session, Vec<String>, f64, f32) {
+    let (mut s, _) = blocked();
+    let mut project = s.project.clone();
+    if let Some(t) = project.maps.first_mut().and_then(|m| m.view.terrain.as_mut()) {
+        t.exaggeration = saved;
+    }
+    let mark = s.notice_mark();
+    crate::cmd::project::reset_to(&mut s, project).unwrap();
+    let said: Vec<String> = s.notices_since(mark).iter().filter(|n| n.text.contains("exaggeration")).map(|n| n.text.clone()).collect();
+    let path = out(name);
+    s.run("map.exportBlock", &json!({"path": path, "texture": 256})).unwrap();
+    let (doc, bin) = read_glb(&std::fs::read(&path).unwrap());
+    let (ground, _) = mesh(&doc, &bin, 0);
+    let top = ground.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+    (s, said, doc["extras"]["exaggeration"].as_f64().unwrap(), top)
+}
+
+#[test]
+fn a_project_saved_with_an_exaggeration_past_the_limit_opens_clamped_with_one_notice_and_exports_what_is_drawn() {
+    let max = rustgis_map::view::MAX_EXAGGERATION;
+    let (s, none, at_max, top_at_max) = reopened_at(max, "exaggeration-20.glb");
+    assert!(none.is_empty(), "a project at the limit says nothing: {none:?}");
+    assert!(exaggeration_codes(&s).is_empty(), "nor repairs anything");
+    assert_eq!(at_max, max);
+
+    let (s, said, extras, top) = reopened_at(45.0, "exaggeration-45.glb");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("45") && said[0].contains(&format!("0 to {max}")) && said[0].contains(&format!("drawn at {max}")),
+        "{}",
+        said[0]
+    );
+    assert_eq!(s.map().view.terrain.as_ref().map(|t| t.exaggeration), Some(max), "the map holds what is drawn");
+    assert_eq!(extras, max, "the model says the stretch its heights have");
+    assert_eq!(top, top_at_max, "the same geometry as one saved at the limit");
+    assert_eq!(
+        exaggeration_codes(&s),
+        [Some(rustgis_data::loss::LossCode::ChangedRepaired)],
+        "the saved value was repaired: a loss with its code"
+    );
+
+    // The notice is translatable: its key keeps the placeholders and the text is made from them.
+    let n = s.notices.iter().find(|n| n.text.contains("exaggeration")).unwrap();
+    let translated = n.translated(|key, args| {
+        assert!(key.contains("above the most") && key.contains("{asked}") && key.contains("{max}") && key.contains("{drawn}"), "{key}");
+        args.iter().fold(key.to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
+    });
+    assert_eq!(translated.as_deref(), Some(n.text.as_str()));
+}
+
+#[test]
+fn a_project_saved_with_an_exaggeration_below_zero_or_in_range_says_only_when_it_clamps() {
+    let (s, said, extras, _) = reopened_at(-3.0, "exaggeration-minus-3.glb");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("-3") && said[0].contains("below the least") && said[0].contains("drawn at 0"), "{}", said[0]);
+    assert_eq!((s.map().view.terrain.as_ref().map(|t| t.exaggeration), extras), (Some(0.0), 0.0));
+    assert_eq!(exaggeration_codes(&s), [Some(rustgis_data::loss::LossCode::ChangedRepaired)]);
+    for kept in [1.5, 0.0, -0.0, 20.0] {
+        let (s, said, extras, _) = reopened_at(kept, "exaggeration-kept.glb");
+        assert!(said.is_empty(), "{kept}: {said:?}");
+        assert!(exaggeration_codes(&s).is_empty(), "{kept}");
+        assert_eq!(extras, kept.max(0.0), "{kept}");
+        assert_eq!(s.map().view.terrain.as_ref().map(|t| t.exaggeration.is_sign_negative()), Some(false), "{kept}");
+    }
+}
+
+#[test]
+fn a_terrain_held_out_of_range_exports_what_is_drawn() {
+    let (mut s, _) = blocked();
+    if let Some(t) = s.map_mut().view.terrain.as_mut() {
+        t.exaggeration = 45.0;
+    }
+    let path = out("exaggeration-held.glb");
+    s.run("map.exportBlock", &json!({"path": path, "texture": 256})).unwrap();
+    let (doc, _) = read_glb(&std::fs::read(&path).unwrap());
+    assert_eq!(doc["extras"]["exaggeration"].as_f64(), Some(rustgis_map::view::MAX_EXAGGERATION));
+}
+
+#[test]
+fn two_maps_with_an_exaggeration_out_of_range_open_with_one_counted_notice() {
+    let (s, _) = blocked();
+    let mut project = s.project.clone();
+    let mut second = project.maps[0].clone();
+    second.name = "Second".into();
+    let mut third = project.maps[0].clone();
+    third.name = "Third".into();
+    if let Some(t) = project.maps[0].view.terrain.as_mut() {
+        t.exaggeration = 45.0;
+    }
+    if let Some(t) = second.view.terrain.as_mut() {
+        t.exaggeration = -3.0;
+    }
+    project.maps.extend([second, third]);
+    let mut opened = crate::Session::new(crate::Project::default());
+    crate::cmd::project::reset_to(&mut opened, project).unwrap();
+    let said: Vec<_> = opened.notices.iter().filter(|n| n.text.contains("exaggeration")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].text.contains("2 maps") && said[0].text.contains("(45)") && said[0].text.contains("(-3)"), "{}", said[0].text);
+    assert!(!said[0].text.contains("Third"), "{}", said[0].text);
+    assert_eq!(exaggeration_codes(&opened), [Some(rustgis_data::loss::LossCode::ChangedRepaired)]);
+    let held: Vec<f64> = opened.project.maps.iter().filter_map(|m| m.view.terrain.as_ref()).map(|t| t.exaggeration).collect();
+    assert_eq!(held, [20.0, 0.0, 2.0]);
+}
+
+#[test]
+fn a_project_with_an_exaggeration_no_number_can_hold_is_refused_not_a_crash() {
+    let (mut s, _) = blocked();
+    let (text, _) = s.project.saved_text(None).unwrap();
+    let hostile = text.replacen("\"exaggeration\":2.0", "\"exaggeration\":1e400", 1);
+    assert_ne!(hostile, text, "the saved terrain has its exaggeration to replace");
+    assert!(crate::Project::from_json(&hostile).is_err());
+}
+
+#[test]
+fn the_saved_fixture_with_an_exaggeration_past_the_limit_opens_at_the_limit_and_says_so() {
+    let text = include_str!("../../../../schema/fixtures/terrain_exaggeration_out_of_range.rgis");
+    let mut s = crate::Session::new(crate::Project::default());
+    crate::cmd::project::reset_to(&mut s, crate::Project::from_json(text).unwrap()).unwrap();
+    let said: Vec<_> = s.notices.iter().filter(|n| n.text.contains("exaggeration")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].text.contains("45") && said[0].text.contains("drawn at 20"), "{}", said[0].text);
+    assert_eq!(said[0].loss(), Some(rustgis_data::loss::LossCode::ChangedRepaired));
+    assert_eq!(s.map().view.terrain.as_ref().map(|t| t.exaggeration), Some(rustgis_map::view::MAX_EXAGGERATION));
+}
+
+#[test]
+fn a_map_imported_with_an_exaggeration_past_the_limit_is_clamped_and_said() {
+    use rustgis_map::view::{Terrain, TerrainEncoding, TerrainSource};
+    let (mut s, _) = blocked();
+    let mut map = s.project.maps[0].clone();
+    map.name = "Imported".into();
+    map.layers.clear();
+    let tiles = |exaggeration| Terrain {
+        source: TerrainSource::Tiles { url: "https://e.com/{z}/{x}/{y}.png".into(), encoding: TerrainEncoding::Terrarium },
+        exaggeration,
+        block: None,
+        water: None,
+    };
+    map.view.terrain = Some(tiles(45.0));
+    let mark = s.notice_mark();
+    s.run("map.import", &json!({"text": serde_json::to_string(&map).unwrap()})).unwrap();
+    let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("exaggeration")).map(|n| n.text.clone()).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("45") && said[0].contains("drawn at 20"), "{}", said[0]);
+    assert_eq!(
+        s.notices_since(mark).iter().filter(|n| n.text.contains("exaggeration")).map(|n| n.loss()).collect::<Vec<_>>(),
+        [Some(rustgis_data::loss::LossCode::ChangedRepaired)]
+    );
+    let held = |s: &crate::Session, name: &str| {
+        s.project.maps.iter().find(|m| m.name == name).and_then(|m| m.view.terrain.as_ref()).map(|t| t.exaggeration)
+    };
+    assert_eq!(held(&s, "Imported"), Some(rustgis_map::view::MAX_EXAGGERATION));
+    assert_eq!(held(&s, &s.project.maps[0].name), Some(2.0), "the maps already open are left as they were");
+
+    // In range: nothing said, nothing changed.
+    map.name = "Gentle".into();
+    map.view.terrain = Some(tiles(3.0));
+    let mark = s.notice_mark();
+    s.run("map.import", &json!({"text": serde_json::to_string(&map).unwrap()})).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("exaggeration")), "{:?}", s.notices_since(mark));
+    assert!(
+        s.notices_since(mark).iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::ChangedRepaired)),
+        "{:?}",
+        s.notices_since(mark)
+    );
+    assert_eq!(held(&s, "Gentle"), Some(3.0));
+}

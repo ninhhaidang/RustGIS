@@ -616,6 +616,21 @@ fn terrain_water(s: &Session, w: &serde_json::Map<String, Value>) -> Result<rust
     Ok(rustgis_map::view::TerrainWater { layer: l.name.clone(), level, glint, shore })
 }
 
+/// The notice for an exaggeration brought into the range the terrain takes, as `map.terrain` and an
+/// opening project say it (#4527, #4561): what was given, the range and what is drawn.
+pub(crate) fn exaggeration_clamped(asked: f64, drawn: f64) -> crate::notice_text::NoticeText {
+    use rustgis_map::view::MAX_EXAGGERATION;
+    let key = if asked > MAX_EXAGGERATION {
+        "Terrain: exaggeration {asked} is above the most the terrain takes (0 to {max}): drawn at {drawn}"
+    } else {
+        "Terrain: exaggeration {asked} is below the least the terrain takes (0 to {max}): drawn at {drawn}"
+    };
+    crate::notice_text::NoticeText::format(
+        key,
+        [("asked", asked.to_string().into()), ("max", MAX_EXAGGERATION.to_string().into()), ("drawn", drawn.to_string().into())],
+    )
+}
+
 /// Sets the map's terrain: the relief a tilted view drapes the map over, from a DEM raster layer
 /// or elevation tiles, or turns it off. Parameters are checked before anything changes.
 ///
@@ -969,18 +984,7 @@ fn terrain(s: &mut Session, p: &Value) -> CmdResult {
     let t_bed = t.block.as_ref().and_then(|b| b.water.as_ref()).and_then(|w| w.bed.clone());
     m.view.terrain = Some(t);
     if let Some((asked, drawn)) = clamped_exaggeration {
-        let key = if asked > MAX_EXAGGERATION {
-            "Terrain: exaggeration {asked} is above the most the terrain takes (0 to {max}): drawn at {drawn}"
-        } else {
-            "Terrain: exaggeration {asked} is below the least the terrain takes (0 to {max}): drawn at {drawn}"
-        };
-        s.notify_text(
-            crate::notice_text::NoticeText::format(
-                key,
-                [("asked", asked.to_string().into()), ("max", MAX_EXAGGERATION.to_string().into()), ("drawn", drawn.to_string().into())],
-            ),
-            false,
-        );
+        s.notify_text(exaggeration_clamped(asked, drawn), false);
     }
     // A polygon block's outline simplified past a third of the finest mesh cell, or short of its
     // smallest rings, to stay under 65 535 sides: said, with how far.

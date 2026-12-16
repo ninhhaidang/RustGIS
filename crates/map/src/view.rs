@@ -444,6 +444,17 @@ fn water_shore() -> f64 {
 /// The most a terrain's heights are exaggerated.
 pub const MAX_EXAGGERATION: f64 = 20.0;
 
+/// The exaggeration the terrain draws for a saved `given`: within `0..=MAX_EXAGGERATION` (a
+/// negative zero as 0), and 1 for a value that is not a number.
+pub fn drawn_exaggeration(given: f64) -> f64 {
+    if given.is_finite() {
+        // `+ 0.0` turns a negative zero into 0.
+        given.clamp(0.0, MAX_EXAGGERATION) + 0.0
+    } else {
+        1.0
+    }
+}
+
 /// How the map draws.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ViewSettings {
@@ -515,4 +526,22 @@ impl Keyframe {
 
 fn two() -> f64 {
     2.0
+}
+
+#[cfg(test)]
+mod exaggeration_tests {
+    use super::{MAX_EXAGGERATION, drawn_exaggeration};
+
+    #[test]
+    fn drawn_exaggeration_is_within_the_limits() {
+        for (given, drawn) in
+            [(45.0, MAX_EXAGGERATION), (-3.0, 0.0), (20.0, 20.0), (0.0, 0.0), (1.5, 1.5), (f64::MAX, 20.0), (f64::MIN, 0.0)]
+        {
+            assert_eq!(drawn_exaggeration(given), drawn, "{given}");
+        }
+        assert!(drawn_exaggeration(-0.0).is_sign_positive(), "a negative zero is stored as 0");
+        for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(drawn_exaggeration(odd), 1.0, "{odd}");
+        }
+    }
 }

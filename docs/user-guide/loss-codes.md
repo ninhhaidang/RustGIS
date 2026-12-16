@@ -554,7 +554,9 @@ A value a file held that RustGIS can't use, such as a size out of range, a repea
 
 **Where you see it:** opening a project or importing a layout file whose elements, page, grid
 labels or map frames needed a repair; setting line strokes, or reading saved line strokes
-whose widths, offsets, dash patterns or marker settings needed to be brought into range.
+whose widths, offsets, dash patterns or marker settings needed to be brought into range; opening
+a project or importing a map whose terrain exaggeration is outside 0 to 20, which is drawn at the
+nearest limit.
 
 **What to do:** Check what the notice names, and correct it in the file or set it again.
 

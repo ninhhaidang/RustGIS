@@ -101,7 +101,8 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     } else {
         ("round", "round blocks")
     };
-    let exaggeration = t.exaggeration;
+    // What the heights are stretched by, which the model's `extras` say.
+    let exaggeration = rustgis_map::view::drawn_exaggeration(t.exaggeration);
     Ok(Box::new(move || {
         let mut notes = Vec::new();
         let mut draw_notes = Vec::new();

@@ -124,7 +124,8 @@ tilt the map. Its arrow opens a menu for the exaggeration and a block diagram (b
 one, its box (the DEM's extent, or the current map view; over elevation tiles, only the view), its
 depth and the walls' colour. `map.terrain` sets it: `{"layer": "DEM"}`, or `{}` for the active raster layer when
 no terrain is on, or `{"tiles": "https://…/{z}/{x}/{y}.png", "encoding": "terrarium"}`, with `"exaggeration"`
-(0 to 20, default 1) to stretch the heights; `{"exaggeration": 2}` alone changes only that, and
+(0 to 20, default 1) to stretch the heights (a value outside it is drawn at the nearest limit, and said; a project
+saved with one, or a map imported with one, opens the same way, with a `changed.repaired` loss notice); `{"exaggeration": 2}` alone changes only that, and
 `{"off": true}` flattens the map again. Terrain is saved with the project and shows in exported
 maps; a flat (untilted) view, the globe and other projections stay flat, extruded layers are
 not lifted onto the relief yet, and identify and selection still pick on the flat ground. Over elevation tiles, a
@@ -335,8 +336,8 @@ side with a picture of the classes, hatches and contacts the map shows on it, un
 ground texture's pixel size; and **Base**, flat at the block's base. The texture holds no light:
 the 3D viewer lights the model, so a hillshade layer shown on the map is the one light baked in.
 Units are metres east (x), up (y) and south (z) of the box's south-west corner, scaled as at the
-box's centre, with heights above sea level times the exaggeration; the file's `extras` give the
-corner's longitude and latitude. The view's sky, fog and shadows aren't in the model, nor the
+box's centre, with heights above sea level times the exaggeration drawn; the file's `extras` give the
+corner's longitude and latitude and that exaggeration. The view's sky, fog and shadows aren't in the model, nor the
 water's section on the walls (said). In the desktop app it
 runs in the background, with the export and **Cancel** in the status bar (elevation tiles are
 waited for, up to a minute); from a script or the command line it runs to its end before it
