@@ -293,7 +293,7 @@ fn threshold(p: &Json, key: &str, default: f64) -> Result<f64, String> {
 pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolResult, String> {
     let name = s(p, "input");
     let r = inp.raster(name).ok_or("choose an elevation raster")?.raster;
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     let bands = zonal_bands(p.get("band").unwrap_or(&Json::Null), r.band_count())?;
     let [band] = bands.as_slice() else { return Err("choose one band of elevations".into()) };
     let (ratio, height) = (threshold(p, "stepRatio", 5.0)?, threshold(p, "stepHeight", 20.0)?);

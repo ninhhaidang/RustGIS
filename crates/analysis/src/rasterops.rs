@@ -55,7 +55,7 @@ pub fn new_band<T: Clone>(w: usize, h: usize, fill: T) -> Result<Vec<T>, String>
 
 /// A new single- or multi-band raster on `r`'s grid.
 pub fn derive(r: &Raster, name: &str, bands: Vec<Vec<f32>>) -> Result<Raster, String> {
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     Raster::new(name, r.width, r.height, bands, r.transform, r.crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
         .map_err(|e| e.to_string())
 }
@@ -67,7 +67,7 @@ pub fn derive(r: &Raster, name: &str, bands: Vec<Vec<f32>>) -> Result<Raster, St
 /// ([`BandStats::of_byte_counts`]), the same as [`Raster::new`] makes by reading the cells twice,
 /// one of the passes on one thread; cells that aren't whole numbers to 255 take that way instead.
 pub fn derive_hillshade(r: &Raster, name: &str, mut shade: Vec<f32>) -> Result<Raster, String> {
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     for v in &mut shade {
         if !v.is_finite() || *v < 1.0 {
             *v = 0.0;
@@ -715,8 +715,8 @@ pub fn source_cell(src: &Raster, target: &Raster, col: i64, row: i64) -> Option<
 
 /// `band`'s values resampled (nearest neighbour) onto `target`'s grid, through longitude/latitude.
 pub fn resample_to(src: &Raster, b: usize, target: &Raster) -> Result<Vec<f32>, String> {
-    src.require_coordinates()?;
-    target.require_coordinates()?;
+    src.require_coordinates_coded()?;
+    target.require_coordinates_coded()?;
     band(src, b)?;
     if same_grid(src, target) {
         let d = band(src, b)?;
@@ -3206,7 +3206,7 @@ pub(crate) fn zonal_statistics_from(
     polygons: &[Vec<Vec<Coord>>],
     failed_parts: &mut Vec<usize>,
 ) -> Result<Vec<ZoneStats>, String> {
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     for &b in bands {
         if b >= r.band_count() {
             return Err(format!("band index {} is out of range: {} has {} bands", b + 1, r.name, r.band_count()));

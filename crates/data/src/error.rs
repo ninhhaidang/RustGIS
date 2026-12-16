@@ -39,6 +39,21 @@ error_codes! {
         "The command identifier is not registered in this RustGIS session.",
         "Check the command identifier in Command Search or in the list returned by rustgis-cli commands.",
     ),
+    MissingGeoreferencing => (
+        "error.missing-georeferencing",
+        "This raster has no known position on the map.",
+        "Georeference the image first, or choose a raster with known coordinates.",
+    ),
+    IncompatibleCoordinateBody => (
+        "error.incompatible-coordinate-body",
+        "These coordinates and the map refer to different celestial bodies.",
+        "Use coordinates and a coordinate system for the same body as the map.",
+    ),
+    CoordinateConversionFailed => (
+        "error.coordinate-conversion-failed",
+        "This position could not be converted using the selected coordinate system.",
+        "Check the coordinates and their source coordinate system. Make sure the position is within the supported area.",
+    ),
     LayerNotFound => (
         "error.layer-not-found",
         "The requested layer is not in the current map.",

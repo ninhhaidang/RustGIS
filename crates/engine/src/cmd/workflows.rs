@@ -2373,7 +2373,7 @@ fn load_band_math_extras(src: &Raster, plan: &BandMathPlan, remaps: &mut Remaps)
                 src.width, src.height
             ));
         }
-        src.require_coordinates()?;
+        src.require_coordinates_coded()?;
     }
     let grid = rustgis_analysis::warp::Grid::of(src);
     let flip_x = src.transform.pixel_width < 0.0;

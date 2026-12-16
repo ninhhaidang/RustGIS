@@ -656,8 +656,8 @@ pub fn cube_from(s: &mut Session, p: &Value, needs: Needs) -> Result<Box<dyn Tim
             match &first {
                 None => first = Some(r.clone()),
                 Some(g) if !one_grid(g, &r) => {
-                    g.require_coordinates()?;
-                    r.require_coordinates()?;
+                    g.require_coordinates_coded()?;
+                    r.require_coordinates_coded()?;
                     // One that misses the first's area entirely would be a date with no value.
                     if !g.extent().intersects(&r.extent()) {
                         return Err(format!("{} lies outside the first layer's area, whose grid the stack is put on", l.name));

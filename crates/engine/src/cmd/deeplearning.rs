@@ -277,7 +277,7 @@ fn training_polygons(ds: &rustgis_data::Dataset, fi: usize) -> Result<(Vec<Strin
 /// is fitted), and the model's name.
 fn training(s: &Session, p: &Value) -> Result<Training, String> {
     let r = super::imagery::input(s, p)?;
-    r.held().require_coordinates()?;
+    r.held().require_coordinates_coded()?;
     let bands = bands_param(p, r.held())?;
     let tl = super::imagery::training_name(p)?;
     let l = s
@@ -341,7 +341,7 @@ enum Model {
 /// trained is kept in the project once the classes are added.
 pub(crate) fn classify_work(s: &Session, p: &Value) -> Result<super::workflows::Work, String> {
     let r = super::imagery::input(s, p)?;
-    r.held().require_coordinates()?;
+    r.held().require_coordinates_coded()?;
     let model = if p.get("training").is_some() {
         Model::Train(Box::new(training(s, p)?))
     } else {

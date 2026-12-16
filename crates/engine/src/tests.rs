@@ -12094,7 +12094,7 @@ fn the_graticule_takes_a_type_and_a_measured_grids_system() {
         (json!({"crs": "EPSG:4326"}), "crs: EPSG:4326 is geographic"),
         (json!({"crs": "EPSG:4978"}), "crs: EPSG:4978 is geocentric"),
         (json!({"type": "utm", "crs": "EPSG:2056"}), "crs is the measured grid's; the graticule is \"utm\""),
-        (json!({"crs": 2056}), "crs must be a coordinate system"),
+        (json!({"crs": 2056}), "[error.invalid-parameter] crs must be a coordinate system"),
     ] {
         let got = s.run("map.graticule", &p).unwrap_err();
         assert!(got.starts_with(e), "{p}: {got}");
@@ -12151,6 +12151,36 @@ fn the_graticule_takes_a_type_and_a_measured_grids_system() {
     s.run("map.graticule", &json!({"type": "degrees"})).unwrap();
     let text = serde_json::to_string(&s.project).unwrap();
     assert!(!text.contains("graticule_type") && !text.contains("graticule_crs"));
+}
+
+#[test]
+fn crs_parameter_batch_preserves_state_and_accepts_retry() {
+    use rustgis_data::error::ErrorCode;
+    use rustgis_data::raster::Crs;
+    let mut s = Session::new(Project::default());
+    for (command, extra) in [("project.coordinateSystem", json!({})), ("map.graticule", json!({"type": "measured"}))] {
+        for (value, code) in [(json!("EPSG:abc"), ErrorCode::InvalidCrs), (json!(false), ErrorCode::InvalidParameter)] {
+            let mut p = extra.clone();
+            p["crs"] = value;
+            let before = s.project.coordinate_system;
+            let grid = s.map().graticule_crs.clone();
+            let e = s.run(command, &p).unwrap_err();
+            assert_eq!(ErrorCode::from_message(&e), Some(code), "{command}: {e}");
+            assert_eq!(s.project.coordinate_system, before);
+            assert_eq!(s.map().graticule_crs, grid);
+        }
+        let mut p = extra;
+        p["crs"] = json!("EPSG:3857");
+        s.run(command, &p).unwrap();
+    }
+    assert_eq!(s.project.coordinate_system, Some(Crs::WebMercator));
+    let e = s
+        .run("layer.addDataText", &json!({"fileName": "coords.csv", "text": "x,y\n1,2", "x": "x", "y": "y", "crs": "EPSG:abc"}))
+        .unwrap_err();
+    assert_eq!(ErrorCode::from_message(&e), Some(ErrorCode::InvalidCrs), "{e}");
+    assert!(s.map().layer_by_name("coords").is_none());
+    s.run("layer.addDataText", &json!({"fileName": "coords.csv", "text": "x,y\n1,2", "x": "x", "y": "y", "crs": "EPSG:4326"})).unwrap();
+    assert!(s.map().layer_by_name("coords").is_some());
 }
 
 #[test]

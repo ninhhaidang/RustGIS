@@ -508,7 +508,7 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg_attr(target_arch = "wasm32", expect(unused_mut, reason = "windowed reads are desktop only"))]
     let mut sel = selection(p);
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
-    let crs_parsed = crs.map(Crs::parse).transpose()?;
+    let crs_parsed = crs.map(Crs::parse_coded).transpose()?;
     let root = match &src {
         Source::Dir(d) | Source::Url(d) => d.clone(),
     };
@@ -1333,7 +1333,7 @@ fn add_following(s: &mut Session, p: &Value, asked: Option<Asked>) -> CmdResult 
         let mut sel = selection(p);
         let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
         if let Some(c) = &crs {
-            Crs::parse(c)?;
+            Crs::parse_coded(c)?;
         }
         let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
         let (root, store, chunks) = match src {

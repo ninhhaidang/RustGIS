@@ -1711,6 +1711,16 @@ impl Raster {
         }
     }
 
+    /// The same coordinate requirement with a readable coded diagnostic for command callers.
+    pub fn require_coordinates_coded(&self) -> std::result::Result<(), String> {
+        self.require_coordinates().map_err(|detail| {
+            crate::error::ErrorCode::MissingGeoreferencing.message(format!(
+                "The raster '{}' has no map location. Georeference it before using it in this operation.\n\n{detail}",
+                self.name
+            ))
+        })
+    }
+
     /// This raster as a scan: its pixels with no coordinates, as `"as": "scan"` opens a picture.
     pub fn into_scan(mut self) -> Result<Raster> {
         if self.georeferenced {

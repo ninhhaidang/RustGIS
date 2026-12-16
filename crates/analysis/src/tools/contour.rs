@@ -1511,7 +1511,7 @@ fn ring_losses(flat: usize, broken: usize) -> Vec<LossMessage> {
 pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let name = s(p, "input");
     let r = inp.raster(name).ok_or_else(|| format!("no raster layer named '{name}': choose the raster to contour"))?.raster;
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     if !r.transform.is_valid() {
         return Err(format!("'{name}' has no usable placement on the ground"));
     }

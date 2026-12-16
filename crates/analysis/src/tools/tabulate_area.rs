@@ -13,7 +13,7 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
 /// The explicit thread count is for checking that each zone sums in the same order on any core.
 pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolResult, String> {
     let r = inp.raster(s(p, "raster")).ok_or("choose an input raster")?.raster;
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     let band = zonal_bands(p.get("band").unwrap_or(&Json::Null), r.band_count())?;
     let [band] = band.as_slice() else { return Err("choose exactly one categorical band".into()) };
     let zones = input(inp, p, "zones")?;

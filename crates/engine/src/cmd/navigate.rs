@@ -565,16 +565,28 @@ pub(crate) fn system_of(map: &Map, name: &str) -> Result<System, String> {
         // A projection of the Earth names no place on another body's map, as its code doesn't;
         // degrees are that map's own, and another body's projection is its own.
         if !map.body().is_earth() && !crs.is_geographic() && !crs.is_planetary() {
-            return Err(format!("layer '{name}' is in {}, a system of the Earth, and names no place on this map", crs.label()));
+            return Err(incompatible_body(
+                map,
+                &crs.label(),
+                format!("layer '{name}' is in {}, a system of the Earth, and names no place on this map", crs.label()),
+            ));
         }
         // Nor does another body's projection on the Earth's map: its inverse gives that body's
         // degrees, not the Earth's. (Its degrees are read as they are, as data reads them.)
         if map.body().is_earth() && !crs.is_geographic() && crs.is_planetary() {
-            return Err(format!("layer '{name}' is in {}, a system of another body, and names no place on the Earth's map", crs.label()));
+            return Err(incompatible_body(
+                map,
+                &crs.label(),
+                format!("layer '{name}' is in {}, a system of another body, and names no place on the Earth's map", crs.label()),
+            ));
         }
         // Nor one body's projection on another's: Mars's inverse gives no place on the Moon.
         if let Some(body) = other_body(map, crs.planetary_semi_major()).filter(|_| !crs.is_geographic()) {
-            return Err(format!("layer '{name}' is in {}, a system of {body}, and names no place on this map", crs.label()));
+            return Err(incompatible_body(
+                map,
+                &crs.label(),
+                format!("layer '{name}' is in {}, a system of {body}, and names no place on this map", crs.label()),
+            ));
         }
         return System::of_crs(crs).map_err(|e| format!("layer '{name}': {e}"));
     }
@@ -584,17 +596,24 @@ pub(crate) fn system_of(map: &Map, name: &str) -> Result<System, String> {
         // An Earth system names no place on another body's map; that body's own does. Another
         // body's projection names none on the Earth's.
         if !map.body().is_earth() && !planetary {
-            return Err(format!("{name} is a system of the Earth and names no place on this map"));
+            return Err(incompatible_body(map, name, format!("{name} is a system of the Earth and names no place on this map")));
         }
         if map.body().is_earth() && planetary && !system.is_geographic() {
-            return Err(format!("{name} is a system of another body and names no place on the Earth's map"));
+            return Err(incompatible_body(map, name, format!("{name} is a system of another body and names no place on the Earth's map")));
         }
         if let Some(body) = other_body(map, semi_major).filter(|_| !system.is_geographic()) {
-            return Err(format!("{name} is a system of {body} and names no place on this map"));
+            return Err(incompatible_body(map, name, format!("{name} is a system of {body} and names no place on this map")));
         }
         return Ok(system);
     }
     Err(format!("'{name}' is neither \"map\", a coordinate system (EPSG:2056), nor a layer's name"))
+}
+
+fn incompatible_body(map: &Map, system: &str, detail: String) -> String {
+    let target = map.body().name;
+    rustgis_data::error::ErrorCode::IncompatibleCoordinateBody.message(format!(
+        "The coordinate system '{system}' is for a different celestial body than this map ({target}). Choose a coordinate system for {target}.\n\n{detail}"
+    ))
 }
 
 /// The body, said for a notice, that a system of another body than the Earth's
@@ -682,13 +701,17 @@ pub(crate) fn read_system_position(map: &Map, text: &str) -> Option<Result<Coord
     // body's projection names none on the Earth's.
     let planetary = semi_major.is_some();
     if !map.body().is_earth() && !planetary {
-        return Some(Err(format!("{system} is a system of the Earth and names no place on this map")));
+        return Some(Err(incompatible_body(map, system, format!("{system} is a system of the Earth and names no place on this map"))));
     }
     if map.body().is_earth() && planetary && !found.is_geographic() {
-        return Some(Err(format!("{system} is a system of another body and names no place on the Earth's map")));
+        return Some(Err(incompatible_body(
+            map,
+            system,
+            format!("{system} is a system of another body and names no place on the Earth's map"),
+        )));
     }
     if let Some(body) = other_body(map, semi_major).filter(|_| !found.is_geographic()) {
-        return Some(Err(format!("{system} is a system of {body} and names no place on this map")));
+        return Some(Err(incompatible_body(map, system, format!("{system} is a system of {body} and names no place on this map"))));
     }
     // Degrees are written latitude first, as a position without a system reads them, while this
     // form takes an easting first: the order would be a guess, so a system in degrees is refused.
@@ -716,7 +739,9 @@ pub(crate) fn read_system_position(map: &Map, text: &str) -> Option<Result<Coord
             at.x, at.y
         )));
     }
-    Some(found.to_lonlat(at).ok_or_else(|| format!("{} {} names no place in {system}", at.x, at.y)))
+    Some(found.to_lonlat(at).ok_or_else(|| {
+        rustgis_data::error::ErrorCode::CoordinateConversionFailed.message(format!("The coordinates cannot be converted from {system} to longitude and latitude. Check the coordinate values and their coordinate system.\n\n{} {} names no place in {system}", at.x, at.y))
+    }))
 }
 
 /// The next word of `rest` (words are parted by spaces and commas), moving past it.
@@ -888,7 +913,10 @@ pub(crate) fn typed_place(map: &Map, p: &Value, moving: bool) -> Result<(Coord, 
     let crs = match p.get("crs") {
         None | Some(Value::Null) => None,
         Some(Value::String(t)) if !t.trim().is_empty() => Some(t.trim()),
-        Some(_) => return Err("crs must be \"map\", a coordinate system such as \"EPSG:2056\", or a layer's name".into()),
+        Some(_) => {
+            return Err(rustgis_data::error::ErrorCode::InvalidParameter
+                .message("crs must be \"map\", a coordinate system such as \"EPSG:2056\", or a layer's name"));
+        }
     };
     let (lon, lat, notice) = if let Some(text) = position {
         if ["lon", "lat", "x", "y"].iter().any(|k| given(k)) {
@@ -933,7 +961,9 @@ pub(crate) fn typed_place(map: &Map, p: &Value, moving: bool) -> Result<(Coord, 
             return Err("give x and y, or lon and lat, not both".into());
         }
         let at = Coord::new(axis(["lon", "x"])?, axis(["lat", "y"])?);
-        let c = system_of(map, crs)?.to_lonlat(at).ok_or_else(|| format!("{} {} names no place in {crs}", at.x, at.y))?;
+        let c = system_of(map, crs)?.to_lonlat(at).ok_or_else(|| {
+            rustgis_data::error::ErrorCode::CoordinateConversionFailed.message(format!("The coordinates cannot be converted from {crs} to longitude and latitude. Check the coordinate values and their coordinate system.\n\n{} {} names no place in {crs}", at.x, at.y))
+        })?;
         (c.x, c.y, None)
     } else {
         // A number, or text in degrees or degrees, minutes and seconds (`74°0′22″W`).
@@ -1274,7 +1304,8 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
             return Err(format!("crs: at most {} characters", rustgis_map::layout::MAX_GRID_CRS));
         }
         Some(Value::String(c)) => {
-            let read = rustgis_data::raster::Crs::parse(c.trim()).map_err(|e| format!("crs: {e}"))?;
+            let read =
+                rustgis_data::raster::Crs::parse_coded(c.trim()).map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, "crs"))?;
             if read.is_geographic() {
                 return Err(format!(
                     "crs: {} is geographic; a measured grid needs a projected system (\"degrees\" draws latitudes and longitudes)",
@@ -1290,7 +1321,10 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
             }
             Some(Some(c.trim().to_string()))
         }
-        Some(other) => return Err(format!("crs must be a coordinate system (EPSG:2056, WKT or a PROJ string), or \"\", not {other}")),
+        Some(other) => {
+            return Err(rustgis_data::error::ErrorCode::InvalidParameter
+                .message(format!("crs must be a coordinate system (EPSG:2056, WKT or a PROJ string), or \"\", not {other}")));
+        }
     };
     let m = s.map_mut();
     let kind_after = kind.unwrap_or(m.graticule_type);

@@ -391,7 +391,7 @@ impl Grid {
 
 /// The bounds in `crs` of `r`'s footprint, and about the size of its pixel there.
 pub fn footprint_in(r: &Raster, crs: Crs) -> Result<([f64; 4], f64), String> {
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     let re = Reproject::new(r.crs, crs)?;
     let t = r.transform;
     let place = |c: f64, row: f64| {
@@ -487,7 +487,7 @@ fn project_on(threads: Option<usize>, r: &Raster, g: &Grid, method: Method, name
 
 /// [`project_on`] onto `canvas`.
 fn project_with(threads: Option<usize>, r: &Raster, g: &Grid, method: Method, name: String, canvas: Canvas) -> Result<Raster, String> {
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     let out_bands = canvas.out_bands;
     // The samples held, and the buffers a row needs.
     let max = max_samples();

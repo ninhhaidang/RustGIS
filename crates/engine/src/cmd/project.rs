@@ -1448,9 +1448,13 @@ fn coordinate_system(s: &mut Session, p: &Value) -> CmdResult {
         Some(Value::Null) => None,
         Some(Value::String(t)) if t.trim().is_empty() => None,
         Some(Value::String(t)) => {
-            Some(rustgis_data::raster::Crs::parse(super::within("crs", "a coordinate system", t, 64 * 1024)?.as_str())?)
+            Some(rustgis_data::raster::Crs::parse_coded(super::within("crs", "a coordinate system", t, 64 * 1024)?.as_str())?)
         }
-        Some(_) => return Err("crs is a coordinate system's code, WKT or PROJ string, or null".into()),
+        Some(_) => {
+            return Err(
+                rustgis_data::error::ErrorCode::InvalidParameter.message("crs is a coordinate system's code, WKT or PROJ string, or null")
+            );
+        }
     };
     let from_first = match from_first {
         None => s.project.crs_from_first_layer,

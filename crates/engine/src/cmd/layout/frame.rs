@@ -207,7 +207,8 @@ pub(in crate::cmd::layout) fn grid_params(p: &Value, base: Grid) -> Result<Grid,
             return Err(format!("crs: at most {} characters", rustgis_map::layout::MAX_GRID_CRS));
         }
         Some(Value::String(c)) => {
-            let crs = rustgis_data::raster::Crs::parse(c.trim()).map_err(|e| format!("crs: {e}"))?;
+            let crs =
+                rustgis_data::raster::Crs::parse_coded(c.trim()).map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, "crs"))?;
             if crs.is_geographic() {
                 return Err(format!(
                     "crs: {} is geographic; a measured grid needs a projected system (a graticule draws degrees)",
@@ -216,7 +217,10 @@ pub(in crate::cmd::layout) fn grid_params(p: &Value, base: Grid) -> Result<Grid,
             }
             g.crs = Some(c.trim().to_string());
         }
-        Some(_) => return Err("crs must be a coordinate system (EPSG:25832, WKT or a PROJ string), or \"\"".into()),
+        Some(_) => {
+            return Err(rustgis_data::error::ErrorCode::InvalidParameter
+                .message("crs must be a coordinate system (EPSG:25832, WKT or a PROJ string), or \"\""));
+        }
     }
     if let Some(v) = b(p, "short") {
         g.short = v;

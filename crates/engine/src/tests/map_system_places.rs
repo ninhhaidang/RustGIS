@@ -86,12 +86,35 @@ fn a_position_with_its_system_reads_as_the_menu_copies_it() {
 fn places_in_a_system_are_refused_with_a_reason() {
     let mut s = world();
     let err = |s: &mut Session, p: Value| s.run("map.goToXY", &p).expect_err(&p.to_string());
-    assert!(err(&mut s, json!({"x": 1, "y": 2, "crs": "nowhere"})).contains("neither"));
+    for name in ["nowhere", "Citys", "EPSG:abc"] {
+        let before = s.map().camera.center;
+        let error = err(&mut s, json!({"x": 1, "y": 2, "crs": name}));
+        assert!(error.contains("neither") && error.contains(name), "{error}");
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), None, "{error}");
+        assert_eq!(s.map().camera.center, before);
+    }
     assert!(err(&mut s, json!({"x": "a", "y": 2, "crs": "EPSG:2056"})).contains("number"));
     assert!(err(&mut s, json!({"position": "2600000 1200000 EPSG:2056", "crs": "EPSG:2056"})).contains("position"));
     assert!(err(&mut s, json!({"x": 1, "y": 2, "crs": 5})).contains("crs"));
     // Far beyond the system's reach, no place.
-    assert!(err(&mut s, json!({"x": 1e9, "y": 1e9, "crs": "EPSG:2056"})).contains("no place"));
+    for params in [json!({"x": 1e9, "y": 1e9, "crs": "EPSG:2056"}), json!({"position": "1000000000 mE 1000000000 mN EPSG:2056"})] {
+        let before = s.map().camera.center;
+        let error = err(&mut s, params);
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::CoordinateConversionFailed));
+        let (primary, detail) = error.split_once("\n\n").unwrap();
+        assert!(primary.contains("cannot be converted from EPSG:2056 to longitude and latitude"), "{error}");
+        assert!(detail.contains("no place"));
+        assert_eq!(s.map().camera.center, before);
+    }
+    for query in ["1000000000 mE 1000000000 mN EPSG:2056", "1000000000 mE\n\n1000000000 mN EPSG:2056"] {
+        let error = s.run("map.search", &json!({"query": query, "go": true})).unwrap_err();
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::CoordinateConversionFailed));
+        let (primary, detail) = error.split_once("\n\n").unwrap();
+        assert!(primary.contains("cannot be converted from EPSG:2056"), "{error}");
+        assert!(detail.contains(query) && detail.contains("as a position"), "{error}");
+        let wrapped = rustgis_data::error::ErrorCode::with_context(&error, "search step");
+        assert_eq!(wrapped.split_once("\n\n").unwrap().0, primary);
+    }
     // The globe has no flat system of its own.
     s.run("map.projection", &json!({"type": "globe"})).unwrap();
     assert!(err(&mut s, json!({"x": 1, "y": 2, "crs": "map"})).contains("globe"));
@@ -100,7 +123,7 @@ fn places_in_a_system_are_refused_with_a_reason() {
     assert_eq!(v["hits"], json!([]), "{v}");
     assert!(v["positionError"].as_str().is_some_and(|e| e.contains("counts in m, not ft")), "{v}");
     let e = s.run("map.search", &json!({"query": "2600000 ftE 1200000 ftN EPSG:2056", "go": true})).unwrap_err();
-    assert!(e.contains("as a position") && e.contains("not ft"), "{e}");
+    assert!(e.starts_with("nothing matches '2600000 ftE 1200000 ftN EPSG:2056': as a position, ") && e.contains("not ft"), "{e}");
     assert!(s.run("map.search", &json!({"query": "2600000 mE 1200000 mN EPSG:2056"})).unwrap().get("positionError").is_none());
 }
 
@@ -112,8 +135,15 @@ fn an_earth_system_names_no_place_on_another_body() {
     let err = |s: &mut Session, p: Value| s.run("map.goToXY", &p).expect_err(&p.to_string());
     s.run("map.body", &json!({"name": "mars", "basemap": false})).unwrap();
     for p in [json!({"x": 2_600_000, "y": 1_200_000, "crs": "EPSG:2056"}), json!({"position": "2600000 1200000 EPSG:2056"})] {
-        assert!(err(&mut s, p.clone()).contains("system of the Earth"), "{p}");
+        let before = s.map().camera.center;
+        let error = err(&mut s, p.clone());
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::IncompatibleCoordinateBody));
+        let (primary, detail) = error.split_once("\n\n").unwrap();
+        assert!(primary.contains("different celestial body") && primary.contains("EPSG:2056"), "{error}");
+        assert!(detail.contains("system of the Earth"), "{p}");
+        assert_eq!(s.map().camera.center, before);
         let e = s.run("map.convertPosition", &p).expect_err(&p.to_string());
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::IncompatibleCoordinateBody));
         assert!(e.contains("system of the Earth"), "{p}: {e}");
     }
     // Nor does a layer held in a projection of the Earth, named as the system.
@@ -124,6 +154,7 @@ fn an_earth_system_names_no_place_on_another_body() {
     assert!(err(&mut s, p.clone()).contains("a system of the Earth"), "{p}");
     let e = s.run("map.convertPosition", &p).expect_err(&p.to_string());
     assert!(e.contains("a system of the Earth"), "{e}");
+    assert!(e.split_once("\n\n").unwrap().0.contains("EPSG:2056"), "{e}");
     // A projection of Mars, given by its PROJ text as `crs`, is that map's own: it names a place
     // there. (A typed position names its system by a name, which starts with a letter.)
     let p = json!({"x": 100_000, "y": 200_000, "crs": "+proj=eqc +a=3396190 +b=3396190 +units=m +no_defs"});
@@ -376,4 +407,43 @@ fn a_place_in_robinson_is_taken() {
     let v = s.run("map.convertPosition", &json!({"x": at.x, "y": at.y, "crs": "ESRI:54030"})).unwrap();
     let (lon, lat) = (v["lon"].as_f64().unwrap(), v["lat"].as_f64().unwrap());
     assert!((lon - 20.0).abs() < 1e-4 && (lat - 30.0).abs() < 1e-4, "{v}");
+}
+
+#[test]
+fn projecting_an_unreferenced_scan_reports_missing_georeferencing() {
+    use rustgis_data::error::ErrorCode;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    let mut s = world();
+    let r = Raster::new(
+        "unplaced",
+        2,
+        2,
+        vec![vec![1.0; 4]],
+        GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 },
+        Crs::LonLat,
+        None,
+        ColorHint::Gray,
+        "Float32",
+    )
+    .unwrap()
+    .into_scan()
+    .unwrap();
+    let added =
+        crate::cmd::raster::add_raster(&mut s, "unplaced", rustgis_map::RasterLayer::from_bytes(r, "unplaced.tif", Vec::new())).unwrap();
+    let e = s.run("raster.project", &json!({"layer": "unplaced", "crs": "EPSG:3857"})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&e), Some(ErrorCode::MissingGeoreferencing));
+    let (primary, detail) = e.split_once("\n\n").unwrap();
+    assert!(primary.contains("The raster 'unplaced' has no map location."), "{e}");
+    assert!(detail.contains("raster.georeference"), "{e}");
+    assert!(!out_raster(&s, &added).require_coordinates().unwrap_err().contains("[error."));
+    assert!(s.map().layer_by_name("unplaced projected").is_none());
+    assert!(!out_raster(&s, &added).georeferenced);
+    for params in [
+        json!({"tool": "contour", "params": {"input": "unplaced", "interval": 1}}),
+        json!({"tool": "zonalStats", "params": {"raster": "unplaced", "polygons": "Countries"}}),
+        json!({"tool": "idwInterpolation", "params": {"input": "Cities", "field": "pop_max", "extent": "unplaced"}}),
+    ] {
+        let error = s.run("gp.run", &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::MissingGeoreferencing), "{error}");
+    }
 }

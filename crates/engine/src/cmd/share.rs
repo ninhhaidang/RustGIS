@@ -854,7 +854,7 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     // The layer as it is now: its features are shared, and a streamed one's source is read on the
     // export's thread.
     let l = s.map().layer(id).ok_or("no layer")?.clone();
-    let asked = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(Crs::parse).transpose()?;
+    let asked = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(Crs::parse_coded).transpose()?;
     // Checked now, so a bad table option is refused before the export starts.
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let gpkg = gpkg_table(p, &ext)?;
