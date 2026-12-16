@@ -140,7 +140,7 @@ A calculation gave no result for some rows, so the field was left empty there, o
 
 Z (height) or M (measure) values were not kept. RustGIS keeps x and y only.
 
-**Where you see it:** reading KML, CSV, WKT or DXF, or a table read through DuckDB or GDAL; exporting a layer whose Z or M values were dropped when it was read.
+**Where you see it:** reading KML, CSV, WKT or DXF, or a table read through DuckDB or GDAL; exporting a layer whose Z or M values were dropped when it was read; a GeoJSON geometry with Z or M values given to Create Feature, Set Geometry, Cut Polygon or Reshape (`edit.addFeature`, `edit.setGeometry`, `edit.cutPolygon`, `edit.reshape`).
 
 **What to do:** Keep the source file where heights or measures matter: RustGIS keeps x and y only.
 

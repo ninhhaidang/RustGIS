@@ -52,11 +52,15 @@ pub(super) fn cut_polygon(s: &mut Session, p: &Value) -> CmdResult {
     // the pieces meet its segments where they run straight, and only the points the cut makes
     // are new (#2032 C2f-7).
     let own = s.map().layer(id).and_then(super::OwnGrid::of);
-    if let Some(grid) = own {
-        let line = super::line_in_own(s, id, &line)?;
-        return cut_polygon_with(s, id, &line, Some(grid));
-    }
-    cut_polygon_with(s, id, &line, None)
+    let done = match own {
+        Some(grid) => {
+            let line = super::line_in_own(s, id, &line)?;
+            cut_polygon_with(s, id, &line, Some(grid))?
+        }
+        None => cut_polygon_with(s, id, &line, None)?,
+    };
+    crate::cmd::edit::say_dropped_heights(s, p.get("line"));
+    Ok(done)
 }
 
 /// [`cut_polygon`] with `line` in longitude/latitude, or, given the layer's `own` grid, in its
@@ -198,6 +202,7 @@ pub(super) fn reshape(s: &mut Session, p: &Value) -> CmdResult {
     if n > 0 {
         s.notify(format!("Reshape removed {n} hole(s) left outside the new boundary of row {r}"), false);
     }
+    crate::cmd::edit::say_dropped_heights(s, p.get("line"));
     Ok(json!({"row": r, "holesRemoved": n}))
 }
 

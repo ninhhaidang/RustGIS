@@ -3659,23 +3659,32 @@ fn geojson_feature_workspace(feature: &Json) -> (usize, usize) {
 /// Whether a feature's geometry has a third value in any position (a height, which reading drops),
 /// a GeometryCollection's members included.
 pub(crate) fn geojson_has_z(f: &Json) -> bool {
-    /// Any position under `v` (nested arrays, ending in arrays of numbers) has a number beyond its
-    /// first two values: a height or measure (a `null` there isn't one).
-    fn positions(v: &Json) -> bool {
-        match v.as_array() {
-            Some(a) if a.first().is_some_and(Json::is_number) => a.iter().skip(2).any(Json::is_number),
-            Some(a) => a.iter().any(positions),
-            None => false,
-        }
+    f.get("geometry").is_some_and(|g| geojson_zm_positions(g) > 0)
+}
+
+/// How many positions of a GeoJSON geometry object have a number beyond their first two values: a
+/// height or measure, which [`geometry_from_geojson`] drops (a `null` there isn't one). Read as
+/// that reads it: a collection of one member unwrapped (iteratively, at any depth), and only the
+/// positions its type has; a collection of more or fewer members, which it refuses, has none.
+pub fn geojson_zm_positions(mut g: &Json) -> usize {
+    /// An array's members, or none.
+    fn items(v: &Json) -> &[Json] {
+        v.as_array().map_or(&[], Vec::as_slice)
     }
-    /// A geometry object, or a collection's members, has such a position.
-    fn has_z(g: &Json) -> bool {
-        match g.get("type").and_then(Json::as_str) {
-            Some("GeometryCollection") => g.get("geometries").and_then(Json::as_array).is_some_and(|m| m.iter().any(has_z)),
-            _ => g.get("coordinates").is_some_and(positions),
-        }
+    while g.get("type").and_then(Json::as_str) == Some("GeometryCollection") {
+        let Some([only]) = g.get("geometries").and_then(Json::as_array).map(Vec::as_slice) else { return 0 };
+        g = only;
     }
-    f.get("geometry").is_some_and(has_z)
+    let raised = |p: &Json| p.as_array().is_some_and(|a| a.iter().skip(2).any(Json::is_number));
+    let line = |v: &Json| v.as_array().map_or(0, |ps| ps.iter().filter(|p| raised(p)).count());
+    let Some(c) = g.get("coordinates") else { return 0 };
+    match g.get("type").and_then(Json::as_str) {
+        Some("Point") => usize::from(raised(c)),
+        Some("MultiPoint" | "LineString") => line(c),
+        Some("MultiLineString" | "Polygon") => items(c).iter().map(line).sum(),
+        Some("MultiPolygon") => items(c).iter().map(|p| items(p).iter().map(line).sum::<usize>()).sum(),
+        _ => 0,
+    }
 }
 
 /// A feature's geometry: `Ok(None)` for none, `Err` for one that can't be read.
@@ -12086,6 +12095,29 @@ mod tests {
                 )
             ]
         );
+    }
+
+    /// Heights are counted as [`geometry_from_geojson`] reads the geometry: by its type's positions,
+    /// through collections of one member at any depth without recursing, none in one it refuses.
+    #[test]
+    fn heights_counted_as_the_geometry_is_read() {
+        let polygons = json!({"type": "MultiPolygon", "coordinates": [[[[0, 0, 1], [1, 0], [1, 1, null, 2], [0, 0, 1]]], [[[5, 5, 3], [6, 5], [6, 6], [5, 5]]]]});
+        assert_eq!(geojson_zm_positions(&polygons), 4);
+        assert_eq!(geojson_zm_positions(&json!({"type": "Point", "coordinates": [1, 2, null]})), 0);
+        let two = json!({"type": "GeometryCollection", "geometries": [polygons.clone(), polygons.clone()]});
+        assert_eq!(geojson_zm_positions(&two), 0);
+        // Deeper than any stack would hold were each level a call, as a caller's own JSON value may be.
+        let mut g = json!({"type": "Point", "coordinates": [1, 2, 3]});
+        for _ in 0..200_000 {
+            let mut wrap = Map::new();
+            wrap.insert("type".into(), "GeometryCollection".into());
+            wrap.insert("geometries".into(), Json::Array(vec![g]));
+            g = Json::Object(wrap);
+        }
+        assert_eq!(geojson_zm_positions(&g), 1);
+        assert!(geometry_from_geojson(&g).is_some());
+        // Its drop recurses as deep (serde_json's own), which this test isn't about.
+        std::mem::forget(g);
     }
 
     /// Z and M values RustGIS doesn't keep are said when read, whole or in place, and the mark

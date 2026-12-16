@@ -1663,6 +1663,7 @@ fn set_geometry(s: &mut Session, p: &Json) -> CmdResult {
     let row = p.get("row").and_then(Json::as_u64).ok_or("row is required")? as usize;
     let g = super::edit::geometry_param(p)?;
     replace_geometry(s, id, row, g)?;
+    super::edit::say_dropped_heights(s, p.get("geometry"));
     Ok(Json::Null)
 }
 

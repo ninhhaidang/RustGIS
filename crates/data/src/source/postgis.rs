@@ -1618,9 +1618,9 @@ pub fn saved_dates_notes(fields: &[Field], saved: &Saved, table: &str) -> Vec<cr
 
 impl PostgisSource {
     /// The geometry of parameter `$n` (WKB in [`Self::held`], or in longitude/latitude when not
-    /// `own`) as the column holds it: in its coordinate system, its single or multi type, and its
-    /// dimensions.
-    fn geometry_in(&self, n: usize, dims: i32, own: bool) -> String {
+    /// `own`) as the column holds it: in its coordinate system and its single or multi type. It has
+    /// x and y only: [`Self::save`] refuses to write one where the table holds heights or measures.
+    fn geometry_in(&self, n: usize, own: bool) -> String {
         let t = &self.table;
         let own = own && self.held != Crs::LonLat && !t.geography;
         let mut e = if own {
@@ -1638,7 +1638,6 @@ impl PostgisSource {
             }
         }
         let kind = t.kind.to_ascii_uppercase();
-        let has_m = kind.ends_with('M') && !kind.ends_with("ZM") && dims == 3;
         let base = kind.trim_end_matches(['Z', 'M']);
         // RustGIS holds lines and polygons as multi-part: one part goes in a single-type column as
         // that type, more fail there as the server says. A column of any type keeps what it holds.
@@ -1647,12 +1646,6 @@ impl PostgisSource {
         } else if base != "GEOMETRYCOLLECTION" && base != "GEOMETRY" {
             e = format!("(SELECT CASE WHEN ST_NumGeometries(g) = 1 THEN ST_GeometryN(g, 1) ELSE g END FROM (SELECT {e} AS g) s)");
         }
-        e = match dims {
-            4 => format!("ST_Force4D({e})"),
-            3 if has_m => format!("ST_Force3DM({e})"),
-            3 => format!("ST_Force3DZ({e})"),
-            _ => e,
-        };
         if t.geography { format!("({e})::geography") } else { e }
     }
 
@@ -1666,8 +1659,9 @@ impl PostgisSource {
     /// RustGIS kept a table's own coordinates holds it, which the server converts; or another (a
     /// table whose column was given another SRID since the layer was loaded), converted here
     /// straight to the one the table is read in. A geometry is written only when it differs from
-    /// the stored one in `held`, so an attribute edit leaves it as stored. Needs a connection
-    /// from [`connect_writable`].
+    /// the stored one in `held`, so an attribute edit leaves it as stored. An edited geometry where
+    /// the table holds heights or measures refuses the save ([`Self::heights_refused`]): it is
+    /// written with x and y only. Needs a connection from [`connect_writable`].
     pub fn save(&self, edits: &Edits, fields: &[Field], held: Crs) -> Result<std::result::Result<Saved, Vec<Conflict>>> {
         let other = held != self.held && held != Crs::LonLat;
         // Read and written as the table is read: in its own system, or in another converted here.
@@ -1728,7 +1722,7 @@ impl PostgisSource {
         let rel = format!("{}.{}", ident(&self.table.schema), ident(&self.table.name));
         let column = ident(&self.table.column);
         let key_field = fields.iter().position(|f| f.name == key);
-        self.conn.once(|c| {
+        let outcome = self.conn.once(|c| {
             let mut t = c.build_transaction().isolation_level(postgres::IsolationLevel::ReadCommitted).start()?;
             // The table's columns: their types, whether they are computed, and whether they have
             // a default.
@@ -1805,7 +1799,7 @@ impl PostgisSource {
             }
             if !conflicts.is_empty() {
                 // Dropped unsaved: rolled back, the locks let go.
-                return Ok(Err(conflicts));
+                return Ok(Ok(Err(conflicts)));
             }
 
             // Updates: the columns whose values differ from the rows as they are (as they were
@@ -1838,6 +1832,20 @@ impl PostgisSource {
                     (f.id, f)
                 })
                 .collect();
+            // The rows whose shape the update writes: it differs from the stored one.
+            let reshaped = |f: &Feature| f.geometry.as_ref().is_some_and(|g| current.get(&f.id).and_then(|w| w.geometry.as_ref()) != Some(g));
+            // Those whose stored shape has heights or measures, which a column of no fixed
+            // dimensions can hold: an edited shape written there would lose them. Rows whose shape
+            // isn't written aren't read again.
+            let moved: Vec<i64> = edits.updates.iter().map(|(f, _)| f).filter(|f| reshaped(f)).map(|f| f.id.cast_signed()).collect();
+            let raised: std::collections::HashSet<i64> = if dims > 2 || moved.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                t.query(format!("SELECT {k}::int8 FROM {from} WHERE {k} = ANY($1::int8[]) AND ST_NDims({column}::geometry) > 2").as_str(), &[&moved])?
+                    .iter()
+                    .filter_map(|r| r.try_get(0).ok())
+                    .collect()
+            };
             for (f, _) in &edits.updates {
                 let was = current.get(&f.id);
                 let mut sets = Vec::new();
@@ -1852,11 +1860,14 @@ impl PostgisSource {
                     sets.push(format!("{} = CAST(${}::text AS {})", ident(&tg.name), params.len(), tg.ty));
                 }
                 if let Some(g) = &f.geometry
-                    && was.and_then(|w| w.geometry.as_ref()) != Some(g)
+                    && reshaped(f)
                 {
-                    let Some(bytes) = encode(g) else { return Ok(Err(vec![Conflict::Changed(f.id)])) };
+                    if dims > 2 || raised.contains(&f.id.cast_signed()) {
+                        return Ok(Err(self.heights_refused(&what(0, true, f))));
+                    }
+                    let Some(bytes) = encode(g) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
                     params.push(Box::new(bytes));
-                    sets.push(format!("{column} = {}", self.geometry_in(params.len(), dims, own)));
+                    sets.push(format!("{column} = {}", self.geometry_in(params.len(), own)));
                 }
                 if sets.is_empty() {
                     saved.unchanged += 1;
@@ -1870,7 +1881,7 @@ impl PostgisSource {
             }
 
             // New rows: their values, the defaults for the rest.
-            for f in &edits.inserts {
+            for (n, f) in edits.inserts.iter().enumerate() {
                 let (mut names, mut values, mut params): (Vec<String>, Vec<String>, Vec<Param>) = Default::default();
                 if let Some(v) = new_key(f) {
                     params.push(Box::new(v));
@@ -1888,10 +1899,13 @@ impl PostgisSource {
                     values.push(format!("CAST(${}::text AS {})", params.len(), tg.ty));
                 }
                 if let Some(g) = &f.geometry {
-                    let Some(bytes) = encode(g) else { return Ok(Err(vec![Conflict::Changed(f.id)])) };
+                    if dims > 2 {
+                        return Ok(Err(self.heights_refused(&what(n, false, f))));
+                    }
+                    let Some(bytes) = encode(g) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
                     params.push(Box::new(bytes));
                     names.push(column.clone());
-                    values.push(self.geometry_in(params.len(), dims, own));
+                    values.push(self.geometry_in(params.len(), own));
                 }
                 let sql = if names.is_empty() {
                     format!("INSERT INTO {from} DEFAULT VALUES RETURNING {k}::int8")
@@ -1913,8 +1927,22 @@ impl PostgisSource {
                 .filter_map(|r| Some((r.try_get::<_, i64>(0).ok()?.cast_unsigned(), r.try_get(1).ok()?)))
                 .collect();
             t.commit()?;
-            Ok(Ok(saved))
-        })
+            Ok(Ok(Ok(saved)))
+        })?;
+        // Refused: rolled back, nothing saved.
+        outcome.map_err(DataError::Format)
+    }
+
+    /// Why [`Self::save`] refuses to write `what`'s edited shape: the table holds heights or
+    /// measures there, which RustGIS doesn't keep, and writing x and y alone would lose them or,
+    /// in a column of fixed dimensions, put made-up ones (0) in their place.
+    fn heights_refused(&self, what: &str) -> String {
+        format!(
+            "{}: {what} has an edited shape, but the table holds Z or M values (heights or measures) there, which RustGIS doesn't keep, \
+             so saving it would lose them or write made-up ones. Nothing was saved. Undo the shape edits to save the other changes, \
+             or export the layer to a new table or file",
+            self.table.label()
+        )
     }
 }
 
@@ -2751,14 +2779,14 @@ mod tests {
         let lv95 = Crs::from_epsg(2056).unwrap();
         (held.srid, held.raw_srid, held.held) = (2056, 2056, lv95);
         held.table.srid = 2056;
-        assert_eq!(held.geometry_in(1, 2, true), "ST_SetSRID(ST_GeomFromWKB($1::bytea), 2056)");
-        assert_eq!(held.geometry_in(1, 2, false), "ST_Transform(ST_SetSRID(ST_GeomFromWKB($1::bytea), 4326), 2056)");
+        assert_eq!(held.geometry_in(1, true), "ST_SetSRID(ST_GeomFromWKB($1::bytea), 2056)");
+        assert_eq!(held.geometry_in(1, false), "ST_Transform(ST_SetSRID(ST_GeomFromWKB($1::bytea), 4326), 2056)");
         assert_eq!(held.coord_crs(), lv95);
         // A system RustGIS leaves to the server: longitude/latitude both ways, as before.
         let mut server = source("GEOMETRY");
         (server.srid, server.raw_srid) = (2056, 2056);
         server.table.srid = 2056;
-        assert_eq!(server.geometry_in(1, 2, true), "ST_Transform(ST_SetSRID(ST_GeomFromWKB($1::bytea), 4326), 2056)");
+        assert_eq!(server.geometry_in(1, true), "ST_Transform(ST_SetSRID(ST_GeomFromWKB($1::bytea), 4326), 2056)");
         assert_eq!(server.coord_crs(), Crs::LonLat);
         // Checked before anything is written: in another system, each geometry converted to the
         // table's, a new feature named by its place, not its id; in the table's own, a coordinate
@@ -2779,8 +2807,8 @@ mod tests {
     #[test]
     fn unconstrained_geometry_keeps_its_parts() {
         // A typed column takes one part as its type; an unconstrained one keeps the geometry as it is.
-        assert!(source("POLYGON").geometry_in(1, 2, true).contains("ST_NumGeometries"));
-        assert!(!source("GEOMETRY").geometry_in(1, 2, true).contains("ST_NumGeometries"));
+        assert!(source("POLYGON").geometry_in(1, true).contains("ST_NumGeometries"));
+        assert!(!source("GEOMETRY").geometry_in(1, true).contains("ST_NumGeometries"));
     }
 
     #[test]
@@ -3086,6 +3114,83 @@ mod tests {
         });
         assert!(!c.is_plain());
         assert!(c.admit(true).is_err());
+    }
+
+    /// An edited shape is never written over heights or measures (#726): where the column is
+    /// declared with Z, or a column of no fixed dimensions holds Z in that row, the save is refused
+    /// and nothing is written; heights are left as stored, never padded with 0. A 2D row of that
+    /// column, and a 2D table, save as before.
+    #[test]
+    #[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+    fn postgis_live_edited_shapes_never_overwrite_heights() {
+        let Ok(dsn) = std::env::var("RUSTGIS_TEST_POSTGIS") else { return };
+        let super::super::duckdb::Database::Postgres(dsn) = super::super::duckdb::Database::parse(&dsn) else { panic!("not a connection") };
+        let writer = connect_writable(&dsn, true).unwrap_or_else(|e| panic!("{e}"));
+        let name = format!("{SCRATCH}heights_{}", std::process::id());
+        let setup = format!(
+            "DROP TABLE IF EXISTS {name}_z, {name}_any, {name}_flat; \
+             CREATE TABLE {name}_z (id integer PRIMARY KEY, geom geometry(PointZ, 4326)); \
+             INSERT INTO {name}_z VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7), 4326)); \
+             CREATE TABLE {name}_any (id integer PRIMARY KEY, geom geometry); \
+             INSERT INTO {name}_any VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7), 4326)), (2, ST_SetSRID(ST_MakePoint(3, 4), 4326)); \
+             CREATE TABLE {name}_flat (id integer PRIMARY KEY, geom geometry(Point, 4326)); \
+             INSERT INTO {name}_flat VALUES (1, ST_SetSRID(ST_MakePoint(1, 2), 4326));"
+        );
+        struct Dropped<'a>(&'a Conn, &'a str);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                // A failed drop leaves tables behind, which the next run drops first.
+                let _ = self.0.with(|c| c.batch_execute(&format!("DROP TABLE IF EXISTS {0}_z, {0}_any, {0}_flat", self.1)));
+            }
+        }
+        let _dropped = Dropped(&writer, &name);
+        writer.with(|c| c.batch_execute(&setup)).unwrap_or_else(|e| panic!("{e}"));
+        let open = |suffix: &str| {
+            let table = find_table(&writer, &format!("{name}_{suffix}")).unwrap_or_else(|e| panic!("{e}"));
+            PostgisSource::open(writer.clone(), table, None, None).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let version = |suffix: &str, id: i32| -> i64 {
+            let sql = format!("SELECT xmin::text::int8 FROM {name}_{suffix} WHERE id = $1");
+            writer.with(|c| c.query_one(sql.as_str(), &[&id])?.try_get(0)).unwrap_or_else(|e| panic!("{e}"))
+        };
+        // The stored row as text, to show what a save left.
+        let stored = |suffix: &str, id: i32| -> String {
+            let sql = format!("SELECT ST_AsText(geom) FROM {name}_{suffix} WHERE id = $1");
+            writer.with(|c| c.query_one(sql.as_str(), &[&id])?.try_get(0)).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let moved = |id: u64| Feature { id, geometry: Some(crate::Geometry::Point(rustgis_geom::Coord::new(5.0, 6.0))), attrs: Vec::new() };
+        let refused = |src: &PostgisSource, edits: &Edits, what: &str| {
+            let e = src.save(edits, &[], src.coord_crs()).map(|_| ()).unwrap_err().to_string();
+            assert!(e.contains(what) && e.contains("Z or M values") && e.contains("Nothing was saved"), "{e}");
+        };
+
+        // A column declared with Z: an edited row and a new feature are refused, the row kept.
+        let z = open("z");
+        refused(&z, &Edits { updates: vec![(moved(1), version("z", 1))], ..Edits::default() }, "row 1");
+        refused(&z, &Edits { inserts: vec![moved(9)], ..Edits::default() }, "new feature 1");
+        assert_eq!(stored("z", 1), "POINT Z (1 2 7)");
+        // Refused whole: a 2D row of a column of no fixed dimensions isn't written beside a row
+        // with heights.
+        let any = open("any");
+        let both = Edits { updates: vec![(moved(2), version("any", 2)), (moved(1), version("any", 1))], ..Edits::default() };
+        refused(&any, &both, "row 1");
+        assert_eq!((stored("any", 1), stored("any", 2)), ("POINT Z (1 2 7)".to_string(), "POINT(3 4)".to_string()));
+        // Its 2D row alone, a new feature there, and a 2D table save as before.
+        let saved = any
+            .save(
+                &Edits { updates: vec![(moved(2), version("any", 2))], inserts: vec![moved(9)], ..Edits::default() },
+                &[],
+                any.coord_crs(),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(stored("any", 2), "POINT(5 6)");
+        let flat = open("flat");
+        let saved = flat
+            .save(&Edits { updates: vec![(moved(1), version("flat", 1))], ..Edits::default() }, &[], flat.coord_crs())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(stored("flat", 1), "POINT(5 6)");
     }
 
     /// Layers of one server read side by side, each statement on a client of its own, up to the
