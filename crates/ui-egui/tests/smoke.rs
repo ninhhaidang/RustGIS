@@ -6427,6 +6427,50 @@ fn a_shape_held_in_another_system_is_dragged_where_it_is_drawn() {
     assert_eq!(h.state().session.map().camera.center, camera, "the map didn't pan");
 }
 
+/// Wheel zoom during a text drag can put the original anchor behind the globe.
+#[test]
+fn a_dragged_text_hidden_by_zoom_says_so_on_release() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("map.projection", json!({"type": "globe"})).unwrap();
+    app.run("map.zoomToExtent", json!({"extent": [-160, -75, 160, 75]})).unwrap();
+    let text = app.run("graphics.add", json!({"shape": "text", "points": [[-45, 0]], "text": "Equator"})).unwrap();
+    app.run("select.rows", json!({"layer": text["layer"], "rows": [text["row"]]})).unwrap();
+    h.run_steps(6);
+    let from = h.state().lonlat_to_screen(-45.0, 0.0).unwrap();
+    let to = h.state().lonlat_to_screen(45.0, 0.0).unwrap();
+    let layer = text["layer"].as_u64().unwrap() as u32;
+    let row = text["row"].as_u64().unwrap() as usize;
+    let anchor = |app: &RustGisApp| app.session.map().layer(layer).unwrap().dataset.features.geometry(row).unwrap().label_point().unwrap();
+    let before = anchor(h.state());
+    let undo = h.state().session.undo_label().map(str::to_owned);
+    let mark = h.state().session.notice_mark();
+    h.event(egui::Event::PointerMoved(from));
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(button(from, true));
+    h.step();
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Grabbing);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 1700.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(20);
+    assert!(h.state().lonlat_to_screen(-45.0, 0.0).is_none());
+    assert!(h.state().session.notices_since(mark).is_empty());
+    h.event(button(to, false));
+    h.run_steps(2);
+    assert_eq!(anchor(h.state()), before);
+    assert_eq!(h.state().session.undo_label(), undo.as_deref());
+    let said: Vec<_> = h.state().session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.clone()).collect();
+    assert_eq!(said, ["The place grabbed went off the map; the graphic stays where it was."]);
+}
+
 /// A drop where the map shows no place (off the globe) is said, and the shape stays.
 #[test]
 fn a_shape_dropped_off_the_globe_says_so_and_stays() {
