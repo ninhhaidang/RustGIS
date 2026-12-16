@@ -6087,6 +6087,7 @@ fn opening_says_which_label_expressions_it_dropped() {
     let said: Vec<_> = s.notices.iter().filter(|n| n.text.contains("label expression")).collect();
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].text.contains("3 label expression(s) longer than 10000 characters dropped"), "{said:?}");
+    assert!(said[0].text.ends_with("; shorten each to 10000 characters or fewer"), "{said:?}");
     assert_eq!(said[0].loss(), Some(rustgis_data::loss::LossCode::DroppedOverLimit));
     // A class the reader drops for another reason (here a repeated name) is said by that notice,
     // not counted again as an expression dropped for length.
@@ -6115,6 +6116,7 @@ fn opening_says_an_over_long_expression_in_a_positional_label_by() {
     let said: Vec<_> = s.notices.iter().filter(|n| n.text.contains("label expression")).collect();
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].text.contains("1 label expression(s) longer than 10000 characters dropped"), "{said:?}");
+    assert!(said[0].text.ends_with("; shorten each to 10000 characters or fewer"), "{said:?}");
     // A six-element array doesn't read as a class: it must not stop the project opening, and each
     // over-long expression the reader drops with it is counted, wherever it stands.
     project["maps"][0]["layers"][0]["labels"]["by"] = json!([long, "1", null, null, "extra", long]);
@@ -6123,6 +6125,10 @@ fn opening_says_an_over_long_expression_in_a_positional_label_by() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said.iter().any(|n| n.text.contains("2 label expression(s) longer than 10000 characters dropped")), "{said:?}");
     assert!(said.iter().any(|n| n.text.contains("2 label expression(s) in a list of more than 4 entries dropped")), "{said:?}");
+    assert!(said.iter().any(|n| n.text.ends_with("; cut each list to 4 entries or fewer")), "{said:?}");
+    // The loss-codes guide gives the same limits as these notices.
+    let guide = include_str!("../../../../docs/user-guide/loss-codes.md").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(guide.contains("shorten it to 10,000 characters or fewer, or cut its list to at most four entries"), "loss-codes.md");
     assert!(said.iter().all(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedOverLimit)), "{said:?}");
 }
 

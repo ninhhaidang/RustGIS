@@ -653,7 +653,7 @@ fn count<'a>(
             ReadNotice::loss(
                 LossCode::DroppedOverLimit,
                 NoticeText::format(
-                    "{name}: {n} label expression(s) longer than {max} characters dropped while opening {what}",
+                    "{name}: {n} label expression(s) longer than {max} characters dropped while opening {what}; shorten each to {max} characters or fewer",
                     [
                         ("name", name.clone().into()),
                         ("n", classes.expressions.to_string().into()),
@@ -682,7 +682,7 @@ fn count<'a>(
             ReadNotice::loss(
                 LossCode::DroppedOverLimit,
                 NoticeText::format(
-                    "{name}: {n} label expression(s) in a list of more than {max} entries dropped while opening {what}",
+                    "{name}: {n} label expression(s) in a list of more than {max} entries dropped while opening {what}; cut each list to {max} entries or fewer",
                     [
                         ("name", name.clone().into()),
                         ("n", classes.listed.to_string().into()),

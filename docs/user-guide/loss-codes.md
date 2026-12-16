@@ -230,6 +230,11 @@ Opening a project or importing a map, layer, group or style also reports line st
 
 **What to do:** Use less data at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it.
 
+For a label expression dropped while opening a project, or importing a map, layer or style file, shorten it to
+10,000 characters or fewer, or cut its list to at most four entries. One way is to split it across label classes
+whose clauses take different features; hide the Default class or give it a clause too, since it otherwise takes
+every feature.
+
 ### `dropped.glyph` { #dropped.glyph }
 
 Text characters were left out of a drawing because the fonts available to RustGIS do not have glyphs for them.
