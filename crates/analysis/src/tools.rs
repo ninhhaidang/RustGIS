@@ -2096,7 +2096,13 @@ pub fn max_buffer_bytes() -> usize {
 /// [`BUFFER_STORAGE_ERROR`] with the budget it ran out of, so a run refused here but not on a
 /// larger computer says why.
 fn with_budget(e: String, bytes: usize) -> String {
-    if e == BUFFER_STORAGE_ERROR { format!("{e} (this computer's budget is {} MiB)", bytes >> 20) } else { e }
+    if e == BUFFER_STORAGE_ERROR
+        || rustgis_data::error::ErrorCode::from_message(&e) == Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded)
+    {
+        format!("{e} (this computer's budget is {} MiB)", bytes >> 20)
+    } else {
+        e
+    }
 }
 
 /// Shared retained-storage accounting; workers charge payloads before handing them back.
@@ -2109,11 +2115,13 @@ impl BufferStorage {
     }
 
     /// Reserve bytes atomically, without wrapping or retaining an over-budget result.
-    fn charge(&self, bytes: usize) -> Result<(), &'static str> {
+    fn charge(&self, bytes: usize) -> Result<(), String> {
         use std::sync::atomic::Ordering;
         let mut left = self.0.load(Ordering::Relaxed);
         loop {
-            let next = left.checked_sub(bytes).ok_or(BUFFER_STORAGE_ERROR)?;
+            let next = left
+                .checked_sub(bytes)
+                .ok_or_else(|| rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(BUFFER_STORAGE_ERROR))?;
             match self.0.compare_exchange_weak(left, next, Ordering::Relaxed, Ordering::Relaxed) {
                 Ok(_) => return Ok(()),
                 Err(current) => left = current,
@@ -2122,8 +2130,8 @@ impl BufferStorage {
     }
 
     /// Grow retained row storage geometrically, charging spare capacity as well as used rows.
-    fn reserve<T>(&self, rows: &mut Vec<T>, additional: usize) -> Result<(), &'static str> {
-        let needed = rows.len().checked_add(additional).ok_or(BUFFER_STORAGE_ERROR)?;
+    fn reserve<T>(&self, rows: &mut Vec<T>, additional: usize) -> Result<(), String> {
+        let needed = rows.len().checked_add(additional).ok_or_else(|| BUFFER_STORAGE_ERROR.to_string())?;
         if needed <= rows.capacity() {
             return Ok(());
         }
@@ -2132,10 +2140,10 @@ impl BufferStorage {
         let affordable = old.saturating_add(self.0.load(std::sync::atomic::Ordering::Relaxed) / size);
         let grown = needed.max(old.saturating_mul(2)).min(affordable);
         if grown < needed {
-            return Err(BUFFER_STORAGE_ERROR);
+            return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(BUFFER_STORAGE_ERROR));
         }
         self.charge((grown - old).saturating_mul(size))?;
-        rows.try_reserve_exact(grown - rows.len()).map_err(|_| BUFFER_STORAGE_ERROR)?;
+        rows.try_reserve_exact(grown - rows.len()).map_err(|_| BUFFER_STORAGE_ERROR.to_string())?;
         // Allocators may give more than requested. Account for that capacity too.
         self.charge(rows.capacity().saturating_sub(grown).saturating_mul(size))
     }
@@ -2150,7 +2158,7 @@ fn buffer_rows(
     vertices: usize,
     bytes: usize,
     fields: usize,
-) -> Result<(Vec<Feature>, usize), &'static str> {
+) -> Result<(Vec<Feature>, usize), String> {
     let storage = BufferStorage::new(bytes);
     let mut output = Vec::new();
     let coarse = std::sync::atomic::AtomicUsize::new(0);
@@ -2160,7 +2168,7 @@ fn buffer_rows(
             batch,
             PARALLEL_FEATURES,
             || (),
-            |_, _, (f, g)| -> Result<Option<Feature>, &'static str> {
+            |_, _, (f, g)| -> Result<Option<Feature>, String> {
                 let buffered = geodesic_buffer_with_limit(g, metres, vertices)?;
                 coarse.fetch_add(usize::from(buffered.coarse), std::sync::atomic::Ordering::Relaxed);
                 let Some(geometry) = buffered.geometry else { return Ok(None) };
@@ -5625,7 +5633,8 @@ fn points_along_lines(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
         let points = if n == usize::MAX { "more points than it can count".to_string() } else { format!("up to {n} points") };
         let memory =
             if need == u64::MAX { "more memory than it can count".to_string() } else { format!("about {} MiB", need.div_ceil(1 << 20)) };
-        return Err(format!("{TOOL}: {points} would need {memory}, more than the {} GiB it may use: {advice}", ALONG_BUDGET >> 30));
+        return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded
+            .message(format!("{TOOL}: {points} would need {memory}, more than the {} GiB it may use: {advice}", ALONG_BUDGET >> 30)));
     }
     check_room(TOOL, n, need, advice, |_| room)?;
     let no_memory = |e: TryReserveError| Stopped::Memory(e).message(TOOL, n);
@@ -6424,7 +6433,7 @@ fn select_by_location_with_work_limit(inp: &dyn Inputs, p: &Json, limit: usize, 
                     let gg = to_geo(g);
                     storage.charge(selector_heap_bytes(&gg))?;
                     let ext = merc_extent(&gg);
-                    Ok::<_, &'static str>((gg, ext, poles(&g.extent())))
+                    Ok::<_, String>((gg, ext, poles(&g.extent())))
                 },
             )?;
             storage.reserve(&mut selectors, made.len())?;
@@ -7476,9 +7485,13 @@ pub fn in_its_units(p: &Json, crs: Crs, note: Option<Note>, extent: &Extent, pts
     Some(note.map_text(|note| format!("{note} ({} as given, in its units{outside})", given.join(", "))))
 }
 
-/// `e` with `note` after it, when there is one: what was left out can be why a run failed.
+/// Adds a note after the error: a separate technical paragraph for a coded memory refusal,
+/// parentheses otherwise. What was left out can explain why the run failed.
 fn with_note(e: String, note: Option<&str>) -> String {
     match note {
+        Some(n) if rustgis_data::error::ErrorCode::from_message(&e) == Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded) => {
+            format!("{e}\n\n{n}")
+        }
         Some(n) => format!("{e} ({n})"),
         None => e,
     }
@@ -7978,7 +7991,8 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
     let charge = |held: &mut usize, add: usize| -> Result<(), String> {
         *held = held.saturating_add(add);
         if *held > max_bytes {
-            return Err("Summarize Within: not enough memory for the summary results; filter or clip the inputs first".into());
+            return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded
+                .message("Summarize Within: not enough memory for the summary results; filter or clip the inputs first"));
         }
         Ok(())
     };
@@ -12027,6 +12041,22 @@ fn feature_envelope_to_polygon(inp: &dyn Inputs, p: &Json) -> Result<ToolResult,
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn memory_budget_notes_keep_paragraph_context() {
+        let error = crate::rasterops::grid_budget_error(1_000_000, 1_000_000, 83_886_080);
+        assert_eq!(
+            error,
+            "[error.memory-budget-exceeded] The requested grid exceeds the memory budget.\nRequested grid: 1,000,000 × 1,000,000 cells\nAllowed cell count: 83,886,080 cells\nUse a larger cell size or a smaller extent."
+        );
+        let error = super::with_note(error, Some("CRS note (in its units)"));
+        let error = super::with_note(error, Some("points left out"));
+        assert!(error.ends_with("\n\nCRS note (in its units)\n\npoints left out"));
+        assert_eq!(super::with_note("other failure".into(), Some("note")), "other failure (note)");
+        assert_eq!(
+            crate::rasterops::grid_budget_error(0, 12, 999).split_once("Requested grid: ").map(|(_, s)| s),
+            Some("0 × 12 cells\nAllowed cell count: 999 cells\nUse a larger cell size or a smaller extent.")
+        );
+    }
 
     #[test]
     fn incremental_extent_index_yields_and_matches_complete_and_linear_queries() {
@@ -14240,7 +14270,8 @@ mod tests {
         let e = run(serde_json::json!({"input": "lines", "distance": 1e-15, "units": "Meters"}));
         let refused = "more than the 4 GiB it may use: use a larger distance, or select fewer features";
         let start = "Points Along Lines: up to ";
-        assert!(e.starts_with(start) && e.contains(" points would need more memory than it can count, ") && e.ends_with(refused), "{e}");
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
+        assert!(e.contains(start) && e.contains(" points would need more memory than it can count, ") && e.ends_with(refused), "{e}");
         // 0.2 mm apart on 11.13 km: some 56 million points, also over the budget.
         let e = run(serde_json::json!({"input": "lines", "distance": 0.0002, "units": "Meters"}));
         assert!(e.ends_with(refused), "{e}");
@@ -14886,7 +14917,9 @@ mod tests {
         let m = Map(HashMap::from([("points".into(), ds)]));
         let p = serde_json::json!({"input":"points", "distance":5});
         assert_eq!(layer(buffer_with_limits(&m, &p, MAX_BUFFER_VERTICES, bytes).unwrap()).features[0], expected);
-        assert!(buffer_with_limits(&m, &p, MAX_BUFFER_VERTICES, bytes - 1).unwrap_err().contains("memory budget"));
+        let err = buffer_with_limits(&m, &p, MAX_BUFFER_VERTICES, bytes - 1).unwrap_err();
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&err), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
+        assert!(err.contains("memory budget"));
     }
 
     #[test]
@@ -16249,7 +16282,12 @@ mod tests {
             // overflowed past what `usize` holds).
             let p = serde_json::json!({"input": "pts", "field": "v", "extent": "0,0,1,1", "pixelSize": 1e-300, "crs": "EPSG:4326"});
             let e = crate::run(tool, &m, &p).err().unwrap_or_default();
-            assert!(e.contains("too many"), "{tool}: {e}");
+            assert_eq!(
+                rustgis_data::error::ErrorCode::from_message(&e),
+                Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded),
+                "{tool}: {e}"
+            );
+            assert!(e.contains("larger cell size"), "{tool}: {e}");
         }
         // 3: a layer reaching 89° N, named as the extent of a grid in Web Mercator, which stops at
         // 85.05° N: one notice says so.
@@ -16770,6 +16808,13 @@ mod tests {
         let e = with_budget(BUFFER_STORAGE_ERROR.to_string(), 512 << 20);
         assert!(e.starts_with(BUFFER_STORAGE_ERROR) && e.contains("512 MiB"), "{e}");
         assert_eq!(with_budget("Distance must be a number".into(), 512 << 20), "Distance must be a number");
+        let storage = BufferStorage::new(8);
+        storage.charge(8).unwrap();
+        let e = with_budget(storage.charge(1).unwrap_err(), 512 << 20);
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
+        assert!(e.contains("512 MiB"));
+        // The same historical detail from an allocator failure isn't a planned refusal.
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&with_budget(BUFFER_STORAGE_ERROR.into(), 512 << 20)), None);
     }
 
     #[test]
@@ -18658,6 +18703,7 @@ mod tests {
                 "groupField": "grp"
             });
             let err = count_points_with_limit(&m, &p, Some(1), 1024).unwrap_err();
+            assert_eq!(rustgis_data::error::ErrorCode::from_message(&err), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
             assert!(err.contains("not enough memory"), "{target}: {err}");
         }
 

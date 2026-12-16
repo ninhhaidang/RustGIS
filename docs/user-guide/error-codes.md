@@ -97,6 +97,12 @@ A file exceeded the size the operating system or filesystem permits.
 
 **What to do:** Write the output in smaller pieces, or choose a filesystem that supports larger files.
 
+### `error.memory-budget-exceeded` { #error.memory-budget-exceeded }
+
+This operation needs more memory than its safety limit allows.
+
+**What to do:** Reduce the input or output size, or work on smaller areas. For a grid, try a larger cell size.
+
 ### `error.out-of-memory` { #error.out-of-memory }
 
 The operating system reported that an allocation could not be satisfied.

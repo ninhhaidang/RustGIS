@@ -12274,7 +12274,8 @@ fn a_warp_refuses_a_globe_in_degrees_and_bounds_its_memory() {
     let strip = georef::fit(Kind::Affine, &gcps(&|c, r| (500_000.0 + c * 2.5e7, 4_000_000.0 - r * 0.025))).unwrap();
     let utm13 = Crs::from_epsg(32613).unwrap();
     let e = warp::warp(&r, &strip, &o(utm13, utm13, Some(1.0))).unwrap_err();
-    assert!(e.contains("cellSize"), "{e}");
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
+    assert!(e.contains("larger cell size"), "{e}");
 }
 
 /// A scan opened from a PNG and warped onto its points has coordinates for real: the cell is the

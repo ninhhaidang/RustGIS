@@ -35863,7 +35863,8 @@ fn a_raster_projected_onto_a_chosen_grid() {
     }
     assert_eq!(s.map().layers.len(), before, "nothing added by a refused run");
     let e = s.run("raster.project", &json!({"layer": "the", "crs": 31983, "cellSize": 0.001})).unwrap_err();
-    assert!(e.contains("give a larger cellSize"), "{e}");
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
+    assert!(e.contains("larger cell size"), "{e}");
 }
 
 /// The import calls `request_import_url` itself, which sets the flag in the import's own scope: it

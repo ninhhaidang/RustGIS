@@ -116,11 +116,11 @@ pub(crate) fn filter_finite_points(points: &[(Coord, f64)], budget: usize) -> Re
     let kept = total.saturating_sub(bad_value.saturating_add(bad_place));
     let bytes = kept.saturating_mul(std::mem::size_of::<(Coord, f64)>());
     if bytes > budget {
-        return Err(format!(
+        return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
             "not enough memory to copy the {kept} finite points (needs about {} MiB, more than this computer's {} MiB scratch budget); filter or clip the points first",
             bytes.div_ceil(1 << 20),
             budget / (1 << 20),
-        ));
+        )));
     }
     let mut filtered = Vec::new();
     filtered.try_reserve_exact(kept).map_err(|_| format!("not enough memory to filter {total} points"))?;
@@ -210,11 +210,11 @@ impl KnnIndex {
         let n = points.len();
         let bytes = index_bytes(n);
         if bytes > budget {
-            return Err(format!(
+            return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
                 "not enough memory to index {n} points (needs about {} MiB, more than this computer's {} MiB scratch budget); filter or clip the points first",
                 bytes.div_ceil(1 << 20),
                 budget / (1 << 20),
-            ));
+            )));
         }
         if n == 0 {
             return Ok(Self { entries: Vec::new(), nodes: Vec::new(), first: Vec::new() });
@@ -655,6 +655,7 @@ mod tests {
         let pts: Vec<(Coord, f64)> = (0..100).map(|i| (Coord::new(i as f64, 0.0), i as f64)).collect();
         let needed = index_bytes(pts.len());
         let err = KnnIndex::build_with_budget(&pts, needed - 1).err().expect("should refuse over budget");
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&err), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
         assert!(err.contains("not enough memory to index 100 points"), "{err}");
         assert!(KnnIndex::build_with_budget(&pts, needed).is_ok());
     }
@@ -683,7 +684,9 @@ mod tests {
         assert!(got.left_out_summary().is_some());
         // Refused before the copy is made when it alone passes the budget.
         let err = filter_finite_points(&dirty, 2 * std::mem::size_of::<(Coord, f64)>() - 1).err().unwrap_or_default();
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&err), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
         assert!(err.contains("not enough memory to copy the 2 finite points"), "{err}");
+        assert!(filter_finite_points(&dirty, 2 * std::mem::size_of::<(Coord, f64)>()).is_ok());
         assert!(filter_finite_points(&clean, 0).is_ok(), "a clean input is borrowed, not copied");
     }
 }

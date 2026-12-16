@@ -129,6 +129,11 @@ error_codes! {
         "A file exceeded the size the operating system or filesystem permits.",
         "Write the output in smaller pieces, or choose a filesystem that supports larger files.",
     ),
+    MemoryBudgetExceeded => (
+        "error.memory-budget-exceeded",
+        "This operation needs more memory than its safety limit allows.",
+        "Reduce the input or output size, or work on smaller areas. For a grid, try a larger cell size.",
+    ),
     OutOfMemory => (
         "error.out-of-memory",
         "The operating system reported that an allocation could not be satisfied.",

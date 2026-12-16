@@ -798,7 +798,8 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
             } else {
                 "Float32"
             };
-            let burned = warp::rasterize_in(&grid, held, &shapes, nodata as f32).map_err(|e| format!("{ln}: {e}"))?;
+            let burned = warp::rasterize_in(&grid, held, &shapes, nodata as f32)
+                .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &ln))?;
             if burned.cells == 0 {
                 return Err(format!(
                     "no cell centre of the grid falls inside {ln}'s polygons: give a smaller cellSize, or a grid over them"
@@ -2817,10 +2818,17 @@ impl Tiles {
         let max = self.max;
         let samples = w.saturating_mul(h).saturating_mul(r.band_count().max(1) as i64);
         if samples > max || w > i64::from(u32::MAX) || h > i64::from(u32::MAX) {
-            return Err(format!(
+            let detail = format!(
                 "the mosaic would be {w} × {h} cells × {} bands, more than the {max} values that fit in memory: clip the tiles or mosaic fewer at a time",
                 r.band_count()
-            ));
+            );
+            return Err(if samples > max {
+                rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+                    "The mosaic exceeds this operation's memory limit. Clip the tiles or mosaic fewer at a time.\n\n{detail}"
+                ))
+            } else {
+                detail
+            });
         }
         self.places.push((pc, pr));
         self.rs.push(r);
@@ -3687,9 +3695,15 @@ pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
         None => e,
     };
     let (cols, rows) = ((e.width() / cell).ceil().max(1.0) as usize, (e.height() / cell).ceil().max(1.0) as usize);
-    if cols.saturating_mul(rows) > rasterops::max_pixels() / 2 {
-        let made_in = crs_note.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
-        return Err(format!("the mosaic would be {cols} × {rows} cells; set a larger cell size in the workspace options{made_in}"));
+    let allowed = rasterops::max_pixels() / 2;
+    if cols.saturating_mul(rows) > allowed {
+        let mut message = rasterops::grid_budget_error(cols, rows, allowed);
+        message.push_str("\nSet a larger cell size in the workspace options.");
+        if let Some(note) = crs_note {
+            message.push_str("\n\n");
+            message.push_str(&note);
+        }
+        return Err(message);
     }
     let nb = imgs.iter().map(|r| r.band_count()).min().unwrap_or(1).min(if w.kind == "reality" { 1 } else { 4 });
     // The images with bands left out, the first five named.
@@ -4114,6 +4128,35 @@ fn pixel_window_tells_a_miss_from_a_place_it_cant_take() {
     let r = Raster::new("zone", 180, 180, vec![vec![1.0; 32_400]], transform, crs, None, ColorHint::Gray, "Float32").unwrap();
     let e = pixel_window(&r, &Extent::new(-170.0, -10.0, 10.0, 10.0)).unwrap_err();
     assert!(e.contains("coordinate system can't place the polygon's edge"), "{e}");
+}
+
+#[test]
+fn mosaic_sample_budget_is_coded_and_accepts_its_boundary() {
+    use rustgis_data::error::ErrorCode;
+    let image = Arc::new(
+        Raster::new(
+            "tile",
+            2,
+            1,
+            vec![vec![1.0, 2.0]],
+            GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap(),
+    );
+    for limit in [1, 2] {
+        let mut tiles = Tiles { max: limit, rs: Vec::new(), places: Vec::new(), from: (0, 0), to: (0, 0) };
+        let result = tiles.take(image.clone());
+        if limit == 1 {
+            assert_eq!(ErrorCode::from_message(&result.unwrap_err()), Some(ErrorCode::MemoryBudgetExceeded));
+        } else {
+            result.unwrap();
+            assert_eq!(tiles.rs.len(), 1);
+        }
+    }
 }
 
 /// A resample's blocks are whole multiples of its factor, and of the file's tiles where a common

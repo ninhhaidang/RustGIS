@@ -320,7 +320,7 @@ fn kernel_density_on(
     let total_cells = w.checked_mul(h_rows).ok_or("grid dimensions overflow")?;
     let max_cells = max_density_cells();
     if total_cells > max_cells {
-        return Err(format!("{w} × {h_rows} cells is too large, more than this computer's {max_cells} cells; choose a larger pixel size"));
+        return Err(crate::rasterops::grid_budget_error(w, h_rows, max_cells));
     }
 
     // Estimate total cell visits bounded by the point kernel window and output grid

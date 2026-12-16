@@ -2211,7 +2211,8 @@ fn read_target(t: Option<&Input>) -> Result<Option<Read>, String> {
     let Some(t) = t else { return Ok(None) };
     let t = t.read()?;
     if t.width as usize * t.height as usize > rasterops::max_pixels() {
-        return Err(format!("the target grid is larger than this computer's {} cells", rasterops::max_pixels()));
+        return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded
+            .message(format!("the target grid is larger than this computer's {} cells", rasterops::max_pixels())));
     }
     Ok(Some(t))
 }
@@ -2701,7 +2702,7 @@ fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String> {
                             core[3].saturating_add(halo).min(input.height as usize),
                         ];
                         let pixels = apply_function(input, st, None, &[], &mut remaps, Some(ground), Some((kept, halo > 0)))
-                            .map_err(|e| format!("step {} ({}): {e}", i + 1, func(st)))?;
+                            .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, func(st))))?;
                         cur = Some(derive_function(input, &input.name, st, pixels)?);
                     }
                     met.borrow_mut().add(remaps);
@@ -2722,10 +2723,10 @@ fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String> {
         let mut remaps = Remaps::default();
         for (i, (st, target)) in steps.iter().zip(&targets).enumerate() {
             let f = func(st);
-            let target = read_target(target.as_ref()).map_err(|e| format!("step {} ({f}): {e}", i + 1))?;
+            let target = read_target(target.as_ref()).map_err(|e| ErrorCode::with_context(&e, format!("step {} ({f})", i + 1)))?;
             let input = cur.as_ref().unwrap_or(&src);
             let pixels = apply_function(input, st, target.as_deref(), &[], &mut remaps, None, None)
-                .map_err(|e| format!("step {} ({f}): {e}", i + 1))?;
+                .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({f})", i + 1)))?;
             // Only a resample takes another raster's grid; otherwise the grid is the current one.
             let next = derive_function(target.as_deref().unwrap_or(input), &input.name, st, pixels)?;
             cur = Some(next);

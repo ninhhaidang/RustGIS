@@ -7,6 +7,25 @@ use std::ops::Range;
 use rustgis_data::raster::{BandStats, ColorHint, Crs, GeoTransform, Raster, Transformer};
 use rustgis_geom::{Coord, Extent};
 
+/// Grid refusal shared by interpolation, density, rasterization and workspace mosaics.
+pub fn grid_budget_error(width: usize, height: usize, allowed: usize) -> String {
+    fn grouped(value: usize) -> String {
+        let digits = value.to_string();
+        let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+        for (i, digit) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                text.push(',');
+            }
+            text.push(digit);
+        }
+        text
+    }
+    rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+        "The requested grid exceeds the memory budget.\nRequested grid: {} × {} cells\nAllowed cell count: {} cells\nUse a larger cell size or a smaller extent.",
+        grouped(width), grouped(height), grouped(allowed),
+    ))
+}
+
 /// The no-data value written by these operations.
 pub const NODATA: f32 = -3.4e38;
 /// The fewest pixels [`max_pixels`] allows, and its limit in the browser.
@@ -1494,7 +1513,7 @@ fn idw_on(
     }
     let (w, h, top, pole_note) = grid_over(extent, cell, crs);
     if w.saturating_mul(h) > max_pixels() / 4 {
-        return Err(format!("{w} × {h} cells is too many, more than this computer's {}; use a larger cell size", max_pixels() / 4));
+        return Err(grid_budget_error(w, h, max_pixels() / 4));
     }
     if !(power.is_finite() && power >= 0.0) {
         return Err("the distance coefficient must be zero or more".into());
@@ -1519,12 +1538,12 @@ fn idw_on(
         let index_bytes = crate::knn::index_bytes(points.len()).saturating_add(finite.retained_bytes());
         let per_thread = k.saturating_mul(std::mem::size_of::<crate::knn::Candidate>());
         if index_bytes.saturating_add(per_thread) > budget {
-            return Err(format!(
+            return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
                 "not enough memory to index {} points (needs about {} MiB, more than this computer's {} MiB scratch budget); filter or clip the points first",
                 points.len(),
                 index_bytes.saturating_add(per_thread).div_ceil(1 << 20),
                 budget / (1 << 20),
-            ));
+            )));
         }
         let work_per_cell = crate::knn::query_work(points.len(), k).saturating_add(k);
         // The cells' work only: the index build is the same at any cell size.
@@ -2511,11 +2530,11 @@ impl<'a> ClassMeans<'a> {
         let per = (bands.len() as u64).saturating_mul(16).saturating_add(64);
         let floor = ((256u64 << 20) / per.max(1)) as usize;
         if under > rustgis_data::memory::planned(floor, usize::MAX, per) {
-            return Err(format!(
+            return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
                 "its {under} training polygons over {} bands need {} MB for their sums and means, more than this computer can give now: use fewer training polygons or bands",
                 bands.len(),
                 (under as u64).saturating_mul(per) >> 20
-            ));
+            )));
         }
         let sums = windows
             .iter()

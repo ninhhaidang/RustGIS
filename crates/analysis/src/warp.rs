@@ -249,9 +249,9 @@ pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
         Some(c) if !(c.is_finite() && c > 0.0) => return Err("cellSize must be a positive number".into()),
         Some(c) => {
             if too_many(cells(c)) {
-                return Err(format!(
-                    "a cell size of {c} makes a grid of more than {max} samples, this computer's limit: give a larger cellSize"
-                ));
+                return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+                    "The output grid exceeds this operation's memory limit. Use a larger cell size.\n\nRequested cell size: {c}\nMemory limit: {max} samples"
+                )));
             }
             c
         }
@@ -266,7 +266,9 @@ pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
                 cell *= (load(n) / max as f64).sqrt().max(1.01);
             }
             if too_many(cells(cell)) {
-                return Err("the warped image is too large to hold: give a cellSize".into());
+                return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(
+                    "The warped image exceeds this operation's memory limit. Set cellSize to a larger value, or clip the source first.",
+                ));
             }
             cell
         }
@@ -373,10 +375,10 @@ impl Grid {
         let (w, h) = (((max_x - min_x) / cx).round().max(1.0), ((max_y - min_y) / cy).round().max(1.0));
         let max = max_samples();
         if w * h > max as f64 {
-            return Err(format!(
-                "a cell size of {cx} makes a grid of {} × {} cells, more than this computer's {max}: give a larger cellSize or a smaller extent",
+            return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+                "The output grid exceeds this operation's memory limit. Use a larger cell size or a smaller extent.\n\nRequested grid: {} × {} cells\nCell size: {cx}\nMemory limit: {max} cells",
                 w as u64, h as u64
-            ));
+            )));
         }
         Ok(Grid { crs, min_x, max_y, cell_x: cx, cell_y: cy, width: w as usize, height: h as usize })
     }
@@ -490,10 +492,10 @@ fn project_with(threads: Option<usize>, r: &Raster, g: &Grid, method: Method, na
     // The samples held, and the buffers a row needs.
     let max = max_samples();
     if g.width as f64 * (g.height as f64 * out_bands as f64 + COLUMN_COST) > max as f64 {
-        return Err(format!(
-            "{} × {} cells of {} band(s) are more than this computer's {max} samples: give a larger cellSize or a smaller extent",
+        return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+            "The output grid exceeds this operation's memory limit. Use a larger cell size or a smaller extent.\n\nRequested grid: {} × {} cells with {} band(s)\nMemory limit: {max} samples",
             g.width, g.height, out_bands
-        ));
+        )));
     }
     let re = Reproject::new(r.crs, g.crs)?;
     let t = r.transform;
@@ -572,7 +574,7 @@ pub fn rasterize_in(g: &Grid, from: Crs, shapes: &[Shape], nodata: f32) -> Resul
     let too_big =
         || format!("{} × {} cells are more than this computer's {max}: give a larger cellSize or a smaller extent", g.width, g.height);
     if g.width.checked_mul(g.height).is_none_or(|n| n > max) {
-        return Err(too_big());
+        return Err(crate::rasterops::grid_budget_error(g.width, g.height, max));
     }
     if shapes.iter().any(|s| s.value == nodata || (s.value.is_nan() && nodata.is_nan())) {
         return Err("a shape's value is the no-data value: give another nodata".into());
@@ -1710,7 +1712,8 @@ mod tests {
         }
         assert!(a.min_x <= 5_123_456.7 && a.min_x + a.width as f64 * 100.0 >= 5_200_000.0);
         let e = Grid::snapped(crs, [0.0, 0.0, 1e6, 1e6], (0.01, 0.01), (0.0, 0.0)).unwrap_err();
-        assert!(e.contains("give a larger cellSize"), "{e}");
+        assert!(e.contains("larger cell size"), "{e}");
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
         for bad in [(0.0, 1.0), (-1.0, 1.0), (f64::NAN, 1.0), (1.0, f64::INFINITY)] {
             assert!(Grid::snapped(crs, [0.0, 0.0, 10.0, 10.0], bad, (0.0, 0.0)).is_err(), "{bad:?}");
         }
@@ -1828,7 +1831,9 @@ mod tests {
         // 64 cells less the hole's 4, and the corner.
         assert_eq!(b.cells, 64 - 4 + 1);
         let huge = Grid { width: max_samples(), height: 2, ..g };
-        assert!(rasterize(&huge, &shapes, -1.0).unwrap_err().contains("give a larger cellSize"));
+        let error = rasterize(&huge, &shapes, -1.0).unwrap_err();
+        assert!(error.contains("larger cell size"));
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
     }
 
     /// Two 1° squares on a 10 × 10 grid of 1° cells, valued `a` and `b`.

@@ -450,9 +450,9 @@ const SEGMENT_WORK: usize = 16;
 
 /// The error for a run whose work would hold more than `cap` records of `what`.
 fn too_much(name: &str, cap: usize, what: &str) -> String {
-    format!(
+    rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
         "the contours of '{name}' at these levels would hold more than {cap} {what}, more than fit in memory: use a larger interval or fewer levels, or clip the raster to the area you need first"
-    )
+    ))
 }
 
 /// Appends `item` to `list`, charging the allocated capacity across all marched lists (`held`)
@@ -2182,6 +2182,7 @@ mod tests {
         let found = march_within(&s, &[], true, "dem", 1000).unwrap();
         assert_eq!(found.borders.len(), 8);
         let err = march_within(&s, &[], true, "dem", 7).err().unwrap();
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&err), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
         assert!(err.contains("more than 7 segments and border sides"), "{err}");
         assert!(march_within(&s, &[], true, "dem", 8).is_ok());
         // Without polygons there are no borders to count.

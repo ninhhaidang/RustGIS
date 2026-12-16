@@ -112,10 +112,10 @@ pub fn texture(r: &Raster, b: usize, alpha: f64, nodata: f32, passes: &impl Pass
     }
     let limit = padded_cells_within(passes.planned_cells());
     let Some((pw, ph)) = padded_size(w, h, limit) else {
-        return Err(format!(
+        return Err(crate::error::ErrorCode::MemoryBudgetExceeded.message(format!(
             "{} is too large for texture shading: with its margins, more than the {limit} cells this computer can hold; clip it to a smaller area first",
             r.name
-        ));
+        )));
     };
     let mut planner = FftPlanner::<f32>::new();
     let (row_fwd, row_inv) = (planner.plan_fft_forward(pw), planner.plan_fft_inverse(pw));

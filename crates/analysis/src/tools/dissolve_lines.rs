@@ -385,11 +385,11 @@ fn line_parts_bytes(parts: &[Vec<Coord>]) -> usize {
 }
 
 fn memory_budget_error(needed: usize, budget: usize) -> String {
-    format!(
+    rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
         "Dissolve: line group needs about {} MiB, more than this computer's memory budget of {} MiB; filter or select fewer features first",
         needed.div_ceil(1 << 20),
         budget >> 20
-    )
+    ))
 }
 
 /// Iterative disjoint-set forest (no recursion, no panics) for grouping collinear overlapping
@@ -957,6 +957,7 @@ mod tests {
         let params = serde_json::json!({"input": "big", "field": "grp"});
         // Too tight to hold 1,500 unique segments.
         let err = run_with_budget(&m, &params, &ds, 4096).unwrap_err();
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&err), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
         assert!(err.contains("memory budget"), "{err}");
         assert!(err.contains("filter or select fewer features"), "{err}");
         // Generous budget succeeds.

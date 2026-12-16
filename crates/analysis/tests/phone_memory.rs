@@ -36,6 +36,8 @@ fn a_phones_limits_follow_what_its_system_allows_and_has_free() {
     let crs = Crs::from_epsg(3857).unwrap();
     let grid = |cell: f64| Grid::snapped(crs, [0.0, 0.0, 8000.0, 8000.0], (cell, cell), (0.0, 0.0));
     let refused = grid(1.0).unwrap_err();
-    assert!(refused.ends_with("more than this computer's 32000000: give a larger cellSize or a smaller extent"), "{refused}");
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&refused), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
+    assert!(refused.contains("Memory limit: 32000000 cells"), "{refused}");
+    assert!(refused.contains("larger cell size or a smaller extent"), "{refused}");
     assert_eq!(grid(2.0).map(|g| (g.width, g.height)), Ok((4000, 4000)));
 }
