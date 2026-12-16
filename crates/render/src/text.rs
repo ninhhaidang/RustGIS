@@ -798,6 +798,11 @@ fn slanted_glyph(pm: &mut Canvas, og: &ab_glyph::OutlinedGlyph, base: f32, color
 /// along a street) is drawn upright into a picture of its own, which is turned into place.
 pub fn draw(pm: &mut Canvas, l: &PlacedLabel, ppp: f32) {
     draw_callout(pm, l, ppp);
+    draw_label_text(pm, l, ppp);
+}
+
+/// Draws a placed label as [`draw`] does, but for its callout's line.
+pub(crate) fn draw_label_text(pm: &mut Canvas, l: &PlacedLabel, ppp: f32) {
     // Curved along a line: each character turned into its place, every character's halo
     // first, so none covers the letter before it.
     if !l.glyphs.is_empty() {
@@ -820,7 +825,7 @@ pub fn draw(pm: &mut Canvas, l: &PlacedLabel, ppp: f32) {
 
 /// A label's callout line, from its feature to the edge of its text, under the text (and its
 /// halo under the line, so it shows over the map).
-fn draw_callout(pm: &mut Canvas, l: &PlacedLabel, ppp: f32) {
+pub(crate) fn draw_callout(pm: &mut Canvas, l: &PlacedLabel, ppp: f32) {
     let Some([x0, y0, x1, y1]) = l.collide.callout else { return };
     let mut pb = tiny_skia::PathBuilder::new();
     pb.move_to((l.x + x0) * ppp, (l.y + y0) * ppp);

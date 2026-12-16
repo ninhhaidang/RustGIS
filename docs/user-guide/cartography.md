@@ -925,7 +925,13 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   repel and labels moved by hand push but stay where they are. To keep the labels off the points of
   a layer without labels, make it an obstacle (`obstacleWeight`). The result is used only where it
   shows more of those labels than the usual placement did, and no label that placement showed is
-  lost. A line, in the label's colour, joins a label moved off its own place to its feature. The
+  lost. A line, in the label's colour, joins a label moved off its own place to its feature. That
+  line takes room as the label does: where it would pass through another label's text, the two are
+  pushed apart (only the line's own label where the other stays), or its label goes back where the
+  usual placement had it, or is left out (a text that already covers the line's own feature doesn't
+  count). Two labels whose lines cross swap sides where that brings them nearer their features; in a
+  dense crowd some lines may still cross each other. The lines of callouts stay where they are, and
+  a label moved apart may end over one. All these lines are drawn under all the labels' texts. The
   steps are counted, not timed, and nothing is random, so the same map and view give the same
   labels; locked labels stay where repel put them
   (`labels.placement={"layer": "Cities", "repel": true}`; `false` or `null` turns it off).
@@ -1184,8 +1190,10 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   conversion says how many labels keep their feature's place, and how many lines it couldn't keep
   (a point with no longitude and latitude). A project with these lines requires the `label-callout-from`
   capability: an older version refuses it instead of drawing the annotation without them. The lines
-  of labels moved apart by Repel are kept only where the class has callouts on; the conversion says
-  how many it left out.
+  of labels moved apart by Repel are kept too: where their class has callouts off, the annotation's
+  are turned on at their shortest length (5 points), which a kept line may be longer than. As in any
+  class with callouts, a crowded label may then leave its point for a free spot, with a line of at
+  most that length back to its feature.
 - **Label classes** label different features differently, such as large cities in larger text.
   Each class has a SQL clause choosing its features, and its own field, text symbol, placement
   and visibility range. Each class labels every feature its clause matches, the **Default**

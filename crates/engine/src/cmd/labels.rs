@@ -48,7 +48,7 @@ impl Repel {
         };
         let mut r = was.unwrap_or_default();
         for (key, v) in o {
-            match number(v).filter(|_| v.is_string()) {
+            match if v.is_string() { number(v) } else { None } {
                 Some(n) => r.set(key, &json!(n))?,
                 None => r.set(key, v)?,
             }
@@ -366,8 +366,6 @@ struct Built {
     not_placed: usize,
     kept_callouts: usize,
     lost_callouts: usize,
-    /// Lines to labels repel moved apart whose class has no callouts (#4528).
-    lost_repels: usize,
     astray: usize,
     unplaced: usize,
     unplaced_features: usize,
@@ -1549,30 +1547,12 @@ fn kept_line(drawn: Option<&Site>) -> (Option<Coord>, bool) {
     (from, drawn.is_some() && from.is_none())
 }
 
-/// The one notice for the lines annotation `name` left out, if any: `callouts` whose feature's point
-/// couldn't be given, and `repels` to labels moved apart (#4528) whose class has no callouts.
-fn lost_lines_note(name: &str, callouts: usize, repels: usize) -> Option<NoticeText> {
-    let text = match (callouts, repels) {
-        (0, 0) => return None,
-        (_, 0) => {
-            "{name}: {n} callout line(s) couldn't be kept (the feature's point couldn't be given in longitude and latitude), so those labels have no line"
-        }
-        (0, _) => {
-            "{name}: {n} line(s) to labels moved apart (repel) weren't kept, as their class has callouts off: those labels have no line"
-        }
-        _ => {
-            "{name}: {n} line(s) weren't kept, so those labels have no line: {callouts} of callouts (the feature's point couldn't be given in longitude and latitude) and {repels} to labels moved apart (repel), as their class has callouts off"
-        }
-    };
-    Some(NoticeText::format(
-        text,
-        [
-            ("name", name.to_string().into()),
-            ("n", (callouts + repels).to_string().into()),
-            ("callouts", callouts.to_string().into()),
-            ("repels", repels.to_string().into()),
-        ],
-    ))
+/// The notice for the `n` lines annotation `name` left out.
+fn lost_lines_note(name: &str, n: usize) -> NoticeText {
+    NoticeText::format(
+        "{name}: {n} callout line(s) couldn't be kept (the feature's point couldn't be given in longitude and latitude), so those labels have no line",
+        [("name", name.to_string().into()), ("n", n.to_string().into())],
+    )
 }
 
 /// A label as the map placed it: its middle in longitude/latitude, its angle in degrees
@@ -1585,7 +1565,7 @@ struct Site {
     text: Option<String>,
     /// Its size, before its layer's reference scale, when smaller than its own.
     size: Option<f32>,
-    /// A callout moved it: the map draws its line back to the feature (#4558).
+    /// A callout or repel moved it: the map draws its line back to the feature (#4558, #4528).
     callout: bool,
     /// Where that line starts, in longitude/latitude: the feature's place as the map drew it (its
     /// projected label point, not the one worked out here), kept so a line drawn again starts there.
@@ -1824,16 +1804,17 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         || sites.iter().any(|((_, i), site)| site.angle.is_some() && along_only.get(*i) == Some(&false));
     // A label drawn smaller to fit keeps that size in SIZE too.
     let size_field = by_size || sites.values().any(|site| site.size.is_some());
-    // A label the map draws a line from back to its feature (its class has callouts: one a callout
-    // moved, or one moved by hand) keeps that point in FROM_X and FROM_Y, for its line (#4558).
+    // A label the map draws a line from back to its feature (one a callout or repel moved, or one
+    // moved by hand in a class with callouts) keeps that point in FROM_X and FROM_Y, for its line
+    // (#4558, #4528).
     let class_list: Vec<&rustgis_map::LabelClass> = l.labels.in_order().collect();
-    let by_callout = |i: usize| class_list.get(i).is_some_and(|c| c.visible && c.callout.is_some());
-    let callout_fields = sites.iter().any(|((_, i), site)| site.callout && by_callout(*i));
-    // Labels a callout moved that keep their feature's point.
+    let draws_lines = |i: usize| class_list.get(i).is_some_and(|c| c.visible && (c.callout.is_some() || c.repel.is_some()));
+    // The classes with such a label.
+    let lined: std::collections::HashSet<usize> =
+        sites.iter().filter(|((_, i), site)| site.callout && draws_lines(*i)).map(|((_, i), _)| *i).collect();
+    let callout_fields = !lined.is_empty();
+    // Labels drawn with a line that keep their feature's point.
     let (mut kept_callouts, mut lost_callouts) = (0usize, 0usize);
-    // Lines to labels repel moved apart (#4528) whose class has no callouts, so its annotation
-    // draws none.
-    let mut lost_repels = 0usize;
     // Texts cut to their most characters, said once.
     let mut cut = 0usize;
     // Labels along lines made upright points on them (not those moved by hand), and of them those
@@ -1987,11 +1968,10 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
                 };
                 attrs.push(number(angle));
             }
-            lost_repels += usize::from(class.repel.is_some() && class.callout.is_none() && site.is_some_and(|site| site.callout));
             if callout_fields {
                 // The feature's own point, in longitude and latitude, for a label the map draws a line from.
-                let moved_by_callout = by_callout(i) && !along_line;
-                let drawn = site.filter(|site| moved_by_callout && site.callout);
+                let may_have_line = draws_lines(i) && !along_line;
+                let drawn = site.filter(|site| may_have_line && site.callout);
                 let (from, lost) = kept_line(drawn);
                 kept_callouts += usize::from(from.is_some());
                 lost_callouts += usize::from(lost);
@@ -2019,7 +1999,8 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
     labels.enabled = true;
     // The classes that count, as for the layer's own labels.
     labels.classes.truncate(MAX_LABEL_CLASSES);
-    for c in std::iter::once(&mut labels.default).chain(labels.classes.iter_mut()) {
+    // (By their places in the labeling order: the classes, then Default.)
+    for (i, c) in labels.classes.iter_mut().chain(std::iter::once(&mut labels.default)).enumerate() {
         c.field = "TEXT".into();
         // On its point, never round it: an annotation stays where it is (#1011).
         c.placement = LabelPlacement::Center;
@@ -2027,7 +2008,11 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         // And on one line, not moved again.
         c.stack = false;
         c.min_size = None;
-        c.repel = None;
+        // A class that repels draws its lines with callouts off: they are turned on for them, at
+        // their shortest reach, as a line kept is drawn however long it is (#4528).
+        if c.repel.take().is_some() && c.callout.is_none() && lined.contains(&i) {
+            c.callout = rustgis_map::symbology::callout_reach(*rustgis_map::symbology::CALLOUT_REACH.start());
+        }
         // The places read already include it. Paused, none were read, so it stays.
         if placing {
             c.offset = [0.0; 2];
@@ -2037,7 +2022,7 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         // Not along a line any more, so its distance from one goes too (#1187).
         c.line_offset = 0.0;
         c.overrun = None;
-        // The line of a label a callout moved starts at its feature's point (#4558).
+        // The line of a label a callout or repel moved starts at its feature's point (#4558).
         // Only a class that draws lines: one with callouts off has none to start.
         c.callout_from = (callout_fields && c.callout.is_some()).then(|| ["FROM_X".to_owned(), "FROM_Y".to_owned()]);
         // The annotations' ids aren't the features': each moved label is already at its place.
@@ -2083,7 +2068,6 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         not_placed,
         kept_callouts,
         lost_callouts,
-        lost_repels,
         astray: astray.get(),
         unplaced: unplaced.get(),
         unplaced_features,
@@ -2111,7 +2095,6 @@ fn land(s: &mut Session, id: u32, built: Built) -> CmdResult {
         not_placed,
         kept_callouts,
         lost_callouts,
-        lost_repels,
         astray,
         unplaced,
         unplaced_features,
@@ -2190,7 +2173,7 @@ fn land(s: &mut Session, id: u32, built: Built) -> CmdResult {
             [("name", ds.name.clone().into()), ("n", kept_callouts.to_string().into())],
         )
     });
-    let lines_lost_note = lost_lines_note(&ds.name, lost_callouts, lost_repels);
+    let lines_lost_note = (lost_callouts > 0).then(|| lost_lines_note(&ds.name, lost_callouts));
     if let Some(held) = held {
         s.notify(held, false);
     }
@@ -2270,13 +2253,12 @@ mod callout_line_tests {
 
     #[test]
     fn the_lost_line_notice_names_the_layer_and_the_count() {
-        let said = lost_lines_note("Cities", 3, 0).unwrap().english();
+        let said = lost_lines_note("Cities", 3).english();
         assert!(said.starts_with("Cities: 3 callout line(s) couldn't be kept"), "{said}");
-        assert!(lost_lines_note("Cities", 0, 0).is_none(), "nothing lost, nothing said");
     }
 
     /// Lines lost by a class with callouts and by one that repels without them (#4528) are said in
-    /// one notice, with the total and how many are each one's.
+    /// one notice, and only they are: the third line keeps its start.
     #[test]
     fn lines_two_classes_lose_are_said_in_one_notice() {
         let mut s = Session::new(crate::sample::world_project());
@@ -2291,20 +2273,18 @@ mod callout_line_tests {
             let ids = ids.filter(|(row, _)| matcher.classes_of(&l.dataset, *row).any(|(i, _)| i == class)).map(|(_, f)| f.id());
             ids.take(n).map(|id| (id, class)).collect::<Vec<_>>()
         };
-        // One label a callout moved whose start couldn't be given, and two repel moved.
+        // One label a callout moved and one of two repel moved, whose start couldn't be given.
         let (callout, repel) = (of(0, 1), of(1, 2));
         assert_eq!((callout.len(), repel.len()), (1, 2));
         let start = Some(Coord::new(1.5, -2.5));
-        let sites = callout.into_iter().map(|k| (k, site(true, None))).chain(repel.into_iter().map(|k| (k, site(true, start)))).collect();
+        let starts = [None, None, start];
+        let sites = callout.into_iter().chain(repel).zip(starts).map(|(k, from)| (k, site(true, from))).collect();
         let built = build(&l, &Given::of(&s, &json!({})), Placed { too_many: false, sites }, None).unwrap();
         let mark = s.notice_mark();
         land(&mut s, l.id, built).unwrap();
         let said = s.notices_since(mark);
         let lost: Vec<&str> =
             said.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedCalloutLine)).map(|n| n.text.as_str()).collect();
-        assert!(
-            matches!(lost[..], [one] if one.starts_with("Cities Annotation: 3 line(s) weren't kept") && one.contains(": 1 of callouts") && one.contains("and 2 to labels moved apart")),
-            "{lost:?}"
-        );
+        assert!(matches!(lost[..], [one] if one.starts_with("Cities Annotation: 2 callout line(s) couldn't be kept")), "{lost:?}");
     }
 }

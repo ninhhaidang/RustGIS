@@ -11948,7 +11948,13 @@ fn note_not_repelled(layer: &str, count: usize) {
 /// Whether a line from a repelled label's feature to its text's nearest edge is drawn: farther
 /// than its class's least, or however short where its class has callouts, whose lines are.
 fn repel_leads(line: [f32; 4], repel: rustgis_map::LabelRepel, callout_reach: f32) -> bool {
-    callout_reach > 0.0 || (line[2] - line[0]).hypot(line[3] - line[1]) > repel.min_segment
+    (line[2] - line[0]).hypot(line[3] - line[1]) > repel_short(repel, callout_reach)
+}
+
+/// The longest line of a repelled label that isn't drawn: its class's least, or none where its
+/// class has callouts.
+fn repel_short(repel: rustgis_map::LabelRepel, callout_reach: f32) -> f32 {
+    if callout_reach > 0.0 { 0.0 } else { repel.min_segment }
 }
 
 /// Most labels moved apart together in one placement (#4528): the crowded ones and those round
@@ -12097,13 +12103,25 @@ impl Repelled {
                 format!("{past} crowded label(s) past the {MAX_REPELLED} moved apart together were placed one at a time"),
             );
         }
-        let movers: Vec<repel::Mover> =
-            part.iter().map(|s| repel::Mover { text: s.text, weight: s.weight, own: s.own, repel: s.repel }).collect();
+        let movers: Vec<repel::Mover> = part
+            .iter()
+            .map(|s| repel::Mover {
+                text: s.text,
+                weight: s.weight,
+                own: s.own,
+                edges: label_extent(&s.label).unwrap_or(s.text),
+                feature: s.feature,
+                short: repel_short(s.repel, s.label.collide.callout_reach),
+                repel: s.repel,
+            })
+            .collect();
         // What they keep off: the labels placed but theirs, as they collide, the obstacles and the
         // other points.
         let moving: std::collections::HashSet<usize> = part.iter().filter_map(|s| self.placed.get(&s.key).map(|p| p.at)).collect();
-        let mut labels = LabelGrid::new(w, h);
+        let (mut labels, mut texts) = (LabelGrid::new(w, h), LabelGrid::new(w, h));
         for l in out.labels.iter().enumerate().filter_map(|(i, l)| (!moving.contains(&i)).then_some(l)) {
+            // (Whatever else it lets over it, no line is drawn through its text.)
+            text_edges(l).into_iter().for_each(|b| texts.insert(b));
             let (text, icon) = label_boxes(l);
             if !l.text.is_empty() && !l.collide.text_ignore_placement {
                 text.iter().for_each(|b| labels.insert(*b));
@@ -12141,18 +12159,23 @@ impl Repelled {
                     }
                 })
         };
-        let (mut moved, ended) = repel::repel(&movers, &fixed, w, h);
+        let through =
+            |b: &[f32; 4], most: u64, hits: &mut Vec<[f32; 4]>| texts.each_hit(b, &mut found.borrow_mut(), most, |_, o| hits.push(*o));
+        let (mut moved, ended) = repel::repel(&movers, &fixed, &through, w, h);
         // None the placement showed is left out: one the steps leave out goes back where it was
         // placed (its text there, or its icon alone where only that was shown), and one moved
         // onto a label put back goes back too, or is left out. (Those put back never meet: the
         // placement kept them apart.)
+        let placed = |s: &RepelStart| out.labels.get(self.placed.get(&s.key)?.at);
         let home: Vec<Option<[f32; 4]>> = part
             .iter()
             .map(|s| {
-                let (text, icon) = label_boxes(out.labels.get(self.placed.get(&s.key)?.at)?);
+                let (text, icon) = label_boxes(placed(s)?);
                 boxes_extent(&text).or_else(|| boxes_extent(&icon))
             })
             .collect();
+        // (Their texts there as lines keep off them, without their class's clearance.)
+        let home_text: Vec<Option<[f32; 4]>> = part.iter().map(|s| label_extent(placed(s)?)).collect();
         let mut back = vec![false; part.len()];
         loop {
             let mut changed = false;
@@ -12163,9 +12186,15 @@ impl Repelled {
                 }
             }
             for (k, by) in moved.iter_mut().enumerate() {
-                let Some(b) = by.filter(|_| !back[k]).zip(part.get(k)).map(|(by, s)| repel::moved(&s.text, by)) else { continue };
+                let Some((b, line)) = by.filter(|_| !back[k]).zip(movers.get(k)).map(|(by, m)| (repel::moved(&m.text, by), m.line(by)))
+                else {
+                    continue;
+                };
+                // (Nor is its line drawn through one put back.)
                 let covers = |h: &[f32; 4]| b[0] < h[2] && h[0] < b[2] && b[1] < h[3] && h[1] < b[3];
-                if back.iter().zip(&home).any(|(&back, h)| back && h.as_ref().is_some_and(covers)) {
+                let through = |t: &[f32; 4]| line.is_some_and(|l| repel::runs_through(&l, t));
+                let mut homes = back.iter().zip(home.iter().zip(&home_text)).filter(|(back, _)| **back);
+                if homes.any(|(_, (h, t))| h.as_ref().is_some_and(covers) || t.as_ref().is_some_and(through)) {
                     *by = None;
                     changed = true;
                 }
@@ -13549,10 +13578,22 @@ pub(crate) fn draw_labels(
     } else {
         map.layers.iter().map(|layer| (layer.id, layer_name(layer))).collect()
     };
-    for (labels, ids, record) in [(unplaced, &layers.unplaced, false), (labels, &layers.placed, pm.is_recording())] {
+    let recording = pm.is_recording();
+    // Every label's callout line first, so none is drawn over another label's text (#4528).
+    let passes = [
+        (unplaced, &layers.unplaced, false, true),
+        (labels, &layers.placed, recording, true),
+        (unplaced, &layers.unplaced, false, false),
+        (labels, &layers.placed, recording, false),
+    ];
+    for (labels, ids, record, lines) in passes {
+        // (Out of the layer the pass before ended in: not every label has one.)
+        if recording {
+            pm.layer(None);
+        }
         let mut layer = None;
         let mut shown = None;
-        for (at, label) in labels.iter().enumerate() {
+        for (at, label) in labels.iter().enumerate().filter(|(_, l)| !lines || l.collide.callout.is_some()) {
             let id = ids.get(at).copied().filter(|id| *id != u32::MAX);
             if shown != id {
                 // Flush the previous layer before entering this one. The label order is the
@@ -13569,7 +13610,11 @@ pub(crate) fn draw_labels(
                 }
                 shown = id;
             }
-            text::draw(pm, label, ppp);
+            if lines {
+                text::draw_callout(pm, label, ppp);
+            } else {
+                text::draw_label_text(pm, label, ppp);
+            }
         }
     }
     pm.layer(None);
@@ -14070,6 +14115,44 @@ mod tests {
         assert_eq!(marks, [format!("/OC /OC{rios} BDC"), format!("/OC /OC{cidades} BDC"), format!("/OC /OC{rios} BDC")]);
     }
 
+    /// Drawn before all the texts (#4528), each callout's line is still kept in the layer of its
+    /// own label's map layer, and that layer is one in the PDF.
+    #[test]
+    fn a_callout_line_is_kept_in_its_labels_layer() {
+        use crate::vector::Item;
+        let lined = |text: &str, x: f32| {
+            let mut l = label(text, x, None, 0.0);
+            l.collide.callout = Some([-20.0, 0.0, -8.0, 0.0]);
+            l
+        };
+        // A text of the map's graphics first, in no layer, nor are the unplaced.
+        let labels = [label("Gg", 10.0, None, 0.0), lined("Aa", 30.0), lined("Bb", 80.0), label("Cc", 110.0, None, 0.0)];
+        let unplaced = [label("Uu", 60.0, None, 0.0)];
+        let mut map = Map::new("Map");
+        let rivers = map.add_dataset(Dataset::new("Rios", GeometryType::Polyline, Vec::new()));
+        let cities = map.add_dataset(Dataset::new("Cidades", GeometryType::Point, Vec::new()));
+        let layers = LabelLayers { placed: vec![u32::MAX, rivers, cities, cities], unplaced: vec![cities], ..Default::default() };
+        let record = || {
+            let mut pm = Canvas::recording(140, 40).unwrap();
+            draw_labels(&mut pm, (&unplaced, &labels, &layers), &map, 1.0);
+            pm.into_drawing().unwrap()
+        };
+        let (_, _, items) = record().finish();
+        let has_text = |g: &crate::vector::Group| g.items.iter().any(|i| matches!(i, Item::Glyphs(_)));
+        let run = |i: &Item| match i {
+            Item::Group(g) => (g.layer.clone(), has_text(g)),
+            i => (None, matches!(i, Item::Glyphs(_))),
+        };
+        let mut runs: Vec<(Option<String>, bool)> = items.iter().map(run).collect();
+        runs.dedup();
+        let [rivers, cities] = ["Labels: Rios", "Labels: Cidades"].map(|n| Some(n.to_string()));
+        let want = [(rivers.clone(), false), (cities.clone(), false), (None, true), (rivers, true), (cities, true)];
+        assert_eq!(runs, want);
+        let pdf = crate::pdf::write(&[crate::pdf::Page::drawing(record(), 40.0, 15.0)], "Labels");
+        let objs = crate::pdf::tests::objects(&pdf);
+        assert_eq!(objs.iter().filter(|o| o.0.contains("/Type /OCG")).count(), 2, "a layer each, its lines and texts in it");
+    }
+
     /// While a label is dragged, its callout's line is worked out where it is: from its feature,
     /// which stays put, to its text's nearest edge; none when its class has no callouts, or its
     /// text covers its feature. Its extent is what picks it.
@@ -14237,6 +14320,60 @@ mod tests {
         let mid = pm.pixels().pixel(115, 54).unwrap();
         assert!(mid.red() > 120 && mid.green() < 80 && mid.blue() < 80, "{mid:?}");
         assert!(pm.pixels().pixel(115, 20).is_some_and(|p| p.green() > 200), "nothing above the line");
+    }
+
+    /// Callout lines are drawn under every label's text, also one drawn before (#4528): where a
+    /// line passes a name, the picture is the name's.
+    #[test]
+    fn callout_lines_are_drawn_under_every_label() {
+        use rustgis_tiles::Collide;
+        let draw = |labels: &[PlacedLabel]| {
+            let mut pm = Canvas::new(200, 60).unwrap();
+            pm.fill(tiny_skia::Color::WHITE);
+            let layers = LabelLayers { placed: Vec::new(), unplaced: Vec::new(), keys: Vec::new(), fixed: 0 };
+            draw_labels(&mut pm, (&[], labels, &layers), &Map::new("Map"), 1.0);
+            pm.pixels().pixels().to_vec()
+        };
+        // A name with a wide halo, and a label after it whose line runs along behind it.
+        let white = Rgba::rgb(255, 255, 255);
+        let name = PlacedLabel { y: 30.0, halo: Some(white), halo_width: Some(6.0), ..label("Santa", 100.0, None, 0.0) };
+        let callout = Some([-95.0, 0.0, -5.0, 0.0]);
+        let lined = PlacedLabel {
+            // (Along the middle of a row of pixels.)
+            y: 30.5,
+            color: Rgba::rgb(200, 0, 0),
+            collide: Collide { callout, ..Default::default() },
+            ..label("", 190.0, None, 0.0)
+        };
+        let (before, after) = (draw(&[name.clone(), lined.clone()]), draw(&[lined, name]));
+        assert!(before.iter().any(|p| p.red() > 120 && p.green() < 80), "the line is drawn");
+        assert!(before == after, "whichever label comes first");
+    }
+
+    /// A label with a background and a callout is drawn as one piece, as by itself: its line, then
+    /// its box over the line's end, then its text.
+    #[test]
+    fn a_callout_and_its_labels_background_stay_together() {
+        let background = rustgis_map::symbology::LabelBackground {
+            fill: Some(Rgba::rgb(255, 230, 120)),
+            stroke: Some(Rgba::rgb(40, 40, 40)),
+            ..Default::default()
+        };
+        let mut l = PlacedLabel { y: 30.0, background: Some(background), ..label("Santa", 100.0, None, 0.0) };
+        let edge = label_extent(&l).unwrap()[0] - l.x;
+        l.collide.callout = Some([-80.0, 0.0, edge, 0.0]);
+        let picture = |draw: &dyn Fn(&mut Canvas)| {
+            let mut pm = Canvas::new(200, 60).unwrap();
+            pm.fill(tiny_skia::Color::WHITE);
+            draw(&mut pm);
+            pm.pixels().pixels().to_vec()
+        };
+        let alone = picture(&|pm| text::draw(pm, &l, 1.0));
+        let drawn = picture(&|pm| draw_labels(pm, (&[], std::slice::from_ref(&l), &LabelLayers::default()), &Map::new("Map"), 1.0));
+        assert!(alone == drawn);
+        // No gap between the line and the box: ink all the way to the text's middle.
+        let row = &drawn[30 * 200..31 * 200];
+        assert!(row[25..100].iter().all(|p| (p.red(), p.green(), p.blue()) != (255, 255, 255)), "a gap");
     }
 
     /// A bold label draws more ink than a regular one: in a bold face, or, where the fonts have no
@@ -15544,6 +15681,15 @@ mod tests {
         let names: Vec<&str> = labels.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(labels.len(), 14, "{names:?}");
         let boxes: Vec<[f32; 4]> = labels.iter().map(|l| label_extent(l).unwrap()).collect();
+        // No line through another town's name, nor across another's line.
+        let lines: Vec<_> =
+            labels.iter().map(|l| l.collide.callout.map(|[x0, y0, x1, y1]| [l.x + x0, l.y + y0, l.x + x1, l.y + y1])).collect();
+        for (i, line) in lines.iter().enumerate().filter_map(|(i, l)| Some((i, l.as_ref()?))) {
+            for (j, b) in boxes.iter().enumerate().filter(|(j, _)| *j != i) {
+                assert!(!repel::runs_through(line, b), "{}'s line through {}", names[i], names[j]);
+                assert!(!lines[j].is_some_and(|l| repel::lines_cross(line, &l)), "{}'s line across {}'s", names[i], names[j]);
+            }
+        }
         let meet = |a: &[f32; 4], b: &[f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
         for (i, a) in boxes.iter().enumerate() {
             for (j, b) in boxes.iter().enumerate().skip(i + 1) {
@@ -15579,6 +15725,96 @@ mod tests {
         let places =
             |l: &[PlacedLabel]| l.iter().map(|l| (l.text.clone(), l.x.to_bits(), l.y.to_bits(), l.collide.callout)).collect::<Vec<_>>();
         assert_eq!(places(&labels), places(&again), "the same every time");
+    }
+
+    /// No line is drawn through a name that went back to its usual place, also from a feature in the
+    /// wide clearance of that name's class, outside its letters.
+    #[test]
+    fn repel_draws_no_line_through_a_name_put_back() {
+        let cand = |text: &str, [x, y]: [f32; 2], anchor: [f32; 2], i: u64, repel: rustgis_map::LabelRepel| {
+            let mut l = label(text, x, None, 0.0);
+            l.y = y;
+            l.collide.callout_anchor = Some(anchor);
+            Candidate { repel: Some(repel), ..(l, -(i as f64), (1, i, 0, 0)).into() }
+        };
+        let free = rustgis_map::LabelRepel::default();
+        // Left out by the steps, as another starts on it, so back where it was placed.
+        let stuck = rustgis_map::LabelRepel { max_overlaps: Some(0), ..free };
+        let mut home = cand("Home", [200.0, 150.0], [0.0, 30.0], 0, stuck);
+        home.label.collide.text_padding = 10.0;
+        let over = cand("Over", [200.0, 150.0], [0.0, 30.0], 1, free);
+        // Two on one spot to its left, their feature just right of its letters: apart, each has a
+        // line back through them.
+        let right = label_extent(&home.label).unwrap()[2] + 4.0;
+        let left = |i| {
+            cand(
+                "Left",
+                [120.0, 150.0],
+                [right - 120.0, 0.0],
+                i,
+                rustgis_map::LabelRepel { direction: rustgis_map::RepelDirection::Y, ..free },
+            )
+        };
+        // And a pile away from them, shown moved apart, so the pass is taken.
+        let pile = |i| cand("Pile", [320.0, 60.0], [0.0, 12.0], i, free);
+        let cands = [home, over, left(2), left(3), pile(4), pile(5), pile(6), pile(7)];
+        let p = place_labels_with_previews(cands, Vec::new(), Vec::new(), 400.0, 300.0, false, false);
+        let shown: Vec<u64> = p.keys.iter().map(|(k, _)| k.1).collect();
+        assert!((4..8).all(|i| shown.contains(&i)), "the pass is taken: {shown:?}");
+        let home = p.labels.iter().find(|l| l.text == "Home").expect("back in its place");
+        assert_eq!((home.x, home.y), (200.0, 150.0));
+        let name = label_extent(home).unwrap();
+        for l in p.labels.iter().filter(|l| l.text != "Home") {
+            let Some([x0, y0, x1, y1]) = l.collide.callout else { continue };
+            let line = [l.x + x0, l.y + y0, l.x + x1, l.y + y1];
+            assert!(!repel::runs_through(&line, &name), "{}'s line {line:?} through {name:?}", l.text);
+        }
+    }
+
+    /// Crowds of points scattered by a fixed rule: no line is drawn through the name of another,
+    /// moved or not, nor any name over another, and the same crowd always gives the same labels.
+    #[test]
+    fn repel_draws_no_line_through_a_name() {
+        for (n, spread) in [(40u64, 260.0f32), (90, 420.0), (150, 600.0)] {
+            let mut x = n;
+            let mut next = || {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (x >> 33) as f32 / (1u64 << 31) as f32
+            };
+            let points: Vec<_> = (0..n).map(|_| (200.0 + next() * spread, 200.0 + next() * spread, (next() * 18.0) as usize + 5)).collect();
+            let place = || {
+                let cands = points.iter().zip(0u64..).map(|(&(x, y, len), i)| {
+                    let mut l = label(&"n".repeat(len), x, None, 0.0);
+                    l.y = y - 12.0;
+                    l.collide.callout_anchor = Some([0.0, 12.0]);
+                    // (One in five of a class that doesn't repel, the first of them moved by hand.)
+                    let repel = (i % 5 > 0).then(rustgis_map::LabelRepel::default);
+                    l.collide.pinned = i == 0;
+                    // (One in three keeps the others well clear of it, which its line needn't.)
+                    l.collide.text_padding = if i % 3 == 0 { 10.0 } else { 2.0 };
+                    Candidate { repel, marks_point: true, ..(l, -(i as f64), (1, i, 0, 0)).into() }
+                });
+                // (And a text of the map's graphics, in the middle of them.)
+                let graphic = PlacedLabel { y: 200.0 + spread / 2.0, ..label("Graphic", 200.0 + spread / 2.0, None, 0.0) };
+                place_labels_with_previews(cands, vec![graphic], Vec::new(), 1000.0, 1000.0, false, false).labels
+            };
+            let labels = place();
+            assert!(labels.iter().any(|l| l.text == "Graphic") && labels.iter().any(|l| l.collide.pinned), "{n}");
+            let boxes: Vec<_> = labels.iter().map(|l| label_extent(l).unwrap()).collect();
+            let mut lines = 0;
+            for (i, l) in labels.iter().enumerate() {
+                for (j, b) in boxes.iter().enumerate().filter(|(j, _)| *j != i) {
+                    let a = &boxes[i];
+                    assert!(!(a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]), "{n}: {i} over {j}");
+                    let line = l.collide.callout.map(|[x0, y0, x1, y1]| [l.x + x0, l.y + y0, l.x + x1, l.y + y1]);
+                    assert!(!line.is_some_and(|line| repel::runs_through(&line, b)), "{n}: {i}'s line through {j}");
+                }
+                lines += usize::from(l.collide.callout.is_some());
+            }
+            assert!(lines > 0, "{n}: some moved away, with their lines");
+            let places = |l: &[PlacedLabel]| l.iter().map(|l| (l.x.to_bits(), l.y.to_bits(), l.collide.callout)).collect::<Vec<_>>();
+            assert_eq!(places(&labels), places(&place()), "{n}: the same every time");
+        }
     }
 
     /// Repel keeps every label the placement showed and shows more of the rest, each it still
@@ -15697,27 +15933,32 @@ mod tests {
     /// with a crowd: it keeps clear of other points only (#4528).
     #[test]
     fn repel_leaves_a_label_set_on_its_point_there() {
-        let cand = |text: &str, x: f32, y: f32, anchor: [f32; 2], i: u64, repel: bool| {
-            let mut l = label(text, x, None, 0.0);
-            l.y = y;
-            l.collide.callout_anchor = Some(anchor);
-            let repel = repel.then(rustgis_map::LabelRepel::default);
-            Candidate { repel, marks_point: true, ..(l, -(i as f64), (1, i, 0, 0)).into() }
-        };
-        // On its point, first placed; two more piled just beside it, one left out one at a time.
-        let cands = |repel| {
-            [
-                cand("Centred", 100.0, 100.0, [15.0, 4.0], 0, repel),
-                cand("Piled", 165.0, 100.0, [0.0, 30.0], 1, repel),
-                cand("Piled", 165.0, 100.0, [0.0, 30.0], 2, repel),
-            ]
-        };
-        let usual = place_labels_with_previews(cands(false), Vec::new(), Vec::new(), 400.0, 300.0, false, false);
-        assert_eq!(usual.labels.len(), 2, "one of the pile left out");
-        let moved = place_labels_with_previews(cands(true), Vec::new(), Vec::new(), 400.0, 300.0, false, false);
-        assert_eq!(moved.labels.len(), 3);
-        let centred = moved.labels.iter().find(|l| l.text == "Centred").unwrap();
-        assert_eq!((centred.x, centred.y), (100.0, 100.0), "not pushed off its point");
+        // (At several sizes: how wide a name is depends on the fonts here.)
+        for size in [10.0, 11.0, 12.0, 13.0, 14.0, 15.0] {
+            let cand = |text: &str, x: f32, anchor: [f32; 2], i: u64, repel: Option<rustgis_map::LabelRepel>| {
+                let mut l = label(text, x, None, 0.0);
+                (l.y, l.size) = (100.0, size);
+                l.collide.callout_anchor = Some(anchor);
+                Candidate { repel, marks_point: true, ..(l, -(i as f64), (1, i, 0, 0)).into() }
+            };
+            // On its point, first placed; two more piled beside it, clear of it, one left out one at a
+            // time. They part up and down, each towards its own feature, so neither pushes it.
+            let cands = |repel: Option<rustgis_map::LabelRepel>| {
+                let y = repel.map(|r| rustgis_map::LabelRepel { direction: rustgis_map::RepelDirection::Y, ..r });
+                [
+                    cand("Centred", 100.0, [15.0, 4.0], 0, repel),
+                    cand("Piled", 180.0, [0.0, -40.0], 1, y),
+                    cand("Piled", 180.0, [0.0, 40.0], 2, y),
+                ]
+            };
+            let usual = place_labels_with_previews(cands(None), Vec::new(), Vec::new(), 400.0, 300.0, false, false);
+            assert_eq!(usual.labels.len(), 2, "{size}: one of the pile left out");
+            let repel = Some(rustgis_map::LabelRepel::default());
+            let moved = place_labels_with_previews(cands(repel), Vec::new(), Vec::new(), 400.0, 300.0, false, false);
+            assert_eq!(moved.labels.len(), 3, "{size}");
+            let centred = moved.labels.iter().find(|l| l.text == "Centred").unwrap();
+            assert_eq!((centred.x, centred.y), (100.0, 100.0), "{size}: not pushed off its point");
+        }
     }
 
     /// A label the placement made smaller or put on two lines to fit stays as it was placed: repel

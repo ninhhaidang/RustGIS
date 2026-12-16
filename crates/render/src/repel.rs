@@ -3,9 +3,11 @@
 //! Each label starts where its class puts it and is moved in steps: one that overlaps another
 //! label, a point or an obstacle is pushed off it, as far as they overlap (a pair of labels share
 //! the push, the heavier moving less); one that overlaps nothing is pulled back towards where it
-//! started. A last few steps without the pull clear what overlaps still. Nothing is drawn at
-//! random and nothing depends on the time taken: the steps are counted, the labels taken in a
-//! fixed order, so the same labels in the same view always end in the same places.
+//! started. The line back to a label's feature takes room too: where it crosses another label's
+//! text, the two are pushed apart, and two labels whose lines cross swap sides. A last few steps
+//! without the pull clear what overlaps still. Nothing is drawn at random and nothing depends on
+//! the time taken: the steps are counted, the labels taken in a fixed order, so the same labels in
+//! the same view always end in the same places.
 
 use rustgis_map::symbology::{LabelRepel, RepelDirection};
 
@@ -19,8 +21,29 @@ pub(crate) struct Mover {
     /// Its own point's box, which it never covers (other points are the caller's, kept off with
     /// the class's point padding).
     pub(crate) own: Option<[f32; 4]>,
+    /// Its text's box where it starts as its line ends at it and as other labels' lines keep off
+    /// it, without its class's clearance.
+    pub(crate) edges: [f32; 4],
+    /// Where its line starts: its feature.
+    pub(crate) feature: [f32; 2],
+    /// The longest line not drawn (points).
+    pub(crate) short: f32,
     pub(crate) repel: LabelRepel,
 }
+
+impl Mover {
+    /// Its line once moved by `by`, from its feature to its text's nearest edge, where one is
+    /// drawn: not for a label where it starts, nor one no longer than [`short`](Self::short).
+    pub(crate) fn line(&self, by: [f32; 2]) -> Option<Line> {
+        if by == [0.0; 2] {
+            return None;
+        }
+        crate::callout_line(&[moved(&self.edges, by)], self.feature).filter(|l| (l[2] - l[0]).hypot(l[3] - l[1]) > self.short)
+    }
+}
+
+/// A line from a label's feature (x, y) to its text's edge (x, y).
+pub(crate) type Line = [f32; 4];
 
 /// What a mover keeps off besides the others moved: the caller's labels already placed, its
 /// obstacles and the points other than the mover's own. Given a mover (by its place in the list),
@@ -28,6 +51,10 @@ pub(crate) struct Mover {
 /// that box meets to the list, and says how many boxes it looked at to find them (more than the
 /// most when it stopped short, the boxes it adds then not all there are).
 pub(crate) type Fixed<'a> = dyn Fn(usize, &[f32; 4], f32, u64, &mut Vec<[f32; 4]>) -> u64 + 'a;
+
+/// The text of the labels already placed that a box meets, for the lines to keep off, told as
+/// [`Fixed`] tells its boxes.
+pub(crate) type Texts<'a> = dyn Fn(&[f32; 4], u64, &mut Vec<[f32; 4]>) -> u64 + 'a;
 
 /// How much of a step's velocity carries over to the next.
 const DECAY: f32 = 0.7;
@@ -51,6 +78,16 @@ const STOP_EVERY: u32 = 32;
 /// What a label may still overlap at the end and be kept (points): the room the steps leave
 /// round the boxes, so a label resting against another isn't left out.
 const TOLERANCE: f32 = 0.5;
+/// How far into another text's box a line may still reach at the end (points): that box has the
+/// room every label keeps round its letters, so the line is clear of them.
+const LINE_TOLERANCE: f32 = 1.0;
+/// How many steps go between looks for labels whose lines cross, to swap their sides.
+const SWAP_EVERY: u32 = 10;
+/// The least two labels must come nearer their features by, together, for the two to swap sides
+/// (points), so a swap is never taken back by the next.
+const SWAP_GAIN: f32 = 1.0;
+/// How many times as many swaps as labels the steps make at the most, all together.
+const SWAPS_EACH: usize = 4;
 
 /// The side of the cells the pass looks for overlapping labels in (points), unless a view too
 /// large for [`MOST_CELLS`] a side asks for larger.
@@ -111,6 +148,33 @@ impl Cells {
     }
 }
 
+impl Cells {
+    /// The cells a line passes through, row by row (the parts past the view in the cells at its
+    /// edge, as labels past it are): at most a row and a column more than the view has, together.
+    fn along(&self, line: &Line, out: &mut Vec<usize>) {
+        out.clear();
+        let (y0, y1) = (line[1].min(line[3]), line[1].max(line[3]));
+        let (first, last) = (self.at(y0, self.rows), self.at(y1, self.rows));
+        // Where the line is at a height.
+        let x_at = |y: f32| {
+            let t = if y1 - y0 < 1e-6 { 0.0 } else { ((y - line[1]) / (line[3] - line[1])).clamp(0.0, 1.0) };
+            line[0] + (line[2] - line[0]) * t
+        };
+        for row in first..=last {
+            let (a, b) = if first == last {
+                (line[0], line[2])
+            } else {
+                let from = if row == first { y0 } else { row as f32 * self.side };
+                let to = if row == last { y1 } else { (row + 1) as f32 * self.side };
+                (x_at(from), x_at(to))
+            };
+            for col in self.at(a.min(b), self.cols)..=self.at(a.max(b), self.cols) {
+                out.push(row * self.cols + col);
+            }
+        }
+    }
+}
+
 pub(crate) fn grown(b: &[f32; 4], by: f32) -> [f32; 4] {
     [b[0] - by, b[1] - by, b[2] + by, b[3] + by]
 }
@@ -149,6 +213,156 @@ fn push(a: &[f32; 4], b: &[f32; 4], direction: RepelDirection, after: bool) -> [
     }
 }
 
+/// Whether a line passes through a box (one that only touches its edge doesn't).
+fn crosses(line: &Line, b: &[f32; 4]) -> bool {
+    let d = [line[2] - line[0], line[3] - line[1]];
+    let (mut from, mut to) = (0.0f32, 1.0f32);
+    for k in 0..2 {
+        if d[k].abs() < 1e-6 {
+            if line[k] <= b[k] || line[k] >= b[k + 2] {
+                return false;
+            }
+            continue;
+        }
+        let (a, z) = ((b[k] - line[k]) / d[k], (b[k + 2] - line[k]) / d[k]);
+        from = from.max(a.min(z));
+        to = to.min(a.max(z));
+    }
+    from < to
+}
+
+/// Whether a line is drawn through a text it could keep off, past the room round its letters
+/// ([`LINE_TOLERANCE`]): a text over its own feature, where it starts, it always passes under.
+pub(crate) fn runs_through(line: &Line, text: &[f32; 4]) -> bool {
+    let letters = grown(text, -LINE_TOLERANCE);
+    !holds(&letters, line[0], line[1]) && crosses(line, &letters)
+}
+
+/// Whether the steps push a line off a text: one it runs through, or through whose room it passes
+/// (but for a line that starts in it).
+fn pushes_line(line: &Line, text: &[f32; 4]) -> bool {
+    runs_through(line, text) || (!holds(text, line[0], line[1]) && crosses(line, text))
+}
+
+fn holds(b: &[f32; 4], x: f32, y: f32) -> bool {
+    b[0] < x && x < b[2] && b[1] < y && y < b[3]
+}
+
+/// Whether two lines cross (not ones that only touch, as two from the same feature do).
+pub(crate) fn lines_cross(a: &Line, b: &Line) -> bool {
+    let side = |l: &Line, x: f32, y: f32| (l[2] - l[0]) * (y - l[1]) - (l[3] - l[1]) * (x - l[0]);
+    side(a, b[0], b[1]) * side(a, b[2], b[3]) < 0.0 && side(b, a[0], a[1]) * side(b, a[2], a[3]) < 0.0
+}
+
+/// The step that moves a text's box off a line through it: square to the line, the way its
+/// centre lies (`after`: which way when the line passes through its centre), as far as it takes
+/// to clear it; along the one axis `direction` allows, if it allows one (none where the line runs
+/// along that axis).
+fn push_off_line(b: &[f32; 4], line: &Line, direction: RepelDirection, after: bool) -> [f32; 2] {
+    let (dx, dy) = (line[2] - line[0], line[3] - line[1]);
+    let len = dx.hypot(dy);
+    if len < 1e-3 || !len.is_finite() {
+        return [0.0; 2];
+    }
+    let (nx, ny) = (-dy / len, dx / len);
+    let (hw, hh) = ((b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0);
+    let off = (b[0] + hw - line[0]) * nx + (b[1] + hh - line[1]) * ny;
+    let depth = (hw * nx.abs() + hh * ny.abs() - off.abs()).max(0.0);
+    let side = if off > 0.0 || (off == 0.0 && after) { depth } else { -depth };
+    match direction {
+        RepelDirection::X if nx.abs() > 0.1 => [side / nx, 0.0],
+        RepelDirection::Y if ny.abs() > 0.1 => [0.0, side / ny],
+        RepelDirection::X | RepelDirection::Y => [0.0; 2],
+        RepelDirection::Both => [side * nx, side * ny],
+    }
+}
+
+/// The box a line's ends are corners of.
+fn extent(l: &Line) -> [f32; 4] {
+    [l[0].min(l[2]), l[1].min(l[3]), l[0].max(l[2]), l[1].max(l[3])]
+}
+
+/// The swaps of labels whose lines cross: how many are left, and the cells the lines are met in.
+struct Swaps {
+    left: usize,
+    cells: Cells,
+}
+
+impl Swaps {
+    /// Swaps the places of each two of `active` whose lines cross, where that brings them nearer
+    /// their features, together (as it does but along one axis): the first such pair of each label,
+    /// in order. Whether any were.
+    fn swap(
+        &mut self,
+        movers: &[Mover],
+        active: &[usize],
+        lines: &[Option<Line>],
+        step: u32,
+        at: &mut [[f32; 2]],
+        pairs_left: &mut u64,
+    ) -> bool {
+        for c in self.cells.touched.drain(..) {
+            if let Some(cell) = self.cells.cells.get_mut(c) {
+                cell.clear();
+            }
+        }
+        // (Made together at the end, or none where the bound on the work comes first.)
+        let mut trades = Vec::new();
+        let mut done = vec![false; movers.len()];
+        let mut path = Vec::new();
+        // A label near the end of its own class's steps stays: it could no longer clear what it
+        // would overlap in its new place.
+        let late = |k: usize| step.saturating_add(SETTLE / 2) >= movers[k].repel.max_iterations;
+        for &i in active {
+            let Some(a) = &lines[i] else { continue };
+            if late(i) {
+                continue;
+            }
+            self.cells.along(a, &mut path);
+            for &c in &path {
+                let Some(cell) = self.cells.cells.get_mut(c) else { continue };
+                *pairs_left = pairs_left.saturating_sub(1 + cell.len() as u64);
+                if *pairs_left == 0 {
+                    return false;
+                }
+                for &j in cell.iter() {
+                    if self.left == 0 || done[i] || done[j] || !lines[j].as_ref().is_some_and(|b| lines_cross(a, b)) {
+                        continue;
+                    }
+                    let centre = |k: usize| {
+                        let b = moved(&movers[k].text, at[k]);
+                        [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]
+                    };
+                    let (ci, cj) = (centre(i), centre(j));
+                    let far = |k: usize, [x, y]: [f32; 2]| (x - movers[k].feature[0]).hypot(y - movers[k].feature[1]);
+                    let to = |k: usize, [dx, dy]: [f32; 2]| match movers[k].repel.direction {
+                        RepelDirection::X => [at[k][0] + dx, at[k][1]],
+                        RepelDirection::Y => [at[k][0], at[k][1] + dy],
+                        RepelDirection::Both => [at[k][0] + dx, at[k][1] + dy],
+                    };
+                    let (ni, nj) = (to(i, [cj[0] - ci[0], cj[1] - ci[1]]), to(j, [ci[0] - cj[0], ci[1] - cj[1]]));
+                    // (Where each ends: the other's place, or as near it as its axis allows.)
+                    let end = |k: usize, c: [f32; 2], n: [f32; 2]| [c[0] + n[0] - at[k][0], c[1] + n[1] - at[k][1]];
+                    let then = far(i, end(i, ci, ni)) + far(j, end(j, cj, nj));
+                    if then + SWAP_GAIN < far(i, ci) + far(j, cj) {
+                        trades.extend([(i, ni), (j, nj)]);
+                        (done[i], done[j]) = (true, true);
+                        self.left -= 1;
+                    }
+                }
+                if cell.is_empty() {
+                    self.cells.touched.push(c);
+                }
+                cell.push(i);
+            }
+        }
+        for &(k, by) in &trades {
+            at[k] = by;
+        }
+        !trades.is_empty()
+    }
+}
+
 /// How the steps of [`repel`] ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
@@ -167,10 +381,11 @@ pub(crate) enum Ended {
 /// Moves `movers` apart in a `w` × `h` view, keeping off what `fixed` says. Each one's offset from
 /// where it started, in their order, or none for one left out: crowded by more than its
 /// `max_overlaps` others where it started, or still overlapping another (one before it in the
-/// list wins), something fixed or its own point once the steps are done; none at all in a frame
-/// asked to stop or where a look before or after the steps couldn't finish. With it, how the
-/// steps ended.
-pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, w: f32, h: f32) -> (Vec<Option<[f32; 2]>>, Ended) {
+/// list wins), something fixed or its own point, or with its line through the text of another (one
+/// of `texts`, or one before it) or that one's through its own, once the steps are done; none at
+/// all in a frame asked to stop or where a look before or after the steps couldn't finish. With
+/// it, how the steps ended.
+pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f32, h: f32) -> (Vec<Option<[f32; 2]>>, Ended) {
     let n = movers.len();
     let padded: Vec<[f32; 4]> = movers.iter().map(|m| grown(&m.text, m.repel.box_padding / 2.0)).collect();
     let mut hits = Vec::new();
@@ -199,6 +414,13 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, w: f32, h: f32) -> (Vec
     let mut cells = Cells::new(w, h);
     let mut boxes = padded.clone();
     let mut over = vec![false; n];
+    // The room each takes as it starts, as it collides and as lines keep off it.
+    let rooms: Vec<[f32; 4]> = movers.iter().zip(&padded).map(|(m, b)| crate::boxes_extent(&[*b, m.edges]).unwrap_or(*b)).collect();
+    let mut reach = rooms.clone();
+    let mut lines: Vec<Option<Line>> = vec![None; n];
+    let (mut path, mut met) = (Vec::new(), vec![usize::MAX; n]);
+    let mut swaps = Swaps { left: SWAPS_EACH * n, cells: Cells::new(w, h) };
+    let mut swapped = false;
     // Where the steps without the pull start: the last [`SETTLE`] of the counted ones, or as soon
     // as the labels stop moving while some still overlap (pushed and pulled as hard, they would
     // stay so), or [`STALL`] steps go by without fewer of them overlapping than ever before.
@@ -216,13 +438,15 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, w: f32, h: f32) -> (Vec
         let settling = step >= settle_from;
         for &i in &active {
             boxes[i] = moved(&padded[i], at[i]);
+            reach[i] = moved(&rooms[i], at[i]);
+            lines[i] = movers[i].line(at[i]);
             forces[i] = [0.0; 2];
             over[i] = false;
         }
         // The pairs that overlap, met in the cells they share (in a fixed order: the cells as
         // first filled, then the labels' places in the list), each once: in the cell where they
         // start to overlap.
-        cells.fill(&active, &boxes);
+        cells.fill(&active, &reach);
         'pairs: for c in &cells.touched {
             let Some(cell) = cells.cells.get(*c) else { continue };
             for (k, &i) in cell.iter().enumerate() {
@@ -244,6 +468,44 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, w: f32, h: f32) -> (Vec
                     forces[j] = [forces[j][0] + pj[0] * wi / (wi + wj), forces[j][1] + pj[1] * wi / (wi + wj)];
                     (over[i], over[j]) = (true, true);
                 }
+            }
+        }
+        // Each line and the texts it passes through, met in the cells it crosses: the two labels
+        // pushed apart, or the line's alone off a text already placed.
+        met.fill(usize::MAX);
+        for &i in &active {
+            let Some(line) = &lines[i] else { continue };
+            cells.along(line, &mut path);
+            let wi = f32::from(movers[i].weight) + 1.0;
+            for &c in &path {
+                pairs_left = pairs_left.saturating_sub(1);
+                for &j in cells.cells.get(c).into_iter().flatten() {
+                    if pairs_left == 0 {
+                        break;
+                    }
+                    pairs_left -= 1;
+                    if j == i || met[j] == i {
+                        continue;
+                    }
+                    met[j] = i;
+                    let text = moved(&movers[j].edges, at[j]);
+                    if !pushes_line(line, &text) {
+                        continue;
+                    }
+                    let wj = f32::from(movers[j].weight) + 1.0;
+                    let pj = push_off_line(&text, line, movers[j].repel.direction, j > i);
+                    let pi = push_off_line(&text, line, movers[i].repel.direction, j > i);
+                    forces[j] = [forces[j][0] + pj[0] * wi / (wi + wj), forces[j][1] + pj[1] * wi / (wi + wj)];
+                    forces[i] = [forces[i][0] - pi[0] * wj / (wi + wj), forces[i][1] - pi[1] * wj / (wi + wj)];
+                    (over[i], over[j]) = (true, true);
+                }
+            }
+            hits.clear();
+            pairs_left = pairs_left.saturating_sub(texts(&extent(line), pairs_left, &mut hits));
+            for o in hits.iter().filter(|o| pushes_line(line, o)) {
+                let p = push_off_line(o, line, movers[i].repel.direction, true);
+                forces[i] = [forces[i][0] - p[0], forces[i][1] - p[1]];
+                over[i] = true;
             }
         }
         let mut crowded = 0usize;
@@ -293,8 +555,19 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, w: f32, h: f32) -> (Vec
             }
             forces[i] = f;
         }
-        let still = velocity.iter().all(|v| v[0].abs() + v[1].abs() < 0.01);
-        if (crowded == 0 && (settling || still)) || pairs_left == 0 {
+        let still = !swapped && velocity.iter().all(|v| v[0].abs() + v[1].abs() < 0.01);
+        let done = crowded == 0 && (settling || still);
+        // Labels whose lines cross swap sides, and clear what they then overlap (the steps without
+        // the pull started over).
+        swapped = (done || (step > 0 && step % SWAP_EVERY == 0)) && swaps.swap(movers, &active, &lines, step, &mut at, &mut pairs_left);
+        if swapped {
+            velocity.fill([0.0; 2]);
+            if settling {
+                settle_from = step + 1;
+            }
+            continue;
+        }
+        if done || pairs_left == 0 {
             break;
         }
         if crowded < fewest {
@@ -333,6 +606,7 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, w: f32, h: f32) -> (Vec
     // leave it). (Its looks have a bound of their own, as many as the steps': one past it keeps
     // none moved, as a check not finished can't say one is clear.)
     let mut kept: Vec<[f32; 4]> = Vec::new();
+    let (mut kept_texts, mut kept_lines): (Vec<[f32; 4]>, Vec<Line>) = (Vec::new(), Vec::new());
     let mut looks_left = MOST_PAIRS;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -356,7 +630,25 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, w: f32, h: f32) -> (Vec
             out.push(None);
             continue;
         }
+        let edges = moved(&m.edges, at[i]);
+        let line = m.line(at[i]);
+        let mut through = kept_lines.iter().any(|l| runs_through(l, &edges));
+        if let Some(line) = &line {
+            hits.clear();
+            let looked = texts(&extent(line), looks_left, &mut hits);
+            if looked > looks_left {
+                return (vec![None; n], Ended::Bound(dropped.iter().map(|d| !d).collect()));
+            }
+            looks_left -= looked;
+            through |= hits.iter().any(|o| runs_through(line, o)) || kept_texts.iter().any(|t| runs_through(line, t));
+        }
+        if through {
+            out.push(None);
+            continue;
+        }
         kept.push(b);
+        kept_texts.push(edges);
+        kept_lines.extend(line);
         out.push(Some(at[i]));
     }
     // (The steps stop as soon as their bound is spent, the step under way left unapplied.)
@@ -369,7 +661,14 @@ mod tests {
     use super::*;
 
     fn mover(text: [f32; 4]) -> Mover {
-        Mover { text, weight: 5, own: None, repel: LabelRepel::default() }
+        // (Its feature in its middle: no line back to it until it ends some way off.)
+        let feature = [(text[0] + text[2]) / 2.0, (text[1] + text[3]) / 2.0];
+        Mover { text, weight: 5, own: None, edges: text, feature, short: 4.0, repel: LabelRepel::default() }
+    }
+
+    /// [`super::repel`] with no text already placed for the lines to keep off.
+    fn repel(movers: &[Mover], fixed: &Fixed<'_>, w: f32, h: f32) -> (Vec<Option<[f32; 2]>>, Ended) {
+        super::repel(movers, fixed, &|_, _, _| 0, w, h)
     }
 
     fn none(_: usize, _: &[f32; 4], _: f32, _: u64, _: &mut Vec<[f32; 4]>) -> u64 {
@@ -574,6 +873,189 @@ mod tests {
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let _stop = crate::cancel::install(flag);
         assert_eq!(repel(&movers, &none, 400.0, 300.0).0, [None, None]);
+    }
+
+    /// Where a label's text starts and the feature its line goes back to, its line drawn however
+    /// short.
+    fn lined(text: [f32; 4], feature: [f32; 2]) -> Mover {
+        Mover { feature, short: 0.0, ..mover(text) }
+    }
+
+    /// A line passes through a box it enters, not one it only touches or ends before.
+    #[test]
+    fn a_line_passes_through_the_boxes_it_enters() {
+        let b = [10.0, 10.0, 30.0, 20.0];
+        assert!(crosses(&[0.0, 15.0, 40.0, 15.0], &b) && crosses(&[20.0, 0.0, 20.0, 40.0], &b));
+        assert!(crosses(&[0.0, 0.0, 40.0, 30.0], &b) && crosses(&[0.0, 15.0, 12.0, 15.0], &b));
+        assert!(!crosses(&[0.0, 10.0, 40.0, 10.0], &b) && !crosses(&[0.0, 15.0, 9.0, 15.0], &b));
+        assert!(!crosses(&[0.0, 25.0, 40.0, 18.0 + 4.0], &b));
+        // A text over the line's own feature isn't one it could keep off.
+        assert!(runs_through(&[0.0, 15.0, 40.0, 15.0], &b) && !runs_through(&[20.0, 15.0, 60.0, 15.0], &b));
+        // Through its room alone, 1 point deep: pushed, but not through the letters.
+        assert!(pushes_line(&[0.0, 10.5, 40.0, 10.5], &b) && !runs_through(&[0.0, 10.5, 40.0, 10.5], &b));
+    }
+
+    #[test]
+    fn lines_that_only_touch_dont_cross() {
+        let a = [0.0, 0.0, 10.0, 10.0];
+        assert!(lines_cross(&a, &[0.0, 10.0, 10.0, 0.0]));
+        assert!(!lines_cross(&a, &[0.0, 0.0, 10.0, 0.0]), "from the same feature");
+        assert!(!lines_cross(&a, &[20.0, 0.0, 30.0, 10.0]));
+    }
+
+    /// A text is pushed off a line square to it, just far enough to clear it; held to one axis,
+    /// along that axis, or not at all where the line runs along it.
+    #[test]
+    fn a_text_is_pushed_off_a_line() {
+        let (b, line) = ([10.0, 10.0, 30.0, 20.0], [0.0, 13.0, 40.0, 13.0]);
+        let [dx, dy] = push_off_line(&b, &line, RepelDirection::Both, false);
+        assert!(dx.abs() < 1e-4 && (dy - 3.0).abs() < 1e-4, "{dx} {dy}");
+        assert!(!crosses(&line, &moved(&b, [dx, dy])));
+        assert_eq!(push_off_line(&b, &line, RepelDirection::X, false), [0.0; 2]);
+        let slant = [0.0, 0.0, 40.0, 30.0];
+        for direction in [RepelDirection::X, RepelDirection::Y, RepelDirection::Both] {
+            let [dx, dy] = push_off_line(&b, &slant, direction, false);
+            assert!(!crosses(&slant, &grown(&moved(&b, [dx, dy]), -1e-3)), "{direction:?}: {dx} {dy}");
+        }
+    }
+
+    /// A line's cells are those it passes through, a few for a long one, each told once, and the
+    /// ones at the view's edge for what is past it.
+    #[test]
+    fn a_line_is_met_in_the_cells_it_passes() {
+        let cells = Cells::new(640.0, 320.0);
+        let mut out = Vec::new();
+        for line in [[10.0, 10.0, 600.0, 300.0], [600.0, 10.0, 10.0, 300.0], [40.0, 300.0, 40.0, 5.0], [5.0, 50.0, 630.0, 50.0]] {
+            cells.along(&line, &mut out);
+            for k in 0..=1000 {
+                let t = k as f32 / 1000.0;
+                let (x, y) = (line[0] + (line[2] - line[0]) * t, line[1] + (line[3] - line[1]) * t);
+                assert!(out.contains(&cells.index(x, y)), "{line:?} at {t}");
+            }
+            let told: std::collections::HashSet<_> = out.iter().collect();
+            assert!(told.len() == out.len() && out.len() <= cells.cols + cells.rows, "{line:?}: {}", out.len());
+        }
+        cells.along(&[-1e6, -1e6, 1e6, 1e6], &mut out);
+        assert!(out.len() <= cells.cols + cells.rows && out.contains(&0) && out.contains(&(cells.cells.len() - 1)));
+    }
+
+    /// Two labels set across from their features, their lines crossing, end each on its own side,
+    /// the lines clear of each other and of the names.
+    #[test]
+    fn labels_whose_lines_cross_swap_sides() {
+        // Held across by a wall between them, they don't slide past one another.
+        let wall = [98.0, 0.0, 102.0, 400.0];
+        let fixed = move |_: usize, b: &[f32; 4], _: f32, _: u64, out: &mut Vec<[f32; 4]>| {
+            if overlaps(b, &wall) {
+                out.push(wall);
+            }
+            1
+        };
+        let movers = [lined([92.0, 100.0, 132.0, 110.0], [70.0, 150.0]), lined([68.0, 100.0, 108.0, 110.0], [130.0, 150.0])];
+        let (out, ended) = repel(&movers, &fixed, 400.0, 300.0);
+        assert_eq!(ended, Ended::Ran);
+        let [Some(a), Some(b)] = out[..] else { panic!("{out:?}") };
+        let (la, lb) = (movers[0].line(a).unwrap(), movers[1].line(b).unwrap());
+        assert!(!lines_cross(&la, &lb), "{la:?} {lb:?}");
+        assert!(moved(&movers[0].text, a)[2] <= 98.5 && moved(&movers[1].text, b)[0] >= 101.5, "{a:?} {b:?}");
+    }
+
+    /// Swapped, the two come nearer their features by at least a point, so swaps end: none is
+    /// made that doesn't, nor once their count is spent.
+    #[test]
+    fn a_swap_brings_labels_nearer_their_features() {
+        let movers = [lined([100.0, 0.0, 120.0, 10.0], [0.0, 100.0]), lined([0.0, 0.0, 20.0, 10.0], [110.0, 100.0])];
+        let at = [[0.1, 0.0], [0.1, 0.0]];
+        let lines: Vec<_> = movers.iter().zip(at).map(|(m, by)| m.line(by)).collect();
+        let run = |left: usize, movers: &[Mover], step: u32, mut work: u64| {
+            let mut at = at;
+            let mut swaps = Swaps { left, cells: Cells::new(400.0, 300.0) };
+            (swaps.swap(movers, &[0, 1], &lines, step, &mut at, &mut work), at, work)
+        };
+        let swapped = |left: usize, movers: &[Mover]| {
+            let (did, at, _) = run(left, movers, 0, 1_000);
+            (did, at)
+        };
+        let (did, after) = swapped(1, &movers);
+        assert!(did && (after[0][0] + 99.9).abs() < 1e-3 && (after[1][0] - 100.1).abs() < 1e-3, "{after:?}");
+        assert_eq!(swapped(0, &movers), (false, at));
+        let held = movers.clone().map(|m| Mover { repel: LabelRepel { direction: RepelDirection::Y, ..m.repel }, ..m });
+        assert_eq!(swapped(1, &held), (false, at), "along y alone they come no nearer");
+        // None is made where the work runs out before the look is done, also once it was found.
+        for work in 0..40 {
+            let (did, after, left) = run(1, &movers, 0, work);
+            assert_eq!((did, after != at), (left > 0, left > 0), "{work}");
+        }
+        // Nor is one made with too few steps left, of either's class, to clear the new places.
+        let mut short = movers.clone();
+        short[1].repel.max_iterations = 40;
+        assert!(run(1, &short, 0, 1_000).0 && !run(1, &short, 39, 1_000).0 && run(1, &movers, 39, 1_000).0);
+        // Whichever of the two comes first in the list.
+        let mut short = movers.clone();
+        short[0].repel.max_iterations = 40;
+        assert!(run(1, &short, 0, 1_000).0 && !run(1, &short, 39, 1_000).0);
+    }
+
+    /// Three labels each set across from its feature, every two lines crossing, don't trade places
+    /// for ever: the steps end by themselves, the same way every time, the lines clear of each
+    /// other and of the names.
+    #[test]
+    fn three_labels_whose_lines_cross_come_to_rest() {
+        let (centre, r) = ([200.0f32, 150.0f32], 60.0f32);
+        let movers: Vec<Mover> = (0..3)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::TAU / 3.0 + 0.2;
+                let (dx, dy) = (r * a.cos(), r * a.sin());
+                // (A little off the centre, so the three lines don't meet at one point.)
+                let [x, y] = [centre[0] - dx + 6.0 * a.sin(), centre[1] - dy - 6.0 * a.cos()];
+                lined([x - 15.0, y - 5.0, x + 15.0, y + 5.0], [centre[0] + dx, centre[1] + dy])
+            })
+            .collect();
+        // (As they start: each a hair off its place, so its line is drawn.)
+        let first: Vec<Line> = movers.iter().map(|m| m.line([0.01, 0.0]).unwrap()).collect();
+        assert!((0..3).all(|k| lines_cross(&first[k], &first[(k + 1) % 3])), "{first:?}");
+        let run = || repel(&movers, &|_, _, _, _, _| 0, 400.0, 300.0);
+        let (out, ended) = run();
+        assert_eq!(ended, Ended::Ran);
+        let by: Vec<[f32; 2]> = out.iter().map(|by| by.expect("shown")).collect();
+        let lines: Vec<Option<Line>> = movers.iter().zip(&by).map(|(m, by)| m.line(*by)).collect();
+        for (i, a) in lines.iter().enumerate() {
+            let Some(a) = a else { continue };
+            for j in (0..3).filter(|&j| j != i) {
+                assert!(!lines[j].as_ref().is_some_and(|b| lines_cross(a, b)), "{i} and {j}: {lines:?}");
+                assert!(!runs_through(a, &moved(&movers[j].edges, by[j])), "{i} through {j}");
+            }
+        }
+        assert_eq!(run().0, out, "the same every time");
+    }
+
+    /// A label whose line would pass through a text already placed goes round it, or is left out
+    /// where it can't.
+    #[test]
+    fn a_line_keeps_off_a_text_already_placed() {
+        // Pushed left of its feature by a wall, a short text between the two.
+        let wall = [150.0, 0.0, 400.0, 300.0];
+        let fixed = move |_: usize, b: &[f32; 4], _: f32, _: u64, out: &mut Vec<[f32; 4]>| {
+            if overlaps(b, &wall) {
+                out.push(wall);
+            }
+            1
+        };
+        let text = [160.0, 100.0, 180.0, 112.0];
+        let texts = move |b: &[f32; 4], _: u64, out: &mut Vec<[f32; 4]>| {
+            if overlaps(b, &text) {
+                out.push(text);
+            }
+            1
+        };
+        let go = |direction| {
+            let m = lined([145.0, 100.0, 185.0, 112.0], [220.0, 106.0]);
+            let m = Mover { repel: LabelRepel { direction, ..m.repel }, ..m };
+            (super::repel(std::slice::from_ref(&m), &fixed, &texts, 400.0, 300.0).0[0], m)
+        };
+        let (Some(by), m) = go(RepelDirection::Both) else { panic!("goes round it") };
+        assert!(!runs_through(&m.line(by).unwrap(), &text), "{by:?}");
+        assert_eq!(go(RepelDirection::X).0, None, "held to its row, its line can't");
     }
 
     /// Labels piled on one spot with no most overlaps end: some kept, none over another, the same

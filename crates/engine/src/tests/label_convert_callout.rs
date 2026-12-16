@@ -95,22 +95,50 @@ fn without_callouts_the_annotation_has_no_line_fields() {
     assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("callout")));
 }
 
-/// A class that repels (#4528) without callouts draws lines the annotation has no setting to draw:
-/// they are dropped, and said.
+/// A class that repels (#4528) with callouts off keeps the lines it draws too: its annotation draws
+/// them from the same features, its callouts on at their shortest reach.
 #[test]
-fn the_lines_of_labels_moved_apart_are_said_to_be_dropped() {
+fn the_lines_of_labels_moved_apart_are_kept() {
     let mut s = world();
     let repel = json!({"layer": "Cities", "repel": {"maxOverlaps": null}, "clearance": 10, "otherPositions": false});
     s.run("labels.placement", &repel).unwrap();
     let before = lines(&s, "Cities");
-    assert!(!before.is_empty(), "the sample view leaves some city labels moved apart, with a line");
+    assert!(!firm(&before).is_empty(), "the sample view leaves some city labels moved apart, with a line");
     let mark = s.notice_mark();
     s.run("labels.convert", &json!({"layer": "Cities"})).unwrap();
-    assert!(lines(&s, "Cities Annotation").is_empty(), "the annotation draws none");
-    let said: Vec<_> =
-        s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedCalloutLine)).cloned().collect();
-    let expected = format!("Cities Annotation: {} line(s) to labels moved apart (repel) weren't kept", before.len());
-    assert!(said.len() == 1 && said[0].text.starts_with(&expected), "{expected}: {:?}", said.iter().map(|n| &n.text).collect::<Vec<_>>());
+    let said = s.notices_since(mark);
+    assert!(said.iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::DroppedCalloutLine)), "none dropped");
+    let layer = s.map().layer_by_name("Cities Annotation").unwrap();
+    let from = layer.dataset.field_index("FROM_X").unwrap();
+    let held = (0..layer.dataset.features.len()).filter(|row| !layer.dataset.value(*row, from).is_null()).count();
+    assert_eq!(held, before.len(), "a point is kept for each line the map draws, and for no other label");
+    let class = &layer.labels.default;
+    assert_eq!((class.repel, class.callout), (None, Some(5.0)));
+    assert_eq!(class.callout_from, Some(["FROM_X".to_owned(), "FROM_Y".to_owned()]));
+    let (kept, after) = (placed(&s, "Cities Annotation"), lines(&s, "Cities Annotation"));
+    let mut compared = 0;
+    for (text, [fx, fy, ..]) in firm(&before) {
+        // (The annotation's own labels crowd each other, so a font's widths can leave one out whole.)
+        if !kept.iter().any(|(t, _)| t == text) {
+            continue;
+        }
+        compared += 1;
+        let got = after.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text}: its annotation draws no line"));
+        assert!(near([got.1[0], got.1[1]], [*fx, *fy]), "{text}: the line starts at {:?}, not its feature {:?}", &got.1[..2], [fx, fy]);
+    }
+    assert!(compared > 0, "the annotation places some labels whose lines are checked");
+}
+
+/// A class that repels and draws no line (none of its labels moved) keeps its callouts off.
+#[test]
+fn a_class_that_repels_without_a_line_gets_no_callouts() {
+    let mut s = world();
+    s.run("labels.placement", &json!({"layer": "Cities", "repel": {"minSegment": 500}})).unwrap();
+    assert!(lines(&s, "Cities").is_empty(), "no line that long in the sample view");
+    s.run("labels.convert", &json!({"layer": "Cities"})).unwrap();
+    let layer = s.map().layer_by_name("Cities Annotation").unwrap();
+    assert!(layer.labels.default.callout.is_none() && layer.labels.default.callout_from.is_none());
+    assert!(layer.dataset.field_index("FROM_X").is_none());
 }
 
 /// The same class with callouts on keeps its lines, so nothing is said to be dropped.

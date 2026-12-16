@@ -1247,14 +1247,10 @@ fn paint_split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect,
                 repaint: None,
             },
         ));
-        for l in labels {
-            draw_label(&painter, l, pos2(rect.min.x + l.x, rect.min.y + l.y));
-        }
+        draw_labels(&painter, labels.iter().map(|l| (l, pos2(rect.min.x + l.x, rect.min.y + l.y))));
     } else if let Some((_, tex, labels)) = &app.map.split {
         painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        for l in labels {
-            draw_label(&painter, l, pos2(rect.min.x + l.x, rect.min.y + l.y));
-        }
+        draw_labels(&painter, labels.iter().map(|l| (l, pos2(rect.min.x + l.x, rect.min.y + l.y))));
     }
     painter.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(2.0, t.border_strong));
     let name = app.session.project.maps.get(other).map(|m| m.name.clone()).unwrap_or_default();
@@ -2052,13 +2048,14 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     // spreading apart or closing up as it zooms; on the globe each follows its place on the
     // Earth, and those turned behind the horizon drop out.
     let placed = app.map.label_camera;
+    let mut shown = Vec::with_capacity(app.map.labels.len());
     if globe_view && (placed.center != cam.center || placed.res != cam.res) {
         let g = Globe::new(&cam, w, h);
         let screen = |c: &Option<Coord>| c.and_then(|c| g.forward(c)).map(|(x, y)| rect.min + vec2(x as f32, y as f32));
         for (i, (l, c)) in app.map.labels.iter().zip(&app.map.label_lonlat).enumerate() {
             if let Some(at) = screen(c) {
                 let feature = app.map.callout_lonlat.get(i).and_then(screen);
-                draw_label(&painter, &callout_from(l, at, feature), at);
+                shown.push((callout_from(l, at, feature), at));
             }
         }
     } else if (tilt_draped || (app.map.gpu_frame.is_some() && !app.map.label_map.is_empty())) && placed != cam {
@@ -2080,7 +2077,11 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
                     l
                 });
                 let feature = app.map.callout_map.get(i).and_then(screen);
-                draw_label(&painter, &callout_from(moved.as_ref().unwrap_or(l), pos, feature), pos);
+                let label = match &moved {
+                    Some(l) => std::borrow::Cow::Owned(callout_from(l, pos, feature).into_owned()),
+                    None => callout_from(l, pos, feature),
+                };
+                shown.push((label, pos));
             }
         }
     } else {
@@ -2089,9 +2090,10 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
             let at = tex_rect.min + vec2(l.x, l.y) * s;
             // A callout's feature moves with the map, its text's end with the text.
             let feature = l.collide.callout.filter(|_| s != 1.0).map(|c| tex_rect.min + vec2(l.x + c[0], l.y + c[1]) * s);
-            draw_label(&painter, &callout_from(l, at, feature), at);
+            shown.push((callout_from(l, at, feature), at));
         }
     }
+    draw_labels(&painter, shown.iter().map(|(l, at)| (&**l, *at)));
 }
 
 /// What a drape of the map shows besides the view (see `DrapeKey`), and the tiles come so far (0
@@ -2531,11 +2533,22 @@ fn label_class_name(app: &RustGisApp, layer: u32, class: u32) -> Option<String> 
     app.session.map().layer(layer)?.labels.in_order().nth(class as usize).map(|c| c.name.clone())
 }
 
-/// Paints a label (on the map, or a moved one's preview), keeping callouts below text and curved
-/// glyph halos below ink.
+/// Paints labels, each at its place: every callout's line first, so none is drawn over another
+/// label's text (#4528).
+fn draw_labels<'a>(p: &egui::Painter, labels: impl Iterator<Item = (&'a PlacedLabel, Pos2)> + Clone) {
+    labels.clone().for_each(|(l, at)| draw_callout(p, l, at));
+    labels.for_each(|(l, at)| draw_label_text(p, l, at));
+}
+
+/// Paints a label (a moved one's preview), keeping its callout below its text.
 fn draw_label(p: &egui::Painter, l: &PlacedLabel, at: Pos2) {
-    // A callout's line, from its feature to the edge of the text, under the text (its halo
-    // under the line, so it shows over the map).
+    draw_callout(p, l, at);
+    draw_label_text(p, l, at);
+}
+
+/// Paints a label's callout's line, from its feature to the edge of the text (its halo under the
+/// line, so it shows over the map).
+fn draw_callout(p: &egui::Painter, l: &PlacedLabel, at: Pos2) {
     if let Some([x0, y0, x1, y1]) = l.collide.callout {
         let ends = [at + vec2(x0, y0), at + vec2(x1, y1)];
         let width = rustgis_engine::render::CALLOUT_WIDTH;
@@ -2544,6 +2557,10 @@ fn draw_label(p: &egui::Painter, l: &PlacedLabel, at: Pos2) {
         }
         p.line_segment(ends, Stroke::new(width, crate::theme::c32(l.color)));
     }
+}
+
+/// Paints a label but for its callout's line, curved glyph halos below ink.
+fn draw_label_text(p: &egui::Painter, l: &PlacedLabel, at: Pos2) {
     // Curved along a line: each character turned into its place, every character's halo first,
     // so none covers the letter before it.
     if !l.glyphs.is_empty() {
@@ -6505,6 +6522,24 @@ mod halo_tests {
                 assert!((ui_shift - expected).length() < 1e-3, "curved={curved}, angle={angle}: {ui_shift:?}");
             }
         }
+    }
+
+    /// On screen too, every callout's line is painted before any label's text (#4528).
+    #[test]
+    fn callout_lines_are_painted_under_every_label() {
+        let mut lined = label(None);
+        lined.collide.callout = Some([-20.0, 0.0, -5.0, 0.0]);
+        let labels = [lined.clone(), lined];
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, &[], None);
+        let at = [pos2(50.0, 50.0), pos2(100.0, 50.0)];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| draw_labels(ui.painter(), labels.iter().zip(at)));
+        output.textures_delta.clear();
+        let is_line = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { .. });
+        let last_line = output.shapes.iter().rposition(|s| is_line(&s.shape)).expect("lines");
+        let first_text = output.shapes.iter().position(|s| matches!(s.shape, egui::Shape::Text(_))).expect("texts");
+        assert_eq!(output.shapes.iter().filter(|s| is_line(&s.shape)).count(), 4, "two lines, each over its halo");
+        assert!(last_line < first_text, "{last_line} then {first_text}");
     }
 
     #[test]
