@@ -186,6 +186,7 @@ pub(crate) fn draw(pm: &mut Pixmap, n: &Native, t: &TileLayer, view: &View, flat
     if let Some(l) = n.area {
         area = [area[0].max(l[0]), area[1].max(l[1]), area[2].min(l[2]), area[3].min(l[3])];
         if !(area[0] < area[2] && area[1] < area[3]) {
+            rustgis_tiles::status::record_ready(&crate::tiles::spec(t));
             return Found::default();
         }
     }
@@ -637,6 +638,36 @@ mod tests {
             Some(expected.as_str()),
             "all off-screen corner tiles Ready must still keep on-screen fetchError"
         );
+        rustgis_tiles::cache::forget(&layer.url);
+    }
+
+    #[test]
+    fn draw_outside_coverage_clears_stale_fetch_error() {
+        use rustgis_map::projection::Projector;
+        use rustgis_map::{Camera, TileKind};
+
+        let m =
+            Matrix { id: "m0".into(), left: 2_420_000.0, top: 1_350_000.0, cell: 1.0, tile_w: 256, tile_h: 256, cols: 5000, rows: 5000 };
+        let url = Warp { epsg: 2056, grid: Grid::Tiles(vec![m]), area: Some([5.9, 45.8, 10.5, 47.8]), systems: Vec::new() }
+            .address("https://outside-coverage.test/{nm}/{ncol}/{nrow}.png");
+        let layer = TileLayer::new("OutsideCoverageWMTS", TileKind::Raster, url);
+        let native = of(&layer, 2056).expect("native LV95 WMTS");
+        let flat = Flat::Custom(Arc::new(Projector::new("EPSG:2056").expect("EPSG:2056 projector")));
+
+        rustgis_tiles::status::record_tiles_failed(&crate::tiles::spec(&layer), "http status: 500", 1, 0);
+        assert!(crate::tiles::fetch_error(&layer).is_some());
+
+        let outside = flat.forward(Coord::new(0.0, 46.948)).expect("outside LV95 coverage");
+        let view = View {
+            width: 400.0,
+            height: 300.0,
+            pixels_per_point: 1.0,
+            camera: Camera { center: outside, res: 1.0, bearing: 0.0, pitch: 0.0 },
+            sky: false,
+        };
+        let mut pm = Pixmap::new(400, 300).unwrap();
+        let _ = draw(&mut pm, &native, &layer, &view, &flat);
+        assert_eq!(crate::tiles::fetch_error(&layer), None);
         rustgis_tiles::cache::forget(&layer.url);
     }
 }
