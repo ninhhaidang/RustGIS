@@ -206,6 +206,119 @@ mod tests {
         json!({"op": "layer.rename", "params": {"layer": from, "name": to}})
     }
 
+    #[test]
+    fn separate_downloads_each_frame_their_own_points() {
+        let _turn = crate::fetching::turn();
+        use rustgis_engine::render::rustgis_tiles::cache;
+        use std::sync::{Arc, Mutex};
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let callbacks = held.clone();
+        cache::set_fetcher(move |_, done| callbacks.lock().unwrap().push(done));
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        for (name, rows) in [("West", "-62,0\n-60,2\n-58,0"), ("East", "58,2\n60,0\n62,2\n60,4")] {
+            let url = format!("https://example.org/{name}.csv");
+            app.add_url(&json!({"url":url,"name":name,"x":"east","y":"north","zoom":true}), None, None).unwrap();
+            let done = held.lock().unwrap().pop().unwrap();
+            done(Ok(format!("east,north\n{rows}\n").into_bytes()));
+            app.poll_data_downloads();
+            assert!(app.session.map().layer_by_name(name).is_some());
+            let center = app.session.map().camera.center.x;
+            assert!(if name == "West" { center < 0.0 } else { center > 0.0 }, "{name}: {center}");
+        }
+    }
+
+    #[test]
+    fn link_downloads_frame_once_in_landing_order() {
+        let _turn = crate::fetching::turn();
+        use rustgis_engine::render::rustgis_tiles::cache;
+        use std::sync::{Arc, Mutex};
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let callbacks = held.clone();
+        cache::set_fetcher(move |_, done| callbacks.lock().unwrap().push(done));
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let saved = serde_json::to_string(&app.session.project).unwrap();
+        let west = "https://example.org/west.csv".to_string();
+        let east = "https://example.org/east.csv".to_string();
+        let land = |app: &mut RustGisApp, index: usize, rows: &str| {
+            let done = held.lock().unwrap().remove(index);
+            done(Ok(format!("longitude,latitude\n{rows}\n").into_bytes()));
+            app.poll_data_downloads();
+            app.session.map().camera
+        };
+        app.add_link_data(vec![west.clone(), east.clone()], true);
+        let east_view = land(&mut app, 1, "58,2\n62,4");
+        assert!(east_view.center.x > 0.0);
+        // A separate add of the very same address is not part of the link.
+        app.add_url(&json!({"url":west,"zoom":true}), None, None).unwrap();
+        let west_view = land(&mut app, 1, "-62,0\n-58,2");
+        assert!(west_view.center.x < 0.0);
+        assert_eq!(land(&mut app, 0, "-45,0\n-41,2"), west_view);
+        assert_eq!(app.session.map().layers.len(), 3);
+        app.add_link_data(vec![east.clone()], false);
+        assert_eq!(land(&mut app, 0, "58,2\n62,4"), west_view);
+        app.add_link_data(vec![east.clone(), west.clone()], true);
+        assert_eq!(land(&mut app, 0, "58,2\n62,4"), east_view);
+        assert_eq!(land(&mut app, 0, "-62,0\n-58,2"), east_view);
+
+        assert!(app.ui.data_links.is_empty());
+        app.add_link_data(vec![west.clone(), east.clone()], true);
+        let fail = held.lock().unwrap().remove(0);
+        fail(Err("no data".into()));
+        app.poll_data_downloads();
+        assert_eq!(app.ui.data_links.len(), 1);
+        assert!(land(&mut app, 0, "-62,0\n-58,2").center.x < 0.0);
+        assert!(app.ui.data_links.is_empty());
+        for (command, params) in [("project.new", Value::Null), ("project.openText", json!({"text":saved}))] {
+            app.add_link_data(vec![west.clone(), east.clone()], true);
+            assert!(land(&mut app, 0, "-62,0\n-58,2").center.x < 0.0);
+            app.run(command, params).unwrap();
+            assert!(app.ui.data_links.is_empty());
+            let initial = app.session.map().camera;
+            assert_eq!(land(&mut app, 0, "58,2\n62,4"), initial);
+            assert!(app.session.map().layers.is_empty());
+            app.add_url(&json!({"url":east,"zoom":true}), None, None).unwrap();
+            assert!(land(&mut app, 0, "58,2\n62,4").center.x > 0.0);
+        }
+    }
+
+    #[test]
+    fn link_downloads_keep_their_group_after_a_header_probe() {
+        let _turn = crate::fetching::turn();
+        use rustgis_engine::render::rustgis_tiles::cache;
+        use std::sync::{Arc, Mutex};
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let callbacks = held.clone();
+        cache::set_fetcher(move |_, done| callbacks.lock().unwrap().push(done));
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let west = "https://example.org/probe-west.csv".to_string();
+        // An address with no extension falls back to downloading the whole file.
+        cache::set_header(|_, _, done| done(Ok(cache::Head::default())));
+        app.add_link_data(vec!["https://example.org/probe-east".into(), west.clone()], true);
+        assert_eq!(app.ui.cog_probes.len(), 1);
+        let header = held.lock().unwrap().remove(0);
+        header(Err("no header".into()));
+        app.poll_data_downloads();
+        assert!(app.ui.cog_probes.is_empty());
+        let first = held.lock().unwrap().remove(0);
+        first(Ok(b"longitude,latitude\n-62,0\n-58,2\n".to_vec()));
+        app.poll_data_downloads();
+        let camera = app.session.map().camera;
+        assert!(camera.center.x < 0.0);
+        let second = held.lock().unwrap().remove(0);
+        second(Ok(br#"{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[60,4]}}"#.to_vec()));
+        app.poll_data_downloads();
+        assert_eq!(app.session.map().layers.len(), 2);
+        assert_eq!(app.session.map().camera, camera);
+        assert!(app.ui.data_links.is_empty());
+
+        app.add_link_data(vec![west.clone(), west], true);
+        app.cancel_download(app.ui.downloads[0].id);
+        let last = held.lock().unwrap().pop().unwrap();
+        last(Err("no data".into()));
+        app.poll_data_downloads();
+        assert!(app.ui.data_links.is_empty());
+    }
+
     /// Queued plugins leave owned URL requests to the app; string zoom options survive delivery.
     // The engine's hook letting plugins reach the test server exists only in debug test builds.
     #[cfg(debug_assertions)]
@@ -246,9 +359,6 @@ mod tests {
             assert_eq!(request.params(), &expected, "the claim preserves the caller's options, anonymous reads and engine receipt");
             let app = h.state_mut();
             app.session.map_mut().camera = camera;
-            // "yes" lands after a link has zoomed: its claimed text still reads as true, so the
-            // view is kept rather than the download refused (#1600).
-            app.ui.link_zoomed = zoom == "yes";
             app.add_url(request.params(), Some(request), None).unwrap();
             let (asked, done) = held.lock().unwrap().pop().unwrap();
             let (asked, limit) = cache::split_download_limit(&asked);
@@ -265,11 +375,10 @@ mod tests {
             // Text it can't read is read as false and said (#1600); the rest says nothing of it.
             let unread = app.session.notices_since(mark).iter().filter(|n| n.text.contains("zoom = \"auto\" (read as false)")).count();
             assert_eq!(unread, usize::from(zoom == "auto"), "{zoom}: {:?}", app.session.notices_since(mark));
-            if matches!(zoom, "false" | "yes" | "auto") {
-                assert_eq!(app.session.map().camera, camera, "false, unreadable text, and a later link, keep the view");
+            if matches!(zoom, "false" | "auto") {
+                assert_eq!(app.session.map().camera, camera, "false and unreadable text keep the view");
             } else {
-                assert!(app.session.map().camera.res < camera.res, "true and on frame the new points");
-                assert!(app.ui.link_zoomed);
+                assert!(app.session.map().camera.res < camera.res, "true, on and yes frame the new points");
             }
             assert!(app.ui.downloads.is_empty());
             assert!(!app.session.notices_since(mark).iter().any(|n| n.error), "{:?}", app.session.notices_since(mark));

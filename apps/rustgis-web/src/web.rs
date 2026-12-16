@@ -170,11 +170,7 @@ pub fn start() {
                         // show (unless a `#` map link placed it); `?style=<url>` adds a MapLibre style;
                         // `?tiles=<template>` a tile layer. Links that share a map. What fails is said
                         // in a notice.
-                        for url in params(links, "data", 16) {
-                            if let Err(e) = app.run("ui.addUrl", serde_json::json!({"url": url, "zoom": !linked})) {
-                                app.session.notify(format!("?data={}", message_with_address(&url, &e)), true);
-                            }
-                        }
+                        app.add_link_data(params(links, "data", 16), !linked);
                         // `?stac=<url>`: a STAC item (its default asset is added, signed when it is a
                         // Planetary Computer one) or a collection (STAC Search opens on it).
                         // One link: the dialog follows one document at a time, so others are said to
