@@ -1380,17 +1380,8 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
                 crate::project_log::log_identifier(&st.command)
             ))
         })?;
-        // As when run directly, a step naming a layer is checked against that layer.
-        if st.params.get("layer").is_some()
-            && let Ok(id) = s.layer_id(&st.params)
-        {
-            s.active_layer = Some(id);
-        }
-        // And a step naming a standalone table, against that table.
-        let blocked = s.check_conditions(&spec, &st.params).0.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        if let Some(why) = blocked {
-            return Err(ErrorCode::with_context(&s.condition_error(&spec, &st.params, why), format!("step {} ({})", i + 1, st.title)));
-        }
+        s.composite_conditions(&spec, &st.params)
+            .map_err(|error| ErrorCode::with_context(&error, format!("step {} ({})", i + 1, st.title)))?;
         // A step that panics fails the task instead of the app (the whole task is one undo step).
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let op = s.authorize(&st.command, &st.params)?;

@@ -1652,7 +1652,8 @@ fn forget_label_state_of_removed_features(before: &Project, after: &mut Project)
 
 /// Why command `label` can't edit streamed layer `layer`, refused up front or undone after.
 fn streamed_refusal(label: &str, layer: &str) -> String {
-    format!("{label}: {layer} is read in place from its file; Load All Features (layer.loadAll) to edit it")
+    let detail = format!("{label}: {layer} is read in place from its file; Load All Features (layer.loadAll) to edit it");
+    rustgis_data::error::ErrorCode::LayerReadInPlace.message(format!("Load all features in '{layer}' before editing it.\n\n{detail}"))
 }
 
 /// Commands that change a layer's features or fields, refused on streamed layers (whose features
@@ -2603,7 +2604,7 @@ impl Session {
             return Err(self.condition_error(&spec, params, why));
         }
         let (mutates, label) = (spec.mutates, spec.label);
-        let target = if id == "edit.addPoint" { cmd::edit::point_target(self, params)? } else { named.or(active) };
+        let target = self.edit_preflight_target(&spec, params, named, active, table)?;
         // An edit of a table edits no layer: a streamed active layer doesn't stop it.
         if let Some(e) = self.streamed_edit(id, mutates, label, if table.is_some() { None } else { target }) {
             // Said, as a failure in `guarded` is: this returns before it (#468).
@@ -2741,6 +2742,56 @@ impl Session {
             Some(_) => self.layer_id(layer_params).ok(),
             None => None,
         }
+    }
+
+    /// Resolves only existing edit contracts, never an Inputs dependency as a write target.
+    /// Selection-wide commands retain their existing active-layer preflight.
+    fn edit_preflight_target(
+        &self,
+        spec: &CommandSpec,
+        params: &Value,
+        named: Option<u32>,
+        active: Option<u32>,
+        table: Option<u32>,
+    ) -> Result<Option<u32>, String> {
+        if table.is_some() {
+            return Ok(None);
+        }
+        if spec.id == "edit.addPoint" {
+            return cmd::edit::point_target(self, params);
+        }
+        if spec.mutates && edits_features(spec.id) {
+            let p = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
+            if spec.param_keys().is_some_and(|keys| keys.contains(&"layer")) || spec.id == "edit.applyShapeConversion" {
+                // Scalar lookup errors must reach the caller, rather than guarding an unrelated default.
+                if matches!(p.get("layer"), Some(Value::String(_) | Value::Number(_))) {
+                    return self.layer_id(p).map(Some);
+                }
+            }
+        }
+        Ok(named.or(active))
+    }
+
+    /// Condition activation is temporary. Composites retain their historical top-level scalar
+    /// activation for execution; lists and nested previews keep the execution default.
+    fn composite_conditions(&mut self, spec: &CommandSpec, params: &Value) -> Result<(), String> {
+        let active = self.active_layer;
+        let named = self.named_condition_layer(spec, params);
+        self.active_layer = named.or(active);
+        let (blocked, table) = self.check_conditions(spec, params);
+        self.active_layer = active;
+        let blocked = blocked.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        if let Some(why) = blocked {
+            return Err(self.condition_error(spec, params, why));
+        }
+        let target = self.edit_preflight_target(spec, params, named, active, table)?;
+        if let Some(error) = self.streamed_edit(spec.id, spec.mutates, spec.label, target) {
+            return Err(error);
+        }
+        if matches!(params.get("layer"), Some(Value::String(_) | Value::Number(_))) {
+            self.active_layer = named.or(active);
+        }
+        Ok(())
     }
 
     /// A single-layer owner can treat a non-scalar selector as its active/default layer.

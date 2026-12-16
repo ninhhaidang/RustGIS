@@ -1558,7 +1558,12 @@ fn a_scripts_error_says_where_it_stopped() {
     use crate::cmd::workflows::script_error_at;
     let stop = |s: &mut Session, script: &str, starts: &str| {
         let e = s.run("script.run", &json!({"script": script})).unwrap_err();
-        let detail = if rustgis_data::error::ErrorCode::from_message(&e).is_some() { e.split_once("] ").unwrap().1 } else { &e };
+        let detail = if rustgis_data::error::ErrorCode::from_message(&e).is_some() {
+            let body = e.split_once("] ").unwrap().1;
+            body.split_once("\n\n").map_or(body, |(_, context)| context)
+        } else {
+            &e
+        };
         assert!(detail.starts_with(starts), "{e}");
         script_error_at(script, &e)
     };
@@ -1601,7 +1606,15 @@ fn a_scripts_error_says_where_it_stopped() {
     let long = "map.zoomFull\n".repeat(crate::cmd::workflows::MAX_SCRIPT_LINES + 1);
     let e = s.run("script.run", &json!({"script": long})).unwrap_err();
     assert_eq!(script_error_at(&long, &e), None, "{e}");
-    for e in ["line 3: past the end", "line 0: none", "line : no number", "lines 1: no", "line 1x: no"] {
+    for e in [
+        "line 3: past the end",
+        "line 0: none",
+        "line : no number",
+        "lines 1: no",
+        "line 1x: no",
+        "primary\n\nline 1: unrelated",
+        "[error.invented] primary\n\nline 1: unrelated",
+    ] {
         assert_eq!(script_error_at("a {}\nb {}", e), None, "{e}");
     }
 }
@@ -16583,6 +16596,11 @@ fn a_refused_edit_of_a_streamed_layer_says_why() {
             let mark = s.notice_mark();
             let e = s.run(id, &p).unwrap_err();
             assert!(e.contains("read in place"), "{id}: {e}");
+            assert_eq!(
+                rustgis_data::error::ErrorCode::from_message(&e),
+                Some(rustgis_data::error::ErrorCode::LayerReadInPlace),
+                "{id}: {e}"
+            );
             assert_eq!(count(&s), n, "{id}");
             let said = s.notices_since(mark);
             assert!(said.iter().any(|x| x.error && x.text == e), "{id}: no notice");
@@ -32176,7 +32194,8 @@ fn scripts_refuse_edits_to_streamed_layers() {
     let before = s.map().layer_by_name("Streamed").map(|l| l.dataset.features.len());
     let script = "edit.enable {\"on\": true}\nedit.addFeature {\"layer\": \"Streamed\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [1, 2]}}\nlayer.loadAll {\"layer\": \"Streamed\"}";
     let e = s.run("script.run", &json!({"script": script})).unwrap_err();
-    assert!(e.starts_with("line 2:") && e.contains("read in place"), "{e}");
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::LayerReadInPlace), "{e}");
+    assert!(e.contains("line 2:") && e.contains("read in place"), "{e}");
     let l = s.map().layer_by_name("Streamed").unwrap();
     assert!(l.is_streamed(), "the failed script kept nothing");
     assert_eq!(Some(l.dataset.features.len()), before);
@@ -47692,5 +47711,292 @@ fn accepted_upload_names_and_contents_reach_the_reader() {
         let error = session.run("layer.addDataBytes", &json!({"fileName": "points.geojson", "data": data})).unwrap_err();
         assert_eq!(ErrorCode::from_message(&error), None, "{error}");
         assert!(!error.contains("is required"), "{error}");
+    }
+}
+
+#[test]
+fn tasks_refuse_streamed_edit_before_load_all() {
+    let path = grid_fgb("task-streamed-refusal", 2);
+    let mut s = with_streamed(&path);
+    s.run("task.new", &json!({"name": "Edit then reload", "steps": [
+        {"title": "Edit", "command": "edit.addFeature", "params": {"layer": "Streamed", "geometry": {"type": "Point", "coordinates": [1, 2]}}},
+        {"title": "Reload", "command": "layer.loadAll", "params": {"layer": "Streamed"}}
+    ]})).unwrap();
+    let original = s.map().layer_by_name("Streamed").unwrap().dataset.clone();
+    let undo = s.undo.len();
+    let result = s.run("task.run", &json!({"task": "Edit then reload"}));
+    let error = result.unwrap_err();
+    assert!(error.contains("step 1 (Edit)") && error.contains("read in place"), "{error}");
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::LayerReadInPlace), "{error}");
+    assert!(error.contains("Load all features in 'Streamed' before editing it."), "{error}");
+    assert!(s.map().layer_by_name("Streamed").unwrap().is_streamed());
+    assert_eq!(s.map().layer_by_name("Streamed").unwrap().dataset, original);
+    assert_eq!(s.undo.len(), undo);
+    let expected = rustgis_data::io::read_path(&path).unwrap().0;
+    s.run("layer.loadAll", &json!({"layer":"Streamed"})).unwrap();
+    let loaded = &s.map().layer_by_name("Streamed").unwrap().dataset;
+    assert_eq!(loaded.features.len(), 4);
+    assert_eq!(loaded.features, expected.features);
+    assert_eq!(loaded.fields, expected.fields);
+    let mut retry = with_streamed(&path);
+    retry.run("task.new", &json!({"name":"Load then edit", "steps":[
+        {"title":"Load", "command":"layer.loadAll", "params":{"layer":"Streamed"}},
+        {"title":"Edit", "command":"edit.addFeature", "params":{"layer":"Streamed", "geometry":{"type":"Point","coordinates":[1,2]}}}
+    ]})).unwrap();
+    let before_retry = retry.map().layer_by_name("Streamed").unwrap().dataset.clone();
+    retry.run("task.run", &json!({"task":"Load then edit"})).unwrap();
+    let edited = retry.map().layer_by_name("Streamed").unwrap();
+    assert!(!edited.is_streamed());
+    assert_eq!(edited.dataset.features.len(), 5);
+    assert_eq!(edited.dataset.features[4].geometry, Some(rustgis_data::Geometry::Point(rustgis_data::Coord::new(1.0, 2.0))));
+    retry.run("edit.undo", &json!({})).unwrap();
+    let restored = retry.map().layer_by_name("Streamed").unwrap();
+    assert!(restored.is_streamed());
+    assert_eq!(restored.dataset, before_retry);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn composite_array_edits_keep_active_guard_target() {
+    let path = grid_fgb("composite-array-edit", 2);
+    for scripted in [false, true] {
+        for active_stream in [false, true] {
+            let mut s = with_streamed(&path);
+            let resident = s.map().layer_by_name("Cities").unwrap().id;
+            let stream = s.map().layer_by_name("Streamed").unwrap().id;
+            s.active_layer = Some(if active_stream { stream } else { resident });
+            let params = json!({"layer": [if active_stream { "Cities" } else { "Streamed" }],
+                "field": "guard_x", "create": true, "property": "x", "unit": "deg", "scope": "all"});
+            let result = if scripted {
+                s.run("script.run", &json!({"script": format!("edit.calculateGeometry {params}")}))
+            } else {
+                s.run(
+                    "task.new",
+                    &json!({"name": "Calculate", "steps": [
+                        {"title": "Calculate", "command": "edit.calculateGeometry", "params": params}
+                    ]}),
+                )
+                .unwrap();
+                s.run("task.run", &json!({"task": "Calculate"}))
+            };
+            if active_stream {
+                assert!(result.unwrap_err().contains("read in place"));
+            } else {
+                result.unwrap();
+                assert!(s.map().layer(resident).unwrap().dataset.fields.iter().any(|f| f.name == "guard_x"));
+            }
+            assert!(!s.map().layer(stream).unwrap().dataset.fields.iter().any(|f| f.name == "guard_x"));
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn scalar_geometry_owner_ignores_array_raster_for_execution_and_undo() {
+    for route in 0..3 {
+        let mut s = with_raster();
+        let raster = s.active_layer.unwrap();
+        let points = s.map().layer_by_name("Cities").unwrap().id;
+        s.active_layer = Some(points);
+        s.run("edit.enable", &json!({"on":true})).unwrap();
+        let params = json!({"layer":[raster],"field":"target_x","create":true,"property":"x","unit":"deg","scope":"all"});
+        match route {
+            0 => {
+                s.run("edit.calculateGeometry", &params).unwrap();
+            }
+            1 => {
+                s.run("script.run", &json!({"script":format!("edit.calculateGeometry {params}")})).unwrap();
+            }
+            _ => {
+                s.run(
+                    "task.new",
+                    &json!({"name":"Geometry target","steps":[
+                        {"title":"Calculate","command":"edit.calculateGeometry","params":params}
+                    ]}),
+                )
+                .unwrap();
+                s.run("task.run", &json!({"task":"Geometry target"})).unwrap();
+            }
+        }
+        assert!(s.map().layer(points).unwrap().dataset.fields.iter().any(|f| f.name == "target_x"));
+        assert!(!s.map().layer(raster).unwrap().dataset.fields.iter().any(|f| f.name == "target_x"));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert!(!s.map().layer(points).unwrap().dataset.fields.iter().any(|f| f.name == "target_x"));
+    }
+}
+
+#[test]
+fn scalar_construction_owners_ignore_array_raster_and_undo() {
+    for circle in [false, true] {
+        for route in 0..3 {
+            let mut s = with_raster();
+            let raster = s.active_layer.unwrap();
+            let polygon = s.map_mut().add_dataset(rustgis_data::Dataset::new("Construction", rustgis_data::GeometryType::Polygon, vec![]));
+            s.active_layer = Some(polygon);
+            s.run("edit.enable", &json!({"on":true})).unwrap();
+            let (add, update, key, before, after) = if circle {
+                (
+                    "edit.addCircle",
+                    "edit.updateCircle",
+                    "circle",
+                    json!({"center":[0,0],"radius":100}),
+                    json!({"center":[0,0],"radius":112.5}),
+                )
+            } else {
+                (
+                    "edit.addBox",
+                    "edit.updateBox",
+                    "box",
+                    json!({"center":[0,0],"width":100,"height":80,"angle":0}),
+                    json!({"center":[0,0],"width":112.5,"height":80,"angle":0}),
+                )
+            };
+            s.run(add, &json!({key:before})).unwrap();
+            let original = s.map().layer(polygon).unwrap().dataset.features[0].clone();
+            let undo = s.undo.len();
+            let params = json!({"layer":[raster],"row":0,key:after});
+            match route {
+                0 => {
+                    s.run(update, &params).unwrap();
+                }
+                1 => {
+                    s.run("script.run", &json!({"script":format!("{update} {params}")})).unwrap();
+                }
+                _ => {
+                    s.run("task.new", &json!({"name":"Resize","steps":[{"title":"Resize","command":update,"params":params}]})).unwrap();
+                    s.run("task.run", &json!({"task":"Resize"})).unwrap();
+                }
+            }
+            if circle {
+                assert_eq!(s.circle_spec(polygon, 0).unwrap().radius, 112.5);
+            } else {
+                assert_eq!(s.box_spec(polygon, 0).unwrap().width, 112.5);
+            }
+            assert_ne!(s.map().layer(polygon).unwrap().dataset.features[0].geometry, original.geometry);
+            assert_eq!(s.map().layer(polygon).unwrap().dataset.features.len(), 1);
+            assert_eq!(s.undo.len(), undo + 1 + usize::from(route == 2));
+            s.run("edit.undo", &json!({})).unwrap();
+            assert_eq!(s.map().layer(polygon).unwrap().dataset.features[0], original);
+        }
+    }
+}
+
+#[test]
+fn composite_point_targets_preserve_creation_and_lookup_errors() {
+    let path = grid_fgb("composite-point-targets", 2);
+    for route in 0..3 {
+        let mut s = with_streamed(&path);
+        s.run("edit.enable", &json!({"on":true})).unwrap();
+        let stream = s.active_layer;
+        let layers = s.map().layers.len();
+        let undo = s.undo.len();
+        let params = json!({"x":12.5,"y":34.25,"newLayer":true});
+        match route {
+            0 => {
+                s.run("edit.addPoint", &params).unwrap();
+            }
+            1 => {
+                s.run("script.run", &json!({"script":format!("edit.addPoint {params}")})).unwrap();
+            }
+            _ => {
+                s.run("task.new", &json!({"name":"Point","steps":[{"title":"Point","command":"edit.addPoint","params":params}]})).unwrap();
+                s.run("task.run", &json!({"task":"Point"})).unwrap();
+            }
+        }
+        assert_eq!(s.map().layers.len(), layers + 1);
+        let added = s.active_layer.unwrap();
+        let rows = &s.map().layer(added).unwrap().dataset.features;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].geometry, Some(rustgis_data::Geometry::Point(rustgis_data::Coord::new(12.5, 34.25))));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.map().layers.len(), layers);
+        s.active_layer = stream;
+        for command in ["edit.addPoint", "edit.addField"] {
+            let params = json!({"layer":"Missing target","x":1,"y":2,"field":"extra","type":"text"});
+            let history = s.undo.len();
+            let error = match route {
+                0 => s.run(command, &params),
+                1 => s.run("script.run", &json!({"script":format!("{command} {params}")})),
+                _ => {
+                    s.run("task.new", &json!({"name":command,"steps":[{"title":"Missing","command":command,"params":params}]})).unwrap();
+                    s.run("task.run", &json!({"task":command}))
+                }
+            }
+            .unwrap_err();
+            assert_eq!(
+                rustgis_data::error::ErrorCode::from_message(&error),
+                Some(rustgis_data::error::ErrorCode::LayerNotFound),
+                "{error}"
+            );
+            assert_eq!(s.undo.len(), history + usize::from(route == 2));
+            assert_eq!(s.map().layers.len(), layers);
+        }
+        assert_eq!(s.undo.len(), undo + if route == 2 { 3 } else { 0 });
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn standalone_table_target_bypasses_active_stream_without_changing_task_refusal() {
+    let path = grid_fgb("table-target-stream", 2);
+    for route in 0..3 {
+        let mut s = with_streamed(&path);
+        s.run("layer.addDataText", &json!({"fileName":"sites.csv","text":"id,name\n1,original\n"})).unwrap();
+        s.run("edit.enable", &json!({"on":true})).unwrap();
+        s.active_layer = Some(s.map().layer_by_name("Streamed").unwrap().id);
+        let before = s.project.tables[0].dataset.clone();
+        let params = json!({"table":"sites","row":0,"field":"name","value":"changed"});
+        let undo = s.undo.len();
+        let result = match route {
+            0 => s.run("edit.setValue", &params),
+            1 => s.run("script.run", &json!({"script":format!("edit.setValue {params}")})),
+            _ => {
+                s.run("task.new", &json!({"name":"Table edit","steps":[{"title":"Edit","command":"edit.setValue","params":params}]}))
+                    .unwrap();
+                s.run("task.run", &json!({"task":"Table edit"}))
+            }
+        };
+        if route == 2 {
+            let error = result.unwrap_err();
+            assert!(error.contains("tasks cannot write standalone tables"), "{error}");
+            assert_eq!(s.project.tables[0].dataset, before);
+            assert_eq!(s.undo.len(), undo + 1);
+        } else {
+            result.unwrap();
+            assert_eq!(s.project.tables[0].value(0, 1).to_string(), "changed");
+            s.run("edit.undo", &json!({})).unwrap();
+            assert_eq!(s.project.tables[0].dataset, before);
+        }
+        assert!(s.map().layer_by_name("Streamed").unwrap().is_streamed());
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn composite_array_visibility_preserves_list_and_default_targets() {
+    for scripted in [false, true] {
+        let mut s = world();
+        let cities = s.map().layer_by_name("Cities").unwrap().id;
+        let rivers = s.map().layer_by_name("Rivers").unwrap().id;
+        let countries = s.map().layer_by_name("Countries").unwrap().id;
+        s.active_layer = Some(countries);
+        let params = json!({"layer":[cities,rivers],"visible":false});
+        if scripted {
+            s.run("script.run", &json!({"script":format!("layer.visibility {params}\nlayer.visibility {{}}")})).unwrap();
+        } else {
+            s.run(
+                "task.new",
+                &json!({"name":"Visibility","steps":[
+                    {"title":"List","command":"layer.visibility","params":params},
+                    {"title":"Default","command":"layer.visibility","params":{}}
+                ]}),
+            )
+            .unwrap();
+            s.run("task.run", &json!({"task":"Visibility"})).unwrap();
+        }
+        assert!(!s.map().layer(cities).unwrap().visible);
+        assert!(!s.map().layer(rivers).unwrap().visible);
+        assert!(!s.map().layer(countries).unwrap().visible);
+        assert_eq!(s.active_layer, Some(countries));
     }
 }

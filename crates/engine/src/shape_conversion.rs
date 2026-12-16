@@ -442,6 +442,37 @@ mod tests {
     }
 
     #[test]
+    fn composite_preview_conditions_preserve_execution_default() {
+        let mut outcomes = Vec::new();
+        for scripted in [false, true] {
+            let (mut s, a) = ordinary(rectangle(Frame::default()).geometry().unwrap());
+            let preview = s.run("edit.previewShapeConversion", &json!({"layer":a,"row":0,"kind":"rotatedBox"})).unwrap();
+            let b = s.map_mut().add_dataset(Dataset::new("Other", GeometryType::Point, vec![]));
+            s.active_layer = Some(b);
+            let params = json!({"preview":preview,"confirm":true});
+            if scripted {
+                s.run("script.run", &json!({"script":format!("edit.applyShapeConversion {params}\nedit.addField {{\"name\":\"default_edit\",\"type\":\"text\"}}\nlayer.visibility {{}} ")})).unwrap();
+            } else {
+                s.run(
+                    "task.new",
+                    &json!({"name":"Convert", "steps":[
+                        {"title":"Apply", "command":"edit.applyShapeConversion", "params":params},
+                        {"title":"Edit default", "command":"edit.addField", "params":{"name":"default_edit","type":"text"}},
+                        {"title":"Toggle", "command":"layer.visibility", "params":{}}
+                    ]}),
+                )
+                .unwrap();
+                s.run("task.run", &json!({"task":"Convert"})).unwrap();
+            }
+            assert!(s.box_spec(a, 0).is_some());
+            assert!(s.map().layer(b).unwrap().dataset.fields.iter().any(|f| f.name == "default_edit"));
+            assert!(!s.map().layer(a).unwrap().dataset.fields.iter().any(|f| f.name == "default_edit"));
+            outcomes.push((scripted, s.map().layer(a).unwrap().visible, s.map().layer(b).unwrap().visible, s.active_layer == Some(b)));
+        }
+        assert_eq!(outcomes, [(false, true, false, true), (true, true, false, true)]);
+    }
+
+    #[test]
     fn shape_conversion_apply_checks_its_preview_layer_instead_of_the_active_stream() {
         for kind in ["circle", "rotatedBox"] {
             let (mut s, id) = ordinary(rectangle(Frame::default()).geometry().unwrap());

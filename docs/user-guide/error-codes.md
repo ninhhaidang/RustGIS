@@ -31,6 +31,12 @@ The target layer is not the feature or raster layer required by the command.
 
 **What to do:** Choose a layer of the type named in the message. If the command specifies a layer, change or remove that layer name or ID before trying again.
 
+### `error.layer-read-in-place` { #error.layer-read-in-place }
+
+This layer is being read directly from its source and is not ready for editing.
+
+**What to do:** Use Load All Features for the named layer, then retry the edit. In a task, put the load step before the edit.
+
 ### `error.no-active-layer` { #error.no-active-layer }
 
 The command needs a layer, but no existing layer is selected.

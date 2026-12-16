@@ -49,6 +49,11 @@ error_codes! {
         "The target layer is not the feature or raster layer required by the command.",
         "Choose a layer of the type named in the message. If the command specifies a layer, change or remove that layer name or ID before trying again.",
     ),
+    LayerReadInPlace => (
+        "error.layer-read-in-place",
+        "This layer is being read directly from its source and is not ready for editing.",
+        "Use Load All Features for the named layer, then retry the edit. In a task, put the load step before the edit.",
+    ),
     NoActiveLayer => (
         "error.no-active-layer",
         "The command needs a layer, but no existing layer is selected.",

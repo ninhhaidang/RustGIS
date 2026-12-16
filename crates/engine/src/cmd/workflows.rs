@@ -1987,32 +1987,14 @@ fn run_script_here(s: &mut Session, p: &Value, prepared: bool) -> CmdResult {
         let spec = *s.registry.get(&id).ok_or_else(|| {
             ErrorCode::UnknownCommand.message(format!("line {n}: unknown command '{}'", crate::project_log::log_identifier(&id)))
         })?;
-        let (mutates, label) = (spec.mutates, spec.label);
         // On a copy of the session ([`ahead_on_copy`]): from a line that may reach outside it,
         // the run here runs the rest.
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(s.tools_ahead, Some(super::gp::Ahead::Recording(_))) && !runs_on_a_copy(s, &id, &params) {
             return Err(super::gp::NOT_AHEAD.into());
         }
-        // As when typed directly, a line naming a layer is checked against that layer.
-        if params.get("layer").is_some()
-            && let Ok(lid) = s.layer_id(&params)
-        {
-            s.active_layer = Some(lid);
-        }
-        // And a line naming a standalone table, against that table.
-        let (blocked, table) = s.check_conditions(&spec, &params);
-        if let Some(why) = blocked.unwrap_or_else(|panic| std::panic::resume_unwind(panic)) {
-            return Err(ErrorCode::with_context(
-                &s.condition_error(&spec, &params, why),
-                format!("line {n}: {}", crate::project_log::log_identifier(&id)),
-            ));
-        }
-        // As Session::run does: an edit to a layer read in place would be lost at its next read
-        // (an edit of a table edits no layer).
-        if let Some(e) = s.streamed_edit(&id, mutates, label, if table.is_some() { None } else { s.active_layer }) {
-            return Err(ErrorCode::with_context(&e, format!("line {n}")));
-        }
+        s.composite_conditions(&spec, &params)
+            .map_err(|error| ErrorCode::with_context(&error, format!("line {n}: {}", crate::project_log::log_identifier(&id))))?;
         let op = s
             .authorize(&id, &params)
             .map_err(|e| ErrorCode::with_context(&e, format!("line {n} ({})", crate::project_log::log_identifier(&id))))?;
@@ -2074,7 +2056,7 @@ pub fn script_commands(script: &str) -> Result<Vec<(usize, String, Value)>, Stri
 /// doesn't read, the column of its error in the line (1-based, in characters, as an editor counts).
 /// `None` for an error that names no line of `script`. The Script pane marks the line and goes to
 /// it (#2815). It reads the `line {n}` that `run_script`'s and [`script_commands`]' stops at a line
-/// start with, rather than the run returning the line apart, which would change the error type
+/// start with (or put after a coded primary paragraph), rather than returning a separate line, which would change the error type
 /// every caller of a command shares; `a_scripts_error_says_where_it_stopped` pins the stops that start
 /// with a line (except the `check_prepared_prefix` refusal) and the line cap.
 /// Of the stops of a run of a script's lines, three name no line, so they leave no mark: the line
@@ -2082,8 +2064,13 @@ pub fn script_commands(script: &str) -> Result<Vec<(usize, String, Value)>, Stri
 /// under its permissions. The refusal of `check_prepared_prefix`, from a run ahead or the run that
 /// uses it, does name its line and is marked like any other stop.
 pub fn script_error_at(script: &str, error: &str) -> Option<(usize, Option<usize>)> {
-    // Only a recognized explicit code may precede the line context.
-    let error = if ErrorCode::from_message(error).is_some() { error.split_once("] ")?.1 } else { error };
+    // Coded primary summaries keep the script wrapper at the start of technical context.
+    let error = if ErrorCode::from_message(error).is_some() {
+        let body = error.split_once("] ")?.1;
+        if body.starts_with("line ") { body } else { body.split_once("\n\n")?.1 }
+    } else {
+        error
+    };
     let rest = error.strip_prefix("line ")?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     if !rest[digits..].starts_with([':', ' ']) {

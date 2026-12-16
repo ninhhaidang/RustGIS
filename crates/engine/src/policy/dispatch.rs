@@ -399,8 +399,7 @@ impl Session {
         }
         let target = match crate::cmd::surface::prepared_target(self.read_ahead.as_ref())? {
             Some(target) => target,
-            None if spec.id == "edit.addPoint" => crate::cmd::edit::point_target(self, params)?,
-            None => named.or(active),
+            None => self.edit_preflight_target(spec, params, named, active, table)?,
         };
         if let Some(why) = self.streamed_edit(spec.id, spec.mutates, spec.label, if table.is_some() { None } else { target }) {
             return Err(why);
