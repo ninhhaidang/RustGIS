@@ -764,7 +764,9 @@ Tab, Enter, Space and arrow key bindings can override their usual keyboard navig
 Click a displayed key to remove it, **Reset {key}** (for example, **Reset Ctrl+T**) to restore a default key, or **Reset All** to restore
 all defaults. These changes are saved as a user preference on this device. Copy, Cut and Paste stay
 fixed. While typing, shortcuts without Ctrl/⌘ are paused, including Shift and Alt combinations. During
-first-person navigation, unmodified shortcuts are paused except Escape, Home and Delete. Browsers may
+first-person navigation, unmodified shortcuts are paused, except Escape, Home and Delete, while the
+map has the keys, and W A S D Q E walk the map only then; in a layout, the attribute table and the
+Layers pane they work as usual. Browsers may
 reserve some shortcuts. In Command Search, right-click a command and choose **Keyboard Shortcuts**
 to open it in the editor. If saved preferences are unreadable or exceed the supported limits, the
 original value is preserved and edits apply only to the current session. **Reset All** explicitly

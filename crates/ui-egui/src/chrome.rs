@@ -1105,19 +1105,22 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
             // While a text field has focus, it keeps the keys it acts on: those without Ctrl (⌘),
             // which type text, and undo and redo, whatever they're bound to (#685), as Model Designer
             // leaves them.
-            // Pause unmodified shortcuts during first-person movement, retaining the existing Escape, Home and Delete controls.
-            if text_takes(Some(b.chord), typing, text_field)
-                || (app.session.map().view.first_person
-                    && !b.chord.command
-                    && !b.chord.alt
-                    && !b.chord.shift
-                    && !matches!(b.chord.key, Key::Escape | Key::Home | Key::Delete))
-            {
+            if text_takes(Some(b.chord), typing, text_field) {
                 continue;
             }
             let wants = |k: &KeyPress| {
                 k.key == b.chord.key
                     && k.modifiers.matches_logically(b.chord.modifiers())
+                    // First-person movement pauses the unmodified shortcuts, except Escape, Home and
+                    // Delete, for the keys that went down on the map: elsewhere (a layout in view
+                    // included) they keep their meaning.
+                    && !(app.session.map().view.first_person
+                        && k.pane == Pane::View
+                        && !crate::layoutview::on_layout(app, k.pane)
+                        && !b.chord.command
+                        && !b.chord.alt
+                        && !b.chord.shift
+                        && !matches!(b.chord.key, Key::Escape | Key::Home | Key::Delete))
                     // Select All is the text's while a text field has the focus, and is left alone
                     // where there are no features to select: in a layout, in Model Designer and in
                     // a standalone table's view.

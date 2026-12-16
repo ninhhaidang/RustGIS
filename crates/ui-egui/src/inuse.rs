@@ -705,6 +705,43 @@ mod tests {
         assert_eq!(f2(&mut h), (Some("renameLayer"), "Rivers".to_string()), "on the map");
     }
 
+    /// First-person keys belong to the map: W held walks it only when the map is the pane in use,
+    /// and F2 still renames the layout in the layout's window (#4612).
+    #[test]
+    fn first_person_keys_are_the_maps_alone() {
+        let camera = |h: &Window| {
+            let c = h.state().session.map().center_lonlat();
+            (c.x.to_bits(), c.y.to_bits())
+        };
+        let walked = |pane: Pane| {
+            let mut app = RustGisApp::with_sample();
+            app.session.map_mut().view.first_person = true;
+            let mut h = window(app);
+            let before = camera(&h);
+            use_for_tests(h.state_mut(), pane);
+            h.key_down(Key::W);
+            h.run_steps(4);
+            h.key_up(Key::W);
+            h.run_steps(2);
+            camera(&h) != before
+        };
+        assert!(walked(Pane::View), "W on the map walks it");
+        for pane in [Pane::Layout, Pane::Table, Pane::Layers] {
+            assert!(!walked(pane), "W with {pane:?} in use leaves the map");
+        }
+
+        // F2 in a layout in view, with the map in first person (run with RUSTGIS_LANGUAGE=en).
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name": "Sheet"})).unwrap();
+        app.run("layout.activate", json!({"name": "Sheet"})).unwrap();
+        app.session.map_mut().view.first_person = true;
+        let mut h = window(app);
+        use_for_tests(h.state_mut(), Pane::View);
+        key(&mut h, Key::F2);
+        assert_eq!(h.state().dialogs.open, Some("renameLayout"));
+        assert_eq!(h.state().dialogs.text, "Sheet");
+    }
+
     /// Delete with nothing to act on says why, in each pane, and not twice while the notice shows.
     #[test]
     fn delete_with_nothing_to_act_on_says_why() {

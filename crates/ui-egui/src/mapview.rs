@@ -3649,6 +3649,10 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     // First-person navigation: W A S D walk, Q and E fly up and down.
     if app.session.map().view.first_person && !app.ui.shortcut_editor.capturing() && !ui.ctx().egui_wants_keyboard_input() {
         let (mut fw, mut rt, mut up) = (0.0, 0.0, 0.0);
+        // The keys are the map's only where they went down on it: with the layout, the table or the
+        // Layers pane in use, they do what they do without first-person view.
+        let now = crate::inuse::pane(app);
+        let on_map = |key: egui::Key| crate::inuse::held_in(app, key).unwrap_or(now) == crate::inuse::Pane::View;
         ui.input(|i| {
             // Shortcuts (Ctrl+S, Ctrl+E…) aren't steps.
             if !i.modifiers.is_none() {
@@ -3656,22 +3660,23 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             }
             // Nine steps a second, whatever the frame rate.
             let step = (f64::from(i.stable_dt) * 9.0).clamp(0.0, 1.0);
-            if i.key_down(egui::Key::W) {
+            let down = |key: egui::Key| i.key_down(key) && on_map(key);
+            if down(egui::Key::W) {
                 fw += step;
             }
-            if i.key_down(egui::Key::S) {
+            if down(egui::Key::S) {
                 fw -= step;
             }
-            if i.key_down(egui::Key::D) {
+            if down(egui::Key::D) {
                 rt += step;
             }
-            if i.key_down(egui::Key::A) {
+            if down(egui::Key::A) {
                 rt -= step;
             }
-            if i.key_down(egui::Key::E) {
+            if down(egui::Key::E) {
                 up += step;
             }
-            if i.key_down(egui::Key::Q) {
+            if down(egui::Key::Q) {
                 up -= step;
             }
         });
