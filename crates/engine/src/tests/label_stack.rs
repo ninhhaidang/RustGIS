@@ -59,7 +59,7 @@ fn stacking_a_polygon_layer_locks_the_labels_again() {
     let mut s = world();
     let id = s.map().layer_by_name("Countries").unwrap().id;
     for on in [true, false] {
-        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
         s.run("labels.placement", &json!({"layer": "Countries", "stack": on})).unwrap();
         assert!(s.map().label_lock.is_none(), "{on}: its places are numbered anew");
     }
@@ -100,7 +100,7 @@ fn stacking_turned_on_or_off_locks_the_labels_again() {
     let mut s = world();
     let id = s.map().layer_by_name("Cities").unwrap().id;
     let lock = |s: &mut Session| {
-        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
     };
     for on in [true, false] {
         lock(&mut s);
@@ -165,7 +165,7 @@ fn a_guide_on_a_layer_with_points_and_polygons_locks_the_labels_again() {
     d.push(Some(Geometry::Point(rustgis_geom::Coord::new(2.0, 2.0))), vec![Value::Text("Spot".into())]);
     let id = s.map_mut().add_dataset(d);
     s.run("labels.placement", &json!({"layer": id, "otherPositions": true, "stack": true})).unwrap();
-    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 26, callout: None })]);
+    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 26, callout: None, lines: 0 })]);
     s.run("labels.placement", &json!({"layer": id, "guide": {"layer": "Rivers"}})).unwrap();
     assert!(s.map().label_lock.is_none(), "its places are numbered anew");
 }

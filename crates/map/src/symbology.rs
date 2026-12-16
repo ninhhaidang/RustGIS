@@ -3793,6 +3793,9 @@ pub struct LabelRepel {
     /// at a fixed number of pairs of boxes (labels piled on one spot): the labels then still
     /// overlapping are left out, those the usual placement showed shown where it put them.
     pub max_iterations: u32,
+    /// The most lines a crowded label's text may be broken into, at its spaces, where that leaves
+    /// it nearer its feature or clear of others (within [`REPEL_BREAKS`]); 1 breaks none.
+    pub breaks: u8,
 }
 
 impl Default for LabelRepel {
@@ -3804,6 +3807,7 @@ impl Default for LabelRepel {
             max_overlaps: Some(10),
             min_segment: 4.0,
             max_iterations: 2000,
+            breaks: 3,
         }
     }
 }
@@ -3829,9 +3833,10 @@ impl LabelRepel {
             "maxOverlaps" => self.max_overlaps = if v.is_null() { None } else { Some(number(&REPEL_OVERLAPS, true)? as u32) },
             "minSegment" => self.min_segment = number(&REPEL_SEGMENT, false)? as f32,
             "maxIterations" => self.max_iterations = number(&REPEL_ITERATIONS, true)? as u32,
+            "breaks" => self.breaks = number(&REPEL_BREAKS, true)? as u8,
             _ => {
                 return Err(format!(
-                    "repel has no {key:?}: it takes boxPadding, pointPadding, direction, maxOverlaps, minSegment and maxIterations"
+                    "repel has no {key:?}: it takes boxPadding, pointPadding, direction, maxOverlaps, minSegment, maxIterations and breaks"
                 ));
             }
         }
@@ -3873,6 +3878,8 @@ pub const REPEL_OVERLAPS: std::ops::RangeInclusive<f64> = 0.0..=1000.0;
 pub const REPEL_SEGMENT: std::ops::RangeInclusive<f64> = 0.0..=500.0;
 /// How many steps repelled labels are moved in at most.
 pub const REPEL_ITERATIONS: std::ops::RangeInclusive<f64> = 1.0..=10_000.0;
+/// How many lines a repelled label's text may be broken into at most.
+pub const REPEL_BREAKS: std::ops::RangeInclusive<f64> = 1.0..=3.0;
 
 /// A project file's repel: settings ([`LabelRepel::read`]); anything else repels nothing.
 fn de_repel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LabelRepel>, D::Error> {
@@ -3945,31 +3952,59 @@ fn is_left(a: &crate::layout::TextAlign) -> bool {
 /// equals), the spaces there left out. None for text without a space between words, or already on
 /// several lines.
 pub fn stacked(text: &str) -> Option<String> {
+    broken(text, 2)
+}
+
+/// `text` on `lines` lines, broken at the spaces that leave the longest line shortest (as early in
+/// the text as that allows), the spaces there left out. None for text already on several lines, or
+/// that fewer lines leave as short: without as many words, or with one as long as the rest.
+pub fn broken(text: &str, lines: usize) -> Option<String> {
     let text = text.trim_matches(' ');
-    if text.contains('\n') {
+    if text.contains('\n') || lines < 2 {
         return None;
     }
-    let all = text.chars().count();
-    // (The first space of a run: both its lines are the same wherever in it the text breaks.)
-    let (mut at, mut longest, mut before, mut last) = (None, usize::MAX, 0, ' ');
-    let mut spaces = 0;
-    for (i, c) in text.char_indices() {
-        if c == ' ' {
-            spaces += 1;
-        } else {
-            if last == ' ' && spaces > 0 {
-                let long = (before - spaces).max(all - before);
-                if long < longest {
-                    (at, longest) = (Some(i), long);
-                }
+    // Each word: where it starts and ends, in bytes and in characters.
+    let mut words: Vec<([usize; 2], [usize; 2])> = Vec::new();
+    let mut last = ' ';
+    for (n, (i, c)) in text.char_indices().enumerate() {
+        if c != ' ' {
+            let end = ([i + c.len_utf8()], [n + 1]);
+            match words.last_mut().filter(|_| last != ' ') {
+                Some(w) => (w.0[1], w.1[1]) = (end.0[0], end.1[0]),
+                None => words.push(([i, end.0[0]], [n, end.1[0]])),
             }
-            spaces = 0;
         }
         last = c;
-        before += 1;
     }
-    let (first, second) = text.split_at_checked(at?)?;
-    Some(format!("{}\n{second}", first.trim_end_matches(' ')))
+    // The lines (first and last word) with none longer than `most`, filled from the last one back;
+    // none when a word is longer.
+    let fill = |most: usize| {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for (k, w) in words.iter().enumerate().rev() {
+            match out.last_mut().filter(|l| words[l.1].1[1] - w.1[0] <= most) {
+                Some(l) => l.0 = k,
+                None if w.1[1] - w.1[0] <= most => out.push((k, k)),
+                None => return None,
+            }
+        }
+        Some(out)
+    };
+    let all = words.last()?.1[1];
+    // The shortest the longest of at most `n` lines can be.
+    let shortest = |n: usize| {
+        let (mut lo, mut hi) = (1, all);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if fill(mid).is_some_and(|l| l.len() <= n) { hi = mid } else { lo = mid + 1 }
+        }
+        lo
+    };
+    let most = shortest(lines);
+    if most >= shortest(lines - 1) {
+        return None;
+    }
+    let out: Option<Vec<&str>> = fill(most)?.iter().rev().map(|&(a, b)| text.get(words[a].0[0]..words[b].0[1])).collect();
+    Some(out?.join("\n"))
 }
 
 /// `text` broken into lines as `wrap_char` and `wrap_length` say: at each wrap character (left
@@ -5101,6 +5136,31 @@ mod tests {
             ("Km\u{a0}0", None),
         ] {
             assert_eq!(stacked(text).as_deref(), lines, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_broken_where_its_longest_line_is_shortest() {
+        for (text, two, three) in [
+            ("Conceição do Mato Dentro", Some("Conceição do\nMato Dentro"), Some("Conceição\ndo Mato\nDentro")),
+            ("Santa Maria de Itabira", Some("Santa Maria\nde Itabira"), Some("Santa\nMaria de\nItabira")),
+            // Two words make two lines.
+            ("Nova Era", Some("Nova\nEra"), None),
+            // A third line no shorter than the longest word isn't taken.
+            ("Itamarandiba do Sul", Some("Itamarandiba\ndo Sul"), None),
+            (" a  b   c ", Some("a  b\nc"), Some("a\nb\nc")),
+            ("Itabira", None, None),
+            ("", None, None),
+            ("  ", None, None),
+            // On several lines already, joined by a space that keeps its words together, and written
+            // without spaces.
+            ("Rio\nde Janeiro", None, None),
+            ("Km\u{a0}10\u{a0}Sul", None, None),
+            ("東京都港区", None, None),
+        ] {
+            assert_eq!(broken(text, 2).as_deref(), two, "{text:?}");
+            assert_eq!(broken(text, 3).as_deref(), three, "{text:?}");
+            assert_eq!([broken(text, 0), broken(text, 1)], [None, None], "{text:?}");
         }
     }
 

@@ -6887,7 +6887,7 @@ fn a_label_class_takes_a_weight() {
     assert_eq!(weights(&s), (5, Some(9)));
     // A lock holds: the labels it keeps stay where they are.
     let key = (id, 0, 0, 0);
-    s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 0, callout: None })]);
+    s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
     s.run("labels.placement", &json!({"layer": "Cities", "class": "Big", "weight": 2})).unwrap();
     assert!(s.map().label_lock.is_some(), "a weight keeps the lock");
     // Saved, it requires `label-weight`, and reads back.
@@ -6959,7 +6959,7 @@ fn a_label_class_takes_a_clearance() {
     assert_eq!(clearances(&s), (2.0, Some(12.0)));
     // A lock holds: the labels it keeps stay where they are.
     let key = (id, 0, 0, 0);
-    s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 0, callout: None })]);
+    s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
     s.run("labels.placement", &json!({"layer": "Cities", "class": "Big", "clearance": 6})).unwrap();
     assert!(s.map().label_lock.is_some(), "a clearance keeps the lock");
     // Saved, it requires `label-clearance`, and reads back.
@@ -7038,7 +7038,7 @@ fn a_label_class_removes_duplicates_within_a_distance() {
     assert_eq!(within(&s), (None, Some(Some(120.0))));
     // A lock holds: the labels it keeps stay where they are.
     let key = (id, 0, 0, 0);
-    s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 0, callout: None })]);
+    s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
     s.run("labels.placement", &json!({"layer": "Cities", "class": "Big", "removeDuplicates": 150})).unwrap();
     assert!(s.map().label_lock.is_some(), "removing duplicates keeps the lock");
     // Saved, it requires `label-duplicates`, and reads back.

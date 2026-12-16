@@ -973,7 +973,7 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
     The settings are given as an object, set over those the class has, or over the defaults; `true`
     or an empty object turns repel on with those. These are the defaults, with lengths in points of
     1/96 inch, as a symbol's. A value out of its range is refused:
-    `"repel": {"boxPadding": 2, "pointPadding": 1, "direction": "both", "maxOverlaps": 10, "minSegment": 4, "maxIterations": 2000}`.
+    `"repel": {"boxPadding": 2, "pointPadding": 1, "direction": "both", "maxOverlaps": 10, "minSegment": 4, "maxIterations": 2000, "breaks": 3}`.
 
     - **boxPadding** (0 to 50): the room two moved labels keep between them, besides their
       clearances.
@@ -987,12 +987,20 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
       ends before a line joins them. In a class with callouts the line is drawn from 1 point away,
       and it may be longer than the callouts' longest.
     - **maxIterations** (1 to 10,000): the most steps the labels are moved in.
+    - **breaks** (1 to 3): the most lines a name may be broken into; 1 keeps every name on one line.
+      As the labels are moved, a name takes two or three lines where that leaves it nearer its
+      feature or clear of others; it may go back to one line where there is room. It is broken at
+      its spaces, where the longest line has the fewest characters. A name without spaces (or with
+      no-break ones), and one Wrap already put on several lines, stays as it is, and none is broken
+      in the last 30 steps, which clear the overlaps left. **Line alignment** lines the lines up.
 
     Labels along a line, turned, curved or moved by hand aren't moved apart, nor are those of a
     class with Show all labels or Remove duplicates; a label made smaller or put on two lines to
     fit stays as it was placed. At most 300 labels are moved together in a view. A notice counts
     the labels that can't be moved for how they are drawn, and others the crowded labels past the
-    300, past the work one drawing allows, or whose feature is out of sight in a tilted view
+    300, past the work one drawing allows, or whose feature is out of sight in a tilted view.
+    Breaking names into lines has a bound of its own: once it is spent, the names keep the lines
+    they have, and a notice counts the crowded ones left out that could still break
     ([`approximated.label-repel`](loss-codes.md#approximated.label-repel)).
 
 - **Move Label** (Labeling tab › Label Placement): drag a label to where it should be, as with
@@ -1189,8 +1197,8 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   text in a `TEXT` field, which you can then edit, move or delete like any other features.
   Each point is where the map places the label in the current view (its other places and
   callouts included, and its angle in `ANGLE`; one curved along a guide line is drawn straight
-  there), and the conversion says the scale. A label drawn on two lines to fit keeps that
-  break in `TEXT`, and one drawn smaller keeps that size in `SIZE` (before the
+  there), and the conversion says the scale. A label drawn on more lines to fit or by `repel`
+  keeps those breaks in `TEXT`, and one drawn smaller keeps that size in `SIZE` (before the
   layer's reference scale, which the annotation doesn't take). A label the
   view doesn't place stays at its feature's label point; a label moved by hand stays where it was
   put. A tilted view can't be converted from unless labels are paused. With labels locked, they

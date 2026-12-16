@@ -6415,7 +6415,7 @@ fn labels_take_other_positions_along_lines() {
     // Turned on or off, the labels are locked again, with the anchors of their places on the line.
     let key = (id, 0, 0, 0);
     for on in [false, true] {
-        s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 1, callout: None })]);
+        s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 1, callout: None, lines: 0 })]);
         s.map_mut().label_lock_line_anchors.insert(key, Default::default());
         s.run("labels.placement", &json!({"layer": "Rivers", "class": "Big", "otherPositions": on})).unwrap();
         assert!(s.map().label_lock.is_none() && s.map().label_lock_line_anchors.is_empty(), "{on}: locked again");
@@ -6435,7 +6435,7 @@ fn a_lock_on_a_line_holds_while_its_labels_keep_their_side() {
     // Locked, the label on the other side of its line; then `p` run.
     let held_after = |s: &mut Session, p: Value| {
         let key = (id, 0, 0, 0);
-        s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 1, callout: None })]);
+        s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace { place: 1, callout: None, lines: 0 })]);
         s.map_mut().label_lock_line_anchors.insert(key, Default::default());
         s.run("labels.placement", &p).unwrap();
         s.map().label_lock.is_some()
@@ -6697,7 +6697,7 @@ fn changing_line_repeat_relocks_alternative_positions() {
     let c = &mut s.map_mut().layer_mut(id).unwrap().labels.default;
     c.other_positions = true;
     c.placement = rustgis_map::LabelPlacement::Parallel;
-    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 1, callout: None })]);
+    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 1, callout: None, lines: 0 })]);
     s.run("labels.placement", &json!({"layer": "Rivers", "repeat": 144})).unwrap();
     assert!(s.map().label_lock.is_none());
 }
@@ -6712,7 +6712,7 @@ fn a_line_class_flag_with_no_effect_keeps_the_lock() {
     let id = s.map().layer_by_name("Rivers").unwrap().id;
     s.run("labels.placement", &json!({"layer": "Rivers", "position": "curved", "otherPositions": true})).unwrap();
     let held = |s: &mut Session, layer: u32, name: &str, change: Value| {
-        s.map_mut().label_lock = Some(vec![((layer, 0, 0, 0), rustgis_map::LockedPlace { place: 1, callout: None })]);
+        s.map_mut().label_lock = Some(vec![((layer, 0, 0, 0), rustgis_map::LockedPlace { place: 1, callout: None, lines: 0 })]);
         let mut p = change;
         p["layer"] = json!(name);
         s.run("labels.placement", &p).unwrap();

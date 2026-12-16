@@ -40,7 +40,7 @@ fn a_point_layer_takes_an_obstacle_weight() {
     }
     // It is the layer's, whatever class is named; a lock holds.
     s.run("labels.class.add", &json!({"layer": "Cities", "name": "Big"})).unwrap();
-    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
     s.run("labels.placement", &json!({"layer": "Cities", "class": "Big", "obstacleWeight": 3})).unwrap();
     assert_eq!(weight(&s, id), 3);
     assert!(s.map().label_lock.is_some(), "an obstacle weight keeps the lock");

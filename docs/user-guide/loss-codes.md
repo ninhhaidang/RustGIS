@@ -888,7 +888,7 @@ such pages are.
 
 ### `approximated.label-repel` { #approximated.label-repel }
 
-Labels of a class that moves its crowded labels apart (repel) were placed one at a time, as a class that doesn't repel places them: labels along a line, turned, curved, moved by hand, all shown or whose duplicates are removed, crowded labels past the 300 one drawing moves apart together, crowded labels whose feature is out of sight in a tilted view, and crowded labels whose moving apart took more work than one drawing allows.
+Labels of a class that moves its crowded labels apart (repel) were placed one at a time, as a class that doesn't repel places them: labels along a line, turned, curved, moved by hand, all shown or whose duplicates are removed, crowded labels past the 300 one drawing moves apart together, crowded labels whose feature is out of sight in a tilted view, and crowded labels whose moving apart took more work than one drawing allows. Or crowded names were left out before every way to break them into lines was tried, as that took more work than one drawing allows.
 
 **Where you see it:** a drawing or export of a map whose label class has `repel` set. One notice
 names each layer whose labels along a line, turned, curved, moved by hand, all shown or with
@@ -896,7 +896,10 @@ duplicates removed weren't moved apart; another counts the crowded labels past t
 drawing; a third counts the crowded labels left when moving them apart took more work than one
 drawing allows (a pile of many labels on one spot); a fourth counts the crowded labels whose
 feature is out of sight in a tilted view, which it has no point to move from. Those labels are
-placed as without `repel`: each takes the first free place its class offers, or is left out.
+placed as without `repel`: each takes the first free place its class offers, or is left out. A
+fifth counts the crowded names left out of the map that could still break into lines (`breaks`
+above 1) when that search had taken all the work one drawing allows, as it often does from about 90
+crowded names on; the names then keep the lines they have and go on being moved apart.
 
 **What to do:** Use a point or polygon layer's upright, straight labels for the names to move apart, with Show All and Remove Duplicates off; where many are crowded, zoom in, or filter the layer so that fewer of them are drawn.
 

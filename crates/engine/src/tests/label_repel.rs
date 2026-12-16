@@ -1,6 +1,6 @@
 //! A class's crowded labels moved apart together (#4528): its `repel` settings, how
 //! `labels.placement` sets them, how a project file reads and saves them, what requires
-//! `label-repel` and when they lock the labels again.
+//! `label-repel` and `label-repel-breaks` and when they lock the labels again.
 
 use super::*;
 use rustgis_map::{LabelRepel, RepelDirection};
@@ -23,11 +23,11 @@ fn a_class_that_repels_is_saved_and_requires_label_repel() {
     let r = LabelRepel { box_padding: 3.0, direction: RepelDirection::Y, max_overlaps: None, ..LabelRepel::default() };
     set(&mut s, "Cities", Some(r));
     let saved = serde_json::to_value(&s.project).unwrap();
-    assert_eq!(saved["requires"], json!(["label-repel"]));
+    assert_eq!(saved["requires"], json!(["label-repel", "label-repel-breaks"]));
     let written = &saved["maps"][0]["layers"].as_array().unwrap().iter().find(|l| l["name"] == "Cities").unwrap()["labels"]["repel"];
     assert_eq!(
         *written,
-        json!({"boxPadding": 3.0, "pointPadding": 1.0, "direction": "y", "maxOverlaps": null, "minSegment": 4.0, "maxIterations": 2000})
+        json!({"boxPadding": 3.0, "pointPadding": 1.0, "direction": "y", "maxOverlaps": null, "minSegment": 4.0, "maxIterations": 2000, "breaks": 3})
     );
     let read = Session::new(Project::from_json(&saved.to_string()).unwrap());
     assert_eq!(repel(&read, "Cities"), Some(r), "read back as saved");
@@ -35,20 +35,55 @@ fn a_class_that_repels_is_saved_and_requires_label_repel() {
     // Kept in a saved style too.
     s.run("style.new", &json!({"layer": "Cities", "name": "Apart"})).unwrap();
     set(&mut s, "Cities", None);
-    assert_eq!(serde_json::to_value(&s.project).unwrap()["requires"], json!(["label-repel"]), "kept in the saved style");
+    let requires = json!(["label-repel", "label-repel-breaks"]);
+    assert_eq!(serde_json::to_value(&s.project).unwrap()["requires"], requires, "kept in the saved style");
+}
+
+/// A file saved before names could break opens with them breaking, as the default has it, saying
+/// nothing, and requires that once saved again. (The file isn't among the schema's fixtures, which
+/// each name all they require as opened.)
+#[test]
+fn a_file_without_breaks_opens_with_the_default() {
+    let file = include_str!("../../testdata/label_repel_without_breaks.rgis");
+    let saved: serde_json::Value = serde_json::from_str(file).unwrap();
+    assert_eq!(saved["requires"], json!(["label-repel"]));
+    assert!(!file.contains("breaks"));
+    let mut read = Project::from_json(file).unwrap();
+    let expected = LabelRepel { box_padding: 3.0, direction: RepelDirection::Y, max_overlaps: None, breaks: 3, ..LabelRepel::default() };
+    assert_eq!(read.maps[0].layers[0].labels.default.repel, Some(expected));
+    assert!(read.take_read_notices(&crate::project::ALL_PARTS).is_empty(), "no notice");
+    assert_eq!(serde_json::to_value(&read).unwrap()["requires"], json!(["label-repel", "label-repel-breaks"]));
+}
+
+/// Names kept on one line require a reader that knows `breaks` too: one without it would save the
+/// file again without the key, and they would break when it is next opened.
+#[test]
+fn names_that_repel_require_breaks_on_one_line_too() {
+    let mut s = world();
+    for breaks in [1, 2] {
+        s.run("labels.placement", &json!({"layer": "Cities", "repel": {"breaks": breaks}})).unwrap();
+        assert_eq!(repel(&s, "Cities"), Some(LabelRepel { breaks, ..LabelRepel::default() }));
+        let saved = serde_json::to_value(&s.project).unwrap();
+        assert_eq!(saved["requires"], json!(["label-repel", "label-repel-breaks"]), "{breaks}");
+        let read = Session::new(Project::from_json(&saved.to_string()).unwrap());
+        assert_eq!(repel(&read, "Cities").unwrap().breaks, breaks, "read back as saved");
+    }
 }
 
 #[test]
 fn a_files_repel_that_doesnt_read_is_off_or_left_at_its_defaults() {
     let mut fixture = Project::from_json(include_str!("../../../../schema/fixtures/label_repel.rgis")).unwrap();
     let kept = fixture.maps[0].layers[0].labels.default.repel;
-    assert_eq!(kept, Some(LabelRepel { box_padding: 3.0, direction: RepelDirection::Y, max_overlaps: None, ..LabelRepel::default() }));
+    assert_eq!(
+        kept,
+        Some(LabelRepel { box_padding: 3.0, direction: RepelDirection::Y, max_overlaps: None, breaks: 2, ..LabelRepel::default() })
+    );
     assert!(fixture.take_read_notices(&crate::project::ALL_PARTS).is_empty(), "clean settings: no notice");
-    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["label-repel"]));
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["label-repel", "label-repel-breaks"]));
     let mut damaged = serde_json::to_value(&world().project).unwrap();
     damaged["maps"][0]["layers"][0]["labels"]["repel"] = json!("on");
     damaged["maps"][0]["layers"][1]["labels"]["repel"] =
-        json!({"boxPadding": "wide", "pointPadding": 99, "direction": 3, "minSegment": -5, "maxIterations": 0.5, "force": 2});
+        json!({"boxPadding": "wide", "pointPadding": 99, "direction": 3, "minSegment": -5, "maxIterations": 0.5, "breaks": 4, "force": 2});
     damaged["maps"][0]["layers"][2]["labels"]["repel"] = json!({"boxPadding": 4, "maxOverlaps": null});
     let read = Session::new(Project::from_json(&damaged.to_string()).unwrap());
     assert_eq!(read.map().layers[0].labels.default.repel, None, "not settings: off");
@@ -61,7 +96,7 @@ fn a_files_repel_that_doesnt_read_is_off_or_left_at_its_defaults() {
     assert!(coded, "said with its loss code");
     assert!(
         notes.len() == 1
-            && notes[0].contains(": 7 label repel setting(s) that didn't read turned off or left at their defaults while opening "),
+            && notes[0].contains(": 8 label repel setting(s) that didn't read turned off or left at their defaults while opening "),
         "{notes:?}"
     );
 }
@@ -76,6 +111,8 @@ fn each_repel_setting_reads_within_its_range() {
         ("maxOverlaps", json!(2.5), "repel maxOverlaps must be a whole number from 0 to 1000"),
         ("minSegment", json!("far"), "repel minSegment must be a number from 0 to 500"),
         ("maxIterations", json!(0), "repel maxIterations must be a whole number from 1 to 10000"),
+        ("breaks", json!(0), "repel breaks must be a whole number from 1 to 3"),
+        ("breaks", json!(1.5), "repel breaks must be a whole number from 1 to 3"),
         ("force", json!(2), "repel has no \"force\""),
     ] {
         assert!(r.set(key, &bad).unwrap_err().starts_with(says), "{key}");
@@ -88,6 +125,7 @@ fn each_repel_setting_reads_within_its_range() {
         ("maxOverlaps", json!(null)),
         ("minSegment", json!(500)),
         ("maxIterations", json!(10_000)),
+        ("breaks", json!(1)),
     ] {
         r.set(key, &good).unwrap();
     }
@@ -98,6 +136,7 @@ fn each_repel_setting_reads_within_its_range() {
         max_overlaps: None,
         min_segment: 500.0,
         max_iterations: 10_000,
+        breaks: 1,
     };
     assert_eq!(r, ends);
 }
@@ -220,9 +259,13 @@ fn a_saved_step_that_repels_requires_label_repel() {
             vec![serde_json::from_value(json!({"name": "T", "steps": [{"title": "T", "command": command, "params": params}]})).unwrap()];
         serde_json::to_value(&project).unwrap().get("requires").cloned()
     };
-    let needs = Some(json!(["label-repel"]));
+    let needs = Some(json!(["label-repel", "label-repel-breaks"]));
     assert_eq!(required("labels.placement", json!({"layer": "Cities", "repel": true})), needs);
     assert_eq!(required("labels.placement", json!({"layer": "Cities", "repel": {}})), needs);
+    for one in [json!(1), json!("1")] {
+        let params = json!({"layer": "Cities", "repel": {"breaks": one}});
+        assert_eq!(required("labels.placement", params), needs, "{one}: on one line");
+    }
     assert_eq!(required("labels.placement", json!({"layer": "Cities", "repel": false})), None);
     assert_eq!(required("labels.placement", json!({"layer": "Cities", "repel": null})), None);
     let script = json!({"script": "labels.placement {\"layer\": \"Cities\", \"repel\": true}"});
@@ -234,7 +277,7 @@ fn the_command_locks_the_labels_again() {
     let mut s = world();
     let id = s.map().layer_by_name("Cities").unwrap().id;
     for repel in [json!(true), json!({"direction": "x"}), json!(false)] {
-        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
         s.run("labels.placement", &json!({"layer": "Cities", "repel": repel})).unwrap();
         assert!(s.map().label_lock.is_none(), "{repel}: the labels go elsewhere");
     }

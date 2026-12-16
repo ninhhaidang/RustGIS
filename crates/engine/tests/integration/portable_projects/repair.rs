@@ -273,7 +273,8 @@ fn replacing_source_resets_saved_label_moves_with_notice_and_undo() {
     let fid = 1;
     let l = s.map_mut().layer_mut(id).unwrap();
     l.labels.default.moved.push(rustgis_engine::map::symbology::MovedLabel { id: fid, at: [12.0, 34.0] });
-    s.map_mut().label_lock = Some(vec![((id, fid, 0, 0), rustgis_engine::map::LockedPlace { place: 0, callout: Some([20.0, 10.0]) })]);
+    s.map_mut().label_lock =
+        Some(vec![((id, fid, 0, 0), rustgis_engine::map::LockedPlace { place: 0, callout: Some([20.0, 10.0]), lines: 0 })]);
     let mark = s.notice_mark();
     s.run("layer.repairSource", &json!({"layer": id, "path": replacement})).unwrap();
     assert!(s.map().layer(id).unwrap().labels.default.moved.is_empty());

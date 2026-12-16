@@ -66,8 +66,10 @@ pub use tiles::{TileKind, TileLayer};
 pub struct LockedPlace {
     /// The place it took: 0 its own, else one of its alternatives (#1011), numbered from 1.
     pub place: u8,
-    /// How far a callout moved it from there (points, right and down), if one did.
+    /// How far a callout or a repel moved it from there (points, right and down), if one did.
     pub callout: Option<[f32; 2]>,
+    /// How many lines a repel broke its text into (#4528); 0 where it didn't.
+    pub lines: u8,
 }
 
 use rustgis_data::raster::Crs;

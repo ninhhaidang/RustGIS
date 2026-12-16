@@ -3112,6 +3112,8 @@ struct Candidate {
     /// Replaying a lock that took a place in another form, that form's number (0: as built): its own
     /// place is that one.
     lock_form: u8,
+    /// Replaying a lock of a label a repel broke into lines (#4528), how many (0: as built).
+    lock_lines: u8,
     /// The forms its own place is tried in, as [`LabelPlace::fits`] says: not as built where a
     /// tilted view leaves a label with no place for that in sight, only in the forms that fit its
     /// first one there.
@@ -3357,6 +3359,7 @@ impl From<(PlacedLabel, f64, rustgis_map::LabelKey)> for Candidate {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
+            lock_lines: 0,
             fits: EVERY_FORM,
             curves: None,
             line: None,
@@ -9598,7 +9601,10 @@ fn render_frame_attempt(
                                     places
                                 }
                             };
-                            let mut way = reshapes.then_some(class.placement);
+                            // (A lock keeps the lines repel gave a name, whatever else its class then does.)
+                            let breaks = repels.is_some_and(|r| r.breaks > 1)
+                                || lock.as_ref().and_then(|k| k.get(&key)).is_some_and(|won| won.lines > 0);
+                            let mut way = (reshapes || breaks).then_some(class.placement);
                             let mut lock_form = 0;
                             let alternatives = match lock.as_ref().and_then(|k| k.get(&key)) {
                                 Some(&won) => {
@@ -9641,7 +9647,7 @@ fn render_frame_attempt(
                                     }
                                     // Replayed, it is the place it took and no other: not that one in
                                     // another form.
-                                    if lock_form == 0 {
+                                    if lock_form == 0 && won.lines == 0 {
                                         way = None;
                                     }
                                     Vec::new()
@@ -9706,6 +9712,7 @@ fn render_frame_attempt(
                                 way,
                                 forms,
                                 lock_form,
+                                lock_lines: lock.as_ref().and_then(|k| k.get(&key)).map_or(0, |won| won.lines),
                                 fits: EVERY_FORM,
                                 curves: curves.take(),
                                 line: line_places.take(),
@@ -11713,8 +11720,14 @@ impl Reshaped {
     /// `l`, as built, on two lines where `two` and at `share` of its size. None for text that
     /// doesn't stack.
     fn of(l: &mut PlacedLabel, (two, share): (bool, f32), built: &mut Option<(f32, f32)>) -> Option<Reshaped> {
-        let text = if two {
-            let text = rustgis_map::symbology::stacked(&l.text)?;
+        Reshaped::on_lines(l, 1 + u8::from(two), share, built)
+    }
+
+    /// `l`, as built, broken into `lines` lines (one or none: not broken) and at `share` of its size.
+    /// None for text that doesn't break so.
+    fn on_lines(l: &mut PlacedLabel, lines: u8, share: f32, built: &mut Option<(f32, f32)>) -> Option<Reshaped> {
+        let text = if lines > 1 {
+            let text = rustgis_map::symbology::broken(&l.text, lines.into())?;
             #[cfg(test)]
             STACKS.with(|n| n.set(n.get() + 1));
             text
@@ -11810,6 +11823,7 @@ fn place_labels_with_previews(
             way,
             forms,
             lock_form,
+            lock_lines,
             fits,
             curves,
             line,
@@ -11839,9 +11853,13 @@ fn place_labels_with_previews(
             let mut reshaped: Option<Reshaped> = None;
             // Its box as built, measured when it is first asked for.
             let mut built = None;
-            if lock_form > 0
+            if (lock_form > 0 || lock_lines > 0)
                 && let Some(way) = way
-                && let Some(mut r) = forms.get(lock_form.into()).and_then(|f| Reshaped::of(&mut l, f, &mut built))
+                && let Some(mut r) = if lock_lines > 0 {
+                    Reshaped::on_lines(&mut l, lock_lines, 1.0, &mut built)
+                } else {
+                    forms.get(lock_form.into()).and_then(|f| Reshaped::of(&mut l, f, &mut built))
+                }
             {
                 let (dx, dy) = r.moved(way, marks_point);
                 (l.x, l.y) = (l.x + dx, l.y + dy);
@@ -11850,8 +11868,11 @@ fn place_labels_with_previews(
             }
             // A label that may take another form tries its places again in each after them all as
             // built: where each of those is, and which way it lies (none: not that one). Any place
-            // may, whether or not its own does.
-            let may_reshape = lock_form == 0 && forms.available() > 1 && (way.is_some() || alternatives.iter().any(|p| p.way.is_some()));
+            // may, whether or not its own does. (Not one a lock holds in a form, or on lines.)
+            let may_reshape = lock_form == 0
+                && lock_lines == 0
+                && forms.available() > 1
+                && (way.is_some() || alternatives.iter().any(|p| p.way.is_some()));
             let bases: Option<Vec<_>> = may_reshape.then(|| {
                 std::iter::once((l.x, l.y, l.angle, way, fits))
                     .chain(alternatives.iter().map(|p| (p.x, p.y, p.angle, p.way, p.fits)))
@@ -12055,7 +12076,7 @@ fn place_labels_with_previews(
                 repelled.placed.insert(key, RepelPlaced { at: out.labels.len(), own: i == 0, reshaped: i >= count });
             }
             out.labels.push(l);
-            out.keys.push((key, rustgis_map::LockedPlace { place: u8::try_from(i).unwrap_or(u8::MAX), callout: moved_by }));
+            out.keys.push((key, rustgis_map::LockedPlace { place: u8::try_from(i).unwrap_or(u8::MAX), callout: moved_by, lines: 0 }));
         }
         if let Some((key, grouped, preview)) = pending
             && (!grouped || !placed_groups.contains(&key))
@@ -12122,6 +12143,36 @@ struct RepelStart {
     /// Where its own place is on the map, for a lock to find it again: a polygon's pole, searched
     /// in the view (none where its place is the feature's own point).
     anchor: Option<Coord>,
+    /// Which way its own place lies from its feature, for it to break into lines there; none where
+    /// its class breaks no names.
+    way: Option<LabelPlacement>,
+}
+
+impl RepelStart {
+    /// The label broken into `lines` lines, at the place it takes so where it starts; as built for
+    /// 0. None for a text that doesn't break so.
+    fn on_lines(&self, lines: u8) -> Option<PlacedLabel> {
+        let mut l = self.label.clone();
+        if lines > 0 {
+            let mut r = Reshaped::on_lines(&mut l, lines, 1.0, &mut None)?;
+            let (dx, dy) = r.moved(self.way?, self.marks_point);
+            r.swap(&mut l);
+            (l.x, l.y) = (l.x + dx, l.y + dy);
+        }
+        Some(l)
+    }
+
+    /// The forms it may take (none but as built: none to choose from).
+    fn shapes(&self) -> Vec<repel::Shape> {
+        let built = repel::Shape { lines: 0, text: self.text, edges: label_extent(&self.label).unwrap_or(self.text) };
+        let broken = (2..=self.repel.breaks).filter(|_| self.way.is_some()).filter_map(|lines| {
+            let l = self.on_lines(lines)?;
+            Some(repel::Shape { lines, text: boxes_extent(&label_boxes(&l).0)?, edges: label_extent(&l)? })
+        });
+        let mut out = vec![built];
+        out.extend(broken);
+        if out.len() > 1 { out } else { Vec::new() }
+    }
 }
 
 /// Where a label of a class that repels was placed the usual way (#4528).
@@ -12201,6 +12252,7 @@ impl Repelled {
                 text,
                 own,
                 anchor: c.line.as_ref().and_then(|line| line.anchors.first()).copied().flatten(),
+                way: c.way.filter(|_| repel.breaks > 1),
             });
         }
         out
@@ -12241,7 +12293,7 @@ impl Repelled {
                 format!("{past} crowded label(s) past the {MAX_REPELLED} moved apart together were placed one at a time"),
             );
         }
-        let movers: Vec<repel::Mover> = part
+        let mut movers: Vec<repel::Mover> = part
             .iter()
             .map(|s| repel::Mover {
                 text: s.text,
@@ -12251,6 +12303,7 @@ impl Repelled {
                 feature: s.feature,
                 short: repel_short(s.repel, s.label.collide.callout_reach),
                 repel: s.repel,
+                shapes: s.shapes(),
             })
             .collect();
         // What they keep off: the labels placed but theirs, as they collide, the obstacles and the
@@ -12300,6 +12353,10 @@ impl Repelled {
         let through =
             |b: &[f32; 4], most: u64, hits: &mut Vec<[f32; 4]>| texts.each_hit(b, &mut found.borrow_mut(), most, |_, o| hits.push(*o));
         let (mut moved, ended) = repel::repel(&movers, &fixed, &through, w, h);
+        // (Each in the form it ended in.)
+        for (m, spot) in movers.iter_mut().zip(&moved) {
+            m.take(spot.map_or(0, |s| s.lines));
+        }
         // None the placement showed is left out: one the steps leave out goes back where it was
         // placed (its text there, or its icon alone where only that was shown), and one moved
         // onto a label put back goes back too, or is left out. (Those put back never meet: the
@@ -12324,7 +12381,8 @@ impl Repelled {
                 }
             }
             for (k, by) in moved.iter_mut().enumerate() {
-                let Some((b, line)) = by.filter(|_| !back[k]).zip(movers.get(k)).map(|(by, m)| (repel::moved(&m.text, by), m.line(by)))
+                let Some((b, line)) =
+                    by.filter(|_| !back[k]).zip(movers.get(k)).map(|(to, m)| (repel::moved(&m.text, to.by), m.line(to.by)))
                 else {
                     continue;
                 };
@@ -12356,6 +12414,28 @@ impl Repelled {
                     rustgis_data::loss::LossCode::ApproximatedLabelRepel,
                     format!(
                         "{left} crowded label(s) were placed one at a time, as moving them apart took more work than one drawing allows"
+                    ),
+                );
+            }
+        }
+        // One whose bound on choosing names' forms was spent says how many of the crowded names that
+        // could still change are left out. (Not one that says the same of all its labels above.)
+        if let repel::Ended::Ran(cut) = &ended {
+            let kept = shown > before;
+            let shows = |k: usize, s: &RepelStart| {
+                if kept {
+                    moved.get(k).is_some_and(Option::is_some) || back.get(k) == Some(&true)
+                } else {
+                    self.placed.contains_key(&s.key)
+                }
+            };
+            let left = part.iter().zip(cut).enumerate().filter(|(k, (s, cut))| **cut && crowded(s) && !shows(*k, s)).count();
+            if left > 0 {
+                approximations::note_loss(
+                    "repel_breaks_bounded".into(),
+                    rustgis_data::loss::LossCode::ApproximatedLabelRepel,
+                    format!(
+                        "{left} crowded name(s) were left out before every way to break them into lines was tried, as that took more work than one drawing allows"
                     ),
                 );
             }
@@ -12393,13 +12473,16 @@ impl Repelled {
             }
             let mut l = s.label.clone();
             l.collide.callout = None;
-            let Some([dx, dy]) = by else {
+            let Some(repel::Spot { by: [dx, dy], lines }) = by else {
                 if show_unplaced && !l.text.is_empty() && out.unplaced.len() < 2000 {
                     out.unplaced.push(PlacedLabel { color: UNPLACED, halo: Some(halo_for(UNPLACED)), icon: None, ..l });
                     out.unplaced_layers.push(s.key.0);
                 }
                 continue;
             };
+            if let Some(broken) = s.on_lines(lines) {
+                (l.text, l.x, l.y) = (broken.text, broken.x, broken.y);
+            }
             l.x += dx;
             l.y += dy;
             // A line only for one moved off its own place, as a lock draws it again.
@@ -12414,7 +12497,7 @@ impl Repelled {
                 out.line_anchors.push((s.key, anchor));
             }
             out.labels.push(l);
-            out.keys.push((s.key, rustgis_map::LockedPlace { place: 0, callout }));
+            out.keys.push((s.key, rustgis_map::LockedPlace { place: 0, callout, lines }));
         }
     }
 }
@@ -14547,7 +14630,8 @@ mod tests {
     }
 
     /// A label with a background and a callout is drawn as one piece, as by itself: its line, then
-    /// its box over the line's end, then its text.
+    /// its box, then its text. The line ends at most the room every label keeps short of the box,
+    /// wherever the label is on the pixels (its text's width, so the fonts, says where).
     #[test]
     fn a_callout_and_its_labels_background_stay_together() {
         let background = rustgis_map::symbology::LabelBackground {
@@ -14555,21 +14639,23 @@ mod tests {
             stroke: Some(Rgba::rgb(40, 40, 40)),
             ..Default::default()
         };
-        let mut l = PlacedLabel { y: 30.0, background: Some(background), ..label("Santa", 100.0, None, 0.0) };
-        let edge = label_extent(&l).unwrap()[0] - l.x;
-        l.collide.callout = Some([-80.0, 0.0, edge, 0.0]);
         let picture = |draw: &dyn Fn(&mut Canvas)| {
             let mut pm = Canvas::new(200, 60).unwrap();
             pm.fill(tiny_skia::Color::WHITE);
             draw(&mut pm);
             pm.pixels().pixels().to_vec()
         };
-        let alone = picture(&|pm| text::draw(pm, &l, 1.0));
-        let drawn = picture(&|pm| draw_labels(pm, (&[], std::slice::from_ref(&l), &LabelLayers::default()), &Map::new("Map"), 1.0));
-        assert!(alone == drawn);
-        // No gap between the line and the box: ink all the way to the text's middle.
-        let row = &drawn[30 * 200..31 * 200];
-        assert!(row[25..100].iter().all(|p| (p.red(), p.green(), p.blue()) != (255, 255, 255)), "a gap");
+        for part in [0.0, 0.25, 0.5, 0.75] {
+            let mut l = PlacedLabel { y: 30.0, background: Some(background.clone()), ..label("Santa", 100.0 + part, None, 0.0) };
+            let edge = label_extent(&l).unwrap()[0] - l.x;
+            l.collide.callout = Some([-80.0, 0.0, edge, 0.0]);
+            let alone = picture(&|pm| text::draw(pm, &l, 1.0));
+            let drawn = picture(&|pm| draw_labels(pm, (&[], std::slice::from_ref(&l), &LabelLayers::default()), &Map::new("Map"), 1.0));
+            assert!(alone == drawn, "{part}");
+            let row = &drawn[30 * 200..31 * 200];
+            let bare = row[25..100].iter().filter(|p| (p.red(), p.green(), p.blue()) == (255, 255, 255)).count();
+            assert!(bare as f32 <= rustgis_map::symbology::DEFAULT_LABEL_CLEARANCE, "{part}: {bare} pixels with no ink");
+        }
     }
 
     /// A bold label draws more ink than a regular one: in a bold face, or, where the fonts have no
@@ -14785,6 +14871,7 @@ mod tests {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
+            lock_lines: 0,
             fits: EVERY_FORM,
             curves: None,
             line: None,
@@ -14801,7 +14888,7 @@ mod tests {
         // The first free one, past one that is taken too.
         let p = place_labels(vec![blocker(), taken(vec![(104.0, 20.0), (300.0, 20.0), (300.0, 100.0)])], Vec::new(), 400.0, 200.0, false);
         assert_eq!(at(&p)[1], ("Taken".to_string(), 300.0, 20.0));
-        let place = |place| rustgis_map::LockedPlace { place, callout: None };
+        let place = |place| rustgis_map::LockedPlace { place, callout: None, lines: 0 };
         assert_eq!(p.keys, [((u32::MAX, 0, 0, 0), place(0)), ((1, 0, 0, 0), place(2))], "the place it took, for a lock");
         assert!(p.unplaced.is_empty());
         // All taken: unplaced once, where it would have gone.
@@ -14836,6 +14923,7 @@ mod tests {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
+            lock_lines: 0,
             fits: EVERY_FORM,
             curves: None,
             line: None,
@@ -14848,7 +14936,7 @@ mod tests {
         let blocker = label("Blocker", 100.0, None, 0.0);
         let p = place_labels(vec![candidate.clone()], vec![blocker], 400.0, 200.0, false);
         assert_eq!(LabelPlace::of(&p.labels[1]), other);
-        assert_eq!(p.keys, [((1, 0, 0, 0), rustgis_map::LockedPlace { place: 1, callout: None })]);
+        assert_eq!(p.keys, [((1, 0, 0, 0), rustgis_map::LockedPlace { place: 1, callout: None, lines: 0 })]);
         // If every place collides, View Unplaced retains the original geometry, once.
         let p = place_labels(
             vec![candidate],
@@ -14883,6 +14971,7 @@ mod tests {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
+            lock_lines: 0,
             fits: EVERY_FORM,
             curves: None,
             line: None,
@@ -14917,6 +15006,7 @@ mod tests {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
+            lock_lines: 0,
             fits: EVERY_FORM,
             curves: None,
             line: None,
@@ -14980,6 +15070,7 @@ mod tests {
                         way: None,
                         forms: Forms::default(),
                         lock_form: 0,
+                        lock_lines: 0,
                         fits: EVERY_FORM,
                         curves: None,
                         line: None,
@@ -16013,6 +16104,84 @@ mod tests {
         }
     }
 
+    /// Names that may break into lines (#4528): the fourteen towns all show at every text size, few
+    /// of them broken, each into three lines at most (which of them break at one size depends on the
+    /// fonts here); on one line each where `breaks` is 1.
+    #[test]
+    fn repel_breaks_a_crowded_name_into_lines() {
+        let mut some = false;
+        for size in [10.0, 10.5, 11.0, 11.5, 12.0, 13.0] {
+            let place = |breaks| {
+                let (mut m, view) = crowded_towns(Some(rustgis_map::LabelRepel { breaks, ..Default::default() }));
+                m.layers[0].labels.default.size = size;
+                render(&mut m, &view).unwrap().labels
+            };
+            let labels = place(3);
+            assert_eq!(labels.len(), 14, "{size}");
+            let broken: Vec<_> = labels.iter().map(|l| l.text.as_str()).filter(|t| t.contains('\n')).collect();
+            assert!(broken.iter().all(|t| t.split('\n').count() <= 3), "{size}: {broken:?}");
+            some |= !broken.is_empty();
+            assert!(broken.len() < 7, "{size}: the rest on one line: {broken:?}");
+            assert!(place(1).iter().all(|l| !l.text.contains('\n')), "{size}");
+        }
+        assert!(some, "a name broken at one of the sizes");
+    }
+
+    /// Over many crowds, names that may break are about as many as names on one line, or more, and
+    /// end well nearer their features; one without spaces or wrapped already stays as it is.
+    #[test]
+    fn names_that_break_end_nearer_their_features() {
+        const WORDS: [&str; 7] = ["Santa", "de", "Itabira", "Rio Abaixo", "do Mato", "Nova\nEra", "Ouro"];
+        let total = |breaks: u8| {
+            let (mut shown, mut far) = (0, 0.0);
+            for (n, spread) in [(40u64, 260.0f32), (90, 420.0), (150, 600.0)] {
+                for seed in 0..8u64 {
+                    let mut x = n * 1000 + seed;
+                    let mut next = || {
+                        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                        (x >> 33) as f32 / (1u64 << 31) as f32
+                    };
+                    let cands: Vec<Candidate> = (0..n)
+                        .map(|i| {
+                            let words: Vec<_> = (0..=(next() * 3.0) as usize).map(|_| WORDS[(next() * 7.0) as usize % 7]).collect();
+                            let mut l = label(&words.join(" "), 200.0 + next() * spread, None, 0.0);
+                            l.y = 188.0 + next() * spread;
+                            l.collide.callout_anchor = Some([0.0, 12.0]);
+                            let repel = Some(rustgis_map::LabelRepel { breaks, ..Default::default() });
+                            let way = Some(LabelPlacement::Above);
+                            Candidate { repel, marks_point: true, way, ..(l, -(i as f64), (1, i, 0, 0)).into() }
+                        })
+                        .collect();
+                    let texts: Vec<String> = cands.iter().map(|c| c.label.text.clone()).collect();
+                    let p = place_labels_with_previews(cands, Vec::new(), Vec::new(), 1000.0, 1000.0, false, false);
+                    // No line through a name, broken or not, nor one name over another.
+                    let boxes: Vec<_> = p.labels.iter().map(|l| label_extent(l).unwrap()).collect();
+                    for (i, l) in p.labels.iter().enumerate() {
+                        let line = l.collide.callout.map(|[x0, y0, x1, y1]| [l.x + x0, l.y + y0, l.x + x1, l.y + y1]);
+                        for (j, (a, b)) in boxes.iter().map(|b| (&boxes[i], b)).enumerate().filter(|(j, _)| *j != i) {
+                            let who = || format!("{n}, {seed}: {:?} and {:?}", l.text, p.labels[j].text);
+                            assert!(!(a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]), "{}", who());
+                            assert!(!line.is_some_and(|line| repel::runs_through(&line, b)), "a line: {}", who());
+                        }
+                    }
+                    for (l, (key, place)) in p.labels.iter().zip(&p.keys) {
+                        let text = &texts[key.1 as usize];
+                        let lines = if l.text == *text { 0 } else { l.text.split('\n').count() };
+                        assert_eq!(lines, usize::from(place.lines), "{text:?} as {:?}", l.text);
+                        assert!(lines <= usize::from(breaks) && (lines == 0 || text.contains(' ') && !text.contains('\n')), "{text:?}");
+                        let (e, [ax, ay]) = (label_extent(l).unwrap(), l.collide.callout_anchor.unwrap());
+                        let (x, y) = (l.x + ax, l.y + ay);
+                        far += (x - x.clamp(e[0], e[2])).hypot(y - y.clamp(e[1], e[3]));
+                    }
+                    shown += p.labels.len();
+                }
+            }
+            (shown, far)
+        };
+        let (one, three) = (total(1), total(3));
+        assert!(three.0 * 50 >= one.0 * 49 && three.1 < one.1 * 0.9, "{one:?} then {three:?}");
+    }
+
     /// Repel keeps every label the placement showed and shows more of the rest, each it still
     /// leaves out with its preview when unplaced labels are shown (#4528).
     #[test]
@@ -16222,6 +16391,32 @@ mod tests {
         assert!(bounded(3).is_empty());
     }
 
+    /// A crowd that spends the bound on breaking its names says how many that could still break are
+    /// left out (#4528); names that don't break, and few of them, say nothing.
+    #[test]
+    fn repel_says_when_its_breaks_run_out() {
+        let said = |n: u64, breaks: u8| {
+            let repel = rustgis_map::LabelRepel { breaks, ..rustgis_map::LabelRepel::default() };
+            let cands = (0..n).map(|i| {
+                let mut l = label("Santa Maria de Itabira", 100.0 + (i * 7919 % 701) as f32, None, 0.0);
+                l.y = 100.0 + (i * 104_729 % 607) as f32;
+                l.collide.callout_anchor = Some([0.0, 12.0]);
+                let way = Some(LabelPlacement::Above);
+                Candidate { repel: Some(repel), marks_point: true, way, ..(l, -(i as f64), (1, i, 0, 0)).into() }
+            });
+            let _ = approximations::take();
+            let shown = place_labels_with_previews(cands, Vec::new(), Vec::new(), 900.0, 800.0, false, false).labels.len();
+            (n as usize - shown, approximations::take().into_iter().filter(|n| n.contains("break them into lines")).collect::<Vec<_>>())
+        };
+        let (out, notes) = said(150, 3);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].loss, Some(rustgis_data::loss::LossCode::ApproximatedLabelRepel));
+        let left: usize = notes[0].text.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        assert!((1..=out).contains(&left), "{out} out: {}", notes[0].text);
+        assert!(said(150, 1).1.is_empty(), "names on one line");
+        assert!(said(3, 3).1.is_empty(), "a few");
+    }
+
     /// A lock keeps repelled labels where the pass put them, their lines too, and replays them
     /// without moving them again (#4528).
     #[test]
@@ -16232,15 +16427,44 @@ mod tests {
             l.into_iter().map(|l| (l.text, l.x, l.y, l.collide.callout)).collect::<Vec<_>>()
         };
         let free = sorted(render(&mut m, &view).unwrap().labels);
+        assert!(free.iter().any(|l| l.0.contains('\n')), "one broken into lines among them");
         m.label_display.locked = true;
         for _ in 0..2 {
             let locked = sorted(render(&mut m, &view).unwrap().labels);
             assert_eq!(locked.len(), free.len());
             for (a, b) in free.iter().zip(&locked) {
+                assert_eq!(a.0, b.0, "its lines kept");
                 assert!((a.1 - b.1).abs() < 0.01 && (a.2 - b.2).abs() < 0.01, "{}: ({}, {}) to ({}, {})", a.0, a.1, a.2, b.1, b.2);
                 assert_eq!(a.3.is_some(), b.3.is_some(), "{}: its line kept", a.0);
             }
         }
+        // Also once the class removes duplicates, which keeps the lock and turns repel off.
+        m.layers[0].labels.default.remove_duplicates = Some(1.0);
+        let texts = |l: &[(String, f32, f32, Option<[f32; 4]>)]| l.iter().map(|l| l.0.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&sorted(render(&mut m, &view).unwrap().labels)), texts(&free));
+    }
+
+    /// A lock replays a name repel broke on those lines and no others, though its class stacks too
+    /// (#4528): panned just out of the view, it doesn't come back on two lines, which are wider.
+    #[test]
+    fn a_locked_broken_name_takes_no_other_form() {
+        let name = "Santa Maria de Itabira";
+        let width = |lines| text::label_width(&label(&rustgis_map::symbology::broken(name, lines).unwrap(), 0.0, None, 0.0));
+        let (three, two) = (width(3), width(2));
+        let placed = |x: f32| {
+            let locked = Candidate {
+                way: Some(LabelPlacement::Above),
+                forms: Forms::new(true, 11.0, None),
+                lock_lines: 3,
+                ..(label(name, x, None, 0.0), 0.0, (1, 0, 0, 0)).into()
+            };
+            place_labels(vec![locked], Vec::new(), 400.0, 200.0, true).labels.into_iter().map(|l| l.text).collect::<Vec<_>>()
+        };
+        assert_eq!(placed(100.0), [rustgis_map::symbology::broken(name, 3).unwrap()]);
+        // Out to the left on three lines (its box's room included), but not on two.
+        let x = -(three + two) / 4.0 - rustgis_map::symbology::DEFAULT_LABEL_CLEARANCE;
+        assert!(two > three + 4.0, "{three}, {two}");
+        assert_eq!(placed(x), Vec::<String>::new());
     }
 
     /// Repel takes part only where labels crowd (#4528): a class whose labels all fit where they

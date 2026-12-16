@@ -340,7 +340,7 @@ fn reload_reopens_fgb_preserving_presentation_and_resets_feature_state_with_undo
     let mut labels = layer.labels.clone();
     labels.default.moved.clear();
     s.map_mut().camera.res = 1234.0;
-    s.map_mut().label_lock = Some(vec![((id, fid, 0, 0), rustgis_engine::map::LockedPlace { place: 0, callout: None })]);
+    s.map_mut().label_lock = Some(vec![((id, fid, 0, 0), rustgis_engine::map::LockedPlace { place: 0, callout: None, lines: 0 })]);
     let camera = serde_json::to_value(s.map().camera).unwrap();
     let groups = serde_json::to_value(&s.map().groups).unwrap();
     let order = s.map().layers.iter().map(|l| l.id).collect::<Vec<_>>();
@@ -555,7 +555,7 @@ fn reload_discloses_whole_map_label_lock_and_anchor_resets_without_target_moves(
         let other = s.map_mut().add_dataset(points(&[], Some(9.0)));
         let key = (other, 1, 0, 0);
         if locks {
-            s.map_mut().label_lock = Some(vec![(key, rustgis_engine::map::LockedPlace { place: 0, callout: None })]);
+            s.map_mut().label_lock = Some(vec![(key, rustgis_engine::map::LockedPlace { place: 0, callout: None, lines: 0 })]);
         }
         if anchors {
             s.map_mut().label_lock_line_anchors.insert(key, Coord::new(9.0, 48.0));

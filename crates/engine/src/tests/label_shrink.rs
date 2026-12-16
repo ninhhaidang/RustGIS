@@ -61,7 +61,7 @@ fn a_minimum_size_on_a_polygon_layer_locks_the_labels_again() {
     let mut s = world();
     let id = s.map().layer_by_name("Countries").unwrap().id;
     for least in [json!(6), json!(8), json!(null)] {
-        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
         s.run("labels.placement", &json!({"layer": "Countries", "minSize": least})).unwrap();
         assert!(s.map().label_lock.is_none(), "{least}: its places are numbered anew");
     }
@@ -72,12 +72,12 @@ fn a_minimum_size_changed_locks_the_labels_again() {
     let mut s = world();
     let id = s.map().layer_by_name("Cities").unwrap().id;
     for least in [json!(6), json!(8), json!(null)] {
-        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
         s.run("labels.placement", &json!({"layer": "Cities", "minSize": least})).unwrap();
         assert!(s.map().label_lock.is_none(), "{least}: its places are numbered anew");
     }
     // The same again keeps it.
-    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None, lines: 0 })]);
     s.run("labels.placement", &json!({"layer": "Cities", "minSize": null})).unwrap();
     assert!(s.map().label_lock.is_some());
 }

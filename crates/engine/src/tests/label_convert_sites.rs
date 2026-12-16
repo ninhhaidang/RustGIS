@@ -694,6 +694,27 @@ fn each_class_keeps_its_own_labels_sizes() {
     assert_same_form(&s, &before, 1.0);
 }
 
+/// Crowded names that `repel` broke into lines (#4528) keep them in TEXT, each at its label.
+#[test]
+fn a_name_repel_broke_keeps_its_lines() {
+    let names = ["Santa Maria de Itabira", "Conceição do Mato Dentro", "São Gonçalo do Rio Abaixo", "Bom Jesus do Amparo"];
+    use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value};
+    let mut towns = Dataset::new("towns", GeometryType::Point, vec![Field::new("nome", FieldType::Text)]);
+    for i in 0..12usize {
+        let at = rustgis_geom::Coord::new((i % 4) as f64 * 0.03, (i / 4) as f64 * 0.012);
+        towns.push(Some(Geometry::Point(at)), vec![Value::Text(names[i % 4].into())]);
+    }
+    let mut s = Session::new(Project::default());
+    s.map_mut().add_dataset(towns);
+    s.run("labels.field", &json!({"layer": "towns", "field": "nome"})).unwrap();
+    s.run("map.zoomToExtent", &json!({"extent": [-0.1, -0.1, 0.2, 0.13]})).unwrap();
+    s.run("labels.placement", &json!({"layer": "towns", "repel": true})).unwrap();
+    let before = placed(&s, "towns");
+    assert!(before.iter().any(|(t, _)| t.contains('\n')), "{before:?}");
+    s.run("labels.convert", &json!({"layer": "towns"})).unwrap();
+    assert_eq!(assert_on_labels(&s, &before, "towns Annotation"), before.len());
+}
+
 /// Wrapping that leaves a name on one line keeps the stacking's break in TEXT; wrapping that breaks
 /// it is the annotation class's to do again, so TEXT stays whole.
 #[test]

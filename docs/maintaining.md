@@ -276,7 +276,9 @@ the usual overrun and save the layer again without the setting, or run the step 
 A label class that repels its crowded labels (`labels.placement` with `repel` on) requires
 `label-repel`, in a layer, a saved style or a saved `labels.placement` step: an older reader would
 place the labels one at a time and save the layer again without the setting, or run the step
-without it.
+without it. It requires `label-repel-breaks` too, whatever its `breaks`: a reader with repel alone
+would keep every name on one line and save the layer again without that setting, which a later
+reader then takes as the default, 3, even where it was 1.
 
 A label class starting its callout lines at fields (`callout_from`, set by Convert To Annotation for
 the labels the map draws a line from) requires `label-callout-from`, in a layer or a saved style: an older

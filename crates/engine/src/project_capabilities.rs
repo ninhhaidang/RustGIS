@@ -217,6 +217,9 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (labels().any(|c| c.overrun.is_some()), "label-overrun"),
         // And repel (#4528).
         (labels().any(|c| c.repel.is_some()), "label-repel"),
+        // And its `breaks`, whatever it is: a reader with repel alone would save the class without it,
+        // and a later one would read the default.
+        (labels().any(|c| c.repel.is_some()), "label-repel-breaks"),
         // And a callout line starting at fields (#4558).
         (labels().any(|c| c.callout_from.is_some()), "label-callout-from"),
     ]
@@ -583,6 +586,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-shrink", command_shrinks_labels),
     ("label-overrun", command_overruns_labels),
     ("label-repel", command_repels_labels),
+    ("label-repel-breaks", command_repels_labels),
     ("layer-raster-mask", command_masks_by_raster),
     ("layer-shadow", command_casts_shadow),
     (super::FILL_LEVELS, command_sets_fill_levels),
@@ -987,7 +991,7 @@ fn command_stacks_labels(id: &str, params: &Value) -> bool {
 }
 
 /// A saved `labels.placement` that moves a class's crowded labels apart (#4528): an older reader
-/// runs it without the key, and places them one at a time.
+/// runs it without the key, and places them one at a time, or without its `breaks`.
 fn command_repels_labels(id: &str, params: &Value) -> bool {
     match id {
         "labels.placement" => params.get("repel").is_some_and(|r| r.is_object() || r.as_bool() == Some(true)),
@@ -3070,7 +3074,8 @@ fn stacks_labels(layer: &Layer) -> bool {
 }
 
 /// Whether a layer's label classes move their crowded labels apart (#4528): an older reader would
-/// drop the setting, and place them one at a time.
+/// drop the setting, and place them one at a time. One with repel but not its `breaks` would drop
+/// that, whatever it is, and a later one would read the default in the file it saves.
 fn repels_labels(layer: &Layer) -> bool {
     layer.labels.in_order().any(|c| c.repel.is_some())
 }
@@ -3259,6 +3264,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (shrinks_labels(layer), "label-shrink"),
         (overruns_labels(layer), "label-overrun"),
         (repels_labels(layer), "label-repel"),
+        (repels_labels(layer), "label-repel-breaks"),
         (callouts_from_fields(layer), "label-callout-from"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_crs_block(&layer.dataset), super::CRS_BLOCK),
@@ -3466,6 +3472,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (shrunk, "label-shrink"),
         (overrunning, "label-overrun"),
         (repelling, "label-repel"),
+        (repelling, "label-repel-breaks"),
         (callouts_from, "label-callout-from"),
         (crisp, "tile-resampling"),
         (style_file, "tile-style-file"),
@@ -5173,8 +5180,10 @@ mod tests {
             (&["label-stack"], "labels.placement", json!({"stack": true})),
             (&["label-shrink"], "labels.placement", json!({"minSize": 6})),
             (&["label-overrun"], "labels.placement", json!({"overrun": 0})),
-            (&["label-repel"], "labels.placement", json!({"repel": true})),
-            (&["label-repel"], "labels.placement", json!({"repel": {"direction": "y"}})),
+            (&["label-repel", "label-repel-breaks"], "labels.placement", json!({"repel": true})),
+            (&["label-repel", "label-repel-breaks"], "labels.placement", json!({"repel": {"direction": "y"}})),
+            (&["label-repel", "label-repel-breaks"], "labels.placement", json!({"repel": {"breaks": 2}})),
+            (&["label-repel", "label-repel-breaks"], "labels.placement", json!({"repel": {"breaks": 1}})),
             (&[], "labels.placement", json!({"repel": false})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
             (&["raster-scaled"], "map.setTiles", json!({"index": 0, "scaled": true})),
