@@ -34,3 +34,15 @@ fn a_refused_cog_says_what_the_server_answered() {
     let e = s.run("layer.addUrl", &json!({"url": format!("{base}/bad.tif")})).unwrap_err();
     assert!(e.ends_with(&format!("/bad.tif: http status: 400: {SAID}")), "{e}");
 }
+
+/// A GeoParquet's first read asks for its last bytes, not its first (#3892): opened in place or
+/// read by a `bbox`, a refusal says why too.
+#[test]
+fn a_refused_geoparquet_says_what_the_server_answered() {
+    let mut s = world();
+    let base = refusing();
+    for p in [json!({"url": format!("{base}/bad.parquet")}), json!({"url": format!("{base}/bad.parquet"), "bbox": [-50, -20, -49, -19]})] {
+        let e = s.run("layer.addUrl", &p).unwrap_err();
+        assert!(e.ends_with(&format!("/bad.parquet: http status: 400: {SAID}")), "{p}: {e}");
+    }
+}

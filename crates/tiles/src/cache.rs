@@ -1994,11 +1994,12 @@ impl<'a> RequestDiagnostics<'a> {
 }
 
 /// Whether a read-queue worker's read of `url` is a file's first (#3938): a range from byte 0 (a
-/// cloud-optimized GeoTIFF's or a PMTiles archive's header) or a connection's test tile. A refusal
-/// of one says what the server answered.
+/// cloud-optimized GeoTIFF's or a PMTiles archive's header), a read of its last bytes ([`TAIL`], a
+/// GeoParquet's footer, #3892) or a connection's test tile. A refusal of one says what the server answered.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn first_read(url: &str) -> bool {
-    url.starts_with(TILE_SAMPLE) || split_range(split_download_limit(url).0).1.is_some_and(|(a, _)| a == 0)
+    let plain = split_download_limit(url).0;
+    url.starts_with(TILE_SAMPLE) || split_tail(plain).1.is_some() || split_range(plain).1.is_some_and(|(a, _)| a == 0)
 }
 
 pub use rustgis_data::source::remote::own_words;
@@ -6148,6 +6149,68 @@ mod tests {
         assert!(e.ends_with("http status: 400") && !e.contains(key), "{e}");
     }
 
+    /// A GeoParquet's first read asks for the file's last bytes: refused, it says what the server
+    /// answered (#3892), as a header's does; a later range keeps the status alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refused_read_of_a_files_last_bytes_says_what_the_server_answered() {
+        let _turn = crate::cache::turn();
+        let said = "Coverage refused: bbox outside the collection";
+        let refused = refusal("400 Bad Request", "Content-Type: text/plain\r\n", said.as_bytes());
+        let (base, asked) = serve_recorded(vec![refused.clone()]);
+        let e = worker_error(format!("{DOWNLOAD}{base}/a.parquet{TAIL}262144"));
+        assert_eq!(e, format!("http status: 400: {said}"));
+        assert!(asked.recv().unwrap().to_ascii_lowercase().contains("range: bytes=-262144"));
+        let base = serve_bytes(vec![refused]);
+        let e = worker_error(format!("{DOWNLOAD}{base}/a.parquet{RANGE}65536-131071"));
+        assert_eq!(e, "http status: 400");
+    }
+
+    /// A store that answers the last bytes with 501 is asked for the file's length, then for those
+    /// bytes by their place: refused at either, the error is that refusal's, with its answer and not
+    /// the 501's (#3892).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refusal_after_a_501_for_the_last_bytes_says_its_own_answer() {
+        let _turn = crate::cache::turn();
+        let no_suffix = refusal("501 Not Implemented", "", b"No suffix ranges here");
+        let length = refusal("206 Partial Content", "Content-Range: bytes 0-0/10\r\n", b"0");
+        let quota = refusal("403 Forbidden", "", b"Quota exceeded");
+        for (answers, ranges) in [
+            (vec![no_suffix.clone(), quota.clone()], vec!["bytes=-4", "bytes=0-0"]),
+            (vec![no_suffix, length, quota], vec!["bytes=-4", "bytes=0-0", "bytes=6-9"]),
+        ] {
+            let (base, asked) = serve_recorded(answers);
+            let e = worker_error(format!("{DOWNLOAD}{base}/a.parquet{TAIL}4"));
+            assert_eq!(e, "http status: 403: Quota exceeded", "{ranges:?}");
+            let asked: Vec<String> = asked
+                .iter()
+                .filter_map(|r| r.to_ascii_lowercase().lines().find_map(|l| l.strip_prefix("range: ").map(str::to_string)))
+                .collect();
+            assert_eq!(asked, ranges);
+        }
+    }
+
+    /// A refused read of a file's last bytes that repeats the key it carried, a login's or the
+    /// address's, keeps the status alone (#3892).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refused_read_of_the_last_bytes_repeating_its_key_keeps_the_status() {
+        use crate::logins::{self, Method};
+        let _turn = crate::cache::turn();
+        let key = "last-bytes-key-38920";
+        let echo = refusal("400 Bad Request", "", format!("Invalid key {key}").as_bytes());
+        let base = serve_bytes(vec![echo.clone()]);
+        let binding = logins::activate(&base, "last-bytes/echo", Method::Query("api_key".into()), key, true).unwrap();
+        let bound = logins::bind(&binding, &format!("{base}/a.parquet")).unwrap();
+        let e = worker_error(format!("{DOWNLOAD}{bound}{TAIL}262144"));
+        assert!(logins::deactivate(&binding));
+        assert_eq!(e, "http status: 400");
+        let base = serve_bytes(vec![echo]);
+        let e = worker_error(format!("{DOWNLOAD}{base}/a.parquet?api_key={key}{TAIL}262144"));
+        assert_eq!(e, "http status: 400");
+    }
+
     /// A Cancel while a first read's refusal is being read ends the read (#3938): the error keeps
     /// the status alone, without the part of the answer that came.
     #[cfg(not(target_arch = "wasm32"))]
@@ -6254,9 +6317,14 @@ mod tests {
         assert!(!own_words(&format!("https://x.org/a.fgb: http status: 400: this file {read_whole}")).contains(read_whole));
         assert!(first_read(&format!("https://x.org/a.tif{RANGE}0-16383")));
         assert!(first_read(&format!("{DOWNLOAD}https://x.org/a.fgb{RANGE}0-7")));
+        assert!(first_read(&format!("{DOWNLOAD}https://x.org/a.parquet{TAIL}262144")));
         assert!(first_read(&format!("{TILE_SAMPLE}https://x.org/1/2/3.png")));
         assert!(!first_read(&format!("https://x.org/a.tif{RANGE}16384-32767")));
+        assert!(!first_read(&format!("{DOWNLOAD}https://x.org/a.parquet{RANGE}16384-32767")));
         assert!(!first_read("https://x.org/1/2/3.png"));
+        // A whole file isn't a part of one, nor is a mark that asks for no bytes.
+        assert!(!first_read(&format!("{DOWNLOAD}https://x.org/a.parquet")));
+        assert!(!first_read(&format!("{DOWNLOAD}https://x.org/a.parquet{TAIL}0")));
     }
 
     /// A later part of a download (a Shapefile's) whose answer doesn't say its size leaves the

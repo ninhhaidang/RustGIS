@@ -70,8 +70,9 @@ isn't, so an answer that repeats the path keeps its excerpt. Signed S3
 requests and Copernicus Data Space tokens keep only the status. On the desktop and the command line, a
 file opened by its address and read in parts (a cloud-optimized GeoTIFF, a PMTiles archive, a
 FlatGeobuf or GeoParquet file) says it for its first read, the part from its first byte (its
-header), as does a connection's test tile; its later parts and a tile service's map tiles keep only
-the status. In the web app the browser reads these parts, and their errors keep only the status. An
+header) or, for a GeoParquet file, a read of its last bytes (its footer), as does a connection's test tile; its
+later parts and a tile service's map tiles keep only the status. In the web app the browser reads these
+parts, and their errors keep only the status. An
 answer not read whole (cut short by the request's timeout, or a Cancel while it came) is still
 checked for secrets in what came; it then keeps no excerpt, its error says only the status, and its
 details keep the headers kept for them. The network diagnostic record never holds the answer; the error notice of a refused
