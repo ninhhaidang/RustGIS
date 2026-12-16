@@ -52,6 +52,11 @@ A DXF drawing opens **Import DXF** when it is picked, dropped or double-clicked:
 coordinate system the drawing's coordinates are in (the map's, to start with; blank keeps them as
 they are) and whether its blocks (图块) are drawn. Drawings dropped together ask one after the
 other, so each keeps its own answers.
+
+If two files in a ZIP match the same Shapefile component, RustGIS stops the whole import.
+Give each Shapefile a distinct name, rename its sidecars to match and zip the files again.
+You can also put each set in a separate folder.
+
 A KML, KMZ, GPX, OpenStreetMap, DXF, LandXML or GeoRSS file, a zip of Shapefiles or a File
 Geodatabase that RustGIS reads itself, with layers of several geometry types, adds its polygons
 first and its points last, so its points are drawn on top, and a KML's ground overlays go under

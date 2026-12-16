@@ -951,6 +951,12 @@ and `.dbf` together, with any sidecars, or choose a ZIP. The override replaces t
 any conversion and applies to every Shapefile in a ZIP; other formats keep their own CRS.
 This adds a new layer, so existing layer edits and styles are not transferred.
 
+For Shapefiles in a ZIP, RustGIS matches decoded paths and base names ignoring ASCII case.
+If two members match the same `.shp`, `.dbf`, `.shx`, `.prj` or `.cpg` component, the entire
+ZIP is refused, even if it also contains unrelated layers. Keep each set in its own folder
+or remove duplicate copies. An explicit CRS replaces the `.prj` and an explicit dBASE
+encoding replaces the `.cpg`, so duplicates of a replaced component are ignored.
+
 A streamed layer cannot be changed by Define Projection. Use **Load All Features** first (up
 to the read limit), or import again with the override; streamed Shapefiles remember that
 override when the project reopens. Layers whose import lost geometry must be imported again.
