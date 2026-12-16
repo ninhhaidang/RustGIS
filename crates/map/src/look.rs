@@ -396,6 +396,8 @@ fn same_dataset(a: &Dataset, b: &Dataset) -> bool {
         zm_dropped,
         windowed,
         held_in,
+        // Recorded, not applied: nothing drawn depends on it.
+        crs_block: _,
         shown_in,
     } = a;
     *name == b.name

@@ -683,6 +683,12 @@ loss_codes! {
         "The computer's time zone could not be read, so {date} and {time} printed the time in UTC.",
         "Set the computer's time zone (on Linux, a TZ that names a zone the system has, or its time zone data installed), then draw or export again."
     ),
+    AssumedVerticalCrs => (
+        "assumed.vertical-crs",
+        Assumed,
+        "A layer's or table's heights are recorded in a vertical coordinate system RustGIS cannot use, so RustGIS takes them as in an unknown vertical system.",
+        "Open the project in a RustGIS release that reads that vertical system (a newer one, if a newer release saved it), or correct the layer's vertical system in the project file."
+    ),
 }
 
 /// The guide's page of loss codes, which has an entry for each, anchored by its identifier.

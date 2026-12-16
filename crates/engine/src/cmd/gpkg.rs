@@ -477,6 +477,8 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         }
         notes.extend(l.removed_source_fields_note(&dataset.fields).map(rustgis_data::loss::Note::plain));
         l.keep_aliases(&mut dataset.fields);
+        // The project's record of the layer, not the file's rows: discarding edits keeps it.
+        dataset.crs_block = l.dataset.crs_block.clone();
         l.dataset = dataset;
         l.gpkg = Some(baseline);
         l.selection.clear();

@@ -91,8 +91,12 @@ pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -
     if let Some(m) = s.project.maps.get_mut(mi) {
         let added = |l: &Layer| placed.layers.contains(&l.id);
         let notices = crate::style_read_notices(m.layers.iter().filter(|l| added(l)), []);
+        let vertical = crate::vertical_unread_notice(m.layers.iter().filter(|l| added(l)).map(|l| (l.name.as_str(), &l.dataset)));
         m.layers.iter_mut().filter(|l| added(l)).for_each(rustgis_map::Layer::clear_read_counts);
         for (code, text) in notices {
+            s.notify_loss(code, text);
+        }
+        if let Some((code, text)) = vertical {
             s.notify_loss(code, text);
         }
     }

@@ -1070,7 +1070,7 @@ enum Bounds {
     /// Its selected features (`rows`), or all of them (`None`).
     Layer {
         name: String,
-        dataset: rustgis_data::Dataset,
+        dataset: Box<rustgis_data::Dataset>,
         rows: Option<Vec<usize>>,
     },
 }
@@ -1239,7 +1239,7 @@ fn grid_spec_noting(s: &Session, p: &Value, crs: Crs, notes: &mut Notes) -> Resu
                     }
                     let rows = (!layer.selection.is_empty()).then(|| layer.selection.clone());
                     // Its rows shared, not copied ([`Bounds::in_crs`] reads them).
-                    Some(Box::new(Bounds::Layer { name: l.to_string(), dataset: layer.dataset.clone(), rows }))
+                    Some(Box::new(Bounds::Layer { name: l.to_string(), dataset: Box::new(layer.dataset.clone()), rows }))
                 }
                 Some(v @ (Value::Array(_) | Value::String(_))) => {
                     let area = super::catalogs::area(s, &json!({"bbox": v})).map_err(|e| e.replacen("bbox", "extent", 1))?;

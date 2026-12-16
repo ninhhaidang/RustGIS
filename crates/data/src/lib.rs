@@ -11,6 +11,7 @@ pub mod cityjson;
 mod citymodel;
 pub mod color;
 mod columns;
+pub mod crs_block;
 pub mod date;
 pub mod date_format;
 mod dbf;
@@ -813,6 +814,12 @@ pub struct Dataset {
     /// requires `native-coordinates`.
     #[serde(default = "held_in_lonlat")]
     pub held_in: raster::Crs,
+    /// The vertical coordinate system of its heights, or that it has heights in one the file
+    /// didn't give ([`crs_block::CrsBlock`]): recorded, not applied. Its horizontal system is
+    /// [`Dataset::held_in`]. Saved as `crs_block`, for a window onto a source too (which a source
+    /// read again doesn't give back), and requires `crs-block`.
+    #[serde(default)]
+    pub crs_block: Option<crs_block::CrsBlock>,
     /// The system of the map it is shown on, when that map draws it straight into its own system
     /// (the map's `direct_system`, set by the map): its places are then given in
     /// longitude/latitude for edits and drawing as that map shows them ([`Dataset::shown_conversion`]),
@@ -845,6 +852,7 @@ impl Dataset {
             zm_dropped: _,
             windowed,
             held_in,
+            crs_block: _,
             shown_in: _,
         } = self;
         crs.is_some_and(raster::Crs::needs_wkt) || (!*windowed && held_in.needs_wkt())
@@ -1088,7 +1096,7 @@ impl Serialize for Dataset {
     /// Saves CRS recovery and dropped Z/M state with the dataset, but omits disposable streamed rows.
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut st = s.serialize_struct("Dataset", 10)?;
+        let mut st = s.serialize_struct("Dataset", 11)?;
         st.serialize_field("name", &self.name)?;
         st.serialize_field("geometry_type", &self.geometry_type)?;
         st.serialize_field("fields", &self.fields)?;
@@ -1125,6 +1133,11 @@ impl Serialize for Dataset {
             st.serialize_field("held_in", &self.held_in)?;
         } else {
             st.skip_field("held_in")?;
+        }
+        match &self.crs_block {
+            // A window onto a source keeps it too: no reader gives it again.
+            Some(block) => st.serialize_field("crs_block", block)?,
+            None => st.skip_field("crs_block")?,
         }
         st.end()
     }
@@ -1582,6 +1595,7 @@ impl Dataset {
             zm_dropped: false,
             windowed: false,
             held_in: raster::Crs::LonLat,
+            crs_block: None,
             shown_in: None,
         }
     }

@@ -173,6 +173,18 @@
         }
       ]
     },
+    "CrsBlock": {
+      "description": "What a dataset records of its heights' vertical coordinate system: its PROJJSON, or that the\nfile didn't give one.",
+      "properties": {
+        "vertical": {
+          "$ref": "#/$defs/SavedVertical"
+        }
+      },
+      "required": [
+        "vertical"
+      ],
+      "type": "object"
+    },
     "Date": {
       "description": "A calendar day as ISO 8601 text (YYYY-MM-DD), years 1 to 9999, maybe with spaces around it. The pattern can't tell a day that doesn't exist (2026-02-30); the reader refuses it.",
       "pattern": "^\\s*([1-9][0-9]{3}|0[1-9][0-9]{2}|00[1-9][0-9]|000[1-9])-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])\\s*$",
@@ -825,6 +837,22 @@
       ],
       "type": "object"
     },
+    "SavedVertical": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UnknownWord"
+        },
+        {
+          "additionalProperties": true,
+          "description": "A PROJJSON `VerticalCRS` (PROJJSON v0.7).",
+          "type": "object"
+        },
+        {
+          "description": "A word a later release may give, kept as it is.",
+          "type": "string"
+        }
+      ]
+    },
     "StyleItem": {
       "description": "A saved style: a layer's symbology and labels.",
       "properties": {
@@ -867,6 +895,18 @@
             }
           ],
           "default": null
+        },
+        "crs_block": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CrsBlock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The vertical system of its heights (`Dataset::crs_block`)."
         },
         "crs_incomplete": {
           "default": false,
@@ -980,6 +1020,15 @@
         "command"
       ],
       "type": "object"
+    },
+    "UnknownWord": {
+      "oneOf": [
+        {
+          "const": "unknown",
+          "description": "Heights in a vertical system the file didn't give.",
+          "type": "string"
+        }
+      ]
     },
     "Value": {
       "oneOf": [
@@ -1324,6 +1373,7 @@
           "layout-section",
           "layout-profile",
           "native-coordinates",
+          "crs-block",
           "layout-text-size",
           "layout-legend-fit",
           "layout-legend-class-labels",
@@ -1541,6 +1591,7 @@
     "layout-section",
     "layout-profile",
     "native-coordinates",
+    "crs-block",
     "layout-text-size",
     "layout-legend-fit",
     "layout-legend-class-labels",

@@ -231,6 +231,7 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, fields: &mut InputF
         zm_dropped: false,
         windowed: false,
         held_in: ds.held_in,
+        crs_block: None,
         shown_in: None,
     };
     encode(&sub)

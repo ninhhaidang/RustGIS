@@ -635,6 +635,7 @@ impl<'a> Bridge<'a> {
             zm_dropped: false,
             windowed: false,
             held_in: if own { l.dataset.coord_crs() } else { rustgis_data::raster::Crs::LonLat },
+            crs_block: None,
             shown_in: None,
         };
         let mut member = None;

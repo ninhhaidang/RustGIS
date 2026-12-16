@@ -151,6 +151,8 @@ mod write_notices;
 #[path = "tests/browser_exports.rs"]
 mod browser_exports;
 
+#[path = "tests/crs_block.rs"]
+mod crs_block;
 #[path = "tests/held_layers.rs"]
 mod held_layers;
 

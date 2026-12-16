@@ -74,6 +74,8 @@ fn copy(s: &mut Session) -> CmdResult {
     data.crs = l.dataset.crs;
     // What the import lost, Define Projection can't recover in a layer pasted from it either.
     data.crs_incomplete = l.dataset.crs_incomplete;
+    // And the vertical system of its heights.
+    data.crs_block = l.dataset.crs_block.clone();
     data.features =
         l.selection.iter().filter_map(|r| l.dataset.features.row(*r).map(rustgis_data::RowRef::to_feature)).collect::<Vec<_>>().into();
     let n = data.features.len();

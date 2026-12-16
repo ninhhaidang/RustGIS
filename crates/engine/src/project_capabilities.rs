@@ -63,6 +63,9 @@ impl Project {
         if !required.contains(&super::NATIVE_COORDINATES) && self.tables.iter().any(|t| held_natively(&t.dataset)) {
             required.push(super::NATIVE_COORDINATES);
         }
+        if !required.contains(&super::CRS_BLOCK) && self.tables.iter().any(|t| has_crs_block(&t.dataset)) {
+            required.push(super::CRS_BLOCK);
+        }
         if !required.contains(&super::DBF_ENCODING) && self.tables.iter().any(|t| t.dataset.dbf_encoding.is_some()) {
             required.push(super::DBF_ENCODING);
         }
@@ -3023,6 +3026,12 @@ fn held_natively(ds: &rustgis_data::Dataset) -> bool {
     !ds.windowed && ds.coord_crs() != rustgis_data::raster::Crs::LonLat
 }
 
+/// Whether a dataset is saved with a coordinate system block (`Dataset::crs_block`), a window
+/// onto a source too, which an older reader would save again without.
+fn has_crs_block(ds: &rustgis_data::Dataset) -> bool {
+    ds.crs_block.is_some()
+}
+
 /// Whether a layer's labels follow a guide line layer (#2262): an older reader would drop the
 /// guide, and place and save them as without it.
 fn label_guide(layer: &Layer) -> bool {
@@ -3241,6 +3250,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (repels_labels(layer), "label-repel"),
         (callouts_from_fields(layer), "label-callout-from"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
+        (has_crs_block(&layer.dataset), super::CRS_BLOCK),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
         (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
         (has_parquet_columns(layer), super::PARQUET_COLUMNS),
@@ -3286,6 +3296,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut repelling = false;
     let mut callouts_from = false;
     let mut dbf_encoding = false;
+    let mut crs_block = false;
     let mut lidar_crs = false;
     let mut parquet_columns = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
@@ -3375,6 +3386,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         zarr |= map.layers.iter().any(zarr_window);
         rows |= map.layers.iter().any(grib_rows);
         native |= map.layers.iter().any(|layer| held_natively(&layer.dataset));
+        crs_block |= map.layers.iter().any(|layer| has_crs_block(&layer.dataset));
         raster_mask |= map.layers.iter().any(|layer| layer.raster_mask.is_some());
         shadow |= map.layers.iter().any(|layer| layer.shadow.is_some());
         glow |= map.layers.iter().any(|layer| layer.glow.is_some());
@@ -3446,6 +3458,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (offline_area_id, "offline-map-area-id"),
         (paper, "blank-paper"),
         (native, super::NATIVE_COORDINATES),
+        (crs_block, super::CRS_BLOCK),
         (dbf_encoding, super::DBF_ENCODING),
         (lidar_crs, super::LIDAR_CRS_OVERRIDE),
         (parquet_columns, super::PARQUET_COLUMNS),

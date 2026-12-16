@@ -801,6 +801,17 @@ its exact coordinates. That holds for one with no features too (a template's lay
 an older reader would also save away. A layer or table in longitude/latitude, or a window onto a
 streamed source, is saved as before and requires nothing (#2032 C2d).
 
+A layer or table may also record the vertical coordinate system of its heights in a block beside
+`held_in` (`crs_block`, `Dataset::crs_block`, #1853 piece 7): `{"vertical": {…}}` with a PROJJSON
+`VerticalCRS`, or `{"vertical": "unknown"}` when it has heights in a system the file didn't give.
+Its horizontal system is `held_in`, so the two can't disagree. The block is recorded, not applied:
+converting the layer into another system leaves it as it is. Projects, map files and layer files
+with one require `crs-block`, a window onto a streamed source too, since reading the source again
+doesn't give it back. A vertical system this version can't use, or a word other than `unknown`, is
+taken as unknown, said once as the file is read (`assumed.vertical-crs`), and saved again unchanged.
+Nothing writes the block yet: the reader came first, and heights (#726) and `held_in` (#2032) move
+into it later. A coordinate epoch is left for a capability of its own.
+
 A coordinate system read from WKT is saved with its PROJ definition, which older readers read,
 and its WKT beside it (`wkt`), which this release reads first. Projects, map files and layer
 files require `crs-wkt` when a saved system's definition doesn't place points as its WKT does
