@@ -156,6 +156,64 @@ fn routine_404_only_sets_no_fetch_error() {
     let _ = std::fs::remove_file(&out);
 }
 
+/// A repaired source range doesn't make an opaque export a partial one. An unusable
+/// range is visible in map.tiles after resolution, without disabling the layer.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges() {
+    if isolate_process_test("tests::tile_fetch_error::tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges") {
+        return;
+    }
+    let png = red_tile_png();
+    crate::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+        done(Ok(if url.ends_with("/fixed.json") {
+            br#"{"tiles":["https://export-zoom.example/{z}/{x}/{y}"],"minzoom":-5,"maxzoom":9999}"#.to_vec()
+        } else if url.ends_with("/reversed.json") {
+            br#"{"tiles":["https://export-zoom.example/{z}/{x}/{y}"],"minzoom":3,"maxzoom":1}"#.to_vec()
+        } else {
+            png.clone()
+        }));
+    });
+    let path = temp_png("zoom").with_extension("tif");
+    let mut s = Session::new(Project::default());
+    let add = |s: &mut Session, name: &str| {
+        let url = format!("https://export-zoom.example/{name}.json");
+        s.run("map.addTiles", &json!({"url": url, "kind": "raster", "name": name, "replace": true})).unwrap();
+        assert_eq!(s.run("map.tiles", &json!({})).unwrap()[0]["error"], Value::Null);
+    };
+    let args = json!({"tiles": 0, "path": path.display().to_string(), "bbox": [10, 10, 20, 20], "zoom": 3});
+    add(&mut s, "fixed");
+    let mark = s.notice_mark();
+    let answer = s.run("share.exportRaster", &args).unwrap();
+    assert_eq!(answer["tiles"], 1);
+    let r = rustgis_data::raster::geotiff::read(std::io::Cursor::new(std::fs::read(&path).unwrap()), "block").unwrap();
+    assert_eq!((r.width, r.height), (58, 60));
+    assert!(r.bands[3].data.iter().all(|v| *v == 255.0));
+    let notices = s.notices_since(mark);
+    assert!(!notices.iter().any(|n| n.text.contains("parts of it are empty")), "{notices:?}");
+    let changes: Vec<_> = notices.iter().filter_map(|n| n.loss.map(|code| (n.text.as_str(), code))).collect();
+    assert_eq!(changes, [("fixed: took minzoom -5 as 0 and maxzoom 9999 as 30", rustgis_data::loss::LossCode::ChangedRepaired)]);
+    assert_eq!(s.run("map.tiles", &json!({})).unwrap()[0]["error"], Value::Null);
+    std::fs::remove_file(&path).unwrap();
+
+    let map = path.with_extension("png");
+    let mark = s.notice_mark();
+    export_map(&mut s, &map);
+    let notices = s.notices_since(mark);
+    assert!(!notices.iter().any(|n| n.text.contains("parts of it may be empty or coarse")), "{notices:?}");
+    let changes: Vec<_> = notices.iter().filter(|n| n.loss == Some(rustgis_data::loss::LossCode::ChangedRepaired)).collect();
+    assert_eq!(changes.len(), 1, "{notices:?}");
+    assert!(changes[0].text.ends_with("fixed: source raster: took minzoom -5 as 0 and maxzoom 9999 as 30"), "{notices:?}");
+    std::fs::remove_file(&map).unwrap();
+
+    add(&mut s, "reversed");
+    let reason = "minzoom (3) is above maxzoom (1), so its tiles are never drawn";
+    assert!(s.run("share.exportRaster", &args).unwrap_err().contains(reason));
+    assert!(!path.exists());
+    assert_eq!(s.run("map.tiles", &json!({})).unwrap()[0]["error"], format!("source raster: {reason}"));
+    assert!(s.map().tiles[0].error.is_none());
+}
+
 /// Display-only `map.setTiles` edits (such as toggling `resampling` to `nearest`) preserve
 /// `fetchError`, and off-viewport `share.exportRaster` draws do not clear or overwrite it.
 #[cfg(not(target_arch = "wasm32"))]

@@ -989,7 +989,7 @@ fn ancestor(p: &Placed, min_z: u8, url: &dyn Fn(TileId) -> Option<String>, from:
 /// Whether a fill, line or circle layer can be drawn. Lines painted with a pattern can't (the
 /// pattern would have to turn along the line), and the colour the spec falls back to, black,
 /// would cover the map.
-fn drawable(layer: &StyleLayer) -> bool {
+pub(crate) fn drawable(layer: &StyleLayer) -> bool {
     !layer.has_paint("line-pattern")
 }
 

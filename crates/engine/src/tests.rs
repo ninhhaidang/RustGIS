@@ -25320,6 +25320,39 @@ fn cog_tile_layers_of_older_projects_open_as_rasters() {
     assert_eq!(said(&t), 1);
 }
 
+#[test]
+fn opening_or_importing_says_once_which_cogs_ignore_tms() {
+    let (base, _) = serve_ranges(rustgis_data::raster::cog::example(512, 256));
+    let text = include_str!("../../../schema/fixtures/tile_cog_tms.rgis").replace("https://rows.example", &base);
+    let map = serde_json::from_str::<Value>(&text).unwrap()["maps"][0].to_string();
+    let path = temp_path(&format!("rustgis-cog-tms-{}.rgis", std::process::id()));
+    std::fs::write(&path, &text).unwrap();
+    let mut reports = Vec::new();
+    for (cmd, args) in
+        [("project.open", json!({"path": path})), ("map.import", json!({"text": text})), ("map.import", json!({"text": map}))]
+    {
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        s.run(cmd, &args).unwrap();
+        let m = s.project.maps.iter().find(|m| m.name == "Scenes").unwrap();
+        for name in ["Scene", "Clean"] {
+            assert!(m.layer_by_name(name).unwrap().raster.is_some());
+        }
+        assert!(m.tiles.iter().any(|t| t.name == "Series" && t.tms));
+        let mut said = Vec::new();
+        for n in s.notices_since(mark).iter().filter(|n| n.text.contains("ignored tms")) {
+            assert!(!n.error && n.loss().is_none(), "{n:?}");
+            said.push(n.text.clone());
+        }
+        said.sort();
+        reports.push(said);
+    }
+    std::fs::remove_file(path).unwrap();
+    let expected =
+        ["Scene", "Series"].map(|name| format!("'{name}': ignored tms because this layer does not use a tile address template."));
+    assert_eq!(reports, vec![expected; 3]);
+}
+
 /// A plain COG tile layer added this session (`map.addTiles`, kind `cog`) stays a tile layer, with
 /// what a raster layer hasn't, through a layer file added and maps imported (each repairs the
 /// project): it opens as a raster layer read in place once the project is saved and opened again,

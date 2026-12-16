@@ -376,6 +376,9 @@ fn add_layer(s: &mut Session, r: &Value, dir: Option<&str>, report: &mut Report,
                 out.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or("source added no tile layer")?;
             if let Some(t) = s.map_mut().tiles.get_mut(index) {
                 t.visible = boolean(r, "visible", true);
+                if t.tms && matches!(tk, "raster" | "vector") && !super::tiles::takes_zoom_range(t) {
+                    report.approximated(name, "GeoLibre's TMS scheme was not applied. A TileJSON without a scheme defaults to XYZ.");
+                }
             }
             report.approximated(name, "tile overlays draw above feature layers; feature/tile interleaving is not retained");
             if matches!(kind, "vector-tiles" | "pmtiles" | "mbtiles") {

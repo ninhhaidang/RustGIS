@@ -17,7 +17,7 @@ const TILE_ROLES: &[crate::ParamRole] = &[crate::ParamRole { key: "legend", role
 pub fn commands() -> Vec<C> {
     vec![
         C::new("map.addTiles", "Add Tile Layer", "Home › Add", add).roles(TILE_ROLES).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
-            r#"{"url": "https://…/{z}/{x}/{y}.png" | vector tiles ".pbf" | a TileJSON address (raster or vector: its tiles, zoom range and credit; Zoom To Layer goes to a raster one's bounds when the layer has none of its own) | MapLibre style.json (web address or .json file path) | a PMTiles archive (web address or file path) | an MBTiles file path, "kind"?: "raster"|"vector"|"style"|"pmtiles"|"mbtiles" (guessed from the url), "name"?: text, "bounds"?: [west, south, east, north] (longitude/latitude coverage, when known; it takes precedence over a raster TileJSON's own), "attribution"?: text, "minZoom"?: number, "maxZoom"?: number (tile addresses' zoom range: whole levels from 0 to 24, a value past them or between two taken as the nearest below with a notice, minZoom at most maxZoom; a TileJSON, style, archive or GeoTIFF gives its own, and they are ignored with a notice), "tileSize"?: 256|512 (1024 too for a WMS or map service asked for in Web Mercator by its tiles' box: their pictures are asked for that size), "singleImage"?: bool (a WMS or map service: one picture of the view instead of tiles, so symbols and labels aren't cut at tile edges; tiles on the globe, a tilted map or a projection the service doesn't offer; by default on for one, unless tileSize is given), "tms"?: bool, "subdomains"?: [text], "layers"?: [vector tile layer names, drawn in colours of their own], "styleLayers"?: [MapLibre style layers drawing vector tiles instead (their source is the tiles')], "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference" (how it combines with what is beneath), "resampling"?: "nearest"|"bilinear" (picture tiles drawn at a size other than their own: each pixel a block, or blended, the default; a PMTiles or MBTiles archive whose header isn't read yet, as a web one's usually isn't, is refused it here: add it without resampling and set it through map.setTiles once it shows), "overlay"?: bool (on top of the map's layers, as every new layer goes; without it a basemap, under them; one with the same address and role is replaced when it has the same name or the same look), "top"?: bool (on top of the map's layers, as a layer added as data goes; by default an overlay's place), "replace"?: bool (removes the other tile basemaps, not overlays), "id"?: catalog id, "view"?: bool (a MapLibre style: go to the place, zoom, bearing and pitch its root properties give, once it loads), "start"?, "end"?: dates a url with date placeholders ({date:YYYY-MM-DD}, {YYYY}) spans, turning the time slider on (or, when it is on, setting its span), "unit"?, "interval"?, "dates"?: its steps (as in time.set), "legend"?: "the web address of its legend picture (PNG or JPEG)" | [address | {"url": address, "minScale"?: scale denominator, "maxScale"?: one (the scales it is for, from minScale up to below maxScale)}] (at most 16; the Layers pane shows the one for the map's scale under the layer; service.add gives a WMS or WMTS layer its service's), "connection"?: "the id of the saved web-service connection it comes from (as service.add): the tile layer records it, and its tiles are read with its login", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials: the tile layer is marked so and never takes a login)}"#,
+            r#"{"url": "https://…/{z}/{x}/{y}.png" | vector tiles ".pbf" | a TileJSON address (raster or vector: its tiles, zoom range and credit; Zoom To Layer goes to a raster one's bounds when the layer has none of its own) | MapLibre style.json (web address or .json file path) | a PMTiles archive (web address or file path) | an MBTiles file path, "kind"?: "raster"|"vector"|"style"|"pmtiles"|"mbtiles" (guessed from the url), "name"?: text, "bounds"?: [west, south, east, north] (longitude/latitude coverage, when known; it takes precedence over a raster TileJSON's own), "attribution"?: text, "minZoom"?: number, "maxZoom"?: number (tile addresses' zoom range: whole levels from 0 to 24, a value past them or between two taken as the nearest below with a notice, minZoom at most maxZoom; a TileJSON, style, archive or GeoTIFF gives its own, and they are ignored with a notice), "tileSize"?: 256|512 (1024 too for a WMS or map service asked for in Web Mercator by its tiles' box: their pictures are asked for that size), "singleImage"?: bool (a WMS or map service: one picture of the view instead of tiles, so symbols and labels aren't cut at tile edges; tiles on the globe, a tilted map or a projection the service doesn't offer; by default on for one, unless tileSize is given), "tms"?: bool (count rows from the south for a direct template; true is ignored with a notice for a TileJSON, style, archive or GeoTIFF. The default TileJSON and style scheme is XYZ), "subdomains"?: [text], "layers"?: [vector tile layer names, drawn in colours of their own], "styleLayers"?: [MapLibre style layers drawing vector tiles instead (their source is the tiles')], "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference" (how it combines with what is beneath), "resampling"?: "nearest"|"bilinear" (picture tiles drawn at a size other than their own: each pixel a block, or blended, the default; a PMTiles or MBTiles archive whose header isn't read yet, as a web one's usually isn't, is refused it here: add it without resampling and set it through map.setTiles once it shows), "overlay"?: bool (on top of the map's layers, as every new layer goes; without it a basemap, under them; one with the same address and role is replaced when it has the same name or the same look), "top"?: bool (on top of the map's layers, as a layer added as data goes; by default an overlay's place), "replace"?: bool (removes the other tile basemaps, not overlays), "id"?: catalog id, "view"?: bool (a MapLibre style: go to the place, zoom, bearing and pitch its root properties give, once it loads), "start"?, "end"?: dates a url with date placeholders ({date:YYYY-MM-DD}, {YYYY}) spans, turning the time slider on (or, when it is on, setting its span), "unit"?, "interval"?, "dates"?: its steps (as in time.set), "legend"?: "the web address of its legend picture (PNG or JPEG)" | [address | {"url": address, "minScale"?: scale denominator, "maxScale"?: one (the scales it is for, from minScale up to below maxScale)}] (at most 16; the Layers pane shows the one for the map's scale under the layer; service.add gives a WMS or WMTS layer its service's), "connection"?: "the id of the saved web-service connection it comes from (as service.add): the tile layer records it, and its tiles are read with its login", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials: the tile layer is marked so and never takes a login)}"#,
         ),
         C::new("map.removeTiles", "Remove Tile Layer", "Home › Add", remove).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"name"?: text, "index"?: number, "id"?: catalog id} (removes every tile layer when none is given)"#),
@@ -113,6 +113,11 @@ pub(crate) fn list(s: &Session, redact: bool) -> Value {
                 let url = shown(&t.url);
                 let mut o = json!({"index": i, "name": t.name, "id": t.id, "kind": t.kind.code(), "url": url, "visible": t.visible, "error": t.error,
                     "opacity": t.opacity, "blend": t.blend.code(), "resampling": sampling_code(t.resampling), "overlay": t.overlay, "attribution": t.attribution, "minZoom": t.min_zoom, "maxZoom": t.max_zoom});
+                if t.error.is_none()
+                    && let Some(error) = rustgis_render::rustgis_tiles::source::cached_zoom_error(&rustgis_render::tile_spec(t))
+                {
+                    o["error"] = json!(Session::redacted(&error).as_str());
+                }
                 // Non-blocking fetch failure when every recent visible tile failed (#4086), always
                 // redacted so error text never leaks query keys or tokens. Only for a layer that
                 // draws now: a hidden one fetches nothing, so its last failure would stay stale.
@@ -264,7 +269,8 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
     // ignored where the layer reads its own (#4088).
     let given = [("minZoom", f(p, "minZoom")), ("maxZoom", f(p, "maxZoom"))];
     let (mut zoom_fitted, mut zoom_ignored) = (None, None);
-    if takes_zoom_range(&t) {
+    let uses_template = takes_zoom_range(&t);
+    if uses_template {
         let mut fitted = Vec::new();
         for (key, z) in given {
             let Some(z) = z else { continue };
@@ -381,6 +387,7 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
     let archive = pmtiles || (t.kind == TileKind::MbTiles && t.id.is_empty());
     let frame_tile = (view || archive).then(|| t.clone());
     let repaired_name = t.name.clone();
+    let tms_notice = ignored_tms(&t);
     m.tiles.insert(at, t);
     // A file's header is read now (natively), so a script's next command sees the map moved; a
     // file slower than a second to answer (a network mount) is framed when it does, as a web
@@ -419,6 +426,9 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
     if let Some(notice) = zoom_ignored {
         s.notify(format!("'{repaired_name}': {notice}"), false);
     }
+    if let Some(notice) = tms_notice {
+        s.notify(notice, false);
+    }
     for notice in crate::project::tile_notices(repairs, &repaired_name) {
         s.notify_text(notice, false);
     }
@@ -435,6 +445,18 @@ pub fn takes_zoom_range(t: &TileLayer) -> bool {
         TileKind::Vector => t.url.contains("{z}"),
         TileKind::Style | TileKind::PmTiles | TileKind::MbTiles | TileKind::Cog => false,
     }
+}
+
+/// The layer's TMS option only applies to direct templates, including after a project is reopened.
+pub(crate) fn ignored_tms(t: &TileLayer) -> Option<String> {
+    if !t.tms || takes_zoom_range(t) {
+        return None;
+    }
+    let why = match t.kind {
+        TileKind::Raster | TileKind::Vector | TileKind::Style => "for a TileJSON or style. The default scheme is XYZ.",
+        _ => "because this layer does not use a tile address template.",
+    };
+    Some(format!("'{}': ignored tms {why}", t.name))
 }
 
 /// Why a layer has no zoom range of its own to set.
@@ -876,7 +898,7 @@ pub(crate) fn cog_tile_is_raster(t: &TileLayer) -> bool {
 /// plain GeoTIFF is one kind of layer, however it was added; what a tile layer had that a raster
 /// layer hasn't is said once, see `Session::notice_landed_rasters`). A dated series, a data cube's
 /// files and AlphaEarth's embeddings stay tile layers.
-pub(crate) fn cog_tiles_to_rasters(m: &mut rustgis_map::Map) {
+pub(crate) fn cog_tiles_to_rasters(m: &mut rustgis_map::Map, mut say: impl FnMut(String)) {
     use rustgis_map::raster::RasterLayer;
     let mut i = 0;
     while let Some(t) = m.tiles.get(i) {
@@ -885,6 +907,10 @@ pub(crate) fn cog_tiles_to_rasters(m: &mut rustgis_map::Map) {
             continue;
         }
         let t = m.tiles.remove(i);
+        // The later scan covers only the layers that stay tiles.
+        if let Some(text) = ignored_tms(&t) {
+            say(text);
+        }
         let (file, look) = cog::split(&t.url);
         // What a raster layer hasn't, said once the project is open (see
         // `Session::notice_landed_rasters`).
@@ -1579,6 +1605,98 @@ mod tests {
         for name in ["Liberty", "V", "R"] {
             let err = s.run("map.setTiles", &json!({"name": name, "maxZoom": 10})).unwrap_err();
             assert!(err.starts_with("minZoom and maxZoom are for a layer of tile addresses"), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn adding_tiles_says_when_tms_is_ignored() {
+        let mut s = Session::new(Project::default());
+        for (kind, path, ignored) in [
+            ("raster", "tiles.json", true),
+            ("vector", "tiles.json", true),
+            ("style", "style.json", true),
+            ("raster", "{z}/{x}/{y}.png", false),
+            ("vector", "{z}/{x}/{y}.pbf", false),
+        ] {
+            for tms in [false, true] {
+                let mark = s.notice_mark();
+                let args = json!({"url": format!("https://rows.example/{path}"), "name": "Rows", "kind": kind, "tms": tms});
+                s.run("map.addTiles", &args).unwrap();
+                let notices = s.notices_since(mark);
+                if ignored && tms {
+                    assert_eq!(notices.len(), 1, "{args}");
+                    assert_eq!(notices[0].text, "'Rows': ignored tms for a TileJSON or style. The default scheme is XYZ.");
+                    assert_eq!(notices[0].loss, None);
+                } else {
+                    assert!(notices.is_empty(), "{args}: {notices:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn geolibre_says_when_its_tms_scheme_does_not_apply_to_tilejson() {
+        for kind in ["xyz", "vector-tiles"] {
+            for (path, scheme, ignored) in [("tiles.json", "tms", true), ("tiles.json", "xyz", false), ("{z}/{x}/{y}", "tms", false)] {
+                let mut s = Session::new(Project::default());
+                let doc = json!({"version":"0.2.0", "name":"Test", "mapView":{}, "basemapStyleUrl":"", "layers":[
+                    {"id":"r", "name":"Rows", "type":kind, "source":{"scheme":scheme, "url":format!("https://rows.example/{path}")}}
+                ]});
+                let mark = s.notice_mark();
+                let out = s.run("project.importGeolibre", &json!({"text":doc.to_string()})).unwrap();
+                assert_eq!(out["layers"], json!(["Rows"]));
+                let notes = out["notes"].as_array().unwrap();
+                let reason = "GeoLibre's TMS scheme was not applied. A TileJSON without a scheme defaults to XYZ.";
+                assert_eq!(notes.iter().filter(|n| n["layer"] == "Rows" && n["text"] == reason).count(), usize::from(ignored), "{out}");
+                let notices = s.notices_since(mark);
+                assert_eq!(notices.iter().filter(|n| n.text.contains("ignored tms")).count(), usize::from(ignored), "{notices:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn reopening_says_once_which_layers_ignore_tms_in_each_map() {
+        let text = include_str!("../../../../schema/fixtures/tile_document_tms.rgis");
+        let mut reopened = Session::new(Project::default());
+        let mark = reopened.notice_mark();
+        reopened.run("project.openText", &json!({"text":text})).unwrap();
+        let notices = reopened.notices_since(mark);
+        let said: Vec<_> = notices.iter().filter(|n| n.text.contains("ignored tms")).collect();
+        assert_eq!(said.len(), 3, "{notices:?}");
+        for name in ["Raster", "Style", "Vector"] {
+            let expected = format!("'{name}': ignored tms for a TileJSON or style. The default scheme is XYZ.");
+            assert!(said.iter().any(|n| n.text == expected && n.loss.is_none()), "{said:?}");
+        }
+        assert_eq!(reopened.project.maps.iter().flat_map(|m| &m.tiles).filter(|t| t.tms).count(), 4);
+        assert!(!reopened.project.normalize().iter().any(|n| n.contains("ignored tms")));
+        let first = serde_json::to_string(reopened.project.maps.first().unwrap()).unwrap();
+        for (file, count) in [(first.as_str(), 1), (text, 3)] {
+            let mark = reopened.notice_mark();
+            reopened.run("map.import", &json!({"text":file})).unwrap();
+            let notices = reopened.notices_since(mark);
+            assert_eq!(notices.iter().filter(|n| n.text.contains("ignored tms")).count(), count, "{notices:?}");
+            assert!(notices.iter().any(|n| n.text.contains("'Raster': ignored tms")), "{notices:?}");
+        }
+    }
+
+    #[test]
+    fn offline_open_says_which_tiles_ignore_tms_only_when_creating_the_map() {
+        let mut s = Session::new(Project::default());
+        let args = json!({"name":"Rows", "kind":"raster", "url":"https://rows.example/tiles.json", "tms":true});
+        s.run("map.addTiles", &args).unwrap();
+        s.run("offline.download", &json!({"name":"A","extent":[10,20,60,60]})).unwrap();
+        s.run("map.removeTiles", &json!({"name":"Rows"})).unwrap();
+        let (text, _) = s.project.saved_text(None).unwrap();
+        let mut reopened = Session::new(Project::default());
+        let mark = reopened.notice_mark();
+        reopened.run("project.openText", &json!({"text":text})).unwrap();
+        assert!(!reopened.notices_since(mark).iter().any(|n| n.text.contains("ignored tms")));
+        for count in [1, 0] {
+            let mark = reopened.notice_mark();
+            reopened.run("offline.open", &json!({"name":"A"})).unwrap();
+            let notices = reopened.notices_since(mark);
+            let expected = "'Rows': ignored tms for a TileJSON or style. The default scheme is XYZ.";
+            assert_eq!(notices.iter().filter(|n| n.text == expected).count(), count, "{notices:?}");
         }
     }
 

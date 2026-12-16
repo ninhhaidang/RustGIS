@@ -1833,6 +1833,8 @@ impl Project {
     /// with the part of the project it is about.
     pub(crate) fn normalize_opened(&mut self, defer_point_clouds: bool) -> Vec<(ReadPart, ReadNotice)> {
         let mut notices = self.repair(true, "while opening the project", defer_point_clouds, defer_point_clouds);
+        let ignored = self.maps.iter().flat_map(|m| &m.tiles).filter_map(crate::cmd::tiles::ignored_tms);
+        notices.extend(ignored.map(|text| (ReadPart::Maps, text.into())));
         // Frames centred where their map's projection can't show the centre (a pole on Web
         // Mercator) are drawn centred elsewhere: one counted notice for them all, as
         // `layout.import` says it (#2684). Said as the project opens only, not on each later
@@ -2061,7 +2063,7 @@ impl Project {
             // so they don't count toward the tile layers kept. As the project opens only: a tile
             // layer added this session stays one until the project is opened again.
             if opened {
-                crate::cmd::tiles::cog_tiles_to_rasters(m);
+                crate::cmd::tiles::cog_tiles_to_rasters(m, |text| notices.push((ReadPart::Maps, text.into())));
                 // A raster layer whose path is a plain web address, from no saved connection, is
                 // read in place, the one way such a path is read (a login or S3 wrapper is
                 // downloaded whole, as is a connection's address, plain here until its login is

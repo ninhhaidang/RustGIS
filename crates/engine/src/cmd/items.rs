@@ -589,7 +589,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             }
             // An older map file's plain COG tile layers open as raster layers read in place, as a
             // project's do (a project imported had them opened as it was read).
-            super::tiles::cog_tiles_to_rasters(&mut m);
+            super::tiles::cog_tiles_to_rasters(&mut m, |text| s.notify(text, false));
             for notice in crate::project::label_losses::map_notices(&text, &m, true, false) {
                 s.say_read(notice);
             }
@@ -686,6 +686,11 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     let when = if s.project.maps.len().saturating_sub(first_map) == 1 { "while importing the map" } else { "while importing the maps" };
     for notice in s.project.normalize_after(when, defer_databases) {
         s.say_read(notice);
+    }
+    // Both a single map file and a project's maps pass here. Leave the maps already open alone.
+    let added = s.project.maps.iter().skip(first_map).flat_map(|m| &m.tiles);
+    for notice in added.filter_map(super::tiles::ignored_tms).collect::<Vec<_>>() {
+        s.notify(notice, false);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if defer_databases && s.project.maps.iter().flat_map(|m| &m.layers).any(super::project::database_needs_open) {

@@ -461,6 +461,9 @@ pub fn commands() -> Vec<C> {
                 for (code, text) in crate::project::label_losses::effect_notices(m.layers.iter()) {
                     s.notify_loss(code, text);
                 }
+                for notice in m.tiles.iter().filter_map(super::tiles::ignored_tms) {
+                    s.notify(notice, false);
+                }
                 s.project.maps.push(m);
                 s.project.active_map = s.project.maps.len() - 1;
                 // Nor their generalisations out of range (#3145), which are set and said here.

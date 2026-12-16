@@ -158,6 +158,7 @@ struct Grid {
     tile_size: u32,
     min_zoom: u8,
     max_zoom: u8,
+    source_change: Option<String>,
     tiles: Vec<String>,
 }
 
@@ -180,15 +181,20 @@ fn grid_of(name: &str, r: &source::Resolved) -> Result<Grid, String> {
             ids.len()
         ));
     }
-    ids.first()
-        .and_then(|id| r.style.sources.iter().find(|(s, _)| s == *id))
-        .and_then(|(_, s)| match s {
-            style::Source::Raster { tiles, tile_size, min_zoom, max_zoom, .. } => {
-                Some(Grid { tile_size: (*tile_size).max(1), min_zoom: *min_zoom, max_zoom: *max_zoom, tiles: tiles.clone() })
-            }
-            _ => None,
-        })
-        .ok_or_else(|| format!("{name} has no raster tiles to export"))
+    let Some(src @ style::Source::Raster { tiles, tile_size, min_zoom, max_zoom, .. }) = ids.first().and_then(|id| r.style.source(id))
+    else {
+        return Err(format!("{name} has no raster tiles to export"));
+    };
+    if let Some(error) = src.zoom_error() {
+        return Err(format!("{name}: {error}"));
+    }
+    Ok(Grid {
+        tile_size: (*tile_size).max(1),
+        min_zoom: *min_zoom,
+        max_zoom: *max_zoom,
+        source_change: src.source_change(),
+        tiles: tiles.clone(),
+    })
 }
 
 /// The box to write: `area` (degrees) on the pixel grid of `zoom`'s tiles, whole pixels out to
@@ -434,6 +440,9 @@ fn write(
         said.push_str(&format!("; the service has tiles to zoom {} only, so they are enlarged", g.max_zoom));
     }
     wrote.notes.insert(0, said);
+    if let Some(change) = &g.source_change {
+        wrote.notes.insert(1, rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::ChangedRepaired, format!("{name}: {change}")));
+    }
     if let Some(o) = wrote.answer.as_object_mut() {
         o.insert("width".into(), json!(w));
         o.insert("height".into(), json!(h));
@@ -509,7 +518,7 @@ mod tests {
     /// 512-pixel zoom against it); 512-pixel ones from their first.
     #[test]
     fn the_first_zoom_is_the_first_drawn() {
-        let g = |tile_size, min_zoom| Grid { tile_size, min_zoom, max_zoom: 18, tiles: Vec::new() };
+        let g = |tile_size, min_zoom| Grid { tile_size, min_zoom, max_zoom: 18, source_change: None, tiles: Vec::new() };
         assert_eq!(first_zoom(&g(256, 10)), 11);
         assert_eq!(first_zoom(&g(512, 10)), 10);
         assert_eq!(first_zoom(&g(256, 0)), 0);

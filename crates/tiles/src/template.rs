@@ -365,6 +365,16 @@ pub fn decode_placeholders(url: &str) -> Option<DecodedTemplate> {
     Some(DecodedTemplate { url: out, placeholders })
 }
 
+/// TMS rows in the requested address, leaving explicit `{-y}` and the map tile in a warp
+/// fragment alone (#769). Drawing and export then expand the template as XYZ.
+pub(crate) fn tms_rows(url: &str) -> String {
+    let mark = rustgis_data::ogc::warp::MARK;
+    match url.split_once(mark) {
+        Some((base, layout)) => format!("{}{mark}{layout}", base.replace("{y}", "{-y}")),
+        None => url.replace("{y}", "{-y}"),
+    }
+}
+
 /// Fills in a tile address template: `{z}`, `{x}`, `{y}`, `{-y}` (rows from the south), `{s}`
 /// (one of `subdomains`, chosen by the tile), `{switch:a,b,c}`, `{q}`/`{quadkey}`,
 /// `{bbox-epsg-3857}` (a WMS box), `{width}`/`{height}`, `{r}` (dropped) and `{ratio}` (1).

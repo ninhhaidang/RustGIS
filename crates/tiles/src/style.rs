@@ -285,24 +285,32 @@ impl Expr {
         calls(&self.0, Op::Image)
     }
 
+    /// All required colours of a ramp on height, including the colour below the first step.
+    fn height_colors(&self) -> Option<impl Iterator<Item = &Node>> {
+        let (input, first, stops) = match &self.0 {
+            Node::Interp(_, input, stops) if !stops.is_empty() => (input, None, stops),
+            Node::Step(input, first, stops) => (input, Some(first.as_ref()), stops),
+            _ => return None,
+        };
+        if !matches!(input.as_ref(), Node::Call(Op::Elevation, _)) || !stops.is_sorted_by(|a, b| a.0 <= b.0) {
+            return None;
+        }
+        Some(first.into_iter().chain(stops.iter().map(|(_, n)| n)))
+    }
+
     /// A `color-relief-color` at `zoom` as colours by height: an `interpolate` or `step` on
     /// `["elevation"]` whose stops' colours are worked out once, or a single colour. `None` for
     /// anything else, which a layer can't be drawn from pixel by pixel.
     pub fn elevation_ramp(&self, zoom: f32) -> Option<ElevationRamp> {
         let f = FeatureCtx::zoom_only(zoom);
         let color = |n: &Node| eval(n, &f, &mut Vec::new()).as_color();
-        let height = |n: &Node| matches!(n, Node::Call(Op::Elevation, _));
         let (base, below, stops) = match &self.0 {
-            Node::Interp(base, input, stops) if height(input) => (Some(*base), None, stops),
-            Node::Step(input, first, stops) if height(input) => (None, Some(color(first)?), stops),
+            Node::Interp(base, _, stops) if self.height_colors().is_some() => (Some(*base), None, stops),
+            Node::Step(_, first, stops) if self.height_colors().is_some() => (None, Some(color(first)?), stops),
             Node::Lit(_) => return Some(ElevationRamp { base: None, below: color(&self.0)?, stops: Vec::new() }),
             _ => return None,
         };
         let stops = stops.iter().map(|(h, n)| Some((*h, color(n)?))).collect::<Option<Vec<_>>>()?;
-        // The spec's stops ascend; others have no meaning.
-        if !stops.is_sorted_by(|a, b| a.0 <= b.0) {
-            return None;
-        }
         let below = below.or_else(|| stops.first().map(|s| s.1))?;
         Some(ElevationRamp { base, below, stops })
     }
@@ -1278,11 +1286,23 @@ impl StyleView {
     }
 }
 
+/// A style's explicit row order (including XYZ) and adjustments to its source zooms. Keep
+/// these until the TileJSON has filled in missing settings or replaced a zoom limit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SourceOptions {
+    scheme: Scheme,
+    min_change: Option<String>,
+    max_change: Option<String>,
+    /// A visible layer can draw from this source in the resolved style.
+    pub(crate) used: bool,
+}
+
 /// A style source.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     Vector {
         tiles: Vec<String>,
+        options: SourceOptions,
         /// Runtime provenance of the tile templates: `None` for a template given directly;
         /// templates from a TileJSON keep that document's origin, even when the user picked it.
         from: Option<crate::address::Origin>,
@@ -1293,6 +1313,7 @@ pub enum Source {
     },
     Raster {
         tiles: Vec<String>,
+        options: SourceOptions,
         /// Runtime provenance of the tile templates: `None` for a template given directly;
         /// templates from a TileJSON keep that document's origin, even when the user picked it.
         from: Option<crate::address::Origin>,
@@ -1305,6 +1326,7 @@ pub enum Source {
     /// Elevation tiles, for `hillshade` and `color-relief` layers.
     RasterDem {
         tiles: Vec<String>,
+        options: SourceOptions,
         /// Runtime provenance of the tile templates: `None` for a template given directly;
         /// templates from a TileJSON keep that document's origin, even when the user picked it.
         from: Option<crate::address::Origin>,
@@ -1374,53 +1396,123 @@ fn str_of(v: Option<&Json>) -> Option<String> {
     v.and_then(Json::as_str).map(str::to_owned)
 }
 
-fn strings(v: Option<&Json>) -> Vec<String> {
-    v.and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).take(MAX_URLS).map(str::to_owned).collect()
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Scheme {
+    #[default]
+    Missing,
+    Xyz,
+    Tms,
+    Invalid,
 }
 
-fn zoom_u8(v: Option<&Json>, default: u8) -> u8 {
-    v.and_then(Json::as_f64).filter(|z| z.is_finite()).map_or(default, |z| z.clamp(0.0, 30.0).round() as u8)
+fn scheme(j: &Json) -> Scheme {
+    match j.get("scheme") {
+        None => Scheme::Missing,
+        Some(Json::String(s)) if s == "tms" => Scheme::Tms,
+        Some(Json::String(s)) if s == "xyz" => Scheme::Xyz,
+        Some(_) => Scheme::Invalid,
+    }
+}
+
+fn tile_addresses(j: &Json, scheme: Scheme) -> Vec<String> {
+    j.get("tiles")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .take(MAX_URLS)
+        .map(|url| if scheme == Scheme::Tms { crate::template::tms_rows(url) } else { url.to_owned() })
+        .collect()
+}
+
+fn zoom_u8(j: &Json, key: &str, default: u8, change: &mut Option<String>) -> u8 {
+    let Some(value) = j.get(key) else { return default };
+    let Some(z) = value.as_f64().filter(|z| z.is_finite()) else {
+        *change = Some(format!("non-numeric {key} as {default}"));
+        return default;
+    };
+    let level = z.clamp(0.0, 30.0).round() as u8;
+    *change = (z != f64::from(level)).then(|| format!("{key} {value} as {level}"));
+    level
 }
 
 impl Source {
     /// Parses a `sources` entry.
     pub fn parse(j: &Json) -> Source {
         let get = |k: &str| j.get(k);
-        let (tiles, url, attribution) = (strings(get("tiles")), str_of(get("url")), str_of(get("attribution")).unwrap_or_default());
-        let (min_zoom, max_zoom) = (zoom_u8(get("minzoom"), 0), zoom_u8(get("maxzoom"), 22));
+        let mut options = SourceOptions { scheme: scheme(j), ..SourceOptions::default() };
+        let (tiles, url, attribution) =
+            (tile_addresses(j, options.scheme), str_of(get("url")), str_of(get("attribution")).unwrap_or_default());
+        let min_zoom = zoom_u8(j, "minzoom", 0, &mut options.min_change);
+        let max_zoom = zoom_u8(j, "maxzoom", 22, &mut options.max_change);
         match get("type").and_then(Json::as_str) {
-            Some("vector") => Source::Vector { tiles, from: None, url, min_zoom, max_zoom, attribution },
+            Some("vector") => Source::Vector { tiles, options, from: None, url, min_zoom, max_zoom, attribution },
             Some("raster") => {
                 let tile_size = get("tileSize").and_then(Json::as_u64).map_or(512, |t| t.clamp(1, 4096) as u32);
-                Source::Raster { tiles, from: None, url, tile_size, min_zoom, max_zoom, attribution }
+                Source::Raster { tiles, options, from: None, url, tile_size, min_zoom, max_zoom, attribution }
             }
             Some("raster-dem") => {
                 let tile_size = get("tileSize").and_then(Json::as_u64).map_or(512, |t| t.clamp(1, 4096) as u32);
-                Source::RasterDem { tiles, from: None, url, tile_size, min_zoom, max_zoom, attribution, encoding: DemEncoding::parse(j) }
+                Source::RasterDem {
+                    tiles,
+                    options,
+                    from: None,
+                    url,
+                    tile_size,
+                    min_zoom,
+                    max_zoom,
+                    attribution,
+                    encoding: DemEncoding::parse(j),
+                }
             }
             _ => Source::Other,
         }
     }
 
     /// Fills tiles, zoom range and attribution from a TileJSON document (fields it lacks are kept).
-    /// A `raster-dem` source keeps its own `encoding`, as MapLibre does.
+    /// An explicit source scheme wins over the document's. A `raster-dem` keeps its own `encoding`.
     pub fn apply_tilejson(&mut self, tilejson: &Json) {
         match self {
-            Source::Vector { tiles, min_zoom, max_zoom, attribution, .. }
-            | Source::Raster { tiles, min_zoom, max_zoom, attribution, .. }
-            | Source::RasterDem { tiles, min_zoom, max_zoom, attribution, .. } => {
-                let t = strings(tilejson.get("tiles"));
+            Source::Vector { tiles, options, min_zoom, max_zoom, attribution, .. }
+            | Source::Raster { tiles, options, min_zoom, max_zoom, attribution, .. }
+            | Source::RasterDem { tiles, options, min_zoom, max_zoom, attribution, .. } => {
+                if options.scheme == Scheme::Missing {
+                    options.scheme = scheme(tilejson);
+                }
+                let t = tile_addresses(tilejson, options.scheme);
                 if !t.is_empty() {
                     *tiles = t;
                 }
-                *min_zoom = zoom_u8(tilejson.get("minzoom"), *min_zoom);
-                *max_zoom = zoom_u8(tilejson.get("maxzoom"), *max_zoom);
+                *min_zoom = zoom_u8(tilejson, "minzoom", *min_zoom, &mut options.min_change);
+                *max_zoom = zoom_u8(tilejson, "maxzoom", *max_zoom, &mut options.max_change);
                 if let Some(a) = str_of(tilejson.get("attribution")) {
                     *attribution = a;
                 }
             }
             Source::Other => {}
         }
+    }
+
+    /// One notice for the effective settings, shared by all layers using this source.
+    pub fn source_change(&self) -> Option<String> {
+        let options = match self {
+            Source::Vector { options, .. } | Source::Raster { options, .. } | Source::RasterDem { options, .. } => options,
+            Source::Other => return None,
+        };
+        let fallback = (options.scheme == Scheme::Invalid).then_some("unrecognized scheme as xyz");
+        let changes = options.min_change.iter().chain(&options.max_change).map(String::as_str).chain(fallback).collect::<Vec<_>>();
+        (!changes.is_empty()).then(|| format!("took {}", changes.join(" and ")))
+    }
+
+    /// A reversed range remains reversed: swapping could request tiles the service doesn't have.
+    pub fn zoom_error(&self) -> Option<String> {
+        let (min, max) = match self {
+            Source::Vector { min_zoom, max_zoom, .. }
+            | Source::Raster { min_zoom, max_zoom, .. }
+            | Source::RasterDem { min_zoom, max_zoom, .. } => (min_zoom, max_zoom),
+            Source::Other => return None,
+        };
+        (min > max).then(|| format!("minzoom ({min}) is above maxzoom ({max}), so its tiles are never drawn"))
     }
 }
 
@@ -1618,6 +1710,16 @@ impl StyleLayer {
     /// Visible and `minzoom <= zoom < maxzoom`.
     pub fn visible_at(&self, zoom: f32) -> bool {
         self.visible && zoom >= self.min_zoom && zoom < self.max_zoom
+    }
+
+    /// A height stop's colour may be valid only between sampled zooms.
+    pub(crate) fn may_draw_at_some_zoom(&self) -> bool {
+        self.visible_at(self.min_zoom.clamp(0.0, MAX_STYLE_ZOOM))
+            && (!self.color_relief_undrawable()
+                || self.paint.get("color-relief-color").and_then(Expr::height_colors).is_some_and(|mut colors| {
+                    let f = FeatureCtx::zoom_only(0.0);
+                    colors.all(|n| calls(n, Op::Zoom) || eval(n, &f, &mut Vec::new()).as_color().is_some())
+                }))
     }
 
     /// Raw paint value; `None` when the property is absent.
@@ -2424,6 +2526,64 @@ mod tests {
     }
 
     #[test]
+    fn a_tilejson_zoom_notice_keeps_the_integer_above_f64_precision() {
+        let mut source = Source::parse(&json!({"type": "raster"}));
+        source.apply_tilejson(&json!({"maxzoom": 9_007_199_254_740_993_u64}));
+        assert_eq!(source.source_change().as_deref(), Some("took maxzoom 9007199254740993 as 30"));
+    }
+
+    #[test]
+    fn an_invalid_scheme_uses_xyz_and_reports_the_fallback_without_echoing_input() {
+        for scheme in [json!("secret"), json!(false), Json::Null] {
+            let mut style = Source::parse(&json!({"type":"raster", "scheme":scheme}));
+            style.apply_tilejson(&json!({"scheme":"tms", "tiles":["{y}"]}));
+            let mut document = Source::parse(&json!({"type":"raster"}));
+            document.apply_tilejson(&json!({"scheme":scheme, "tiles":["{y}"]}));
+            for source in [style, document] {
+                assert!(matches!(&source, Source::Raster {tiles, ..} if tiles == &["{y}"]));
+                assert_eq!(source.source_change().as_deref(), Some("took unrecognized scheme as xyz"));
+            }
+        }
+        assert_eq!(Source::parse(&json!({"type":"raster", "tiles":["{y}"]})).source_change(), None);
+    }
+
+    #[test]
+    fn a_style_sources_scheme_takes_precedence_over_tilejson() {
+        let xyz = "https://scheme.example/{z}/{x}/{y}";
+        let tms = "https://scheme.example/{z}/{x}/{-y}";
+        for (style, document, expected) in [
+            (Some("tms"), Some("xyz"), tms),
+            (Some("xyz"), Some("tms"), xyz),
+            (Some("tms"), Some("tms"), tms),
+            (None, Some("tms"), tms),
+            (None, None, xyz),
+        ] {
+            for kind in ["raster", "vector", "raster-dem"] {
+                let mut entry = json!({"type": kind, "tiles": [xyz]});
+                let mut tj = json!({"tiles": [xyz]});
+                if let Some(s) = style {
+                    entry["scheme"] = json!(s);
+                }
+                if let Some(s) = document {
+                    tj["scheme"] = json!(s);
+                }
+                let check = |source: &Source, want: &str| match source {
+                    Source::Raster { tiles, .. } | Source::Vector { tiles, .. } | Source::RasterDem { tiles, .. } => {
+                        assert_eq!(tiles, &[want], "{kind}, {style:?}, {tj}");
+                    }
+                    Source::Other => panic!("a tile source"),
+                };
+                check(&Source::parse(&entry), if style == Some("tms") { tms } else { xyz });
+                entry.as_object_mut().unwrap().remove("tiles");
+                entry["url"] = json!("https://scheme.example/tiles.json");
+                let mut source = Source::parse(&entry);
+                source.apply_tilejson(&tj);
+                check(&source, expected);
+            }
+        }
+    }
+
+    #[test]
     fn sources_and_tilejson() {
         let st = Style::parse(&json!({
             "version": 8, "name": "t", "glyphs": "g/{fontstack}/{range}.pbf",
@@ -2446,6 +2606,7 @@ mod tests {
             st.source("r"),
             Some(&Source::Raster {
                 tiles: vec!["https://r/{z}/{x}/{y}.png".into()],
+                options: SourceOptions::default(),
                 from: None,
                 url: None,
                 tile_size: 256,
@@ -2461,6 +2622,7 @@ mod tests {
             v,
             Source::Vector {
                 tiles: vec!["https://x/{z}/{x}/{y}.pbf".into()],
+                options: SourceOptions::default(),
                 from: None,
                 url: Some("https://x/tiles.json".into()),
                 min_zoom: 0,

@@ -1,0 +1,16 @@
+{
+  "format": 2,
+  "name": "COG rows",
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Scenes", "layers": [], "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000},
+      "tiles": [
+        {"name": "Scene", "kind": "cog", "url": "https://rows.example/scene.tif", "tms": true},
+        {"name": "Clean", "kind": "cog", "url": "https://rows.example/clean.tif"},
+        {"name": "Series", "kind": "cog", "url": "https://rows.example/{date:YYYY}.tif", "tms": true}
+      ]
+    }
+  ]
+}

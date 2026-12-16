@@ -570,7 +570,7 @@ The gallery also offers these tile layers.
   template (query parameters included), its zoom range and its credit, and Zoom To Layer its
   `bounds` (a layer's own `bounds`, when it has them, take precedence). The document's `minzoom` and `maxzoom` replace the layer's zoom range
   (`minZoom`, `maxZoom`); the layer's own stay only where the document names none. A layer's
-  `tms` and `subdomains` don't apply: the document's templates are used as they are.
+  `tms` and `subdomains` don't apply to the document's templates.
 - **Vector tiles** (Mapbox Vector Tiles, `.pbf`) from a template or a TileJSON address, drawn in
   a built-in style that knows the OpenMapTiles, Protomaps and Shortbread schemas.
 - **PMTiles archives** (`.pmtiles`) of raster or vector tiles: a web address, read a tile at a
@@ -681,6 +681,18 @@ minimum (a city's basemap from zoom 12 up, say), and its tiles at its maximum ar
 when zoomed in past it (`map.setTiles={"name":"OSM","minZoom":12,"maxZoom":16}`). Zoom levels
 are whole numbers from 0 to 24. A TileJSON, a MapLibre style, an archive or a GeoTIFF gives its
 own range, and a range given for one when it is added is ignored, with a notice that says so.
+For TileJSON and MapLibre sources, the map reports zoom levels it rounds or limits to 0–30.
+If the resulting minimum exceeds the maximum, it reports both levels and draws no tiles from
+that source.
+
+TileJSON and MapLibre sources use `scheme` to set the direction of tile rows. In `tms`, rows
+count from the south. In `xyz` (the default), they count from the north. A style source's
+explicit scheme takes precedence over its TileJSON's. An invalid scheme falls back to `xyz`
+with a notice. An explicit `{-y}` always counts from
+the south. Use `"tms": true` in `map.addTiles` for a direct template. RustGIS reports when
+it ignores that option on adding a layer, opening a project or importing a map. A GeoLibre
+layer's TMS setting does not override a TileJSON. Without a scheme, the default is XYZ.
+
 A blend mode (Multiply, Screen, Overlay, Darken, Lighten, Difference) combines a tile layer with
 what is drawn beneath it (tile layers, the basemap, and map layers when it's placed over them): stack imagery over a hillshade and set it to Multiply to
 let the terrain show through. Overlays stay over the basemaps; choosing a built-in basemap

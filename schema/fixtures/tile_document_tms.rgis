@@ -1,0 +1,24 @@
+{
+  "format": 2,
+  "name": "Tile rows",
+  "active_map": 1,
+  "maps": [
+    {
+      "name": "First", "layers": [], "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000},
+      "tiles": [
+        {"name": "Raster", "kind": "raster", "url": "https://rows.example/tiles.json", "tms": true},
+        {"name": "Clean", "kind": "raster", "url": "https://rows.example/clean.json"},
+        {"name": "Template", "kind": "raster", "url": "https://rows.example/{z}/{x}/{y}", "tms": true}
+      ]
+    },
+    {
+      "name": "Second", "layers": [], "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000},
+      "tiles": [
+        {"name": "Style", "kind": "style", "url": "https://rows.example/style.json", "tms": true},
+        {"name": "Vector", "kind": "vector", "url": "https://rows.example/vector.json", "tms": true}
+      ]
+    }
+  ]
+}

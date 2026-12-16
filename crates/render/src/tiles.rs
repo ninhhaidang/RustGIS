@@ -27,6 +27,8 @@ pub(crate) struct TileOutput {
     pub attribution: Vec<String>,
     pub pending: bool,
     pub errors: Vec<String>,
+    /// Source repairs by map tile index, kept with the pixels for cached frames.
+    pub repairs: Vec<(usize, String)>,
     /// Layers whose server has none of their tiles in view: said with the errors, but drawing
     /// again gives no more, so a frame with one is kept as any other (see `frame_cache`).
     pub absent: Vec<String>,
@@ -48,6 +50,7 @@ impl TileOutput {
         }
         self.pending |= o.pending;
         self.errors.extend(o.errors);
+        self.repairs.extend(o.repairs);
         self.absent.extend(o.absent);
     }
 }
@@ -377,7 +380,8 @@ pub(crate) fn draw(
     mut gpu: Option<Gpu<'_>>,
 ) -> TileOutput {
     let mut out = TileOutput::default();
-    let layers: Vec<&TileLayer> = which.iter().rev().filter_map(|i| map.tiles.get(*i)).filter(|t| t.draws() && t.opacity > 0.0).collect();
+    let layers: Vec<_> =
+        which.iter().rev().filter_map(|&i| map.tiles.get(i).map(|t| (i, t))).filter(|(_, t)| t.draws() && t.opacity > 0.0).collect();
     if layers.is_empty() {
         return out;
     }
@@ -399,7 +403,7 @@ pub(crate) fn draw(
         let reach = crate::cull_extent(view, crate::GPU_CULL_MARGIN);
         let origin = [view.camera.center.x, view.camera.center.y];
         let north_up = view.camera.bearing == 0.0 && view.camera.pitch == 0.0;
-        for t in layers {
+        for (index, t) in layers {
             // Its archive read under the open guard the layer kept (#4005).
             let _guard = t.open_guard.enter();
             // One picture of the view, where the layer is asked for so (#1162).
@@ -411,7 +415,7 @@ pub(crate) fn draw(
                     *g.dirty = true;
                 }
                 let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent: None }, t, &mut out);
+                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent: None }, index, t, &mut out);
                 continue;
             }
             // A vector tile style as meshes, made once a tile and level and drawn at any zoom
@@ -442,7 +446,7 @@ pub(crate) fn draw(
                     error: v.error,
                     absent: None,
                 };
-                collect(d, t, &mut out);
+                collect(d, index, t, &mut out);
                 continue;
             }
             // A raster tile layer placed for every frame by the GPU map: the scene holds the layer.
@@ -470,7 +474,7 @@ pub(crate) fn draw(
                     error: p.error,
                     absent: p.absent,
                 };
-                collect(d, t, &mut out);
+                collect(d, index, t, &mut out);
                 continue;
             }
             if let Some(g) = gpu.as_mut()
@@ -492,7 +496,7 @@ pub(crate) fn draw(
                         error: p.error,
                         absent: p.absent,
                     };
-                    collect(d, t, &mut out);
+                    collect(d, index, t, &mut out);
                     continue;
                 }
             }
@@ -500,7 +504,7 @@ pub(crate) fn draw(
             if let Some(g) = gpu.as_mut() {
                 *g.dirty = true;
             }
-            collect(d, t, &mut out);
+            collect(d, index, t, &mut out);
         }
         return out;
     }
@@ -518,9 +522,9 @@ pub(crate) fn draw(
     };
     // A layer blended with what is beneath it (multiply…) is drawn in the mosaic with the tile
     // layers beneath it: those are mosaicked too, not drawn natively.
-    let blended = layers.iter().rposition(|t| t.blend != Blend::Normal);
-    let mut run: Vec<&TileLayer> = Vec::new();
-    for (i, t) in layers.into_iter().enumerate() {
+    let blended = layers.iter().rposition(|(_, t)| t.blend != Blend::Normal);
+    let mut run = Vec::new();
+    for (i, (index, t)) in layers.into_iter().enumerate() {
         // One picture of the view, asked for in the map's system (#1162).
         if let Some((flat, epsg)) = native_to.filter(|_| blended.is_none_or(|b| i > b))
             && let Some(req) = crate::single_image::of(t, epsg)
@@ -530,7 +534,7 @@ pub(crate) fn draw(
             run.clear();
             if let Some((pending, error)) = crate::single_image::draw(pm, &req, t, view, flat) {
                 let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent: None }, t, &mut out);
+                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent: None }, index, t, &mut out);
                 continue;
             }
         }
@@ -538,14 +542,14 @@ pub(crate) fn draw(
             .filter(|_| blended.is_none_or(|b| i > b))
             .and_then(|(flat, epsg)| crate::native_tiles::of(t, epsg).map(|n| (flat, n)));
         let Some((flat, n)) = native else {
-            run.push(t);
+            run.push((index, t));
             continue;
         };
         mosaic(pm, &run, view, place, &mut out);
         run.clear();
         let crate::native_tiles::Found { pending, error, absent } = crate::native_tiles::draw(pm, &n, t, view, flat);
         let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-        collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent }, t, &mut out);
+        collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent }, index, t, &mut out);
     }
     mosaic(pm, &run, view, place, &mut out);
     out
@@ -553,8 +557,12 @@ pub(crate) fn draw(
 
 /// What a tile layer drew, into what the map's tile layers drew: tiles on their way, credits,
 /// errors and labels.
-fn collect(d: rustgis_tiles::Drawn, t: &TileLayer, out: &mut TileOutput) {
+fn collect(d: rustgis_tiles::Drawn, index: usize, t: &TileLayer, out: &mut TileOutput) {
     let name = &t.name;
+    // Adjusting a tile source setting is a loss, but doesn't mean any part of the map is empty.
+    if let Some(changes) = rustgis_tiles::source::cached_source_changes(&spec(t)) {
+        out.repairs.push((index, format!("{name}: {changes}")));
+    }
     out.pending |= d.pending;
     for a in d.attribution {
         if !out.attribution.contains(&a) {
@@ -575,7 +583,7 @@ fn collect(d: rustgis_tiles::Drawn, t: &TileLayer, out: &mut TileOutput) {
 
 /// Tile layers (bottom first) on a map in another projection than Web Mercator, or the globe:
 /// drawn together into a mosaic in Web Mercator, warped into place over `pm`.
-fn mosaic(pm: &mut Pixmap, layers: &[&TileLayer], view: &View, place: Place, out: &mut TileOutput) {
+fn mosaic(pm: &mut Pixmap, layers: &[(usize, &TileLayer)], view: &View, place: Place, out: &mut TileOutput) {
     if layers.is_empty() {
         return;
     }
@@ -664,10 +672,10 @@ fn mosaic(pm: &mut Pixmap, layers: &[&TileLayer], view: &View, place: Place, out
     let mosaic_ppp = if detail > 0.0 { (detail * k / m_per_px) as f32 } else { ppp };
     let frame = Frame { left: e.min_x, top: e.max_y, m_per_px, ppp: mosaic_ppp.clamp(0.05, 8.0) };
     let mut scratch = None;
-    for t in layers {
+    for &(index, t) in layers {
         let _guard = t.open_guard.enter();
         let d = draw_layer(&mut mosaic, t, &frame, false, &mut scratch);
-        collect(d, t, out);
+        collect(d, index, t, out);
     }
     warp(pm, &mosaic, &frame, &to_lonlat, &to_merc);
 }
@@ -837,7 +845,7 @@ mod missing_label_tests {
         };
         let drawn = rustgis_tiles::Drawn { labels: vec![label], ..Default::default() };
         let mut output = super::TileOutput::default();
-        super::collect(drawn, &layer, &mut output);
+        super::collect(drawn, 0, &layer, &mut output);
         assert!(output.labels.is_empty());
         crate::approximations::missing_glyphs(['\u{10fffe}']);
         crate::approximations::layer(None);
@@ -923,7 +931,7 @@ pub(crate) mod tests {
             t.opacity = opacity;
             let mut out = super::TileOutput::default();
             let drawn = rustgis_tiles::Drawn { labels: vec![label()], ..Default::default() };
-            super::collect(drawn, &t, &mut out);
+            super::collect(drawn, 0, &t, &mut out);
             assert_eq!(out.labels.len(), 1);
             out.labels.remove(0).0
         };
@@ -1120,6 +1128,8 @@ pub(crate) mod tests {
                 } else {
                     done(Ok(color(20, 200, 20)));
                 }
+            } else if matches!(url.as_str(), "https://tiles.test/repaired.json" | "https://tiles.test/other-repaired.json") {
+                done(Ok(br#"{"tiles":["https://tiles.test/red/{z}/{x}/{y}.png"],"minzoom":-5}"#.to_vec()));
             } else if url == "https://tiles.test/style.json" {
                 let style = r##"{"version": 8, "sources": {}, "layers": [{"id": "bg", "type": "background", "paint": {"background-color": "#2050e0"}}]}"##;
                 done(Ok(style.as_bytes().to_vec()));
