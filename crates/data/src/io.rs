@@ -6842,6 +6842,17 @@ fn is_zip_geotiff(name: &str) -> bool {
     (lower.ends_with(".tif") || lower.ends_with(".tiff")) && !is_resource_fork(name)
 }
 
+/// Whether a zip member is a non-GeoTIFF raster format RustGIS reads by itself
+/// ([`crate::raster::READ_EXTENSIONS`]), excluding plain images (PNG, JPEG) and macOS resource
+/// forks.
+fn is_zip_raster(name: &str) -> bool {
+    if is_resource_fork(name) {
+        return false;
+    }
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    !matches!(ext.as_str(), "tif" | "tiff" | "png" | "jpg" | "jpeg") && crate::raster::READ_EXTENSIONS.contains(&ext.as_str())
+}
+
 /// Whether Add Data's `layer` names a GeoTIFF member of a zip rather than a layer: it ends in
 /// `.tif` or `.tiff`.
 pub fn is_zip_geotiff_layer(layer: &str) -> bool {
@@ -6851,6 +6862,9 @@ pub fn is_zip_geotiff_layer(layer: &str) -> bool {
 
 /// At most this many member names are written in a notice; the rest are counted.
 const NAMED_MEMBERS: usize = 20;
+
+/// At most this many non-GeoTIFF raster member names are written in a notice; the rest are counted.
+const NAMED_RASTERS: usize = 5;
 
 /// Longest member name written in a notice, in characters.
 const NAME_CHARS: usize = 80;
@@ -6869,11 +6883,16 @@ fn error_said(text: &str) -> String {
     if clean.chars().count() > 4 * NAME_CHARS { format!("{}…", clean.chars().take(4 * NAME_CHARS).collect::<String>()) } else { clean }
 }
 
+/// `names` (at most `limit`, each as [`name_said`] writes it) with the count of the rest.
+fn names_said_within(names: &[String], limit: usize) -> String {
+    let shown: Vec<String> = names.iter().take(limit).map(|n| name_said(n)).collect();
+    let more = names.len().saturating_sub(limit);
+    if more > 0 { format!("{}, and {more} more", shown.join(", ")) } else { shown.join(", ") }
+}
+
 /// `names` (at most [`NAMED_MEMBERS`], each as [`name_said`] writes it) with the count of the rest.
 fn names_said(names: &[String]) -> String {
-    let shown: Vec<String> = names.iter().take(NAMED_MEMBERS).map(|n| name_said(n)).collect();
-    let more = names.len().saturating_sub(NAMED_MEMBERS);
-    if more > 0 { format!("{}, and {more} more", shown.join(", ")) } else { shown.join(", ") }
+    names_said_within(names, NAMED_MEMBERS)
 }
 
 /// What a zip says of the GeoTIFF members it holds that its layers leave out.
@@ -6881,6 +6900,25 @@ fn geotiffs_said(names: &[String]) -> String {
     let (count, first) = (names.len(), names.first().map_or_else(String::new, |n| name_said(n)));
     let what = if count == 1 { "member" } else { "members" };
     format!("{count} GeoTIFF {what} not added ({}): name one with \"layer\", such as {first}", names_said(names))
+}
+
+/// What a zip says of the non-GeoTIFF raster members it holds that its layers leave out.
+fn rasters_said(names: &[String]) -> String {
+    let count = names.len();
+    let (what, them, themselves) = if count == 1 { ("member", "it", "itself") } else { ("members", "them", "themselves") };
+    format!("{count} raster {what} not added ({}): unzip {them} and add {them} by {themselves}", names_said_within(names, NAMED_RASTERS))
+}
+
+/// What a zip says of all unread raster members (GeoTIFFs and other raster formats), in one notice.
+fn unread_rasters_said(geotiffs: &[String], rasters: &[String]) -> Option<String> {
+    let mut parts = Vec::new();
+    if !geotiffs.is_empty() {
+        parts.push(geotiffs_said(geotiffs));
+    }
+    if !rasters.is_empty() {
+        parts.push(rasters_said(rasters));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// The names of a zip's files (no folders, no macOS resource forks), in name order. Nothing is
@@ -7112,6 +7150,18 @@ fn read_zip_layers_budget(
     }
     let lower = |n: &str| n.to_ascii_lowercase();
     let ext_of = |n: &str| Path::new(n).extension().and_then(|e| e.to_str()).map(lower).unwrap_or_default();
+    // Sidecar files by their path without the extension, compared without regard to case.
+    let stem = |n: &str| lower(n.get(..n.len().saturating_sub(ext_of(n).len() + 1)).unwrap_or(n));
+    // Stems of GrADS descriptors (`.ctl`), so a companion `.dat` beside one isn't inflated as
+    // delimited text or listed separately. Names only, nothing inflated.
+    let ctl_stems = std::cell::RefCell::new(std::collections::HashSet::new());
+    let _ = crate::zip::read_matching(bytes, |n| {
+        if !is_resource_fork(n) && ext_of(n) == "ctl" {
+            ctl_stems.borrow_mut().insert(stem(n));
+        }
+        false
+    });
+    let ctl_stems = ctl_stems.into_inner();
     // A `.pbf` is read only as an OpenStreetMap extract (`.osm.pbf`): a vector tile set's
     // `z/x/y.pbf` files aren't extracted at all.
     let geodatabase = std::cell::Cell::new(false);
@@ -7120,8 +7170,9 @@ fn read_zip_layers_budget(
     // `z/x/y.pbf` files are left out without a word. Names only.
     let left_inside: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
     let cst_names = std::cell::RefCell::new(std::collections::BTreeSet::new());
-    // GeoTIFF members, which a zip's layers don't hold: named, never inflated.
+    // GeoTIFF and other raster members, which a zip's layers don't hold: named, never inflated.
     let geotiffs = std::cell::RefCell::new(Vec::new());
+    let rasters = std::cell::RefCell::new(Vec::new());
     let wanted = |n: &str| {
         if crate::progress::check().is_err() {
             return false;
@@ -7149,6 +7200,13 @@ fn read_zip_layers_budget(
             geotiffs.borrow_mut().push(n.to_string());
             return false;
         }
+        if is_zip_raster(n) {
+            rasters.borrow_mut().push(n.to_string());
+            return false;
+        }
+        if !is_resource_fork(n) && e == "dat" && ctl_stems.contains(&stem(n)) {
+            return false;
+        }
         !is_resource_fork(n)
             && (matches!(e.as_str(), "shp" | "shx" | "dbf" | "prj" | "cpg" | "mid")
                 || (e == "pbf" && lower(n).ends_with(".osm.pbf"))
@@ -7156,8 +7214,6 @@ fn read_zip_layers_budget(
     };
     let entries = crate::zip::read_matching(bytes, wanted).map_err(|e| DataError::Format(format!("{file_name}: {e}")))?;
     crate::progress::check()?;
-    // Sidecar files by their path without the extension, compared without regard to case.
-    let stem = |n: &str| lower(n.get(..n.len().saturating_sub(ext_of(n).len() + 1)).unwrap_or(n));
     // Entries are taken out as they're used, so no file's bytes are copied.
     let mut entries: Vec<Option<(String, Vec<u8>)>> = entries.into_iter().map(Some).collect();
     if let Some(encoding) = encoding
@@ -7411,9 +7467,11 @@ fn read_zip_layers_budget(
     let mut skipped = cap(skipped);
     let mut geotiffs = geotiffs.into_inner();
     geotiffs.sort();
-    let geotiffs = (!geotiffs.is_empty()).then(|| geotiffs_said(&geotiffs));
+    let mut rasters = rasters.into_inner();
+    rasters.sort();
+    let unread_rasters = unread_rasters_said(&geotiffs, &rasters);
     if out.is_empty() {
-        skipped.extend(geotiffs.iter().cloned());
+        skipped.extend(unread_rasters.iter().cloned());
     }
     if geodatabase.get() {
         skipped.push("File Geodatabase contents (unzip the archive and add the .gdb folder on the desktop)".into());
@@ -7444,7 +7502,7 @@ fn read_zip_layers_budget(
         first.report.messages.push(format!("{file_name}: {overlays}"));
     }
     if let Some(first) = out.first_mut()
-        && let Some(said) = geotiffs
+        && let Some(said) = unread_rasters
     {
         first.report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, format!("{file_name}: {said}")));
     }

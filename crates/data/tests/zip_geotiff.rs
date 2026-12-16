@@ -341,3 +341,100 @@ fn only_the_last_of_same_named_sidecars_is_inflated() {
     let m = read_zip_geotiff("t.zip", &zipped, "m.tif").unwrap();
     assert_eq!(m.raster.nodata, Some(7.0), "{:?}", m.raster.lost);
 }
+
+const SAMPLE_GEOJSON: &[u8] =
+    br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":1},"geometry":{"type":"Point","coordinates":[1.0,2.0]}}]}"#;
+
+#[test]
+fn non_geotiff_raster_members_with_geojson_are_reported_as_loss() {
+    // GeoJSON + GrADS .ctl/.bin -> layer read and notice naming only .ctl.
+    let with_ctl_bin = zip(&[("pts.geojson", SAMPLE_GEOJSON.to_vec()), ("t.ctl", b"DSET ^t.bin\n".to_vec()), ("t.bin", vec![0u8; 64])]);
+    let layers = read_zip_layers("mixed_ctl.zip", &with_ctl_bin, &CsvOptions::default()).unwrap();
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].dataset.name, "pts");
+    let losses: Vec<_> = layers[0].report.messages.iter().filter(|n| n.loss == Some(LossCode::DroppedFeature)).collect();
+    assert_eq!(losses.len(), 1, "{:?}", layers[0].report.messages);
+    assert!(losses[0].text.contains("1 raster member not added (t.ctl): unzip it and add it by itself"), "{}", losses[0].text);
+    assert!(layers[0].report.messages.iter().all(|n| !n.text.contains("t.bin")), "{:?}", layers[0].report.messages);
+
+    // GeoJSON + GrADS .ctl/.dat and .hdr sidecar -> only .ctl named; .dat isn't inflated or listed as skipped.
+    let with_ctl_dat = zip(&[
+        ("pts.geojson", SAMPLE_GEOJSON.to_vec()),
+        ("t.ctl", b"DSET ^t.dat\n".to_vec()),
+        ("t.dat", vec![0xff, 0xfe, 0x00, 0x01]),
+        ("t.hdr", b"nrows 4\n".to_vec()),
+    ]);
+    let layers = read_zip_layers("mixed_dat.zip", &with_ctl_dat, &CsvOptions::default()).unwrap();
+    assert_eq!(layers[0].report.messages.len(), 1, "{:?}", layers[0].report.messages);
+    assert!(
+        layers[0].report.messages[0].text.contains("1 raster member not added (t.ctl): unzip it and add it by itself"),
+        "{}",
+        layers[0].report.messages[0].text
+    );
+    assert_eq!(layers[0].report.messages[0].loss, Some(LossCode::DroppedFeature));
+
+    // GeoJSON + SRTM .hgt -> notice naming .hgt, never inflated (even if central directory size lies).
+    let with_hgt = damaged(zip(&[("pts.geojson", SAMPLE_GEOJSON.to_vec()), ("S21W044.hgt", vec![0u8; 8 << 20])]), "S21W044.hgt");
+    let layers = read_zip_layers("mixed_hgt.zip", &with_hgt, &CsvOptions::default()).unwrap();
+    let note = layers[0].report.messages.iter().find(|n| n.loss == Some(LossCode::DroppedFeature)).unwrap();
+    assert!(note.text.contains("1 raster member not added (S21W044.hgt): unzip it and add it by itself"), "{}", note.text);
+
+    // GeoJSON + both GeoTIFF and another raster -> one DroppedFeature notice naming both.
+    let with_both = zip(&[
+        ("pts.geojson", SAMPLE_GEOJSON.to_vec()),
+        ("g.tif", tiff(1.0)),
+        ("t.ctl", b"DSET ^t.bin\n".to_vec()),
+        ("S21W044.hgt", vec![0u8; 8]),
+    ]);
+    let layers = read_zip_layers("mixed_both.zip", &with_both, &CsvOptions::default()).unwrap();
+    let losses: Vec<_> = layers[0].report.messages.iter().filter(|n| n.loss == Some(LossCode::DroppedFeature)).collect();
+    assert_eq!(losses.len(), 1, "{:?}", layers[0].report.messages);
+    assert!(
+        losses[0].text.contains(r#"1 GeoTIFF member not added (g.tif): name one with "layer", such as g.tif"#)
+            && losses[0].text.contains("2 raster members not added (S21W044.hgt, t.ctl): unzip them and add them by themselves"),
+        "{}",
+        losses[0].text
+    );
+
+    // GeoJSON only (and plain images / macOS resource forks) -> no notice.
+    let clean = zip(&[
+        ("pts.geojson", SAMPLE_GEOJSON.to_vec()),
+        ("photo.png", vec![0u8; 8]),
+        ("thumb.jpg", vec![0u8; 8]),
+        ("__MACOSX/._S21W044.hgt", vec![0u8; 8]),
+    ]);
+    let layers = read_zip_layers("clean.zip", &clean, &CsvOptions::default()).unwrap();
+    assert!(layers[0].report.messages.is_empty(), "{:?}", layers[0].report.messages);
+}
+
+#[test]
+fn a_zip_with_only_an_asc_errors_naming_it() {
+    let bytes = zip(&[("grid.asc", b"ncols 2\nnrows 2\n".to_vec())]);
+    let e = read_zip_layers("only_asc.zip", &bytes, &CsvOptions::default()).map(|_| ()).unwrap_err().to_string();
+    assert!(e.contains("1 raster member not added (grid.asc): unzip it and add it by itself"), "{e}");
+    assert!(!e.contains("rename delimited text to .txt"), "{e}");
+}
+
+#[test]
+fn seven_raster_members_name_five_and_count_the_rest() {
+    let bytes = zip(&[
+        ("pts.geojson", SAMPLE_GEOJSON.to_vec()),
+        ("r1.asc", vec![0]),
+        ("r2.ctl", vec![0]),
+        ("r3.dt0", vec![0]),
+        ("r4.dt1", vec![0]),
+        ("r5.dt2", vec![0]),
+        ("r6.grb2", vec![0]),
+        ("r7.hgt", vec![0]),
+    ]);
+    let layers = read_zip_layers("many.zip", &bytes, &CsvOptions::default()).unwrap();
+    let note = layers[0].report.messages.iter().find(|n| n.loss == Some(LossCode::DroppedFeature)).unwrap();
+    assert!(
+        note.text.contains(
+            "7 raster members not added (r1.asc, r2.ctl, r3.dt0, r4.dt1, r5.dt2, and 2 more): unzip them and add them by themselves"
+        ),
+        "{}",
+        note.text
+    );
+    assert!(!note.text.contains("r6.grb2") && !note.text.contains("r7.hgt"), "{}", note.text);
+}

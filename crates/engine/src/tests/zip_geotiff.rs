@@ -246,3 +246,53 @@ fn scaled_is_not_said_ignored_for_a_geotiff_member_but_is_for_a_zip_that_adds_no
     s.run("layer.addDataBytes", &json!({"fileName": "c.zip", "data": bytes, "x": "x", "y": "y", "scaled": false})).unwrap();
     assert_eq!(ignored(&s, mark), 1);
 }
+
+#[test]
+fn non_geotiff_rasters_in_zip_are_reported_via_add_data_and_add_data_bytes() {
+    let geojson = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":1},"geometry":{"type":"Point","coordinates":[1.0,2.0]}}]}"#;
+    let mixed = rustgis_data::zip::write(&[
+        ("pts.geojson".to_string(), geojson.to_vec()),
+        ("t.ctl".to_string(), b"DSET ^t.bin\n".to_vec()),
+        ("t.bin".to_string(), vec![0u8; 64]),
+    ])
+    .unwrap();
+    let only_asc = rustgis_data::zip::write(&[("grid.asc".to_string(), b"ncols 2\nnrows 2\n".to_vec())]).unwrap();
+
+    let dir = Dir::new("rasters");
+    let mixed_path = dir.0.join("mixed.zip");
+    let asc_path = dir.0.join("only_asc.zip");
+    std::fs::write(&mixed_path, &mixed).unwrap();
+    std::fs::write(&asc_path, &only_asc).unwrap();
+
+    // Path route (desktop/CLI/Python)
+    let mut s = world();
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": mixed_path.display().to_string()})).unwrap();
+    let said = s.notices_since(mark);
+    assert!(
+        said.iter().any(|n| {
+            n.loss() == Some(rustgis_data::loss::LossCode::DroppedFeature)
+                && n.text.contains("1 raster member not added (t.ctl): unzip it and add it by itself")
+        }),
+        "{said:?}"
+    );
+    let err = s.run("layer.addData", &json!({"path": asc_path.display().to_string()})).unwrap_err();
+    assert!(err.contains("1 raster member not added (grid.asc): unzip it and add it by itself"), "{err}");
+
+    // Bytes route (web / upload)
+    let mut s = world();
+    let mark = s.notice_mark();
+    let mixed_b64 = base64::engine::general_purpose::STANDARD.encode(&mixed);
+    s.run("layer.addDataBytes", &json!({"fileName": "mixed.zip", "data": mixed_b64})).unwrap();
+    let said = s.notices_since(mark);
+    assert!(
+        said.iter().any(|n| {
+            n.loss() == Some(rustgis_data::loss::LossCode::DroppedFeature)
+                && n.text.contains("1 raster member not added (t.ctl): unzip it and add it by itself")
+        }),
+        "{said:?}"
+    );
+    let asc_b64 = base64::engine::general_purpose::STANDARD.encode(&only_asc);
+    let err = s.run("layer.addDataBytes", &json!({"fileName": "only_asc.zip", "data": asc_b64})).unwrap_err();
+    assert!(err.contains("1 raster member not added (grid.asc): unzip it and add it by itself"), "{err}");
+}
