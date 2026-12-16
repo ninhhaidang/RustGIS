@@ -16,6 +16,8 @@
 //! `.tif`, `.jgw` for `.jpg`, `.pgw` for `.png`), the extension and a `w` (`.tifw`, `.jpgw`), or
 //! `.wld`.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A world file is six numbers: a larger file isn't one.
@@ -84,8 +86,60 @@ pub fn names(path: &Path) -> Vec<PathBuf> {
     out.into_iter().map(|e| path.with_extension(e)).collect()
 }
 
-/// The most entries of a folder looked through for a world file named in mixed case.
+/// The most folder entries considered when falling back to a world file named in mixed case.
+/// [`in_any_case`] stops its own folder listing here. The package walk still lists every entry,
+/// but only its first `MAX_LISTED` names are eligible for this mixed-case fallback.
 const MAX_LISTED: usize = 100_000;
+
+/// Folder names indexed for ASCII-insensitive lookup, retaining their original spelling and
+/// listing order, and for Unicode-lowercase membership checks.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct LowercaseNames<'a> {
+    names: HashMap<String, Vec<(usize, &'a str)>>,
+    contained: HashSet<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> LowercaseNames<'a> {
+    pub(crate) fn new(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut indexed: HashMap<String, Vec<(usize, &'a str)>> = HashMap::new();
+        let mut contained = HashSet::new();
+        for (position, name) in names.into_iter().enumerate() {
+            indexed.entry(name.to_ascii_lowercase()).or_default().push((position, name));
+            contained.insert(name.to_lowercase());
+        }
+        LowercaseNames { names: indexed, contained }
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.contained.contains(name)
+    }
+
+    fn matching(&self, wanted: &[String]) -> Vec<(usize, String)> {
+        wanted
+            .iter()
+            .enumerate()
+            .flat_map(|(at, wanted)| {
+                self.names
+                    .get(wanted)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(position, _)| *position < MAX_LISTED)
+                    .map(move |(_, name)| (at, (*name).to_string()))
+            })
+            .collect()
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "macos", target_os = "windows"))))]
+thread_local! {
+    static MIXED_CASE_LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, not(any(target_os = "macos", target_os = "windows"))))]
+pub(crate) fn take_mixed_case_listings() -> usize {
+    MIXED_CASE_LISTINGS.with(|listed| listed.replace(0))
+}
 
 /// The world file beside `path`, if there is one: its path and what reading it gave. Each name
 /// there is tried in turn ([`names`]), so a stray empty `.tfw` doesn't hide a good `.wld`; when
@@ -95,6 +149,16 @@ const MAX_LISTED: usize = 100_000;
 /// gave, even when one tried before it can be read: the read it is for stops
 /// ([`crate::open_guard::check`], #4005).
 pub fn beside(path: &Path) -> Option<(PathBuf, Result<WorldFile, String>)> {
+    beside_with(path, || in_any_case(path))
+}
+
+/// [`beside`] using the names already listed from `path`'s folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn beside_among(path: &Path, candidates: &LowercaseNames<'_>) -> Option<(PathBuf, Result<WorldFile, String>)> {
+    beside_with(path, || in_any_case_among(path, candidates))
+}
+
+fn beside_with(path: &Path, mixed_case: impl FnOnce() -> Vec<(PathBuf, u64)>) -> Option<(PathBuf, Result<WorldFile, String>)> {
     let mut there: Vec<(PathBuf, u64)> = names(path)
         .into_iter()
         .filter_map(|p| match std::fs::metadata(&p) {
@@ -103,7 +167,7 @@ pub fn beside(path: &Path) -> Option<(PathBuf, Result<WorldFile, String>)> {
         })
         .collect();
     if there.is_empty() {
-        there = in_any_case(path);
+        there = mixed_case();
     }
     // One the run's guard refuses is the one found, whatever its size, even if another beside it,
     // tried before it, can be read: the read it is for stops, saying why (#4005).
@@ -136,19 +200,48 @@ pub fn beside(path: &Path) -> Option<(PathBuf, Result<WorldFile, String>)> {
 /// World files beside `path` whose names match [`names`] in any case, in that order: looked for in
 /// its folder, at most [`MAX_LISTED`] entries of it.
 fn in_any_case(path: &Path) -> Vec<(PathBuf, u64)> {
-    let wanted: Vec<String> =
-        names(path).iter().filter_map(|p| p.file_name().and_then(|n| n.to_str())).map(str::to_ascii_lowercase).collect();
+    #[cfg(all(test, not(any(target_os = "macos", target_os = "windows"))))]
+    MIXED_CASE_LISTINGS.with(|listed| listed.set(listed.get() + 1));
+    in_any_case_with(path, |dir, wanted| {
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        entries
+            .take(MAX_LISTED)
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_string();
+                let lowercase = name.to_ascii_lowercase();
+                let at = wanted.iter().position(|wanted| lowercase == *wanted)?;
+                Some((at, name))
+            })
+            .collect()
+    })
+}
+
+/// [`in_any_case`] among names its caller has already read from the folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn in_any_case_among(path: &Path, candidates: &LowercaseNames<'_>) -> Vec<(PathBuf, u64)> {
+    in_any_case_with(path, |_, wanted| candidates.matching(wanted))
+}
+
+/// Mixed-case candidates supplied as their wanted-name position and original spelling. This
+/// keeps the wanted names, folder, metadata checks and result ordering shared between a direct
+/// folder listing and a package walk's lowercase index.
+fn in_any_case_with(path: &Path, candidates: impl FnOnce(&Path, &[String]) -> Vec<(usize, String)>) -> Vec<(PathBuf, u64)> {
+    let mut wanted = Vec::new();
+    for name in names(path).iter().filter_map(|p| p.file_name().and_then(|name| name.to_str())).map(str::to_ascii_lowercase) {
+        if !wanted.contains(&name) {
+            wanted.push(name);
+        }
+    }
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut found: Vec<(usize, PathBuf, u64)> = entries
-        .take(MAX_LISTED)
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let at = wanted.iter().position(|w| e.file_name().to_str().is_some_and(|n| n.to_ascii_lowercase() == *w))?;
-            // Through a link, as a name found as written is: one linked into a protected folder is
-            // then checked, not passed over (#4005).
-            let meta = std::fs::metadata(e.path()).ok().filter(std::fs::Metadata::is_file)?;
-            Some((at, e.path(), meta.len()))
+    let mut found: Vec<(usize, PathBuf, u64)> = candidates(dir, &wanted)
+        .into_iter()
+        .filter_map(|(at, name)| {
+            let path = dir.join(name);
+            // Through a link, as a name found as written is: its target is checked later by the
+            // open guard rather than passed over (#4005).
+            let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
+            Some((at, path, meta.len()))
         })
         .collect();
     found.sort_by_key(|(at, ..)| *at);
@@ -163,6 +256,16 @@ fn in_any_case(path: &Path) -> Vec<(PathBuf, u64)> {
 /// refuses beside a world file that can be read, counts as placing it, so the raster read that
 /// follows stops with the refusal (#4005).
 pub fn places(path: &Path) -> bool {
+    places_with(path, || beside(path))
+}
+
+/// [`places`] using the names already listed from `path`'s folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn places_among(path: &Path, candidates: &LowercaseNames<'_>) -> bool {
+    places_with(path, || beside_among(path, candidates))
+}
+
+fn places_with(path: &Path, beside: impl FnOnce() -> Option<(PathBuf, Result<WorldFile, String>)>) -> bool {
     // Only a regular file's header is read: a FIFO or a device named like a picture isn't opened.
     if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
         return false;
@@ -173,7 +276,7 @@ pub fn places(path: &Path) -> bool {
     }
     // A world file or `.prj` the run's guard refuses counts as placing it: the raster read that
     // follows stops, saying why, rather than the picture opening as a photo (#4005).
-    let wf = match beside(path) {
+    let wf = match beside() {
         Some((_, Ok(wf))) => wf,
         Some((found, Err(_))) => return crate::open_guard::check(&found).is_err(),
         None => return false,
@@ -222,6 +325,22 @@ mod tests {
         assert_eq!(ext("a.jpeg"), ["jgw", "jpegw", "wld", "JGW", "JPEGW", "WLD"]);
         assert_eq!(ext("a.png")[0], "pgw");
         assert!(names(Path::new("noext")).is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn listed_names_are_indexed_once_and_keep_the_mixed_case_limit() {
+        let indexed = LowercaseNames::new(["other.txt", "Scan.Tfw", "SCAN.WLD"]);
+        assert!(indexed.contains("scan.tfw"));
+        assert_eq!(
+            indexed.matching(&["scan.tfw".to_string(), "scan.wld".to_string()]),
+            [(0, "Scan.Tfw".to_string()), (1, "SCAN.WLD".to_string())]
+        );
+        assert!(LowercaseNames::new(["École.png"]).contains("école.png"));
+
+        let beyond_limit =
+            LowercaseNames { names: HashMap::from([("scan.tfw".to_string(), vec![(MAX_LISTED, "Scan.Tfw")])]), contained: HashSet::new() };
+        assert!(beyond_limit.matching(&["scan.tfw".to_string()]).is_empty());
     }
 
     #[test]

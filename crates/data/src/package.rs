@@ -1457,7 +1457,7 @@ fn walk_files(
 ) -> Result<()> {
     let path = root.join(relative);
     // Every name there, links among them, for a file's companions (a world file, a `.shp`).
-    let beside: HashSet<String> = entries.iter().map(|(name, _)| name.to_lowercase()).collect();
+    let beside = crate::raster::world::LowercaseNames::new(entries.iter().map(|(name, _)| name.as_str()));
     // The names of the datasets here, without their extensions, and of the styles that may be theirs.
     let geodatabases = entries.iter().filter(|(_, kind)| *kind == Kind::Folder).map(|(name, _)| name.to_lowercase());
     let mut datasets: HashSet<String> = geodatabases.filter_map(|name| name.strip_suffix(".gdb").map(str::to_string)).collect();
@@ -1543,7 +1543,7 @@ enum Judged {
 }
 
 /// What a file of lowercase `stem` and `ext`, among the lowercase names `beside`, is ([`Judged`]).
-fn judge(stem: &str, ext: &str, beside: &HashSet<String>, path: &Path) -> Judged {
+fn judge(stem: &str, ext: &str, beside: &crate::raster::world::LowercaseNames<'_>, path: &Path) -> Judged {
     let data = |yes: bool| if yes { Judged::Data } else { Judged::Passed };
     // Metadata and notes, which packages hold beside their data, and a raster's or a dataset's
     // companions: its overviews, world file, coordinate system, header, code page, spatial index
@@ -1591,7 +1591,7 @@ fn judge(stem: &str, ext: &str, beside: &HashSet<String>, path: &Path) -> Judged
         // for among the names there first, so a folder of photos isn't listed again for each.
         let world = crate::raster::world::names(Path::new(&format!("{stem}.{ext}")));
         let named = world.iter().any(|w| beside.contains(&w.to_string_lossy().to_lowercase()));
-        return data(named && crate::raster::world::places(path));
+        return data(named && crate::raster::world::places_among(path, beside));
     }
     let name = format!("x.{ext}");
     let read = crate::formats::by_extension(ext).is_some()
