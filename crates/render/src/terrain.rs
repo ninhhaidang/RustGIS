@@ -16,6 +16,7 @@ use rustgis_tiles::template::{self, TileId};
 mod outline;
 mod water;
 
+pub(crate) use outline::Around;
 pub use outline::Outline;
 pub(crate) use water::{Glint, SHORE_PX, Water, paint_shore};
 

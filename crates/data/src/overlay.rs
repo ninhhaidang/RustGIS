@@ -521,10 +521,11 @@ fn rings<'a>(polys: impl Iterator<Item = &'a Polygon<f64>>, on: &Grid) -> Vec<Ve
 /// overlapping rings as one) grown by `by` all round, or shrunk when it is negative, with round
 /// corners whose sides stray from the arc by about `tolerance` (#3457): its rings, outer ones
 /// counterclockwise (positive area) and holes clockwise. Rings with fewer than three corners or a
-/// coordinate that isn't finite are left out; nothing is left when the shrink takes it all. However
-/// small `tolerance` is, i_overlay gives a full turn about 200 sides at most. Runs a union and an
-/// outline pass, each without a Cancel check inside, whose time and memory grow with how often the
-/// moved sides cross: a caller bounds the corners and the offset ([`thinned_rings`]).
+/// coordinate that isn't finite are left out; nothing is left when the shrink takes it all. Zero
+/// joins them as they are. However small `tolerance` is, i_overlay gives a full turn about 200 sides
+/// at most. Runs a union and an outline pass, each without a Cancel check inside, whose time and
+/// memory grow with how often the moved sides cross: a caller bounds the corners and the offset
+/// ([`thinned_rings`]).
 pub fn offset_rings(rings: &[Vec<(f64, f64)>], by: f64, tolerance: f64) -> Vec<Vec<(f64, f64)>> {
     let paths: Vec<Vec<Point>> = rings
         .iter()
@@ -537,7 +538,7 @@ pub fn offset_rings(rings: &[Vec<(f64, f64)>], by: f64, tolerance: f64) -> Vec<V
     // The outline takes rings by their way round, so they are filled first.
     let filled = FloatOverlay::with_subj(&paths).overlay(OverlayRule::Subject, FillRule::NonZero);
     // An offset that isn't a number leaves them as they are: the outline would panic on it.
-    let grown = if by.is_finite() {
+    let grown = if by.is_finite() && by != 0.0 {
         // The angle a side of a corner turns through: its middle is `tolerance` inside the arc.
         let turn = (2.0 * (1.0 - (tolerance / by.abs()).min(1.0)).acos()).min(std::f64::consts::FRAC_PI_4);
         filled.outline(&OutlineStyle::new(by).line_join(LineJoin::Round(turn)))
@@ -604,6 +605,23 @@ mod tests {
         assert_eq!(offset_rings(std::slice::from_ref(&square), 0.0, 1e-4).len(), 1, "no offset leaves the ring");
         assert_eq!(offset_rings(std::slice::from_ref(&square), f64::NAN, 1e-4).len(), 1, "nor does one that isn't a number");
         assert!(offset_rings(&[vec![(0.0, 0.0), (f64::NAN, 1.0), (1.0, 1.0)]], 2.0, 1e-4).is_empty());
+    }
+
+    /// Grown by nothing, rings are joined as they are: two squares that overlap are one ring of their
+    /// own corners, with a hole only where neither lies.
+    #[test]
+    fn rings_offset_by_nothing_are_joined_as_they_are() {
+        let square = |x: f64, y: f64, w: f64| vec![(x, y), (x + w, y), (x + w, y + w), (x, y + w)];
+        let mut hole = square(1.0, 1.0, 2.0);
+        hole.reverse();
+        let joined = offset_rings(&[square(0.0, 0.0, 10.0), square(5.0, 5.0, 10.0), hole.clone()], 0.0, 1e-4);
+        assert_eq!(joined.len(), 2, "{joined:?}");
+        let mut areas = areas(&joined);
+        areas.sort_by(f64::total_cmp);
+        assert!((areas[0] + 4.0).abs() < 1e-6 && (areas[1] - 175.0).abs() < 1e-6, "{areas:?}");
+        assert_eq!(joined.iter().map(Vec::len).max(), Some(8), "no corner is rounded: {joined:?}");
+        let filled = offset_rings(&[square(0.0, 0.0, 10.0), square(0.5, 0.5, 5.0), hole], 0.0, 1e-4);
+        assert_eq!(filled.len(), 1, "a ring over the hole fills it: {filled:?}");
     }
 
     /// The round corners of a map frame's widest buffer, 100 mm, stray from the arc by the tolerance

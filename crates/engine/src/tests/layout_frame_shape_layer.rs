@@ -137,6 +137,45 @@ fn rings_left_out_of_a_frames_shape_are_said() {
     );
 }
 
+/// A frame whose polygons are thinned at its own scale loses other rings than the block's outline:
+/// the command that adds it doesn't say the block's, and each export says the frame's.
+#[test]
+fn rings_a_frames_own_outline_leaves_out_are_said_by_the_export() {
+    let mut s = world_layout();
+    // Squares 80° apart and one between them, a strip some 1100 m by 5 m beside it, and another far
+    // from the frame.
+    let square = |x: f64| json!([[x - 1.0, -1], [x + 1.0, -1], [x + 1.0, 1], [x - 1.0, 1], [x - 1.0, -1]]);
+    let strip = |x: f64| json!([[x, 0], [x + 0.01, 0], [x + 0.01, 0.00005], [x, 0.00005], [x, 0]]);
+    let features: Vec<_> = [square(-40.0), square(40.0), square(0.0), strip(1.5), strip(20.0)]
+        .into_iter()
+        .map(|ring| json!({"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [ring]}}))
+        .collect();
+    let text = json!({"type": "FeatureCollection", "features": features}).to_string();
+    let data = base64::engine::general_purpose::STANDARD.encode(text);
+    s.run("layer.addDataBytes", &json!({"fileName": "wide.geojson", "data": data})).unwrap();
+    s.run("map.goToXY", &json!({"lon": 0.0, "lat": 0.0, "scale": 5_500_000})).unwrap();
+    let mark = s.notice_mark();
+    let shape = json!({"layer": "wide"});
+    let id = s.run("layout.addFrame", &json!({"shape": shape, "x": 10, "y": 10, "w": 80, "h": 80})).unwrap()["element"].clone();
+    s.run("layout.update", &json!({"element": id, "center": [0, 0], "scale": 5_500_000, "shape": shape})).unwrap();
+    let losses = |s: &Session, mark| -> Vec<_> {
+        let code = Some(rustgis_data::loss::LossCode::ApproximatedFrameShape);
+        s.notices_since(mark).iter().filter(|n| n.loss() == code).map(|n| n.text.clone()).collect()
+    };
+    assert_eq!(losses(&s, mark), Vec::<String>::new(), "the block's outline isn't the one drawn");
+    let dir = super::layout_credits::Dir::new("own-outline");
+    for ext in ["png", "pdf", "svg"] {
+        let mark = s.notice_mark();
+        s.run("layout.export", &json!({"path": dir.0.join(format!("page.{ext}")), "dpi": 36})).unwrap();
+        let said = losses(&s, mark);
+        assert!(
+            said.len() == 1
+                && said[0].contains("1 ring(s) of 'wide' were left out of the map frame: those narrower than 0.05 mm on the page"),
+            "{ext}: {said:?}"
+        );
+    }
+}
+
 #[test]
 fn a_frame_shaped_by_a_layer_is_required_by_the_project() {
     let mut s = world_layout();

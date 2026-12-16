@@ -171,6 +171,182 @@ fn an_inward_buffer_opens_no_strip_between_neighbours() {
     assert!(red_at(&pm, (50.0, 31.0)) && red_at(&pm, (21.0, 50.0)), "and the outside is 2 mm in");
 }
 
+/// Two neighbours reaching 60° each way, far past a frame 4° across: their outline, as a block's, is
+/// thinned to 1.2 mm on this page, each side of their shared border (waves 2 mm long) on its own,
+/// which left gaps an inward buffer opened. Thinned at the frame's own scale, no strip of page
+/// opens; and a polygon of the same layer 0.5 mm wide, lost at that spacing, is drawn.
+#[test]
+fn polygons_reaching_far_past_the_frame_are_thinned_at_its_scale() {
+    let border: Vec<Coord> = (0..=8000u32)
+        .map(|i| f64::from(i) * 0.005)
+        .map(|up| Coord::new(0.03 * (up * 10.0 * std::f64::consts::TAU).sin(), up - 20.0))
+        .collect();
+    let mut west = vec![Coord::new(-60.0, -20.0)];
+    west.extend(&border);
+    west.extend([Coord::new(-60.0, 20.0), Coord::new(-60.0, -20.0)]);
+    let mut east = vec![Coord::new(60.0, -20.0), Coord::new(60.0, 20.0)];
+    east.extend(border.iter().rev());
+    east.push(Coord::new(60.0, -20.0));
+    crate::approximations::take();
+    let pm = page(area_map(vec![vec![west], vec![east]]), Coord::new(0.0, 0.0), buffered(-2.0), NO_BORDER);
+    let strip: Vec<u32> = (12..=88).filter(|&y| (-4..=4).any(|x| red_at(&pm, (50.0 + f64::from(x) * 0.5, f64::from(y))))).collect();
+    assert!(strip.is_empty(), "the page shows along the border at {strip:?} mm down");
+    assert!(crate::approximations::take().is_empty(), "nothing is lost");
+    let sliver = [(0.0, -1.0), (0.025, -1.0), (0.025, 1.0), (0.0, 1.0), (0.0, -1.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+    let wide = area_map(vec![vec![square((-30.0, 0.0), 10.0)], vec![square((30.0, 0.0), 10.0)], vec![sliver]]);
+    let pm = page(wide, Coord::new(0.0, 0.0), buffered(1.0), NO_BORDER);
+    assert!(crate::approximations::take().is_empty(), "nor here");
+    assert!(!red_at(&pm, (50.2, 50.0)) && !red_at(&pm, (49.5, 35.0)), "the sliver, a millimetre wider all round");
+    assert!(red_at(&pm, (47.0, 50.0)) && red_at(&pm, (53.0, 50.0)), "and the page beside it");
+}
+
+/// The block's outline keeps the largest rings that fit its 65 535 sides, which can be none of
+/// those on the frame: it was then drawn as its rectangle, its polygons said to lie outside it.
+#[test]
+fn a_small_polygon_among_too_many_larger_ones_shapes_the_frame() {
+    let mut polygons: Vec<_> =
+        (0..20_000u32).map(|i| vec![square((f64::from(i % 200) * 0.04 + 60.0, f64::from(i / 200) * 0.04), 0.018)]).collect();
+    polygons.push(vec![square((0.5, 0.0), 0.017)]);
+    crate::approximations::take();
+    let pm = page(area_map(polygons), Coord::new(0.0, 0.0), shaped(None), NO_BORDER);
+    assert_eq!(crate::approximations::take().into_iter().map(|s| s.text).collect::<Vec<_>>(), Vec::<String>::new());
+    assert!(!red_at(&pm, (60.0, 50.0)) && red_at(&pm, (55.0, 50.0)), "cut to the small one");
+}
+
+/// Polygons all too narrow for the block's outline, of which it has none, shape a frame that shows
+/// them wide enough: one 120° long and 0.8 mm wide on the page.
+#[test]
+fn a_polygon_too_narrow_for_the_blocks_outline_shapes_the_frame() {
+    let long = [(-60.0, -0.02), (60.0, -0.02), (60.0, 0.02), (-60.0, 0.02), (-60.0, -0.02)].map(|(x, y)| Coord::new(x, y)).to_vec();
+    let map = area_map(vec![vec![long]]);
+    let kind = serde_json::json!({"MapFrame": {"map": "m", "center": {"x": 0.0, "y": 0.0}, "scale": SCALE, "shape": {"Layer": {"layer": "Area"}}}});
+    let mut l = Layout::new("Layout", 100.0, 100.0);
+    let id = l.add("Massif", (10.0, 10.0, 80.0, 80.0), serde_json::from_value(kind).unwrap());
+    assert_eq!(frame_shape_lost(&map, l.element(id).unwrap()), None, "the command that sets it says what the page does");
+    crate::approximations::take();
+    let pm = page(map, Coord::new(0.0, 0.0), shaped(None), NO_BORDER);
+    assert_eq!(crate::approximations::take().into_iter().map(|s| s.text).collect::<Vec<_>>(), Vec::<String>::new());
+    assert!(!red_at(&pm, (20.0, 50.0)) && !red_at(&pm, (80.0, 50.0)), "the map along it");
+    assert!(red_at(&pm, (30.0, 47.0)) && red_at(&pm, (30.0, 53.0)), "the page beside it");
+}
+
+/// Define Projection gives a layer another system and keeps its rows: a frame's own outline, kept
+/// by its rows, is made again.
+#[test]
+fn a_frames_own_outline_follows_the_layers_system() {
+    let at = |x: f64| vec![square((x, 45.0), 1.0)];
+    let mut map = area_map(vec![at(-40.0), at(40.0), at(0.0)]);
+    let drawn = |map: &Map| page(map.clone(), Coord::new(0.0, 45.0), shaped(None), NO_BORDER);
+    let [web, world] = [3857, 3395].map(|code| rustgis_data::raster::Crs::from_epsg(code).unwrap());
+    let area = map.layers.iter_mut().find(|l| l.name == "Area").unwrap();
+    area.dataset = rustgis_data::io::project(&area.dataset, web).unwrap();
+    area.touch_geometry();
+    let before = drawn(&map);
+    let area = map.layers.iter_mut().find(|l| l.name == "Area").unwrap();
+    let rows = area.dataset.features.allocation_key();
+    area.dataset = rustgis_data::io::define_projection(&area.dataset, world).unwrap();
+    area.touch_geometry();
+    assert!(rows.ptr_eq(&area.dataset.features.allocation_key()), "the same rows");
+    let redefined = drawn(&map);
+    assert!(before.data() != redefined.data(), "some 5 mm further north");
+    // The same places in rows of their own, read for the first time.
+    let area = map.layers.iter_mut().find(|l| l.name == "Area").unwrap();
+    let own = area.dataset.features.row(0).and_then(|r| r.geometry().cloned());
+    area.dataset.features.set_geometry(0, own).expect("a row");
+    area.touch_geometry();
+    assert!(redefined.data() == drawn(&map).data(), "cut to where they are now");
+}
+
+/// The outline made for a frame is kept for the next draw of the page: an edit of the layer, another
+/// buffer and another filter each take their own.
+#[test]
+fn a_frames_own_outline_follows_the_layer_and_the_shape() {
+    let mut map = area_map(vec![vec![square((-40.0, 0.0), 1.0)], vec![square((40.0, 0.0), 1.0)], vec![square((0.0, 0.0), 1.0)]]);
+    // Whether the frame shows its map 25 mm and 15 mm to the right of its middle.
+    let shown = |map: &Map, shape: &FrameShape| {
+        let pm = page(map.clone(), Coord::new(0.0, 0.0), shape.clone(), NO_BORDER);
+        (!red_at(&pm, (75.0, 50.0)), !red_at(&pm, (65.0, 50.0)))
+    };
+    for _ in 0..2 {
+        assert_eq!(shown(&map, &buffered(0.0)), (false, true), "a square 40 mm wide");
+        assert_eq!(shown(&map, &buffered(10.0)), (true, true), "grown");
+        assert_eq!(shown(&map, &buffered(-10.0)), (false, false), "shrunk");
+    }
+    assert_eq!(shown(&map, &shaped(Some("n <> 3"))), (true, true), "none on the frame: its rectangle");
+    let area = map.layers.iter_mut().find(|l| l.name == "Area").unwrap();
+    area.dataset.features.set_geometry(2, Some(Geometry::Polygon(vec![vec![square((0.0, 0.0), 0.5)]]))).expect("the third row");
+    area.touch_geometry();
+    assert_eq!(shown(&map, &buffered(0.0)), (false, false), "a square 20 mm wide, edited");
+}
+
+/// A hole of the layer's own too small to stay open under an inward buffer, which would have widened
+/// it, is said; one that stays open, one another polygon fills, the gap between two neighbours and an
+/// outward buffer, which closes it anyway, say nothing.
+#[test]
+fn a_hole_an_inward_buffer_closes_is_said() {
+    let holed = |r: f64| vec![square((0.0, 0.0), 1.0), square((0.3, 0.2), r).into_iter().rev().collect()];
+    let said = |polygons: Vec<Vec<Vec<Coord>>>, buffer: f64| {
+        crate::approximations::take();
+        page(area_map(polygons), Coord::new(0.0, 0.0), buffered(buffer), NO_BORDER);
+        crate::approximations::take().into_iter().map(|s| (s.loss, s.text)).collect::<Vec<_>>()
+    };
+    // Holes 0.06 and 0.2 mm across on the page.
+    for r in [0.0015, 0.005] {
+        let told = said(vec![holed(r)], -2.0);
+        assert_eq!(
+            told,
+            [(
+                Some(LossCode::ApproximatedFrameShape),
+                "Layout \"Layout\", Massif (2): 1 hole(s) of 'Area' no wider than 0.3 mm on the page were closed, where the inward buffer of 2 mm would have widened them"
+                    .to_string()
+            )],
+            "{r}"
+        );
+    }
+    // One 0.1 mm wide and 8 mm long, askew.
+    let askew = [(0.1, 0.1), (0.4, 0.4), (0.404, 0.396), (0.104, 0.096), (0.1, 0.1)].map(|(x, y)| Coord::new(x, y)).to_vec();
+    assert_eq!(said(vec![vec![square((0.0, 0.0), 1.0), askew]], -2.0).len(), 1, "askew");
+    for r in [0.01, 0.025] {
+        assert_eq!(said(vec![holed(r)], -2.0), [], "a hole 0.4 mm across, or a millimetre, stays open");
+    }
+    assert_eq!(said(vec![holed(0.005), vec![square((0.3, 0.2), 0.005)]], -2.0), [], "another polygon fills it");
+    assert_eq!(said(vec![holed(0.005), vec![square((0.3, 0.2), 0.0025)]], -2.0).len(), 1, "another lies in the middle of it");
+    // Filled by two, one lying over the ground round it too, and the middle of neither.
+    let halves = [(0.29, 0.3), (0.3, 0.305)].map(|(west, east)| {
+        vec![[(west, 0.19), (east, 0.19), (east, 0.21), (west, 0.21), (west, 0.19)].map(|(x, y)| Coord::new(x, y)).to_vec()]
+    });
+    let [west, east] = halves;
+    assert_eq!(said(vec![holed(0.005), west.clone(), east], -2.0), [], "two fill it");
+    assert_eq!(said(vec![holed(0.005), west], -2.0).len(), 1, "one fills half of it");
+    assert_eq!(said(vec![holed(0.005)], 2.0), [], "an outward buffer closes it anyway");
+    assert_eq!(said(vec![holed(0.005)], 0.0), [], "and without one it is cut");
+    let beside = |x: f64| [(x, -1.0), (x + 1.0, -1.0), (x + 1.0, 1.0), (x, 1.0), (x, -1.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+    assert_eq!(said(vec![vec![beside(-1.0)], vec![beside(0.01)]], -2.0), [], "a gap of 0.2 mm between neighbours");
+}
+
+/// A frame over another has a viewport of its own only as a rectangle: one shaped by polygons is
+/// left out, and one drawn as its rectangle, as its polygons can't shape it, isn't. Asking says
+/// nothing that drawing the page doesn't.
+#[test]
+fn a_frame_drawn_as_its_rectangle_is_georeferenced_as_one() {
+    let over = |layer: &str| {
+        let mut layout = Layout::new("Layout", 100.0, 100.0);
+        for (name, at, shape) in [
+            ("Main", (10.0, 10.0, 80.0, 80.0), serde_json::json!("Rectangle")),
+            ("Inset", (20.0, 20.0, 30.0, 30.0), serde_json::json!({"Layer": {"layer": layer}})),
+        ] {
+            let kind = serde_json::json!({"MapFrame": {"map": "m", "center": {"x": 0.0, "y": 0.0}, "scale": SCALE, "shape": shape}});
+            layout.add(name, at, serde_json::from_value(kind).unwrap());
+        }
+        crate::approximations::take();
+        let geo = frame_viewports(&layout, &[area_map(vec![vec![square((0.0, 0.0), 0.5)]])], 254.0);
+        assert!(crate::approximations::take().is_empty());
+        (geo.viewports.iter().filter(|v| v.name == "Inset").count(), geo.left_out.into_iter().map(|l| l.1).collect::<Vec<_>>())
+    };
+    assert_eq!(over("Area"), (0, vec!["Inset".to_string()]));
+    assert_eq!(over("Nowhere"), (1, vec![]));
+}
+
 /// Rectangles in a 100 × 100 mm frame's unit square, each from its left, top, right and bottom in mm,
 /// anticlockwise on the page as polygons are placed.
 fn boxes(boxes: &[(f64, f64, f64, f64)]) -> Vec<Vec<(f64, f64)>> {
@@ -322,6 +498,29 @@ fn a_buffer_stops_when_its_drawing_does() {
     }
     let _cancel = rustgis_data::progress::also_stop_when(asked());
     assert!(unchanged(), "an export cancelled");
+}
+
+/// Nor are the holes it closed counted, which looks at the polygons round each.
+#[test]
+fn a_drawing_no_longer_wanted_counts_no_closed_holes() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let holes = [0.3, -0.3].map(|x| square((x, 0.2), 0.005).into_iter().rev().collect());
+    let map = area_map(vec![[vec![square((0.0, 0.0), 1.0)], holes.to_vec()].concat()]);
+    let camera = rustgis_map::layout::frame_camera(&map, Coord::new(0.0, 0.0), SCALE, 0.0, 0.0);
+    let view = View { width: 80.0 * PT_PER_MM, height: 80.0 * PT_PER_MM, pixels_per_point: 1.0, camera, sky: false };
+    let said = || {
+        crate::approximations::take();
+        assert!(super::super::frame::layer_rings(&map, &view, &buffered(-2.0), (80.0, 80.0)).is_some_and(|r| r.is_ok()));
+        crate::approximations::take().len()
+    };
+    assert_eq!(said(), 1, "a drawing still wanted says them");
+    let asked = || Arc::new(AtomicBool::new(true));
+    {
+        let _stop = crate::cancel::install(asked());
+        assert_eq!(said(), 0, "a drawing no longer wanted");
+    }
+    let _cancel = rustgis_data::progress::also_stop_when(asked());
+    assert_eq!(said(), 0, "an export cancelled");
 }
 
 /// On a frame wider than it is high, the buffer is as wide across as down.
@@ -519,13 +718,73 @@ fn a_polygon_across_a_world_maps_edge_is_told_apart_from_one_along_it() {
     );
 }
 
+/// A corner of a wide polygon a hair past the edge of a world projection's map isn't in the block's
+/// outline, but keeps the frame from having its own: cut to the block's, the frame says how coarse
+/// it is there.
+#[test]
+fn a_frame_cut_to_a_coarse_outline_for_want_of_its_own_says_so() {
+    let said = |past: f64| {
+        let ring =
+            [(100.0, -20.0), (179.98, -20.0), (179.98, 0.0), (past, 0.005), (179.98, 0.01), (179.98, 20.0), (100.0, 20.0), (100.0, -20.0)];
+        let mut map = area_map(vec![vec![ring.map(|(x, y)| Coord::new(x, y)).to_vec()]]);
+        map.set_projection(rustgis_map::Projection::Custom("ESRI:54030".into()));
+        crate::approximations::take();
+        let pm = page(map, Coord::new(100.0, 0.0), shaped(None), NO_BORDER);
+        // Straight between corners 20° north and south, which Robinson draws nearer its middle.
+        assert!(red_at(&pm, (12.0, 50.0)) && !red_at(&pm, (16.0, 50.0)), "{past}: cut along its west side");
+        crate::approximations::take().into_iter().map(|s| (s.loss, s.text)).collect::<Vec<_>>()
+    };
+    assert_eq!(said(179.99), [], "its own outline");
+    let told = said(180.01);
+    assert!(
+        told.len() == 1
+            && told[0].0 == Some(LossCode::ApproximatedFrameShape)
+            && told[0].1.contains("the map frame is cut to a coarse outline of 'Area', its corners up to 0.")
+            && told[0].1.contains(" mm apart on the page"),
+        "{told:?}"
+    );
+}
+
+/// A frame whose centre its map's projection can't place is drawn where the map's own view is. Off the
+/// projection there, with its middle and corners on no place of the map, how coarse the block's
+/// outline is on it isn't known: it takes its own, which keeps a strip the block's leaves out. With
+/// no polygon on it, only that is said.
+#[test]
+fn a_frame_with_its_middle_and_corners_off_the_map_takes_its_own_outline() {
+    let drawn = |polygons: Vec<Vec<Coord>>| {
+        let mut map = area_map(polygons.into_iter().map(|ring| vec![ring]).collect());
+        // Equal-area round the south pole, a disc some 12,700 km in radius: the frame's lower side
+        // enters it from above, 10,700 km from the pole.
+        map.set_projection(rustgis_map::Projection::Custom("ESRI:102020".into()));
+        map.camera.center = Coord::new(0.0, 1.87e7);
+        let centre = Coord::new(0.0, 90.0);
+        assert!(map.to_map(centre).is_none());
+        let kind = serde_json::json!({"MapFrame": {"map": "m", "center": {"x": centre.x, "y": centre.y}, "scale": 2e8, "shape": {"Layer": {"layer": "Area"}}}});
+        let mut l = Layout::new("Layout", 100.0, 100.0);
+        let id = l.add("Massif", (10.0, 10.0, 80.0, 80.0), serde_json::from_value(kind).unwrap());
+        let lost = frame_shape_lost(&map, l.element(id).unwrap());
+        crate::approximations::take();
+        render(&l, &mut [map], 96.0, &PageInfo::default()).unwrap();
+        (lost, crate::approximations::take().into_iter().map(|s| (s.loss, s.text)).collect::<Vec<_>>())
+    };
+    let far = || vec![square((-170.0, -60.0), 1.0), square((170.0, -60.0), 1.0)];
+    // 14 km wide, under the block's 19 km, and 0.1 mm on the page.
+    let strip = [(-0.065, 27.0), (0.065, 27.0), (0.065, 30.0), (-0.065, 30.0), (-0.065, 27.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+    assert_eq!(drawn([far(), vec![strip]].concat()), (None, vec![]), "shaped by the strip");
+    let (lost, said) = drawn(far());
+    assert_eq!(lost, None);
+    assert!(
+        said.len() == 1 && said[0].0 == Some(LossCode::ChangedFrameShape) && said[0].1.contains("lie wholly outside the frame"),
+        "{said:?}"
+    );
+}
+
 /// Polygons thinned away from the shape (a strip some 1100 m by 5 m beside a square) are said at
-/// each draw, with their code, as a project opened or a layout exported draws them; polygons
-/// that lose nothing say nothing (#3457).
+/// each draw, with their code, as a project opened or a layout exported draws them, when they lie
+/// on the frame; polygons that lose nothing there say nothing (#3457).
 #[test]
 fn a_frame_shape_thinned_from_its_polygons_is_said_when_drawn() {
-    let strip = [(20.0, 0.0), (20.01, 0.0), (20.01, 0.00005), (20.0, 0.00005), (20.0, 0.0)];
-    let strip = strip.iter().map(|&(x, y)| Coord::new(x, y)).collect();
+    let strip = |x: f64| [(x, 0.0), (x + 0.01, 0.0), (x + 0.01, 0.00005), (x, 0.00005), (x, 0.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
     let thinned = |polygons| {
         crate::approximations::take();
         page(area_map(polygons), Coord::new(0.0, 0.0), shaped(None), NO_BORDER);
@@ -535,7 +794,13 @@ fn a_frame_shape_thinned_from_its_polygons_is_said_when_drawn() {
             .map(|s| s.text)
             .collect::<Vec<_>>()
     };
-    let said = thinned(vec![vec![square((0.0, 0.0), 1.0)], vec![strip]]);
+    let said = thinned(vec![vec![square((0.0, 0.0), 1.0)], vec![strip(1.5)]]);
     assert!(said.len() == 1 && said[0].contains("Massif (2): 1 ring(s) of 'Area' were left out of the map frame"), "{said:?}");
     assert!(thinned(vec![vec![square((0.0, 0.0), 1.0)]]).is_empty());
+    // Off the frame, 20° away, the strip isn't missed. Nor is the wide layer it makes thinned more.
+    assert!(thinned(vec![vec![square((0.0, 0.0), 1.0)], vec![strip(20.0)]]).is_empty());
+    // With the wide layer thinned at the frame's scale, the strip on the frame is said in its millimetres.
+    let said = thinned(vec![vec![square((0.0, 0.0), 1.0)], vec![square((40.0, 0.0), 1.0)], vec![strip(1.5)]]);
+    let lost = "Layout \"Layout\", Massif (2): 1 ring(s) of 'Area' were left out of the map frame: those narrower than 0.05 mm on the page";
+    assert!(said.len() == 1 && said[0].starts_with(lost), "{said:?}");
 }

@@ -2811,6 +2811,32 @@ mod tests {
         assert!(held.iter().zip(plain).all(|(a, b)| (a - b).abs() < 0.01), "{held:?} {plain:?}");
     }
 
+    /// Define Projection moves a layer's polygons without changing its rows: the outline read before
+    /// it isn't taken for the one after.
+    #[test]
+    fn a_polygon_blocks_outline_follows_its_layers_system() {
+        let (mut m, _) = walls_by_units();
+        let [web, world] = [3857, 3395].map(|code| rustgis_data::raster::Crs::from_epsg(code).unwrap());
+        let mut read = |change: &dyn Fn(&mut rustgis_data::Dataset)| {
+            let l = m.layers.iter_mut().find(|l| l.name == "geo").unwrap();
+            change(&mut l.dataset);
+            l.touch_geometry();
+            let rows = l.dataset.features.allocation_key();
+            (rows, Outline::of(&m, "geo", None).expect("an outline").extent())
+        };
+        let (rows, before) = read(&|d| *d = rustgis_data::io::project(d, web).unwrap());
+        let (same, redefined) = read(&|d| *d = rustgis_data::io::define_projection(d, world).unwrap());
+        assert!(rows.ptr_eq(&same), "the same rows");
+        // The same places in rows of their own, read for the first time.
+        let (own, afresh) = read(&|d| {
+            let first = d.features.row(0).and_then(|r| r.geometry().cloned());
+            d.features.set_geometry(0, first).expect("a row");
+        });
+        assert!(!same.ptr_eq(&own), "rows of their own");
+        assert_eq!(redefined, afresh, "where they are now");
+        assert_ne!(before, redefined, "further north");
+    }
+
     /// A held polygon block's polygon with a place that can't be given in longitude/latitude is
     /// left out of the outline and counted by the drawing that read it, as a walls layer's are.
     #[test]
