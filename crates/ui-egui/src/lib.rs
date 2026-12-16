@@ -7785,7 +7785,27 @@ impl RustGisApp {
                 });
             }
             "ui.magnifier" => self.map.magnifier = p.get("on").and_then(Value::as_bool).unwrap_or(!self.map.magnifier),
-            "ui.layoutSelect" => self.layout.selected = p.get("element").and_then(Value::as_u64).map(|v| v as u32),
+            "ui.layoutSelect" => {
+                // An id, or a name, of an element of the open layout (names resolve as `layout.*` resolves them, #4398); null, or no `element`, selects nothing.
+                self.layout.selected = match p.get("element") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let layout = self.session.active_layout.and_then(|i| self.session.project.layouts.get(i));
+                        let layout = layout.ok_or_else(|| tl!("Open a layout first.").to_string())?;
+                        match v {
+                            Value::String(name) => Some(rustgis_engine::cmd::layout::element_named(layout, name)?),
+                            _ => {
+                                let id = v.as_u64().and_then(|n| u32::try_from(n).ok());
+                                let id = id.ok_or_else(|| tl!("element must be an element's id or name").to_string())?;
+                                if layout.element(id).is_none() {
+                                    return Err(i18n::fmt("no element {id}", &[("id", &id.to_string())]));
+                                }
+                                Some(id)
+                            }
+                        }
+                    }
+                }
+            }
             "ui.layoutTool" => {
                 self.layout.tool = match p.get("shape").and_then(Value::as_str) {
                     Some("polygon") => Some("polygon"),

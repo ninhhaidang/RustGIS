@@ -589,7 +589,8 @@ fn element_id(input: &impl super::InputSource, p: &Value) -> Result<u32, String>
     p.get("element").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).ok_or_else(|| "element is required".to_string())
 }
 
-fn element_named(l: &Layout, name: &str) -> Result<u32, String> {
+/// The id of the element `name` in `l`, or why there is none (also for `ui.layoutSelect`).
+pub fn element_named(l: &Layout, name: &str) -> Result<u32, String> {
     // As given: a loaded file's name keeps the spaces at its ends.
     let ids: Vec<u32> = l.named(name).collect();
     let shown = crate::project::short_name(name);

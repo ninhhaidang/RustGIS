@@ -1141,3 +1141,34 @@ fn inside_the_app_an_arrow_held_on_the_layout_nudges_once_a_frame() {
     h.event(arrow(false, false));
     steps(&mut h);
 }
+
+/// `ui.layoutSelect` takes an id or a name as `layout.*` does (#4398), and a value it can't read
+/// leaves the selection as it was (#4611).
+#[test]
+fn layout_select_takes_a_name_and_refuses_what_it_cannot_read() {
+    let mut app = RustGisApp::with_sample();
+    assert!(app.run("ui.layoutSelect", json!({"element": "Title"})).unwrap_err().contains("Open a layout first."));
+    app.run("layout.new", json!({"name": "Sheet", "template": "blank"})).unwrap();
+    let mut add = |name: &str| {
+        let id = app.run("layout.addElement", json!({"kind": "text", "text": "x"})).unwrap()["element"].as_u64().unwrap();
+        app.run("layout.update", json!({"element": id, "name": name})).unwrap();
+        id as u32
+    };
+    let (title, other) = (add("Title"), add("Other"));
+    app.run("ui.layoutSelect", json!({"element": "title"})).unwrap();
+    assert_eq!(app.layout.selected, Some(title));
+    app.run("ui.layoutSelect", json!({"element": other})).unwrap();
+    assert_eq!(app.layout.selected, Some(other));
+    for junk in [json!("Nope"), json!(true), json!(-1), json!(1.5), json!(999), json!(u64::from(u32::MAX) + 1)] {
+        assert!(app.run("ui.layoutSelect", json!({"element": junk})).is_err());
+        assert_eq!(app.layout.selected, Some(other), "{junk}");
+    }
+    // A saved file may repeat a name: it is refused, as `layout.*` does.
+    let li = app.session.active_layout.unwrap();
+    app.session.project.layouts[li].elements.iter_mut().for_each(|e| e.name = "Twin".into());
+    let err = app.run("ui.layoutSelect", json!({"element": "Twin"})).unwrap_err();
+    assert!(err.contains("elements are named"), "{err}");
+    assert_eq!(app.layout.selected, Some(other));
+    app.run("ui.layoutSelect", json!({"element": null})).unwrap();
+    assert_eq!(app.layout.selected, None);
+}
