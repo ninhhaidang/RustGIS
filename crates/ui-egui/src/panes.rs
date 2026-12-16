@@ -15197,6 +15197,89 @@ mod install_completion_tests {
         assert_eq!(color_of_1(h.state()), orig_color, "second undo never restores uncommitted preview colour");
     }
 
+    /// A background tool that lands while a class colour is dragged (`poll_tool_run` ->
+    /// `finish_gp`) keeps the preview colour out of its Undo step (#4604): after the release,
+    /// Undo twice leaves the colour the one from before the drag.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tool_landing_during_class_color_drag_keeps_preview_out_of_undo() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_engine::map::raster::{RasterLayer, unique_values};
+        use rustgis_engine::map::{Ramp, Rgba};
+
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut rl = RasterLayer::from_path(r, "hazard.tif");
+        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
+        let orig_color = orig_values[1].1;
+        let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
+
+        let mut app = RustGisApp::with_sample();
+        let id = app.session.map_mut().add_raster("Hazard", rl);
+        let run = rustgis_engine::cmd::gp::tool_start(&mut app.session, "buffer", &json!({"input": "Cities", "distance": 50})).unwrap();
+        let job_id = run.id;
+        let control = rustgis_engine::analysis::control::Control::stoppable();
+        let done = run.run(&control);
+        let slot = crate::Slot::default();
+        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(done);
+        app.gp.tool_run = Some(ToolJob { id: job_id, tool: "buffer", slot, control });
+        let layers = app.session.map().layers.len();
+        let preview_color = Rgba::rgb(11, 22, 33);
+        let committed_color = Rgba::rgb(200, 50, 40);
+
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(360.0, 400.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                finish_class_color_drag(app, ui);
+            },
+            app,
+        );
+        let opened = h.state().session.opened;
+        let map_id = h.state().session.map().instance_id();
+        h.state_mut()
+            .session
+            .map_mut()
+            .layer_mut(id)
+            .unwrap()
+            .raster
+            .as_mut()
+            .unwrap()
+            .set_class_style(&ClassRef::Value("1".into()), Some(preview_color), None)
+            .unwrap();
+        h.state_mut().class_color_drag = Some(ClassColorDrag {
+            opened,
+            map: map_id,
+            layer: id,
+            class: ClassRef::Value("1".into()),
+            preview: preview_color,
+            params: json!({"layer": id, "value": "1", "color": committed_color.hex8()}),
+            before: ClassColorBefore::Raster(before_color),
+            viewport: egui::ViewportId::ROOT,
+        });
+        let color_of_1 = |app: &RustGisApp| -> Rgba {
+            let rl = app.session.map().layer(id).unwrap().raster.as_ref().unwrap();
+            let RasterRenderer::UniqueValues { values, .. } = &rl.style.renderer else { panic!("unique expected") };
+            values[1].1
+        };
+
+        // The tool lands while the picker is still held.
+        poll_tool_run(h.state_mut(), &egui::Context::default());
+        assert!(h.state().gp.tool_run.is_none(), "the run landed");
+        assert_eq!(h.state().session.map().layers.len(), layers + 1, "the tool's layer was added");
+        assert!(h.state().class_color_drag.is_some(), "the drag stays active");
+        assert_eq!(color_of_1(h.state()), preview_color, "the live preview stays visible");
+
+        // Release: the drag commits as its own step.
+        h.step();
+        assert_eq!(color_of_1(h.state()), committed_color);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(color_of_1(h.state()), orig_color, "first undo restores the pre-drag colour");
+        assert_eq!(h.state().session.map().layers.len(), layers + 1);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().session.map().layers.len(), layers, "second undo takes the tool back");
+        assert_eq!(color_of_1(h.state()), orig_color, "second undo never restores the preview colour");
+    }
+
     /// Desktop autosave recovery copies serialize committed class colours rather than any live
     /// drag preview, while keeping the preview visible in the live project.
     #[test]
