@@ -260,6 +260,7 @@ layer.loadAll layer?
 layer.marker layer? shape? char? font? image? size?
 layer.markerRotation layer? field counterclockwise?
 layer.mask layer? mask
+layer.mergeFeatures layer? on
 layer.move layer? to
 layer.moveDown layer?
 layer.moveUp layer?

@@ -415,6 +415,16 @@ impl<'a> Styler<'a> {
         }
     }
 
+    /// The class `row` falls in ([`crate::Renderer::class_key`]), for merging features class by
+    /// class.
+    pub fn class_key(&self, row: usize) -> Option<usize> {
+        let l = self.layer;
+        match &self.classer {
+            Some(c) => l.renderer.class_key(&l.dataset, row, c),
+            None => l.renderer.class_key(&l.dataset, row, &crate::Classer::default()),
+        }
+    }
+
     /// Whether no expression or size mapping applies: every row draws as the layer's own methods
     /// give it.
     pub fn is_plain(&self) -> bool {

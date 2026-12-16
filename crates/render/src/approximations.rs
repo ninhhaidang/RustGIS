@@ -930,6 +930,47 @@ pub(crate) fn levels_by_batch(name: &str) {
     );
 }
 
+/// Layer `name`, set to draw its features merged, draws them apart on the globe.
+pub(crate) fn merged_on_the_globe(name: &str) {
+    note_loss(
+        format!("{name}\0merged on the globe"),
+        LossCode::ApproximatedMergedFeatures,
+        format!("{name}: on the globe it draws its features apart, not merged: the flat map merges them"),
+    );
+}
+
+/// Layer `name` is set to draw its features merged and draws them apart, the setting kept: `why`
+/// ([`rustgis_map::Layer::merged_apart`]).
+pub(crate) fn merged_kept_not_drawn(name: &str, why: &str) {
+    note_loss(
+        format!("{name}\0merged kept\0{why}"),
+        LossCode::ApproximatedMergedFeatures,
+        format!("{name}: it draws its features apart, not merged, while {why}"),
+    );
+}
+
+/// Layer `name`, set to draw its features merged, draws them apart: its lines and polygons have
+/// more vertices than memory allows merging ([`rustgis_map::merge::merge`]).
+pub(crate) fn merged_past_memory(name: &str) {
+    note_loss(
+        format!("{name}\0merged past memory"),
+        LossCode::ApproximatedMergedFeatures,
+        format!(
+            "{name}: it draws its features apart, not merged: they have more vertices than memory allows merging; filter or clip the layer to fewer features to merge them"
+        ),
+    );
+}
+
+/// Layer `name`, read in place from its source, is set to draw its features merged and draws them
+/// apart: its batches and the features of each view change from frame to frame.
+pub(crate) fn merged_read_in_place(name: &str) {
+    note_loss(
+        format!("{name}\0merged in place"),
+        LossCode::ApproximatedMergedFeatures,
+        format!("{name}: read in place from its file, it draws its features apart, not merged: load all its features to merge them"),
+    );
+}
+
 /// Displaced points of layer `name`, drawn in symbol levels, whose marks went down a point at a
 /// time: a displacement group's points are drawn after the layer's other features, each whole.
 pub(crate) fn displaced_marks_unlevelled(name: &str) {

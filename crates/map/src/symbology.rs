@@ -1955,6 +1955,17 @@ impl Renderer {
         self.class_in(ds, row, &self.classer(ds, None))
     }
 
+    /// The class a row falls in, as a number for merging features class by class
+    /// ([`crate::merge`]): a class's place, `usize::MAX` for `<all other values>`, `None` for a
+    /// renderer without classes and a Graduated Colors row without a number (`c`, from
+    /// [`Renderer::classer`]).
+    pub fn class_key(&self, ds: &Dataset, row: usize, c: &Classer) -> Option<usize> {
+        match self.class_in(ds, row, c)? {
+            Slot::Class(i) => Some(i),
+            Slot::Other => Some(usize::MAX),
+        }
+    }
+
     /// [`Renderer::class_of`] with its class expression compiled (`c`, from [`Renderer::classer`]).
     fn class_in(&self, ds: &Dataset, row: usize, c: &Classer) -> Option<Slot> {
         match self {

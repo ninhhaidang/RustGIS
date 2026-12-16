@@ -303,6 +303,40 @@ To keep the classification, edit a class's colour in the Symbology pane instead.
 fill and outline are independent: changing its fill leaves its outline intact.
 For raster renderers and band stretches, see [Rasters](data.md#rasters).
 
+### Merge features
+
+**Merge features** in the Symbology pane draws a polygon or line layer's features of each class as
+one: neighbouring polygons as one shape, without the outlines between them, and lines joined end to
+end where exactly two of them meet, so a dash pattern or markers run on along the joined line (where
+three or more lines meet, they stay apart). Under Single Symbol the whole layer is one class; under
+Unique Values or Graduated Colors each class merges on its own, so the outline between two classes
+stays. Selection, identify, labels and editing keep the features themselves; the merge only changes
+what is drawn, on the map and in exports and print layouts. A merge is made once for the features
+shown and kept while they, the map and the symbology stay the same, so panning doesn't make it
+again, nor does changing a class's colour or width (with View Clipping set, the features drawn
+change as the view moves, so it is made again). Zooming far enough to change the detail drawn thins
+the merge kept rather than making it again. It is made on the drawing's own pass, at full detail,
+classes side by side on as many threads as RustGIS's thread setting allows: a class of some 76,000
+buildings takes about half a second, so the map stops for that moment. A layer with more vertices
+than memory allows merging draws its features apart; filter or clip it to fewer features to merge
+them.
+
+Features styled one by one don't merge: while symbols by expression, sizes by a field or
+Proportional Symbols apply, or the layer is extruded, the setting is kept but the features are drawn
+apart, and the pane says so. A layer read in place from its file draws its features apart, as it
+reads them a batch and a view at a time, and so does the globe; the pane says those too. In each of
+these cases a notice says so
+([`approximated.merged-features`](loss-codes.md#approximated.merged-features)), and **Load All
+Features** loads a layer read in place so it merges. Labels keep clear of each feature as they do
+with the setting off, not of the merged shape. A class's points, in a layer that holds more than one
+kind of geometry, draw as they are; its polygons and its lines merge apart. A project with a merged
+layer records it (`features-merged`), so a RustGIS release that can't draw it refuses the project
+rather than drawing every outline. By command:
+
+```text
+layer.mergeFeatures={"layer":"Parcels","on":true}
+```
+
 ### Edit a class
 
 With Unique Values or Graduated Colors — and on rasters drawn with Unique Values, Colormap or

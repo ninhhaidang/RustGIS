@@ -5294,6 +5294,40 @@ fn pending_symbology(app: &RustGisApp, ctx: &egui::Context) -> Option<PendingSym
     current.then_some(pending)
 }
 
+/// The Symbology pane's Merge features box (`layer.mergeFeatures`) for a polygon or line layer `l`.
+fn merge_features_box(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Layer, g: GeometryType) {
+    let mut on = l.merged;
+    let tip = if g == GeometryType::Polygon {
+        tl!(
+            "Draw the polygons of each class as one shape, without the outlines between neighbours; selection, labels and editing keep the features"
+        )
+    } else {
+        tl!(
+            "Join the lines of each class end to end where two meet, so dashes and markers run on; selection, labels and editing keep the features"
+        )
+    };
+    if ui.checkbox(&mut on, tl!("Merge features")).on_hover_text(tip).changed() {
+        let _ = app.run("layer.mergeFeatures", json!({"on": on}));
+    }
+}
+
+/// Under the Merge features box: a layer set to merge whose features are styled one by one, so
+/// drawn apart.
+fn merged_but_apart(ui: &mut Ui, l: &rustgis_engine::map::Layer, globe: bool, t: &Tokens) {
+    let text = if l.merged_apart().is_some() {
+        tl!("Not merged while features are styled one by one (by expression, by field or proportional) or extruded")
+    } else if l.merged_apart_on(globe).is_some() && l.source.is_some() && globe {
+        tl!("Not merged while read in place from its file and on the globe: Load All Features and the flat map merge them")
+    } else if l.merged_apart_on(globe).is_some() && l.source.is_some() {
+        tl!("Not merged while read in place from its file: Load All Features merges them")
+    } else if l.merged_apart_on(globe).is_some() {
+        tl!("Not merged on the globe: the flat map merges them")
+    } else {
+        return;
+    };
+    ui.label(egui::RichText::new(text).size(11.0).color(t.text_dim));
+}
+
 /// Shows the active layer's renderer controls, including No Fill for polygon layers.
 fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if app.ui.symbology_pending.as_ref().is_some_and(|pending| !pending.is_current(&app.session)) {
@@ -5437,17 +5471,29 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     }
     if l.has_geometry(GeometryType::Polygon) && !l.graphics {
         let hidden = l.no_fill.is_some();
-        if ui
-            .button(tl!(if hidden { "Restore Fill" } else { "No Fill" }))
-            .on_hover_text(tl!(if hidden {
-                "Restore polygon fills hidden by No Fill, keeping their colors and outlines."
-            } else {
-                "Draw only polygon outlines, keeping their colors and widths."
-            }))
-            .clicked()
-        {
-            let _ = app.run(if hidden { "layer.restoreFill" } else { "layer.noFill" }, Value::Null);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(tl!(if hidden { "Restore Fill" } else { "No Fill" }))
+                .on_hover_text(tl!(if hidden {
+                    "Restore polygon fills hidden by No Fill, keeping their colors and outlines."
+                } else {
+                    "Draw only polygon outlines, keeping their colors and widths."
+                }))
+                .clicked()
+            {
+                let _ = app.run(if hidden { "layer.restoreFill" } else { "layer.noFill" }, Value::Null);
+            }
+            // On No Fill's row: the pane keeps its height.
+            if g == GeometryType::Polygon {
+                merge_features_box(app, ui, &l, g);
+            }
+        });
+        merged_but_apart(ui, &l, app.session.map().projection.is_globe(), t);
+        ui.add_space(6.0);
+    }
+    if g == GeometryType::Polyline && !l.graphics {
+        merge_features_box(app, ui, &l, g);
+        merged_but_apart(ui, &l, app.session.map().projection.is_globe(), t);
         ui.add_space(6.0);
     }
     if let Some(pending) = pending_symbology(app, ui.ctx()) {

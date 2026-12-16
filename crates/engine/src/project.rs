@@ -227,6 +227,7 @@ pub const CAPABILITIES: &[&str] = &[
     "raster-relief-preset",
     "raster-scaled",
     POINT_CLUSTERS,
+    FEATURES_MERGED,
     "layout-element-anchor",
     POINT_DISPLACEMENT,
     DISPLACEMENT_CENTRE_OUTLINE,
@@ -264,6 +265,9 @@ pub(crate) const HEAT_MAP: &str = "heat-map";
 /// A point layer drawn as clusters (`Aggregation::cluster`, #882 piece 8c): an older reader would
 /// draw it as bins and save it so.
 pub(crate) const POINT_CLUSTERS: &str = "point-clusters";
+/// A layer whose features of one class are merged before they're drawn (#882 piece 8d): an older
+/// reader would draw each feature with its own outline, and save it so.
+pub(crate) const FEATURES_MERGED: &str = "features-merged";
 /// Renderer classes kept switched off (a QGIS style's unticked classes under its point cluster or
 /// displacement renderer, #882 piece 8c), left out of the layer's groups: an older reader would
 /// group them, and save the project without them.

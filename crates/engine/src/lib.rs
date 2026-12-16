@@ -2299,13 +2299,23 @@ impl Session {
     }
 
     /// Drops what is kept only to draw again sooner, for a system short of memory (a phone says
-    /// so): the tile and drawing caches ([`render::release_memory`]), and the drawing copies of
-    /// the layers switched off. Each is made or fetched again when next wanted; layers, results
-    /// and Undo history are kept.
+    /// so): the tile and drawing caches ([`render::release_memory`]), the drawing copies of the
+    /// layers switched off, their merged features too, also where a snapshot shares them, and the
+    /// merged features Undo and Redo steps hold that no layer shown shares. Each is made or
+    /// fetched again when next wanted; layers, results and Undo history are kept.
     pub fn release_memory(&mut self) {
         crate::render::release_memory();
         for layer in self.project.maps.iter_mut().flat_map(|map| &mut map.layers).filter(|layer| !layer.visible) {
+            layer.release_merged();
             layer.clear_cache();
+        }
+        let shown: Vec<&rustgis_map::Layer> = self.project.maps.iter().flat_map(|map| &map.layers).filter(|layer| layer.visible).collect();
+        for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            for layer in step.0.maps.iter_mut().flat_map(|map| &mut map.layers) {
+                if !shown.iter().any(|live| live.shares_merged_with(layer)) {
+                    layer.release_merged();
+                }
+            }
         }
     }
 

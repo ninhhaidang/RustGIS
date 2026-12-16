@@ -460,3 +460,15 @@ fn a_text_field_a_copied_expression_reads_as_a_number_is_refused() {
     assert!(err.starts_with("Cities copy's field 'pop_max' is Text; the symbology copied from Cities reads it as "), "{err}");
     assert!(s.map().layer_by_name("Cities copy").unwrap().symbol_by.is_empty());
 }
+
+#[test]
+fn paste_symbology_merges_features_as_the_copied_layer_does() {
+    let mut s = with_copies();
+    s.run("layer.mergeFeatures", &json!({"layer": "Countries copy", "on": true})).unwrap();
+    s.run("layer.copySymbology", &json!({"layer": "Countries copy"})).unwrap();
+    s.run("layer.pasteSymbology", &json!({"layer": "Countries copy 2"})).unwrap();
+    assert!(s.map().layer_by_name("Countries copy 2").unwrap().merged, "merged onto a layer that wasn't");
+    s.run("layer.copySymbology", &json!({"layer": "Countries"})).unwrap();
+    s.run("layer.pasteSymbology", &json!({"layer": "Countries copy 2"})).unwrap();
+    assert!(!s.map().layer_by_name("Countries copy 2").unwrap().merged, "apart again from a layer drawn apart");
+}

@@ -3059,3 +3059,64 @@ fn displaced_marks_of_a_layer_read_in_place_are_said() {
     assert!(said(true), "levels on");
     assert!(!said(false), "levels off");
 }
+
+/// A source read a view at a time, with no chunks to stream: all its features each read.
+struct Window {
+    info: SourceInfo,
+    ds: Dataset,
+}
+
+impl FeatureSource for Window {
+    fn info(&self) -> &SourceInfo {
+        &self.info
+    }
+    fn read(&self, _: &Request) -> rustgis_data::Result<Batch> {
+        let n = self.ds.features.len() as u64;
+        Ok(Batch { features: self.ds.features.iter().cloned().collect(), matched: n, complete: true, ..Default::default() })
+    }
+}
+
+/// `layer` read from a [`Window`] source, as a GeoPackage or GeoJSON file read in place is.
+fn windowed(layer: &Layer) -> Layer {
+    let ds = layer.dataset.clone();
+    let info = SourceInfo {
+        name: ds.name.clone(),
+        format: "test",
+        geometry_type: ds.geometry_type,
+        fields: ds.fields.clone(),
+        extent: ds.extent(),
+        count: Some(ds.features.len() as u64),
+        crs: "EPSG:4326".into(),
+        indexed: true,
+        notes: Default::default(),
+        zm_dropped: false,
+    };
+    let mut l = layer.clone();
+    l.dataset.features = ds.features.iter().take(1).cloned().collect::<Vec<_>>().into();
+    l.source = Some(SourceLayer::from_path("test.gpkg", None, Box::new(Window { info, ds })));
+    l
+}
+
+/// A layer read in place, set to merge its features, draws them apart and says so (#882 piece 8d):
+/// streamed a chunk at a time, or read a view at a time.
+#[test]
+fn a_layer_read_in_place_draws_its_features_apart_saying_so() {
+    for kind in ["streamed", "windowed"] {
+        let mut m = super::merge_tests::parcels("a", "a", true);
+        let layer = if kind == "streamed" { streamed(&m.layers[0], 1) } else { windowed(&m.layers[0]) };
+        m.layers[0] = layer;
+        let v = View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 10.0), sky: false };
+        settle(&mut m, &v);
+        approximations::take();
+        let r = render(&mut m, &v).unwrap();
+        let edge = r.pixmap.pixels()[(100 * 200 + 100) as usize];
+        assert!(edge.alpha() > 200 && edge.red() < 80, "{kind}: outlined apart: {edge:?}");
+        let notes = approximations::take();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedMergedFeatures) && n.text.contains("read in place")),
+            "{kind}: {notes:?}"
+        );
+    }
+}

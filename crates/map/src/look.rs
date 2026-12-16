@@ -65,6 +65,7 @@ fn bare(layer: &Layer) -> Layer {
         display_filters,
         aggregation,
         extrusion,
+        merged,
         line_strokes,
         fill_layers,
         no_fill,
@@ -104,6 +105,7 @@ fn bare(layer: &Layer) -> Layer {
         projected_shapes: _,
         projected_for,
         projected_crs,
+        merged_shapes: _,
         lonlat,
         unplaced: _,
         flat_unplaced: _,
@@ -148,6 +150,7 @@ fn bare(layer: &Layer) -> Layer {
         display_filters: display_filters.clone(),
         aggregation: aggregation.clone(),
         extrusion: extrusion.clone(),
+        merged: *merged,
         line_strokes: line_strokes.clone(),
         fill_layers: fill_layers.clone(),
         no_fill: *no_fill,
@@ -192,6 +195,7 @@ fn bare(layer: &Layer) -> Layer {
         projected_shapes: Default::default(),
         projected_for: projected_for.clone(),
         projected_crs: *projected_crs,
+        merged_shapes: Default::default(),
         lonlat: lonlat.clone(),
         unplaced: Default::default(),
         flat_unplaced: Default::default(),
@@ -262,6 +266,7 @@ impl LayerLook {
             display_filters,
             aggregation,
             extrusion,
+            merged,
             line_strokes,
             fill_layers,
             no_fill,
@@ -302,6 +307,7 @@ impl LayerLook {
             projected_shapes: _,
             projected_for: _,
             projected_crs: _,
+            merged_shapes: _,
             lonlat: _,
             // What the last drawing counted and whether it drew the layer; neither is the look.
             unplaced: _,
@@ -337,6 +343,7 @@ impl LayerLook {
             && *display_filters == layer.display_filters
             && *aggregation == layer.aggregation
             && *extrusion == layer.extrusion
+            && *merged == layer.merged
             && *line_strokes == layer.line_strokes
             && *fill_layers == layer.fill_layers
             && *no_fill == layer.no_fill

@@ -574,6 +574,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-obstacles", command_sets_obstacles),
     (super::HEAT_MAP, command_draws_heat_map),
     (super::POINT_CLUSTERS, command_draws_clusters),
+    (super::FEATURES_MERGED, command_merges_features),
     (super::POINT_DISPLACEMENT, command_displaces),
     (super::DISPLACEMENT_CENTRE_OUTLINE, command_outlines_centre),
     ("label-clearance", command_clears_labels),
@@ -3111,6 +3112,15 @@ fn has_dbf_encoding(layer: &Layer) -> bool {
     layer.dataset.dbf_encoding.is_some() || layer.source.as_ref().is_some_and(|s| s.dbf_encoding.is_some())
 }
 
+/// A `layer.mergeFeatures` that merges a layer's features (#882 piece 8d), in a model or script too.
+fn command_merges_features(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.mergeFeatures" => params.get("on").and_then(Value::as_bool) != Some(false),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_merges_features)),
+        _ => false,
+    }
+}
+
 /// A saved `layer.aggregation` that draws clusters (#882 piece 8c): an older reader refuses the
 /// shape, so the command would fail there.
 fn command_draws_clusters(id: &str, params: &Value) -> bool {
@@ -3219,6 +3229,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
         (heat_map(layer), super::HEAT_MAP),
         (clusters(layer), super::POINT_CLUSTERS),
+        (layer.merged, super::FEATURES_MERGED),
         (displaced(layer), super::POINT_DISPLACEMENT),
         (outlines_centre(layer), super::DISPLACEMENT_CENTRE_OUTLINE),
         (layer.has_picture_markers(), "picture-markers"),
@@ -3310,6 +3321,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut adapt = false;
     let mut heat = false;
     let mut clustered = false;
+    let mut merged = false;
     let mut displacing = false;
     let mut texture = false;
     let mut raster_class_style = false;
@@ -3379,6 +3391,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         widths |= map.layers.iter().any(sizes_lines);
         heat |= map.layers.iter().any(heat_map);
         clustered |= map.layers.iter().any(clusters);
+        merged |= map.layers.iter().any(|l| l.merged);
         displacing |= map.layers.iter().any(displaced);
         centre_outline |= map.layers.iter().any(outlines_centre);
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
@@ -3428,6 +3441,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (widths, super::LINE_WIDTH_BY_CAPABILITY),
         (heat, super::HEAT_MAP),
         (clustered, super::POINT_CLUSTERS),
+        (merged, super::FEATURES_MERGED),
         (displacing, super::POINT_DISPLACEMENT),
         (centre_outline, super::DISPLACEMENT_CENTRE_OUTLINE),
         (pictures, "picture-markers"),
@@ -5144,6 +5158,8 @@ mod tests {
             (&["label-obstacles"], "labels.placement", json!({"obstacleWeight": 9})),
             (&[crate::project::HEAT_MAP], "layer.aggregation", json!({"shape": "heatmap"})),
             (&[crate::project::POINT_CLUSTERS], "layer.aggregation", json!({"shape": "cluster"})),
+            (&[crate::project::FEATURES_MERGED], "layer.mergeFeatures", json!({"layer": "Countries", "on": true})),
+            (&[], "layer.mergeFeatures", json!({"layer": "Countries", "on": false})),
             (&[crate::project::POINT_DISPLACEMENT], "layer.aggregation", json!({"shape": "displacement"})),
             (
                 &[crate::project::POINT_DISPLACEMENT, crate::project::DISPLACEMENT_CENTRE_OUTLINE],

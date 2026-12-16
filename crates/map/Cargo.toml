@@ -9,6 +9,7 @@ description = "RustGIS L2: maps, layers, symbology, labeling, camera and basemap
 workspace = true
 
 [dependencies]
+geo = { workspace = true }
 rustgis-geom = { workspace = true }
 rustgis-data = { workspace = true }
 serde = { workspace = true }
