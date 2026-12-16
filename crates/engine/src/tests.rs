@@ -48371,3 +48371,42 @@ fn expression_codes_reach_analysis_and_design() {
     s.run("data.attributeRule", &json!({"layer": "Cities", "name": "Accepted", "kind": "constraint", "expression": "name IS NOT NULL"}))
         .unwrap();
 }
+
+#[test]
+fn publication_legend_checks_each_graticule_interval() {
+    use rustgis_map::layout::ElementKind;
+    let path = std::env::temp_dir().join(format!("rustgis-legend-grid-{}.geojson", std::process::id()));
+    let check = |grid: serde_json::Value, alpha: u8| {
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": path, "name": "area"})).unwrap();
+        s.run("layout.publication", &json!({"grid": grid})).unwrap();
+        let layout = s.project.layouts.last().unwrap();
+        let legend = layout.elements.iter().find(|e| e.name == "Legend Box").unwrap();
+        let ElementKind::Rectangle { fill, .. } = &legend.kind else { panic!("expected a legend rectangle") };
+        assert_eq!(fill.a(), alpha, "{grid}");
+    };
+    let square = |west: f64, south: f64, east: f64, north: f64| {
+        let ring = json!([[west, south], [east, south], [east, north], [west, north], [west, south]]);
+        let feature = json!({"type":"Feature", "properties":{}, "geometry":{"type":"Polygon", "coordinates":[ring]}});
+        let data = json!({"type":"FeatureCollection", "features":[feature]});
+        std::fs::write(&path, data.to_string()).unwrap();
+    };
+    square(-45.0, -21.0, -44.0, -20.0);
+    // The legend spans no whole degree. Tenths on either axis cross it.
+    for (grid, alpha) in [
+        (json!({"step": 1, "stepY": 0.1}), 225),
+        (json!({"step": 0.1, "stepY": 1}), 225),
+        (json!({"step": 0.1}), 225),
+        // At half degrees only the meridian at 45.5 W crosses the legend.
+        (json!({"step": 1, "stepY": 0.5}), 0),
+        (json!({"step": 0.5, "stepY": 1}), 225),
+        (json!({"step": 1}), 0),
+        (json!("none"), 0),
+    ] {
+        check(grid, alpha);
+    }
+    // At 1:1500 the rendered parallel at 21.930 S crosses the legend only at the renderer's minimum interval.
+    square(-45.5, -21.92909, -45.499, -21.92809);
+    check(json!({"step": 0.001, "stepY": 0.0009}), 225);
+    std::fs::remove_file(path).unwrap();
+}

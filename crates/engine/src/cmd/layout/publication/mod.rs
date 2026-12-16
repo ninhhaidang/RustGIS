@@ -2230,7 +2230,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             covered(r) == 0.0
                 // A measured grid's lines aren't traced, so the box stays under one.
                 && grid.as_ref().is_none_or(|_| {
-                    step.is_some_and(|step| !graticule_crosses(s, center, scale, (fw, fh), (r.0 - fx, r.1 - fy, r.2, r.3), step))
+                    step.is_some_and(|step| !graticule_crosses(s, center, scale, (fw, fh), (r.0 - fx, r.1 - fy, r.2, r.3), (step, step_y.unwrap_or(step))))
                 })
                 && crate::render::layout::without_graticule(s.map_mut(), hide, |map| {
                     crate::render::layout::frame_plain_under(map, center, scale, (fw, fh), (r.0 - fx, r.1 - fy, r.2, r.3), 384)
@@ -2639,10 +2639,10 @@ pub(in crate::cmd::layout) fn publication_legend_box(p: &Value) -> Result<bool, 
     }
 }
 
-/// Whether a line of a graticule every `step` degrees crosses `under` (mm from the top left of a
+/// Whether a graticule line crosses `under` (mm from the top left of a
 /// frame `size` mm wide and tall showing the active map at 1:`scale` around `center`): the
 /// rectangle's longitudes or latitudes, read on a grid of points over it, run past a multiple of
-/// the step. A point off the projection, or longitudes over half the globe apart, count as
+/// their respective step. A point off the projection, or longitudes over half the globe apart, count as
 /// crossed.
 pub(in crate::cmd::layout) fn graticule_crosses(
     s: &Session,
@@ -2650,7 +2650,7 @@ pub(in crate::cmd::layout) fn graticule_crosses(
     scale: f64,
     (fw, fh): (f64, f64),
     under: Rect,
-    step: f64,
+    (step, step_y): (f64, f64),
 ) -> bool {
     const N: usize = 8;
     let flat = s.map().flat();
@@ -2665,8 +2665,15 @@ pub(in crate::cmd::layout) fn graticule_crosses(
             (lon, lat) = ((lon.0.min(ll.x), lon.1.max(ll.x)), (lat.0.min(ll.y), lat.1.max(ll.y)));
         }
     }
-    let crossed = |(lo, hi): (f64, f64)| (lo / step).floor() != (hi / step).floor() || (lo / step).fract() == 0.0;
-    !step.is_finite() || step <= 0.0 || lon.1 - lon.0 > 180.0 || crossed(lon) || crossed(lat)
+    let crossed = |(lo, hi): (f64, f64), step: f64| {
+        if !step.is_finite() || step <= 0.0 {
+            return true;
+        }
+        // Match the minimum interval in graticule_lines on both axes.
+        let step = step.max(0.001);
+        (lo / step).floor() != (hi / step).floor() || (lo / step).fract() == 0.0
+    };
+    lon.1 - lon.0 > 180.0 || crossed(lon, step) || crossed(lat, step_y)
 }
 
 /// Whether the publication may veil what lies outside the extent when nothing else leaves its
