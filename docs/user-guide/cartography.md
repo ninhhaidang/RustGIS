@@ -949,7 +949,8 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   label's colour, over its halo. Labels along lines and labels with an icon aren't moved
   (`labels.placement={"layer": "Cities", "callout": 60}`; `true` keeps the length, `false` turns
   them off).
-- **Repel** (by command): a point's or a polygon's labels that crowd are moved apart together, as
+- **Repel** (Labeling pane › Position › **Move crowded labels apart**): a point's or a polygon's
+  labels that crowd are moved apart together, as
   R's ggrepel does in a plot, not one at a time. The labels are placed as usual first, callouts
   included. Then the labels of classes that repel, whatever their layer, that were left out or put
   at another of their positions, and those round them (also one a callout moved), start again at
@@ -974,10 +975,16 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
     or an empty object turns repel on with those. These are the defaults, with lengths in points of
     1/96 inch, as a symbol's. A value out of its range is refused:
     `"repel": {"boxPadding": 2, "pointPadding": 1, "direction": "both", "maxOverlaps": 10, "minSegment": 4, "maxIterations": 2000, "breaks": 3}`.
+    The pane has three of them under the box while it is ticked: **Direction** (`direction`),
+    **Most lines** (`breaks`) and **Line from** (`minSegment`). The other four (`boxPadding`,
+    `pointPadding`, `maxOverlaps` and `maxIterations`) are set by command only, and the pane's
+    changes keep them. Turning repel off forgets them all: turned on again, it starts from the
+    defaults (Undo brings them back).
 
     - **boxPadding** (0 to 50): the room two moved labels keep between them, besides their
       clearances.
-    - **pointPadding** (0 to 50): more room a label keeps off the other points.
+    - **pointPadding** (0 to 50): more room a label keeps off the points of other labelled
+      features.
     - **direction**: `"x"` or `"y"` moves the labels along that axis only, for a row or a column of
       names.
     - **maxOverlaps** (0 to 1000): a label crowded where it starts by more than this many others

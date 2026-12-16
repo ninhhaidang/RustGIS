@@ -858,6 +858,12 @@ pub(crate) fn family_picker(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::
     Picked { response, chosen }
 }
 
+/// The heading over what a point's or a polygon's label may do for want of room.
+fn fitting_heading(ui: &mut Ui) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(tl!("When a label doesn't fit")).size(11.5));
+}
+
 /// The box that lets a point's or a polygon's label go on two lines where it doesn't fit on one.
 fn stack_box(app: &mut RustGisApp, ui: &mut Ui, c: &Class, help: &str) {
     let mut on = c.it.stack;
@@ -933,7 +939,7 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
     });
     // Points: the other places round the point, tried when the label's own is taken (#1011).
     if l.geometry_type() == rustgis_engine::data::GeometryType::Point {
-        ui.add_space(4.0);
+        fitting_heading(ui);
         let mut on = c.it.other_positions;
         let help = tl!("When its place is taken, the label tries the other places round the point, corners first.");
         if ui.checkbox(&mut on, tl!("Try other places round the point")).on_hover_text(help).changed() {
@@ -947,12 +953,14 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
             "When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or a class showing all labels; nor for a label square to a line or along a guide where it finds one."
         );
         shrink_row(app, ui, l, c, help);
+        repel_row(app, ui, l, c);
         square_to(app, ui, l, c);
     }
     // Polygons: where the text fits best inside, tried before the label's own place (#3268), then
     // further inside (#3500) or round a polygon its name doesn't fit (#3484). Not for a label curved
     // or along a guide, whose course is its place.
     if l.geometry_type() == rustgis_engine::data::GeometryType::Polygon && c.it.places_inside_polygons() {
+        // Above the heading, as it moves a name that fits too.
         ui.add_space(4.0);
         let mut on = c.it.other_positions;
         let help = tl!(
@@ -965,7 +973,7 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
     // A polygon's label on two lines (#3849), curved or along a guide too: it stacks where it finds
     // no course.
     if l.geometry_type() == rustgis_engine::data::GeometryType::Polygon {
-        ui.add_space(4.0);
+        fitting_heading(ui);
         let help = tl!(
             "When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one."
         );
@@ -974,6 +982,7 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
             "When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one."
         );
         shrink_row(app, ui, l, c, help);
+        repel_row(app, ui, l, c);
     }
     // Lines: the text along them, straight or bending with them.
     if l.geometry_type() == rustgis_engine::data::GeometryType::Polyline {
@@ -1237,6 +1246,91 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
             );
         });
         ui.end_row();
+    });
+}
+
+fn repel_help() -> &'static str {
+    tl!(
+        "Labels left out or put elsewhere for want of room are moved apart together, with those round them of classes that do the same, where that shows more of them; a line joins one moved far to its feature. It can be used with trying other places, stacking and callouts, but a label stacked or made smaller to fit stays where it is. Not for a label turned, curved or moved by hand, nor for a class that shows all labels or removes duplicates. Turning it off sets its settings back to the usual ones."
+    )
+}
+
+/// The row that moves a point's or a polygon's crowded labels apart (#4528): a box, then, while it is
+/// on, which way they move, the lines a name may break into and when a line joins one to its
+/// feature. Its other settings, for a finer tuning, are set by command only; each change here sends
+/// its own key alone, so they stay as they are.
+fn repel_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
+    use rustgis_engine::map::symbology::{REPEL_BREAKS, REPEL_SEGMENT, RepelDirection};
+    let mut on = c.it.repel.is_some();
+    let toggled = ui.checkbox(&mut on, tl!("Move crowded labels apart")).on_hover_text(repel_help()).changed();
+    if toggled {
+        run(app, "labels.placement", c.params(json!({"repel": on})));
+    }
+    // As the smallest size's: not in the frame the box changes, when `c` is from before the command
+    // and an edit that ends then yields to the box (#2847).
+    let Some(r) = c.it.repel.filter(|_| !toggled) else { return };
+    // Set in under the box, as the smallest size is, the settings one under another.
+    ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().icon_width + ui.spacing().item_spacing.x);
+        ui.vertical(|ui| {
+            grid(ui, "repel", |ui| {
+                let input_label = ui.label(tl!("Direction")).id;
+                let way = |d: RepelDirection| match d {
+                    RepelDirection::Both => tl!("Both ways"),
+                    RepelDirection::X => tl!("Across"),
+                    RepelDirection::Y => tl!("Up and down"),
+                };
+                egui::ComboBox::from_id_salt("label_pane_repel_direction")
+                    .selected_text(way(r.direction))
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for d in [RepelDirection::Both, RepelDirection::X, RepelDirection::Y] {
+                            if ui.selectable_label(d == r.direction, way(d)).clicked() && d != r.direction {
+                                run(app, "labels.placement", c.params(json!({"repel": {"direction": d}})));
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(input_label);
+                ui.end_row();
+                let input_label = ui.label(tl!("Most lines")).id;
+                let help = tl!("The most lines a crowded name may be broken into, at its spaces. 1: none is broken.");
+                egui::ComboBox::from_id_salt("label_pane_repel_breaks")
+                    .selected_text(r.breaks.to_string())
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        let (least, most) = (*REPEL_BREAKS.start() as u8, *REPEL_BREAKS.end() as u8);
+                        for n in least..=most {
+                            if ui.selectable_label(n == r.breaks, n.to_string()).clicked() && n != r.breaks {
+                                run(app, "labels.placement", c.params(json!({"repel": {"breaks": n}})));
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(input_label)
+                    .on_hover_text(help);
+                ui.end_row();
+                let input_label = ui.label(tl!("Line from")).id;
+                let help = tl!(
+                    "A line joins a moved label to its point (a polygon's label point) when it ends farther from it than this. With Callouts on, the line is drawn from 1 point away."
+                );
+                // As the clearance: scoped to its layer and class, written when let go (#2828).
+                let id = ("label_repel_segment", l.instance_id(), c.name);
+                ui.push_id(id, |ui| {
+                    let mut v = f64::from(r.min_segment);
+                    let drag = crate::widgets::Dragged::lend(ui, egui::Id::unique(id).with("drag"), &mut v);
+                    let number = egui::DragValue::new(&mut v).update_while_editing(false).range(REPEL_SEGMENT).speed(0.5);
+                    // Shown with every decimal it has: leaving the box reads the number back as it shows it.
+                    let number = number.custom_formatter(|v, _| format!("{:?}", v as f32));
+                    let shown = ui.add(number.suffix(Unit::SymbolPt.suffix())).labelled_by(input_label);
+                    let shown = Unit::SymbolPt.hint_with(shown, help);
+                    if drag.settled(ui, &shown, &mut v) && v.is_finite() && v as f32 != r.min_segment {
+                        run(app, "labels.placement", c.params(json!({"repel": {"minSegment": v}})));
+                    }
+                });
+                ui.end_row();
+            });
+        });
     });
 }
 
@@ -1675,7 +1769,7 @@ fn apply_color_drag(app: &mut RustGisApp, drag: ColorDrag) {
 #[cfg(test)]
 mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
-    use rustgis_engine::map::Rgba;
+    use rustgis_engine::map::{LabelRepel, Rgba};
     use serde_json::json;
 
     use crate::{RightPane, RustGisApp};
@@ -2505,6 +2599,252 @@ mod tests {
         h.run();
         let within = h.state().session.map().layer_by_name("Cities").unwrap().labels.default.remove_duplicates;
         assert_eq!(within, None, "unticked: off");
+    }
+
+    const REPEL: &str = "Move crowded labels apart";
+
+    /// Types `text` into the number named `name`.
+    fn type_number(h: &mut egui_kittest::Harness<'static, RustGisApp>, name: &str, text: &str) {
+        use egui::accesskit::Role;
+        h.get_by_role_and_label(Role::SpinButton, name).focus();
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, name).type_text(text);
+        h.key_press(egui::Key::Enter);
+        h.run();
+    }
+
+    /// Picks `choice` in the list named `name`.
+    fn pick(h: &mut egui_kittest::Harness<'static, RustGisApp>, name: &str, choice: &str) {
+        use egui::accesskit::Role;
+        h.get_by_role_and_label(Role::ComboBox, name).click();
+        h.run();
+        h.get_by_role_and_label(Role::Button, choice).click();
+        h.run();
+    }
+
+    /// Selects the layer `name`.
+    fn select(h: &mut egui_kittest::Harness<'static, RustGisApp>, name: &str) {
+        let id = layer_id(h.state(), name);
+        h.state_mut().session.run("layer.select", &json!({"layer": id})).unwrap();
+        h.run();
+    }
+
+    /// The Default class's repel on the layer `name`.
+    fn repel_of(h: &egui_kittest::Harness<'_, RustGisApp>, name: &str) -> Option<LabelRepel> {
+        h.state().session.map().layer_by_name(name).unwrap().labels.default.repel
+    }
+
+    /// Repel is turned on and off in the pane, and each of its settings there changes only itself, in
+    /// one undo step (#4528).
+    #[test]
+    fn repel_and_its_settings_are_set_in_the_pane() {
+        use egui::accesskit::Role;
+        use rustgis_engine::map::symbology::RepelDirection;
+        let mut h = harness(with_cities());
+        h.run();
+        open_tab(&mut h, "Position");
+        assert_eq!(repel_of(&h, "Cities"), None);
+        assert!(h.query_by_role_and_label(Role::SpinButton, "Line from").is_none(), "none while off");
+        for name in ["Direction", "Most lines"] {
+            assert!(h.query_by_role_and_label(Role::ComboBox, name).is_none(), "{name}: none while off");
+        }
+        h.get_by_role_and_label(Role::CheckBox, REPEL).click();
+        h.run();
+        let mut want = LabelRepel::default();
+        assert_eq!(repel_of(&h, "Cities"), Some(want), "on, at the defaults");
+        // The four set by command only: the pane's changes leave them.
+        let by_command = json!({"boxPadding": 9, "pointPadding": 5, "maxOverlaps": 20, "maxIterations": 700});
+        h.state_mut().session.run("labels.placement", &json!({"layer": "Cities", "repel": by_command})).unwrap();
+        h.run();
+        (want.box_padding, want.point_padding, want.max_overlaps, want.max_iterations) = (9.0, 5.0, Some(20), 700);
+        assert_eq!(repel_of(&h, "Cities"), Some(want));
+        // Each in turn: the ones before it keep what they were set to.
+        let steps = h.state().session.undo_depth();
+        pick(&mut h, "Direction", "Up and down");
+        want.direction = RepelDirection::Y;
+        assert_eq!(repel_of(&h, "Cities"), Some(want));
+        pick(&mut h, "Most lines", "2");
+        want.breaks = 2;
+        assert_eq!(repel_of(&h, "Cities"), Some(want));
+        type_number(&mut h, "Line from", "30");
+        want.min_segment = 30.0;
+        assert_eq!(repel_of(&h, "Cities"), Some(want));
+        assert_eq!(h.state().session.undo_depth(), steps + 3, "one step each");
+        // Past its range, a number is kept within it, and nothing is refused.
+        type_number(&mut h, "Line from", "900");
+        want.min_segment = 500.0;
+        assert_eq!(repel_of(&h, "Cities"), Some(want));
+        assert!(h.state().session.notices.iter().all(|n| !n.text.contains("repel")), "{:?}", h.state().session.notices);
+        h.state_mut().session.run("edit.undo", &json!({})).unwrap();
+        h.run();
+        want.min_segment = 30.0;
+        assert_eq!(repel_of(&h, "Cities"), Some(want));
+        // Left as it was, a number writes nothing, whatever its decimals.
+        for least in [5.333333, 4.26] {
+            h.state_mut().session.run("labels.placement", &json!({"layer": "Cities", "repel": {"minSegment": least}})).unwrap();
+            h.run();
+            want.min_segment = least as f32;
+            let steps = h.state().session.undo_depth();
+            h.get_by_role_and_label(Role::SpinButton, "Line from").focus();
+            h.run();
+            h.key_press(egui::Key::Tab);
+            h.run();
+            assert_eq!((repel_of(&h, "Cities"), h.state().session.undo_depth()), (Some(want), steps), "{least}");
+        }
+        // Typed rounded, it is changed.
+        let steps = h.state().session.undo_depth();
+        type_number(&mut h, "Line from", "4.3");
+        want.min_segment = 4.3;
+        assert_eq!((repel_of(&h, "Cities"), h.state().session.undo_depth()), (Some(want), steps + 1));
+        h.get_by_role_and_label(Role::CheckBox, REPEL).click();
+        h.run();
+        assert_eq!(repel_of(&h, "Cities"), None, "unticked: off");
+        h.state_mut().session.run("edit.undo", &json!({})).unwrap();
+        h.run();
+        assert_eq!(repel_of(&h, "Cities"), Some(want), "undone, with its settings");
+    }
+
+    /// A number of repel's dragged over several frames is one undo step (#4528).
+    #[test]
+    fn dragging_a_repel_setting_is_one_step() {
+        use egui::accesskit::Role;
+        let mut h = harness(with_cities());
+        h.run();
+        open_tab(&mut h, "Position");
+        h.get_by_role_and_label(Role::CheckBox, REPEL).click();
+        h.run();
+        let steps = h.state().session.undo_depth();
+        let at = h.get_by_role_and_label(Role::SpinButton, "Line from").rect().center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        h.event(button(at, true));
+        h.step();
+        for i in 1..=10 {
+            h.event(egui::Event::PointerMoved(at + egui::vec2(4.0 * i as f32, 0.0)));
+            h.step();
+        }
+        assert_eq!(repel_of(&h, "Cities"), Some(LabelRepel::default()), "nothing is written until it is let go");
+        h.event(button(at + egui::vec2(40.0, 0.0), false));
+        h.step();
+        h.run();
+        let r = repel_of(&h, "Cities").unwrap();
+        assert!(r.min_segment > 4.0, "dragged further: {r:?}");
+        assert_eq!(r, LabelRepel { min_segment: r.min_segment, ..LabelRepel::default() }, "and nothing else");
+        assert_eq!(h.state().session.undo_depth(), steps + 1);
+    }
+
+    /// Repel's rows are for points and polygons, edit the class chosen, and are kept while they do
+    /// nothing, which is said (#4528).
+    #[test]
+    fn the_repel_rows_follow_the_layer_and_the_class() {
+        use egui::accesskit::Role;
+        let mut app = with_cities();
+        app.run("labels.class.add", json!({"name": "Named"})).unwrap();
+        let mut h = harness(app);
+        h.run();
+        open_tab(&mut h, "Position");
+        pick_class(&mut h, "Default", "Named");
+        h.get_by_role_and_label(Role::CheckBox, REPEL).click();
+        h.run();
+        type_number(&mut h, "Line from", "12");
+        let named = |h: &egui_kittest::Harness<'static, RustGisApp>| labels(h.state()).class("Named").unwrap().repel;
+        assert_eq!(named(&h), Some(LabelRepel { min_segment: 12.0, ..LabelRepel::default() }));
+        assert_eq!(repel_of(&h, "Cities"), None, "the Default's is its own");
+        // Typed but not entered as the class goes away (the pane shows Default), then as another layer
+        // is shown: neither takes it.
+        for text in ["77", "88"] {
+            h.get_by_role_and_label(Role::SpinButton, "Line from").focus();
+            h.run();
+            h.get_by_role_and_label(Role::SpinButton, "Line from").type_text(text);
+            h.run();
+            let cities = layer_id(h.state(), "Cities");
+            let countries = layer_id(h.state(), "Countries");
+            for id in [cities, countries] {
+                h.state_mut().session.run("labels.placement", &json!({"layer": id, "class": "Default", "repel": true})).unwrap();
+            }
+            if text == "77" {
+                let cities = layer_id(h.state(), "Cities");
+                h.state_mut().session.run("labels.class.remove", &json!({"layer": cities, "class": "Named"})).unwrap();
+            } else {
+                select(&mut h, "Countries");
+            }
+            h.run();
+            assert_eq!(repel_of(&h, "Cities"), Some(LabelRepel::default()), "{text}");
+            assert_eq!(repel_of(&h, "Countries"), Some(LabelRepel::default()), "{text}");
+        }
+        // A polygon's, curved too, and nothing on a line layer.
+        const HEADING: &str = "When a label doesn't fit";
+        assert!(h.query_by_label(HEADING).is_some());
+        let countries = layer_id(h.state(), "Countries");
+        for position in ["curved", "auto"] {
+            h.state_mut().session.run("labels.placement", &json!({"layer": countries, "position": position})).unwrap();
+            h.run();
+            assert!(h.query_by_label(HEADING).is_some(), "{position}");
+            assert!(h.query_by_role_and_label(Role::CheckBox, REPEL).is_some(), "{position}");
+        }
+        // Other places move a polygon's name that fits too, so they stand above the heading.
+        let top = |text: &str| h.get_by_label(text).rect().top();
+        assert!(top("Try other places inside and around the polygon") < top(HEADING));
+        assert!(top(HEADING) < top("Stack the text on two lines when it doesn't fit"));
+        h.get_by_role_and_label(Role::CheckBox, REPEL).click();
+        h.run();
+        assert_eq!(repel_of(&h, "Countries"), None);
+        select(&mut h, "Rivers");
+        assert!(h.query_by_role_and_label(Role::CheckBox, REPEL).is_none(), "not for lines");
+        assert!(h.query_by_label(HEADING).is_none());
+        assert!(h.query_by_role_and_label(Role::SpinButton, "Line from").is_none());
+        // Set where it does nothing: kept, and said.
+        for (key, on) in [("showAll", json!(true)), ("removeDuplicates", json!(100))] {
+            let countries = layer_id(h.state(), "Countries");
+            h.state_mut().session.run("labels.placement", &json!({"layer": countries, (key): on})).unwrap();
+            select(&mut h, "Countries");
+            h.state_mut().session.notices.clear();
+            h.get_by_role_and_label(Role::CheckBox, REPEL).click();
+            h.run();
+            assert_eq!(repel_of(&h, "Countries"), Some(LabelRepel::default()), "{key}");
+            assert!(h.state().session.notices.iter().any(|n| n.text.contains("repel kept, but it does nothing")), "{key}");
+            h.get_by_role_and_label(Role::CheckBox, REPEL).click();
+            h.run();
+            h.state_mut().session.run("labels.placement", &json!({"layer": countries, (key): false})).unwrap();
+            h.run();
+        }
+    }
+
+    /// Unticked while its number is still being typed (#4528): the click that ends the edit leaves
+    /// repel off, not back on with that number.
+    #[test]
+    fn unticking_repel_mid_edit_leaves_it_off() {
+        use egui::accesskit::Role;
+        let mut h = harness(with_cities());
+        h.run();
+        open_tab(&mut h, "Position");
+        h.get_by_role_and_label(Role::CheckBox, REPEL).click();
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, "Line from").focus();
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, "Line from").type_text("9");
+        h.run();
+        // The box pressed and let go in one frame: the edit ends in the frame the box changes.
+        let at = h.get_by_role_and_label(Role::CheckBox, REPEL).rect().center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        h.event(button(true));
+        h.event(button(false));
+        h.step();
+        h.run();
+        assert_eq!(repel_of(&h, "Cities"), None, "unticked: off");
     }
 
     /// A line layer's labels can try other places along the line (#1187): the box is there for a

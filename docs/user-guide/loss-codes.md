@@ -895,7 +895,8 @@ such pages are.
 
 Labels of a class that moves its crowded labels apart (repel) were placed one at a time, as a class that doesn't repel places them: labels along a line, turned, curved, moved by hand, all shown or whose duplicates are removed, crowded labels past the 300 one drawing moves apart together, crowded labels whose feature is out of sight in a tilted view, and crowded labels whose moving apart took more work than one drawing allows. Or crowded names were left out before every way to break them into lines was tried, as that took more work than one drawing allows.
 
-**Where you see it:** a drawing or export of a map whose label class has `repel` set. One notice
+**Where you see it:** a drawing or export of a map whose label class has `repel` set (Labeling pane ›
+Position › **Move crowded labels apart**). One notice
 names each layer whose labels along a line, turned, curved, moved by hand, all shown or with
 duplicates removed weren't moved apart; another counts the crowded labels past the first 300 of a
 drawing; a third counts the crowded labels left when moving them apart took more work than one
