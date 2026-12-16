@@ -436,7 +436,9 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let in_steps = {
+    let (in_steps, mut unread_rasters) = {
+        // Counted with the rasters the project's read couldn't read, for one notice (said below).
+        let mut unread = std::mem::take(&mut p.unread_rasters);
         // A task's, a notebook's, a script's or a plugin's next step, or an agent's next call (the
         // Assistant's, an MCP client's), may read its rasters, and no frame lands them before it:
         // read here, waited for, as before #4383. Only the user's own open shows first.
@@ -448,10 +450,13 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
                     && let Err(e) = rl.reload()
                 {
                     log::warn!("{}: {e}", layer.name);
+                    if !rl.reads_off_window() {
+                        unread.add(1, &layer.name);
+                    }
                 }
             }
         }
-        in_steps
+        (in_steps, unread)
     };
     #[cfg(not(target_arch = "wasm32"))]
     let (deferred_point_clouds, deferred_databases, deferred_rasters) = {
@@ -537,9 +542,16 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
                 }
                 if let Err(e) = rl.begin_reload() {
                     log::warn!("{}: {e}", layer.name);
+                    if !rl.reads_off_window() {
+                        unread_rasters.add(1, &layer.name);
+                    }
                 }
             }
         });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(notice) = unread_rasters.raster_read_warning() {
+        s.say_read(notice);
     }
     s.active_layer = s.map().layers.first().map(|l| l.id);
     s.table_layer = None;

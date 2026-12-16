@@ -317,6 +317,14 @@ An ArcGIS package held data outside the folders RustGIS opens (its commondata fo
 
 **What to do:** Add what RustGIS reads of that data by itself: by its path in the package with Add Data's "layer", or from the folder the package was unpacked to, in the packages folder. Data in a format no reader of RustGIS opens stays in that folder: convert it with a program that reads it.
 
+### `dropped.unreadable-layer` { #dropped.unreadable-layer }
+
+A layer's data couldn't be read (its file is missing or unreadable, or its source refused the read), so the layer is in the project without its data: maps, exports and tools leave it out until it is read. The layer and its link to the data are kept and saved unchanged.
+
+**Where you see it:** opening a project or importing maps whose vector or raster layers can't be read as they are read with it, or whose tile layers' files are missing, one notice per kind naming the layers, and a layer linked to a local file whose read fails. A raster read after the project shows (in the background or in place) that fails says so with a notice of its own, without this code, and a tile archive that is there but damaged isn't checked as the project opens. `--strict` stops on it; `--allow dropped.unreadable-layer` lets a script go on without those layers.
+
+**What to do:** Restore the file and open the project again, or point the layer at its data with Repair Data Source.
+
 ### `dropped.package-item` { #dropped.package-item }
 
 An ArcGIS package held a geoprocessing toolbox (.atbx, .tbx, .pyt), an ArcGIS style (.stylx, .style), or a style beside a dataset or a text file (.qml, .sld), none of which is used when the package is added, so it was left out.

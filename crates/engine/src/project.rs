@@ -596,6 +596,10 @@ pub struct Project {
     /// `read_notices` and never saved.
     #[serde(skip)]
     pub(crate) styles_unread: usize,
+    /// Raster layers a read couldn't read, said with the read's notices ([`Project::take_read_notices`])
+    /// unless the open takes them first to count them with its own reads; never saved.
+    #[serde(skip)]
+    pub(crate) unread_rasters: Tally,
     /// The layouts a read couldn't take halos in as given, each with how many of its elements
     /// ([`halos_unread_notice`]), consumed likewise.
     #[serde(skip)]
@@ -1580,6 +1584,7 @@ impl Project {
             removed_shared_keys: Vec::new(),
             read_notices: Vec::new(),
             styles_unread: 0,
+            unread_rasters: Tally::default(),
             halos_unread: Vec::new(),
             turns_dropped: Vec::new(),
             format: FORMAT,
@@ -1763,6 +1768,10 @@ impl Project {
     pub(crate) fn take_read_notices(&mut self, parts: &[ReadPart]) -> Vec<ReadNotice> {
         let mut notices: Vec<ReadNotice> =
             std::mem::take(&mut self.read_notices).into_iter().filter(|(part, _)| parts.contains(part)).map(|(_, n)| n).collect();
+        let unread_rasters = std::mem::take(&mut self.unread_rasters);
+        if parts.contains(&ReadPart::Maps) {
+            notices.extend(unread_rasters.raster_read_warning());
+        }
         if parts.contains(&ReadPart::AreaExpressions)
             && let Some(message) = crate::cmd::design::display_area_messages(self.maps.iter().flat_map(|map| map.layers.iter()))
         {
@@ -1809,7 +1818,10 @@ impl Project {
     /// With `defer_databases`, its saved database layers are left for a window to open off the
     /// frame (`connection_logins::resolve_project`).
     pub(crate) fn normalize_after(&mut self, when: &'static str, defer_databases: bool) -> Vec<ReadNotice> {
-        self.repair(false, when, false, defer_databases).into_iter().map(|(_, n)| n).collect()
+        let mut notices: Vec<ReadNotice> = self.repair(false, when, false, defer_databases).into_iter().map(|(_, n)| n).collect();
+        // Only an open counts these with reads of its own; here they are said with the rest.
+        notices.extend(std::mem::take(&mut self.unread_rasters).raster_read_warning());
+        notices
     }
 
     /// [`Project::normalize`] for a project read from its file, which also opens its plain COG
@@ -1882,9 +1894,10 @@ impl Project {
         let mut added_fields: Vec<String> = Vec::new();
         let mut notices: Vec<(ReadPart, ReadNotice)> = layout_notices(&self.name, when, layouts_dropped, &repairs)
             .into_iter()
-            .map(|(code, text)| (ReadPart::Layouts, ReadNotice { text, loss: Some(code) }))
+            .map(|(code, text)| (ReadPart::Layouts, ReadNotice::loss(code, text)))
             .collect();
         let mut done = Repaired::default();
+        let (mut unread_rasters, mut unread_vectors, mut unread_tiles) = (Tally::default(), Tally::default(), Tally::default());
         // Files skip the commands' limits, and notebooks and presentations are found (and
         // notebooks trusted) by name, so names are made unique.
         for (what, len) in [
@@ -2013,28 +2026,35 @@ impl Project {
             m.camera.clamp();
             // The time slider's window and dated tile addresses, before the addresses are checked.
             m.apply_time();
-            for t in &mut m.tiles {
-                if let Some(f) = t.local_file().filter(|f| rustgis_map::paths::is_project_relative(f)) {
-                    t.error = Some(rustgis_map::paths::unknown_folder(f));
-                }
-            }
             // Tile layers with an address that can't be fetched (a hand edit) are dropped.
             let mut kept_tiles = 0usize;
-            m.tiles.retain_mut(|t| match t.repair_counted() {
-                Ok(repairs) => {
-                    let converted = opened && crate::cmd::tiles::cog_tile_is_raster(t);
-                    if converted || kept_tiles < rustgis_map::tiles::MAX_TILE_LAYERS {
-                        done.tile(repairs, &t.name);
-                    }
-                    if !converted {
-                        kept_tiles += 1;
-                    }
-                    true
-                }
-                Err(e) => {
-                    log::warn!("{}: {e}", m.name);
-                    done.tiles_removed.add(1, &t.name);
+            m.tiles.retain_mut(|t| {
+                // Keep unresolved relative files without checking them against the process folder.
+                let unbound = if let Some(f) = t.local_file().filter(|f| rustgis_map::paths::is_project_relative(f)) {
+                    let error = rustgis_map::paths::unknown_folder(f);
+                    let is_new = t.error.as_ref() != Some(&error);
+                    t.error = Some(error);
+                    is_new
+                } else {
                     false
+                };
+                match t.repair_counted() {
+                    Ok(repairs) => {
+                        let converted = opened && crate::cmd::tiles::cog_tile_is_raster(t);
+                        if converted || kept_tiles < rustgis_map::tiles::MAX_TILE_LAYERS {
+                            done.tile(repairs, &t.name);
+                            unread_tiles.add(usize::from(unbound), &t.name);
+                        }
+                        if !converted {
+                            kept_tiles += 1;
+                        }
+                        true
+                    }
+                    Err(e) => {
+                        log::warn!("{}: {e}", m.name);
+                        done.tiles_removed.add(1, &t.name);
+                        false
+                    }
                 }
             });
             // GeoTIFFs read in place are raster layers (a project from before saved tile layers),
@@ -2068,6 +2088,7 @@ impl Project {
                     && !Path::new(f.strip_prefix("file://").unwrap_or(f)).is_file()
                 {
                     t.error = Some(format!("{f}: the file isn't there"));
+                    unread_tiles.add(1, &t.name);
                 }
             }
             // The DEMs saved terrain blocks stand on, read as the project opens ([`defers_at_open`]).
@@ -2093,6 +2114,9 @@ impl Project {
                 if let Some(p) = &unresolved {
                     let error = rustgis_map::paths::unknown_folder(p);
                     if let Some(rl) = &mut l.raster {
+                        if !rl.reads_off_window() && rl.error.as_ref() != Some(&error) {
+                            unread_rasters.add(1, &l.name);
+                        }
                         rl.error = Some(error.clone());
                         rl.data = None;
                     }
@@ -2111,9 +2135,16 @@ impl Project {
                     && raster_needs_read(rl)
                     && unresolved.is_none()
                     && !(defer_point_clouds && defers_at_open(rl, &l.name, &block_dems))
-                    && let Err(e) = rl.reload()
                 {
-                    log::warn!("{}: {e}", l.name);
+                    let previous_error = rl.error.clone();
+                    if let Err(e) = rl.reload() {
+                        log::warn!("{}: {e}", l.name);
+                        // Imports repair the same raster again when installing its map.
+                        // Off-window reads have their own notice when they land.
+                        if !rl.reads_off_window() && previous_error.as_deref() != Some(e.as_str()) {
+                            unread_rasters.add(1, &l.name);
+                        }
+                    }
                 }
                 // A streamed layer's features are read again from its source. One read from an S3
                 // bucket waits for [`crate::s3_connections::resolve_project_s3`], which opens it
@@ -2131,7 +2162,13 @@ impl Project {
                         match l.open_saved_source() {
                             Ok(Some(note)) => added_fields.push(note.prefixed(&l.name).text.to_string()),
                             Ok(None) => {}
-                            Err(e) => log::warn!("{}: {e}", l.name),
+                            Err(e) => {
+                                log::warn!("{}: {e}", l.name);
+                                // The session already reports errors that name a local file.
+                                if l.source.as_ref().is_some_and(|src| src.linked_file().is_none()) {
+                                    unread_vectors.add(1, &l.name);
+                                }
+                            }
                         }
                     }
                 }
@@ -2146,6 +2183,13 @@ impl Project {
             }
             read_in_place(m);
         }
+        self.unread_rasters.absorb(unread_rasters);
+        let failed_reads = [
+            unread_vectors.read_warning("1 vector layer could not be read: {layers}", "{n} vector layers could not be read: {layers}"),
+            unread_tiles
+                .read_warning("1 tile layer's file could not be opened: {layers}", "{n} tile layers' files could not be opened: {layers}"),
+        ];
+        notices.extend(failed_reads.into_iter().flatten().map(|notice| (ReadPart::Maps, notice)));
         // One notice, however many layers gained fields: the first few of them by name.
         if !added_fields.is_empty() {
             let more = added_fields.len().saturating_sub(5);
@@ -3029,11 +3073,12 @@ impl UnknownKeys {
 pub(crate) struct ReadNotice {
     pub(crate) text: NoticeText,
     pub(crate) loss: Option<LossCode>,
+    pub(crate) severity: rustgis_data::diagnostics::Severity,
 }
 
 impl ReadNotice {
     pub(crate) fn loss(code: LossCode, text: NoticeText) -> Self {
-        ReadNotice { text, loss: Some(code) }
+        ReadNotice { text, loss: Some(code), severity: rustgis_data::diagnostics::Severity::Warning }
     }
 
     pub(crate) fn english(&self) -> String {
@@ -3043,7 +3088,7 @@ impl ReadNotice {
 
 impl From<NoticeText> for ReadNotice {
     fn from(text: NoticeText) -> Self {
-        ReadNotice { text, loss: None }
+        ReadNotice { text, loss: None, severity: rustgis_data::diagnostics::Severity::Info }
     }
 }
 
@@ -3092,8 +3137,8 @@ fn layout_names(
 
 /// A count of one kind of repair and where it was made: the first few names (of maps, layers or
 /// items) and how many there were in all.
-#[derive(Default)]
-struct Tally {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tally {
     count: usize,
     names: Vec<String>,
     places: usize,
@@ -3102,7 +3147,7 @@ struct Tally {
 
 impl Tally {
     /// Adds `n` repairs made in `place`; nothing when `n` is 0.
-    fn add(&mut self, n: usize, place: &str) {
+    pub(crate) fn add(&mut self, n: usize, place: &str) {
         if n == 0 {
             return;
         }
@@ -3111,6 +3156,32 @@ impl Tally {
         if self.names.len() < 3 {
             self.names.push(place.to_string());
         }
+    }
+
+    /// Adds what `other` counted, keeping the first few names of both.
+    pub(crate) fn absorb(&mut self, other: Tally) {
+        self.count = self.count.saturating_add(other.count);
+        self.places = self.places.saturating_add(other.places);
+        self.names.extend(other.names.into_iter().take(3usize.saturating_sub(self.names.len())));
+        self.kinds.extend(other.kinds);
+    }
+
+    /// Reports synchronous raster failures that have no background read to announce them, as
+    /// [`LossCode::DroppedUnreadableLayer`]: the layer stays, without its data.
+    pub(crate) fn raster_read_warning(&self) -> Option<ReadNotice> {
+        self.read_warning("1 raster layer could not be read: {layers}", "{n} raster layers could not be read: {layers}")
+    }
+
+    fn read_warning(&self, one: &'static str, many: &'static str) -> Option<ReadNotice> {
+        (self.count > 0).then(|| {
+            ReadNotice::loss(
+                LossCode::DroppedUnreadableLayer,
+                NoticeText::format(
+                    if self.count == 1 { one } else { many },
+                    [("n", self.count.to_string().into()), ("layers", self.places())],
+                ),
+            )
+        })
     }
 
     /// Adds `n` repairs of the kind of item `what` (as "notebook(s)"); nothing when `n` is 0.
@@ -3515,6 +3586,7 @@ impl Durable for Project {
             removed_shared_keys: _,
             read_notices: _,
             styles_unread: _,
+            unread_rasters: _,
             halos_unread: _,
             turns_dropped: _,
             format: _,

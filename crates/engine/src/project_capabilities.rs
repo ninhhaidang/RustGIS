@@ -3503,6 +3503,7 @@ fn project_needs_wkt(project: &Project) -> bool {
         removed_shared_keys: _,
         read_notices: _,
         styles_unread: _,
+        unread_rasters: _,
         halos_unread: _,
         turns_dropped: _,
         format: _,

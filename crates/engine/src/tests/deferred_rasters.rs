@@ -373,6 +373,56 @@ fn a_script_that_opens_a_project_has_its_rasters_for_its_next_line() {
     assert!(rl.data.is_some() && !rl.is_reading(), "{:?}", rl.error);
 }
 
+#[test]
+fn a_script_open_reports_a_missing_raster_before_the_next_frame() {
+    let dir = dir("script-missing-raster");
+    let (path, tif) = saved_project(&dir);
+    std::fs::remove_file(tif).unwrap();
+    let mut s = window();
+    let script = format!("project.open {}", json!({"path": path}));
+    s.run("script.run", &json!({"script": script})).unwrap();
+    let warnings: Vec<_> = s
+        .diagnostics
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.severity == rustgis_data::diagnostics::Severity::Warning && record.message.contains("1 raster layer could not be read")
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].message.contains("dem"), "{warnings:?}");
+    assert_eq!(warnings[0].loss, Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer));
+}
+
+/// A script's open reads a block's DEM with the project and its other rasters after: both missing
+/// make one counted notice, not one for each phase (CodeRabbit on #4782).
+#[test]
+fn a_script_open_counts_rasters_missing_in_both_phases_once() {
+    use base64::Engine;
+    let dir = dir("script-missing-both");
+    let block_tif = dir.0.join("terrain.tif");
+    std::fs::write(&block_tif, base64::engine::general_purpose::STANDARD.decode(super::dem_b64()).unwrap()).unwrap();
+    let plain_tif = dir.0.join("dem.tif");
+    std::fs::write(&plain_tif, geotiff::write(&dem(), 0).unwrap()).unwrap();
+    let mut saver = Session::new(Project::default());
+    saver.run("layer.addData", &json!({"path": block_tif})).unwrap();
+    let block = saver.map().layers.iter().find(|l| l.is_raster()).map(|l| l.name.clone()).unwrap();
+    saver.run("layer.addData", &json!({"path": plain_tif})).unwrap();
+    let inside = [1_114_000.0, 5_622_000.0, 1_116_000.0, 5_625_000.0];
+    saver.run("map.terrain", &json!({"layer": block, "block": {"extent": inside}})).unwrap();
+    let path = dir.0.join("project.rgis");
+    saver.run("project.save", &json!({"path": path})).unwrap();
+    std::fs::remove_file(block_tif).unwrap();
+    std::fs::remove_file(plain_tif).unwrap();
+    let mut s = window();
+    let script = format!("project.open {}", json!({"path": path}));
+    s.run("script.run", &json!({"script": script})).unwrap();
+    let said: Vec<_> = s.diagnostics.records().into_iter().filter(|record| record.message.contains("could not be read")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].message.contains("2 raster layers could not be read"), "{said:?}");
+    assert_eq!(said[0].loss, Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer));
+}
+
 /// The session log's entry for an open whose rasters are read after the project shows names each
 /// raster file and says it isn't listed, rather than leaving it out (CodeRabbit on #4624).
 #[test]

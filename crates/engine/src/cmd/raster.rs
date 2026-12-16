@@ -865,7 +865,13 @@ pub(crate) fn take_read_notices(
             .into(),
         );
     }
-    notices.extend(lost.into_iter().map(|note| ReadNotice { loss: note.loss, text: note.prefixed(name).text.into() }));
+    notices.extend(lost.into_iter().map(|note| {
+        let note = note.prefixed(name);
+        match note.loss {
+            Some(code) => ReadNotice::loss(code, note.text.into()),
+            None => ReadNotice::from(note.text),
+        }
+    }));
     if let Some(r) = pixels.as_deref() {
         if let Some(held) = layer.reads_in_place().then(|| crate::in_place_overview(r, layer.tiled)).flatten() {
             notices.push(format!("{name}: {held}").into());

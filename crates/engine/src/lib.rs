@@ -3710,7 +3710,12 @@ impl Session {
             }
         }
         for message in source_errors.notices(true) {
-            self.notify_text(message, true);
+            // The layers stay without their data, so `--strict` stops on it like the other kinds.
+            self.publish_text(
+                message,
+                rustgis_data::diagnostics::Severity::Error,
+                Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer),
+            );
         }
         let (mut lost, mut held, mut failed, mut dropped) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut preview_notices = Vec::new();
@@ -4464,10 +4469,7 @@ impl Session {
 
     /// Says a notice of what a read changed, as a loss when it has a code.
     pub(crate) fn say_read(&mut self, notice: project::ReadNotice) {
-        match notice.loss {
-            Some(code) => self.notify_loss(code, notice.text),
-            None => self.notify_text(notice.text, false),
-        }
+        self.publish_text(notice.text, notice.severity, notice.loss);
     }
 
     /// Redacts deferred translations as well as the English notice before retaining them.

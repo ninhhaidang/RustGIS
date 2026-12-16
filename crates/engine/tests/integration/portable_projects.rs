@@ -179,6 +179,76 @@ fn absolute_path_projects_open_and_save_relative_without_restyling() {
 }
 
 #[test]
+fn project_open_reports_missing_or_unreadable_layer_files() {
+    use rustgis_engine::data::diagnostics::Severity;
+
+    let f = Fixture::new("unreadable-links");
+    let (mut s, layers) = populated(&f);
+    let corrupt = f.file("survey/data/corrupt.tif");
+    raster_file(&corrupt, 1);
+    s.run("layer.addData", &json!({"path": corrupt, "name": "Slope"})).unwrap();
+    let city_name = s.map().layer(layers.cities).unwrap().name.clone();
+    let dem_name = format!("\"{}\"", s.map().layer(layers.dem).unwrap().name);
+    let tile_name = format!("\"{}\"", s.map().tiles[0].name);
+    let project = f.file("survey/map.rgis");
+    s.run("project.saveAs", &json!({"path": project})).unwrap();
+    drop(s);
+    // The saved map with its links to the files, as a map file beside the project.
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    let map_file = f.file("survey/map.rgismap");
+    std::fs::write(&map_file, serde_json::to_vec(&saved["maps"][0]).unwrap()).unwrap();
+
+    let expected = [
+        ("1 linked layer could not be read", vec![city_name.as_str()]),
+        ("2 raster layers could not be read", vec![dem_name.as_str(), "\"Slope\""]),
+        ("1 tile layer's file could not be opened", vec![tile_name.as_str()]),
+    ];
+    let clean = open(&project);
+    for (prefix, _) in &expected {
+        assert!(!clean.notices_since(0).iter().any(|n| n.text.contains(prefix)));
+    }
+    drop(clean);
+
+    std::fs::remove_file(f.file(CITIES)).unwrap();
+    std::fs::remove_file(f.file(DEM)).unwrap();
+    std::fs::write(corrupt, b"not a TIFF").unwrap();
+    std::fs::remove_file(f.file(TILES)).unwrap();
+
+    let mut broken = open(&project);
+    let mark = broken.notice_mark();
+    broken.notice_landed_rasters();
+    let notices = broken.notices_since(0);
+    for (prefix, names) in expected {
+        let matching: Vec<_> = notices.iter().filter(|n| n.text.contains(prefix)).collect();
+        assert_eq!(matching.len(), 1, "{prefix}: {notices:?}");
+        assert_eq!(matching[0].loss(), Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer));
+        assert!(!broken.notices_since(mark).iter().any(|n| n.text.contains(prefix)));
+        for name in names {
+            assert!(matching[0].text.contains(name), "{name}: {matching:?}");
+        }
+    }
+    for prefix in ["2 raster layers could not be read", "1 tile layer's file could not be opened"] {
+        assert!(broken.diagnostics.records().iter().any(|r| r.severity == Severity::Warning && r.message.contains(prefix)));
+    }
+
+    // The import repairs its maps when reading them and again when it adds them.
+    let mut imported = session();
+    imported.run("map.import", &json!({"path": project})).unwrap();
+    let notices = imported.notices_since(0);
+    for prefix in ["1 linked layer could not be read", "2 raster layers could not be read", "1 tile layer's file could not be opened"] {
+        assert_eq!(notices.iter().filter(|n| n.text.contains(prefix)).count(), 1, "{prefix}: {notices:?}");
+    }
+
+    // A map file's import reads its rasters as it adds the map (CodeRabbit on #4782).
+    let mut from_map_file = session();
+    from_map_file.run("map.import", &json!({"path": map_file})).unwrap();
+    let notices = from_map_file.notices_since(0);
+    let rasters: Vec<_> = notices.iter().filter(|n| n.text.starts_with("2 raster layers could not be read")).collect();
+    assert_eq!(rasters.len(), 1, "{notices:?}");
+    assert_eq!(rasters[0].loss(), Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer));
+}
+
+#[test]
 fn missing_stream_can_be_repaired_undone_redone_and_saved() {
     let f = Fixture::new("repair-stream");
     let (mut s, layers) = populated(&f);
