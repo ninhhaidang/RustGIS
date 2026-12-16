@@ -662,7 +662,7 @@ fn read_features_computed_areas_are_sorted_without_editing() {
         assert!(error.contains("bad") && error.contains(reason), "{error}");
         assert_eq!(
             rustgis_engine::data::error::ErrorCode::from_message(&error),
-            (expression == "name = 'broken").then_some(rustgis_engine::data::error::ErrorCode::InvalidExpression),
+            matches!(expression, "area(" | "name = 'broken").then_some(rustgis_engine::data::error::ErrorCode::InvalidExpression),
             "{error}"
         );
     }

@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(c.starts, 4);
         assert_eq!(
             c.of(&ctx, "n >", "u", &ds, false),
-            Shown::Invalid("expected a value, found the end".into()),
+            Shown::Invalid("expected a value, found the end of the expression".into()),
             "no count for a clause that doesn't read"
         );
         assert_eq!(c.starts, 4);

@@ -2480,11 +2480,16 @@ fn expression_syntax_codes_reach_command_results() {
     use rustgis_data::error::ErrorCode;
     let mut s = Session::new(sample::world_project());
     s.map_mut().editing.settings.enabled = true;
-    for expression in ["'unfinished", "!name", "@", "`", ""] {
+    for expression in ["'unfinished", "!name", "@", "`", "", "area(", "pop_max >", "(name = 'Paris'"] {
         let plain = rustgis_data::query::parse(expression, &s.map().layer_by_name("Cities").unwrap().dataset).unwrap_err();
         assert_eq!(ErrorCode::from_message(&plain), None, "unadopted parser API stays plain: {plain}");
+        let undo = s.undo_depth();
+        let before = s.project.saved_text(None).unwrap().0;
         let error = s.run("select.byAttributes", &json!({"layer": "Cities", "where": expression})).unwrap_err();
         assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{expression}: {error}");
+        assert!(error.ends_with(&plain), "original parser detail retained: {error}");
+        assert_eq!(s.undo_depth(), undo);
+        assert_eq!(s.project.saved_text(None).unwrap().0, before);
     }
     for command in ["select.byAttributes", "layer.definitionQuery", "edit.calculateField"] {
         let params = json!({"layer": "Cities", "field": "name", "where": "'unfinished", "expression": "'unfinished"});
