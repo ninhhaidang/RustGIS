@@ -263,15 +263,15 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
 
 /// The primary text and optional retained diagnostic shown for one message.
 #[derive(Debug, PartialEq, Eq)]
-struct DisplayMessage<'a> {
-    code: Option<ErrorCode>,
-    primary: &'a str,
-    context: Option<&'a str>,
+pub(crate) struct DisplayMessage<'a> {
+    pub(crate) code: Option<ErrorCode>,
+    pub(crate) primary: &'a str,
+    pub(crate) context: Option<&'a str>,
 }
 
 /// Only a recognized leading ordinary-error code defines the display boundary. Keep the
 /// original record intact for Copy diagnostics and callers outside this pane.
-fn display_message(severity: Severity, loss: bool, message: &str) -> DisplayMessage<'_> {
+pub(crate) fn display_message(severity: Severity, loss: bool, message: &str) -> DisplayMessage<'_> {
     let original = DisplayMessage { code: None, primary: message, context: None };
     if severity != Severity::Error || loss {
         return original;
@@ -293,7 +293,7 @@ fn display_message(severity: Severity, loss: bool, message: &str) -> DisplayMess
     DisplayMessage { code: Some(code), primary, context }
 }
 
-fn shows_catalog_summary(code: ErrorCode) -> bool {
+pub(crate) fn shows_catalog_summary(code: ErrorCode) -> bool {
     matches!(code, ErrorCode::EditingDisabled | ErrorCode::DatabaseNotConnected | ErrorCode::ProjectPathRequired)
 }
 

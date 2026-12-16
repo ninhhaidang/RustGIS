@@ -217,8 +217,8 @@ holds fails it too. The UI dispatch test `ui_commands_handle_hostile_params` run
 stub the effect or explain which cases the test skips and why.
 The tests `every_control_can_be_reached_*` (`crates/ui-egui/src/layout_reach/desktop.rs`, and the phone's in
 `crates/ui-touch/src/layout_reach.rs`; Linux) show each ribbon tab, Workflows section and listed pane, dialog and
-main view, and each of the phone's sheets, with every English word 40% longer (labels that hold a placeholder, and
-text that isn't passed through `tl!`, `tl_raw!`, `t_raw` or `fmt`, keep their length), at 1280×720 and the smallest window (360×760
+main view, and each of the phone's sheets and coded error toasts, with every English word 40% longer (labels that hold a
+placeholder, and text that isn't passed through `tl!`, `tl_raw!`, `t_raw` or `fmt`, keep their length), at 1280×720 and the smallest window (360×760
 and 800×360 on the phone). They open each menu, list and context menu on them in turn, and fail on a control that
 lies on another or that scrolling doesn't bring into view, and on text painted on other text: let the row wrap,
 scroll or shrink rather than listing it. `KNOWN` holds the problems there are; take lines out, don't add them. A

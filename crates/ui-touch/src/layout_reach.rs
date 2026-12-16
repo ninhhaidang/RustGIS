@@ -3,6 +3,7 @@
 //! is the desktop's (`rustgis_ui_egui::layout_reach`).
 
 use super::*;
+use egui_kittest::kittest::Queryable;
 use rustgis_ui_egui::layout_reach::{Suite, Surface, Window, keep_frame, run};
 
 /// A small phone upright, and on its side.
@@ -36,6 +37,13 @@ fn surfaces() -> Vec<Surface> {
     let layout = ("layout.new", json!({"page": "a4", "template": "map"}));
     vec![
         Surface::new("phone map", Vec::new(), |_, ctx| sheet(ctx) == Sheet::None).bare(),
+        Surface::new("phone coded error", Vec::new(), |a, _| !a.map.toasts.is_empty()).then(|app, _| {
+            app.session.notify("[error.memory-budget-exceeded] The output grid is too large.\n\noriginal workspace details", true);
+        }),
+        Surface::new("phone coded error, details", Vec::new(), |a, _| !a.map.toasts.is_empty()).then(|app, ctx| {
+            app.session.notify("[error.memory-budget-exceeded] The output grid is too large.\n\noriginal workspace details", true);
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("expand toast details"), true));
+        }),
         sheet_surface("phone layers", Vec::new(), Sheet::Layers),
         // With a layout, the sheet lists the project's views too.
         sheet_surface("phone layers, views", vec![layout], Sheet::Layers),
@@ -68,6 +76,10 @@ impl Window for Phone {
 
     fn run_steps(&mut self, steps: usize) {
         self.0.run_steps(steps);
+        if self.0.ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("expand toast details"))).unwrap_or(false) {
+            self.0.get_by_label(rustgis_ui_egui::i18n::t("Technical details")).click();
+            self.0.run_steps(4);
+        }
     }
 
     fn event(&mut self, event: egui::Event) {
@@ -84,6 +96,10 @@ fn every_control_can_be_reached_on_a_phone() {
     let harness = egui_kittest::Harness::builder().with_size(SIZES[0]).with_step_dt(0.25).build_ui_state(
         |ui, app: &mut RustGisApp| {
             let ctx = ui.ctx().clone();
+            // Keep transient controls present on all surfaces while every widget is probed.
+            for toast in &mut app.map.toasts {
+                toast.at = ctx.input(|i| i.time);
+            }
             app.logic(&ctx);
             app.ui(ui);
             keep_frame(&ctx);

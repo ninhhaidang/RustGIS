@@ -2539,14 +2539,25 @@ pub fn about(app: &mut RustGisApp, ctx: &egui::Context) {
     }
 }
 
-/// Translates deferred engine text in logical order, then shapes the completed message once.
+/// Shows the same primary cause as Messages, splitting logical text before RTL shaping.
 /// The file-size refusal travels as an English command error and is translated on display.
+fn notice_display(notice: &rustgis_engine::Notice) -> (String, Option<rustgis_engine::data::error::ErrorCode>) {
+    let logical = notice.translated(crate::i18n::fmt_raw).or_else(|| crate::i18n::file_size_error(&notice.text, crate::i18n::fmt_raw));
+    let translated = logical.is_some();
+    let logical = logical.unwrap_or_else(|| notice.text.clone());
+    let shown = crate::diagnosticlog::display_message(
+        if notice.error { rustgis_engine::data::diagnostics::Severity::Error } else { rustgis_engine::data::diagnostics::Severity::Info },
+        notice.loss().is_some(),
+        &logical,
+    );
+    let primary =
+        if shown.code.is_some_and(crate::diagnosticlog::shows_catalog_summary) { crate::i18n::t(shown.primary) } else { shown.primary };
+    let text = if translated { crate::i18n::display(primary) } else { crate::i18n::shaped(primary) };
+    (text, shown.code)
+}
+
 fn notice_text(notice: &rustgis_engine::Notice) -> String {
-    notice
-        .translated(crate::i18n::fmt_raw)
-        .map(|message| crate::i18n::fmt("{message}", &[("message", &message)]))
-        .or_else(|| crate::i18n::file_size_error(&notice.text, crate::i18n::fmt))
-        .unwrap_or_else(|| crate::i18n::shaped(&notice.text))
+    notice_display(notice).0
 }
 
 /// A deferred message stays in logical order until the complete tooltip is shaped, including
@@ -2565,7 +2576,9 @@ fn notice_hover(notice: &rustgis_engine::Notice) -> String {
 fn toast_new_notices(app: &mut RustGisApp, now: f64) {
     for n in app.session.notices_since(app.map.notices_seen) {
         app.map.toasts_made += 1;
-        app.map.toasts.push(Toast { text: notice_text(n), error: n.error, at: now, id: app.map.toasts_made });
+        let (text, code) = notice_display(n);
+        let details = code.map(|_| n.text.clone());
+        app.map.toasts.push(Toast { text, code, details, details_open: false, error: n.error, at: now, id: app.map.toasts_made });
     }
     app.map.notices_seen = app.session.notice_mark();
 }
@@ -2573,6 +2586,7 @@ fn toast_new_notices(app: &mut RustGisApp, now: f64) {
 /// Toasts for recent notices (errors stay longer, and any stays while the pointer is on it, so
 /// its text can be selected and copied).
 pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
+    const KEPT_OPEN: usize = 3;
     let t = Tokens::get(ctx);
     let now = ctx.input(|i| i.time);
     toast_new_notices(app, now);
@@ -2588,7 +2602,10 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
     // top when a tall sheet leaves the map none).
     let over_map = app.chrome.and(app.map.view_rect).map(|(map, _)| map.max.y);
     let mut y = over_map.unwrap_or(screen.max.y).max(screen.min.y + 84.0) - 40.0;
-    for (i, toast) in app.map.toasts.iter_mut().rev().take(3).enumerate() {
+    let has_messages = app.chrome.is_none();
+    let width = 340.0_f32.min((screen.width() - 56.0).max(1.0));
+    let mut open_messages = false;
+    for (i, toast) in app.map.toasts.iter_mut().rev().take(KEPT_OPEN).enumerate() {
         // Keyed by the notice, not the slot, so a selection stays with its text as toasts come and go.
         let id = egui::Id::unique(("toast", toast.id));
         // Its height when last drawn (a one-line toast's before it is measured): an older one that
@@ -2597,11 +2614,15 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
         if i > 0 && y - height < screen.min.y {
             break;
         }
+        let mut details_open = false;
         let shown = egui::Area::new(id)
             .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(pos2(screen.max.x - 380.0, y))
+            .fixed_pos(pos2(screen.max.x - width - 40.0, y))
+            .constrain_to(egui::Rect::from_min_max(screen.min, pos2(screen.max.x, y)))
             .order(egui::Order::Tooltip)
             .show(ctx, |ui| {
+                // A bottom-anchored area's previous size must not cap an expanding disclosure.
+                ui.set_max_height((y - screen.min.y).max(48.0));
                 egui::Frame::NONE
                     .fill(t.menu)
                     .stroke(Stroke::new(1.0, if toast.error { t.red } else { t.border_strong }))
@@ -2609,18 +2630,64 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
                     .shadow(egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: t.shadow })
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
-                        ui.set_width(340.0);
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 6.0, if toast.error { t.red } else { t.green });
-                            ui.add(egui::Label::new(egui::RichText::new(toast.text.as_str()).size(12.0)).wrap().selectable(true));
-                        });
+                        ui.set_width(width);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("toast_content", toast.id))
+                            .max_height((y - screen.min.y - 24.0).max(48.0))
+                            .show(ui, |ui| {
+                                if let Some(code) = toast.code {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(egui::RichText::new(tl!("Error")).small().color(t.red));
+                                        ui.label(egui::RichText::new(format!("[{}]", code.spec().id)).small().monospace().color(t.red));
+                                    });
+                                }
+                                ui.horizontal(|ui| {
+                                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 6.0, if toast.error { t.red } else { t.green });
+                                    ui.add(egui::Label::new(egui::RichText::new(toast.text.as_str()).size(12.0)).wrap().selectable(true));
+                                });
+                                if has_messages && toast.code.is_some() && ui.small_button(tl!("Open Messages")).clicked() {
+                                    open_messages = true;
+                                }
+                                if let Some(details) = &toast.details {
+                                    ui.scope(|ui| {
+                                        if !has_messages {
+                                            ui.spacing_mut().interact_size.y = 48.0;
+                                        }
+                                        let shown = egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
+                                            if ui.button(tl!("Copy diagnostics")).clicked() {
+                                                ui.ctx().copy_text(details.clone());
+                                            }
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(tl!("Only the three newest expanded messages stay available."))
+                                                        .small()
+                                                        .color(t.text_dim),
+                                                )
+                                                .wrap(),
+                                            );
+                                            ui.add(egui::Label::new(crate::i18n::shaped(details)).wrap().selectable(true));
+                                        });
+                                        details_open = shown.body_returned.is_some();
+                                    });
+                                }
+                            });
                     });
             });
-        if shown.response.contains_pointer() {
+        toast.details_open = details_open;
+        if details_open || shown.response.contains_pointer() {
             toast.at = now;
         }
         y = shown.response.rect.min.y - 8.0;
+    }
+    // A fourth expansion releases the oldest owner, including its retained original text.
+    // Ordinary transient notices do not withdraw an expanded message.
+    if let Some(oldest) = app.map.toasts.iter().rev().filter(|toast| toast.details_open).nth(KEPT_OPEN - 1).map(|toast| toast.id) {
+        app.map.toasts.retain(|toast| !toast.details_open || toast.id >= oldest);
+    }
+    if open_messages {
+        app.ui.backstage = false;
+        app.ui.open_right(crate::RightPane::DiagnosticLog);
     }
 }
 
@@ -2940,6 +3007,56 @@ mod tests {
         crate::i18n::set_current(crate::i18n::Lang::EN);
         assert_eq!(stored, text);
         assert_eq!(painted, shown);
+    }
+
+    #[test]
+    fn coded_error_toasts_show_the_primary_and_open_full_messages() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::error::ErrorCode;
+        let primary = "The output grid is too large. Use a larger cell size or a smaller extent.";
+        let original =
+            ErrorCode::MemoryBudgetExceeded.message(format!("{primary}\n\nline 2: gp.run: original input and workspace details"));
+        let mut app = RustGisApp::with_sample();
+        app.session.notify(original.clone(), true);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| super::notices(app, ui.ctx()), app);
+        h.run();
+        h.get_by_label(primary);
+        h.get_by_label("[error.memory-budget-exceeded]");
+        assert!(h.query_by_label_contains("original input and workspace details").is_none());
+        assert_eq!(notice_text(h.state().session.notices.last().unwrap()), primary, "status text shares the primary");
+        assert!(h.state().session.diagnostics.records().iter().any(|r| r.message == original));
+        h.get_by_label("Open Messages").click();
+        h.run();
+        assert_eq!(h.state().ui.right, Some(crate::RightPane::DiagnosticLog));
+        assert!(h.state().session.diagnostics.records().iter().any(|r| r.message == original));
+        h.state_mut().chrome = Some(|_, _| {});
+        h.run();
+        assert!(h.query_by_label("Open Messages").is_none());
+        h.get_by_label(primary);
+    }
+
+    #[test]
+    fn a_toast_opens_visible_messages_from_backstage() {
+        use egui_kittest::kittest::Queryable;
+        let original = "[error.memory-budget-exceeded] The output grid is too large.\n\noriginal workspace details";
+        let mut app = RustGisApp::with_sample();
+        app.ui.backstage = true;
+        app.session.notify(original, true);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 720.0)).with_max_steps(12).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run();
+        h.get_by_label("Open Messages").click();
+        h.run();
+        assert!(!h.state().ui.backstage);
+        h.get_by_label("Copy diagnostics");
+        assert!(h.state().session.diagnostics.records().iter().any(|r| r.message == original));
     }
 
     /// Past the 200 notices the session keeps, each new notice it holds still makes one toast (#1755).
