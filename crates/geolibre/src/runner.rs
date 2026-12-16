@@ -215,17 +215,26 @@ fn spawn_when_free(c: &mut Command, stop: &dyn Fn() -> Option<String>) -> Result
 }
 
 /// The most of the runner's standard output, and of its standard error, that is kept: past it,
-/// output is an error and messages are cut.
-const PIPE_LIMIT: u64 = if cfg!(test) { 1 << 16 } else { rustgis_data::process::PIPE_LIMIT };
+/// output is an error and messages are cut. The same in tests as in the app: a real runner's
+/// manifests are about 2 MB, so a smaller test-only limit failed every live-runner test (#4811).
+/// The limit tests pass their own small limit to [`output_capped`] instead.
+const PIPE_LIMIT: u64 = rustgis_data::process::PIPE_LIMIT;
 
 /// Runs `c` to completion, unless `stop` gives a reason first (looked at every 20 ms): then the
-/// process is killed and the reason is the error. Both pipes are drained while it runs.
-fn output_until(mut c: Command, stop: &dyn Fn() -> Option<String>) -> Result<Output, String> {
+/// process is killed and the reason is the error. Both pipes are drained while it runs, each
+/// kept to [`PIPE_LIMIT`].
+fn output_until(c: Command, stop: &dyn Fn() -> Option<String>) -> Result<Output, String> {
+    output_capped(c, stop, PIPE_LIMIT)
+}
+
+/// [`output_until`] with each pipe kept to `limit` bytes: past it, output is an error and
+/// messages are cut.
+fn output_capped(mut c: Command, stop: &dyn Fn() -> Option<String>, limit: u64) -> Result<Output, String> {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn_when_free(&mut c, stop)?;
     // Drain both pipes on threads while the process runs: a full pipe (large manifests, or
-    // many warnings) would otherwise block it until the time limit. Each keeps PIPE_LIMIT bytes.
-    let drain = |pipe| rustgis_data::process::drain_bounded(pipe, PIPE_LIMIT);
+    // many warnings) would otherwise block it until the time limit. Each keeps `limit` bytes.
+    let drain = |pipe| rustgis_data::process::drain_bounded(pipe, limit);
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
         // Not expected with piped output, but never leave the process running.
         let _ = child.kill();
@@ -258,12 +267,12 @@ fn output_until(mut c: Command, stop: &dyn Fn() -> Option<String>) -> Result<Out
     // What it prints is read as manifests and tool output: a part of it is no answer.
     if cut {
         return Err(format!(
-            "the GeoLibre runner's output couldn't be read to the end, or it printed more than {PIPE_LIMIT} bytes: try a smaller input"
+            "the GeoLibre runner's output couldn't be read to the end, or it printed more than {limit} bytes: try a smaller input"
         ));
     }
     let (stderr, cut) = err_reader.join().map_err(|_| "the program's messages couldn't be read".to_string())?;
     // Its messages are only shown: kept to the limit, and said to be cut.
-    let stderr = rustgis_data::process::marked_cut(stderr, cut, PIPE_LIMIT);
+    let stderr = rustgis_data::process::marked_cut(stderr, cut, limit);
     Ok(Output { status, stdout, stderr })
 }
 
@@ -526,22 +535,37 @@ mod tests {
     #[test]
     fn output_past_the_pipe_limit_is_refused() {
         use rustgis_data::process::CUT;
-        let past = PIPE_LIMIT + 1024;
+        // A small limit, so the test needn't print the real one's 64 MiB.
+        const LIMIT: u64 = 1 << 16;
+        let past = LIMIT + 1024;
         let mut c = Command::new("sh");
         c.args(["-c", &format!("head -c {past} /dev/zero")]);
-        let e = output_until(c, &|| None).unwrap_err();
-        assert!(e.contains(&PIPE_LIMIT.to_string()), "{e}");
+        let e = output_capped(c, &|| None, LIMIT).unwrap_err();
+        assert!(e.contains(&LIMIT.to_string()), "{e}");
         let mut c = Command::new("sh");
         c.args(["-c", &format!("head -c {past} /dev/zero >&2; echo done")]);
-        let out = output_until(c, &|| None).unwrap();
+        let out = output_capped(c, &|| None, LIMIT).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
-        assert_eq!(out.stderr.len() as u64, PIPE_LIMIT);
+        assert_eq!(out.stderr.len() as u64, LIMIT);
         assert!(out.stderr.ends_with(CUT));
         let mut c = Command::new("sh");
-        c.args(["-c", &format!("head -c {PIPE_LIMIT} /dev/zero >&2")]);
-        let out = output_until(c, &|| None).unwrap();
-        assert_eq!(out.stderr.len() as u64, PIPE_LIMIT, "exactly the limit is kept whole");
+        c.args(["-c", &format!("head -c {LIMIT} /dev/zero >&2")]);
+        let out = output_capped(c, &|| None, LIMIT).unwrap();
+        assert_eq!(out.stderr.len() as u64, LIMIT, "exactly the limit is kept whole");
         assert!(!out.stderr.ends_with(CUT));
+    }
+
+    /// The runner's output is read under the app's limit in tests too (#4811): `geolibre
+    /// manifests` prints about 2 MB, which a 64 KiB test-only limit refused, so no tools
+    /// registered in the live-runner tests.
+    #[cfg(unix)]
+    #[test]
+    fn manifests_sized_output_is_read_whole() {
+        let size: u64 = 4 << 20;
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("head -c {size} /dev/zero")]);
+        let out = output_until(c, &|| None).unwrap();
+        assert_eq!(out.stdout.len() as u64, size);
     }
 
     /// A program asked to stop is killed at once, not waited for (#1562): a GeoLibre step of a
