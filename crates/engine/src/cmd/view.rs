@@ -6,7 +6,7 @@ use rustgis_map::view::{ColorVision, Weather};
 use serde_json::{Value, json};
 
 use super::layer::with;
-use super::{b, f, need_layer, ps};
+use super::{b, f, kept, need_layer, ps};
 use crate::{CmdResult, CommandSpec as C, Session};
 
 pub fn commands() -> Vec<C> {
@@ -156,14 +156,20 @@ fn effects(s: &mut Session, p: &Value) -> CmdResult {
             *slot = v;
         }
     }
-    for (k, slot, lo) in [
-        ("brightness", &mut fx.brightness, -100.0),
-        ("contrast", &mut fx.contrast, -100.0),
-        ("saturation", &mut fx.saturation, -100.0),
-        ("sepia", &mut fx.sepia, 0.0),
-    ] {
-        if let Some(v) = f(p, k) {
-            *slot = v.clamp(lo, 100.0);
+    let (br, co, sa, se) = (
+        f(p, "brightness").map(|v| v.clamp(-100.0, 100.0)),
+        f(p, "contrast").map(|v| v.clamp(-100.0, 100.0)),
+        f(p, "saturation").map(|v| v.clamp(-100.0, 100.0)),
+        f(p, "sepia").map(|v| v.clamp(0.0, 100.0)),
+    );
+    // A value past its range, or not a number, is refused before any is set (#4578).
+    kept(p, "brightness", br, "brightness takes -100 to 100")?;
+    kept(p, "contrast", co, "contrast takes -100 to 100")?;
+    kept(p, "saturation", sa, "saturation takes -100 to 100")?;
+    kept(p, "sepia", se, "sepia takes 0 to 100")?;
+    for (slot, val) in [(&mut fx.brightness, br), (&mut fx.contrast, co), (&mut fx.saturation, sa), (&mut fx.sepia, se)] {
+        if let Some(v) = val {
+            *slot = v;
         }
     }
     let out = serde_json::to_value(&fx).map_err(|e| e.to_string())?;

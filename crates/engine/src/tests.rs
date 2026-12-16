@@ -46667,6 +46667,53 @@ fn stretch_values_and_band_numbers_a_raster_cant_use_are_refused() {
     assert_ne!(cells(&s, "slope2"), cells(&s, "slope1"), "band 2 is read, not band 1");
 }
 
+/// `map.effects` refuses brightness, contrast, saturation (-100 to 100) and sepia (0 to 100) past
+/// their range or not a number, leaving the map's effects unchanged; values at the limits and in
+/// range are taken with no notice, and `null` leaves the value as is (#4578).
+#[test]
+fn map_effects_refuses_out_of_range_or_non_number_values() {
+    let mut s = Session::new(Project::default());
+    let post = |s: &Session| {
+        let e = &s.map().view.effects;
+        (e.brightness, e.contrast, e.saturation, e.sepia)
+    };
+    let mark = s.notice_mark();
+    s.run("map.effects", &json!({"brightness": -100, "contrast": -100, "saturation": -100, "sepia": 0})).unwrap();
+    assert_eq!(post(&s), (-100.0, -100.0, -100.0, 0.0));
+    s.run("map.effects", &json!({"brightness": 100, "contrast": 100, "saturation": 100, "sepia": 100})).unwrap();
+    assert_eq!(post(&s), (100.0, 100.0, 100.0, 100.0));
+    s.run("map.effects", &json!({"brightness": 12.5, "contrast": "-30", "saturation": 45, "sepia": 25, "vignette": true})).unwrap();
+    assert_eq!(post(&s), (12.5, -30.0, 45.0, 25.0));
+    assert!(s.map().view.effects.vignette);
+    s.run("map.effects", &json!({"brightness": null, "contrast": null, "saturation": null, "sepia": null})).unwrap();
+    assert_eq!(post(&s), (12.5, -30.0, 45.0, 25.0));
+    assert!(s.notices_since(mark).is_empty(), "in-range, limit and null values give no notice");
+
+    let before = s.map().view.effects.clone();
+    let depth = s.undo_depth();
+    for (p, want) in [
+        (json!({"brightness": -101}), "brightness -101: brightness takes -100 to 100"),
+        (json!({"brightness": 150}), "brightness 150: brightness takes -100 to 100"),
+        (json!({"brightness": "abc"}), r#"brightness "abc": brightness takes -100 to 100"#),
+        (json!({"contrast": -100.5}), "contrast -100.5: contrast takes -100 to 100"),
+        (json!({"contrast": 101}), "contrast 101: contrast takes -100 to 100"),
+        (json!({"contrast": "abc"}), r#"contrast "abc": contrast takes -100 to 100"#),
+        (json!({"saturation": -101}), "saturation -101: saturation takes -100 to 100"),
+        (json!({"saturation": 101}), "saturation 101: saturation takes -100 to 100"),
+        (json!({"saturation": "abc"}), r#"saturation "abc": saturation takes -100 to 100"#),
+        (json!({"sepia": -20}), "sepia -20: sepia takes 0 to 100"),
+        (json!({"sepia": 101}), "sepia 101: sepia takes 0 to 100"),
+        (json!({"sepia": "abc"}), r#"sepia "abc": sepia takes 0 to 100"#),
+        (json!({"sepia": true}), "sepia true: sepia takes 0 to 100"),
+        (json!({"brightness": 5, "contrast": 5, "saturation": 5, "sepia": -1}), "sepia -1: sepia takes 0 to 100"),
+        (json!({"reset": true, "vignette": false, "brightness": 150}), "brightness 150: brightness takes -100 to 100"),
+    ] {
+        assert_eq!(s.run("map.effects", &p).unwrap_err(), want, "{p}");
+        assert_eq!(s.map().view.effects, before, "{p}: as it was");
+        assert_eq!(s.undo_depth(), depth, "{p}: undo unchanged");
+    }
+}
+
 /// An animation's frames fit the view at each keyframe into the frame, as a map export of the
 /// same size does (#4225): with the view larger than the frames, a keyframe held still draws the
 /// map export at the frames' size, pixel for pixel, not the middle of the view at the keyframe's

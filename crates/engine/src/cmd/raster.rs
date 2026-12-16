@@ -15,7 +15,7 @@ use rustgis_map::raster::{
 use rustgis_map::{ClassMethod, Ramp, RasterDefaults};
 use serde_json::{Value, json};
 
-use super::{b, f, ps, uint};
+use super::{b, f, kept, ps, uint};
 use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 
@@ -559,15 +559,6 @@ fn automatic_class_count(p: &Value) -> Result<usize, String> {
             .filter(|n| (1..=32).contains(n))
             .map(|n| n as usize)
             .ok_or_else(|| format!("classes {v}: Classify takes a whole number of classes from 1 to 32")),
-    }
-}
-
-/// Refuses `k` when it is given (and not null) and isn't `took`, what the command takes of it: a
-/// value past its range, held to it, or one that isn't a number. `range` says what it takes.
-fn kept(p: &Value, k: &str, took: Option<f64>, range: &str) -> Result<(), String> {
-    match p.get(k).filter(|v| !v.is_null()) {
-        Some(v) if f(p, k).is_none() || f(p, k) != took => Err(format!("{k} {v}: {range}")),
-        _ => Ok(()),
     }
 }
 
