@@ -4504,6 +4504,11 @@ impl Session {
         self.notice(text.into(), rustgis_data::diagnostics::Severity::Warning);
     }
 
+    /// [`Session::warn`] with text a translated interface can show in its own language.
+    pub(crate) fn warn_text(&mut self, text: notice_text::NoticeText) {
+        self.publish_text(text, rustgis_data::diagnostics::Severity::Warning, None);
+    }
+
     fn notice(&mut self, text: String, severity: rustgis_data::diagnostics::Severity) {
         // A web-service connection's password or key never shows, whatever quoted it: scrubbed
         // first, as its login values are known only here, then redacted for the status bar and

@@ -273,9 +273,13 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
   so: run Validate again. Headless script, assistant and command-line calls check on their
   caller's thread; when they cannot be cancelled, they stop after a fixed amount of work,
   saying which rules weren't checked completely (a gaps rule's join has no such limit).
-  A desktop window requires the background queue instead of running the check inline. A line or
-  ring too complex to check for self-intersections within the limit is listed at its first point,
-  to be looked at, and its rule is said to be incomplete.
+  A desktop window requires the background queue instead of running the check inline.
+  In longitude/latitude, a gaps rule first splits its polygons' long edges so they keep to their
+  longitude/latitude lines, up to 8 million splits for the layer, on the desktop as in a script.
+  A layer that needs more stops there without looking for gaps, and its notice says so: no gaps
+  listed then doesn't mean there are none. Filter or clip the layer to fewer or smaller polygons
+  and run Validate again. A line or ring too complex to check for self-intersections within the
+  limit is listed at its first point, to be looked at, and its rule is said to be incomplete.
   Beyond 85.05° they follow the geometry tools (see
   [Geoprocessing tools](analysis.md#geoprocessing-tools), **Near the poles**).
 - **Status**: features added, changed and deleted per layer since the last save.

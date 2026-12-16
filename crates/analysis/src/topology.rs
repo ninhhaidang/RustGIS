@@ -26,14 +26,18 @@ pub struct Checked {
     pub errors: Vec<TopologyError>,
     pub complete: bool,
     pub skipped: usize,
+    /// The check stopped because its layer's long edges needed more than
+    /// [`MAX_LAYER_DENSIFY_SPLITS`] splits to keep to their longitude/latitude lines ([`gaps`]): it
+    /// found nothing, but the layer isn't known to be clean (#4701).
+    pub split_limited: bool,
 }
 
 impl Checked {
     fn done(errors: Vec<TopologyError>) -> Checked {
-        Checked { errors, complete: true, skipped: 0 }
+        Checked { errors, complete: true, skipped: 0, split_limited: false }
     }
     fn partial(errors: Vec<TopologyError>) -> Checked {
-        Checked { errors, complete: false, skipped: 0 }
+        Checked { errors, complete: false, skipped: 0, split_limited: false }
     }
 }
 
@@ -259,7 +263,8 @@ pub fn explode(g: &Geometry) -> Vec<Geometry> {
 const BOW_TOLERANCE_M: f64 = 0.0002;
 const MAX_BOW_SPLITS: u8 = 20;
 const MAX_DENSIFY_SPLITS: usize = 1_000_000;
-const MAX_LAYER_DENSIFY_SPLITS: usize = 8_000_000;
+/// Most edge splits [`gaps`] makes for one layer checked in longitude/latitude (#4701).
+pub const MAX_LAYER_DENSIFY_SPLITS: usize = 8_000_000;
 
 /// Projects lon/lat for analysis-only edge tests independently of the installed run plane.
 fn to_plane_gc(c: Coord) -> geo::Coord<f64> {
@@ -302,6 +307,9 @@ fn edge_split(a: Coord, b: Coord, pa: geo::Coord<f64>, pb: geo::Coord<f64>) -> O
 struct SplitBudget {
     left: usize,
     complete: bool,
+    /// The splits ran out ([`MAX_LAYER_DENSIFY_SPLITS`] for [`gaps`]); an edge stopped at its
+    /// [`MAX_BOW_SPLITS`] halvings leaves `complete` false but doesn't set this (#4701).
+    exhausted: bool,
 }
 
 fn push_lonlat_edge(
@@ -321,6 +329,10 @@ fn push_lonlat_edge(
             return;
         }
         budget.complete = false;
+        // Below the halving cap, only the spent budget stops the split.
+        if depth < MAX_BOW_SPLITS {
+            budget.exhausted = true;
+        }
     }
     out.push(pb);
 }
@@ -468,7 +480,7 @@ fn overlaps_with_budget(ds: &Dataset, rows: &[usize], split_budget: usize) -> Ch
                 // chord are not rejected while rectilinear neighbours avoid redundant copies.
                 let da_ref = if *dense_a_needed {
                     let da = dense_a.get_or_insert_with(|| {
-                        let mut budget = SplitBudget { left: split_budget, complete: true };
+                        let mut budget = SplitBudget { left: split_budget, complete: true, exhausted: false };
                         let mp = densified_multipolygon_budget(ds, *ra, &mut budget).map(|m| (m, budget.complete));
                         work += split_budget - budget.left;
                         mp
@@ -483,7 +495,7 @@ fn overlaps_with_budget(ds: &Dataset, rows: &[usize], split_budget: usize) -> Ch
                 };
                 let db_owned;
                 let db_ref = if *dense_b_needed {
-                    let mut budget_b = SplitBudget { left: split_budget, complete: true };
+                    let mut budget_b = SplitBudget { left: split_budget, complete: true, exhausted: false };
                     let db = densified_multipolygon_budget(ds, *rb, &mut budget_b).map(|m| (m, budget_b.complete));
                     work += split_budget - budget_b.left;
                     match db {
@@ -528,7 +540,7 @@ fn overlaps_with_budget(ds: &Dataset, rows: &[usize], split_budget: usize) -> Ch
             }
         }
     }
-    Checked { errors: out, complete, skipped }
+    Checked { errors: out, complete, skipped, split_limited: false }
 }
 
 /// Holes in the union of a layer's polygons that no polygon covers (the outer boundary isn't a
@@ -546,7 +558,7 @@ pub fn gaps(ds: &Dataset, rows: &[usize]) -> Checked {
 fn gaps_with_budget(ds: &Dataset, rows: &[usize], split_budget: usize) -> Checked {
     let (rows, skipped) = usable(ds, rows);
     let analysis = plane() == Plane::Analysis;
-    let mut budget = SplitBudget { left: split_budget, complete: true };
+    let mut budget = SplitBudget { left: split_budget, complete: true, exhausted: false };
     let mut prepared = Vec::with_capacity(rows.len());
     crate::control::begin(rows.len());
     for (idx, &r) in rows.iter().enumerate() {
@@ -562,7 +574,7 @@ fn gaps_with_budget(ds: &Dataset, rows: &[usize], split_budget: usize) -> Checke
         if !budget.complete {
             // Stop without running the union on partially densified polygons so un-split chords
             // cannot fabricate holes.
-            return Checked { errors: Vec::new(), complete: false, skipped };
+            return Checked { errors: Vec::new(), complete: false, skipped, split_limited: budget.exhausted };
         }
         if let Some(mp) = mp {
             prepared.extend(mp.0);
@@ -661,7 +673,7 @@ pub fn self_intersections(ds: &Dataset, rows: &[usize]) -> Checked {
     crate::control::begin(rows.len());
     for (i, r) in rows.iter().enumerate() {
         if crate::control::cancelled() {
-            return Checked { errors: out, complete: false, skipped };
+            return Checked { errors: out, complete: false, skipped, split_limited: false };
         }
         crate::control::reached(i);
         let Some(g) = ds.features.geometry(*r) else { continue };
@@ -681,7 +693,9 @@ pub fn self_intersections(ds: &Dataset, rows: &[usize]) -> Checked {
                     c
                 }
                 // Stopped by Cancel, not by the limit: nothing to list (the run is dropped).
-                Err(_) if crate::control::cancelled() => return Checked { errors: out, complete: false, skipped },
+                Err(_) if crate::control::cancelled() => {
+                    return Checked { errors: out, complete: false, skipped, split_limited: false };
+                }
                 Err(start) => {
                     limited = true;
                     Some(start)
@@ -696,10 +710,10 @@ pub fn self_intersections(ds: &Dataset, rows: &[usize]) -> Checked {
             skipped += 1;
         }
         if out.len() >= MAX_ERRORS {
-            return Checked { errors: out, complete: false, skipped };
+            return Checked { errors: out, complete: false, skipped, split_limited: false };
         }
     }
-    Checked { errors: out, complete: !limited && skipped == 0, skipped }
+    Checked { errors: out, complete: !limited && skipped == 0, skipped, split_limited: false }
 }
 
 /// Line ends that touch no other line (within `tol_m` metres). Line parts are indexed on a grid,
@@ -2523,6 +2537,40 @@ mod tests {
         assert_eq!(hidden_res.errors.len(), 1, "10 m gap hidden by straight chord must be reported");
         let capped_gap = gaps_with_budget(&hidden_ds, &[0, 1], 2);
         assert!(!capped_gap.complete && capped_gap.errors.is_empty(), "exhausted gap split budget marks incomplete");
+        // #4701: the stop is put down to the split limit, so it isn't read as a clean layer.
+        assert!(!hidden_res.split_limited, "a check that finished didn't reach the split limit");
+        assert!(capped_gap.split_limited, "a check stopped by the layer's split budget says so");
+    }
+
+    /// #4701: an edge that meets the per-edge cap of [`MAX_BOW_SPLITS`] halvings leaves the check
+    /// incomplete, but it isn't the layer's split limit, so it isn't said to be.
+    #[test]
+    fn an_edge_at_its_halving_cap_is_not_put_down_to_the_layers_split_limit() {
+        // A long edge from the southern hemisphere to past 85.05°: the forced splits at the equator
+        // and at 85.05° use up halvings, and the bend below 85.05° needs more than are left,
+        // while the whole edge takes far fewer than MAX_LAYER_DENSIFY_SPLITS splits.
+        let c = Coord::new;
+        let ring = vec![c(0.0, -60.0), c(100.0, 86.0), c(101.0, 86.0), c(1.0, -60.0), c(0.0, -60.0)];
+        let mut ds = Dataset::new("long", GeometryType::Polygon, vec![]);
+        ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        let res = gaps(&ds, &[0]);
+        assert!(!res.complete, "the edge's halving cap leaves the check incomplete");
+        assert!(!res.split_limited, "the halving cap isn't the layer's split limit");
+    }
+
+    /// #4701: an edge at its halving cap, met just as the layer's split budget reaches exactly 0,
+    /// stops for its own cap: it isn't put down to the layer's split limit.
+    #[test]
+    fn an_edge_at_its_halving_cap_with_the_budget_just_spent_isnt_the_layers_split_limit() {
+        let c = Coord::new;
+        let (a, b) = (c(0.0, -60.0), c(100.0, 86.0));
+        let (pa, pb) = (to_plane_gc(a), to_plane_gc(b));
+        assert!(edge_split(a, b, pa, pb).is_some(), "the edge still needs splitting");
+        let mut budget = SplitBudget { left: 0, complete: true, exhausted: false };
+        let mut out = Vec::new();
+        push_lonlat_edge(&mut out, a, b, pa, pb, MAX_BOW_SPLITS, &mut budget);
+        assert!(!budget.complete, "the halving cap leaves the edge incomplete");
+        assert!(!budget.exhausted, "the edge stopped at its own cap, not the layer's split limit");
     }
 
     #[test]

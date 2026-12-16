@@ -3194,6 +3194,11 @@ fn same_topology(was: &[TopologyInput], now: &[TopologyInput]) -> bool {
 struct TopologyChecked {
     errors: Vec<crate::TopologyIssue>,
     incomplete: Vec<String>,
+    /// The incomplete rules the general notice names: all but those said by `split_limited`.
+    incomplete_said: Vec<String>,
+    /// Gaps rules stopped by their layer's split limit, "{rule} on '{layer}'", with a notice of
+    /// their own (#4701).
+    split_limited: Vec<String>,
     skipped: Vec<String>,
     query_errors: Vec<Option<String>>,
     /// What changed how a rule was checked (#2032 C2e-5), said once per kind: rules checked in
@@ -3223,6 +3228,8 @@ fn check_topology(inputs: &[TopologyInput], tol: f64) -> Result<TopologyChecked,
     let cancelled = || "the topology check was cancelled".to_string();
     let mut errors = Vec::new();
     let mut incomplete = Vec::new();
+    let mut incomplete_said = Vec::new();
+    let mut split_limited = Vec::new();
     let mut skipped = Vec::new();
     let mut query_errors = Vec::with_capacity(inputs.len());
     let (mut fell_back, mut bent) = (Vec::new(), Vec::new());
@@ -3335,13 +3342,22 @@ fn check_topology(inputs: &[TopologyInput], tol: f64) -> Result<TopologyChecked,
                 t::not_covered(&data, &rows, by)
             }
             // Its covering layer is gone: nothing checked, nothing said, as it always was.
-            (TopologyRule::MustBeCoveredBy { .. }, None) => t::Checked { errors: Vec::new(), complete: true, skipped: 0 },
+            (TopologyRule::MustBeCoveredBy { .. }, None) => {
+                t::Checked { errors: Vec::new(), complete: true, skipped: 0, split_limited: false }
+            }
         };
         rustgis_data::progress::check().map_err(|_| cancelled())?;
         // A feature left out for want of a place can make its neighbours' issues (a gap where it
         // lay, a dangle where it joined, a point it covered): the rule is said to be incomplete.
         if !checked.complete || checked.skipped > 0 || left_out {
             incomplete.push(i.rule.label().to_string());
+        }
+        let (general, split) = incomplete_notices(&checked, left_out);
+        if general {
+            incomplete_said.push(i.rule.label().to_string());
+        }
+        if split {
+            split_limited.push(format!("{} on '{}'", i.rule.label(), i.layer));
         }
         if checked.skipped > 0 {
             // The features left out are the covering layer's.
@@ -3374,7 +3390,7 @@ fn check_topology(inputs: &[TopologyInput], tol: f64) -> Result<TopologyChecked,
         }
         query_errors.push(error);
     }
-    Ok(TopologyChecked { errors, incomplete, skipped, query_errors, fell_back, bent, unplaced, unlocated })
+    Ok(TopologyChecked { errors, incomplete, incomplete_said, split_limited, skipped, query_errors, fell_back, bent, unplaced, unlocated })
 }
 
 /// The tolerance `topology.validate` checks dangles with, in metres.
@@ -3428,6 +3444,30 @@ pub(crate) fn topology_ahead(s: &Session, p: &Json) -> Option<super::reads::Read
 /// can't be given in longitude/latitude, whose `lon` and `lat` are then null.
 fn issue_json(e: &crate::TopologyIssue) -> Json {
     json!({"rule": e.rule, "layer": e.layer, "rows": e.rows, "lon": e.lon, "lat": e.lat, "located": e.lon.is_finite() && e.lat.is_finite()})
+}
+
+/// Which notices explain an incomplete rule, as (the general one, the split-limit one) (#4701).
+/// A gaps rule stopped by its layer's split limit gets the split-limit notice, which says what to
+/// do; the general one is kept for anything else that left it incomplete (features left out).
+fn incomplete_notices(checked: &rustgis_analysis::topology::Checked, left_out: bool) -> (bool, bool) {
+    if checked.complete && checked.skipped == 0 && !left_out {
+        return (false, false);
+    }
+    let split = checked.split_limited;
+    (!split || checked.skipped > 0 || left_out, split)
+}
+
+/// The notice for gaps rules stopped by their layer's split limit (#4701): which limit, that no
+/// gaps listed doesn't mean there are none, and how to get a complete check.
+fn split_limit_note(rules: &[String]) -> crate::notice_text::NoticeText {
+    crate::notice_text::NoticeText::format(
+        "{count} topology rule(s) stopped before looking for gaps, as keeping their layer's long edges to their longitude/latitude lines needed more than {million} million splits: {rules}. No gaps listed doesn't mean there are none; filter or clip the layer(s) to fewer or smaller polygons and validate again",
+        [
+            ("count", rules.len().to_string().into()),
+            ("million", (rustgis_analysis::topology::MAX_LAYER_DENSIFY_SPLITS / 1_000_000).to_string().into()),
+            ("rules", rules.join(", ").into()),
+        ],
+    )
 }
 
 /// Checks every topology rule; the errors are kept for the Error Inspector. The work grows with
@@ -3485,7 +3525,8 @@ fn topology_validate(s: &mut Session, p: &Json) -> CmdResult {
         super::gp::record_read(s, TOPOLOGY_AHEAD, p, recorded);
         return answer;
     }
-    let TopologyChecked { errors, incomplete, skipped, query_errors, fell_back, bent, unplaced, unlocated } = found?;
+    let TopologyChecked { errors, incomplete, incomplete_said, split_limited, skipped, query_errors, fell_back, bent, unplaced, unlocated } =
+        found?;
     if !fell_back.is_empty() {
         s.warn(format!(
             "{} topology rule(s) checked in longitude/latitude, as their layer's own system can't hold their covering layer: {}",
@@ -3517,12 +3558,15 @@ fn topology_validate(s: &mut Session, p: &Json) -> CmdResult {
             unchecked.join(", ")
         ));
     }
-    if !incomplete.is_empty() {
+    if !incomplete_said.is_empty() {
         s.warn(format!(
             "{} topology rule(s) weren't checked completely ({}): a check stopped early, left out a polygon, or measured a line winding round a pole coarsely, so their counts may be off",
-            incomplete.len(),
-            incomplete.join(", ")
+            incomplete_said.len(),
+            incomplete_said.join(", ")
         ));
+    }
+    if !split_limited.is_empty() {
+        s.warn_text(split_limit_note(&split_limited));
     }
     if !skipped.is_empty() {
         s.warn(format!(
@@ -3672,9 +3716,36 @@ pub(super) fn include_new_feature_surface(input: &super::InputContext<'_>, input
 mod tests {
     use super::*;
 
-    /// A check of a layer held in another system, read ahead, is known to have read what the
-    /// rules read now: both share the layer's rows (each check converts its own copy as it runs),
-    /// and its errors are those of the same layer in longitude/latitude.
+    /// #4701: a gaps rule stopped by its layer's split limit says which limit it met, that no gaps
+    /// listed doesn't mean the layer has none, and how to get a complete check.
+    #[test]
+    fn a_gaps_rule_stopped_at_the_split_limit_says_why_and_what_to_do() {
+        let note = split_limit_note(&["Must Not Have Gaps on 'Parcels'".to_string()]);
+        assert!(matches!(note, crate::notice_text::NoticeText::Format { .. }), "the notice is kept translatable");
+        let note = note.english();
+        assert!(note.starts_with("1 topology rule(s) stopped before looking for gaps"), "{note}");
+        assert!(note.contains("more than 8 million splits"), "{note}");
+        assert!(note.contains("Must Not Have Gaps on 'Parcels'"), "{note}");
+        assert!(note.contains("doesn't mean there are none"), "{note}");
+        assert!(note.contains("filter or clip"), "{note}");
+    }
+
+    /// #4701: which notice explains an incomplete rule. One stopped only by the split limit gets the
+    /// split-limit notice alone; one that also left features out gets both, so neither is lost.
+    #[test]
+    fn an_incomplete_rule_is_explained_by_the_right_notices() {
+        let checked =
+            |complete, skipped, split_limited| rustgis_analysis::topology::Checked { errors: Vec::new(), complete, skipped, split_limited };
+        // (general notice, split-limit notice)
+        assert_eq!(incomplete_notices(&checked(true, 0, false), false), (false, false));
+        assert_eq!(incomplete_notices(&checked(false, 0, false), false), (true, false));
+        assert_eq!(incomplete_notices(&checked(false, 0, true), false), (false, true));
+        assert_eq!(incomplete_notices(&checked(false, 2, true), false), (true, true));
+        assert_eq!(incomplete_notices(&checked(false, 0, true), true), (true, true));
+        assert_eq!(incomplete_notices(&checked(true, 1, false), false), (true, false));
+        assert_eq!(incomplete_notices(&checked(true, 0, false), true), (true, false));
+    }
+
     #[test]
     fn a_held_layers_topology_read_ahead_is_still_current() {
         let ring = |x: f64| {
