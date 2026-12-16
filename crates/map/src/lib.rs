@@ -35,6 +35,7 @@ mod row_boxes;
 pub mod rows;
 pub mod shadow;
 pub mod shapes;
+mod shared_projection;
 pub mod slots;
 pub mod source;
 pub mod texture_light;
@@ -1840,6 +1841,32 @@ impl Layer {
         self.display = None;
         let crs = self.dataset.coord_crs();
         self.projected_own = false;
+        // Another layer with this geometry drawn in this projection (a tool's output that added
+        // fields to it): its copy, not a second one. Rows drawn as they are keep none to share.
+        let shapes = self.dataset.features.geometry_key();
+        // Taken before the copy is made: a grid that arrives meanwhile makes the next one anew.
+        let mut grids = rustgis_data::raster::crs::grid_generation();
+        if let Some(copy) = shared_projection::find(&shapes, crs, key, grids) {
+            // The conversion is still asked for, not run: that is what records a direct pair or an
+            // approximation for this session's notices and grid downloads, as a fill of its own would.
+            if crs != Crs::LonLat {
+                let _ = flat.held(crs);
+            }
+            // A grid that arrived since the copy was looked up could change the conversion just
+            // asked for: then the copy is made anew with it rather than taken.
+            let now = rustgis_data::raster::crs::grid_generation();
+            if now == grids {
+                if let Some(count) = copy.unplaced {
+                    self.flat_unplaced = Unplaced::new(self, count);
+                }
+                self.projected = copy.geoms;
+                (self.projected_extents, self.projected_vertices) = (copy.extents, copy.vertices);
+                self.after_fill(key, crs);
+                return;
+            }
+            grids = now;
+        }
+        let mut unplaced = None;
         let projected: Vec<Option<Geometry>> = if crs == Crs::LonLat {
             self.dataset.features.rows().map(|r| r.geometry().map(|g| flat.project(g))).collect()
         } else {
@@ -1865,19 +1892,31 @@ impl Layer {
                         })
                         .collect();
                     self.flat_unplaced = Unplaced::new(self, Ok(lost));
+                    unplaced = Some(Ok(lost));
                     geoms
                 }
                 Err(e) => {
-                    self.flat_unplaced = Unplaced::new(self, Err(e));
+                    self.flat_unplaced = Unplaced::new(self, Err(e.clone()));
+                    unplaced = Some(Err(e));
                     (0..self.dataset.features.len()).map(|_| None).collect()
                 }
             }
         };
         self.projected = std::sync::Arc::new(projected);
-        let shapes = self.projected_cache();
-        let extents = std::sync::Arc::new(shapes.iter().map(|g| g.map_or(Extent::EMPTY, Geometry::extent)).collect());
-        let vertices = shapes.iter().flatten().map(lod::thinnable).sum();
+        let drawn = self.projected_cache();
+        let extents = std::sync::Arc::new(drawn.iter().map(|g| g.map_or(Extent::EMPTY, Geometry::extent)).collect());
+        let vertices = drawn.iter().flatten().map(lod::thinnable).sum();
         (self.projected_extents, self.projected_vertices) = (extents, vertices);
+        if !self.projected_own {
+            let copy =
+                shared_projection::Shared { geoms: self.projected.clone(), extents: self.projected_extents.clone(), vertices, unplaced };
+            shared_projection::keep(shapes, crs, key, grids, &copy);
+        }
+        self.after_fill(key, crs);
+    }
+
+    /// What filling the projected geometry cache for `key` resets, from geometry held in `crs`.
+    fn after_fill(&mut self, key: &str, crs: Crs) {
         self.thinned = Default::default();
         self.projected_rev = self.geometry_rev;
         self.projected_shapes = self.dataset.features.geometry_key();
@@ -6479,6 +6518,46 @@ mod tests {
         live.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(12.0, 48.7))));
         assert!(!live.is_cached("mercator"));
         assert!(!live.adopt_cache(&worker));
+    }
+
+    /// A layer whose rows share their geometry with another's (a join's output and the layer it
+    /// joined to) draws from the other's projected copy rather than making a second one, and says
+    /// the same places left out; a layer with equal but separate geometry, or one whose geometry
+    /// changed, makes its own.
+    #[test]
+    fn layers_with_the_same_geometry_share_one_projected_copy() {
+        let read = || {
+            let mut d = Dataset::new("held", GeometryType::Point, vec![rustgis_data::Field::new("n", rustgis_data::FieldType::Integer)]);
+            d.push(Some(Geometry::Point(Coord::new(3_513_304.5, 5_404_737.6))), vec![rustgis_data::Value::Int(1)]);
+            // A place longitude/latitude can't give, counted where Web Mercator draws through it.
+            d.push(Some(Geometry::Point(Coord::new(1e15, 5_400_000.0))), vec![rustgis_data::Value::Int(2)]);
+            d.held_in = Crs::Epsg(31467);
+            d
+        };
+        let d = read();
+        let mut target = Layer::new(1, d.clone());
+        let mut joined_rows = d;
+        joined_rows.features.set_value(0, 0, rustgis_data::Value::Int(3));
+        let mut joined = Layer::new(2, joined_rows);
+        assert!(joined.dataset.features.shares_geometry(&target.dataset.features));
+
+        target.projected();
+        joined.projected();
+        assert!(std::sync::Arc::ptr_eq(&target.projected, &joined.projected));
+        assert!(std::sync::Arc::ptr_eq(&target.projected_extents, &joined.projected_extents));
+        assert_eq!(joined.unplaced(), Some(&Ok(1)));
+        // Equal geometry read again isn't the same geometry: its own copy, with the same places.
+        let mut other = Layer::new(3, read());
+        assert!(!other.dataset.features.shares_geometry(&target.dataset.features));
+        other.projected();
+        assert!(!std::sync::Arc::ptr_eq(&target.projected, &other.projected));
+        assert_eq!(other.projected_cache().get(0), target.projected_cache().get(0));
+        // A changed geometry is drawn as it is now, from a copy of its own.
+        joined.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(3_514_768.5, 5_406_965.4))));
+        joined.projected();
+        assert!(!std::sync::Arc::ptr_eq(&target.projected, &joined.projected));
+        assert_ne!(joined.projected_cache().get(0), target.projected_cache().get(0));
+        assert_eq!(joined.unplaced(), Some(&Ok(1)));
     }
 
     /// A worker's display-only snapshot must preserve exact positions filled later by the UI.
