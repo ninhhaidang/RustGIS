@@ -1397,7 +1397,7 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
     } else {
         Box::new(0..ds.features.len())
     };
-    let filter = str_arg(a, "where").filter(|w| !w.is_empty()).map(|w| query::parse(&w, ds)).transpose()?;
+    let filter = str_arg(a, "where").filter(|w| !w.is_empty()).map(|w| query::parse_with_diagnostics(&w, ds)).transpose()?;
     let mut expressions = Vec::new();
     if let Some(v) = a.get("expressions").filter(|v| !v.is_null()) {
         let items = v.as_array().ok_or("expressions must be an array of named expressions")?;
@@ -1410,7 +1410,9 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
                 return Err(format!("duplicate expression name '{alias}'"));
             }
             let text = item["expression"].as_str().ok_or_else(|| format!("expression '{alias}' must be a string"))?;
-            let expr = query::parse(text, ds).map_err(|error| format!("cannot parse expression '{alias}' ({error})"))?;
+            let expr = query::parse_with_diagnostics(text, ds).map_err(|error| {
+                rustgis_engine::data::error::ErrorCode::with_context(&error, format!("cannot parse expression '{alias}'"))
+            })?;
             expressions.push((alias, expr));
         }
     }

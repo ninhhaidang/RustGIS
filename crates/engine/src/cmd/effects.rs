@@ -247,7 +247,8 @@ fn heat_map(s: &Session, p: &Value, id: u32, mut heat: HeatMap) -> Result<(HeatM
         Some(Value::String(t)) if t.trim().is_empty() => heat.weight = None,
         Some(Value::String(t)) => {
             let ds = &s.map().layer(id).ok_or("no such layer")?.dataset;
-            let e = rustgis_data::query::parse_fields(t, ds).map_err(|e| format!("weight doesn't read: {e}"))?;
+            let e = rustgis_data::query::parse_fields_with_diagnostics(t, ds)
+                .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, "weight doesn't read"))?;
             // A field it reads whose name another field shares ignoring case is refused, as other
             // settings kept by a field's name are (#1955).
             for (i, f) in ds.fields.iter().enumerate() {
@@ -597,7 +598,7 @@ fn display_filters(s: &mut Session, p: &Value) -> CmdResult {
     super::at_most("filters", "a layer", list, 50)?;
     for v in list {
         let w = v.get("where").and_then(Value::as_str).map(str::trim).filter(|w| !w.is_empty()).ok_or("each filter has a where clause")?;
-        rustgis_data::query::parse(w, ds)?;
+        rustgis_data::query::parse_with_diagnostics(w, ds)?;
         let scale = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0);
         filters.push(DisplayFilter {
             name: super::within("name", "a display filter's name", v.get("name").and_then(Value::as_str).unwrap_or("Filter"), 100)?,

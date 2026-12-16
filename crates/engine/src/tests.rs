@@ -2485,7 +2485,11 @@ fn expression_syntax_codes_reach_command_results() {
     for command in ["select.byAttributes", "layer.definitionQuery", "edit.calculateField"] {
         let params = json!({"layer": "Cities", "field": "name", "where": "'unfinished", "expression": "'unfinished"});
         let error = s.run(command, &params).unwrap_err();
-        assert_eq!(error, ErrorCode::InvalidExpression.message("unterminated quote"), "{command}");
+        assert_eq!(
+            error,
+            ErrorCode::InvalidExpression.message("The expression is missing a closing quote.\n\nunterminated quote"),
+            "{command}"
+        );
         // Target resolution precedes expression parsing.
         let mut missing = params.clone();
         missing["layer"] = json!("absent expression target");
@@ -48238,4 +48242,99 @@ fn composite_array_visibility_preserves_list_and_default_targets() {
         assert!(!s.map().layer(countries).unwrap().visible);
         assert_eq!(s.active_layer, Some(countries));
     }
+}
+
+/// Clause diagnostics cross real command dispatch without changing validation order or state.
+#[test]
+fn expression_clause_codes_reach_command_results() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = world();
+    let valid = "name = 'Paris'";
+    s.run("layer.displayFilters", &json!({"layer": "Cities", "filters": [{"name": "Kept", "where": valid}]})).unwrap();
+    s.run("report.new", &json!({"layer": "Cities", "name": "Kept", "where": valid})).unwrap();
+    assert_eq!(s.project.reports[0].where_clause, valid);
+    assert_eq!(s.map().layers.iter().find(|l| l.name == "Cities").unwrap().display_filters[0].where_, valid);
+    for (command, params) in [
+        ("layer.displayFilters", json!({"layer": "Cities", "filters": [{"where": valid}, {"where": "name = 'broken"}]})),
+        ("report.new", json!({"layer": "Cities", "name": "Rejected", "where": "name = 'broken"})),
+        ("report.update", json!({"report": "Kept", "name": "Rejected", "title": "Rejected", "where": "name = 'broken"})),
+    ] {
+        let before = s.project.saved_text(None).unwrap().0;
+        let active = s.active_report;
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{command}: {error}");
+        assert!(error.contains("unterminated"), "{error}");
+        assert_eq!(s.project.saved_text(None).unwrap().0, before, "{command} changed rejected state");
+        assert_eq!(s.active_report, active);
+    }
+    s.run("report.update", &json!({"report": "Kept", "where": "name = 'London'"})).unwrap();
+    assert_eq!(s.project.reports[0].where_clause, "name = 'London'");
+    s.run("report.update", &json!({"report": "Kept", "title": "Accepted"})).unwrap();
+    assert_eq!(s.project.reports[0].where_clause, "name = 'London'");
+    s.run("report.update", &json!({"report": "Kept", "where": "  "})).unwrap();
+    assert_eq!(s.project.reports[0].where_clause, "");
+    s.run("report.new", &json!({"layer": "Cities", "name": "Blank", "where": "  "})).unwrap();
+    assert_eq!(s.project.reports[1].where_clause, "");
+    for params in [json!({"layer": "Cities"}), json!({"layer": "Cities", "filters": [{"where": "  "}]})] {
+        let before = s.project.saved_text(None).unwrap().0;
+        let error = s.run("layer.displayFilters", &params).unwrap_err();
+        assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{error}");
+        assert!(
+            error.contains(if params.get("filters").is_none() { "filters is required" } else { "each filter has a where clause" }),
+            "{error}"
+        );
+        assert_eq!(s.project.saved_text(None).unwrap().0, before);
+    }
+    s.run("layer.displayFilters", &json!({"layer": "Cities", "filters": []})).unwrap();
+    let cities = s.map().layers.iter().find(|l| l.name == "Cities").unwrap();
+    assert!(cities.display_filters.is_empty());
+    for (command, params) in [
+        ("layer.displayFilters", json!({"layer": "missing", "filters": [{"where": "name = 'broken"}]})),
+        ("report.new", json!({"layer": "missing", "where": "name = 'broken"})),
+        ("report.update", json!({"report": "missing", "where": "name = 'broken"})),
+        ("report.update", json!({"report": "Kept", "layer": "missing", "where": "name = 'broken"})),
+    ] {
+        let before = s.project.saved_text(None).unwrap().0;
+        let error = s.run(command, &params).unwrap_err();
+        assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{command}: {error}");
+        assert!(error.contains("missing"), "{command}: {error}");
+        assert_eq!(s.project.saved_text(None).unwrap().0, before);
+    }
+    // A stale report can still clear its clause without resolving its absent layer.
+    s.map_mut().layers.retain(|l| l.name != "Cities");
+    let before = s.project.saved_text(None).unwrap().0;
+    let error = s.run("report.update", &json!({"report": "Kept", "where": "name = 'broken"})).unwrap_err();
+    assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{error}");
+    assert!(error.contains("the report's layer") && error.contains("isn't in the project"), "{error}");
+    assert_eq!(s.project.saved_text(None).unwrap().0, before);
+    s.run("report.update", &json!({"report": "Kept", "where": " "})).unwrap();
+    assert_eq!(s.project.reports[0].where_clause, "");
+}
+
+/// Analysis and rule creation retain syntax causes through their public command adapters.
+#[test]
+fn expression_codes_reach_analysis_and_design() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = world();
+    for (command, params) in [
+        ("layer.aggregation", json!({"layer": "Cities", "shape": "heatmap", "weight": "name = 'broken"})),
+        ("gp.run", json!({"tool": "selectByAttributes", "params": {"input": "Cities", "where": "name = 'broken"}})),
+        ("gp.run", json!({"tool": "exportFeatures", "params": {"input": "Cities", "where": "name = 'broken"}})),
+        ("data.attributeRule", json!({"layer": "Cities", "name": "Rejected", "kind": "constraint", "expression": "name = 'broken"})),
+    ] {
+        let before = s.project.saved_text(None).unwrap().0;
+        let layers = s.map().layers.len();
+        let undo = s.undo_depth();
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::InvalidExpression), "{command}: {error}");
+        assert!(error.contains("unterminated quote"), "{error}");
+        assert_eq!(s.map().layers.len(), layers);
+        assert_eq!(s.undo_depth(), undo);
+        // Failed tools retain their normal geoprocessing history record.
+        if command != "gp.run" {
+            assert_eq!(s.project.saved_text(None).unwrap().0, before);
+        }
+    }
+    s.run("data.attributeRule", &json!({"layer": "Cities", "name": "Accepted", "kind": "constraint", "expression": "name IS NOT NULL"}))
+        .unwrap();
 }

@@ -485,7 +485,7 @@ fn sql(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class, t: &Tokens) {
     // Counted among the features the layer draws at the map's scale, as its labels are.
     let scale = app.session.map().scale();
     let count = |w: &str| -> Result<(usize, usize), String> {
-        let e = rustgis_engine::data::query::parse(w, &l.dataset)?;
+        let e = rustgis_engine::data::query::parse_with_diagnostics(w, &l.dataset)?;
         let rows = l.drawn_rows(scale);
         let of = rows.iter().filter(|r| **r).count();
         let n = rows.iter().enumerate().filter(|(i, r)| **r && rustgis_engine::data::query::eval(&e, &l.dataset, *i)).count();
@@ -3067,8 +3067,11 @@ mod tests {
         h.run();
         h.get_by_label("+ New expression").click();
         h.run();
-        type_clause(&mut h, "pop_max >");
-        assert!(h.query_by_label_contains("Invalid:").is_some());
+        type_clause(&mut h, "name = 'broken");
+        assert!(h.query_by_label_contains("error.invalid-expression").is_some());
+        h.get_by_label("Check").click();
+        h.run();
+        assert!(h.query_by_label_contains("unterminated quote").is_some());
         h.get_by_label("Apply").click();
         h.run();
         assert_eq!((clause(h.state()), h.state().session.undo_depth()), (None, steps), "Apply is off");

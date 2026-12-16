@@ -11,6 +11,25 @@ fn ds() -> Dataset {
 }
 
 #[test]
+fn coded_syntax_failures_have_readable_causes_and_keep_plain_api_text() {
+    let data = ds();
+    for (input, detail, summary) in [
+        ("'open", "unterminated quote", "The expression is missing a closing quote."),
+        ("\"name", "unterminated quote", "The expression is missing a closing quote."),
+        ("", "the expression is empty", "The expression is empty."),
+        ("#", "unexpected '#'", "The expression contains an unexpected character."),
+        ("!", "unexpected '!'", "The expression contains an unexpected character."),
+        ("@", "unexpected '@'", "The expression contains an unexpected character."),
+    ] {
+        assert_eq!(parse(input, &data).unwrap_err(), detail);
+        assert_eq!(parse_fields(input, &data).unwrap_err(), detail);
+        let expected = crate::error::ErrorCode::InvalidExpression.message(format!("{summary}\n\n{detail}"));
+        assert_eq!(parse_with_diagnostics(input, &data).unwrap_err(), expected);
+        assert_eq!(parse_fields_with_diagnostics(input, &data).unwrap_err(), expected);
+    }
+}
+
+#[test]
 fn clauses() {
     let d = ds();
     assert_eq!(select("pop > 300000", &d).unwrap(), vec![0, 1]);

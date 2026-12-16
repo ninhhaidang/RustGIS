@@ -732,20 +732,20 @@ fn lex_first(s: &str, tolerant: bool, most: usize) -> Result<Lexed, String> {
 }
 
 enum ParseFailure {
-    Syntax(String),
+    Syntax { detail: String, summary: &'static str },
     Other(String),
 }
 
 impl ParseFailure {
     fn plain(self) -> String {
         match self {
-            Self::Syntax(detail) | Self::Other(detail) => detail,
+            Self::Syntax { detail, .. } | Self::Other(detail) => detail,
         }
     }
 
     fn diagnostic(self) -> String {
         match self {
-            Self::Syntax(detail) => crate::error::ErrorCode::InvalidExpression.message(detail),
+            Self::Syntax { detail, summary } => crate::error::ErrorCode::InvalidExpression.message(format!("{summary}\n\n{detail}")),
             Self::Other(detail) => detail,
         }
     }
@@ -802,7 +802,12 @@ fn lex_first_detailed(s: &str, tolerant: bool, most: usize) -> Result<Lexed, Par
                             open = Some((if q == '"' { Open::Field(q) } else { Open::Text }, start));
                             break;
                         }
-                        None => return Err(ParseFailure::Syntax("unterminated quote".into())),
+                        None => {
+                            return Err(ParseFailure::Syntax {
+                                detail: "unterminated quote".into(),
+                                summary: "The expression is missing a closing quote.",
+                            });
+                        }
                         Some(&ch) if ch == q => {
                             if cs.get(i + 1) == Some(&q) {
                                 v.push(q);
@@ -830,7 +835,10 @@ fn lex_first_detailed(s: &str, tolerant: bool, most: usize) -> Result<Lexed, Par
                         open = Some((Open::Field('!'), start));
                         break;
                     }
-                    return Err(ParseFailure::Syntax("unexpected '!'".into()));
+                    return Err(ParseFailure::Syntax {
+                        detail: "unexpected '!'".into(),
+                        summary: "The expression contains an unexpected character.",
+                    });
                 };
                 out.push(Tok::QuotedIdent(cs.get(st..st + end).map(|s| s.iter().collect()).unwrap_or_default()));
                 i = st + end + 1;
@@ -884,12 +892,20 @@ fn lex_first_detailed(s: &str, tolerant: bool, most: usize) -> Result<Lexed, Par
                 let name = word(&mut i);
                 // A sigil alone is a variable's name being typed.
                 if name.is_empty() && !(tolerant && i == cs.len()) {
-                    return Err(ParseFailure::Syntax(format!("unexpected '{c}'")));
+                    return Err(ParseFailure::Syntax {
+                        detail: format!("unexpected '{c}'"),
+                        summary: "The expression contains an unexpected character.",
+                    });
                 }
                 out.push(Tok::Var(format!("{c}{name}")));
             }
             c if c.is_alphanumeric() || c == '_' => out.push(Tok::Ident(word(&mut i))),
-            other => return Err(ParseFailure::Syntax(format!("unexpected '{other}'"))),
+            other => {
+                return Err(ParseFailure::Syntax {
+                    detail: format!("unexpected '{other}'"),
+                    summary: "The expression contains an unexpected character.",
+                });
+            }
         }
         if out.len() > before {
             spans.push(start..i);
@@ -1708,10 +1724,16 @@ pub fn parse_fields(text: &str, ds: &Dataset) -> Result<Expr, String> {
     parse_expression(text, ds, false).map_err(ParseFailure::plain)
 }
 
+/// Parse a retained expression with syntax diagnostics, without checking current areas.
+/// Uses the same acceptance rules as [`parse_fields`].
+pub fn parse_fields_with_diagnostics(text: &str, ds: &Dataset) -> Result<Expr, String> {
+    parse_expression(text, ds, false).map_err(ParseFailure::diagnostic)
+}
+
 fn parse_expression(text: &str, ds: &Dataset, validate_areas: bool) -> Result<Expr, ParseFailure> {
     let toks = lex_first_detailed(text, false, usize::MAX)?.toks;
     if toks.is_empty() {
-        return Err(ParseFailure::Syntax("the expression is empty".into()));
+        return Err(ParseFailure::Syntax { detail: "the expression is empty".into(), summary: "The expression is empty." });
     }
     let mut p = Parser { toks, pos: 0, ds, depth: 0, area_check: OnceCell::new(), validate_areas, probe: None, calls: Vec::new() };
     let e = p.or()?;

@@ -2644,7 +2644,7 @@ fn attribute_rule(s: &mut Session, p: &Json) -> CmdResult {
             l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no field")?
         }
         RuleKind::Constraint => {
-            rustgis_data::query::parse(&expression, &l.dataset)?;
+            rustgis_data::query::parse_with_diagnostics(&expression, &l.dataset)?;
             String::new()
         }
     };

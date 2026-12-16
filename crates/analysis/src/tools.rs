@@ -6557,7 +6557,7 @@ fn select_by_location_with_work_limit(inp: &dyn Inputs, p: &Json, limit: usize, 
 
 fn select_by_attributes(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
-    let hits = rustgis_data::query::select(s(p, "where"), ds)?;
+    let hits = rustgis_data::query::select_with_diagnostics(s(p, "where"), ds)?;
     let n = hits.len();
     Ok(ToolResult {
         losses: Vec::new(),
@@ -10228,7 +10228,7 @@ fn export_features(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut rs = rows(inp, p, "input", ds);
     let w = s(p, "where").trim();
     if !w.is_empty() {
-        let e = rustgis_data::query::parse(w, ds)?;
+        let e = rustgis_data::query::parse_with_diagnostics(w, ds)?;
         crate::control::begin(rs.len());
         let mut kept = Vec::new();
         for (i, &r) in rs.iter().enumerate() {

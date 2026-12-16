@@ -649,6 +649,7 @@ fn read_features_computed_areas_are_sorted_without_editing() {
 
     for (expression, reason) in [
         ("area(", "cannot parse expression 'bad'"),
+        ("name = 'broken", "unterminated quote"),
         ("missing_field", "missing_field"),
         ("1 / (2 - @row_number)", "row 1 because of a division by zero"),
         ("'not numeric' - 1", "text that isn't a number"),
@@ -659,7 +660,17 @@ fn read_features_computed_areas_are_sorted_without_editing() {
         )
         .unwrap_err();
         assert!(error.contains("bad") && error.contains(reason), "{error}");
+        assert_eq!(
+            rustgis_engine::data::error::ErrorCode::from_message(&error),
+            (expression == "name = 'broken").then_some(rustgis_engine::data::error::ErrorCode::InvalidExpression),
+            "{error}"
+        );
     }
+    let error = run_tool_call(&mut s, &call(json!({"layer": "Lakes", "where": "name = 'broken"}))).unwrap_err();
+    assert_eq!(
+        rustgis_engine::data::error::ErrorCode::from_message(&error),
+        Some(rustgis_engine::data::error::ErrorCode::InvalidExpression)
+    );
     let layer = s.map().layer(id).unwrap();
     assert_eq!((layer.dataset.fields.clone(), layer.selection.clone(), s.undo_depth()), before);
     assert!(s.notices_since(notice_mark).is_empty());

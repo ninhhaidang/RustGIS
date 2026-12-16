@@ -62,7 +62,7 @@ error_codes! {
     InvalidExpression => (
         "error.invalid-expression",
         "An expression could not be read because its syntax is invalid.",
-        "Check the expression syntax, including quotes and brackets, and check field and function names against the target data and expression guide.",
+        "Check the expression for missing quotes or brackets and unexpected characters, then try again.",
     ),
     FieldNotFound => (
         "error.field-not-found",

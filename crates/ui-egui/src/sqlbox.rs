@@ -111,7 +111,7 @@ fn editor(
     let text = d.text.trim().to_string();
     // Live syntax and field checks must not scan geometry or invalidate a retained clause.
     // Check and the command handling Apply perform the full data validation.
-    let reads = if text.is_empty() { Ok(()) } else { rustgis_engine::data::query::parse_fields(&text, ds).map(|_| ()) };
+    let reads = if text.is_empty() { Ok(()) } else { rustgis_engine::data::query::parse_fields_with_diagnostics(&text, ds).map(|_| ()) };
     let changed = text != stored.unwrap_or_default();
     let mut apply = None;
     ui.horizontal(|ui| {

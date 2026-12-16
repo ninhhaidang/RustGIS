@@ -113,7 +113,7 @@ The operating system reported that an allocation could not be satisfied.
 
 An expression could not be read because its syntax is invalid.
 
-**What to do:** Check the expression syntax, including quotes and brackets, and check field and function names against the target data and expression guide.
+**What to do:** Check the expression for missing quotes or brackets and unexpected characters, then try again.
 
 ### `error.missing-parameter` { #error.missing-parameter }
 

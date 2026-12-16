@@ -614,7 +614,7 @@ fn new_report(s: &mut Session, p: &Value) -> CmdResult {
     };
     r.groups = fields_of("groups", "a report groups by", MAX_GROUPS)?;
     if let Some(w) = ps(p, "where").map(str::trim).filter(|w| !w.is_empty()) {
-        rustgis_data::query::parse(w, ds)?;
+        rustgis_data::query::parse_with_diagnostics(w, ds)?;
         r.where_clause = w.to_string();
     }
     r.selected_only = b(p, "selectedOnly").unwrap_or(false);
@@ -714,7 +714,7 @@ fn update(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(w) = ps(p, "where") {
         let w = w.trim();
         if !w.is_empty() {
-            rustgis_data::query::parse(w, &l.ok_or("the report's layer isn't in the project")?.dataset)?;
+            rustgis_data::query::parse_with_diagnostics(w, &l.ok_or("the report's layer isn't in the project")?.dataset)?;
         }
         r.where_clause = w.to_string();
     }
