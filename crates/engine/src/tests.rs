@@ -20274,8 +20274,11 @@ fn minimal_f32_tiff(w: u32, h: u32, pixels: &[f32]) -> Vec<u8> {
     out
 }
 
+/// Adds a 4 × 4 single-tile GeoPackage raster table (`tiles` when `coverage` is `None`, or
+/// `2d-gridded-coverage` with `(datatype, scale, offset, data_null)`) to `conn`.
 #[cfg(not(target_arch = "wasm32"))]
-fn add_relevo_coverage_table(conn: &rusqlite::Connection) {
+fn add_gpkg_raster_table(conn: &rusqlite::Connection, table: &str, coverage: Option<(&str, f64, f64, Option<f64>)>, tile_blob: &[u8]) {
+    let data_type = if coverage.is_some() { "2d-gridded-coverage" } else { "tiles" };
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS gpkg_spatial_ref_sys (
             srs_name TEXT NOT NULL,
@@ -20317,37 +20320,60 @@ fn add_relevo_coverage_table(conn: &rusqlite::Connection) {
             pixel_x_size DOUBLE NOT NULL,
             pixel_y_size DOUBLE NOT NULL,
             PRIMARY KEY (table_name, zoom_level)
-         );
-         CREATE TABLE IF NOT EXISTS gpkg_2d_gridded_coverage_ancillary (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tile_matrix_set_name TEXT NOT NULL UNIQUE,
-            datatype TEXT NOT NULL DEFAULT 'float',
-            scale REAL NOT NULL DEFAULT 1.0,
-            offset REAL NOT NULL DEFAULT 0.0,
-            precision REAL DEFAULT 1.0,
-            data_null REAL,
-            grid_cell_encoding TEXT DEFAULT 'grid-value-is-center'
-         );
-         INSERT INTO gpkg_contents (table_name, data_type, identifier, min_x, min_y, max_x, max_y, srs_id)
-            VALUES ('relevo', '2d-gridded-coverage', 'relevo', 0.0, 0.0, 40.0, 40.0, 3857);
-         INSERT INTO gpkg_tile_matrix_set VALUES ('relevo', 3857, 0.0, 0.0, 40.0, 40.0);
-         INSERT INTO gpkg_tile_matrix VALUES ('relevo', 0, 1, 1, 4, 4, 10.0, 10.0);
-         INSERT INTO gpkg_2d_gridded_coverage_ancillary (tile_matrix_set_name, datatype, scale, offset, precision, data_null, grid_cell_encoding)
-            VALUES ('relevo', 'float', 1.0, 0.0, 1.0, -9999.0, 'grid-value-is-center');
-         CREATE TABLE relevo (
+         );",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gpkg_contents (table_name, data_type, identifier, min_x, min_y, max_x, max_y, srs_id)
+         VALUES (?1, ?2, ?1, 0.0, 0.0, 40.0, 40.0, 3857)",
+        rusqlite::params![table, data_type],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO gpkg_tile_matrix_set VALUES (?1, 3857, 0.0, 0.0, 40.0, 40.0)", [table]).unwrap();
+    conn.execute("INSERT INTO gpkg_tile_matrix VALUES (?1, 0, 1, 1, 4, 4, 10.0, 10.0)", [table]).unwrap();
+    if let Some((datatype, scale, offset, data_null)) = coverage {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS gpkg_2d_gridded_coverage_ancillary (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tile_matrix_set_name TEXT NOT NULL UNIQUE,
+                datatype TEXT NOT NULL DEFAULT 'float',
+                scale REAL NOT NULL DEFAULT 1.0,
+                offset REAL NOT NULL DEFAULT 0.0,
+                precision REAL DEFAULT 1.0,
+                data_null REAL,
+                grid_cell_encoding TEXT DEFAULT 'grid-value-is-center'
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO gpkg_2d_gridded_coverage_ancillary
+                (tile_matrix_set_name, datatype, scale, offset, precision, data_null, grid_cell_encoding)
+             VALUES (?1, ?2, ?3, ?4, 1.0, ?5, 'grid-value-is-center')",
+            rusqlite::params![table, datatype, scale, offset, data_null],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(&format!(
+        "CREATE TABLE \"{table}\" (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             zoom_level INTEGER NOT NULL,
             tile_column INTEGER NOT NULL,
             tile_row INTEGER NOT NULL,
             tile_data BLOB NOT NULL
-         );",
-    )
+         );"
+    ))
     .unwrap();
+    conn.execute(&format!("INSERT INTO \"{table}\" (zoom_level, tile_column, tile_row, tile_data) VALUES (0, 0, 0, ?1)"), [tile_blob])
+        .unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn add_relevo_coverage_table(conn: &rusqlite::Connection) {
     let mut pixels = vec![250.5f32; 16];
     pixels[0] = 512.25;
     pixels[1] = -9999.0;
     let blob = minimal_f32_tiff(4, 4, &pixels);
-    conn.execute("INSERT INTO relevo (zoom_level, tile_column, tile_row, tile_data) VALUES (0, 0, 0, ?1)", [blob]).unwrap();
+    add_gpkg_raster_table(conn, "relevo", Some(("float", 1.0, 0.0, Some(-9999.0))), &blob);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -20492,6 +20518,222 @@ fn geopackage_raster_fixture_reopens() {
     rl.reload().unwrap();
     let r = rl.data.as_ref().unwrap();
     assert_eq!((r.width, r.height, r.value(0, 0, 0), r.value(0, 1, 0)), (4, 4, Some(512.25), None));
+}
+
+/// Adds a 4 × 4 uint16 2D gridded coverage table (`r_scaled`, scale 0.5, offset 100) to `conn`.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_scaled_uint16_coverage_table(conn: &rusqlite::Connection) {
+    let pixels: Vec<u16> = (0u16..16).collect();
+    let img = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_raw(4, 4, pixels).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageLuma16(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    add_gpkg_raster_table(conn, "r_scaled", Some(("integer", 0.5, 100.0, None)), png.get_ref());
+}
+
+/// Adds a 4 × 4 RGBA PNG tile pyramid (`tiles`) table to `conn`.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_tiles_pyramid_table(conn: &rusqlite::Connection, table: &str) {
+    let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 80, 160, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    add_gpkg_raster_table(conn, table, None, png.get_ref());
+}
+
+/// A GeoPackage's `"scaled"` notice is decided after reading its tables (#4582): when it gives a
+/// `2d-gridded-coverage` layer, `"scaled": false` says a coverage's scale and offset are always
+/// applied and `"scaled": true` says nothing; when it gives a `tiles` image pyramid (no scale or
+/// offset), `"scaled"` says nothing; when it gives only feature layers, `"scaled"` says the data
+/// has no raster bands. Both `layer.addData` and `layer.addDataBytes` agree.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geopackage_scaled_notice_depends_on_raster_or_vector_layers() {
+    use crate::cmd::layer::{SCALED_GPKG, SCALED_NO_BANDS};
+    use base64::Engine;
+
+    let guard = scaled_dir("gpkg-scaled");
+    let dir = guard.0.clone();
+
+    let raster_gpkg = dir.join("r_scaled.gpkg");
+    {
+        let conn = rusqlite::Connection::open(&raster_gpkg).unwrap();
+        add_scaled_uint16_coverage_table(&conn);
+    }
+    let tiles_gpkg = dir.join("imagery.gpkg");
+    {
+        let conn = rusqlite::Connection::open(&tiles_gpkg).unwrap();
+        add_tiles_pyramid_table(&conn, "imagery");
+    }
+    let vector_gpkg = dir.join("cities.gpkg");
+    let mut writer = world();
+    writer.run("share.exportLayer", &json!({"layer": "Cities", "path": vector_gpkg, "tableName": "cities"})).unwrap();
+
+    let mixed_gpkg = dir.join("mixed.gpkg");
+    writer.run("share.exportLayer", &json!({"layer": "Cities", "path": mixed_gpkg, "tableName": "cities"})).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&mixed_gpkg).unwrap();
+        add_scaled_uint16_coverage_table(&conn);
+    }
+    let tiles_and_vector_gpkg = dir.join("tiles_vector.gpkg");
+    writer.run("share.exportLayer", &json!({"layer": "Cities", "path": tiles_and_vector_gpkg, "tableName": "cities"})).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&tiles_and_vector_gpkg).unwrap();
+        add_tiles_pyramid_table(&conn, "imagery");
+    }
+    let tiles_and_coverage_gpkg = dir.join("tiles_coverage.gpkg");
+    {
+        let conn = rusqlite::Connection::open(&tiles_and_coverage_gpkg).unwrap();
+        add_tiles_pyramid_table(&conn, "imagery");
+        add_scaled_uint16_coverage_table(&conn);
+    }
+
+    let scaled_notices = |s: &Session, mark| -> Vec<crate::Notice> {
+        s.notices_since(mark).iter().filter(|n| n.text.contains("scaled was ignored")).cloned().collect()
+    };
+
+    // 1. Raster-only GeoPackage via layer.addData.
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let out = s.run("layer.addData", &json!({"path": raster_gpkg, "scaled": false, "qgisStyle": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_GPKG && said[0].loss().is_none() && said[0].localized.is_some(), "{said:?}");
+    let id = out["layer"].as_u64().unwrap() as u32;
+    let r = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    assert_eq!((r.value(0, 0, 0), r.value(0, 1, 0), r.value(0, 2, 0)), (Some(100.0), Some(100.5), Some(101.0)));
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": raster_gpkg, "scaled": true, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": raster_gpkg, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": raster_gpkg, "layer": "r_scaled", "scaled": false, "qgisStyle": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_GPKG && said[0].loss().is_none() && said[0].localized.is_some(), "{said:?}");
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": raster_gpkg, "layer": "r_scaled", "scaled": true, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    // 2. Vector-only GeoPackage via layer.addData.
+    for val in [false, true] {
+        let mark = s.notice_mark();
+        s.run("layer.addData", &json!({"path": vector_gpkg, "scaled": val, "qgisStyle": false})).unwrap();
+        let said = scaled_notices(&s, mark);
+        assert!(said.len() == 1 && said[0].text == SCALED_NO_BANDS && said[0].loss().is_none() && said[0].localized.is_some(), "{said:?}");
+    }
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": vector_gpkg, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    // 3. Mixed GeoPackage: whole file and single-table picks.
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": mixed_gpkg, "scaled": false, "qgisStyle": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_GPKG, "{said:?}");
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": mixed_gpkg, "scaled": true, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    for val in [false, true] {
+        let mark = s.notice_mark();
+        s.run("layer.addData", &json!({"path": mixed_gpkg, "layer": "cities", "scaled": val, "qgisStyle": false})).unwrap();
+        let said = scaled_notices(&s, mark);
+        assert!(said.len() == 1 && said[0].text == SCALED_NO_BANDS, "{said:?}");
+    }
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": mixed_gpkg, "layer": "r_scaled", "scaled": false, "qgisStyle": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_GPKG, "{said:?}");
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": mixed_gpkg, "layer": "r_scaled", "scaled": true, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    // 4. Twin route: layer.addDataBytes (same path as uploads and URL downloads).
+    let raster_b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&raster_gpkg).unwrap());
+    let vector_b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&vector_gpkg).unwrap());
+
+    let mark = s.notice_mark();
+    s.run("layer.addDataBytes", &json!({"fileName": "r_scaled.gpkg", "data": raster_b64, "scaled": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_GPKG && said[0].loss().is_none() && said[0].localized.is_some(), "{said:?}");
+
+    let mark = s.notice_mark();
+    s.run("layer.addDataBytes", &json!({"fileName": "r_scaled.gpkg", "data": raster_b64, "scaled": true})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let mark = s.notice_mark();
+    s.run("layer.addDataBytes", &json!({"fileName": "r_scaled.gpkg", "data": raster_b64, "layer": "r_scaled", "scaled": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_GPKG, "{said:?}");
+
+    let mark = s.notice_mark();
+    s.run("layer.addDataBytes", &json!({"fileName": "r_scaled.gpkg", "data": raster_b64, "layer": "r_scaled", "scaled": true})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    for val in [false, true] {
+        let mark = s.notice_mark();
+        s.run("layer.addDataBytes", &json!({"fileName": "cities.gpkg", "data": vector_b64, "scaled": val})).unwrap();
+        let said = scaled_notices(&s, mark);
+        assert!(said.len() == 1 && said[0].text == SCALED_NO_BANDS, "{said:?}");
+    }
+
+    // 5. Image tile pyramid (`tiles`): has no scale or offset, so `"scaled"` gives no notice.
+    let mark = s.notice_mark();
+    let out = s.run("layer.addData", &json!({"path": tiles_gpkg, "scaled": false, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+    let id = out["layer"].as_u64().unwrap() as u32;
+    let r = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    assert_eq!((r.band_count(), r.value(0, 0, 0), r.value(1, 0, 0)), (4, Some(20.0), Some(80.0)));
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tiles_gpkg, "scaled": true, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tiles_gpkg, "layer": "imagery", "scaled": false, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let tiles_b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&tiles_gpkg).unwrap());
+    let mark = s.notice_mark();
+    s.run("layer.addDataBytes", &json!({"fileName": "imagery.gpkg", "data": tiles_b64, "scaled": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let mark = s.notice_mark();
+    s.run("layer.addDataBytes", &json!({"fileName": "imagery.gpkg", "data": tiles_b64, "layer": "imagery", "scaled": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    // 6. Mixed tile pyramid + vector or coverage: notice follows the raster table kind(s) added.
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tiles_and_vector_gpkg, "scaled": false, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tiles_and_vector_gpkg, "layer": "cities", "scaled": false, "qgisStyle": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_NO_BANDS, "{said:?}");
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tiles_and_vector_gpkg, "layer": "imagery", "scaled": false, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tiles_and_coverage_gpkg, "scaled": false, "qgisStyle": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_GPKG, "{said:?}");
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tiles_and_coverage_gpkg, "layer": "imagery", "scaled": false, "qgisStyle": false})).unwrap();
+    assert!(scaled_notices(&s, mark).is_empty());
+
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tiles_and_coverage_gpkg, "layer": "r_scaled", "scaled": false, "qgisStyle": false})).unwrap();
+    let said = scaled_notices(&s, mark);
+    assert!(said.len() == 1 && said[0].text == SCALED_GPKG, "{said:?}");
 }
 
 fn area_review_fixture() -> (Session, u32) {

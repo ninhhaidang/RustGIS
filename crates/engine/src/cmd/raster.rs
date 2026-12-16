@@ -2272,10 +2272,12 @@ pub(crate) fn add_named_bytes_read(
         }
         return add_grads_pack(s, p, &name, bytes, zoom, drawn);
     }
-    // `"scaled"` is for a raster's bands: said ignored for anything else.
+    // `"scaled"` is for a raster's bands: said ignored for anything else. A GeoPackage's feature
+    // and raster tables aren't known by name, so `add_source_read` decides after the read.
     let photo = !scan && rustgis_data::photo::is_photo_name(&name);
     let member = super::layer::zip_member_layer(p, &name).is_some();
-    if photo || !(raster::is_jpeg2000_name(&name) || raster::is_raster_name(&name) || member) {
+    let gpkg = raster::is_gpkg_name(&name);
+    if photo || !(raster::is_jpeg2000_name(&name) || raster::is_raster_name(&name) || member || gpkg) {
         super::layer::scaled_ignored(s, p, super::layer::scaled_ignored_because(&name));
     }
     if photo {
