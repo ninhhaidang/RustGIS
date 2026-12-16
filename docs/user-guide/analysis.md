@@ -2516,6 +2516,18 @@ commands described here aren't on the tab or part of the extension, and run whet
   file. A raster opened from an overview is warped at that reduced resolution, and the result says
   so. Class names are kept with `nearest`; under `bilinear` or `cubic` they are removed with a
   notice naming the affected bands, because the values can be mixed. Palette images use `nearest`.
+  In the pane the control points are a table: **Add Point** adds a row (its box switches the point
+  in use or out, a point out is left out of every fit), and each row is the column and row in the
+  raster and the longitude and latitude, in WGS 84 whatever the map uses, where it belongs. A point
+  is `[column, row, x, y]` or `[column, row, x, y, on]`, with `on` `true`, `false`, `1` or `0`
+  (another value is refused), and more than 1000 points are refused, with or without `transform`. The
+  **Transformation** list picks the fit (*Shift and scale only*, the default, places the layer itself;
+  any other warps it into a new layer "<layer> georeferenced" and keeps the source, so each Apply
+  starts from the points' own pixels). **Check Fit** shows the RMSE and each point's residual and
+  leave-one-out error for the chosen transformation, and **Compare All** the RMSE and leave-one-out
+  error of every transformation, the recommended one starred, with why one can't be fitted under the
+  table. A warp, Check Fit and Compare All run on a thread of their own with progress and Cancel; a
+  request with `path`, shift and scale, and the browser run where the command runs.
 - **Control Point Fit** (`raster.gcpFit`) fits a similarity, affine, projective, second- or
   third-order polynomial, or thin plate spline transform to control points and reports how well
   it holds: each point's residual in pixels and map units, the RMSE, and each point's error when

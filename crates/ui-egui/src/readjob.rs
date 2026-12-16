@@ -154,6 +154,7 @@ enum Completion {
     ShapeConversion(Option<u64>),
     WorkflowSimilar(u64),
     WorkflowSight(u64),
+    WorkflowGeoref(u64),
     ImageGrid(u64),
     InfoChart(u64),
 }
@@ -167,6 +168,7 @@ impl Completion {
             Self::ShapeConversion(request) => crate::shapeconvert::landed(app, request, result),
             Self::WorkflowSimilar(request) => crate::analysispane::similar_ran(app, request, result),
             Self::WorkflowSight(request) => crate::analysispane::sight_ran(app, request, result),
+            Self::WorkflowGeoref(request) => crate::analysispane::georef_ran(app, request, result),
             Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
             Self::ImageGrid(request) => crate::annotation::landed(app, request, result),
         }
@@ -227,6 +229,11 @@ pub(crate) fn run_workflow_similar(app: &mut RustGisApp, p: Value, request: u64)
 /// Gives a line of sight to the pane request that asked for it.
 pub(crate) fn run_workflow_sight(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
     run_presented(app, "analysis.lineOfSight", p, Some(Completion::WorkflowSight(request)), None, None)
+}
+
+/// Gives a fit or a warp to the Georeference pane attempt that asked for it, through every outcome.
+pub(crate) fn run_workflow_georef(app: &mut RustGisApp, command: &'static str, p: Value, request: u64) -> Result<Value, String> {
+    run_presented(app, command, p, Some(Completion::WorkflowGeoref(request)), None, None)
 }
 
 pub(crate) fn run_info_chart(app: &mut RustGisApp, p: Value, request: Option<u64>) -> Result<Value, String> {
@@ -312,6 +319,7 @@ fn run_presented(
                 | "layer.sizeBy"
                 | "analysis.lineOfSight"
                 | "style.importQgis"
+                | "raster.georeference"
         )
         || (matches!(command, "edit.convertField" | "edit.addField") && p.get("table").is_none_or(Value::is_null)))
     .then(|| app.session.layer_id(&p).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))

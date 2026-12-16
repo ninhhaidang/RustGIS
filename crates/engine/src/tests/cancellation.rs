@@ -385,6 +385,18 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     }
     // Original TIFF headers share the read queue and both cancellation sweeps.
     read(&s, "raster.imageGrid", &json!({"layer": dem}));
+    // Check Fit and Compare All of the Georeference pane are made ahead on a thread, a Cancel stopping them.
+    read(
+        &s,
+        "raster.gcpFit",
+        &json!({"compare": true, "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]}),
+    );
+    // A warp of a raster through its control points is made ahead on a thread, a Cancel reaching its rows.
+    read(
+        &s,
+        "raster.georeference",
+        &json!({"layer": dem, "transform": "affine", "name": "warped", "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]}),
+    );
     {
         let mut point = Session::new(s.project.clone());
         let id = point.map().layers.iter().find(|l| l.name == dem).unwrap().id;

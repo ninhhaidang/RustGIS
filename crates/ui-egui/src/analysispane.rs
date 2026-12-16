@@ -36,6 +36,10 @@ pub struct Workflow {
     pub slope_percent: bool,
     pub chain: Vec<String>,
     pub format: String,
+    /// The Georeference pane's transformation, one of [`GEOREF_CHOICES`]' labels (empty: the default).
+    pub transform: String,
+    /// The Georeference control points: whether each is used, and its column, row, x and y as typed.
+    pub georef: Vec<(bool, [String; 4])>,
     pub pick: Option<Pick>,
     pub result: Option<Value>,
     pub error: Option<String>,
@@ -47,6 +51,10 @@ pub struct Workflow {
     /// The Line Of Sight section's latest run: only its answer may be shown there.
     #[cfg(not(target_arch = "wasm32"))]
     sight_request: u64,
+    /// The Georeference section's latest attempt (Check Fit, Compare All or Apply, a refused one too):
+    /// only its answer may be shown there.
+    #[cfg(not(target_arch = "wasm32"))]
+    georef_request: u64,
     pub script: String,
     /// Focus the editor when the Script pane next draws, after Command Search closes.
     pub(crate) script_focus_requested: bool,
@@ -326,6 +334,137 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(2.0);
 }
 
+/// The Georeference pane's transformations: the label shown and what it stands for ("shift" is no
+/// `transform`, "" is the one `raster.gcpFit` picks itself). Each label is written again in [`georef_label`]
+/// (a literal each, for the catalogue search): a test fails when the two differ.
+const GEOREF_CHOICES: [(&str, &str); 8] = [
+    ("Automatic", ""),
+    ("Shift and scale only", "shift"),
+    ("Similarity", "similarity"),
+    ("Affine", "affine"),
+    ("Projective", "projective"),
+    ("Polynomial 2", "polynomial2"),
+    ("Polynomial 3", "polynomial3"),
+    ("Thin Plate Spline", "spline"),
+];
+
+/// A choice's label in the interface's language (each one a literal, for the catalogue search).
+fn georef_label(label: &str) -> String {
+    match label {
+        "Automatic" => tl!("Automatic"),
+        "Shift and scale only" => tl!("Shift and scale only"),
+        "Similarity" => tl!("Similarity"),
+        "Affine" => tl!("Affine"),
+        "Projective" => tl!("Projective"),
+        "Polynomial 2" => tl!("Polynomial 2"),
+        "Polynomial 3" => tl!("Polynomial 3"),
+        "Thin Plate Spline" => tl!("Thin Plate Spline"),
+        other => other,
+    }
+    .to_string()
+}
+
+/// The choice the pane starts with: the one that sends no `transform`.
+const GEOREF_DEFAULT: &str = "Shift and scale only";
+
+/// The control points of the Georeference table as the engine takes them, `[column, row, x, y, on]`,
+/// or the point (from 1) and the field (0 to 3) of the first cell that isn't a finite number, so a
+/// typo is reported, not skipped.
+fn georef_points(rows: &[(bool, [String; 4])]) -> Result<Vec<Value>, (usize, usize)> {
+    rows.iter()
+        .enumerate()
+        .map(|(i, (on, cells))| {
+            let mut v = [0.0; 4];
+            for (k, cell) in cells.iter().enumerate() {
+                v[k] = cell.trim().parse::<f64>().ok().filter(|x| x.is_finite()).ok_or((i + 1, k))?;
+            }
+            Ok(json!([v[0], v[1], v[2], v[3], on]))
+        })
+        .collect()
+}
+
+/// The table of control points: a row each, its cells typed, a box to leave a point out and a button
+/// to take it away.
+fn georef_table(ui: &mut Ui, rows: &mut Vec<(bool, [String; 4])>) {
+    let heads = [tl!("Column"), tl!("Row"), tl!("Lon"), tl!("Lat")];
+    let mut remove = None;
+    if rows.is_empty() {
+        ui.label(egui::RichText::new(tl!("No control points yet.")).small().weak());
+    } else {
+        // Only the rows in view are laid out: the engine takes up to 1000 points, and a frame that laid out
+        // all their widgets (a box, four cells and a button each) would cost over 20 times a table of none.
+        let height = ui.spacing().interact_size.y;
+        let widths = [38.0, 38.0, 62.0, 62.0];
+        let mut table = egui_extras::TableBuilder::new(ui)
+            .id_salt("wf_gcps")
+            .striped(true)
+            .vscroll(true)
+            .max_scroll_height(200.0)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(egui_extras::Column::exact(44.0));
+        for w in widths {
+            table = table.column(egui_extras::Column::exact(w));
+        }
+        // The heading of each coordinate is the name of the cells under it, for a screen reader.
+        let mut head_ids = Vec::new();
+        table
+            .column(egui_extras::Column::exact(24.0))
+            .header(height, |mut header| {
+                header.col(|_| {});
+                for h in &heads {
+                    header.col(|ui| head_ids.push(ui.label(egui::RichText::new(h.to_string()).small().weak()).id));
+                }
+            })
+            .body(|body| {
+                body.rows(height, rows.len(), |mut row| {
+                    let i = row.index();
+                    let Some((on, cells)) = rows.get_mut(i) else { return };
+                    row.col(|ui| {
+                        // The point's number is beside its box, as the errors name it ("Point 3: ...").
+                        let n = (i + 1).to_string();
+                        let used = ui.checkbox(on, &n);
+                        let name = crate::i18n::fmt("Use point {n}", &[("n", &n)]);
+                        used.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name.clone()));
+                        used.on_hover_text(name);
+                    });
+                    // The column and row are whole numbers, narrow; the coordinates take the room.
+                    for (cell, head) in cells.iter_mut().zip(&head_ids) {
+                        row.col(|ui| {
+                            let edit = ui.add_sized([ui.available_width(), height], egui::TextEdit::singleline(cell));
+                            edit.labelled_by(*head);
+                        });
+                    }
+                    row.col(|ui| {
+                        let button = ui.small_button("×");
+                        let name = crate::i18n::fmt("Remove point {n}", &[("n", &(i + 1).to_string())]);
+                        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+                        if button.on_hover_text(name).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            });
+    }
+    if let Some(i) = remove {
+        rows.remove(i);
+    }
+    if ui.button(tl!("Add Point")).clicked() {
+        rows.push((true, Default::default()));
+    }
+}
+
+/// The `transform` a choice sends for `points` control points: none for shift and scale, and for
+/// Automatic what `raster.gcpFit` picks (similarity under 3 points, else affine; keep it equal to
+/// `gcp_fit` in `crates/engine/src/cmd/imagery.rs`, which the pane test checks at 2 and 10 points).
+fn georef_transform(choice: &str, points: usize) -> Option<&str> {
+    match choice {
+        "shift" => None,
+        "" if points < 3 => Some("similarity"),
+        "" => Some("affine"),
+        id => Some(id),
+    }
+}
+
 fn combo(ui: &mut Ui, id: &str, name: &str, value: &mut String, options: &[String]) {
     egui::ComboBox::from_id_salt(id)
         .selected_text(crate::i18n::shaped(value))
@@ -444,6 +583,33 @@ fn run_now(app: &mut RustGisApp, id: &str, p: Value) {
 #[cfg(not(target_arch = "wasm32"))]
 fn model_ran(app: &mut RustGisApp, landed: crate::Landed) {
     landed_in(app, "models", landed);
+}
+
+/// Starts what a button of the Georeference pane asks (Check Fit and Compare All: `raster.gcpFit`; Apply:
+/// `raster.georeference`): the fit and the warp grow with the points and the raster, so on the desktop they are
+/// made on a thread of its own, with Cancel, and shown as they land ([`georef_ran`]); the browser makes them here.
+fn start_georef(app: &mut RustGisApp, command: &'static str, p: Value) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (app.workflow.result, app.workflow.error) = (None, None);
+        // A request refused before it starts never lands: its error is shown here.
+        if let Err(e) = crate::readjob::run_workflow_georef(app, command, p, app.workflow.georef_request) {
+            app.workflow.error = Some(e);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    run(app, command, p);
+}
+
+/// A fit or a warp from the Georeference pane numbered `request` landed, or never ran: shown in its
+/// section while that is open, unless the pane has had a newer attempt since (a refused one too).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn georef_ran(app: &mut RustGisApp, request: u64, landed: crate::Landed) {
+    if app.workflow.georef_request == request {
+        landed_in(app, "georeference", landed);
+    } else {
+        app.map.invalidate();
+    }
 }
 
 /// Shows how the Line Of Sight run numbered `request` went as its read lands, unless the section
@@ -1283,7 +1449,8 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             heading(ui, "Convert a layer to another format");
             combo(ui, "wf_x", "Layer", &mut app.workflow.layer, &features);
             let formats: Vec<String> = ["kml", "gpx", "wkt", "geojson", "csv"].iter().map(|s| s.to_string()).collect();
-            if app.workflow.format.is_empty() {
+            // Another section's choice (a method, a transformation) isn't a format.
+            if !formats.contains(&app.workflow.format) {
                 app.workflow.format = "kml".into();
             }
             combo(ui, "wf_xf", "Format", &mut app.workflow.format, &formats);
@@ -1381,41 +1548,77 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             heading(ui, "Place a raster on the map");
             combo(ui, "wf_g", "Layer", &mut app.workflow.layer, &rasters);
             ui.label(
-                egui::RichText::new(tl!("Stretch it over the map view, or give control points (one per line: column row lon lat)."))
-                    .small()
-                    .weak(),
+                egui::RichText::new(tl!(
+                    "Stretch it over the map view, or give control points: the column and row in the raster, and the longitude and latitude (WGS 84, whatever the map uses) where it belongs."
+                ))
+                .small()
+                .weak(),
             );
             // In the map's own system on a flat map, so the raster fills the view as drawn.
             if ui.button(tl!("Fit To Map View")).clicked() {
                 run(app, "raster.georeference", json!({"layer": app.workflow.layer, "extent": "view"}));
             }
-            ui.add(
-                egui::TextEdit::multiline(&mut app.workflow.text)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("0 0 23.70 38.00\n512 512 23.80 37.90"),
-            );
-            if ui.button(tl!("Apply Control Points")).clicked() {
-                // Every non-blank line must be four numbers; a typo is reported, not skipped.
-                let mut pts: Vec<Vec<f64>> = Vec::new();
-                let mut bad = None;
-                for (i, l) in app.workflow.text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-                    let v: Vec<f64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-                    if v.len() == 4 && l.split_whitespace().count() == 4 {
-                        pts.push(v);
-                    } else {
-                        bad = Some(i + 1);
-                        break;
-                    }
-                }
-                match bad {
-                    Some(line) => {
-                        app.workflow.error =
-                            Some(crate::i18n::fmt("Line {n} isn't four numbers (column row lon lat)", &[("n", &line.to_string())]));
-                    }
-                    None => run(app, "raster.georeference", json!({"layer": app.workflow.layer, "points": pts})),
-                }
+            georef_table(ui, &mut app.workflow.georef);
+            let choices: Vec<String> = GEOREF_CHOICES.iter().map(|(label, _)| label.to_string()).collect();
+            if !choices.contains(&app.workflow.transform) {
+                // Today's behaviour until another is chosen: Apply keeps the pixels and only places the raster.
+                app.workflow.transform = GEOREF_DEFAULT.into();
             }
+            egui::ComboBox::from_id_salt("wf_gt")
+                .selected_text(crate::i18n::shaped(&georef_label(&app.workflow.transform)))
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for o in &choices {
+                        ui.selectable_value(&mut app.workflow.transform, o.clone(), crate::i18n::shaped(&georef_label(o)));
+                    }
+                })
+                .response
+                .on_hover_text(tl!("Transformation"));
+            let choice = GEOREF_CHOICES.iter().find(|(label, _)| *label == app.workflow.transform).map_or("", |(_, id)| *id);
+            ui.horizontal_wrapped(|ui| {
+                let applies = ui.button(tl!("Apply Control Points")).clicked();
+                // Shift and scale fits nothing, so there is no error to check.
+                let check = ui.add_enabled(choice != "shift", egui::Button::new(tl!("Check Fit"))).clicked();
+                let compare = ui.button(tl!("Compare All")).clicked();
+                if !(applies || check || compare) {
+                    return;
+                }
+                // Every attempt is numbered, a refused one too: an older fit still being made doesn't land over it.
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    app.workflow.georef_request = app.workflow.georef_request.wrapping_add(1);
+                }
+                match georef_points(&app.workflow.georef) {
+                    Err((point, field)) => {
+                        // Refused as a start is: the answer before this attempt is not kept under its error.
+                        app.workflow.result = None;
+                        let field = [tl!("Column"), tl!("Row"), tl!("Lon"), tl!("Lat")][field].to_string();
+                        app.workflow.error =
+                            Some(crate::i18n::fmt("Point {n}: {field} isn't a number", &[("n", &point.to_string()), ("field", &field)]));
+                    }
+                    Ok(pts) => {
+                        // Automatic picks by the points in use, as `raster.gcpFit` does.
+                        let transform = georef_transform(choice, app.workflow.georef.iter().filter(|r| r.0).count());
+                        if compare || check {
+                            let p = if compare {
+                                json!({"points": pts, "compare": true})
+                            } else {
+                                json!({"points": pts, "transform": transform})
+                            };
+                            start_georef(app, "raster.gcpFit", p);
+                        } else if let Some(t) = transform {
+                            // A new layer, the source kept: the points are in the source's pixels, so each
+                            // Apply must start from it, not from an earlier warp.
+                            // Data, not text of the interface: named as the engine names what it adds ("… projected").
+                            let name = format!("{} georeferenced", app.workflow.layer);
+                            let p = json!({"layer": app.workflow.layer, "points": pts, "transform": t, "name": name});
+                            start_georef(app, "raster.georeference", p);
+                        } else {
+                            run(app, "raster.georeference", json!({"layer": app.workflow.layer, "points": pts}));
+                        }
+                    }
+                }
+            });
         }
         "change" => {
             heading(ui, "Compare two rasters");
@@ -2332,9 +2535,125 @@ fn result_view(ui: &mut Ui, r: &Value, t: &Tokens) {
         }
         return;
     }
+    if r["residuals"].is_array() || r["transforms"].is_array() {
+        fit_view(ui, r);
+        return;
+    }
     let text = serde_json::to_string_pretty(r).unwrap_or_default();
     let short: String = text.chars().take(3000).collect();
     ui.label(egui::RichText::new(short).monospace().small());
+}
+
+/// What `raster.gcpFit` answered: one transform's RMSE and each point's residual, or a row per
+/// transform with the recommended one marked.
+fn fit_view(ui: &mut Ui, r: &Value) {
+    // Three significant digits: a residual in degrees is far below 0.01; a smaller one (an exact fit's) in
+    // powers of ten, not a row of zeros.
+    let n = |v: &Value| {
+        v.as_f64().map_or(String::new(), |x| {
+            if x != 0.0 && x.abs() < 1e-4 {
+                return format!("{x:.1e}");
+            }
+            let decimals = if x == 0.0 { 0 } else { (2 - x.abs().log10().floor() as i32).clamp(0, 12) as usize };
+            format!("{x:.decimals$}")
+        })
+    };
+    let small = |s: String| egui::RichText::new(s).small();
+    let pair = |v: &Value| crate::i18n::fmt("{px} px / {map}", &[("px", &n(&v["pixels"])), ("map", &n(&v["map"]))]);
+    let cell = |ui: &mut Ui, v: &Value| drop(ui.label(small(pair(v))));
+    // The comparison is narrow: pixels, and the map's units on hover.
+    let px_cell = |ui: &mut Ui, v: &Value| {
+        ui.label(small(crate::i18n::fmt("{px} px", &[("px", &n(&v["pixels"]))])))
+            .on_hover_text(crate::i18n::fmt("{map} in map units", &[("map", &n(&v["map"]))]));
+    };
+    if let Some(rows) = r["transforms"].as_array() {
+        egui::Grid::new("wf_fit_all").striped(true).spacing(vec2(8.0, 2.0)).show(ui, |ui| {
+            for h in [tl!("Transformation"), tl!("RMSE"), tl!("Left out")] {
+                ui.label(small(h.to_string()).strong());
+            }
+            ui.end_row();
+            for row in rows {
+                let id = row["transform"].as_str().unwrap_or("");
+                let mark = if r["recommended"].as_str() == Some(id) { " ★" } else { "" };
+                ui.label(small(format!("{id}{mark}")));
+                match row["error"].as_str() {
+                    // Why it can't be fitted is said under the table: a long text would widen it past the pane.
+                    Some(_) => {
+                        ui.label(small("–".into()));
+                        ui.label(small("–".into()));
+                    }
+                    None => {
+                        px_cell(ui, &row["rmse"]);
+                        if row["leaveOneOut"].is_null() { drop(ui.label(small("–".into()))) } else { px_cell(ui, &row["leaveOneOut"]) }
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        for row in rows {
+            if let Some(e) = row["error"].as_str() {
+                ui.add(
+                    egui::Label::new(small(crate::i18n::fmt(
+                        "{id}: {error}",
+                        &[("id", row["transform"].as_str().unwrap_or("")), ("error", e)],
+                    )))
+                    .wrap(),
+                );
+            }
+        }
+        // Why a "Left out" cell is empty, once each, as the engine says it.
+        let mut notes: Vec<&str> = rows.iter().filter_map(|row| row["leaveOneOutNote"].as_str()).collect();
+        notes.dedup();
+        for note in notes {
+            ui.label(small(note.to_string()).weak());
+        }
+        return;
+    }
+    ui.label(small(crate::i18n::fmt("{id}: RMSE {rmse}", &[("id", r["transform"].as_str().unwrap_or("")), ("rmse", &pair(&r["rmse"]))])));
+    // Only the rows in view are laid out: a fit of the 1000 points the engine takes has a row each.
+    let height = ui.spacing().interact_size.y;
+    let residuals = r["residuals"].as_array().map_or(&[][..], Vec::as_slice);
+    egui_extras::TableBuilder::new(ui)
+        .id_salt("wf_fit_one")
+        .striped(true)
+        .vscroll(true)
+        .max_scroll_height(200.0)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(egui_extras::Column::exact(40.0))
+        .column(egui_extras::Column::auto())
+        .column(egui_extras::Column::remainder())
+        .header(height, |mut header| {
+            for h in [tl!("Point"), tl!("Residual"), tl!("Left out")] {
+                header.col(|ui| drop(ui.label(small(h.to_string()).strong())));
+            }
+        })
+        .body(|body| {
+            body.rows(height, residuals.len(), |mut row| {
+                let i = row.index();
+                let res = &residuals[i];
+                row.col(|ui| drop(ui.label(small((i + 1).to_string()))));
+                if res.is_null() {
+                    row.col(|ui| drop(ui.label(small("–".into()))));
+                    row.col(|ui| drop(ui.label(small("–".into()))));
+                } else {
+                    // Each residual is an (x, y) offset: its length is what is shown.
+                    let len =
+                        |v: &Value| v.as_array().map_or(0.0, |a| a.iter().filter_map(Value::as_f64).map(|x| x * x).sum::<f64>().sqrt());
+                    row.col(|ui| cell(ui, &json!({"pixels": len(&res["pixels"]), "map": len(&res["map"])})));
+                    row.col(|ui| {
+                        if res["leaveOneOut"].is_null() {
+                            drop(ui.label(small("–".into())));
+                        } else {
+                            cell(ui, &res["leaveOneOut"]);
+                        }
+                    });
+                }
+            });
+        });
+    // Why a "Left out" cell is empty, as the engine says it.
+    if let Some(note) = r["leaveOneOutNote"].as_str() {
+        ui.label(small(note.to_string()).weak());
+    }
 }
 
 /// The lines the Script pane's box starts with; the fewest it keeps when the pane is short.
@@ -3158,6 +3477,49 @@ pub fn script_details(app: &mut RustGisApp, ctx: &egui::Context) {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    /// #4714: the control points table gives a row of four numbers and its switch; a row whose cell isn't
+    /// a number (a blank one too, switched off or not) is named by its point and its column.
+    #[test]
+    fn georef_points_reads_the_table_and_names_the_cell_that_isnt_a_number() {
+        let row = |on: bool, c: [&str; 4]| (on, c.map(String::from));
+        assert_eq!(
+            georef_points(&[row(true, ["1", "2", "3", "4"]), row(false, [" 5 ", "6", "7", "8.5"])]),
+            Ok(vec![json!([1.0, 2.0, 3.0, 4.0, true]), json!([5.0, 6.0, 7.0, 8.5, false])])
+        );
+        assert_eq!(georef_points(&[row(true, ["1", "2", "3", "4"]), row(true, ["1", "2", "", "4"])]), Err((2, 2)));
+        assert_eq!(georef_points(&[row(true, ["1", "2", "3", "x"])]), Err((1, 3)));
+        assert_eq!(georef_points(&[row(true, ["nan", "2", "3", "4"])]), Err((1, 0)));
+        assert_eq!(georef_points(&[row(true, ["1", "inf", "3", "4"])]), Err((1, 1)));
+        assert_eq!(georef_points(&[]), Ok(Vec::new()));
+    }
+
+    /// #4714: a fit or a warp that lands after the pane has had a newer attempt (a refused one, which starts
+    /// nothing, too) leaves that attempt's error and result as they are; the latest attempt's answer is shown.
+    #[test]
+    fn an_older_georeference_answer_does_not_replace_a_newer_attempts_error() {
+        let mut app = RustGisApp::with_sample();
+        app.workflow.section = "georeference";
+        // Attempt 1 is still being made when attempt 2 is refused for a cell that isn't a number.
+        app.workflow.georef_request = 2;
+        app.workflow.error = Some("Point 1: Lon isn't a number".into());
+        georef_ran(&mut app, 1, crate::Landed::Ran(Ok(json!({"transform": "affine"}))));
+        assert_eq!(app.workflow.error.as_deref(), Some("Point 1: Lon isn't a number"), "the newer error stays");
+        assert!(app.workflow.result.is_none(), "the older answer isn't shown");
+        // The latest attempt's answer is shown as before.
+        georef_ran(&mut app, 2, crate::Landed::Ran(Ok(json!({"transform": "affine"}))));
+        assert!(app.workflow.error.is_none());
+        assert_eq!(app.workflow.result.as_ref().unwrap()["transform"], "affine");
+    }
+
+    /// #4714: the Georeference choices are written twice (the table and `georef_label`'s literals for the catalogue
+    /// search): each shows as itself.
+    #[test]
+    fn every_georeference_choice_shows_as_its_own_label() {
+        for (label, _) in GEOREF_CHOICES {
+            assert_eq!(georef_label(label), label);
+        }
+    }
 
     /// A run asked now in project `opened`, running `script`.
     fn started(opened: u64, script: &str) -> ScriptStart {

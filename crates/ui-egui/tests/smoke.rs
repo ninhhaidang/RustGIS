@@ -1042,6 +1042,307 @@ fn command_search_workflow_collects_inputs_before_georeferencing() {
     assert_eq!(h.state().ui.right, Some(rustgis_ui_egui::RightPane::Workflows));
 }
 
+/// The Georeference table's rows for control points typed one per line: column row x y.
+fn rows(text: &str) -> Vec<(bool, [String; 4])> {
+    text.lines()
+        .map(|l| {
+            let mut c = l.split_whitespace().map(String::from);
+            (true, std::array::from_fn(|_| c.next().unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// #4714: with the read made on a thread, as the desktop app does (the harness reads here and now otherwise),
+/// Check Fit and Apply land as the thread finishes: the pane shows the fit, and the new layer is added once.
+#[test]
+fn georeference_lands_from_a_thread_of_its_own() {
+    let mut h = harness();
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    // The layer is added; from here the reads are made on a thread, as the desktop app makes them.
+    h.state_mut().reads_off_frame = true;
+    h.state_mut().workflow.georef =
+        [("0", "0", "10", "50"), ("2", "0", "10.02", "50"), ("0", "2", "10", "49.98"), ("2", "2", "10.021", "49.979")]
+            .map(|(c, r, x, y)| (true, [c, r, x, y].map(String::from)))
+            .to_vec();
+    h.state_mut().workflow.transform = "Affine".into();
+    h.step();
+    // Steps until `done`, with a deadline: the thread lands in a later frame, however long the runner takes.
+    let wait = |h: &mut egui_kittest::Harness<'_, RustGisApp>, done: &dyn Fn(&RustGisApp) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done(h.state()) {
+            assert!(std::time::Instant::now() < deadline, "nothing landed: {:?} {:?}", h.state().workflow.result, h.state().workflow.error);
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: polling for the worker's landing, bounded by the deadline above
+            h.step();
+        }
+    };
+    h.get_by_label("Check Fit").click();
+    h.step();
+    wait(&mut h, &|app| app.workflow.result.is_some() || app.workflow.error.is_some());
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], "affine");
+    let layers = h.state().session.map().layers.len();
+    h.get_by_label("Apply Control Points").click();
+    h.step();
+    wait(&mut h, &|app| app.session.map().layers.len() > layers);
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().session.map().layers.len(), layers + 1, "one layer is added");
+    assert!(h.state().session.map().layer_by_name("grid georeferenced").is_some());
+}
+
+/// #4714: the residuals of a fit of the 1000 points the engine takes are laid out as the rows in view are, not a
+/// row of three labels each for every point on every frame the result is shown.
+#[test]
+fn a_fit_of_a_thousand_points_lays_out_only_the_residual_rows_in_view() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.step();
+    let before = h.query_all_by_role(Role::Label).count();
+    let residual = json!({"pixels": [0.1, 0.2], "map": [0.0001, 0.0002], "leaveOneOut": null});
+    h.state_mut().workflow.result =
+        Some(json!({"transform": "affine", "rmse": {"pixels": 0.2, "map": 0.0002}, "residuals": vec![residual; 1000]}));
+    h.step();
+    h.step();
+    let labels = h.query_all_by_role(Role::Label).count() - before;
+    assert!(labels < 3 * 40, "{labels} labels for 1000 residuals: only the rows in view are laid out");
+}
+
+/// #4714: a table of the 1000 points the engine takes lays out the rows in view, not every row: a frame that
+/// laid out every box (four cells, a switch and a button a row) cost over 20 times a table of none.
+#[test]
+fn a_thousand_control_points_lay_out_only_the_rows_in_view() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.step();
+    let before = h.query_all_by_role(Role::TextInput).count();
+    h.state_mut().workflow.georef = (0..1000).map(|i| (true, [i.to_string(), "1".into(), "10.5".into(), "50.25".into()])).collect();
+    h.step();
+    h.step();
+    let boxes = h.query_all_by_role(Role::TextInput).count() - before;
+    assert!((4..=4 * 12).contains(&boxes), "{boxes} cell boxes for 1000 points: only the rows in view are laid out");
+    assert_eq!(h.state().workflow.georef.len(), 1000);
+}
+
+/// #4714: control points are entered in a table: a row is added, its cells typed, and it is taken away.
+#[test]
+fn georeference_points_are_typed_in_a_table() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.step();
+    assert!(h.state().workflow.georef.is_empty());
+    assert!(h.query_by_label("No control points yet.").is_some());
+    for _ in 0..2 {
+        h.get_by_label("Add Point").click();
+        h.step();
+        h.step();
+    }
+    assert_eq!(h.state().workflow.georef.len(), 2);
+    assert!(h.state().workflow.georef.iter().all(|r| r.0), "a new point is in use");
+    for n in 1..=2 {
+        assert_eq!(
+            h.query_all_by_label(&format!("Use point {n}")).count(),
+            1,
+            "point {n}'s box is named for a screen reader, with its number"
+        );
+        assert_eq!(h.query_all_by_label(&format!("Remove point {n}")).count(), 1, "point {n}'s button is named, with its number");
+    }
+    // Each cell is named by the heading over it: two rows, two cells under each.
+    for head in ["Column", "Row", "Lon", "Lat"] {
+        assert_eq!(h.query_all_by_role_and_label(Role::TextInput, head).count(), 2, "the cells under {head} are named by it");
+    }
+    // None of the table's text boxes lacks a name.
+    let unnamed = h.unnamed_widgets();
+    assert!(unnamed.is_empty(), "each coordinate cell is named for a screen reader: {unnamed:?}");
+    // The table's cells are the text boxes between its "Column" heading and "Add Point": wherever the other
+    // boxes (search, filters) are, and however many rows there are.
+    let cells = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let (top, bottom) = (h.get_by_role_and_label(Role::Label, "Column").rect().bottom(), h.get_by_label("Add Point").rect().top());
+        h.query_all_by_role(Role::TextInput).filter(|n| n.rect().top() > top && n.rect().bottom() < bottom).count()
+    };
+    assert_eq!(cells(&h), 8, "two rows of four");
+    for (i, text) in ["0", "0", "10", "50", "2", "2", "10.02", "49.98"].into_iter().enumerate() {
+        let (top, bottom) = (h.get_by_role_and_label(Role::Label, "Column").rect().bottom(), h.get_by_label("Add Point").rect().top());
+        let cell = h.query_all_by_role(Role::TextInput).filter(|n| n.rect().top() > top && n.rect().bottom() < bottom).nth(i).unwrap();
+        cell.click();
+        cell.type_text(text);
+        h.step();
+    }
+    assert_eq!(h.state().workflow.georef[1].1, ["2", "2", "10.02", "49.98"].map(String::from));
+    // Typed points are what Apply sends: shift and scale, which takes two.
+    h.get_by_label("Apply Control Points").click();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    // The first point is taken away: the one left is used.
+    h.get_by_label("Remove point 1").click();
+    h.step();
+    h.step();
+    assert_eq!(h.state().workflow.georef.len(), 1);
+    assert_eq!(h.state().workflow.georef[0].1[0], "2");
+}
+
+/// #4714: Compare All says why a transformation's "Left out" cell is empty, as a single fit does.
+#[test]
+fn compare_all_says_why_a_left_out_cell_is_empty() {
+    let mut h = harness();
+    search_layer_command(&mut h, "raster.georeference");
+    let note = "the leave-one-out error is left out above 250 points";
+    let rmse = json!({"pixels": 0.1, "map": 0.001});
+    h.state_mut().workflow.result = Some(json!({
+        "recommended": "affine",
+        "transforms": [
+            {"transform": "affine", "rmse": rmse, "leaveOneOut": null, "leaveOneOutNote": note},
+            {"transform": "spline", "rmse": rmse, "leaveOneOut": null, "leaveOneOutNote": note},
+        ],
+    }));
+    h.step();
+    h.step();
+    assert_eq!(h.query_all_by_label(note).count(), 1, "the reason is said once under the table");
+}
+
+/// #4714: a transformation that can't be fitted says why inside the pane, not in a table wider than it.
+#[test]
+fn compare_all_keeps_a_long_error_inside_the_pane() {
+    let mut h = harness();
+    search_layer_command(&mut h, "raster.georeference");
+    let error = "a polynomial3 fit needs at least 10 points switched on, and fewer are given here";
+    h.state_mut().workflow.result = Some(json!({
+        "recommended": "affine",
+        "transforms": [
+            {"transform": "affine", "rmse": {"pixels": 0.0337, "map": 0.000354}, "leaveOneOut": {"pixels": 0.129, "map": 0.00141}},
+            {"transform": "projective", "rmse": {"pixels": 1.1e-11, "map": 1.2e-13}, "leaveOneOut": null},
+            {"transform": "polynomial3", "error": error},
+        ],
+    }));
+    h.step();
+    h.step();
+    // The pane's own text wraps at its width: the error stays within it, a few points aside.
+    let pane_right = h.get_by_label_contains("Stretch it over the map view").rect().right();
+    let said = h.query_all_by_label_contains(error).next().expect("the error is said");
+    // The table is no wider than the pane either: its last column is in view.
+    let left_out = h.get_by_label("Left out").rect().right();
+    assert!(left_out <= pane_right + 12.0, "the table runs past the pane: {left_out} > {pane_right}");
+    assert!(said.rect().right() <= pane_right + 12.0, "the error runs past the pane: {} > {pane_right}", said.rect().right());
+}
+
+/// #4714: the Georeference pane sends the chosen transformation, and checks the fit.
+#[test]
+fn georeference_pane_sends_the_chosen_transform_and_checks_the_fit() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness();
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    let grid_id =
+        h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap()["layer"].as_u64().unwrap() as u32;
+    search_layer_command(&mut h, "raster.georeference");
+    // Ten points on a grid of columns and rows, an exact affine map to degrees.
+    let ten: String = (0..10)
+        .map(|i| {
+            format!(
+                "{} {} {} {}\n",
+                i % 4,
+                i / 4,
+                10.0 + 0.01 * (i % 4 + i / 4) as f64,
+                50.0 - 0.01 * (i % 4) as f64 + 0.01 * (i / 4) as f64
+            )
+        })
+        .collect();
+    h.state_mut().workflow.georef = rows(&ten);
+    // The pane starts as it always did: shift and scale, no transform.
+    h.step();
+    assert_eq!(h.state().workflow.transform, "Shift and scale only");
+    let click = |h: &mut egui_kittest::Harness<'_, RustGisApp>, format: &str, button: &str| {
+        h.state_mut().workflow.transform = format.into();
+        h.step();
+        h.get_by_label(button).click();
+        h.step();
+        h.step();
+    };
+    click(&mut h, "Affine", "Check Fit");
+    let fit = h.state().workflow.result.clone().unwrap();
+    assert_eq!(fit["transform"], "affine");
+    assert_eq!(fit["residuals"].as_array().map(Vec::len), Some(10));
+    // The table is drawn: its header line, and each point's row.
+    assert!(h.query_by_label_contains("RMSE").is_some());
+    click(&mut h, "Affine", "Compare All");
+    assert!(h.state().workflow.result.as_ref().unwrap()["transforms"].is_array());
+    assert!(h.query_by_label_contains("★").is_some(), "the recommended transformation is marked");
+    // Shift and scale fits nothing, so there is no fit to check.
+    h.state_mut().workflow.transform = "Shift and scale only".into();
+    h.step();
+    assert!(h.get_by_label("Check Fit").accesskit_node().is_disabled());
+    // A cell that isn't a number is reported, with its point and field, not skipped, by every button.
+    h.state_mut().workflow.georef = rows("0 0 10 50\n");
+    h.state_mut().workflow.georef[0].1[3] = "".into();
+    click(&mut h, "Affine", "Check Fit");
+    let error = h.state().workflow.error.clone().unwrap_or_default();
+    assert!(error.contains("Point 1") && error.contains("Lat"), "{error}");
+    assert!(h.state().workflow.result.is_none(), "a refused attempt doesn't keep the answer before it under its error");
+    // A point left out isn't used: with two in use, Automatic is a similarity, not an affine.
+    h.state_mut().workflow.georef = rows(&ten);
+    for r in h.state_mut().workflow.georef.iter_mut().skip(2) {
+        r.0 = false;
+    }
+    click(&mut h, "Automatic", "Check Fit");
+    assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], "similarity");
+    h.state_mut().workflow.georef = rows(&ten);
+    let (id, before) = (grid_id, h.state().session.map().layer(grid_id).unwrap().extent());
+    let layers = h.state().session.map().layers.len();
+    click(&mut h, "Affine", "Apply Control Points");
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    let result = h.state().workflow.result.clone().unwrap();
+    assert_eq!(result["transform"], "affine");
+    // The warp is a new layer and the source stays, so applying again starts from the source.
+    let warped = result["layer"].as_u64().unwrap() as u32;
+    assert_ne!(warped, id);
+    assert_eq!(h.state().session.map().layers.len(), layers + 1);
+    assert_eq!(h.state().session.map().layer(id).unwrap().extent(), before);
+    let placed = h.state().session.map().layer(warped).unwrap().extent();
+    assert_ne!(placed, before);
+    click(&mut h, "Affine", "Apply Control Points");
+    let again = h.state().workflow.result.as_ref().unwrap()["layer"].as_u64().unwrap() as u32;
+    assert_eq!(h.state().session.map().layer(again).unwrap().extent(), placed, "a second Apply moved the raster");
+    // One Undo step takes the last warp away.
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.map().layers.len(), layers + 1);
+    // Automatic is affine from three points, and shift and scale sends no transform.
+    click(&mut h, "Automatic", "Apply Control Points");
+    assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], "affine");
+    // (Shift and scale takes points that keep north up: the ten are turned.)
+    h.state_mut().workflow.georef = rows("0 0 10 50\n2 2 10.02 49.98\n");
+    click(&mut h, "Shift and scale only", "Apply Control Points");
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    assert!(h.state().workflow.result.as_ref().unwrap().get("transform").is_none());
+    h.state_mut().workflow.georef = rows(&ten);
+    // Automatic is what `raster.gcpFit` picks with no transform, at 10 and at 2 points.
+    for text in [ten.clone(), "0 0 10 50\n3 0 10.03 50\n".to_string()] {
+        let points: Vec<Vec<f64>> = text.lines().map(|l| l.split_whitespace().map(|x| x.parse().unwrap()).collect()).collect();
+        let engine = h.state_mut().run("raster.gcpFit", json!({"points": points})).unwrap()["transform"].clone();
+        h.state_mut().workflow.georef = rows(&text);
+        click(&mut h, "Automatic", "Check Fit");
+        assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], engine, "{points:?}");
+    }
+    assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], "similarity");
+    // A value another section left in `format` (a Change method) isn't one of Convert's formats.
+    h.state_mut().workflow.format = "difference".into();
+    h.state_mut().run("ui.pane.workflows", json!({"section": "interop"})).unwrap();
+    h.step();
+    h.step();
+    assert_eq!(h.state().workflow.format, "kml");
+}
+
 /// Clipping follows a selection until the user explicitly opts out, even after changing it.
 #[test]
 fn polygon_clip_defaults_to_selection_and_honors_opt_out() {
