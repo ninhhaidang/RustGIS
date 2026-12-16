@@ -1522,16 +1522,39 @@ fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Re
 /// Reads every matching feature and any rows without geometry, within the row and memory caps.
 /// An extent read can refuse a request a chunked whole read could satisfy: it has a row cap
 /// and holds read buffers across groups. On a source that can be walked, retry with the
-/// whole reader and its memory budget. Cancellation stops either path.
+/// whole reader and its memory budget; when that fails too, the area read's own error is the one
+/// given. Cancellation stops either path.
 pub fn materialize_extent(src: &std::sync::Arc<dyn FeatureSource>, req: &Request) -> Result<(Dataset, ReadReport)> {
     match materialize_bounded_extent(src, req) {
         Err(error) if src.visits_chunks() && !matches!(error, DataError::Cancelled) => {
             crate::progress::check()?;
-            materialize(src.as_ref())
+            materialize(src.as_ref()).map_err(|whole| area_or_whole(error, whole))
         }
         result => result,
     }
 }
+
+/// The error of an area read that failed (`area`) and the whole read tried after it (`whole`).
+/// When the whole read was refused for the budget, the area read's error says what to make
+/// smaller, where the refusal would tell someone who is clipping to clip first; if the area read
+/// was refused for the same budget, where it is changed is said too. Any other failure of the
+/// whole read (Cancel, a damaged file) is its own, and given as it is.
+fn area_or_whole(area: DataError, whole: DataError) -> DataError {
+    let refused = matches!(&whole, DataError::Format(text) if text.contains(&format!("{WHOLE_READ_ADVICE}, or change the cap in")));
+    if !refused {
+        return whole;
+    }
+    match area {
+        DataError::Format(text) if text.contains(AREA_OVER_BUDGET) => {
+            DataError::Format(format!("{text}, or change the read budget in {}", budget_setting()))
+        }
+        area => area,
+    }
+}
+
+/// What an area read past the whole-read budget says ([`read_budget::bytes`]), so
+/// [`area_or_whole`] can tell it from the other ways an area read fails.
+pub(crate) const AREA_OVER_BUDGET: &str = "the requested area exceeds the read budget";
 
 fn materialize_bounded_extent(src: &std::sync::Arc<dyn FeatureSource>, req: &Request) -> Result<(Dataset, ReadReport)> {
     let budget = read_budget::bytes();
@@ -1562,10 +1585,7 @@ fn finish_extent(src: &dyn FeatureSource, batch: Batch, budget: u64, smaller: &s
         return Err(DataError::Format(format!("{}: the requested area exceeds the {MAX_LIMIT} feature read limit", src.info().name)));
     }
     if chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64 > budget {
-        return Err(DataError::Format(format!(
-            "{}: the requested area exceeds the feature memory budget; use a smaller {smaller}",
-            src.info().name
-        )));
+        return Err(DataError::Format(format!("{}: {AREA_OVER_BUDGET}; use a smaller {smaller}", src.info().name)));
     }
     materialize_batch(src, batch, None)
 }
@@ -1708,21 +1728,30 @@ fn whole_read_budget_error(info: &SourceInfo, budget: u64, refusal: Option<&str>
     DataError::Format(refusal.map_or_else(|| whole_read_refusal(info, budget, None), str::to_string))
 }
 
-/// What refusing a whole read past `budget` says: where the cap is changed, and, when the cap set
-/// as the read started (`cap`) was more, that the budget is less.
-fn whole_read_refusal(info: &SourceInfo, budget: u64, cap: Option<u64>) -> String {
-    let change = if cfg!(target_arch = "wasm32") {
+/// What a refused whole read advises ([`whole_read_refusal`]), so a caller that is already clipping
+/// can say instead what would let it read less.
+pub const WHOLE_READ_ADVICE: &str = "Clip or filter it first";
+
+/// Where the whole-read budget is changed.
+fn budget_setting() -> &'static str {
+    if cfg!(target_arch = "wasm32") {
         "Settings › Performance › Whole-Read Memory"
     } else {
         "Settings › Performance › Whole-Read Memory, CLI --read-budget-mib, or Python Session(read_budget_mib=…)"
-    };
+    }
+}
+
+/// What refusing a whole read past `budget` says: where the cap is changed, and, when the cap set
+/// as the read started (`cap`) was more, that the budget is less.
+fn whole_read_refusal(info: &SourceInfo, budget: u64, cap: Option<u64>) -> String {
+    let change = budget_setting();
     let mib = 1 << 20;
     let limit = if budget.is_multiple_of(mib) { format!("{} MiB", budget / mib) } else { format!("{budget} bytes") };
     // A set cap the memory couldn't give in full says so, or the cap would seem ignored.
     let lowered = cap
         .filter(|&cap| budget < cap)
         .map_or_else(String::new, |cap| format!(", less than the {} MiB cap: the most the memory allowed", cap >> 20));
-    format!("{}: the whole-read budget is {limit}{lowered}. Clip or filter it first, or change the cap in {change}.", info.name)
+    format!("{}: the whole-read budget is {limit}{lowered}. {WHOLE_READ_ADVICE}, or change the cap in {change}.", info.name)
 }
 
 fn read_whole_rows(

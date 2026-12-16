@@ -2410,6 +2410,10 @@ fn streamed_inputs(
         .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &l.name))
     };
     let mut loaded_mask = None;
+    // Whether an area read of Clip's input was tried (its format has one, though the mask may not
+    // let it ask for an area); when it wasn't and the input's whole read is refused, the refusal
+    // says which format would let Clip read less.
+    let mut area_attempted = false;
     for n in layer_names(spec, params) {
         let key = n.to_ascii_lowercase();
         if full.contains_key(&key) {
@@ -2419,6 +2423,7 @@ fn streamed_inputs(
             let narrowed = match clip {
                 Some((input, mask)) if l.id == input.id => {
                     l.load_extent_counted(|crs, bounds| {
+                        area_attempted = true;
                         // Only the indexed input path needs a mask read ahead of its place
                         // in the list. Keep the mask's read and notices for that place.
                         if reads_full_source(mask, spec) {
@@ -2442,13 +2447,29 @@ fn streamed_inputs(
             };
             let (ds, unread) = match narrowed {
                 Some(read) => read,
-                None => whole(l)?,
+                None => whole(l).map_err(|e| match clip {
+                    Some((input, _)) if l.id == input.id && !area_attempted => clip_refusal(&e),
+                    _ => e,
+                })?,
             };
             said.extend(super::whole::Unread::of(l.name.clone(), unread).lines());
             full.insert(key, ds);
         }
     }
     Ok((full, said))
+}
+
+/// A refused whole read of Clip's input, saying what would let Clip read only the area it clips,
+/// in place of telling someone who is clipping to clip first. Any other error is kept as it is.
+fn clip_refusal(error: &str) -> String {
+    let advice = rustgis_data::source::WHOLE_READ_ADVICE;
+    // The last: the layer's name comes before it, and could hold the same words.
+    match error.rsplit_once(advice) {
+        Some((before, after)) => format!(
+            "{before}Clip reads only the area it clips from a GeoParquet file: save the layer as GeoParquet and clip that, or filter it first{after}"
+        ),
+        None => error.to_string(),
+    }
 }
 
 /// The fields of `l` a tool reads when it reads nothing else of it ([`rustgis_analysis::fields_read`]),

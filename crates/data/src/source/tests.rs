@@ -7429,3 +7429,33 @@ fn a_geopackage_reads_some_fields_alone() {
     assert!(materialize_fields(src.as_ref(), &[2, 0]).is_none());
     assert!(materialize_fields(src.as_ref(), &[3]).is_none());
 }
+
+/// Which error a failed Clip area read gives when the whole read tried after it fails too.
+#[test]
+fn a_failed_area_read_keeps_the_error_that_says_why() {
+    let info = SourceInfo {
+        name: "big".into(),
+        format: "Test",
+        geometry_type: GeometryType::None,
+        fields: vec![],
+        extent: Extent::EMPTY,
+        count: None,
+        crs: "EPSG:4326".into(),
+        indexed: false,
+        notes: Default::default(),
+        zm_dropped: false,
+    };
+    let refused = || DataError::Format(whole_read_refusal(&info, 1 << 20, None));
+    let over = || DataError::Format(format!("big: {AREA_OVER_BUDGET}; use a smaller clip area"));
+    let text = |e: DataError| e.to_string();
+    // Both refused for the budget: the area's error, and where the budget is changed.
+    let both = text(area_or_whole(over(), refused()));
+    assert!(both.starts_with("big: the requested area") && both.contains(", or change the read budget in"), "{both}");
+    // The area refused for something else (a row group's limit): its error, naming no setting.
+    let other = text(area_or_whole(DataError::Format("big: row group 0 is too large".into()), refused()));
+    assert_eq!(other, "big: row group 0 is too large");
+    // The whole read failing otherwise: its own error, and Cancel stays Cancel.
+    let damaged = text(area_or_whole(over(), DataError::Format("big: damaged file".into())));
+    assert_eq!(damaged, "big: damaged file");
+    assert!(matches!(area_or_whole(over(), DataError::Cancelled), DataError::Cancelled));
+}

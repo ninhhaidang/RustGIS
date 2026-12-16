@@ -933,7 +933,7 @@ fn unindexed_rows_note(mut batch: Batch) -> Batch {
 }
 
 fn area_budget() -> DataError {
-    DataError::Format("FlatGeobuf: the requested area exceeds the read budget; use a smaller box".into())
+    DataError::Format(format!("FlatGeobuf: {}; use a smaller box", super::AREA_OVER_BUDGET))
 }
 
 impl FeatureSource for FgbSource {

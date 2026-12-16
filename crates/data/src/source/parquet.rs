@@ -76,11 +76,14 @@ struct Budget<'a> {
     limit: u64,
     group: usize,
     check: Option<&'a dyn Fn(usize) -> Result<()>>,
+    /// The refusal when the read budget, not the decoder's own, set `limit`: a larger budget lets
+    /// the read through, so it says so rather than to rewrite the file.
+    over_read_budget: Option<&'a dyn Fn() -> DataError>,
 }
 
 impl Budget<'_> {
     fn new(limit: u64, group: usize) -> Self {
-        Budget { left: std::cell::Cell::new(limit), limit, group, check: None }
+        Budget { left: std::cell::Cell::new(limit), limit, group, check: None, over_read_budget: None }
     }
 
     /// Takes `bytes` of the budget for a value of `column`, or refuses the group.
@@ -97,6 +100,9 @@ impl Budget<'_> {
     /// The refusal of a charge of `bytes`. One over the whole limit is not met by smaller row groups
     /// (it is one value), so it says to simplify or split the value instead.
     fn refusal(&self, column: &str, bytes: u64) -> DataError {
+        if let Some(refusal) = self.over_read_budget {
+            return refusal();
+        }
         if bytes > self.limit {
             return DataError::Format(format!(
                 "Parquet: decoding one value in column '{column}' of row group {} needs {bytes} bytes, exceeding the {} byte decoded-column budget; simplify or split the value before writing the file",
@@ -892,8 +898,7 @@ impl ParquetSource {
         let checked = complete_extent || (req.extent.is_some() && native.is_none());
         // What to make smaller: Clip's area (which keeps rows without a location), or the box drawn.
         let smaller = if keep_unlocated { "clip area" } else { "box" };
-        let area_too_large =
-            || DataError::Format(format!("GeoParquet: the requested area exceeds the read budget; use a smaller {smaller}"));
+        let area_too_large = || DataError::Format(format!("GeoParquet: {}; use a smaller {smaller}", super::AREA_OVER_BUDGET));
         let feature_budget = std::cell::LazyCell::new(super::read_budget::bytes);
         // Preserve ordinary candidate counts; a refused view needs a geometry scan to count.
         if limit == 0 && req.extent.is_some() && native.is_none() {
@@ -1117,7 +1122,11 @@ impl ParquetSource {
                 self.check_scan_bytes(md, g, true)?;
             }
             let rg = self.reader.get_row_group(g).map_err(err)?;
-            let budget = Budget::new(if complete_extent { (*decoded).min(*feature_budget / 2) } else { *decoded }, g);
+            let by_read_budget = complete_extent && *feature_budget / 2 < *decoded;
+            let mut budget = Budget::new(if by_read_budget { *feature_budget / 2 } else { *decoded }, g);
+            if by_read_budget {
+                budget.over_read_budget = Some(&area_too_large);
+            }
             let geoms = read_bytes(rg.as_ref(), self.geom_col, take, &budget)?;
             // A catalog's reader gives no notices, so a value dropped from a row is refused.
             if self.exact && geoms.iter().flatten().any(|b| wkb::has_zm(b)) {
@@ -1254,7 +1263,10 @@ impl ParquetSource {
                     let held_rows = sample.items.capacity().saturating_mul(std::mem::size_of::<Feature>()) as u64;
                     let reserved = held.get().saturating_add(geometry_bytes).saturating_add(held_rows).saturating_add(slots as u64);
                     let remaining = held_limit.checked_sub(reserved).ok_or_else(area_too_large)?;
-                    budget.charge(slots, "attribute storage").map_err(|_| {
+                    budget.charge(slots, "attribute storage").map_err(|e| {
+                        if by_read_budget {
+                            return e;
+                        }
                         DataError::Format(format!(
                             "GeoParquet: attribute storage exceeds the decoded-column budget in row group {g}; use a smaller {smaller}"
                         ))
