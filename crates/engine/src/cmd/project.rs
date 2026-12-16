@@ -134,12 +134,13 @@ fn export_log(s: &mut Session, p: &Value) -> CmdResult {
     let answer = |path: &str| json!({"path": path, "entries": n, "format": format});
     if s.downloads_files() {
         return super::exports::download_command(s, "project.exportLog", p, |s, out| {
-            let bytes = out.file(|w| s.log.write(w, format == "csv").map_err(|e| format!("{}: {e}", out.path)))?;
+            let bytes = out.file(|w| s.log.write(w, format == "csv").map_err(|e| super::exports::io_error(&e, out.path)))?;
             let path = out.path;
             Ok(super::exports::Made { done: Some(said(path)), ..super::exports::Made::new(bytes, answer(path)) })
         });
     }
-    rustgis_data::io::write_atomic_with(&path, |w| s.log.write(w, format == "csv")).map_err(|e| format!("{}: {e}", path.display()))?;
+    rustgis_data::io::write_atomic_with(&path, |w| s.log.write(w, format == "csv"))
+        .map_err(|e: std::io::Error| super::exports::io_error(&e, path.display()))?;
     let path = path.display().to_string();
     s.notify_written(said(&path));
     Ok(answer(&path))
@@ -1238,7 +1239,7 @@ pub fn recovery_base_in(text: &str, package: bool, dir: Option<&std::path::Path>
 fn write_work(s: &Session, p: &Value, rename: bool) -> Result<super::exports::Work, String> {
     let path = if rename { PathBuf::from(ps(p, "path").ok_or("path is required")?) } else { save_path(s, p)? };
     let path = project_path(path)?;
-    let destination = std::path::absolute(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let destination = std::path::absolute(&path).map_err(|error| super::exports::io_error(&error, path.display()))?;
     let construction_notes = s.construction_output_notes()?;
     let mut project = s.project.clone();
     // The file holds the name Save As gives the project; the project takes it once written.

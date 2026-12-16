@@ -728,13 +728,14 @@ fn geotiff_work(
                     held = Some(std::sync::Arc::new(bytes));
                     c
                 } else {
-                    rustgis_data::raster::cogwrite::write_file(&r, 0, Path::new(&path)).map_err(|e| format!("{path}: {e}"))?
+                    rustgis_data::raster::cogwrite::write_file(&r, 0, Path::new(&path))
+                        .map_err(|e| super::exports::data_error(&e, &path))?
                 };
                 (c.bytes, Some(json!({"overviews": c.levels.len().saturating_sub(1), "bigTiff": c.big})))
             } else {
                 let bytes = match download {
                     Some(room) => room.encode(&path, |limit| rustgis_data::raster::geotiff::write_within(&r, 0, limit))?,
-                    None => rustgis_data::raster::geotiff::write(&r, 0).map_err(|e| format!("{path}: {e}"))?,
+                    None => rustgis_data::raster::geotiff::write(&r, 0).map_err(|e| super::exports::data_error(&e, &path))?,
                 };
                 let len = bytes.len() as u64;
                 held = super::exports::place(download.is_some(), &path, bytes)?;
@@ -1000,7 +1001,7 @@ pub(crate) fn write_layer(
     let (written, left_out, skipped, table, unfit, null_numbers, moved, format_notes, dates) = match &chunks {
         Some((src, layer)) => {
             let (e, table) = rustgis_data::export::write_source_filtered(src.as_ref(), layer, Path::new(&path), crs, &gpkg, query)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| super::exports::data_error(&e, path))?;
             query_report = e.query;
             declaration_changes = e.declaration_changes;
             lonlat_extent = e.lonlat_extent;
@@ -1059,7 +1060,7 @@ pub(crate) fn write_layer(
                 held = Some(std::sync::Arc::new(bytes));
                 (PathWritten { left_out, table: None, notes, declaration_changes: DeclarationChanges::Unchanged }, lonlat)
             } else {
-                rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg).map_err(|e| e.to_string())?
+                rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg).map_err(|e| super::exports::data_error(&e, path))?
             };
             lonlat_extent = Some(lonlat);
             let PathWritten { left_out, table, notes, declaration_changes: changes } = written;

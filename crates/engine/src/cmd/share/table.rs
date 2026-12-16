@@ -187,7 +187,8 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
             held = Some(std::sync::Arc::new(bytes));
             super::PathWritten { left_out, table: None, notes, declaration_changes: super::DeclarationChanges::Unchanged }
         } else {
-            rustgis_data::io::write_path_compared(&ds, Path::new(&path), crs, &gpkg).map_err(|e| e.to_string())?
+            rustgis_data::io::write_path_compared(&ds, Path::new(&path), crs, &gpkg)
+                .map_err(|e| super::super::exports::data_error(&e, &path))?
         };
         let super::PathWritten { left_out, table, notes: placed, declaration_changes } = written;
         notes.extend(placed);

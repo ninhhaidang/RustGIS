@@ -2262,7 +2262,8 @@ impl Project {
     pub fn save(&mut self, path: &Path) -> Result<crate::durable::Report, String> {
         let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
         let (text, stripped) = self.saved_text(dir.as_deref())?;
-        rustgis_data::io::write_atomic(path, text.as_bytes()).map_err(|e| format!("could not save {}: {e}", path.display()))?;
+        rustgis_data::io::write_atomic(path, text.as_bytes())
+            .map_err(|e| crate::cmd::exports::io_error(&e, format_args!("could not save {}", path.display())))?;
         Ok(stripped)
     }
 
@@ -2275,7 +2276,7 @@ impl Project {
     ) -> Result<(crate::durable::Report, Option<rustgis_data::provenance::FileStamp>), String> {
         use std::io::Write;
         let (text, report) = self.saved_text(path.parent())?;
-        let save_error = |e: std::io::Error| format!("could not save {}: {e}", path.display());
+        let save_error = |e: std::io::Error| crate::cmd::exports::io_error(&e, format_args!("could not save {}", path.display()));
         let mut hash = rustgis_data::provenance::FileHash::default();
         let (staged, ()) = rustgis_data::io::stage_streamed(path, |out| {
             let mut out = hash.track(out);

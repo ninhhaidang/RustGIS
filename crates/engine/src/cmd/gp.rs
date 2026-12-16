@@ -4694,8 +4694,8 @@ struct Ran {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn write_file_output(s: &Session, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    refuse_own_source(s, path)?;
-    rustgis_data::io::write_atomic(path, bytes).map_err(|error| error.to_string())
+    refuse_own_source(s, path).map_err(|why| rustgis_data::error::ErrorCode::with_context(&why, path.display()))?;
+    rustgis_data::io::write_atomic(path, bytes).map_err(|error| super::exports::io_error(&error, path.display()))
 }
 
 /// `path` resolved: a new file has no canonical path yet, so its folder is resolved instead, and a
@@ -4905,7 +4905,6 @@ fn apply_with(
             {
                 let path = params.get("output").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).unwrap_or(&file_name);
                 if let Err(error) = write_file_output(s, std::path::Path::new(path), &bytes) {
-                    let error = format!("{path}: {error}");
                     result.messages.extend(result.losses.into_iter().map(|loss| loss.text));
                     result.messages.push(error.clone());
                     s.push_gp_record(GpRecord {
