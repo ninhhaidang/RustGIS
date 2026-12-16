@@ -6138,7 +6138,8 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
     visibility_and_effects(app, ui, &layer);
     let Some(data) = rl.data.clone() else {
         group(ui, "Rendering", |ui| {
-            ui.label(egui::RichText::new(tl!("The raster's data couldn't be read.")).size(11.5));
+            let text = if rl.loading() { crate::panes::raster_reading(&rl) } else { tl!("The raster's data couldn't be read.") };
+            ui.label(egui::RichText::new(text).size(11.5));
         });
         return;
     };

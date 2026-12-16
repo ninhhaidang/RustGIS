@@ -1833,7 +1833,8 @@ impl Project {
     /// Reports removed or shortened content, renamed items and repaired group display settings
     /// with their affected part, each saying `when` it was made. Table ids absent from older
     /// formats are filled in for compatibility. The saved point clouds and database layers it is
-    /// told to defer are left for a window to open off the frame.
+    /// told to defer are left for a window to open off the frame, and with the point clouds, the
+    /// rasters read from their files (or from the project).
     fn repair(&mut self, opened: bool, when: &'static str, defer_point_clouds: bool, defer_databases: bool) -> Vec<(ReadPart, ReadNotice)> {
         if self.maps.is_empty() {
             self.maps.push(Map::new("Map"));
@@ -2065,6 +2066,17 @@ impl Project {
                     t.error = Some(format!("{f}: the file isn't there"));
                 }
             }
+            // The DEMs saved terrain blocks stand on, read as the project opens ([`defers_at_open`]).
+            let block_dems: Vec<String> = m
+                .view
+                .terrain
+                .iter()
+                .filter(|t| t.block.is_some())
+                .filter_map(|t| match &t.source {
+                    rustgis_map::view::TerrainSource::Layer(n) => Some(n.clone()),
+                    _ => None,
+                })
+                .collect();
             for l in &mut m.layers {
                 if let Some(z) = l.raster.as_mut().and_then(|r| r.time_zarr.as_mut()) {
                     z.repair();
@@ -2089,12 +2101,12 @@ impl Project {
                 if let Some(rl) = &mut l.raster {
                     rl.anonymous |= l.anonymous;
                 }
-                // Read in place, read together below.
+                // Read in place, read together below. Those it defers with the point clouds, a window
+                // reads off the frame once the project is in (`cmd::project`, #4383).
                 if let Some(rl) = &mut l.raster
-                    && rl.data.is_none()
-                    && !rl.in_place
-                    && !rl.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed)
+                    && raster_needs_read(rl)
                     && unresolved.is_none()
+                    && !(defer_point_clouds && defers_at_open(rl, &l.name, &block_dems))
                     && let Err(e) = rl.reload()
                 {
                     log::warn!("{}: {e}", l.name);
@@ -2652,6 +2664,30 @@ pub(crate) fn read_in_place(m: &mut Map) {
             log::warn!("{name}: {e}");
         }
     }
+}
+
+/// A saved raster whose pixels are read from its file (or from the project) as its project opens:
+/// none yet and none being read, and not read in place ([`read_in_place`]) or from an S3 bucket,
+/// which wait for reads of their own. Nor one whose read off the window failed or was cancelled
+/// (#4383): Reload Data reads it again, not a later repair, waited for on the window.
+pub(crate) fn raster_needs_read(rl: &rustgis_map::raster::RasterLayer) -> bool {
+    let unread_off_window = rl.reads_off_window() && !rl.reads_in_place() && rl.error.is_some();
+    rl.data.is_none()
+        && !rl.is_reading()
+        && !rl.in_place
+        && !unread_off_window
+        && !rl.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed)
+}
+
+/// Whether a window leaves the raster of layer `name` unread as its project opens, for its file to
+/// be read whole off the frame once the project shows (#4383). The rest are read as the project
+/// opens, as before: one the project holds (decoded on the thread that reads the project), a large
+/// tiled GeoTIFF read in place (only a waited read falls back to a whole read when its in-place
+/// read fails), and a saved terrain block's DEM (the block is checked against it as the project
+/// opens, not dropped later as an edit). `block_dems` names those DEMs, matched as
+/// [`rustgis_map::Map::layer_by_name`] matches.
+fn defers_at_open(rl: &rustgis_map::raster::RasterLayer, name: &str, block_dems: &[String]) -> bool {
+    rl.embedded.is_none() && !block_dems.iter().any(|d| d.eq_ignore_ascii_case(name)) && !rustgis_map::raster::reads_in_place_here(rl)
 }
 
 /// A local file's bytes, refused past `max`. Only a regular file is opened: a device such as

@@ -2436,7 +2436,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
                     ("renderer", tl_raw!(rl.style.renderer.label())),
                 ],
             ),
-            None if rl.error.is_none() && rl.reads_in_place() => tl!("Reading in place…").to_string(),
+            None if rl.loading() => raster_reading(rl).to_string(),
             None => crate::i18n::fmt(
                 "The raster's data couldn't be read: {error}",
                 &[("error", rl.error.as_deref().or(rl.path.as_deref()).unwrap_or(""))],
@@ -8994,12 +8994,20 @@ fn rows_source(rl: &rustgis_engine::map::RasterLayer) -> Vec<(&'static str, Stri
     ]
 }
 
+/// What a raster layer whose pixels are on their way ([`RasterLayer::loading`]) shows meanwhile:
+/// its overview read in place, or its file read off the window as its project opened.
+///
+/// [`RasterLayer::loading`]: rustgis_engine::map::RasterLayer::loading
+pub(crate) fn raster_reading(rl: &rustgis_engine::map::RasterLayer) -> &'static str {
+    if rl.reads_in_place() { tl!("Reading in place…") } else { tl!("Reading the file…") }
+}
+
 fn raster_details(ui: &mut Ui, rl: &rustgis_engine::map::RasterLayer, t: &Tokens) {
     let Some(d) = &rl.data else {
-        // Read in place, its overview is on its way until it lands, or fails (said why).
+        // Its pixels are on their way until they land, or fail (said why).
         match &rl.error {
-            None if rl.reads_in_place() => {
-                ui.label(egui::RichText::new(tl!("Reading in place…")).color(t.text_dim));
+            None if rl.loading() => {
+                ui.label(egui::RichText::new(raster_reading(rl)).color(t.text_dim));
             }
             error => {
                 ui.label(egui::RichText::new(tl!("The raster's data couldn't be read.")).color(t.red));
@@ -9160,9 +9168,9 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     ui.label(egui::RichText::new(crate::i18n::shaped(&l.name)).font(semibold(14.0)));
     let Some(rl) = l.raster.clone() else { return };
     let Some(d) = rl.data.clone() else {
-        // Read in place, its overview is on its way until it lands, or fails (as Details says).
-        if rl.error.is_none() && rl.reads_in_place() {
-            ui.label(egui::RichText::new(tl!("Reading in place…")).color(t.text_dim));
+        // Its pixels are on their way until they land, or fail (as Details says).
+        if rl.loading() {
+            ui.label(egui::RichText::new(raster_reading(&rl)).color(t.text_dim));
         } else {
             ui.label(egui::RichText::new(tl!("The raster's data couldn't be read.")).color(t.red));
         }

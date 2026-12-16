@@ -183,6 +183,9 @@ mod geolens_publish;
 #[path = "tests/scopes_and_redaction.rs"]
 mod scopes_and_redaction;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/deferred_rasters.rs"]
+mod deferred_rasters;
 #[path = "tests/engine_guards.rs"]
 mod engine_guards;
 mod scaled_in_place;

@@ -3713,11 +3713,14 @@ impl Session {
         let (mut lost, mut held, mut failed, mut dropped) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut preview_notices = Vec::new();
         let mut assumed_rgb = 0u32;
+        // A file read whole off the window failed among them: not said to be read in place.
+        let mut whole_failed = false;
         for m in &mut self.project.maps {
             for l in &mut m.layers {
                 let Some(rl) = &mut l.raster else { continue };
                 rl.poll_preview_hold();
                 if let Some(e) = rl.error_unsaid() {
+                    whole_failed |= !rl.reads_in_place();
                     failed.push((l.name.clone(), e));
                 }
                 let dropped_here = rl.dropped_unsaid();
@@ -3816,12 +3819,13 @@ impl Session {
                 false,
             );
         }
+        let how = if whole_failed { "" } else { " in place" };
         match &failed[..] {
             [] => {}
-            [(one, e)] => self.notify(format!("{}: couldn't be read in place: {e}", clip(one, 80)), true),
+            [(one, e)] => self.notify(format!("{}: couldn't be read{how}: {e}", clip(one, 80)), true),
             many => {
                 let names: Vec<String> = many.iter().map(|(n, _)| n.clone()).collect();
-                self.notify(format!("{} raster layers couldn't be read in place: {}", many.len(), names_said(&names)), true);
+                self.notify(format!("{} raster layers couldn't be read{how}: {}", many.len(), names_said(&names)), true);
             }
         }
         match &held[..] {
