@@ -2573,6 +2573,10 @@ commands described here aren't on the tab or part of the extension, and run whet
 - **Change Detection** (difference, ratio, percent), **Indices** (NDVI, NDWI, SAVI, NBR, NDBI,
   EVI, CIgreen and GEMI) and the **Pixel Editor** (set the pixels inside a polygon). `raster.index`
   takes `"index"`: `"ndvi"`, `"ndwi"`, `"savi"`, `"nbr"`, `"ndbi"`, `"evi"`, `"ci"` or `"gemi"`.
+  The Indices box takes the band numbers in the order blue, green, red, NIR, SWIR (up to five): each
+  goes to its own place as typed and a band left out is the command's own (1 to 5). A word that
+  isn't a band number is refused when the index reads that band, and is left aside with a notice
+  when it doesn't; it never moves the bands after it.
   CIgreen (`"ci"`, Gitelson et al.) is near infrared over green, less one: it isn't bounded to
   -1…1, and a cell where green is 0 or below has no value. GEMI (`"gemi"`, Pinty and Verstraete
   1992) reads near infrared and red as **reflectance from 0 to 1**, so apply the scale and offset
