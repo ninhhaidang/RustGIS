@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rustgis_analysis::{ParamKind, ToolSpec};
+use rustgis_data::error::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -791,7 +792,7 @@ fn run_into(s: &mut Session, g: &ModelGraph, report: &mut RunReport) -> Result<V
                         ran.push(json!({"step": ran.len() + 1, "node": n.id, "tool": tool, "result": r}));
                     }
                     Err(e) => {
-                        let e = format!("{}: {e}", title(n));
+                        let e = ErrorCode::with_context(&e, title(n));
                         report.nodes.push(NodeRun { node: n.id.clone(), status: "error", message: e.clone(), layer: None });
                         return Err(e);
                     }
