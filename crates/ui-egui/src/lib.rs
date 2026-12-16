@@ -5805,6 +5805,19 @@ impl RustGisApp {
             self.session.notify(tl!("Shape conversion isn't recorded: its preview belongs to this session. Convert the polygon explicitly after reopening the project."), false);
             return;
         }
+        // Pasting uses what was copied earlier in this session, which a task doesn't keep: replayed
+        // after a restart it fails, and after another copy it pastes that instead (#4606). Said once.
+        if matches!(id, "layer.pasteSymbology" | "layer.paste") {
+            if !self.ws.recording_paste_said {
+                self.ws.recording_paste_said = true;
+                let text = crate::i18n::fmt(
+                    "{command} isn't recorded: what was copied belongs to this session. Apply a saved style or add the layer again instead.",
+                    &[("command", tl_raw!(spec.label))],
+                );
+                self.session.notify(text, false);
+            }
+            return;
+        }
         // A summary the web app read, added once it landed (#3883): the call that started it is
         // the step (when it was made here), and a replay reads it again, so adding it records
         // nothing and says nothing.
@@ -7414,6 +7427,7 @@ impl RustGisApp {
                     self.ws.recording_undo_said = false;
                     self.ws.recording_shared_said.clear();
                     self.ws.recording_key_said = false;
+                    self.ws.recording_paste_said = false;
                     self.ws.record_name.clear();
                     return Ok(json!({"recording": true, "steps": 0}));
                 }
@@ -11991,6 +12005,27 @@ mod record_tests {
         }
         let kept: Vec<_> = app.ui.downloads.iter().map(|d| d.params["crs"].clone()).collect();
         assert_eq!(kept, overrides);
+    }
+
+    /// Paste Symbology and Paste Layers use what was copied in this session, which a task doesn't
+    /// keep: they aren't recorded, and that is said once (#4606).
+    #[test]
+    fn pasting_what_was_copied_is_not_recorded() {
+        let mut app = RustGisApp::with_sample();
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.copySymbology", &json!({"layer": 1}), None);
+        let before = app.session.notices.len();
+        app.record_step("layer.pasteSymbology", &json!({"layer": 2}), None);
+        app.record_step("layer.paste", &json!({}), None);
+        app.record_step("layer.pasteSymbology", &json!({"layer": 3}), None);
+        let steps = app.ws.recording.as_ref().unwrap();
+        assert!(steps.iter().all(|s| !s.command.starts_with("layer.paste")), "{steps:?}");
+        assert_eq!(app.session.notices.len() - before, 1, "{:?}", app.session.notices);
+        // Recording again says it again; a recording without a paste says nothing.
+        app.ws.recording_paste_said = false;
+        let quiet = app.session.notices.len();
+        app.record_step("layer.copySymbology", &json!({"layer": 1}), None);
+        assert_eq!(app.session.notices.len(), quiet);
     }
 
     /// A window read off the frame is a step all the same: the command that reads it, with its box,

@@ -22,6 +22,8 @@ pub struct WorkspaceState {
     pub recording_shared_said: Vec<String>,
     /// The recording said a step keeps a `key` parameter.
     pub recording_key_said: bool,
+    /// The recording said that a paste of what was copied isn't recorded.
+    pub recording_paste_said: bool,
     /// The name typed for the task being recorded.
     pub record_name: String,
     /// The Tasks pane shows its editing controls.
