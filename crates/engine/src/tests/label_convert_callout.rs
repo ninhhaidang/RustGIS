@@ -569,3 +569,128 @@ fn deleting_a_field_that_two_causes_lose_lines_for_says_it_in_one_notice() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("Other"), "{said:?}");
 }
+
+/// The annotation of Cities with its labels off and a line setting its layer can't read: the
+/// setting is kept (as a refresh or opening keeps one), the labels draw nothing meanwhile.
+fn off_with_unread_line() -> Session {
+    let mut s = crowded();
+    s.run("labels.convert", &json!({"layer": "Cities"})).unwrap();
+    let id = s.map().layer_by_name("Cities Annotation").unwrap().id;
+    let l = s.map_mut().layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.default.callout_from = Some(["gone_x".into(), "gone_y".into()]);
+    assert!(l.labels.default.callout.is_some() && l.labels.default.callout_line_unread(&l.dataset));
+    s
+}
+
+fn lines_said(s: &Session, mark: u64) -> usize {
+    s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedCalloutLine)).count()
+}
+
+/// Every command that turns labels on, with the parameters that do it (#4737).
+const TURN_ON: [(&str, &str); 3] =
+    [("labels.enable", r#"{}"#), ("labels.field", r#"{"field": "TEXT"}"#), ("labels.by", r#"{"text": "TEXT"}"#)];
+
+#[test]
+fn turning_labels_on_with_an_unreadable_line_setting_says_so_once_whatever_the_command() {
+    for (command, extra) in TURN_ON {
+        let mut s = off_with_unread_line();
+        let mut p: serde_json::Value = serde_json::from_str(extra).unwrap();
+        p["layer"] = json!("Cities Annotation");
+        let mark = s.notice_mark();
+        s.run(command, &p).unwrap();
+        assert!(s.map().layer_by_name("Cities Annotation").unwrap().labels.enabled, "{command}: the labels turn on");
+        assert_eq!(lines_said(&s, mark), 1, "{command}");
+        let said = s.notices_since(mark).iter().find(|n| n.loss().is_some()).unwrap().text.clone();
+        assert!(
+            said.starts_with("Cities Annotation: 1 label class(es) have callout lines that start at fields the layer doesn't give"),
+            "{command}: {said}"
+        );
+    }
+}
+
+#[test]
+fn labels_already_on_or_a_readable_line_or_callouts_off_say_nothing_when_turned_on() {
+    for (command, extra) in TURN_ON {
+        let say = |prepare: &dyn Fn(&mut rustgis_map::Layer)| {
+            let mut s = off_with_unread_line();
+            let id = s.map().layer_by_name("Cities Annotation").unwrap().id;
+            prepare(s.map_mut().layer_mut(id).unwrap());
+            let mut p: serde_json::Value = serde_json::from_str(extra).unwrap();
+            p["layer"] = json!("Cities Annotation");
+            let mark = s.notice_mark();
+            if command == "labels.enable" {
+                p["on"] = json!(true);
+            }
+            s.run(command, &p).unwrap();
+            lines_said(&s, mark)
+        };
+        // Already on: it was said when the setting broke, not when something else is changed.
+        assert_eq!(say(&|l| l.labels.enabled = true), 0, "{command}: already on");
+        // The fields read: nothing to say.
+        assert_eq!(say(&|l| l.labels.default.callout_from = Some(["FROM_X".into(), "FROM_Y".into()])), 0, "{command}: readable");
+        // Callouts off: no line is drawn, so none is lost.
+        assert_eq!(say(&|l| l.labels.default.callout = None), 0, "{command}: callouts off");
+    }
+}
+
+#[test]
+fn a_refused_label_command_turns_nothing_on_and_says_nothing() {
+    let mut s = off_with_unread_line();
+    let mark = s.notice_mark();
+    // Refused inside the change itself (a class that isn't there), after the labels' state was read.
+    for (command, extra) in TURN_ON.into_iter().skip(1) {
+        let mut p: serde_json::Value = serde_json::from_str(extra).unwrap();
+        p["layer"] = json!("Cities Annotation");
+        p["class"] = json!("no such class");
+        assert!(s.run(command, &p).is_err(), "{command}");
+    }
+    assert!(s.run("labels.field", &json!({"layer": "Cities Annotation", "field": "no_such_field"})).is_err());
+    assert!(!s.map().layer_by_name("Cities Annotation").unwrap().labels.enabled);
+    assert_eq!(lines_said(&s, mark), 0);
+}
+
+#[test]
+fn labels_by_turns_labels_on_only_when_the_class_has_a_text_expression_and_says_it_then() {
+    let mut s = off_with_unread_line();
+    let mark = s.notice_mark();
+    // A size alone, on a class with no text expression, leaves the labels off.
+    s.run("labels.by", &json!({"layer": "Cities Annotation", "size": "10"})).unwrap();
+    assert!(!s.map().layer_by_name("Cities Annotation").unwrap().labels.enabled);
+    assert_eq!(lines_said(&s, mark), 0);
+    // Once the class has one, any call that leaves it there turns them on, and says it.
+    s.run("labels.by", &json!({"layer": "Cities Annotation", "text": "TEXT"})).unwrap();
+    assert_eq!(lines_said(&s, mark), 1);
+    let id = s.map().layer_by_name("Cities Annotation").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().labels.enabled = false;
+    s.run("labels.by", &json!({"layer": "Cities Annotation", "size": "12"})).unwrap();
+    assert!(s.map().layer_by_name("Cities Annotation").unwrap().labels.enabled);
+    assert_eq!(lines_said(&s, mark), 2);
+}
+
+#[test]
+fn a_layer_whose_fields_have_not_come_yet_says_nothing_when_turned_on() {
+    let mut s = off_with_unread_line();
+    let ds = s.map().layer_by_name("Cities Annotation").unwrap().dataset.clone();
+    let path = std::env::temp_dir().join(format!("rustgis-4737-{}.shp", std::process::id()));
+    assert!(!path.exists());
+    rustgis_data::io::write_path(&ds, &path).unwrap();
+    let handle = rustgis_data::source::open_path(&path, None).unwrap();
+    let source = rustgis_map::source::SourceLayer::from_path(path.to_str().unwrap(), None, handle);
+    let id = s.map_mut().add_streamed("Pending", source);
+    let l = s.map_mut().layer_mut(id).unwrap();
+    // As a saved layer without its fields (a project written by hand) opens.
+    l.dataset.fields.clear();
+    l.labels.enabled = false;
+    l.labels.default.callout = Some(60.0);
+    l.labels.default.callout_from = Some(["FROM_X".into(), "FROM_Y".into()]);
+    assert!(l.fields_come_later());
+    let mark = s.notice_mark();
+    let ran = s.run("labels.enable", &json!({"layer": "Pending"}));
+    for ext in ["shp", "shx", "dbf", "prj", "cpg"] {
+        std::fs::remove_file(path.with_extension(ext)).ok();
+    }
+    ran.unwrap();
+    assert!(s.map().layer_by_name("Pending").unwrap().labels.enabled);
+    assert_eq!(lines_said(&s, mark), 0, "the fields may still read: the source says it once they are known");
+}

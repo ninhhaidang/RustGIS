@@ -615,7 +615,14 @@ pub fn commands() -> Vec<C> {
         .when(need_layer),
         C::new("labels.enable", "Label", "Labeling › Labels", |s, p| {
             let on = b(p, "on");
-            with(s, p, |l| l.labels.enabled = on.unwrap_or(!l.labels.enabled))
+            let id = s.layer_id(p)?;
+            let mut was_on = false;
+            let done = with(s, p, |l| {
+                was_on = l.labels.enabled;
+                l.labels.enabled = on.unwrap_or(!l.labels.enabled);
+            })?;
+            say_unread_callout_lines(s, id, was_on);
+            Ok(done)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_feature_layer)
         .params(r#"{"layer"?, "on"?: bool}"#),
@@ -639,11 +646,15 @@ pub fn commands() -> Vec<C> {
                 super::edit::kept_field(&l.dataset, &name, "a label class")?.and_then(|i| l.dataset.fields.get(i)).map(|f| f.name.clone())
             };
             let fname = fname.ok_or_else(|| format!("no field named '{name}'"))?;
-            super::labels::with_labels(s, p, |labels| {
+            let mut was_on = false;
+            let done = super::labels::with_labels(s, p, |labels| {
+                was_on = labels.enabled;
                 super::labels::class_in(labels, p)?.field = fname;
                 labels.enabled = true;
                 Ok(())
-            })
+            })?;
+            say_unread_callout_lines(s, id, was_on);
+            Ok(done)
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?, "class"?: name (none: the Default class, by whatever name it has), "field": name}"#)
         .when(need_feature_layer),
         C::new("labels.style", "Text Symbol", "Labeling › Text Symbol", |s, p| {
@@ -2235,6 +2246,24 @@ pub(crate) fn with(s: &mut Session, p: &Value, f: impl FnOnce(&mut rustgis_map::
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     f(l);
     Ok(Value::Null)
+}
+
+/// Says it when labels that were off are on now and a class's callout line fields can't be read,
+/// so they draw without a line (#4558, #4737). A layer whose fields haven't come yet is left to the
+/// source route that gives them (`Layer::sync_source`), which says it once they are known.
+pub(crate) fn say_unread_callout_lines(s: &mut Session, id: u32, was_on: bool) {
+    let text = s.map().layer(id).filter(|l| !was_on && l.labels.enabled && !l.fields_come_later()).and_then(|l| {
+        let n = l.labels.callout_lines_unread(&l.dataset).len();
+        (n > 0).then(|| {
+            crate::notice_text::NoticeText::format(
+                "{layer}: {n} label class(es) have callout lines that start at fields the layer doesn't give as numbers, so their labels are drawn without a line until the fields return",
+                [("layer", l.name.clone().into()), ("n", n.to_string().into())],
+            )
+        })
+    });
+    if let Some(text) = text {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedCalloutLine, text);
+    }
 }
 
 /// Adds a dataset to the active map, selects it and returns its id.

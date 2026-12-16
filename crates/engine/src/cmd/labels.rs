@@ -1233,7 +1233,9 @@ fn labels_by(s: &mut Session, p: &Value) -> CmdResult {
         return Err("give text, size, color or angle: an expression, or null for none".into());
     }
     let mut by = None;
+    let mut was_on = false;
     with_labels(s, p, |labels| {
+        was_on = labels.enabled;
         let c = class_in(labels, p)?;
         for (key, text) in changes {
             let slot = match key {
@@ -1251,6 +1253,7 @@ fn labels_by(s: &mut Session, p: &Value) -> CmdResult {
         }
         Ok(())
     })?;
+    super::layer::say_unread_callout_lines(s, id, was_on);
     let by = by.unwrap_or_default();
     Ok(json!({"text": by.text, "size": by.size, "color": by.color, "angle": by.angle}))
 }

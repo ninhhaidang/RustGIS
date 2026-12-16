@@ -482,7 +482,8 @@ pasting symbology onto a layer without the annotation fields (repairing a data s
 or with them as text, is refused instead). Refreshing a service, replacing a GeoPackage table's
 contents, opening a project, importing maps or adding a layer file whose layer lacks the fields
 keeps the setting and says so: the labels are drawn without a line, and the lines come back when
-the fields do.
+the fields do. So does turning labels on (`labels.enable`, `labels.field`, or `labels.by` when the class has a
+text expression) while a class's line fields can't be read.
 
 **What to do:** Convert the layer again in a coordinate system that can give longitude and
 latitude, or draw the line yourself; for a saved setting, convert the layer's labels again; for
