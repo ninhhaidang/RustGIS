@@ -130,6 +130,8 @@ struct MetaParam {
     default: Option<Value>,
     /// Whether this parameter is a [`ParamKind::FieldNames`] list (accepts a JSON array joined by `,`).
     field_names: bool,
+    /// Whether this option is free text ([`ParamKind::Text`]), which can hold JSON such as a matrix.
+    text: bool,
 }
 
 /// What a run needs to know about a tool beyond its [`ToolSpec`].
@@ -381,7 +383,7 @@ fn spec_of(m: &Value) -> Option<(ToolSpec, Meta)> {
         // Outputs are written to a scratch folder and come back as layers: no field of their own
         // (the one [`OUTPUT`] field below names the layers).
         if role == Role::Output {
-            meta.push(MetaParam { name: pname.to_string(), role, data, default, field_names: false });
+            meta.push(MetaParam { name: pname.to_string(), role, data, default, field_names: false, text: false });
             continue;
         }
         let kind = match role {
@@ -414,7 +416,14 @@ fn spec_of(m: &Value) -> Option<(ToolSpec, Meta)> {
                 _ => field_kind(pname).unwrap_or(ParamKind::Text),
             },
         };
-        meta.push(MetaParam { name: pname.to_string(), role, data, default, field_names: kind == ParamKind::FieldNames });
+        meta.push(MetaParam {
+            name: pname.to_string(),
+            role,
+            data,
+            default,
+            field_names: kind == ParamKind::FieldNames,
+            text: kind == ParamKind::Text,
+        });
         // Example file names in the defaults ("dem.tif") are not defaults for a layer.
         // `ParamSpec::default` is JSON *text* (a string default is stored quoted, `"\"mean\""`,
         // as for the built-in tools): `analysis::run` and the form parse it back, so the tool and
@@ -1173,6 +1182,10 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
                     } else if matches!(p.default, Some(Value::Array(_))) {
                         // A list the manifest itself gives as the default (a colour's RGBA) goes
                         // through as before.
+                        option_value(raw, p.data)
+                    } else if p.text && items.iter().any(|i| i.is_array() || i.is_object()) {
+                        // Lists of lists or of objects (the matrix of `pairwise_comparison_weights`)
+                        // have no comma-separated form: the runner reads them as JSON text.
                         option_value(raw, p.data)
                     } else {
                         return Err(format!(

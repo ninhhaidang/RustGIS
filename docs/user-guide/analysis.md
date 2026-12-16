@@ -1885,8 +1885,9 @@ The text box stays editable for new column names or fields not yet known before 
 For plural field parameters, each choice appends a name, separated by a comma (or by `;` if the
 text already uses that separator). From `gp.run` (scripts, the command line, Python or MCP),
 plural field parameters also accept a JSON array of field names such as `["x1", "id"]`, which is
-joined with commas. Follow the parameter's help if its runner needs different
-list syntax, and check the tool's own help for what a weight field left blank means.
+joined with commas. A text option that holds a matrix, such as `matrix` of Pairwise Comparison
+Weights, takes its JSON array (`[[1, 3], [0.333, 1]]`). Follow the parameter's help if its runner
+needs different list syntax, and check the tool's own help for what a weight field left blank means.
 
 - Raster inputs are passed as their own files; vector layers (or their selection) are written in
   the first raster input's coordinate system, or, with no raster input, the UTM zone around the

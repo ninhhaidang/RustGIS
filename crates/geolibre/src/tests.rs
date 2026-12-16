@@ -2540,6 +2540,46 @@ fn field_names_arrays_join_with_commas_and_other_option_arrays_are_refused() {
     );
 }
 
+/// A text option can hold JSON that comma-separated text can't say, such as the matrix of
+/// `pairwise_comparison_weights`: a list of lists or of objects goes to the runner as JSON.
+#[test]
+fn option_arrays_of_lists_or_objects_go_through_as_json() {
+    let f = Fixture::new();
+    let manifest = json!({
+        "id": "pairwise_comparison_weights", "display_name": "Pairwise Comparison Weights", "category": "Statistics", "summary": "",
+        "defaults": {},
+        "params": [
+            {"name": "matrix", "data_kind": "string", "required": false, "schema": {"kind": "string"}},
+            {"name": "distance", "data_kind": "number", "required": false, "schema": {"kind": "scalar"}},
+            {"name": "standardize", "data_kind": "bool", "required": false, "schema": {"kind": "bool"}},
+            {"name": "method", "data_kind": "string", "required": false, "schema": {"kind": "enum", "options": [{"value": "eigen"}]}},
+            {"name": "class_field", "data_kind": "string", "required": false, "schema": {"kind": "string"}},
+            {"name": "output", "io_role": "output", "data_kind": "table", "required": false, "schema": {"kind": "output"}}
+        ]
+    });
+    let (spec, meta) = spec_of(&manifest).unwrap();
+    for (given, sent) in [
+        (json!([[1, 3], [0.333, 1]]), "--matrix=[[1,3],[0.333,1]]"),
+        (json!([{"prefix": "a"}]), r#"--matrix=[{"prefix":"a"}]"#),
+        (json!([1, [2]]), "--matrix=[1,[2]]"),
+        (json!("[[1,3],[0.333,1]]"), "--matrix=[[1,3],[0.333,1]]"),
+    ] {
+        let job = prepare_with(&spec, &meta, &f, &json!({"matrix": given})).unwrap();
+        assert!(job.argv("/work").iter().any(|a| a == sent), "{given}: {:?}", job.argv("/work"));
+    }
+    // A flat list has a text form, and a number, a yes/no, a choice or a field never takes a list.
+    for (param, bad) in [
+        ("matrix", json!([1, 3])),
+        ("distance", json!([[10]])),
+        ("standardize", json!([[true]])),
+        ("method", json!([["eigen"]])),
+        ("class_field", json!([["kind"]])),
+    ] {
+        let err = prepare_with(&spec, &meta, &f, &json!({param: bad})).unwrap_err();
+        assert!(err.contains(param) && err.contains("not a list"), "{param}={bad}: {err}");
+    }
+}
+
 /// Generalized Linear Regression's report holds a model block of 3 columns, then a term block of
 /// 6 (#4501). Read as one CSV, the terms lost their statistic, probability and VIF; each block is
 /// now its own table, under its own header, with every value, and nothing is said lost.
