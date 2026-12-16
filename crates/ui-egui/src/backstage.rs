@@ -217,38 +217,85 @@ fn recent_projects(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         return;
     }
     let (mut open, mut remove) = (None, None);
-    for path in &app.ui.recent_projects {
-        let (name, folder) = {
-            let p = std::path::Path::new(path);
-            let name = p.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-            (name, p.parent().map(|d| d.display().to_string()).unwrap_or_default())
-        };
-        ui.horizontal(|ui| {
-            // Right to left, so a long folder is cut short rather than pushing Remove away.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let button = ui.button(tl!("Remove")).on_hover_text(tl!("Remove from Recent Projects"));
-                // Named by its project, so a screen reader tells the rows apart.
-                let named = crate::i18n::fmt("Remove {name} from Recent Projects", &[("name", &name)]);
-                button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, named.clone()));
-                if button.clicked() {
-                    remove = Some(path.clone());
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(egui::RichText::new(&name).font(semibold(13.0))).frame(false)).on_hover_text(path).clicked()
-                    {
-                        open = Some(path.clone());
-                    }
-                    ui.add(egui::Label::new(egui::RichText::new(folder).color(t.text_dim)).truncate());
-                });
-            });
-        });
-    }
+    ui.scope(|ui| {
+        // As tall as Remove and the text in any theme. The rows take the space between them, so none of it is dead.
+        let button = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+        let text = ui.text_style_height(&egui::TextStyle::Body).max(ui.fonts_mut(|f| f.row_height(&semibold(13.0))));
+        let height = button.max(text).max(ui.spacing().interact_size.y) + ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for path in &app.ui.recent_projects {
+            match recent_project_row(ui, t, path, height) {
+                Some(RecentClick::Open) => open = Some(path.clone()),
+                Some(RecentClick::Remove) => remove = Some(path.clone()),
+                None => {}
+            }
+        }
+    });
     if let Some(path) = remove {
         app.forget_recent_project(&path);
     }
     if let Some(path) = open {
         app.open_recent_project(&path);
     }
+}
+
+/// What a click on a Recent Projects row asks for.
+enum RecentClick {
+    Open,
+    Remove,
+}
+
+/// A row of Recent Projects, `height` tall: a click anywhere but on Remove opens the project. The
+/// row highlights as the app's other rows do, and has an outline while it has the keyboard focus.
+fn recent_project_row(ui: &mut Ui, t: &Tokens, path: &str, height: f32) -> Option<RecentClick> {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+    let folder = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let under = ui.painter().add(egui::Shape::Noop);
+    // Right to left, so a long folder is cut short rather than pushing Remove away.
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), height), layout, |ui| {
+        // The row reaches Remove, and its text stops `gap` short of it.
+        let gap = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let button = ui.button(tl!("Remove")).on_hover_text(tl!("Remove from Recent Projects"));
+        // Named by its project, so a screen reader tells the rows apart.
+        let named = crate::i18n::fmt("Remove {name} from Recent Projects", &[("name", &name)]);
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, named.clone()));
+        // Beside Remove, not under it: the two never compete for a click.
+        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
+        ui.ctx().accesskit_node_builder(row.id, |node| node.set_description(folder.as_str()));
+        let room = rect.with_max_x((rect.right() - gap).max(rect.left()));
+        let mut texts = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        texts.spacing_mut().item_spacing.x = gap;
+        // A name that takes the whole row leaves the folder's "…" past its end, on Remove.
+        texts.set_clip_rect(room.intersect(ui.clip_rect()));
+        let mut cut = false;
+        for text in [egui::RichText::new(&name).font(semibold(13.0)), egui::RichText::new(&folder).color(t.text_dim)] {
+            let (pos, galley, _) = egui::Label::new(text).truncate().selectable(false).layout_in_ui(&mut texts);
+            // One letter isn't shortened to "…", only clipped.
+            cut |= galley.elided || pos.x + galley.size().x > room.right() + 0.5;
+            texts.painter().galley(pos, galley, t.text);
+        }
+        // The highlight goes under Remove too, and past the text, which stays in line with the headings.
+        let focused = row.has_focus();
+        if let Some(fill) = crate::widgets::row_fill(ui.is_enabled(), &row, t).or(focused.then_some(t.hover)) {
+            let all = rect.union(button.rect).expand2(vec2(8.0, -1.0));
+            let outline = if focused { Stroke::new(1.0, t.accent) } else { Stroke::NONE };
+            ui.painter().set(under, egui::epaint::RectShape::new(all, CornerRadius::same(5), fill, outline, egui::StrokeKind::Inside));
+        }
+        // The whole path, where the row has no room for it.
+        let row = if cut { row.on_hover_text(path) } else { row };
+        if button.clicked() {
+            Some(RecentClick::Remove)
+        } else if row.clicked() {
+            Some(RecentClick::Open)
+        } else {
+            None
+        }
+    })
+    .inner
 }
 
 impl RustGisApp {
