@@ -900,6 +900,29 @@ mod tests {
         }
     }
 
+    /// Each streamed layer added or taken away changes the others' shares: a window they still
+    /// hold whole, or one their own limit cut short, isn't read again.
+    #[test]
+    fn another_layer_added_or_removed_reads_no_window_again() {
+        let mut map = crate::Map::new("budget");
+        let whole = map.add_streamed("whole", super::super::SourceLayer::from_path("memory.fgb", None, source()));
+        let mut capped = super::super::SourceLayer::from_path("memory.fgb", None, source());
+        capped.limit = 100;
+        let capped = map.add_streamed("capped", capped);
+        let extent = Extent::new(-10.0, -10.0, 10.0, 10.0);
+        settle(&mut map, &extent);
+        let reads = |map: &crate::Map, id| map.layer(id).and_then(|l| l.source.as_ref()).map(|s| s.reads);
+        let window = |map: &crate::Map, id| map.layer(id).and_then(|l| l.source.as_ref()).and_then(|s| s.window().map(|w| w.complete));
+        assert_eq!((window(&map, whole), window(&map, capped)), (Some(true), Some(false)));
+        assert_eq!((reads(&map, whole), reads(&map, capped)), (Some(1), Some(1)));
+        let added = map.add_streamed("added", super::super::SourceLayer::from_path("memory.fgb", None, source()));
+        settle(&mut map, &extent);
+        assert_eq!((reads(&map, whole), reads(&map, capped), reads(&map, added)), (Some(1), Some(1), Some(1)));
+        map.layers.retain(|l| l.id != added);
+        settle(&mut map, &extent);
+        assert_eq!((reads(&map, whole), reads(&map, capped)), (Some(1), Some(1)));
+    }
+
     fn settle(map: &mut crate::Map, extent: &Extent) {
         map.sync_sources(extent, 1000.0, false);
         for layer in map.layers.iter_mut().filter(|l| l.visible) {

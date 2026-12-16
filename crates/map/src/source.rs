@@ -3221,7 +3221,7 @@ impl SourceLayer {
         }
     }
 
-    fn view_limit(&self) -> usize {
+    pub(crate) fn view_limit(&self) -> usize {
         match self.limit {
             0 if self.handle.as_ref().is_some_and(|h| h.remote().is_some()) => REMOTE_VIEW_LIMIT,
             0 => VIEW_LIMIT,
