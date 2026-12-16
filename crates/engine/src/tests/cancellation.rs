@@ -617,6 +617,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("contour", json!({"input": dem, "interval": 20})),
         ("contour", json!({"input": dem, "interval": 20, "outputType": "Polygons"})),
         ("tabulateIntersection", json!({"zones": "Countries", "classes": "Squares", "includeEmptyZones": true})),
+        ("traceNetwork", json!({"network": "Rivers", "starts": "Cities", "direction": "connected", "snapDistance": 100000})),
         ("serviceArea", json!({"network": "Rivers", "facilities": "Cities", "breaks": "50", "snapDistance": 100000})),
         ("odCostMatrix", json!({"network": "Rivers", "origins": "Cities", "destinations": "Cities", "count": 1, "snapDistance": 100000})),
         ("a5Grid", json!({"system": "S2", "resolution": 4, "area": "Input Layer", "input": "Countries"})),

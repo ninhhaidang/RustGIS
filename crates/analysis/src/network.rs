@@ -42,6 +42,11 @@ fn key(c: Coord) -> (i64, i64) {
 type Edge = (usize, f64, f64, usize); // (to, cost, length, row)
 type Segment = (usize, usize, f64, usize); // (from, to, weight, row)
 
+/// The same geographic point can have distinct graph keys at the dateline or a pole.
+pub(crate) fn collapsed(a: Coord, b: Coord) -> bool {
+    a.y == b.y && (a.y.abs() == 90.0 || (a.x - b.x) % 360.0 == 0.0)
+}
+
 /// Immutable topology: snapped route ends belong only to each query's working copy.
 struct Network {
     nodes: Vec<Coord>,
@@ -310,7 +315,13 @@ fn shortest_route_with(
     clippy::disallowed_methods,
     reason = "a lower bound that skips candidates, scaled to the ellipsoid's smallest radius; the distance kept is the ellipsoid's"
 )]
-fn nearest_segment(segs: &[Segment], nodes: &[Coord], p: Coord, within: Option<f64>) -> Result<Option<(usize, f64, Coord, f64)>, String> {
+fn nearest_segment(
+    segs: &[Segment],
+    nodes: &[Coord],
+    p: Coord,
+    within: Option<f64>,
+    skip_collapsed: bool,
+) -> Result<Option<(usize, f64, Coord, f64)>, String> {
     crate::control::check()?;
     let window = within.and_then(|m| snap_window(p, m));
     let k = p.y.to_radians().cos().max(0.01);
@@ -325,6 +336,9 @@ fn nearest_segment(segs: &[Segment], nodes: &[Coord], p: Coord, within: Option<f
         })
         .filter_map(|(i, (a, b, _, _))| {
             let (a, b) = (*nodes.get(*a)?, *nodes.get(*b)?);
+            if skip_collapsed && collapsed(a, b) {
+                return None;
+            }
             // A segment runs the short way, as it is measured: an end stored across ±180° from the
             // other is moved by a whole turn beside it. Unchanged within 180° of each other.
             let gap = b.x - a.x;
@@ -469,7 +483,7 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
     let mut extra = ExtraGraph::new(graph.nodes.len());
     // Each end becomes a node on its segment, joined to the segment's two ends.
     let mut attach = |p: Coord| -> Result<(usize, usize, f64), String> {
-        let (si, t, q, d) = nearest_segment(segs, &graph.nodes, p, Some(snap_m))?.ok_or_else(too_far)?;
+        let (si, t, q, d) = nearest_segment(segs, &graph.nodes, p, Some(snap_m), false)?.ok_or_else(too_far)?;
         if d > snap_m {
             return Err(too_far());
         }
@@ -595,6 +609,7 @@ pub(crate) struct Graph(Arc<Network>);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Placed {
     pub(crate) seg: usize,
+    pub(crate) fraction: f64,
     pub(crate) at: Coord,
     pub(crate) to_a: f64,
     to_b: f64,
@@ -645,16 +660,18 @@ impl Graph {
 
     /// `p` moved onto the nearest segment, or None when none is within `snap_m` metres (or there
     /// are no segments). Measured as a route's ends are.
-    pub(crate) fn place(&self, p: Coord, snap_m: f64) -> Result<Option<Placed>, String> {
+    pub(crate) fn place(&self, p: Coord, snap_m: f64, skip_collapsed: bool) -> Result<Option<Placed>, String> {
         if !p.is_finite() || p.y.abs() > 90.0 {
             return Ok(None);
         }
-        let Some((seg, _, at, moved_m)) = nearest_segment(&self.0.segs, &self.0.nodes, p, Some(snap_m))? else { return Ok(None) };
+        let Some((seg, fraction, at, moved_m)) = nearest_segment(&self.0.segs, &self.0.nodes, p, Some(snap_m), skip_collapsed)? else {
+            return Ok(None);
+        };
         if moved_m > snap_m {
             return Ok(None);
         }
         let Some(s) = self.segment(seg) else { return Ok(None) };
-        Ok(Some(Placed { seg, at, to_a: wgs84_distance_m(at, s.from), to_b: wgs84_distance_m(at, s.to) }))
+        Ok(Some(Placed { seg, fraction, at, to_a: wgs84_distance_m(at, s.from), to_b: wgs84_distance_m(at, s.to) }))
     }
 
     /// Where a search from `p` starts: both ends of its segment, at the cost and length of the
@@ -1736,12 +1753,12 @@ mod tests {
         let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![]);
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(179.99, 0.0), Coord::new(-179.99, 0.0)]])), vec![]);
         let graph = Graph(Arc::new(Network::build(&ds, &[0], None).unwrap()));
-        assert!(graph.place(Coord::new(0.0, 0.0), 1000.0).unwrap().is_none(), "nowhere near it");
-        let on = graph.place(Coord::new(179.995, 0.0), 10.0).unwrap();
+        assert!(graph.place(Coord::new(0.0, 0.0), 1000.0, false).unwrap().is_none(), "nowhere near it");
+        let on = graph.place(Coord::new(179.995, 0.0), 10.0, false).unwrap();
         assert!(on.is_some_and(|p| (p.at.x - 179.995).abs() < 1e-9), "{on:?}");
-        let across = graph.place(Coord::new(-179.995, 0.0001), 50.0).unwrap();
+        let across = graph.place(Coord::new(-179.995, 0.0001), 50.0, false).unwrap();
         assert!(across.is_some_and(|p| (p.at.x + 179.995).abs() < 1e-9), "{across:?}");
-        let middle = graph.place(Coord::new(180.0, 0.0), 1000.0).unwrap();
+        let middle = graph.place(Coord::new(180.0, 0.0), 1000.0, false).unwrap();
         assert!(middle.is_some_and(|p| p.at.x.abs() > 179.999 && p.at.y.abs() < 1e-9), "{middle:?}");
     }
 
@@ -1752,7 +1769,7 @@ mod tests {
         let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![]);
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(370.0, 0.0), Coord::new(370.01, 0.0)]])), vec![]);
         let graph = Graph(Arc::new(Network::build(&ds, &[0], None).unwrap()));
-        let placed = graph.place(Coord::new(10.005, 0.0001), 100.0).unwrap();
+        let placed = graph.place(Coord::new(10.005, 0.0001), 100.0, false).unwrap();
         assert!(placed.is_some_and(|p| p.seg == 0), "{placed:?}");
     }
 
@@ -2121,8 +2138,8 @@ mod tests {
             })
             .collect();
         for &p in &stops {
-            let unculled = nearest_segment(&graph.segs, &graph.nodes, p, None).unwrap().unwrap();
-            let culled = nearest_segment(&graph.segs, &graph.nodes, p, Some(50.0)).unwrap().unwrap();
+            let unculled = nearest_segment(&graph.segs, &graph.nodes, p, None, false).unwrap().unwrap();
+            let culled = nearest_segment(&graph.segs, &graph.nodes, p, Some(50.0), false).unwrap().unwrap();
             assert_eq!(unculled.0, culled.0);
             assert_eq!(unculled.1.to_bits(), culled.1.to_bits());
             assert_eq!(unculled.2.x.to_bits(), culled.2.x.to_bits());

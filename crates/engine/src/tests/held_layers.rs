@@ -2864,6 +2864,13 @@ fn a_held_layers_points_and_networks_work_in_its_own_system() {
         assert_eq!((wells.value(r, fx).as_f64(), wells.value(r, fy).as_f64()), (Some(held[0].x), Some(held[0].y)), "well {r}");
     }
     assert!(field_numbers(&ss[0], "Wells", "point_x").iter().all(|x| (11.5..11.53).contains(x)), "degrees in longitude/latitude");
+    let trace = json!({"network":"Roads","starts":"Wells","direction":"connected","snapDistance":2000});
+    let [a, b] = run_both(&mut ss, "gp.run", &json!({"tool":"traceNetwork","params":trace}));
+    assert_eq!(a["messages"], b["messages"]);
+    assert_eq!(ss[1].map().layer_by_name("Roads_Trace").unwrap().dataset.coord_crs(), UTM);
+    let [a, b] = ss.each_ref().map(|s| field_numbers(s, "Roads_Trace", "length"));
+    assert_eq!(a.len(), 1);
+    assert!((a[0] - b[0]).abs() < 0.01);
     let p = json!({"network": "Roads", "facilities": "Wells", "breaks": "0.5, 1", "snapDistance": 2000});
     let [a, b] = run_both(&mut ss, "gp.run", &json!({"tool": "serviceArea", "params": p}));
     assert_eq!(a["messages"], b["messages"]);

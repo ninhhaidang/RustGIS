@@ -3690,12 +3690,16 @@ impl GpForm {
         for p in spec.params {
             let v = match p.kind {
                 ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::RasterLayer | ParamKind::VectorLayer
-                    if (external || spec.id == "lidarGrid") && !p.required =>
+                    if (external || matches!(spec.id, "lidarGrid" | "traceNetwork")) && !p.required =>
                 {
                     // A layer it names as its default is what a run without one uses (the
                     // default is filled in then): shown, so the form runs with what it shows.
                     serde_json::from_str::<String>(p.default).ok().filter(|n| !n.is_empty())
                 }
+                ParamKind::VectorLayer if spec.id == "traceNetwork" => active
+                    .filter(|l| l.geometry_type() == GeometryType::Polyline)
+                    .or_else(|| s.map().layers.iter().find(|l| l.geometry_type() == GeometryType::Polyline))
+                    .map(|l| l.name.clone()),
                 ParamKind::Layer => active.map(|l| l.name.clone()),
                 ParamKind::PolygonLayer => active
                     .filter(|l| l.geometry_type() == GeometryType::Polygon)
@@ -4336,6 +4340,16 @@ fn param_applies(app: &RustGisApp, spec: &rustgis_engine::analysis::ToolSpec, na
     rustgis_engine::analysis::param_applies(spec.id, name, &value)
 }
 
+fn tool_form_number(tool: &str, name: &str, text: &str) -> Value {
+    // JSON turns non-finite numbers into null, which these tools read as the
+    // default snap distance. Keep the text for their distance validator.
+    let snap = name == "snapDistance" && matches!(tool, "traceNetwork" | "serviceArea" | "odCostMatrix");
+    match text.trim().parse::<f64>() {
+        Ok(n) if !snap || n.is_finite() => json!(n),
+        _ => json!(text),
+    }
+}
+
 /// Builds the form's parameters and starts the tool run.
 fn launch_tool_form(app: &mut RustGisApp, spec: &'static rustgis_engine::analysis::ToolSpec, ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
@@ -4358,7 +4372,7 @@ fn launch_tool_form(app: &mut RustGisApp, spec: &'static rustgis_engine::analysi
                     }
                     if builtin { json!(id) } else { json!(id.to_string()) }
                 }
-                (ParamKind::Number, _) => v.trim().parse::<f64>().map(|n| json!(n)).unwrap_or(json!(v)),
+                (ParamKind::Number, _) => tool_form_number(spec.id, p.name, v),
                 // A file picked in the browser goes with its contents.
                 (ParamKind::Path, _) if app.gp.files.get(p.name).is_some_and(|(n, _)| n == v) => {
                     use base64::Engine;
@@ -10507,7 +10521,8 @@ pub(crate) mod tests {
         let id = app.session.map_mut().add_raster("dem", rustgis_engine::map::RasterLayer::from_path(r, "dem.tif"));
         app.session.active_layer = Some(id);
         app.run("ui.gp.open", json!({"tool": "lidarGrid"})).unwrap();
-        assert!(app.gp.values.contains_key("input"));
+        let input = app.session.map().layer_by_name(&app.gp.values["input"]).unwrap();
+        assert_eq!(input.geometry_type(), GeometryType::Point);
         assert!(!app.gp.values.contains_key("grid"));
     }
 
@@ -11292,6 +11307,31 @@ pub(crate) mod tests {
             &fold(crate::i18n::Lang::from_code("pt").map(|pt| crate::i18n::tr_raw(pt, dissolve.name)).unwrap_or("")),
             dissolve
         ));
+    }
+
+    #[test]
+    fn the_form_keeps_invalid_snap_distances_for_validation() {
+        for tool in ["traceNetwork", "serviceArea", "odCostMatrix"] {
+            let snap = |v| tool_form_number(tool, "snapDistance", v);
+            for text in ["NaN", "inf", "-inf", "1e400", "abc"] {
+                assert_eq!(snap(text), json!(text), "{tool}");
+            }
+            assert_eq!(snap("0"), json!(0.0));
+            assert_eq!(snap(" 12.5 "), json!(12.5));
+        }
+        assert_eq!(tool_form_number("odCostMatrix", "cutoff", "NaN"), Value::Null);
+        assert_eq!(tool_form_number("plugin.example", "snapDistance", "inf"), Value::Null);
+    }
+
+    #[test]
+    fn trace_network_starts_without_barriers() {
+        let mut app = RustGisApp::with_sample();
+        app.session.active_layer = app.session.map().layer_by_name("Cities").map(|l| l.id);
+        app.run("ui.gp.open", json!({"tool":"traceNetwork"})).unwrap();
+        assert_eq!(app.gp.values.get("starts").map(String::as_str), Some("Cities"));
+        assert!(!app.gp.values.contains_key("barriers"));
+        let layer = app.session.map().layer_by_name(&app.gp.values["network"]).unwrap();
+        assert_eq!(layer.geometry_type(), GeometryType::Polyline);
     }
 
     /// An external tool's optional layer inputs stay empty until they're picked, and its required

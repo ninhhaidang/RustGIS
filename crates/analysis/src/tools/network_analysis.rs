@@ -3,6 +3,7 @@
 //! each line's length, on the WGS 84 ellipsoid, is multiplied by its cost field's value.
 use super::*;
 use crate::network::{Graph, Placed, Search, Start};
+pub(super) mod trace;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,7 +22,7 @@ struct Network<'a> {
     unit_m: f64,
     snap_m: f64,
     notes: Vec<String>,
-    /// What building it lost, with codes: segments it couldn't read.
+    /// Features and segments left out of the network or point placement.
     losses: Vec<rustgis_data::loss::LossMessage>,
 }
 
@@ -52,8 +53,10 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
         _ => false,
     };
     let no_line = rows.iter().filter(|&&r| !has_segment(r)).count();
+    let mut losses = Vec::new();
     if no_line > 0 {
-        notes.push(format!("{tool}: {no_line} feature(s) of '{}' have no line, and were left out of the network", ds.name));
+        let text = format!("{tool}: {no_line} feature(s) of '{}' have no line, and were left out of the network", ds.name);
+        losses.push(rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::DroppedFeature, text });
     }
     if let Some(fi) = cost_field {
         // As a route reads them: no number costs the length alone, zero or less closes the line.
@@ -75,23 +78,22 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
             notes.push(format!("{tool}: {missing} line(s) of '{}' have no number in {field}, and cost their length", ds.name));
         }
         if closed > 0 {
-            notes.push(format!(
-                "{tool}: {closed} line(s) of '{}' cost zero or less (or no finite number) in {field}, and are closed",
-                ds.name
-            ));
+            notes.push(format!("{tool}: {closed} line(s) of '{}' cost zero or less in {field}, and are closed", ds.name));
         }
     }
     let graph = Graph::of(ds, &rows, cost_field)?;
     if graph.overflowing() > 0 {
         let field = cost_field.and_then(|fi| ds.fields.get(fi)).map_or("", |f| f.name.as_str());
-        notes.push(format!(
-            "{tool}: {} line(s) of '{}' cost so much in {field} that a segment's cost is past the largest number, and are closed",
-            graph.overflowing(),
-            ds.name
-        ));
+        losses.push(rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::DroppedFeature,
+            text: format!(
+                "{tool}: {} line(s) of '{}' cost so much in {field} that a segment's cost is past the largest number, and are closed",
+                graph.overflowing(),
+                ds.name
+            ),
+        });
     }
     // Left out of the network, as the route command leaves them out of its own.
-    let mut losses = Vec::new();
     if graph.skipped_segments() > 0 {
         losses.push(rustgis_data::loss::LossMessage {
             code: rustgis_data::loss::LossCode::DroppedGeometry,
@@ -111,17 +113,63 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
     Ok(Network { ds, graph, unit_m, snap_m, notes, losses })
 }
 
+fn point_rows(inp: &dyn Inputs, p: &Json, key: &str, ds: &Dataset) -> Vec<usize> {
+    let mut rows = rows(inp, p, key, ds);
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
+type Places = Vec<(u64, Placed)>;
+
+/// Place each selected row once per dataset so each omission is counted once.
+/// Identical roles share the first result. Distinct layers can have the same name.
+fn place_roles(
+    inp: &dyn Inputs,
+    p: &Json,
+    first: &str,
+    second: &str,
+    net: &mut Network<'_>,
+    tool: &str,
+) -> Result<(Places, Option<Places>), String> {
+    let ds = input(inp, p, first)?;
+    if !std::ptr::eq(ds, input(inp, p, second)?) {
+        return Ok((place(inp, p, first, None, net, tool)?.0, Some(place(inp, p, second, None, net, tool)?.0)));
+    }
+    place(inp, p, first, Some(second), net, tool)
+}
+
 /// The features of a point layer moved onto the network, in layer order, as (feature id, place),
 /// with a notice for each kind left out: no point, several points, or too far from the network.
-/// An error when none is left.
-fn place(inp: &dyn Inputs, p: &Json, key: &str, net: &mut Network<'_>, tool: &str) -> Result<Vec<(u64, Placed)>, String> {
+/// An error when no required point is left. Barriers are optional.
+/// Sorting and deduplicating each selection and their union runs to completion between checks.
+fn place(
+    inp: &dyn Inputs,
+    p: &Json,
+    key: &str,
+    second: Option<&str>,
+    net: &mut Network<'_>,
+    tool: &str,
+) -> Result<(Places, Option<Places>), String> {
     let ds = input(inp, p, key)?;
     if ds.geometry_type != GeometryType::Point {
         return Err(format!("{tool} places points; '{}' holds no points", ds.name));
     }
-    let mut rows = rows(inp, p, key, ds);
-    rows.sort_unstable();
-    rows.dedup();
+    let first = point_rows(inp, p, key, ds);
+    let other =
+        second.filter(|k| selection_of(inp, p, k) != selection_of(inp, p, key)).map(|k| point_rows(inp, p, k, ds)).filter(|r| *r != first);
+    let mut union;
+    let rows = if let Some(other) = &other {
+        crate::control::check()?;
+        union = first.clone();
+        union.extend_from_slice(other);
+        union.sort_unstable();
+        union.dedup();
+        crate::control::check()?;
+        &union
+    } else {
+        &first
+    };
     enum Got {
         Placed(u64, Placed),
         NoPoint,
@@ -135,7 +183,7 @@ fn place(inp: &dyn Inputs, p: &Json, key: &str, net: &mut Network<'_>, tool: &st
     let to = ds.lonlat_conversion()?;
     crate::control::begin(rows.len());
     let got = crate::parallel::try_map(
-        &rows,
+        rows,
         64,
         || (),
         |_, _, &r| {
@@ -150,37 +198,67 @@ fn place(inp: &dyn Inputs, p: &Json, key: &str, net: &mut Network<'_>, tool: &st
                 _ => return Ok(Got::NoPoint),
             };
             let Some(at) = to.point(at).filter(|c| c.is_finite() && c.y.abs() <= 90.0) else { return Ok(Got::NoPoint) };
-            Ok::<_, String>(graph.place(at, snap_m)?.map_or(Got::Far, |placed| Got::Placed(f.id(), placed)))
+            Ok::<_, String>(graph.place(at, snap_m, tool == "Trace Network")?.map_or(Got::Far, |placed| Got::Placed(f.id(), placed)))
         },
     )?;
     let (mut placed, mut no_point, mut several, mut far) = (Vec::new(), 0usize, 0usize, 0usize);
-    for g in got {
+    let mut extra = other.as_ref().map(|_| Vec::new());
+    let mut far_first = false;
+    let mut far_second = false;
+    let mut pace = crate::control::Pace::default();
+    for (&row, g) in rows.iter().zip(got) {
+        if pace.stop(4096) {
+            return Err(crate::control::Cancelled.into());
+        }
+        let in_first = other.is_none() || first.binary_search(&row).is_ok();
+        let in_second = other.as_ref().is_some_and(|v| v.binary_search(&row).is_ok());
         match g {
-            Got::Placed(id, at) => placed.push((id, at)),
+            Got::Placed(id, at) => {
+                if in_first {
+                    placed.push((id, at));
+                }
+                if in_second && let Some(v) = &mut extra {
+                    v.push((id, at));
+                }
+            }
             Got::NoPoint => no_point += 1,
             Got::Several => several += 1,
-            Got::Far => far += 1,
+            Got::Far => {
+                far += 1;
+                far_first |= in_first;
+                far_second |= in_second;
+            }
         }
     }
     let name = &ds.name;
+    let mut dropped = |text| net.losses.push(rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::DroppedFeature, text });
     if no_point > 0 {
-        net.notes.push(format!("{tool}: {no_point} feature(s) of '{name}' have no usable point, and were left out"));
+        dropped(format!("{tool}: {no_point} feature(s) of '{name}' have no usable point, and were left out"));
     }
     if several > 0 {
-        net.notes.push(format!("{tool}: {several} feature(s) of '{name}' hold several points, and were left out"));
+        dropped(format!("{tool}: {several} feature(s) of '{name}' hold several points, and were left out"));
     }
     if far > 0 {
         let snap = rustgis_geom::format_distance(snap_m);
-        net.notes.push(format!("{tool}: {far} feature(s) of '{name}' lie more than {snap} from '{}', and were left out", net.ds.name));
+        dropped(format!("{tool}: {far} feature(s) of '{name}' lie more than {snap} from '{}', and were left out", net.ds.name));
     }
-    if placed.is_empty() {
-        let mut why = format!("none of the {} feature(s) of '{name}' could be placed on '{}'", rows.len(), net.ds.name);
-        if far > 0 {
+    let missing = |count: usize, too_far: bool| {
+        let mut why = format!("none of the {count} feature(s) of '{name}' could be placed on '{}'", net.ds.name);
+        if too_far {
             why.push_str("; a larger Snap Distance may reach them");
         }
-        return Err(why);
+        why
+    };
+    if placed.is_empty() && key != "barriers" {
+        return Err(missing(first.len(), far_first));
     }
-    Ok(placed)
+    if second != Some("barriers")
+        && let (Some(rows), Some(v)) = (&other, &extra)
+        && v.is_empty()
+    {
+        return Err(missing(rows.len(), far_second));
+    }
+    Ok((placed, extra))
 }
 
 /// The service area's breaks, ascending, in the tool's units: numbers separated by commas or
@@ -266,7 +344,7 @@ pub(super) fn service_area(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Str
     let mut net = network(inp, p, TOOL)?;
     let breaks = breaks(p)?;
     let limits: Vec<f64> = breaks.iter().map(|b| b * net.unit_m).collect();
-    let facilities = place(inp, p, "facilities", &mut net, TOOL)?;
+    let (facilities, _) = place(inp, p, "facilities", None, &mut net, TOOL)?;
     let graph = &net.graph;
     let starts: Vec<Start> = facilities.iter().enumerate().flat_map(|(i, (_, at))| graph.starts(at, i)).collect();
     let mut search = Search::new(graph);
@@ -386,8 +464,8 @@ pub(super) fn od_cost_matrix_on(inp: &dyn Inputs, p: &Json, threads: Option<usiz
                 .ok_or("Destinations to Find must be a whole number, 1 or more")?,
         ),
     };
-    let origins = place(inp, p, "origins", &mut net, TOOL)?;
-    let destinations = place(inp, p, "destinations", &mut net, TOOL)?;
+    let (origins, other) = place_roles(inp, p, "origins", "destinations", &mut net, TOOL)?;
+    let destinations = other.as_ref().unwrap_or(&origins);
     let per_origin = count.map_or(destinations.len(), |n| n.min(destinations.len()));
     let (graph, unit_m) = (&net.graph, net.unit_m);
     let limit = cutoff.map_or(f64::INFINITY, |c| c * unit_m);
@@ -519,6 +597,592 @@ mod tests {
         fn selection(&self, _: &str) -> &[usize] {
             &[]
         }
+    }
+
+    #[test]
+    fn trace_network_distinguishes_excluded_barrier_lines_from_empty_starts() {
+        let at = |x| Some(c(x, 0.));
+        let inputs = map(vec![
+            roads(),
+            points("stop", &[at(0.005)]),
+            points("before", &[at(0.), at(0.001)]),
+            points("mixed", &[at(0.), at(0.005), at(0.025)]),
+        ]);
+        let mut p = json!({"network":"roads","starts":"before","barriers":"stop","includeBarriers":false});
+        for separate in [false, true] {
+            p["perStart"] = json!(separate);
+            let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+            assert!(dataset(&r).features.is_empty());
+            assert!(r.losses.is_empty());
+            let count = if separate { 2 } else { 1 };
+            assert!(r.messages.iter().any(|m| m.contains(&format!("{count} trace(s) reached only lines excluded by includeBarriers"))));
+            assert!(!r.messages.iter().any(|m| m.contains("reached no lines")));
+        }
+        p["starts"] = json!("mixed");
+        let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+        assert_eq!(dataset(&r).features.len(), 1);
+        assert_eq!(r.losses.len(), 1);
+        assert!(r.losses[0].text.contains("1 start(s) of 'mixed' reached no lines"));
+        assert!(r.messages.iter().any(|m| m.contains("1 trace(s) reached only lines excluded by includeBarriers")));
+    }
+
+    #[test]
+    fn trace_network_empty_starts_give_one_count_and_a_bounded_sample() {
+        use rustgis_data::loss::LossCode;
+        let mut at = vec![Some(c(0.03, 0.)); 5];
+        at.push(Some(c(0.025, 0.)));
+        let mut starts = points("wells", &at);
+        for (row, id) in [-7_i64, 21, 42, 53, 64].into_iter().enumerate() {
+            starts.features.set_id(row, id.cast_unsigned());
+        }
+        let inputs = map(vec![roads(), starts]);
+        let p = json!({"network":"roads","starts":"wells","perStart":true});
+        let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+        assert_eq!(dataset(&r).features.len(), 1);
+        assert_eq!(r.losses.len(), 1);
+        assert_eq!(r.losses[0].code, LossCode::DroppedFeature);
+        assert_eq!(
+            r.losses[0].text,
+            "Trace Network: 5 start(s) of 'wells' reached no lines and produced no feature (IDs: -7, 21, 42, 53, …)"
+        );
+        assert!(!r.messages.iter().any(|m| m.contains("reached no lines")));
+    }
+
+    #[test]
+    fn trace_network_combined_cannot_lose_a_reach_when_an_interior_start_is_added() {
+        let (a, b, middle) = (c(0., 0.), c(160., 80.), c(128., 64.));
+        let limit = 11_050_871.065;
+        assert!(dist(a, b) < limit && dist(a, middle) > limit);
+        for (direction, line) in [("downstream", vec![a, b]), ("upstream", vec![b, a]), ("connected", vec![a, b])] {
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            lines.push(Some(Geometry::Line(vec![line.clone()])), vec![]);
+            let run = |at: &[Option<Coord>]| {
+                let inputs = map(vec![lines.clone(), points("wells", at)]);
+                let p = json!({"network":"lines","starts":"wells","direction":direction,"limit":limit});
+                let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+                dataset(&r).features[0].geometry.clone()
+            };
+            let whole = run(&[Some(a)]);
+            assert_eq!(whole, Some(Geometry::Line(vec![line])));
+            assert_eq!(run(&[Some(a), Some(middle)]), whole, "{direction}");
+        }
+    }
+
+    #[test]
+    fn trace_network_separate_intervals_do_not_fill_the_gap() {
+        let inputs = map(vec![roads(), points("start", &[Some(c(0.001, 0.)), Some(c(0.008, 0.))])]);
+        for (direction, expected) in [("upstream", 200.), ("downstream", 200.), ("connected", 400.)] {
+            let p = json!({"network":"roads","starts":"start","direction":direction,"limit":100});
+            let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+            let f = &dataset(&r).features[0];
+            assert!((length(f) - expected).abs() < 0.001, "{direction}");
+            assert_eq!(field(dataset(&r), f, "line_count"), 1.);
+        }
+    }
+
+    #[test]
+    fn trace_network_shared_barriers_match_independent_runs() {
+        for direction in ["connected", "upstream", "downstream"] {
+            let starts = [0.008, 0.002, 0.005, 0.002];
+            let run = |xs: &[f64]| {
+                let at = xs.iter().map(|&x| Some(c(x, 0.))).collect::<Vec<_>>();
+                let inputs = map(vec![roads(), points("wells", &at), points("stop", &[Some(c(0.005, 0.))])]);
+                let p = json!({"network":"roads","starts":"wells","barriers":"stop","direction":direction,"perStart":true,"limit":400});
+                crate::run("traceNetwork", &inputs, &p).unwrap()
+            };
+            let all = run(&starts);
+            assert_eq!(dataset(&all).features.len(), 3);
+            for (i, x) in [0.008, 0.002, 0.002].into_iter().enumerate() {
+                let single = run(&[x]);
+                assert_eq!(dataset(&all).features[i].geometry, dataset(&single).features[0].geometry);
+            }
+        }
+    }
+
+    #[test]
+    fn trace_network_orders_cuts_along_the_segment_even_when_distance_decreases() {
+        let (a, start, stop) = (c(0., 0.), c(128., 64.), c(152., 76.));
+        assert!(dist(a, start) > dist(a, stop));
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        lines.push(Some(Geometry::Line(vec![vec![a, c(160., 80.)]])), vec![]);
+        let inputs = map(vec![lines, points("start", &[Some(start)]), points("stop", &[Some(stop)])]);
+        let params = json!({"network":"lines","starts":"start","barriers":"stop"});
+        let r = crate::run("traceNetwork", &inputs, &params).unwrap();
+        assert!((length(&dataset(&r).features[0]) - dist(start, stop)).abs() < 0.001);
+    }
+
+    #[test]
+    fn trace_network_stops_at_the_start_barrier_and_distance_not_the_nearest_vertex() {
+        // #4260 in UTM 18N. Omit the intermediate vertices at the start and barrier.
+        let at = |x: f64, y: f64| c(680000. + x, 4650000. + y);
+        let mut streams = Dataset::new("streams", GeometryType::Polyline, vec![]);
+        for (x, y, end) in [
+            (0., 1500., 1000.),
+            (0., 1000., 600.),
+            (-400., 600., 600.),
+            (0., 600., 300.),
+            (400., 300., 300.),
+            (0., 300., 0.),
+            (0., 0., -400.),
+        ] {
+            streams.push(Some(Geometry::Line(vec![vec![at(x, y), at(0., end)]])), vec![]);
+        }
+        let mut start = points("start", &[Some(at(0., 850.))]);
+        let mut barrier = points("barrier", &[Some(at(0., 1200.))]);
+        for ds in [&mut streams, &mut start, &mut barrier] {
+            ds.held_in = Crs::Epsg(32618);
+            ds.crs = Some(ds.held_in);
+        }
+        let inputs = map(vec![streams, start, barrier]);
+        for (direction, limit, stop, expected, count) in [
+            ("downstream", Some(500.), "", 500., 2.),
+            ("upstream", None, "", 650., 2.),
+            ("upstream", None, "barrier", 350., 2.),
+            ("connected", Some(500.), "", 1250., 4.),
+        ] {
+            let mut p = json!({"network":"streams","starts":"start","direction":direction,"barriers":stop,"limit":limit});
+            let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+            let ds = dataset(&r);
+            assert_eq!(ds.features.len(), 1);
+            let f = &ds.features[0];
+            let len = field(ds, f, "length");
+            assert!((len - expected).abs() < 0.1, "{direction}: {len}");
+            assert_eq!(field(ds, f, "line_count"), count);
+            assert_eq!(ds.coord_crs(), Crs::Epsg(32618));
+            if stop == "barrier" {
+                p["includeBarriers"] = json!(false);
+                let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+                let ds = dataset(&r);
+                assert!((field(ds, &ds.features[0], "length") - 150.).abs() < 0.1);
+            }
+            if direction == "downstream" {
+                p["result"] = json!("selection");
+                let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+                let Output::Selection { rows, .. } = r.output else { panic!("expected selection") };
+                assert_eq!(rows, vec![1, 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn trace_network_combines_overlaps_but_can_keep_each_start() {
+        let inputs = map(vec![roads(), points("wells", &[Some(c(0.002, 0.)), Some(c(0.004, 0.)), Some(c(30., 30.))])]);
+        let mut p = json!({"network":"roads","starts":"wells","limit":500});
+        let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+        assert!(r.losses.iter().any(|m| m.text.contains("1 feature(s)") && m.text.contains("left out")));
+        let merged = length(&dataset(&r).features[0]);
+        assert!((merged - 500. - dist(c(0.002, 0.), c(0.004, 0.))).abs() < 0.001);
+        p["perStart"] = json!(true);
+        let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+        assert_eq!(dataset(&r).features.len(), 2);
+        for f in dataset(&r).features.iter() {
+            assert!((length(f) - 500.).abs() < 0.001);
+        }
+        p["limit"] = json!(-1);
+        assert!(crate::run("traceNetwork", &inputs, &p).is_err());
+    }
+
+    #[test]
+    fn trace_network_counts_a_cycle_without_repeating_the_loop() {
+        let mut lines = Dataset::new("loop", GeometryType::Polyline, vec![]);
+        lines.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(0.01, 0.), c(0.01, 0.01), c(0., 0.)]])), vec![]);
+        let inputs = map(vec![lines, points("start", &[Some(c(0., 0.))])]);
+        let r = crate::run("traceNetwork", &inputs, &json!({"network":"loop","starts":"start"})).unwrap();
+        assert!(r.messages.iter().any(|v| v == "Trace Network: detected 1 cycle back edge(s) across traces"));
+        let len = length(&dataset(&r).features[0]);
+        assert!((3700.0..3900.0).contains(&len));
+    }
+
+    #[test]
+    fn trace_network_exact_meeting_closes_the_cycle_but_a_real_gap_does_not() {
+        let (a, b, tip, mid) = (c(0., 0.), c(1., 0.), c(0.5, 0.1), c(0.5, 0.));
+        let mut lines = Dataset::new("loop", GeometryType::Polyline, vec![]);
+        lines.push(Some(Geometry::Line(vec![vec![a, b, tip, a]])), vec![]);
+        let inputs = map(vec![lines, points("start", &[Some(a), Some(b), Some(tip)])]);
+        let perimeter = dist(a, b) + dist(b, tip) + dist(tip, a);
+        for short in [1., 0.] {
+            let p = json!({"network":"loop","starts":"start","direction":"connected","limit":dist(a,mid)-short});
+            let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+            let f = &dataset(&r).features[0];
+            let Some(Geometry::Line(parts)) = &f.geometry else { panic!("expected a line") };
+            assert_eq!(parts.len(), if short > 0. { 4 } else { 3 });
+            assert!((length(f) - (perimeter - 2. * short)).abs() < 0.001);
+            assert_eq!(r.messages.iter().any(|m| m == "Trace Network: detected 1 cycle back edge(s) across traces"), short == 0.);
+        }
+    }
+
+    #[test]
+    fn trace_network_interior_start_closes_a_directed_cycle_only_when_it_returns() {
+        let (a, b, c, mid) = (c(0., 0.), c(0.01, 0.), c(0.01, 0.01), c(0.005, 0.));
+        let mut lines = Dataset::new("loop", GeometryType::Polyline, vec![]);
+        lines.push(Some(Geometry::Line(vec![vec![a, b, c, a]])), vec![]);
+        let inputs = map(vec![lines, points("start", &[Some(mid)])]);
+        let perimeter = dist(a, b) + dist(b, c) + dist(c, a);
+        for direction in ["upstream", "downstream"] {
+            for delta in [-1., 1.] {
+                let p = json!({"network":"loop","starts":"start","direction":direction,"limit":perimeter+delta});
+                let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+                assert!((length(&dataset(&r).features[0]) - (perimeter + delta.min(0.))).abs() < 0.001);
+                assert_eq!(r.messages.iter().any(|m| m == "Trace Network: detected 1 cycle back edge(s) across traces"), delta > 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn trace_network_connected_cycle_closes_when_the_two_fronts_meet_inside_an_edge() {
+        let (a, b, c) = (c(0., 0.), c(0.01, 0.), c(0.01, 0.01));
+        let mut lines = Dataset::new("loop", GeometryType::Polyline, vec![]);
+        lines.push(Some(Geometry::Line(vec![vec![a, b, c, a]])), vec![]);
+        let inputs = map(vec![lines, points("start", &[Some(a)])]);
+        let perimeter = dist(a, b) + dist(b, c) + dist(c, a);
+        // Neither front alone can cross BC. Together they cover it only at the larger limit.
+        for (limit, closed) in [(1800., false), (2000., true)] {
+            let p = json!({"network":"loop","starts":"start","direction":"connected","limit":limit});
+            let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+            let expected = if closed { perimeter } else { 2. * limit };
+            assert!((length(&dataset(&r).features[0]) - expected).abs() < 0.001);
+            assert_eq!(r.messages.iter().any(|v| v == "Trace Network: detected 1 cycle back edge(s) across traces"), closed);
+        }
+    }
+
+    #[test]
+    fn trace_network_accepts_decimal_limits_and_rejects_text_null() {
+        let inputs = map(vec![roads(), points("start", &[Some(c(0., 0.))])]);
+        let run = |limit: Json| crate::run("traceNetwork", &inputs, &json!({"network":"roads","starts":"start","limit":limit}));
+        for v in ["null", "NaN", "1e400", "-1", "0"] {
+            assert!(run(json!(v)).is_err(), "{v}");
+        }
+        assert!((length(&dataset(&run(json!("500.")).unwrap()).features[0]) - 500.).abs() < 0.001);
+        for v in [Json::Null, json!("  ")] {
+            assert!(length(&dataset(&run(v).unwrap()).features[0]) > 1000.);
+        }
+    }
+
+    #[test]
+    fn trace_network_null_choices_keep_the_downstream_metre_defaults() {
+        let inputs = map(vec![roads(), points("start", &[Some(c(0.005, 0.))])]);
+        for key in ["direction", "units"] {
+            let mut p = json!({"network":"roads","starts":"start","limit":100});
+            p[key] = Json::Null;
+            let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+            assert!(r.losses.is_empty());
+            assert!((length(&dataset(&r).features[0]) - 100.).abs() < 0.001, "{key}");
+            let Some(Geometry::Line(parts)) = &dataset(&r).features[0].geometry else { panic!("expected a line") };
+            assert!(parts[0][1].x > 0.005, "{key}");
+        }
+    }
+
+    #[test]
+    fn trace_network_separate_starts_do_not_split_each_others_long_edges() {
+        let (a, b) = (c(0., 60.), c(10., 60.));
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        for edge in [[a, b], [b, c(11., 60.)]] {
+            lines.push(Some(Geometry::Line(vec![edge.to_vec()])), vec![]);
+        }
+        let inputs = map(vec![lines, points("start", &[Some(a), Some(c(5., 60.))])]);
+        let p = json!({"network":"lines","starts":"start","perStart":true,"limit":dist(a,b)+1.});
+        let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+        let ds = dataset(&r);
+        assert_eq!(ds.features.len(), 2);
+        assert_eq!(field(ds, &ds.features[0], "line_count"), 2.);
+    }
+
+    #[test]
+    fn trace_network_prefers_the_nearer_vertex_when_both_are_within_a_micrometre() {
+        for gap in [1e-12, 1e-9] {
+            let (a, b, entry) = (c(5e-8 - gap, 0.), c(5e-8 + gap, 0.), c(-0.01, 0.));
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            for pair in [[a, b], [a, c(0., 0.01)], [b, c(0.01, 0.)], [entry, a]] {
+                lines.push(Some(Geometry::Line(vec![pair.to_vec()])), vec![]);
+            }
+            let inputs = map(vec![lines, points("b", &[Some(b)]), points("a", &[Some(a)]), points("entry", &[Some(entry)])]);
+            for (start, stop, expected) in [("b", "", 2), ("entry", "a", 3)] {
+                let p = json!({"network":"lines","starts":start,"barriers":stop,"result":"selection"});
+                let Output::Selection { rows, .. } = crate::run("traceNetwork", &inputs, &p).unwrap().output else { panic!("selection") };
+                assert_eq!(rows, [expected], "{gap} {start}");
+            }
+        }
+    }
+
+    #[test]
+    fn trace_network_checks_polar_segments_before_node_rounding() {
+        let near = vec![c(0., 89.99999998), c(0., 89.9)];
+        let pole = vec![c(0., 90.), c(1., 90.)];
+        for order in [[&near, &pole], [&pole, &near]] {
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            for part in order {
+                lines.push(Some(Geometry::Line(vec![part.clone()])), vec![]);
+            }
+            let normal = usize::from(order[0] == &pole);
+            assert!(!trace::check_size(&lines, &[normal], 1, 1, 5).unwrap());
+            let inputs = map(vec![lines, points("start", &[Some(near[0])])]);
+            let p = json!({"network":"lines","starts":"start"});
+            assert!(crate::run("traceNetwork", &inputs, &p).unwrap_err().contains("different longitudes"));
+        }
+    }
+
+    #[test]
+    fn trace_network_charges_shared_placements_once_but_keeps_both_roles() {
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        let chain = (0..=30_000).map(|i| c(i as f64 * 0.0001, 0.)).collect();
+        lines.push(Some(Geometry::Line(vec![chain])), vec![]);
+        let starts = points("wells", &vec![Some(c(0., 0.)); 1000]);
+        let inputs = map(vec![lines, starts]);
+        let p = json!({"network":"lines","starts":"wells","barriers":"wells","snapDistance":0});
+        let ds = &inputs.0["lines"];
+        assert!(trace::check_size(ds, &[], 2000, 2000, 32_000).is_err());
+        assert!(trace::check_size(ds, &[], 2000, 1000, 31_999).is_err());
+        let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+        assert!(dataset(&r).features.is_empty());
+    }
+
+    #[test]
+    fn trace_network_alternates_projected_rows_across_separate_starts() {
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        for sign in [-1., 1.] {
+            let line = (0..=1000).map(|i| c(sign * i as f64 * 10., 0.)).collect();
+            lines.push(Some(Geometry::Line(vec![line])), vec![]);
+        }
+        lines.held_in = Crs::WebMercator;
+        lines.crs = Some(lines.held_in);
+        let inputs = map(vec![lines, points("start", &[Some(c(0., 0.)); 4])]);
+        let p = json!({"network":"lines","starts":"start","perStart":true,"limit":1});
+        let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+        let out = dataset(&r);
+        assert_eq!(out.features.len(), 4);
+        for f in out.features.iter() {
+            assert_eq!(field(out, f, "line_count"), 2.);
+            assert!((field(out, f, "length") - 2.).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn trace_network_budget_counts_vertices_before_building_the_graph() {
+        let lines = roads();
+        assert!(trace::check_size(&lines, &[], 1, 1, 5).is_err());
+        assert!(trace::check_size(&lines, &[], 1, 1, 6).is_ok());
+        assert!(trace::check_size(&lines, &[0], 1, 1, 2).is_err());
+        assert!(trace::check_size(&lines, &[1], 1, 1, 2).is_ok());
+    }
+
+    #[test]
+    fn trace_network_budgets_reprojected_parts_that_make_no_edges() {
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        lines.held_in = Crs::WebMercator;
+        lines.crs = Some(lines.held_in);
+        let mut parts = vec![vec![c(0., 0.), c(1., 0.)]];
+        parts.extend(vec![vec![c(2., 0.)]; 32]);
+        lines.push(Some(Geometry::Line(parts)), vec![]);
+        assert!(trace::check_size(&lines, &[], 1, 1, 8).is_err());
+        assert!(trace::check_size(&lines, &[], 1, 1, 66).is_err());
+        assert!(trace::check_size(&lines, &[], 1, 1, 67).is_ok());
+    }
+
+    #[test]
+    fn trace_network_selects_geographic_spans_even_when_feature_output_would_be_clipped() {
+        for (a, b, limit, direction) in [
+            (20_040_000., 20_048_000., None, "downstream"),
+            (20_030_000., 20_048_000., None, "downstream"),
+            (0., 1000., Some(1e-11), "downstream"),
+            (1000., 0., Some(1e-11), "upstream"),
+        ] {
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            lines.push(Some(Geometry::Line(vec![vec![c(0., a), c(0., b)]])), vec![]);
+            let mut start = points("start", &[Some(c(0., if direction == "upstream" { b } else { a }))]);
+            for ds in [&mut lines, &mut start] {
+                ds.held_in = Crs::WebMercator;
+                ds.crs = Some(ds.held_in);
+            }
+            let inputs = map(vec![lines, start]);
+            let mut p = json!({"network":"lines","starts":"start","direction":direction,"limit":limit,"result":"selection"});
+            let Output::Selection { rows, .. } = crate::run("traceNetwork", &inputs, &p).unwrap().output else {
+                panic!("expected selection")
+            };
+            assert_eq!(rows, [0], "{a}");
+            p["result"] = json!("features");
+            if limit.is_none() {
+                let result = crate::run("traceNetwork", &inputs, &p).unwrap();
+                let Some(Geometry::Line(parts)) = &dataset(&result).features[0].geometry else { panic!("expected lines") };
+                assert_eq!(parts[0], [c(0., a), c(0., b)]);
+                let again = map(vec![dataset(&result).clone(), inputs.0["start"].clone()]);
+                let repeat = crate::run("traceNetwork", &again, &json!({"network":dataset(&result).name,"starts":"start"})).unwrap();
+                assert_eq!(dataset(&repeat).features[0].geometry, dataset(&result).features[0].geometry);
+                p["limit"] = json!(field(dataset(&result), &dataset(&result).features[0], "length") * 0.9);
+            }
+            assert!(crate::run("traceNetwork", &inputs, &p).unwrap_err().contains("selection"), "{a}");
+        }
+    }
+
+    #[test]
+    fn trace_network_counts_only_representable_parts_at_a_limit() {
+        let start = c(-74., 0.);
+        let join = c(-73.99550842357941, 0.);
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        for pair in [[start, join], [join, c(-73.9855084235794, 0.)]] {
+            lines.push(Some(Geometry::Line(vec![pair.to_vec()])), vec![]);
+        }
+        let inputs = map(vec![lines, points("start", &[Some(start)])]);
+        for (limit, count) in [(499, 1), (500, 1), (501, 2)] {
+            let mut p = json!({"network":"lines","starts":"start","direction":"downstream","limit":limit});
+            let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+            let ds = dataset(&r);
+            let f = &ds.features[0];
+            let Some(Geometry::Line(parts)) = &f.geometry else { panic!("expected lines") };
+            assert_eq!(parts.len(), count, "{limit} m: {parts:?}");
+            assert!(parts.iter().all(|line| dist(line[0], line[1]) > 0.));
+            assert_eq!(field(ds, f, "line_count"), count as f64);
+            p["result"] = json!("selection");
+            let Output::Selection { rows, .. } = crate::run("traceNetwork", &inputs, &p).unwrap().output else {
+                panic!("expected selection")
+            };
+            assert_eq!(rows, (0..count).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn trace_network_refuses_a_world_spanning_display_but_can_select_the_crossing() {
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        lines.push(Some(Geometry::Line(vec![vec![c(179.9, 0.), c(-179.9, 0.)]])), vec![]);
+        let inputs = map(vec![lines, points("start", &[Some(c(179.9, 0.))])]);
+        let mut p = json!({"network":"lines","starts":"start"});
+        let err = crate::run("traceNetwork", &inputs, &p).unwrap_err();
+        assert!(err.contains("No feature was created") && err.contains("selection") && err.contains("may still span the map"));
+        p["result"] = json!("selection");
+        let Output::Selection { rows, .. } = crate::run("traceNetwork", &inputs, &p).unwrap().output else { panic!("expected selection") };
+        assert_eq!(rows, [0]);
+    }
+
+    #[test]
+    fn trace_network_rejects_dateline_jumps_and_ambiguous_vertices() {
+        for middle in [vec![180.], vec![180., 180.], vec![180., -180.], vec![180., -180., 180., -180.]] {
+            let ambiguous = middle.contains(&-180.);
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            let first = [179.9].into_iter().chain(middle).chain([-179.9]).map(|x| c(x, 0.)).collect();
+            lines.push(Some(Geometry::Line(vec![first])), vec![]);
+            lines.push(Some(Geometry::Line(vec![vec![c(-179.9, 0.), c(-179.8, 0.)]])), vec![]);
+            let mut inputs = map(vec![
+                lines,
+                points("a", &[Some(c(179.9, 0.))]),
+                points("b", &[Some(c(-179.8, 0.))]),
+                points("east", &[Some(c(180., 0.))]),
+                points("west", &[Some(c(-180., 0.))]),
+            ]);
+            for (direction, start) in [("downstream", "a"), ("upstream", "b"), ("connected", "a")] {
+                let mut p = json!({"network":"lines","starts":start,"direction":direction});
+                let before = if start == "a" { 1 } else { 2 };
+                let unit = dist(c(179.9, 0.), c(180., 0.));
+                let at = before as f64 * unit;
+                for (barrier, limit, expected) in [
+                    ("", 4. * unit, 3),
+                    ("", at - 1., before),
+                    ("", at + 1., before + 1),
+                    ("east", at + 1., before),
+                    ("west", at + 1., before),
+                ] {
+                    p["barriers"] = json!(barrier);
+                    p["limit"] = json!(limit);
+                    let result = crate::run("traceNetwork", &inputs, &p);
+                    if ambiguous {
+                        assert!(result.unwrap_err().contains("different longitudes"));
+                        continue;
+                    }
+                    if (start == "a" && expected > 1) || (start == "b" && limit >= at) {
+                        assert!(result.unwrap_err().contains("selection"), "{direction} {barrier} {limit}");
+                        continue;
+                    }
+                    let r = result.unwrap();
+                    let ds = dataset(&r);
+                    let Some(Geometry::Line(parts)) = &ds.features[0].geometry else { panic!("expected lines") };
+                    assert_eq!(parts.len(), expected, "{direction} {barrier} {limit}");
+                    assert!(parts.iter().all(|line| dist(line[0], line[1]) > 0.));
+                    assert!(!r.messages.iter().any(|m| m.contains("cycle")));
+                    if barrier.is_empty() {
+                        inputs.0.insert("again".into(), ds.clone());
+                        let second = json!({"network":"again","starts":start,"direction":direction});
+                        let again = crate::run("traceNetwork", &inputs, &second).unwrap();
+                        for output in [ds, dataset(&again)] {
+                            assert!((length(&output.features[0]) - limit).abs() < 1e-5);
+                        }
+                    }
+                }
+                let selection = json!({"network":"lines","starts":start,"direction":direction,"result":"selection"});
+                let result = crate::run("traceNetwork", &inputs, &selection);
+                if ambiguous {
+                    assert!(result.unwrap_err().contains("different longitudes"));
+                } else {
+                    let Output::Selection { rows, .. } = result.unwrap().output else { panic!("expected selection") };
+                    assert_eq!(rows, vec![0, 1]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trace_network_rejects_ambiguous_connections_before_searching() {
+        let (a, b, start, d) = (c(180., 0.), c(-180., 0.), c(179.9, 0.), c(179.9, 0.1));
+        for link in [
+            vec![a, b],
+            vec![b, a],
+            vec![a, b, a, start, d, b, a],
+            vec![a, start, d, b, a, b, a],
+            vec![c(0., 90.), c(1., 90.)],
+            vec![c(0., -90.), c(1., -90.)],
+        ] {
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            if link.len() == 2 {
+                lines.push(Some(Geometry::Line(vec![vec![start, a]])), vec![]);
+                lines.push(Some(Geometry::Line(vec![vec![b, c(-179.9, 0.)]])), vec![]);
+            }
+            lines.push(Some(Geometry::Line(vec![link])), vec![]);
+            let inputs = map(vec![lines, points("start", &[Some(start)])]);
+            for result in ["features", "selection"] {
+                let p = json!({"network":"lines","starts":"start","direction":"downstream","result":result});
+                let err = crate::run("traceNetwork", &inputs, &p).unwrap_err();
+                assert!(err.contains("'lines'") && err.contains("different longitudes") && err.contains("Use one longitude"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn trace_network_does_not_snap_to_a_collapsed_line() {
+        use rustgis_data::loss::LossCode;
+        let b = c(1., 0.);
+        for (a, end, mixed) in [(c(0., 0.), c(0., 0.), true), (c(180., 0.), c(-180., 0.), false), (c(0., 90.), c(1., 90.), false)] {
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            lines.push(Some(Geometry::Line(vec![vec![a, end]])), vec![]);
+            if mixed {
+                lines.push(Some(Geometry::Line(vec![vec![b, c(2., 0.)]])), vec![]);
+            }
+            let inputs = map(vec![lines, points("start", &[Some(a), Some(b)])]);
+            let result = crate::run("traceNetwork", &inputs, &json!({"network":"lines","starts":"start"}));
+            if mixed {
+                let r = result.unwrap();
+                assert_eq!(dataset(&r).features.len(), 1);
+                assert!(r.losses.iter().any(|m| m.code == LossCode::DroppedGeometry && m.text.contains("'lines'")));
+                assert!(r.losses.iter().any(|m| m.code == LossCode::DroppedFeature && m.text.contains("'start'")));
+            } else {
+                assert!(result.err().is_some_and(|e| e.contains("only collapsed segments")));
+            }
+        }
+    }
+
+    #[test]
+    fn trace_network_reports_an_unusable_line_as_a_loss() {
+        let mut lines = roads();
+        lines.push(None, vec![Value::Float(1.)]);
+        let inputs = map(vec![lines, points("start", &[Some(c(0., 0.))])]);
+        let r = crate::run("traceNetwork", &inputs, &json!({"network":"roads","starts":"start"})).unwrap();
+        assert!(r.losses.iter().any(|m| m.code == rustgis_data::loss::LossCode::DroppedFeature && m.text.contains("1 feature(s)")));
+    }
+
+    #[test]
+    fn trace_network_ignores_a_distant_barrier_with_a_notice() {
+        let inputs = map(vec![roads(), points("start", &[Some(c(0.01, 0.))]), points("stop", &[Some(c(30., 30.))])]);
+        let p = json!({"network":"roads","starts":"start","barriers":"stop","result":"selection"});
+        let r = crate::run("traceNetwork", &inputs, &p).unwrap();
+        assert!(r.losses.iter().any(|m| m.code == rustgis_data::loss::LossCode::DroppedFeature && m.text.contains("'stop'")));
+        let Output::Selection { rows, .. } = r.output else { panic!("expected selection") };
+        assert_eq!(rows, vec![0, 1, 2]);
     }
 
     fn c(x: f64, y: f64) -> Coord {
@@ -708,14 +1372,94 @@ mod tests {
         assert_eq!(dataset(&within).features.len(), 2, "each of the two connected origins to its nearest destination");
     }
 
+    #[test]
+    fn placement_losses_follow_the_input_layer_not_its_roles_or_display_name() {
+        struct Layers(Map);
+        impl Inputs for Layers {
+            fn dataset(&self, name: &str) -> Option<&Dataset> {
+                self.0.dataset(match name {
+                    "all" | "far" | "left" | "right" => "shops",
+                    _ => name,
+                })
+            }
+            fn selection(&self, name: &str) -> &[usize] {
+                match name {
+                    "all" => &[1, 0, 1, 99],
+                    "far" => &[1],
+                    "left" => &[0, 1, 2],
+                    "right" => &[0, 1, 3],
+                    _ => &[],
+                }
+            }
+        }
+        let shops = points("shops", &[Some(c(0.005, 0.)), Some(c(0.5, 0.5))]);
+        let mut inputs = map(vec![roads(), shops.clone()]);
+        inputs.0.insert("second".into(), shops);
+        let inputs = Layers(inputs);
+        let p = json!({"network":"roads","starts":"shops","barriers":"far"});
+        let unblocked = crate::run("traceNetwork", &inputs, &p).unwrap();
+        assert_eq!(dataset(&unblocked).features.len(), 1);
+        assert_eq!(unblocked.losses.len(), 1, "the distant row is shared by both selections");
+        for loss in &unblocked.losses {
+            assert_eq!(loss.code, rustgis_data::loss::LossCode::DroppedFeature);
+            assert!(loss.text.contains("1 feature(s) of 'shops' lie more than"));
+        }
+        let omitted = Some(c(0.5, 0.5));
+        let overlap = Layers(map(vec![roads(), points("shops", &[Some(c(0.005, 0.)), omitted, omitted, omitted])]));
+        let od = od_cost_matrix(&overlap, &json!({"network":"roads","origins":"left","destinations":"right"})).unwrap();
+        let trace = crate::run("traceNetwork", &overlap, &json!({"network":"roads","starts":"left","barriers":"right"})).unwrap();
+        assert_eq!(field(dataset(&od), &dataset(&od).features[0], "cost"), 0.);
+        assert!(dataset(&trace).features.is_empty());
+        for r in [od, trace] {
+            assert_eq!(r.losses.len(), 1);
+            assert!(r.losses[0].text.contains("3 feature(s) of 'shops' lie more than"));
+        }
+        for (other, count) in [("second", 2), ("shops", 1), ("all", 1)] {
+            let od = od_cost_matrix(&inputs, &json!({"network":"roads","origins":"shops","destinations":other})).unwrap();
+            let table = dataset(&od);
+            assert_eq!(table.features.len(), 1);
+            assert_eq!(field(table, &table.features[0], "cost"), 0.);
+            let mut p = json!({"network":"roads","starts":"shops","barriers":other});
+            let trace = crate::run("traceNetwork", &inputs, &p).unwrap();
+            assert!(dataset(&trace).features.is_empty(), "the barrier still stops the start");
+            assert_eq!((od.losses.len(), trace.losses.len()), (count, count), "{other}");
+            for result in [&od, &trace] {
+                for loss in &result.losses {
+                    assert_eq!(loss.code, rustgis_data::loss::LossCode::DroppedFeature);
+                    assert!(loss.text.contains("1 feature(s) of 'shops' lie more than"));
+                    assert!(!result.messages.contains(&loss.text));
+                }
+            }
+            p["perStart"] = json!(true);
+            let separate = crate::run("traceNetwork", &inputs, &p).unwrap();
+            assert_eq!(separate.losses.len(), count + 1);
+            assert!(separate.losses[count].text.contains("1 start(s) of 'shops' reached no lines"));
+        }
+    }
+
     /// What's left out is said, one notice per kind with a count; when nothing is left, an error.
     #[test]
     fn points_left_out_are_counted() {
         let shops = points("shops", &[Some(c(0.005, 0.0)), None, Some(c(0.5, 0.5))]);
-        let inputs = map(vec![roads(), shops, points("nowhere", &[Some(c(0.5, 0.5))])]);
+        let inputs = map(vec![roads(), shops, points("nowhere", &[Some(c(0.5, 0.5))]), points("depot", &[Some(c(0., 0.))])]);
         let r = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": "1"})).unwrap();
-        assert!(r.messages.iter().any(|m| m.contains("1 feature(s) of 'shops' have no usable point")), "{:?}", r.messages);
-        assert!(r.messages.iter().any(|m| m.contains("1 feature(s) of 'shops' lie more than 1.0 km")), "{:?}", r.messages);
+        let check = |r: &ToolResult, tool: &str| {
+            assert_eq!(r.losses.len(), 2);
+            for (loss, reason) in r.losses.iter().zip(["have no usable point", "lie more than 1.0 km from 'roads'"]) {
+                assert_eq!(loss.code, rustgis_data::loss::LossCode::DroppedFeature);
+                assert_eq!(loss.text, format!("{tool}: 1 feature(s) of 'shops' {reason}, and were left out"));
+                assert!(!r.messages.contains(&loss.text));
+            }
+        };
+        check(&r, "Service Area");
+        for (from, to) in [("shops", "depot"), ("depot", "shops")] {
+            let od = od_cost_matrix(&inputs, &json!({"network":"roads","origins":from,"destinations":to})).unwrap();
+            check(&od, "OD Cost Matrix");
+            assert_eq!(dataset(&od).features.len(), 1);
+            assert!((field(dataset(&od), &dataset(&od).features[0], "length") * 1000. - dist(c(0., 0.), c(0.005, 0.))).abs() < 0.001);
+        }
+        let clean = od_cost_matrix(&inputs, &json!({"network":"roads","origins":"depot","destinations":"depot"})).unwrap();
+        assert!(clean.losses.is_empty());
         let e = service_area(&inputs, &json!({"network": "roads", "facilities": "nowhere", "breaks": "1"})).unwrap_err();
         assert!(e.contains("Snap Distance"), "{e}");
         for bad in [json!("0"), json!("-1, 2"), json!("a"), json!([])] {
@@ -727,16 +1471,20 @@ mod tests {
         gaps.push(Some(Geometry::Line(vec![vec![c(0.5, 0.5)]])), vec![Value::Null]);
         let inputs = map(vec![gaps, points("shops", &[Some(c(0.005, 0.0))])]);
         let r = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": "1", "costField": "cost"})).unwrap();
-        assert!(r.messages.iter().any(|m| m.contains("3 feature(s) of 'roads' have no line, and were left out")), "{:?}", r.messages);
+        assert_eq!(r.losses.len(), 1);
+        assert_eq!(r.losses[0].code, rustgis_data::loss::LossCode::DroppedFeature);
+        assert_eq!(r.losses[0].text, "Service Area: 3 feature(s) of 'roads' have no line, and were left out of the network");
         assert!(!r.messages.iter().any(|m| m.contains("no number in cost")), "a feature with no line is counted once: {:?}", r.messages);
         let mut costs = roads();
         costs.features.set_value(3, 0, Value::Null);
         costs.features.set_value(2, 0, Value::Float(0.0));
+        costs.features.set_value(1, 0, Value::Float(f64::NAN));
         let inputs = map(vec![costs, points("shops", &[Some(c(0.005, 0.0))])]);
         let r = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": "5", "costField": "cost"})).unwrap();
-        assert!(r.messages.iter().any(|m| m.contains("1 line(s) of 'roads' have no number in cost")), "{:?}", r.messages);
+        assert!(r.losses.is_empty());
+        assert!(r.messages.iter().any(|m| m.contains("2 line(s) of 'roads' have no number in cost")), "{:?}", r.messages);
         assert!(
-            r.messages.iter().any(|m| m.contains("1 line(s) of 'roads' cost zero or less (or no finite number) in cost, and are closed")),
+            r.messages.iter().any(|m| m.contains("1 line(s) of 'roads' cost zero or less in cost, and are closed")),
             "{:?}",
             r.messages
         );
@@ -744,14 +1492,21 @@ mod tests {
         // A cost so large its segments' costs overflow closes the line too, counted apart.
         let mut huge = roads();
         huge.features.set_value(3, 0, Value::Float(1e306));
+        huge.push(None, vec![Value::Float(1e306)]);
         let inputs = map(vec![huge, points("shops", &[Some(c(0.005, 0.0))])]);
         let r = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": "5", "costField": "cost"})).unwrap();
-        assert!(
-            r.messages.iter().any(|m| m
-                .contains("1 line(s) of 'roads' cost so much in cost that a segment's cost is past the largest number, and are closed")),
-            "{:?}",
-            r.messages
-        );
+        let od = od_cost_matrix(&inputs, &json!({"network":"roads","origins":"shops","destinations":"shops","costField":"cost"})).unwrap();
+        for result in [r, od] {
+            assert_eq!(result.losses.len(), 2);
+            assert!(result.losses.iter().all(|l| l.code == rustgis_data::loss::LossCode::DroppedFeature));
+            assert!(result.losses[0].text.contains("1 feature(s) of 'roads' have no line"));
+            assert!(
+                result.losses[1]
+                    .text
+                    .contains("1 line(s) of 'roads' cost so much in cost that a segment's cost is past the largest number")
+            );
+            assert!(!result.messages.iter().any(|m| m.contains("past the largest number")));
+        }
         // Every line closed so: the refusal says why.
         let mut all = roads();
         all.features.edit_rows(|rows| {

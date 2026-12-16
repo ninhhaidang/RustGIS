@@ -61,6 +61,77 @@ fn a_strict_run_stops_at_a_loss_it_does_not_allow() {
 }
 
 #[test]
+fn strict_reports_network_cost_overflow_but_accepts_explicit_closures() {
+    let point = serde_json::json!({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}}]});
+    let start = format!("layer.addDataText={}", serde_json::json!({"fileName":"start.geojson","text":point.to_string()}));
+    for cost in [serde_json::json!(1e308), serde_json::json!(0), serde_json::json!(-1), serde_json::Value::Null] {
+        let lines = serde_json::json!({"type":"FeatureCollection","features":[
+            {"type":"Feature","properties":{"cost":1.0},"geometry":{"type":"LineString","coordinates":[[0,0],[0.01,0]]}},
+            {"type":"Feature","properties":{"cost":cost},"geometry":{"type":"LineString","coordinates":[[0.01,0],[0.02,0]]}}
+        ]});
+        let roads = format!("layer.addDataText={}", serde_json::json!({"fileName":"roads.geojson","text":lines.to_string()}));
+        for cmd in [
+            r#"gp.run={"tool":"serviceArea","params":{"network":"roads","facilities":"start","breaks":"5","costField":"cost"}}"#,
+            r#"gp.run={"tool":"odCostMatrix","params":{"network":"roads","origins":"start","destinations":"start","costField":"cost"}}"#,
+        ] {
+            let mut args = vec!["--strict", "--cmd", &roads, "--cmd", &start, "--cmd", cmd];
+            let out = cli(&args);
+            let err = String::from_utf8_lossy(&out.stderr);
+            if cost.as_f64() == Some(1e308) {
+                assert_eq!(out.status.code(), Some(3), "{err}");
+                assert!(err.contains("dropped.feature (1 notice)") && err.contains("past the largest number"), "{err}");
+                args.extend(["--allow", "dropped.feature"]);
+                assert!(cli(&args).status.success());
+            } else {
+                assert!(out.status.success(), "{err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn strict_reports_network_features_left_out() {
+    let add = |name: &str, kind: &str, coordinates: serde_json::Value| {
+        let features = coordinates
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|xy| serde_json::json!({"type":"Feature","properties":{},"geometry":{"type":kind,"coordinates":xy}}))
+            .collect::<Vec<_>>();
+        let data = serde_json::json!({"type":"FeatureCollection","features":features});
+        format!("layer.addDataText={}", serde_json::json!({"fileName":format!("{name}.geojson"),"text":data.to_string()}))
+    };
+    let roads = add("roads", "LineString", serde_json::json!([[[0, 0], [0.01, 0]]]));
+    let shops = add("shops", "Point", serde_json::json!([[0, 0], [1, 1]]));
+    let ends = add("ends", "Point", serde_json::json!([[0, 0], [0.01, 0]]));
+    let start = add("source", "Point", serde_json::json!([[0, 0]]));
+    let barrier = add("stop", "Point", serde_json::json!([[0.005, 0]]));
+    let filtered = r#"gp.run={"tool":"traceNetwork","params":{"network":"roads","starts":"source","barriers":"stop","includeBarriers":false,"perStart":true}}"#;
+    let out = cli(&["--strict", "--cmd", &roads, "--cmd", &start, "--cmd", &barrier, "--cmd", filtered]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only lines excluded by includeBarriers"));
+    for cmd in [
+        r#"gp.run={"tool":"serviceArea","params":{"network":"roads","facilities":"shops","breaks":"1"}}"#,
+        r#"gp.run={"tool":"odCostMatrix","params":{"network":"roads","origins":"shops","destinations":"ends"}}"#,
+        r#"gp.run={"tool":"odCostMatrix","params":{"network":"roads","origins":"shops","destinations":"shops"}}"#,
+        r#"gp.run={"tool":"traceNetwork","params":{"network":"roads","starts":"shops","barriers":"shops"}}"#,
+        r#"gp.run={"tool":"traceNetwork","params":{"network":"roads","starts":"ends","perStart":true}}"#,
+    ] {
+        let mut args = vec!["--cmd", &roads, "--cmd", &shops, "--cmd", &ends, "--cmd", cmd];
+        let normal = cli(&args);
+        assert!(normal.status.success(), "{cmd}: {}", String::from_utf8_lossy(&normal.stderr));
+        args.push("--strict");
+        let out = cli(&args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{cmd}: {err}");
+        assert!(err.contains("stopped after gp.run") && err.contains("dropped.feature (1 notice)"), "{err}");
+        args.extend(["--allow", "dropped.feature"]);
+        let allowed = cli(&args);
+        assert!(allowed.status.success(), "{cmd}: {}", String::from_utf8_lossy(&allowed.stderr));
+    }
+}
+
+#[test]
 fn a_strict_run_stops_at_a_command_that_loses_data() {
     let out = cli(&[
         "--strict",

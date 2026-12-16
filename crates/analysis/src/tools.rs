@@ -323,6 +323,96 @@ pub static TOOLS: &[ToolSpec] = &[
         run: near,
     },
     ToolSpec {
+        id: "traceNetwork",
+        name: "Trace Network",
+        toolbox: "Analysis › Network",
+        summary: "Follows lines upstream, downstream or both ways from points, stopping at barriers or a distance.",
+        params: &[
+            P {
+                name: "network",
+                label: "Network Lines",
+                kind: K::VectorLayer,
+                required: true,
+                default: "",
+                help: "Lines join at shared vertices. By default flow follows the digitizing order.",
+            },
+            P {
+                name: "starts",
+                label: "Start Points",
+                kind: K::PointLayer,
+                required: true,
+                default: "",
+                help: "Points snap to the nearest segment.",
+            },
+            P {
+                name: "direction",
+                label: "Direction",
+                kind: K::Choice(&["downstream", "upstream", "connected"]),
+                required: false,
+                default: "\"downstream\"",
+                help: "Connected follows both directions.",
+            },
+            P {
+                name: "barriers",
+                label: "Barrier Points",
+                kind: K::PointLayer,
+                required: false,
+                default: "",
+                help: "Stop at these points, even between vertices.",
+            },
+            P {
+                name: "includeBarriers",
+                label: "Include Barrier Lines",
+                kind: K::Bool,
+                required: false,
+                default: "true",
+                help: "Keep reached parts of lines carrying barriers.",
+            },
+            P {
+                name: "limit",
+                label: "Limit",
+                kind: K::Text,
+                required: false,
+                default: "",
+                help: "Distance in the chosen units. Leave empty for no limit.",
+            },
+            P {
+                name: "units",
+                label: "Units",
+                kind: K::Choice(UNITS),
+                required: false,
+                default: "\"Meters\"",
+                help: "Units of the distance limit and output length.",
+            },
+            P {
+                name: "snapDistance",
+                label: "Snap Distance (m)",
+                kind: K::Number,
+                required: false,
+                default: "1000",
+                help: "Maximum distance in metres to move a start or barrier.",
+            },
+            P {
+                name: "perStart",
+                label: "Separate Starts",
+                kind: K::Bool,
+                required: false,
+                default: "false",
+                help: "Write one feature per start instead of combining their reaches.",
+            },
+            P {
+                name: "result",
+                label: "Result",
+                kind: K::Choice(&["features", "selection"]),
+                required: false,
+                default: "\"features\"",
+                help: "Select whole lines or write the reached parts.",
+            },
+            P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
+        ],
+        run: network_analysis::trace::run,
+    },
+    ToolSpec {
         id: "serviceArea",
         name: "Service Area",
         toolbox: "Analysis › Network",
@@ -11729,6 +11819,10 @@ fn subset<'a>(ds: &'a Dataset, selection: SelectedSubset) -> Result<Cow<'a, Data
 
 /// Normalizes tool-specific parameter aliases before validation and execution.
 pub(crate) fn normalize_params(spec: &ToolSpec, p: &mut serde_json::Map<String, Json>) {
+    if spec.id == "traceNetwork" {
+        // Null optional inputs use the same declared defaults as omitted inputs.
+        p.retain(|_, value| !value.is_null());
+    }
     if spec.id == "joinField" {
         normalize_join_field_params(p);
     }
@@ -14626,7 +14720,10 @@ mod tests {
     fn no_layer_tool_writes_its_output_as_a_file() {
         let dir = std::env::temp_dir().join(format!("rustgis-tool-output-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let m = inputs();
+        let mut m = inputs();
+        let mut network = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        network.push(Some(Geometry::Line(vec![vec![Coord::new(0.5, 0.5), Coord::new(1.5, 1.5)]])), vec![]);
+        m.0.insert("lines".into(), network);
         let mut tested = 0;
         let mut ran = 0;
         for spec in TOOLS {
@@ -14654,6 +14751,12 @@ mod tests {
                     },
                 };
                 p.insert(param.name.into(), value);
+            }
+            if spec.id == "traceNetwork" {
+                p = serde_json::Map::from_iter([
+                    ("network".into(), serde_json::json!("lines")),
+                    ("starts".into(), serde_json::json!("pts")),
+                ]);
             }
             let out = dir.join(format!("{}.geojson", spec.id));
             p.insert("output".into(), serde_json::json!(out.display().to_string()));
