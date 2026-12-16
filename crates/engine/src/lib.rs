@@ -3634,8 +3634,7 @@ impl Session {
         let mut landed = Vec::new();
         let mut dates: Vec<rustgis_data::loss::Note> = Vec::new();
         let mut not_utf8 = Vec::new();
-        let mut source_errors = Vec::new();
-        let mut source_error_count = 0;
+        let mut source_errors = notice_text::SourceFailures::default();
         for map in &mut self.project.maps {
             for layer in &mut map.layers {
                 // Only a source with a local file is said here; others keep their error for their own reports.
@@ -3644,14 +3643,7 @@ impl Session {
                     && let Some(error) = source.error_unsaid()
                     && let Some(path) = source.linked_file()
                 {
-                    source_error_count += 1;
-                    // Keep a moved folder's notice readable, marking every failure said.
-                    if source_errors.len() < 5 {
-                        source_errors.push(notice_text::NoticeText::format(
-                            "{name}: {path} ({error})",
-                            [("name", layer.name.clone().into()), ("path", path.to_string().into()), ("error", error.into())],
-                        ));
-                    }
+                    source_errors.push(&error, format!("{}: {path}", layer.name));
                 }
                 // Values in date fields that weren't dates, once for a layer read in place.
                 let (unread, rounded) = layer.source.as_mut().map(|source| source.take_unread_dates()).unwrap_or_default();
@@ -3707,7 +3699,7 @@ impl Session {
                 None => self.notify_text(note, false),
             }
         }
-        if let Some(message) = notice_text::NoticeText::source_errors(source_error_count, source_errors, source_error_count) {
+        for message in source_errors.notices(true) {
             self.notify_text(message, true);
         }
         let (mut lost, mut held, mut failed, mut dropped) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());

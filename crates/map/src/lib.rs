@@ -1366,8 +1366,10 @@ impl Layer {
         let Some(copy) = self.open_source()? else { return Ok(None) };
         let Some((src, bounds)) = copy.extent_source() else { return Ok(None) };
         let Some(req) = request(src.coord_crs(), bounds)? else { return Ok(None) };
-        self.read_source_reported(&copy, || rustgis_data::source::materialize_extent(src, &req).map_err(|e| e.to_string()))
-            .map(|(ds, report)| Some(Self::counted_report((ds, report))))
+        self.read_source_reported(&copy, || {
+            rustgis_data::source::materialize_extent(src, &req).map_err(|e| e.with_context(&src.info().name))
+        })
+        .map(|(ds, report)| Some(Self::counted_report((ds, report))))
     }
 
     fn counted_report((ds, report): (Dataset, rustgis_data::ReadReport)) -> (Dataset, Unreadable) {

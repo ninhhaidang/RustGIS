@@ -15693,7 +15693,8 @@ fn missing_read_in_place_file_names_layer_and_path_once() {
             }
             let notices: Vec<_> = folder.notices_since(mark).iter().filter(|n| n.error).collect();
             assert_eq!(notices.len(), 1, "{notices:?}");
-            assert!(notices[0].text.starts_with("7 linked layers"), "{notices:?}");
+            assert_eq!(rustgis_data::error::ErrorCode::from_message(&notices[0].text), Some(rustgis_data::error::ErrorCode::FileNotFound));
+            assert!(notices[0].text.starts_with("[error.file-not-found] 7 linked layers"), "{notices:?}");
             assert!(notices[0].text.contains("2 more"), "{notices:?}");
             assert_eq!(notices[0].text.matches("Repair Data Source").count(), 1);
         }

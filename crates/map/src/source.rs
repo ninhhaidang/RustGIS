@@ -734,14 +734,14 @@ fn rerun(d: &DuckdbOrigin) -> rustgis_data::Result<std::path::PathBuf> {
         .ok_or_else(|| rustgis_data::DataError::Format(format!("the query returns no {} any more", d.family.label())))
 }
 
-/// Adds the manual reconnect hint without losing a refused-password classification.
+/// Adds the manual reconnect hint to Login failures, preserving their classification.
 #[cfg(not(target_arch = "wasm32"))]
 fn database_open_error(e: rustgis_data::DataError) -> rustgis_data::DataError {
     match e {
         rustgis_data::DataError::Login(message) => {
             rustgis_data::DataError::Login(format!("{message} (connect again with Home › Add › Add Data › Database…, giving its password)"))
         }
-        e => rustgis_data::DataError::Format(format!("{e} (connect again with Home › Add › Add Data › Database…, giving its password)")),
+        e => e,
     }
 }
 
@@ -852,10 +852,44 @@ struct Pending {
     still: Option<rustgis_data::source::remote::Still>,
 }
 
+/// Diagnostic and classification from one open attempt, before the String API boundary.
+#[derive(Clone)]
+struct OpenFailure {
+    detail: String,
+    code: Option<rustgis_data::error::ErrorCode>,
+}
+impl OpenFailure {
+    fn typed(error: rustgis_data::DataError) -> Self {
+        Self { code: error.code(), detail: error.to_string() }
+    }
+    fn message(&self) -> String {
+        self.code.map_or_else(
+            || {
+                if rustgis_data::error::ErrorCode::from_message(&self.detail).is_some() {
+                    format!("\"{}\"", self.detail)
+                } else {
+                    self.detail.clone()
+                }
+            },
+            |code| code.message(&self.detail),
+        )
+    }
+}
+impl From<String> for OpenFailure {
+    fn from(detail: String) -> Self {
+        Self { detail, code: None }
+    }
+}
+impl From<&str> for OpenFailure {
+    fn from(detail: &str) -> Self {
+        detail.to_string().into()
+    }
+}
+
 /// A source being opened off the frame.
 type Opening = Arc<OpeningState>;
 struct OpeningState {
-    result: Mutex<Option<Result<Arc<dyn FeatureSource>, String>>>,
+    result: Mutex<Option<Result<Arc<dyn FeatureSource>, OpenFailure>>>,
     still: Option<rustgis_data::source::remote::Still>,
     #[cfg(not(target_arch = "wasm32"))]
     progress: Option<Arc<OpeningProgress>>,
@@ -876,7 +910,7 @@ impl OpeningState {
         })
     }
     /// Retains the existing completion-slot locking behavior; authority stays outside its payload.
-    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Option<Result<Arc<dyn FeatureSource>, String>>>> {
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Option<Result<Arc<dyn FeatureSource>, OpenFailure>>>> {
         self.result.lock()
     }
 }
@@ -955,16 +989,16 @@ impl LocalOpen {
             Ok(Arc::from(source))
         });
         let login = matches!(result, Err(rustgis_data::DataError::Login(_)));
-        Self::land(&self.land, result.map_err(|e: rustgis_data::DataError| e.to_string()), login);
+        Self::land(&self.land, result.map_err(OpenFailure::typed), login);
         login
     }
 
     /// Lands `result` without running the open.
-    fn skip(self, result: Result<Arc<dyn FeatureSource>, String>, login: bool) {
+    fn skip(self, result: Result<Arc<dyn FeatureSource>, OpenFailure>, login: bool) {
         Self::land(&self.land, result, login);
     }
 
-    fn land(land: &Weak<OpeningState>, result: Result<Arc<dyn FeatureSource>, String>, login: bool) {
+    fn land(land: &Weak<OpeningState>, result: Result<Arc<dyn FeatureSource>, OpenFailure>, login: bool) {
         if let Some(slot) = land.upgrade() {
             slot.login.store(login, Ordering::Relaxed);
             if let Ok(mut out) = slot.lock() {
@@ -1003,7 +1037,7 @@ pub fn open_databases(databases: Vec<Vec<LocalOpen>>) {
     if let Err(e) = std::thread::Builder::new().name("rustgis-database-open".into()).spawn(job) {
         let message = format!("couldn't start opening the layer: {e}");
         for open in waiting.lock().ok().and_then(|mut w| w.take()).unwrap_or_default().into_iter().flatten() {
-            open.skip(Err(message.clone()), false);
+            open.skip(Err(message.clone().into()), false);
         }
         wake();
     }
@@ -1505,6 +1539,9 @@ impl SourceLayer {
     pub fn read_error(&self) -> Option<String> {
         let error = self.error.as_ref()?;
         Some(match self.linked_file() {
+            Some(path) if rustgis_data::error::ErrorCode::from_message(error).is_some() => {
+                rustgis_data::error::ErrorCode::with_context(error, format!("could not read {path}; {REPAIR_SOURCE}"))
+            }
             Some(path) => format!("could not read {path}: {error}; {REPAIR_SOURCE}"),
             None => error.clone(),
         })
@@ -2041,7 +2078,7 @@ impl SourceLayer {
             return match done {
                 Some(result) => {
                     self.opening = None;
-                    let r = self.opened(result);
+                    let r = self.opened(result.map_err(|e| e.message()));
                     self.login = r.is_err() && slot.login.load(Ordering::Relaxed);
                     r
                 }
@@ -2197,7 +2234,7 @@ impl SourceLayer {
             }
             Err(e) => {
                 self.login = matches!(e, rustgis_data::DataError::Login(_));
-                let e = e.to_string();
+                let e = OpenFailure::typed(e).message();
                 self.error = Some(e.clone());
                 Err(e)
             }
@@ -2211,12 +2248,14 @@ impl SourceLayer {
         self.login = false;
         let prepared = match prepared {
             Ok(p) => p,
-            Err(e) => return self.opened(Err(e.to_string())),
+            Err(e) => return self.opened(Err(OpenFailure::typed(e).message())),
         };
         if prepared.needs_scan() {
             self.open_local(move || prepared.finish().map(|source| Box::new(source) as Box<dyn FeatureSource>))
         } else {
-            self.opened(prepared.finish().map(|source| Arc::new(source) as Arc<dyn FeatureSource>).map_err(|e| e.to_string()))
+            self.opened(
+                prepared.finish().map(|source| Arc::new(source) as Arc<dyn FeatureSource>).map_err(|e| OpenFailure::typed(e).message()),
+            )
         }
     }
 
@@ -2339,7 +2378,7 @@ impl SourceLayer {
             // A file that can't be read in place is downloaded whole into the same slot, by the
             // first copy to see it; the others wait on that download rather than start their own.
             let claimed = slot.lock().ok().is_some_and(|mut s| {
-                let whole = matches!(&*s, Some(Err(e)) if rustgis_data::source::remote::reads_whole(e));
+                let whole = matches!(&*s, Some(Err(e)) if rustgis_data::source::remote::reads_whole(&e.detail));
                 if whole {
                     *s = None;
                 }
@@ -2354,7 +2393,7 @@ impl SourceLayer {
                 None => Ok(()),
                 Some(r) => {
                     self.opening = None;
-                    self.opened(r)
+                    self.opened(r.map_err(|e| e.message()))
                 }
             };
         }
@@ -2370,14 +2409,14 @@ impl SourceLayer {
                     url,
                     Box::new(move |r| {
                         if let Ok(mut s) = land.lock() {
-                            *s = Some(r.map(|s| Arc::from(with_columns(s, &columns))).map_err(|e| e.to_string()));
+                            *s = Some(r.map(|s| Arc::from(with_columns(s, &columns))).map_err(OpenFailure::typed));
                         }
                         wake();
                     }),
                 );
                 Ok(())
             }
-            Err(e) => self.opened(Err(e.to_string())),
+            Err(e) => self.opened(Err(OpenFailure::typed(e).message())),
         }
     }
 
@@ -2401,11 +2440,17 @@ impl SourceLayer {
                     let r = match r {
                         Ok(bytes) => rustgis_data::source::open_shared(&name, Arc::new(bytes), table.as_deref())
                             .map(|s| Arc::from(with_columns(s, &columns)))
-                            .map_err(|e| rustgis_data::diagnostics::message_with_address(&url, &e.to_string())),
+                            .map_err(|e| {
+                                let code = e.code();
+                                let detail = rustgis_data::diagnostics::message_with_address(&url, &e.to_string());
+                                OpenFailure { detail, code }
+                            }),
                         Err(rustgis_data::source::remote::Failed::Other(e)) => {
-                            Err(rustgis_data::diagnostics::message_with_address(&url, &e))
+                            Err(rustgis_data::diagnostics::message_with_address(&url, &e).into())
                         }
-                        Err(e) => Err(rustgis_data::diagnostics::message_with_address(&url, &format!("couldn't be downloaded ({e:?})"))),
+                        Err(e) => {
+                            Err(rustgis_data::diagnostics::message_with_address(&url, &format!("couldn't be downloaded ({e:?})")).into())
+                        }
                     };
                     if let Ok(mut s) = land.lock() {
                         *s = Some(r);
@@ -2592,7 +2637,7 @@ impl SourceLayer {
     /// rest unread, or one read by its web address.
     pub(crate) fn read_fields(&self, keep: &[usize]) -> Option<Result<(rustgis_data::Dataset, rustgis_data::ReadReport), String>> {
         let h = self.handle.as_ref()?;
-        rustgis_data::source::materialize_fields(h.as_ref(), keep).map(|r| r.map_err(|e| e.to_string()))
+        rustgis_data::source::materialize_fields(h.as_ref(), keep).map(|r| r.map_err(|e| e.with_context(&h.info().name)))
     }
 
     /// Whether [`SourceLayer::read_fields`] reads the fields at `keep`.
@@ -2796,7 +2841,7 @@ impl SourceLayer {
         let landed = self.opening.as_ref().filter(|_| self.handle.is_none()).and_then(|slot| slot.lock().ok()?.clone());
         let shared = match (&landed, &copy.handle) {
             (Some(Ok(a)), Some(b)) => Arc::ptr_eq(a, b),
-            (Some(Err(e)), None) => copy.opening.is_none() && copy.error.as_ref() == Some(e),
+            (Some(Err(e)), None) => copy.opening.is_none() && copy.error.as_ref() == Some(&e.message()),
             _ => false,
         };
         let unopened = self.handle.is_none() && self.opening.is_none() && self.error.is_none();
@@ -3047,6 +3092,7 @@ impl SourceLayer {
             cache.whole = batch.complete && source_holds_only(source, count, batch.features.len() as u64);
             Ok::<_, rustgis_data::DataError>((batch, cache))
         };
+        let context = h.info().name.clone();
         let still = rustgis_data::source::remote::current_still();
         let pending = Arc::new(Pending { extent, own, result: Mutex::new(None), still: still.clone() });
         let p = pending.clone();
@@ -3065,7 +3111,9 @@ impl SourceLayer {
                 work,
                 Box::new(move |r| {
                     if let Ok(mut slot) = p2.result.lock() {
-                        *slot = Some(r.map_err(|e| e.to_string()));
+                        *slot = Some(
+                            r.map_err(|e| if e.code().is_some() { e.with_context(&context) } else { OpenFailure::typed(e).message() }),
+                        );
                     }
                     wake();
                 }),
@@ -3083,7 +3131,7 @@ impl SourceLayer {
                                 let incident = rustgis_data::incident::caught(payload.as_ref());
                                 Err(rustgis_data::DataError::Format(rustgis_data::incident::message("The read", false, &incident.id)))
                             })
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| if e.code().is_some() { e.with_context(&context) } else { OpenFailure::typed(e).message() })
                     })
                     .and_then(|r| rustgis_data::source::remote::check_still(&still).map(|()| r));
                 if let Ok(mut slot) = p.result.lock() {
@@ -3438,6 +3486,134 @@ impl SourceLayer {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn opening_codes_follow_the_attempt_through_group_cancel_and_retry() {
+        use rustgis_data::{DataError, error::ErrorCode};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let mut missing = super::SourceLayer { path: Some("/rustgis-missing-source/source.geojson".into()), ..Default::default() };
+        let error = missing.open().unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::FileNotFound));
+        let uncoded = super::OpenFailure::typed(DataError::Format("[error.file-not-found] source text".into())).message();
+        assert_eq!(ErrorCode::from_message(&uncoded), None);
+        assert!(uncoded.contains("[error.file-not-found] source text"));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut a = super::SourceLayer::default();
+        let mut b = super::SourceLayer::default();
+        let counted = attempts.clone();
+        let first = a.begin_local(Box::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            Err(DataError::Login("refused driver detail".into()))
+        }));
+        let counted = attempts.clone();
+        let second = b.begin_local(Box::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            Err(DataError::Format("must not connect twice".into()))
+        }));
+        super::run_together(vec![first, second], 1, &rustgis_data::diagnostics::Capture::current());
+        assert_eq!(attempts.load(Ordering::Relaxed), 1);
+        let error = b.open().unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::SourceAccessDenied));
+        assert!(error.contains("refused driver detail"));
+        // Cancel after the refusal landed: the login flag keeps its historical control meaning,
+        // while the selected cancellation must not inherit that refusal's classification.
+        a.opening.as_ref().unwrap().progress.as_ref().unwrap().cancelled.store(true, Ordering::Relaxed);
+        assert_eq!(a.open().unwrap_err(), "opening the layer was cancelled");
+        assert!(a.login);
+        let retry = a.begin_local(Box::new(|| Err(DataError::Io(std::io::Error::from(std::io::ErrorKind::NotFound)))));
+        retry.run();
+        let error = a.open().unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::FileNotFound));
+        assert!(!a.login);
+        a.clear_error();
+        assert_eq!(a.error_unsaid(), None);
+        assert_eq!(
+            super::database_open_error(DataError::Io(std::io::Error::from(std::io::ErrorKind::NotFound))).code(),
+            Some(ErrorCode::FileNotFound)
+        );
+    }
+
+    struct ReadFailure {
+        info: rustgis_data::source::SourceInfo,
+        outcome: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    }
+
+    impl rustgis_data::source::FeatureSource for ReadFailure {
+        fn info(&self) -> &rustgis_data::source::SourceInfo {
+            &self.info
+        }
+        fn reads_fields_alone(&self) -> bool {
+            true
+        }
+        fn visit_whole_fields_with_workspace(
+            &self,
+            _keep: &[usize],
+            _check: &dyn Fn(usize) -> rustgis_data::Result<()>,
+            _left: &dyn Fn() -> usize,
+            _visit: &mut dyn FnMut(rustgis_data::Feature, usize) -> rustgis_data::Result<()>,
+        ) -> Option<rustgis_data::Result<rustgis_data::source::Batch>> {
+            Some(self.read(&rustgis_data::source::Request::all()))
+        }
+        fn read(&self, _req: &rustgis_data::source::Request) -> rustgis_data::Result<rustgis_data::source::Batch> {
+            match self.outcome.load(std::sync::atomic::Ordering::Relaxed) {
+                0 => Err(rustgis_data::DataError::Io(std::io::Error::from(std::io::ErrorKind::NotFound))),
+                1 => Err(rustgis_data::DataError::Login("login refused".into())),
+                2 => Err(rustgis_data::DataError::Cancelled),
+                _ => Ok(rustgis_data::source::Batch { complete: true, ..Default::default() }),
+            }
+        }
+    }
+
+    #[test]
+    fn typed_read_failures_survive_fields_and_window_landing_and_retry() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU8, Ordering},
+        };
+        let outcome = Arc::new(AtomicU8::new(0));
+        let handle = ReadFailure {
+            info: rustgis_data::source::SourceInfo {
+                name: "Read fixture".into(),
+                format: "test",
+                geometry_type: rustgis_data::GeometryType::Point,
+                fields: Vec::new(),
+                extent: rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0),
+                count: None,
+                crs: "EPSG:4326".into(),
+                indexed: false,
+                notes: Default::default(),
+                zm_dropped: false,
+            },
+            outcome: outcome.clone(),
+        };
+        let mut source = super::SourceLayer { handle: Some(Arc::new(handle)), ..Default::default() };
+        for (state, prefix) in [(0, "[error.file-not-found]"), (1, "[error.source-access-denied]")] {
+            outcome.store(state, Ordering::Relaxed);
+            let fields = source.read_fields(&[]).unwrap().unwrap_err();
+            assert!(fields.starts_with(prefix), "{fields}");
+            assert_eq!(fields.matches("Read fixture").count(), 1);
+            source.start(rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0), true);
+            let super::Polled::Failed(error) = source.poll(true) else { panic!("expected failed read") };
+            assert!(error.starts_with(prefix), "{error}");
+            assert_eq!(source.error_unsaid(), Some(error));
+            assert_eq!(source.error_unsaid(), None);
+        }
+        outcome.store(2, Ordering::Relaxed);
+        // The old login state is not evidence about this read's cancellation.
+        source.login = true;
+        source.start(rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0), true);
+        let super::Polled::Failed(error) = source.poll(true) else { panic!("expected cancellation") };
+        assert_eq!(error, rustgis_data::DataError::Cancelled.to_string());
+        outcome.store(3, Ordering::Relaxed);
+        assert!(source.read_fields(&[]).unwrap().is_ok());
+        source.start(rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0), true);
+        assert!(matches!(source.poll(true), super::Polled::Done(..)));
+        assert_eq!(source.read_error(), None);
+    }
+
     /// An open that failed in a shared slot, and what a copy's own open said, go to the layer.
     #[test]
     fn a_layer_takes_the_whole_outcome_of_an_open_its_copy_took() {

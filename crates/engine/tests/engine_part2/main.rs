@@ -2633,8 +2633,8 @@ fn geojson_collection_import_reports_loss_even_without_surviving_geometry() {
 }
 
 /// A PostGIS layer in a project names its connection without the password, and opening the
-/// project never sends the user's own credentials: a server that wants one is reported, with how
-/// to connect again.
+/// project never sends the user's own credentials. A refused transport is reported without
+/// password advice; a login refusal retains its separate recovery guidance.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn postgis_layers_reopen_without_secrets() {
@@ -2645,7 +2645,8 @@ fn postgis_layers_reopen_without_secrets() {
     }))
     .unwrap();
     let e = src.open().unwrap_err();
-    assert!(e.contains("connect again with Home › Add › Add Data › Database"), "{e}");
+    assert!(e.to_ascii_lowercase().contains("refused"), "{e}");
+    assert!(!e.contains("giving its password"), "a transport refusal is not a password refusal: {e}");
     assert!(!src.is_open());
     // Saved again, it keeps its table and never a password.
     let saved = serde_json::to_string(&src).unwrap();
@@ -2703,7 +2704,8 @@ fn mysql_layers_reopen_without_secrets() {
     }))
     .unwrap();
     let e = src.open().unwrap_err();
-    assert!(e.contains("connect again with Home › Add › Add Data › Database"), "{e}");
+    assert!(e.to_ascii_lowercase().contains("refused"), "{e}");
+    assert!(!e.contains("giving its password"), "a transport refusal is not a password refusal: {e}");
     assert!(!src.is_open());
     let saved = serde_json::to_string(&src).unwrap();
     assert!(saved.contains("\"mysql\":{") && saved.contains("\"table\":\"roads\"") && !saved.contains("password"), "{saved}");
@@ -2769,7 +2771,8 @@ fn sqlserver_layers_reopen_without_secrets() {
     }))
     .unwrap();
     let e = src.open().unwrap_err();
-    assert!(e.contains("connect again with Home › Add › Add Data › Database"), "{e}");
+    assert!(e.to_ascii_lowercase().contains("refused"), "{e}");
+    assert!(!e.contains("giving its password"), "a transport refusal is not a password refusal: {e}");
     assert!(!src.is_open());
     let saved = serde_json::to_string(&src).unwrap();
     assert!(saved.contains("\"sqlserver\":{") && saved.contains("\"table\":\"roads\"") && !saved.contains("password"), "{saved}");

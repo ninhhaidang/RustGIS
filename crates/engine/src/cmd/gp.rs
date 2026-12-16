@@ -2442,7 +2442,7 @@ fn streamed_inputs(
                 None => fields_alone(l, spec, params, has_environment_extent)
                     .map(|keep| l.load_fields_counted(&keep))
                     .transpose()
-                    .map_err(|e| format!("{}: {e}", l.name))?
+                    .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &l.name))?
                     .flatten(),
             };
             let (ds, unread) = match narrowed {

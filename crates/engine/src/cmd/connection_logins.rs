@@ -62,6 +62,24 @@ pub(crate) fn resolve_project(s: &mut Session) {
         resolve(s, None, deferred.is_some());
         if let Some(still) = deferred {
             open_deferred(s, still);
+        } else {
+            // Initial synchronous failures can remain when there is no saved login to retry.
+            // Reopen already reports its selected outcomes; do not report those twice.
+            let mut failures = crate::notice_text::SourceFailures::default();
+            for layer in s.project.maps.iter_mut().flat_map(|map| map.layers.iter_mut()) {
+                let Some(src) = layer.source.as_mut().filter(|src| !src.is_open() && !src.is_pending() && !src.reconnect_required()) else {
+                    continue;
+                };
+                if layer_database(src).is_none() {
+                    continue;
+                }
+                if let Some(error) = src.error_unsaid() {
+                    failures.push(&error, layer.name.clone());
+                }
+            }
+            for notice in failures.notices(false) {
+                s.notify_text(notice, true);
+            }
         }
     }
     crate::service_logins::resolve(s, None);
@@ -151,7 +169,7 @@ fn open_deferred(s: &mut Session, still: rustgis_data::source::remote::Still) {
     s.opening_databases = opening;
     for o in idle {
         if let Some(w) = o.login {
-            super::reopened(s, &w.connection, w.saved, w.session, &o.key, super::Reopened::default(), None);
+            super::reopened(s, &w.connection, w.saved, w.session, &o.key, super::Reopened::default());
         }
     }
 }
@@ -175,9 +193,8 @@ pub(crate) fn notice_landed(s: &mut Session) {
         }
         let o = s.opening_databases.remove(i);
         let mut result = super::Reopened::default();
-        let mut first_error = None;
-        // Those refused their login, and the first error of the others.
-        let (mut refused, mut first_other) = (0, None);
+        // Login refusals still control whether to request another password.
+        let mut refused = 0;
         // Those the replacement stopped, in a project given back.
         let mut stopped = 0;
         let stop = rustgis_data::DataError::Cancelled.to_string();
@@ -198,7 +215,8 @@ pub(crate) fn notice_landed(s: &mut Session) {
                 stopped += usize::from(counted.insert(open));
                 continue;
             }
-            let Some(src) = l.source.as_ref() else { continue };
+            let Some(src) = l.source.as_mut() else { continue };
+            let reported = src.error_unsaid();
             if !counted.insert(open) {
                 continue;
             }
@@ -208,11 +226,8 @@ pub(crate) fn notice_landed(s: &mut Session) {
                 result.failed += 1;
                 result.refused |= src.login;
                 refused += usize::from(src.login);
-                if let Some(e) = &src.error {
-                    first_error.get_or_insert_with(|| e.clone());
-                    if !src.login {
-                        first_other.get_or_insert_with(|| e.clone());
-                    }
+                if let Some(e) = reported {
+                    result.failures.push(&e, l.name.clone());
                 }
             }
         }
@@ -234,26 +249,15 @@ pub(crate) fn notice_landed(s: &mut Session) {
             // nothing: they wait, refused, for a Log In, which reopens them with what is in use.
             let name =
                 o.login.as_ref().map_or_else(|| "their connection".to_string(), |w| format!("the connection '{}'", w.connection.name));
-            s.notify(
-                format!(
-                    "{refused} layer(s) reading the database of {name} were refused the login: right-click the connection in Data Sources › Connections, or one of the layers, and choose Log In… to open them"
-                ),
-                true,
-            );
-            // What failed for another reason is said as a reopen says it.
-            let others = result.failed - refused;
-            if others > 0 {
-                s.notify(
-                    format!("{others} other layer(s) of the database still can't be read: {}", first_other.as_deref().unwrap_or("")),
-                    true,
-                );
+            for notice in std::mem::take(&mut result.failures).notices_after_login_change() {
+                s.notify(rustgis_data::error::ErrorCode::with_context(&notice.english(), &name), true);
             }
             continue;
         }
         match o.login {
             Some(w) => {
                 let refused = result.refused;
-                super::reopened(s, &w.connection, w.saved, w.session, &o.key, result, first_error);
+                super::reopened(s, &w.connection, w.saved, w.session, &o.key, result);
                 if refused {
                     super::note_waiting_for(s, Some(&o.key));
                 }
@@ -264,25 +268,10 @@ pub(crate) fn notice_landed(s: &mut Session) {
             // what opened isn't, as an open in place doesn't say it.
             None => {
                 if refused > 0 {
-                    let said = s.notices_given;
                     super::note_waiting_for(s, Some(&o.key));
-                    // No saved connection to log in to said it.
-                    if s.notices_given == said {
-                        s.notify(
-                            format!(
-                                "{refused} layer(s) reading a database were refused the login: right-click one of the layers and choose Log In… to open them"
-                            ),
-                            true,
-                        );
-                    }
                 }
-                let others = result.failed - refused;
-                if others > 0 {
-                    let other = if refused > 0 { " other" } else { "" };
-                    s.notify(
-                        format!("{others}{other} layer(s) reading a database couldn't be opened: {}", first_other.as_deref().unwrap_or("")),
-                        true,
-                    );
+                for notice in std::mem::take(&mut result.failures).notices(false) {
+                    s.notify_text(notice, true);
                 }
             }
         }
