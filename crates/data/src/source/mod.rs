@@ -1557,6 +1557,11 @@ fn area_or_whole(area: DataError, whole: DataError) -> DataError {
 /// [`area_or_whole`] can tell it from the other ways an area read fails.
 pub(crate) const AREA_OVER_BUDGET: &str = "the requested area exceeds the read budget";
 
+/// What an area read refused for its size ([`materialize_extent`]) says to make smaller, after
+/// "use a smaller": the area Clip asked for. A tool that asks for another layer's area says what
+/// that is in its place.
+pub const CLIP_AREA: &str = "clip area";
+
 fn materialize_bounded_extent(src: &std::sync::Arc<dyn FeatureSource>, req: &Request) -> Result<(Dataset, ReadReport)> {
     let budget = read_budget::bytes();
     #[cfg(not(target_arch = "wasm32"))]
@@ -1576,7 +1581,7 @@ fn materialize_bounded_extent(src: &std::sync::Arc<dyn FeatureSource>, req: &Req
     };
     #[cfg(target_arch = "wasm32")]
     let batch = src.read_complete_extent(req)?;
-    finish_extent(src.as_ref(), batch, budget, "clip area")
+    finish_extent(src.as_ref(), batch, budget, CLIP_AREA)
 }
 
 /// The rows of a complete area read, held within `budget`; `smaller` names what to make smaller

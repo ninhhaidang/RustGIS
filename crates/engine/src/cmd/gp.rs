@@ -1696,17 +1696,22 @@ fn map_inputs<'a>(
     inputs_of(Snapshot::of(s), spec, params, tiled).map(|inputs| MapInputs { waits: s.in_place_wait, ..inputs })
 }
 
-/// A tool's inputs from what it read of the session: the streamed layers and files it names read
-/// whole, and the rows of each layer it runs on. It reads, so a background run does this on its
-/// thread. `tiled` says how the raster layers it reads that are read in place from a file on this
-/// computer are read ([`Tiled`]).
-fn inputs_of<'a>(
-    snap: Snapshot<'a>,
-    spec: Option<&rustgis_analysis::ToolSpec>,
-    params: &Value,
-    tiled: Tiled,
-) -> Result<MapInputs<'a>, String> {
-    let (full, said) = streamed_inputs(&snap.map, spec, params, snap.env.extent.is_some(), Some(&snap.kept))?;
+/// What [`inputs_of`] gathers before the rows: the layers read whole, converted into the system
+/// the run works in ([`work_inputs`]), with their messages and losses.
+struct Gathered {
+    /// Whether an area read was taken for a system the run then didn't work in.
+    stale_area: bool,
+    full: std::collections::HashMap<String, Dataset>,
+    messages: Vec<String>,
+    losses: Vec<LossMessage>,
+    left_out_whole: std::collections::HashSet<String>,
+    work: Crs,
+    unread: std::collections::HashSet<String>,
+}
+
+/// [`Gathered`] for a run, an area read allowed when `area`.
+fn gather_inputs(snap: &Snapshot<'_>, spec: Option<&rustgis_analysis::ToolSpec>, params: &Value, area: bool) -> Result<Gathered, String> {
+    let (full, said, narrowed) = streamed_inputs_with(&snap.map, spec, params, snap.env.extent.is_some(), Some(&snap.kept), area)?;
     let (mut messages, mut losses) = (Vec::new(), Vec::new());
     for m in said {
         match m.loss {
@@ -1733,7 +1738,31 @@ fn inputs_of<'a>(
         }
     }
     let mut left_out_whole = std::collections::HashSet::new();
+    let planned = work_system(&snap.map, spec, params, &full);
     let (work, unread) = work_inputs(&snap.map, &snap.tables, spec, params, &mut full, &mut messages, &mut losses, &mut left_out_whole)?;
+    Ok(Gathered { stale_area: narrowed && work != planned, full, messages, losses, left_out_whole, work, unread })
+}
+
+/// A tool's inputs from what it read of the session: the streamed layers and files it names read
+/// whole, and the rows of each layer it runs on. It reads, so a background run does this on its
+/// thread. `tiled` says how the raster layers it reads that are read in place from a file on this
+/// computer are read ([`Tiled`]).
+fn inputs_of<'a>(
+    snap: Snapshot<'a>,
+    spec: Option<&rustgis_analysis::ToolSpec>,
+    params: &Value,
+    tiled: Tiled,
+) -> Result<MapInputs<'a>, String> {
+    // An input read for another's area alone was read for the system the run plans to work in:
+    // when the run falls back to longitude/latitude, where its edges run otherwise, the inputs
+    // are read again, that one whole.
+    let mut gathered = gather_inputs(&snap, spec, params, true)?;
+    if gathered.stale_area {
+        // The first reads go before the whole ones are made, so the two don't add up.
+        drop(gathered);
+        gathered = gather_inputs(&snap, spec, params, false)?;
+    }
+    let Gathered { full, mut messages, mut losses, left_out_whole, work, unread, .. } = gathered;
     let mut rows = env_inputs(&snap.map, &full, &snap.env, params)?;
     narrow_to_queries(&snap.map, spec, params, &full, &mut rows, &mut messages, &mut losses)?;
     check_pending_overviews(&snap.map, spec, params, tiled)?;
@@ -2367,10 +2396,8 @@ fn reads_whole(tool: &str, param: &str) -> bool {
     matches!((tool, param), ("calculateGeometry", "input") | ("countPoints", "polygons"))
 }
 
-/// Streamed inputs without selections, plus selected PMTiles inputs. Clip can read a complete
-/// subset of its input. Selected window rows are remapped in `map_inputs`. With each read,
-/// return the same reader diagnostics as a whole read. A whole read comes from `kept` when an
-/// earlier tool's read of the layer is kept there, and is kept there for the tools that follow.
+/// [`streamed_inputs_with`] with an area read allowed, for tests.
+#[cfg(test)]
 fn streamed_inputs(
     map: &rustgis_map::Map,
     spec: Option<&rustgis_analysis::ToolSpec>,
@@ -2378,6 +2405,23 @@ fn streamed_inputs(
     has_environment_extent: bool,
     kept: Option<&super::kept_read::KeptRead>,
 ) -> Result<(std::collections::HashMap<String, Dataset>, rustgis_data::loss::Notes), String> {
+    streamed_inputs_with(map, spec, params, has_environment_extent, kept, true).map(|(full, said, _)| (full, said))
+}
+
+/// Streamed inputs without selections, plus selected PMTiles inputs, and whether an area read was
+/// taken. Clip and Spatial Join can read only the area one input covers of another
+/// ([`area_read`]) when `area` allows. Selected window rows are remapped in `map_inputs`. With
+/// each read, return the same reader diagnostics as a whole read. A whole read comes from `kept`
+/// when an earlier tool's read of the layer is kept there, and is kept there for the tools that
+/// follow.
+fn streamed_inputs_with(
+    map: &rustgis_map::Map,
+    spec: Option<&rustgis_analysis::ToolSpec>,
+    params: &Value,
+    has_environment_extent: bool,
+    kept: Option<&super::kept_read::KeptRead>,
+    area: bool,
+) -> Result<(std::collections::HashMap<String, Dataset>, rustgis_data::loss::Notes, bool), String> {
     let mut full = std::collections::HashMap::new();
     let mut said = rustgis_data::loss::Notes::new();
     if spec.is_some_and(|tool| tool.id == "lidarGrid")
@@ -2387,16 +2431,8 @@ fn streamed_inputs(
     {
         return Err("Clear the selection on the streamed point layer or load a complete subset before gridding".into());
     }
-    let clip = (!has_environment_extent && spec.is_some_and(|t| t.id == "clip" && t.works_in_own_system()))
-        .then(|| {
-            let input = map.layer_by_name(params.get("input")?.as_str()?)?;
-            let mask = map.layer_by_name(params.get("clip")?.as_str()?)?;
-            // A definition query or environment extent can refuse a run based on all the input
-            // rows it would read, even when the mask misses them. Keep that check on the whole
-            // input. A selected input already reads only its selected window.
-            (reads_full_source(input, spec) && input.definition_query.is_none() && input.id != mask.id).then_some((input, mask))
-        })
-        .flatten();
+    let area = area.then(|| area_read(map, spec, params, has_environment_extent)).flatten();
+    let mut taken = false;
     // Reads kept give way, least recently used first, when they would lower what this run plans
     // for: one of its own layers too, which it then reads again, as it would without them.
     if let Some(kept) = kept {
@@ -2410,9 +2446,9 @@ fn streamed_inputs(
         .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &l.name))
     };
     let mut loaded_mask = None;
-    // Whether an area read of Clip's input was tried (its format has one, though the mask may not
-    // let it ask for an area); when it wasn't and the input's whole read is refused, the refusal
-    // says which format would let Clip read less.
+    // Whether an area read of the layer was tried (its format has one, though the mask may not
+    // let it ask for an area); when it wasn't and Clip's input's whole read is refused, the
+    // refusal says which format would let Clip read less.
     let mut area_attempted = false;
     for n in layer_names(spec, params) {
         let key = n.to_ascii_lowercase();
@@ -2420,21 +2456,44 @@ fn streamed_inputs(
             continue;
         }
         if let Some(l) = map.layer_by_name(n).filter(|l| reads_full_source(l, spec)) {
-            let narrowed = match clip {
-                Some((input, mask)) if l.id == input.id => {
-                    l.load_extent_counted(|crs, bounds| {
+            let narrowed = match &area {
+                Some(a) if l.id == a.read.id => {
+                    let mask_key = a.mask.name.to_ascii_lowercase();
+                    let read = l.load_extent_counted(|crs, bounds| {
                         area_attempted = true;
-                        // Only the indexed input path needs a mask read ahead of its place
-                        // in the list. Keep the mask's read and notices for that place.
-                        if reads_full_source(mask, spec) {
-                            loaded_mask = Some(whole(mask)?);
+                        // A mask read in place that comes later in the list is read ahead of its
+                        // place there. Keep its read and notices for that place.
+                        if !full.contains_key(&mask_key) && reads_full_source(a.mask, spec) {
+                            loaded_mask = Some(whole(a.mask)?);
                         }
-                        let dataset = loaded_mask.as_ref().map(|(ds, _)| ds).unwrap_or(&mask.dataset);
-                        clip_extent_request(dataset, crs, bounds)
-                    })
-                    .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &l.name))?
+                        let dataset = full.get(&mask_key).or(loaded_mask.as_ref().map(|(ds, _)| ds)).unwrap_or(&a.mask.dataset);
+                        a.request(dataset, crs, bounds)
+                    });
+                    let refusal = |e: &String| a.refusal(&rustgis_data::error::ErrorCode::with_context(e, &l.name));
+                    match read {
+                        Ok(read) => {
+                            // A request declined (a mask over most of the layer, a pole) reads it
+                            // whole: nothing narrowed.
+                            taken = read.is_some();
+                            read
+                        }
+                        // A tool other than Clip read the layer whole before it could read an
+                        // area, and still does when the area read is refused (a remote
+                        // GeoParquet's covering lookups can cost more than its whole read). When
+                        // that is refused for its size too, the area read's refusal says more;
+                        // any other failure, a Cancel among them, is its own.
+                        Err(e) if !a.clip => {
+                            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                            Some(whole(l).map_err(|w| {
+                                let advice = rustgis_data::source::WHOLE_READ_ADVICE;
+                                let too_large = w.contains(advice) || w.contains("read at once");
+                                if too_large && rustgis_data::progress::check().is_ok() { refusal(&e) } else { w }
+                            })?)
+                        }
+                        Err(e) => return Err(refusal(&e)),
+                    }
                 }
-                Some((_, mask)) if l.id == mask.id => loaded_mask.take(),
+                Some(a) if l.id == a.mask.id => loaded_mask.take(),
                 _ => None,
             };
             let narrowed = match narrowed {
@@ -2447,8 +2506,8 @@ fn streamed_inputs(
             };
             let (ds, unread) = match narrowed {
                 Some(read) => read,
-                None => whole(l).map_err(|e| match clip {
-                    Some((input, _)) if l.id == input.id && !area_attempted => clip_refusal(&e),
+                None => whole(l).map_err(|e| match &area {
+                    Some(a) if a.clip && l.id == a.read.id && !area_attempted => clip_refusal(&e),
                     _ => e,
                 })?,
             };
@@ -2456,7 +2515,79 @@ fn streamed_inputs(
             full.insert(key, ds);
         }
     }
-    Ok((full, said))
+    Ok((full, said, taken))
+}
+
+/// A layer a run reads only the area of ([`rustgis_analysis::area_reads`]): the features of `read`
+/// whose bounds meet those of `mask`'s features, read as Clip reads its input.
+struct AreaRead<'m> {
+    read: &'m rustgis_map::Layer,
+    mask: &'m rustgis_map::Layer,
+    /// Clip, whose mask is polygons and whose refusals name it.
+    clip: bool,
+    /// Whether `mask` is the run's first input, and so sets the system it works in; `read` is
+    /// otherwise.
+    mask_first: bool,
+}
+
+/// The layer, if any, a run reads for another's area alone, with the same result as reading it
+/// whole. Not with an environment extent or a definition query, whose checks see all the rows the
+/// run would read; nor for a layer with a selection, which reads only its selected window; nor
+/// for a tool that converts its inputs to longitude/latitude, where its edges don't run as the
+/// reader's box assumes. Of two that could be, the layer with more features is read for the
+/// other's area, and the other is read whole to make it.
+fn area_read<'m>(
+    map: &'m rustgis_map::Map,
+    spec: Option<&rustgis_analysis::ToolSpec>,
+    params: &Value,
+    has_environment_extent: bool,
+) -> Option<AreaRead<'m>> {
+    let spec = spec.filter(|t| !has_environment_extent && t.works_in_own_system())?;
+    use rustgis_analysis::ParamKind as K;
+    let first =
+        spec.params.iter().find(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers));
+    let first = first.map(|p| p.name);
+    let layer = |name| map.layer_by_name(params.get(name)?.as_str()?);
+    rustgis_analysis::area_reads(spec.id, params)
+        .into_iter()
+        .filter_map(|(read, mask)| {
+            let (layer_read, layer_mask) = (layer(read)?, layer(mask)?);
+            (reads_full_source(layer_read, Some(spec)) && layer_read.definition_query.is_none() && layer_read.id != layer_mask.id)
+                .then_some(AreaRead { read: layer_read, mask: layer_mask, clip: spec.id == "clip", mask_first: first == Some(mask) })
+        })
+        .reduce(
+            |best, next| {
+                if next.read.feature_count().unwrap_or(u64::MAX) > best.read.feature_count().unwrap_or(u64::MAX) { next } else { best }
+            },
+        )
+}
+
+impl AreaRead<'_> {
+    /// The request for the area `mask`'s features cover ([`clip_extent_request`]), for a source in
+    /// `crs` with `bounds`. `None` (a whole read) when the source's system isn't the one the run
+    /// works in, where the run's edges run otherwise than the reader's box takes them.
+    fn request(&self, mask: &Dataset, crs: Crs, bounds: rustgis_geom::Extent) -> Result<Option<rustgis_data::source::Request>, String> {
+        if self.mask_first {
+            let work = Some(mask.coord_crs()).filter(|c| works_in(*c)).unwrap_or(Crs::LonLat);
+            if work != crs {
+                return Ok(None);
+            }
+        }
+        clip_extent_request(mask, crs, bounds, !self.clip)
+    }
+
+    /// An area read's refusal, saying for a tool other than Clip what its area is.
+    fn refusal(&self, error: &str) -> String {
+        if self.clip {
+            return error.to_string();
+        }
+        let clip_area = format!("use a smaller {}", rustgis_data::source::CLIP_AREA);
+        // The last: the layer's name comes before it, and could hold the same words.
+        match error.rsplit_once(&clip_area) {
+            Some((before, after)) => format!("{before}use a layer covering a smaller area than {}{after}", self.mask.name),
+            None => error.to_string(),
+        }
+    }
 }
 
 /// A refused whole read of Clip's input, saying what would let Clip read only the area it clips,
@@ -2502,10 +2633,19 @@ fn fields_alone(
 /// the entire source so a feature extending well past the mask still gets read.
 /// Fall back when the bounds can't be placed, when a mask can reach a pole at any longitude,
 /// or when it spans most of both source axes, where a separate spatial read gives little savings.
-fn clip_extent_request(mask: &Dataset, crs: Crs, bounds: rustgis_geom::Extent) -> Result<Option<rustgis_data::source::Request>, String> {
+/// The mask is polygons unless `any_shape`, where its features' bounds make the area whatever they are.
+fn clip_extent_request(
+    mask: &Dataset,
+    crs: Crs,
+    bounds: rustgis_geom::Extent,
+    any_shape: bool,
+) -> Result<Option<rustgis_data::source::Request>, String> {
     use rustgis_geom::{Coord, Extent, lonlat_to_plane, plane_to_lonlat};
 
-    if (crs != Crs::LonLat && !works_in(crs)) || bounds.is_empty() || mask.geometry_type != rustgis_data::GeometryType::Polygon {
+    if (crs != Crs::LonLat && !works_in(crs))
+        || bounds.is_empty()
+        || !(any_shape || mask.geometry_type == rustgis_data::GeometryType::Polygon)
+    {
         return Ok(None);
     }
     let Ok(to) = mask.coord_crs().to(crs) else { return Ok(None) };
@@ -9564,6 +9704,66 @@ mod clip_read_tests {
         }
     }
 
+    const OVER: &str = "the requested area exceeds the read budget";
+
+    /// A source whose area read is refused, as a remote GeoParquet's can be when its covering
+    /// lookups cost more than its whole read.
+    struct RefusedArea(Box<dyn FeatureSource>, Option<&'static str>);
+
+    impl FeatureSource for RefusedArea {
+        fn info(&self) -> &SourceInfo {
+            self.0.info()
+        }
+        fn coord_crs(&self) -> Crs {
+            self.0.coord_crs()
+        }
+        fn complete_extent_bounds(&self) -> Option<Extent> {
+            self.0.complete_extent_bounds()
+        }
+        fn read_complete_extent(&self, _: &Request) -> rustgis_data::Result<source::Batch> {
+            Err(rustgis_data::DataError::Format(format!("{OVER}; use a smaller {}", source::CLIP_AREA)))
+        }
+        fn read(&self, req: &Request) -> rustgis_data::Result<source::Batch> {
+            match self.1 {
+                Some(whole) => Err(rustgis_data::DataError::Format(whole.into())),
+                None => self.0.read(req),
+            }
+        }
+    }
+
+    /// When the whole read Spatial Join falls back to fails too, its own error is shown, unless it
+    /// too is refused for size, where the area read's refusal says more.
+    #[test]
+    fn spatial_join_says_why_its_whole_read_failed() {
+        let (mut mask, input) = clip_datasets();
+        mask.hold_in(input.coord_crs()).unwrap();
+        for (whole, expected) in [("the file is damaged", "the file is damaged"), ("more than the 10 read at once", OVER)] {
+            let (_, parquet) = fixture();
+            let mut s = session(mask.clone(), Box::new(RefusedArea(parquet, Some(whole))));
+            let p = json!({"target": "Mask", "join": "Roads", "output": "Joined"});
+            let Err(e) = s.run("gp.run", &json!({"tool": "spatialJoin", "params": p})) else { panic!("joined") };
+            assert!(e.to_string().contains(expected), "{e}");
+        }
+    }
+
+    /// Spatial Join reads a layer whole, as before it read areas, when the area read is refused;
+    /// Clip keeps the area read's refusal.
+    #[test]
+    fn spatial_join_reads_whole_when_the_area_read_is_refused() {
+        let (mut mask, input) = clip_datasets();
+        mask.hold_in(input.coord_crs()).unwrap();
+        let (_, parquet) = fixture();
+        let mut s = session(mask, Box::new(RefusedArea(parquet, None)));
+        let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "spatialJoin");
+        let p = json!({"target": "Mask", "join": "Roads", "output": "Joined"});
+        let (data, _) = streamed_inputs(s.map(), spec, &p, false, None).unwrap();
+        assert_eq!(data["roads"].features.len(), 4);
+        s.run("gp.run", &json!({"tool": "spatialJoin", "params": p})).unwrap();
+        assert!(s.map().layer_by_name("Joined").is_some());
+        let Err(e) = s.run("gp.run", &json!({"tool": "clip", "params": params()})) else { panic!("clipped") };
+        assert!(e.to_string().contains(OVER), "{e}");
+    }
+
     fn session(mask: Dataset, handle: Box<dyn FeatureSource>) -> Session {
         let mut s = Session::new(crate::Project::default());
         s.map_mut().add_dataset(mask);
@@ -9642,6 +9842,117 @@ mod clip_read_tests {
             n.loss() == Some(LossCode::DroppedFeature) && n.text.contains("1 feature(s) of 'Roads' left out: they have no geometry to clip")
         }));
         assert!(narrowed.notices.iter().any(|n| n.text.contains("1 feature(s) of 'Mask' left out")));
+    }
+
+    /// Spatial Join reads the streamed layer for the other's area when no feature outside it could
+    /// change the result, from GeoParquet and from an indexed GeoPackage, and whole otherwise.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn spatial_join_reads_only_the_area_it_can_match() {
+        let dir = std::env::temp_dir().join(format!("rustgis-join-area-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let (mut mask, input) = clip_datasets();
+        // In the system the roads are read in, so the run works in it whichever input is first.
+        mask.hold_in(input.coord_crs()).unwrap();
+        let path = dir.join("roads.gpkg");
+        source::gpkg::write_in(&input, &path, input.coord_crs()).unwrap();
+        let (_, parquet) = fixture();
+        for handle in [parquet, source::open_path(&path, None).unwrap()] {
+            let narrowed = session(mask.clone(), handle);
+            let mut whole = Session::new(crate::Project::default());
+            whole.map_mut().add_dataset(mask.clone());
+            whole.map_mut().add_dataset(narrowed.map().layer_by_name("Roads").unwrap().load_all().unwrap());
+            assert_join_matches_whole(narrowed, whole);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Points as the area (the usual target when points are joined onto lines or polygons): the
+    /// box their places cover, as Clip's mask's, the same result as the whole read.
+    #[test]
+    fn spatial_join_reads_the_area_of_points() {
+        let (_, input) = clip_datasets();
+        let mut points = Dataset::new("Mask", GeometryType::Point, vec![]);
+        for c in [Coord::new(2.5, 0.0), Coord::new(3.5, 1.0)] {
+            points.push(Some(Geometry::Point(c)), vec![]);
+        }
+        points.hold_in(input.coord_crs()).unwrap();
+        let (_, parquet) = fixture();
+        let mut narrowed = session(points.clone(), parquet);
+        let mut whole = Session::new(crate::Project::default());
+        whole.map_mut().add_dataset(points);
+        whole.map_mut().add_dataset(narrowed.map().layer_by_name("Roads").unwrap().load_all().unwrap());
+        let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "spatialJoin");
+        let params = json!({"target": "Mask", "join": "Roads", "output": "Joined"});
+        let (data, _) = streamed_inputs(narrowed.map(), spec, &params, false, None).unwrap();
+        // The two roads meeting the points' box, and the one without a place.
+        assert_eq!(data["roads"].features.len(), 3);
+        let cmd = json!({"tool": "spatialJoin", "params": params});
+        narrowed.run("gp.run", &cmd).unwrap();
+        whole.run("gp.run", &cmd).unwrap();
+        let output = |s: &Session| s.map().layer_by_name("Joined").unwrap().dataset.clone();
+        let (a, b) = (output(&narrowed), output(&whole));
+        assert_eq!((&a.fields, &a.features), (&b.fields, &b.features));
+        assert_eq!(a.features.len(), 2);
+    }
+
+    /// Spatial Join's refusal of an area too large names the layer whose area it is.
+    #[test]
+    fn spatial_join_refusal_names_the_area_layer() {
+        let (mask, parquet) = fixture();
+        let s = session(mask, parquet);
+        let a = AreaRead {
+            read: s.map().layer_by_name("Roads").unwrap(),
+            mask: s.map().layer_by_name("Mask").unwrap(),
+            clip: false,
+            mask_first: true,
+        };
+        let error = format!("Roads: the requested area exceeds the read budget; use a smaller {} or read less", source::CLIP_AREA);
+        assert_eq!(
+            a.refusal(&error),
+            "Roads: the requested area exceeds the read budget; use a layer covering a smaller area than Mask or read less"
+        );
+        let clip = AreaRead { clip: true, ..a };
+        assert_eq!(clip.refusal(&error), error);
+    }
+
+    fn assert_join_matches_whole(mut narrowed: Session, mut whole: Session) {
+        let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "spatialJoin");
+        for (case, (params, read)) in [
+            // The roads joined onto the mask, matching only the roads meeting it: those in its area.
+            (json!({"target": "Mask", "join": "Roads"}), 3),
+            (json!({"target": "Mask", "join": "Roads", "operation": "Join one to many", "keepAll": "Keep only matching"}), 3),
+            (json!({"target": "Mask", "join": "Roads", "match": "Within"}), 3),
+            (json!({"target": "Mask", "join": "Roads", "match": "Have their center in"}), 3),
+            // Only the roads meeting the mask kept: the roads in its area.
+            (json!({"target": "Roads", "join": "Mask", "keepAll": "Keep only matching"}), 3),
+            (json!({"target": "Roads", "join": "Mask", "keepAll": "Keep only matching", "operation": "Join one to many"}), 3),
+            // A distance reaches beyond the mask's area, and every road is kept: read whole.
+            (json!({"target": "Mask", "join": "Roads", "match": "Within a distance", "distance": 500_000, "units": "Meters"}), 4),
+            (json!({"target": "Mask", "join": "Roads", "match": "Closest"}), 4),
+            (json!({"target": "Roads", "join": "Mask"}), 4),
+            (json!({"target": "Roads", "join": "Mask", "keepAll": "Keep only matching", "match": "Closest"}), 4),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (data, _) = streamed_inputs(narrowed.map(), spec, &params, false, None).unwrap();
+            assert_eq!(data["roads"].features.len(), read, "{params}");
+            let mut params = params;
+            let name = format!("Joined{case}");
+            params["output"] = json!(name);
+            let cmd = json!({"tool": "spatialJoin", "params": params});
+            let marks = (narrowed.notice_mark(), whole.notice_mark());
+            narrowed.run("gp.run", &cmd).unwrap();
+            whole.run("gp.run", &cmd).unwrap();
+            let said = |s: &Session, mark| s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect::<Vec<_>>();
+            assert_eq!(said(&narrowed, marks.0), said(&whole, marks.1), "{params}");
+            let output = |s: &Session| s.map().layer_by_name(&name).unwrap().dataset.clone();
+            let (a, b) = (output(&narrowed), output(&whole));
+            assert_eq!((&a.fields, a.coord_crs()), (&b.fields, b.coord_crs()), "{params}");
+            assert_eq!(a.features, b.features, "{params}");
+            assert!(!a.features.is_empty(), "{params}");
+        }
     }
 
     #[test]

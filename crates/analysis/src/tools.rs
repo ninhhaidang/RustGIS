@@ -10300,6 +10300,29 @@ pub fn param_applies(tool: &str, param: &str, value: &dyn Fn(&str) -> String) ->
     }
 }
 
+/// The layers a run of `tool` with `params` can read for another's area alone, with the same
+/// result as reading them whole: pairs of the layer parameter read for an area and the one whose
+/// features' bounds make that area, in the order they are tried (the engine reads the one
+/// with more features for the other's area). A feature outside the area can't change the
+/// result. Clip keeps only what lies in its mask. Spatial Join matches a target only to join
+/// features whose bounds meet its own (or its interior point's) for every match option but
+/// Closest and Within a distance, which reach beyond them: the join layer can be read for the
+/// targets' area, and the targets for the join layer's area when it keeps only the matching ones.
+/// Both read as the tool reads its parameters.
+pub fn area_reads(tool: &str, params: &Json) -> Vec<(&'static str, &'static str)> {
+    match tool {
+        "clip" => vec![("input", "clip")],
+        "spatialJoin" if !matches!(JoinMatch::parse(s(params, "match")), JoinMatch::Closest | JoinMatch::WithinDistance) => {
+            let mut pairs = vec![("join", "target")];
+            if s(params, "keepAll").eq_ignore_ascii_case("Keep only matching") {
+                pairs.push(("target", "join"));
+            }
+            pairs
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// How Spatial Join matches a target feature to join features.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum JoinMatch {

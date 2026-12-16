@@ -563,9 +563,12 @@ impl GpkgSource {
         let e = self.reproject.request_box(req).filter(|_| req.extent.is_some() && limit != 0).ok_or_else(|| {
             DataError::Format("GeoPackage: a complete extent read needs source bounds and a positive feature limit".into())
         })?;
-        let area_too_large = || DataError::Format(format!("GeoPackage: {}; use a smaller clip area", super::AREA_OVER_BUDGET));
+        let area_too_large = || DataError::Format(format!("GeoPackage: {}; use a smaller {}", super::AREA_OVER_BUDGET, super::CLIP_AREA));
         let too_many = |limit| {
-            DataError::Format(format!("GeoPackage: the requested area exceeds the {limit} feature read limit; use a smaller clip area"))
+            DataError::Format(format!(
+                "GeoPackage: the requested area exceeds the {limit} feature read limit; use a smaller {}",
+                super::CLIP_AREA
+            ))
         };
         progress::check()?;
         progress::begin(0);
