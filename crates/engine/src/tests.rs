@@ -34014,8 +34014,13 @@ fn scans_have_no_coordinates_to_give_away() {
     let _ = std::fs::remove_file(&out);
     let e = s.run("share.exportRaster", &json!({"path": out.display().to_string()})).unwrap_err();
     assert!(e.contains("georeference it first") && !out.exists(), "{e}");
+    let plain_code = rustgis_data::error::ErrorCode::from_message(&e);
     let e = s.run("share.exportRaster", &json!({"path": out.display().to_string(), "cog": true})).unwrap_err();
     assert!(e.contains("georeference it first") && !out.exists(), "as a COG: {e}");
+    assert_eq!(
+        [plain_code, rustgis_data::error::ErrorCode::from_message(&e)],
+        [Some(rustgis_data::error::ErrorCode::MissingGeoreferencing); 2],
+    );
     let before = s.map().layer_by_name("flat").unwrap().raster.clone().unwrap().placement;
     let tools: [(&str, Value); 15] = [
         ("raster.function", json!({"layer": "flat", "function": "hillshade"})),
@@ -38476,6 +38481,34 @@ fn export_raster_band_all_downloads_every_band_within_the_room() {
     assert!(small.take_gp_files().is_empty());
     let e = crate::cmd::raster::geotiff_bytes(&mut small, &json!({"layer": "Reflectance", "band": "all"})).unwrap_err();
     assert!(e.contains("Reflectance.tif: stopped once the file passed the"), "{e}");
+    // A multiband scan also refuses the file and byte-helper paths without losing its cause.
+    let files = write_notices::Files::new();
+    let path = files.path().join("unplaced-all.tif");
+    let mut scan = Session::new(Project::default());
+    scan.run(
+        "layer.addDataBytes",
+        &json!({"fileName":"scan.tif", "data":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &expected), "as":"scan"}),
+    )
+    .unwrap();
+    let before = serde_json::to_value(&scan.project).unwrap();
+    let history = (scan.undo_label(), scan.redo_label());
+    let mut codes = Vec::new();
+    for data_type in [None, Some("Float32")] {
+        let mut params = json!({"layer":"scan", "path":path, "band":"all"});
+        if let Some(data_type) = data_type {
+            params["dataType"] = json!(data_type);
+        }
+        let command = scan.run("share.exportRaster", &params).unwrap_err();
+        let bytes = crate::cmd::raster::geotiff_bytes(&mut scan, &params).unwrap_err();
+        for error in [command, bytes] {
+            assert!(error.contains("georeference it first"), "{error}");
+            codes.push(rustgis_data::error::ErrorCode::from_message(&error));
+        }
+        assert!(!path.exists());
+        assert_eq!(serde_json::to_value(&scan.project).unwrap(), before);
+        assert_eq!((scan.undo_label(), scan.redo_label()), history);
+    }
+    assert_eq!(codes, [Some(rustgis_data::error::ErrorCode::MissingGeoreferencing); 4]);
 }
 
 /// `share.exportRaster` with `dataType` and `noData` (#4256): exports a Float32 raster as UInt8,

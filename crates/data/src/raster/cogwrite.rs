@@ -61,6 +61,10 @@ fn err(e: impl std::fmt::Display) -> DataError {
     DataError::Format(format!("COG: {e}"))
 }
 
+fn missing_georeferencing(detail: String) -> DataError {
+    DataError::MissingGeoreferencing(format!("COG: {detail}"))
+}
+
 /// An error of the untiled writer ([`write_strips`]).
 fn strip_err(e: impl std::fmt::Display) -> DataError {
     DataError::Format(format!("GeoTIFF: {e}"))
@@ -1295,7 +1299,7 @@ fn build_head(levels: &[Vec<Entry>], big: bool) -> Head {
 /// its start). `band` (0-based) is the band of a raster that isn't a colour one.
 pub fn write_to<W: Write + Seek>(r: &Raster, band: usize, flavour: Flavour, out: &mut W) -> Result<CogInfo> {
     // A scan's place is only where it was laid on the view: not coordinates to write into a file.
-    r.require_coordinates().map_err(err)?;
+    r.require_coordinates().map_err(missing_georeferencing)?;
     let gt = r.transform;
     if gt.pixel_height > 0.0 || gt.pixel_width < 0.0 {
         return Err(err("only north-up rasters can be exported for now"));
@@ -1313,7 +1317,7 @@ pub fn write_to_as<W: Write + Seek>(
     flavour: Flavour,
     out: &mut W,
 ) -> Result<(CogInfo, ExportSummary)> {
-    r.require_coordinates().map_err(err)?;
+    r.require_coordinates().map_err(missing_georeferencing)?;
     let gt = r.transform;
     if gt.pixel_height > 0.0 || gt.pixel_width < 0.0 {
         return Err(err("only north-up rasters can be exported for now"));
@@ -1881,7 +1885,7 @@ impl<'a, W: Write + Seek> TileStream<'a, W> {
     /// size, its system and rights holder; its own pixels and size aren't written. A template
     /// without a no-data value marks pixels with none NaN; a hillshade's no-data is 0.
     pub fn new(template: &Raster, width: u32, height: u32, samples: Samples, out: &'a mut W) -> Result<TileStream<'a, W>> {
-        template.require_coordinates().map_err(err)?;
+        template.require_coordinates().map_err(missing_georeferencing)?;
         let gt = template.transform;
         if gt.pixel_height > 0.0 || gt.pixel_width < 0.0 {
             return Err(err("only north-up rasters can be exported for now"));
@@ -3218,8 +3222,20 @@ mod tests {
     #[test]
     fn a_scan_is_not_written() {
         let scan = utm(2, 1, vec![vec![1.0, 2.0]], ColorHint::Gray, "UInt8", None).into_scan().unwrap();
-        let e = write(&scan, 0).unwrap_err().to_string();
-        assert!(e.contains("no coordinates"), "{e}");
+        let mut sink = Cursor::new(Vec::new());
+        let errors = [
+            ("COG", write(&scan, 0).unwrap_err()),
+            ("COG", write_as(&scan, 0, ExportOptions::default()).unwrap_err()),
+            ("COG", TileStream::new(&scan, 2, 1, Samples::Floats, &mut sink).err().unwrap()),
+            ("GeoTIFF", geotiff::write(&scan, 0).unwrap_err()),
+            ("GeoTIFF", geotiff::write_as(&scan, 0, ExportOptions::default()).unwrap_err()),
+        ];
+        let detail = scan.require_coordinates().unwrap_err();
+        for (format, error) in &errors {
+            assert_eq!(error.to_string(), format!("{format}: {detail}"));
+        }
+        assert!(sink.into_inner().is_empty(), "refused before writing a header");
+        assert_eq!(errors.map(|(_, error)| error.code()), [Some(crate::error::ErrorCode::MissingGeoreferencing); 5]);
     }
 
     #[test]

@@ -23,6 +23,10 @@ fn err(e: impl std::fmt::Display) -> DataError {
     DataError::Format(format!("GeoTIFF: {e}"))
 }
 
+fn missing_georeferencing(detail: String) -> DataError {
+    DataError::MissingGeoreferencing(format!("GeoTIFF: {detail}"))
+}
+
 /// The GeoTIFF parts of a TIFF's first image.
 struct Geo {
     transform: GeoTransform,
@@ -3119,7 +3123,7 @@ fn put_cells<T: Sync, const N: usize>(
 fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write + std::io::Seek)) -> Result<()> {
     use super::cogwrite::{Sample, Strips, few_classes, geo_entries};
     // A scan's place is only where it was laid on the view: not coordinates to write into a file.
-    r.require_coordinates().map_err(err)?;
+    r.require_coordinates().map_err(missing_georeferencing)?;
     let gt = r.transform;
     if gt.pixel_height > 0.0 || gt.pixel_width < 0.0 {
         return Err(err("only north-up rasters can be exported for now"));
@@ -3352,7 +3356,7 @@ fn encode_as(
     out: &mut (impl std::io::Write + std::io::Seek),
 ) -> Result<super::ExportSummary> {
     use super::cogwrite::{Strips, few_classes, geo_entries, plan_export, rescale_alpha};
-    r.require_coordinates().map_err(err)?;
+    r.require_coordinates().map_err(missing_georeferencing)?;
     // This writer has no colour table to write: a palette's colours would be lost without a word.
     if matches!(r.color, ColorHint::Palette(_)) {
         return Err(err("a palette raster keeps its colour table only in a cloud-optimised GeoTIFF (add cog), as UInt8"));

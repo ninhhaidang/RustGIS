@@ -3869,7 +3869,7 @@ pub fn geotiff_bytes(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), St
             if every {
                 let name = format!("{}.tif", r.name);
                 let (bytes, summary) = super::exports::held_to(s.download_room()?.map(|room| (room, name.as_str())), |limit| {
-                    raster::geotiff::write_all_as_within(&r, opts, limit)
+                    raster::geotiff::write_all_as_within(&r, opts, limit).map_err(|e| super::exports::data_error(&e, &name))
                 })?;
                 (bytes, Some(summary))
             } else if cog {
@@ -3887,7 +3887,7 @@ pub fn geotiff_bytes(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), St
                 None if every => {
                     let name = format!("{}.tif", r.name);
                     super::exports::held_to(s.download_room()?.map(|room| (room, name.as_str())), |limit| {
-                        raster::geotiff::write_all_within(&r, limit)
+                        raster::geotiff::write_all_within(&r, limit).map_err(|e| super::exports::data_error(&e, &name))
                     })?
                 }
                 None => if cog { raster::cogwrite::write(&r, bi) } else { raster::geotiff::write(&r, bi) }
@@ -4037,7 +4037,7 @@ pub(crate) fn every_band_bytes(r: &Raster, path: &str, most: usize) -> Result<Ve
                 super::exports::mib(most)
             )
         } else {
-            why.to_string()
+            why.code().map_or_else(|| why.to_string(), |code| code.message(&why))
         }
     })
 }
@@ -4057,7 +4057,7 @@ fn every_band_bytes_as(
                 super::exports::mib(most)
             )
         } else {
-            why.to_string()
+            why.code().map_or_else(|| why.to_string(), |code| code.message(&why))
         }
     })
 }

@@ -117,6 +117,10 @@ pub enum DataError {
     /// The database requires a login or refused it (credentials or account authorization).
     #[error("{0}")]
     Login(String),
+    /// A raster has no map location. Keep its original diagnostic until a command adapter
+    /// explicitly supplies the code, just as for a database login refusal.
+    #[error("{0}")]
+    MissingGeoreferencing(String),
     #[error("unsupported file type: {0}")]
     Unsupported(String),
     /// A Zarr slice none of whose chunks is there (the array named): a step never written,
@@ -137,6 +141,7 @@ impl DataError {
         match self {
             Self::Io(error) => error::ErrorCode::of_io(error),
             Self::Login(_) => Some(error::ErrorCode::SourceAccessDenied),
+            Self::MissingGeoreferencing(_) => Some(error::ErrorCode::MissingGeoreferencing),
             _ => None,
         }
     }
@@ -215,6 +220,7 @@ impl DataError {
         match self {
             DataError::Format(m) => DataError::Format(without_secret(m, secret)),
             DataError::Login(m) => DataError::Login(without_secret(m, secret)),
+            DataError::MissingGeoreferencing(m) => DataError::MissingGeoreferencing(without_secret(m, secret)),
             DataError::Unsupported(m) => DataError::Unsupported(without_secret(m, secret)),
             DataError::NoChunks(m) => DataError::NoChunks(without_secret(m, secret)),
             DataError::Io(e) if io_mentions(&e, secret) => {
