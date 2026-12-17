@@ -506,6 +506,21 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                         sep(ui, &t);
                     }
                     if ui.small_button(tl!("Messages")).on_hover_text(tl!("Review messages and failed network requests")).clicked() {
+                        app.ui.messages_tab = Some(crate::diagnosticlog::Tab::History);
+                        app.ui.open_right(crate::RightPane::DiagnosticLog);
+                    }
+                    let count = app.ui.resolved_attention.observe(&app.session);
+                    if count > 0
+                        && ui.add(
+                            egui::Button::new(egui::RichText::new(crate::diagnosticlog::badge_label(count)).strong())
+                                .small()
+                                .fill(t.amber.gamma_multiply(0.15))
+                                .stroke(Stroke::new(1.0, t.amber)),
+                        )
+                            .on_hover_text(tl!("Review what needs attention in this project"))
+                            .clicked()
+                    {
+                        app.ui.messages_tab = Some(crate::diagnosticlog::Tab::NeedsAttention);
                         app.ui.open_right(crate::RightPane::DiagnosticLog);
                     }
                     // What the readouts leave room for: this group without the notice, which is cut to fit.
@@ -518,7 +533,7 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                     } else if let Some(waiting) = crate::pluginpanel::pick_hint(app) {
                         // A plugin's pick says what it waits for on the map.
                         ui.add(egui::Label::new(egui::RichText::new(waiting).size(11.5).color(t.accent)).truncate());
-                    } else if let Some((n, text)) = app.session.notices.last().map(|n| (n, notice_text(n)))
+                    } else if let Some((n, text)) = app.session.notices.iter().rev().find(|n| !n.is_source_attention()).map(|n| (n, notice_text(n)))
                         && ui.add(
                             egui::Button::new(egui::RichText::new(&text).size(11.5).color(if n.error { t.red } else { t.text_dim }))
                                 .frame(false)
@@ -527,6 +542,7 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                         )
                         .on_hover_text(notice_hover(n))
                         .clicked() {
+                        app.ui.messages_tab = Some(crate::diagnosticlog::Tab::History);
                         app.ui.open_right(crate::RightPane::DiagnosticLog);
                     }
                 });
@@ -2577,7 +2593,9 @@ fn notice_hover(notice: &rustgis_engine::Notice) -> String {
 /// Counted by the session's notice mark, not by its list, which keeps only the last 200 notices
 /// and so stops growing (#1755); more than 200 between two frames toast only the 200 kept.
 fn toast_new_notices(app: &mut RustGisApp, now: f64) {
-    for n in app.session.notices_since(app.map.notices_seen) {
+    // The phone still uses source error notices until it has its own Needs attention badge.
+    let has_attention_badge = app.chrome.is_none();
+    for n in app.session.notices_since(app.map.notices_seen).iter().filter(|n| !has_attention_badge || !n.is_source_attention()) {
         app.map.toasts_made += 1;
         let (text, code) = notice_display(n);
         let details = code.map(|_| n.text.clone());
@@ -2693,6 +2711,8 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     if open_messages {
         app.ui.backstage = false;
+        // The toast's message is in History, not Needs attention.
+        app.ui.messages_tab = Some(crate::diagnosticlog::Tab::History);
         app.ui.open_right(crate::RightPane::DiagnosticLog);
     }
 }
@@ -3135,6 +3155,107 @@ mod tests {
         let texts: Vec<&str> = app.map.toasts.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(texts, ["batch 0", "batch 1", "batch 2"]);
         assert!(app.map.toasts.iter().all(|t| t.error));
+    }
+
+    #[test]
+    fn needs_attention_badge_opens_the_bound_layer_without_a_toast() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        let layer = app.session.map_mut().layers.iter_mut().find(|layer| layer.name == "Cities").unwrap();
+        let id = layer.id;
+        let mut source = rustgis_engine::map::source::SourceLayer::default();
+        source.path = Some("missing-attention-test.geojson".into());
+        source.error = Some(rustgis_engine::data::error::ErrorCode::FileNotFound.message("Missing test file"));
+        layer.source = Some(source);
+        app.run("layer.select", json!({"layer": "Countries"})).unwrap();
+        app.session.notice_landed_rasters();
+        let map = app.session.map().instance_id();
+        app.run("map.new", json!({"name": "Second map"})).unwrap();
+        // Select layer clears a filter that hides the layer, or the selection wouldn't last.
+        app.ui.layer_filter = "Countries".into();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run();
+        assert!(!h.state().map.toasts.iter().any(|toast| toast.text.contains("missing-attention-test.geojson")));
+        assert!(h.state().session.diagnostics.records().iter().any(|record| record.message.contains("missing-attention-test.geojson")));
+        assert_eq!(h.state().ui.right, None);
+
+        // First opened, the pane shows the rows there are.
+        h.state_mut().run("ui.pane.diagnosticLog", json!({})).unwrap();
+        h.run();
+        assert!(h.state().ui.messages_tab == Some(crate::diagnosticlog::Tab::NeedsAttention));
+        h.state_mut().run("ui.pane.diagnosticLog", json!({"close": true})).unwrap();
+        h.run();
+        h.get_by_label("1 needs attention").click();
+        h.run();
+        assert_eq!(h.state().ui.right, Some(crate::RightPane::DiagnosticLog));
+        assert!(h.query_by_label("Couldn't find missing-attention-test.geojson.").is_some());
+        assert!(h.query_by_label("Error code: error.file-not-found").is_none());
+        assert!(h.query_by_label("Needs attention (1)").is_some());
+        // What to do shows by the buttons, from the cause's code, which says more than the kind.
+        let not_found = rustgis_engine::data::error::ErrorCode::FileNotFound;
+        assert!(h.query_by_label(not_found.spec().action).is_some());
+        h.get_by_label("Details").click();
+        h.run();
+        assert!(h.query_by_label("Error code: error.file-not-found").is_some());
+        h.get_by_label("Learn more").click();
+        let mut opened = Vec::new();
+        for _ in 0..2 {
+            h.step();
+            opened.extend(h.output().platform_output.commands.clone());
+        }
+        assert!(opened.iter().any(|c| matches!(c, egui::OutputCommand::OpenUrl(u) if u.url == not_found.doc_url())), "{opened:?}");
+        assert!(h.query_by_label("Source: missing-attention-test.geojson").is_some());
+        // The code and path say it: neither the system's words nor the attention kind are shown.
+        assert!(h.query_by_label("Missing test file").is_none());
+        assert!(h.query_by_label_contains("source-unreadable").is_none());
+        h.get_by_label("Select layer").click();
+        h.run();
+        assert_eq!(h.state().session.map().instance_id(), map);
+        assert_eq!(h.state().session.active_layer, Some(id));
+        h.get_by_label("Repair Data Source…").click();
+        h.run();
+        assert_eq!(h.state().dialogs.open, Some("repairSource"));
+    }
+
+    /// A project file can hold two maps of one name, and `map.activate` takes the first: a row of
+    /// the second says so, and leaves the map in view.
+    #[test]
+    fn a_needs_attention_row_of_a_second_map_with_the_same_name_says_why_it_cant_open() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        let name = app.session.map().name.clone();
+        app.run("map.duplicate", json!({})).unwrap();
+        let layer = app.session.map_mut().layers.iter_mut().find(|layer| layer.name == "Cities").unwrap();
+        let mut source = rustgis_engine::map::source::SourceLayer::default();
+        source.path = Some("missing-attention-test.geojson".into());
+        source.error = Some(rustgis_engine::data::error::ErrorCode::FileNotFound.message("Missing test file"));
+        layer.source = Some(source);
+        app.session.map_mut().name = name.clone();
+        app.session.project.active_map = 0;
+        app.run("map.new", json!({"name": "In view"})).unwrap();
+        let in_view = app.session.map().instance_id();
+        app.ui.open_right(crate::RightPane::DiagnosticLog);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run();
+        h.get_by_label("Select layer").click();
+        h.run();
+        assert_eq!(h.state().session.map().instance_id(), in_view);
+        let said = format!("Two maps are named {name}.");
+        assert!(h.state().session.notices.iter().any(|n| n.error && n.text.starts_with(&said)), "{:?}", h.state().session.notices);
     }
 
     /// Command Search runs Export Table through its dialog, once there is a table to export.

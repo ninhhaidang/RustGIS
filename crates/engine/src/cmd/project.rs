@@ -35,6 +35,9 @@ pub fn commands() -> Vec<C> {
             .view()
             .params(r#"{"tool": "explore"|"select"|"selectPolygon"|"selectLasso"|"selectRadius"|"zoomIn"|"measure"|"measureArea"|"createPoint"|"createLine"|"createPolygon"|"editVertices"|"rotatedBox"|"circle"|"cutPolygon"|"reshape"|"graphicPoint"|"graphicText"|"graphicLine"|"graphicCurve"|"graphicFreehand"|"graphicPolygon"|"graphicLasso"|"graphicRectangle"|"graphicCircle"|"graphicEllipse"|"graphicPicture"}"#),
         C::new("info.project", "Project Info", "Project", info).inputs(super::tiles::listing_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view().params(r#"{"nameFilter"?: string, "includeFields"?: bool}"#),
+        C::new("project.needsAttention", "Needs Attention", "Project", needs_attention).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
+            r#"{} → [{kind, map, subject, count, status, cause, action, guide, details: {errorCode, path, error}, actions: [{cmd, params}]}] (what needs attention in the project: missing or unreadable layer sources). kind is the row's stable identity ("source-unreadable"), not an error code: with map and subject it keys the row (a duplicated map keeps its layer ids), and it stays the same when the cause changes. cause is one plain sentence. action says what to do: the error code's advice when the cause has a code, otherwise the kind's; guide is the URL of the user guide entry for that advice. details.errorCode is the cause's error code (see rustgis-cli explain), null when the error has none; details.path is the source path; details.error is the reader's message, null when the error code already says it. Layer subjects are {kind: "layer", id}. Activate the named map before running an action; actions is empty when an earlier map has the same name, until one of them is renamed. Supply a replacement path to run layer.repairSource."#,
+        ),
         C::new("info.commands", "List Commands", "Help", list).roles(&[]).effects(crate::policy::Effects::NONE).view(),
         // The session log (#797): read, written out, emptied, turned on or off. It sits outside
         // the project, so none of these changes the project or takes an undo step.
@@ -47,6 +50,11 @@ pub fn commands() -> Vec<C> {
         C::new("project.clearLog", "Clear Session Log", "Project", clear_log).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)).view(),
         C::new("project.logCommands", "Log Commands", "Project", log_commands).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)).view().params(r#"{"on"?: bool (default: turn it the other way)}"#),
     ]
+}
+
+/// `project.needsAttention` is cheap on the UI thread: it inspects layer metadata and does no I/O.
+fn needs_attention(s: &mut Session, _: &Value) -> CmdResult {
+    Ok(Value::Array(crate::attention::sources(&s.project).map(|source| source.row()).collect()))
 }
 
 /// `project.log`: the log's entries that match, newest last.

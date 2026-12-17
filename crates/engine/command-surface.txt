@@ -459,6 +459,7 @@ project.importGeolibre path? url? text? data? dir?
 project.importQgis path? text? data? dir?
 project.log since? until? command? failed? limit?
 project.logCommands on?
+project.needsAttention
 project.new name?
 project.newTemplate path name?
 project.open path

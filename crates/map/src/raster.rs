@@ -1198,7 +1198,10 @@ impl RasterLayer {
         } else if let Some(p) = &self.path {
             self.read_placed(p, self.subdataset.as_deref(), true)
         } else {
-            return Err("the raster has no source".into());
+            // Kept like any failed read, so the layer is shown as unread.
+            let error = "the raster has no source".to_string();
+            self.error = Some(error.clone());
+            return Err(error);
         };
         match r {
             Ok(mut r) => {

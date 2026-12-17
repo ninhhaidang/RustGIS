@@ -4,6 +4,7 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeText {
     Plain(String),
+    SourceAttention(Box<Self>),
     Format { key: &'static str, args: Vec<(&'static str, NoticeText)> },
 }
 
@@ -98,6 +99,7 @@ impl NoticeText {
     pub(crate) fn render(&self, format: &impl Fn(&str, &[(&str, &str)]) -> String) -> String {
         match self {
             Self::Plain(text) => text.clone(),
+            Self::SourceAttention(text) => text.render(format),
             Self::Format { key, args } => {
                 let rendered: Vec<_> = args.iter().map(|(name, value)| (*name, value.render(format))).collect();
                 let args: Vec<_> = rendered.iter().map(|(name, value)| (*name, value.as_str())).collect();
@@ -136,6 +138,7 @@ impl NoticeText {
     pub(crate) fn redacted(self) -> Self {
         match self {
             Self::Plain(text) => Self::Plain(crate::Session::redacted(&text).into_string()),
+            Self::SourceAttention(text) => Self::SourceAttention(Box::new(text.redacted())),
             Self::Format { key, args } => {
                 Self::Format { key, args: args.into_iter().map(|(name, value)| (name, value.redacted())).collect() }
             }

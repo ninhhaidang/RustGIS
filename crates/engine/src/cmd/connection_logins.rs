@@ -78,7 +78,7 @@ pub(crate) fn resolve_project(s: &mut Session) {
                 }
             }
             for notice in failures.notices(false) {
-                s.notify_text(notice, true);
+                s.notify_source_attention(notice);
             }
         }
     }
@@ -169,7 +169,7 @@ fn open_deferred(s: &mut Session, still: rustgis_data::source::remote::Still) {
     s.opening_databases = opening;
     for o in idle {
         if let Some(w) = o.login {
-            super::reopened(s, &w.connection, w.saved, w.session, &o.key, super::Reopened::default());
+            super::reopened(s, &w.connection, w.saved, w.session, &o.key, super::Reopened::default(), true);
         }
     }
 }
@@ -257,7 +257,7 @@ pub(crate) fn notice_landed(s: &mut Session) {
         match o.login {
             Some(w) => {
                 let refused = result.refused;
-                super::reopened(s, &w.connection, w.saved, w.session, &o.key, result);
+                super::reopened(s, &w.connection, w.saved, w.session, &o.key, result, true);
                 if refused {
                     super::note_waiting_for(s, Some(&o.key));
                 }
@@ -271,7 +271,7 @@ pub(crate) fn notice_landed(s: &mut Session) {
                     super::note_waiting_for(s, Some(&o.key));
                 }
                 for notice in std::mem::take(&mut result.failures).notices(false) {
-                    s.notify_text(notice, true);
+                    s.notify_source_attention(notice);
                 }
             }
         }

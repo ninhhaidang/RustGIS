@@ -712,14 +712,23 @@ fn reopen(s: &mut Session, c: &Connection, saved: bool, session: bool, mode: Reo
             }
         }
     }
-    reopened(s, c, saved, session, &key, result)
+    reopened(s, c, saved, session, &key, result, matches!(mode, ReopenMode::Automatic))
 }
 
 /// Says how a connection's layers reopened and asks again for a password the server refused:
 /// after [`reopen`], or once the layers a window opened off the frame have all landed
-/// ([`logins::notice_landed`]).
+/// ([`logins::notice_landed`]). Failures of an `automatic` reopening are left to the layers' Needs
+/// attention rows; those of a login are its answer, said with a toast too.
 #[cfg(not(target_arch = "wasm32"))]
-fn reopened(s: &mut Session, c: &Connection, saved: bool, session: bool, key: &(&'static str, String), mut result: Reopened) -> Reopened {
+fn reopened(
+    s: &mut Session,
+    c: &Connection,
+    saved: bool,
+    session: bool,
+    key: &(&'static str, String),
+    mut result: Reopened,
+    automatic: bool,
+) -> Reopened {
     let key = key.clone();
     if result.refused {
         use crate::connections::{LoginReason, LoginRequest};
@@ -762,7 +771,11 @@ fn reopened(s: &mut Session, c: &Connection, saved: bool, session: bool, key: &(
     for notice in std::mem::take(&mut result.failures).notices(false) {
         // The connection subject is kept alongside the actual failed layers.
         let text = rustgis_data::error::ErrorCode::with_context(&notice.english(), format!("connection '{}'", c.name));
-        s.notify(text, true);
+        if automatic {
+            s.notify_source_attention(text.into());
+        } else {
+            s.notify(text, true);
+        }
     }
     result
 }

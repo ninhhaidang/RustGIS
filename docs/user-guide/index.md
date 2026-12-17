@@ -136,8 +136,40 @@ ribbon, arrows at its ends scroll it.
 ### Messages
 
 Open **View › Windows › Messages**, click the status-bar notice or **Messages** button,
-or search for **Messages** in Command Search (`ui.pane.diagnosticLog`). This troubleshooting
-history is separate from **Help › Diagnostic Monitor**, which still shows performance metrics.
+or search for **Messages** in Command Search (`ui.pane.diagnosticLog`). The pane is separate from
+**Help › Diagnostic Monitor**, which shows performance metrics.
+
+#### Needs attention
+
+**Needs attention** lists what in the project needs your attention now, such as a layer whose
+data couldn't be read. The status-bar badge (**2 need attention**) shows how many and opens this
+tab; with nothing to attend to, the badge is hidden. Each row names the layer and says why,
+with actions for that layer: **Repair Data Source…** on desktop repairs a link to a local file, and
+**Select layer** finds the layer in Contents; the browser opens uploaded data again with
+**Add Data**. Under the cause, a line says what to do (the error code's advice when there is
+one, else the entry below's), and **Learn more** opens that advice's guide entry. Expand
+**Details** for the exact text: the error code when there is one, the full source path and the
+system's message. Rows that cleared during this session appear under **Resolved**. The tab says what
+needs attention now; **History** keeps what happened, such as the failed read when the project
+opened. Scripts and agents get the same rows, with what to do, from `project.needsAttention`.
+
+##### A layer's data source can't be read { #source-unreadable }
+
+RustGIS couldn't read the file or table this layer's data comes from, so the layer stays in the
+project without its data. The file may have moved, been renamed or deleted, or not be readable
+as its format.
+
+**What to do:** Use Repair Data Source… to point the layer at a readable copy of the data, or
+restore the file and open the project again.
+
+For a layer from a database or service: Check that its database or service can be reached, then
+open the project again. If it needs a login, use Log In… on its connection in Data Sources.
+
+For data kept in the project: Add the layer's data to the map again from its original file.
+
+In the browser, which can't reach a file by its path, add the file again with **Add Data**.
+
+#### History
 
 Messages are collected even while the pane is closed. The newest entries appear first. A
 command's messages sit under its name, what it worked on (a layer or table) and the UTC time of its

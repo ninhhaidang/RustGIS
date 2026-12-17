@@ -1,14 +1,227 @@
-//! Session troubleshooting history. Capture lives below the UI and continues with this pane closed.
+//! What needs attention in the project now, and the session's troubleshooting history.
+
+use std::collections::HashMap;
 
 use egui::{RichText, Ui};
+use rustgis_engine::Session;
+use rustgis_engine::attention::{self, SourceAction};
 use rustgis_engine::data::diagnostics::{Filter, NetworkKind, Record, Severity};
 use rustgis_engine::data::error::ErrorCode;
 use rustgis_engine::data::loss::LossKind;
+use serde_json::json;
 
 use crate::{RustGisApp, theme::Tokens};
 
-/// The Messages pane: its filters, Copy diagnostics and Clear, then the entries, newest first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    NeedsAttention,
+    History,
+}
+
+enum SourceState {
+    Open { file: Option<String>, table: Option<String> },
+    LocationUpdated,
+    ReadableAgain,
+}
+
+/// Remembers what changed for the attention rows the UI has seen. Identity follows the layer through
+/// selection and map changes, and distinguishes a removed layer from another reusing its id.
+#[derive(Default)]
+pub(crate) struct Resolved {
+    project: u64,
+    by_layer: HashMap<u64, SourceState>,
+}
+
+impl Resolved {
+    /// Called by the status bar even with the pane closed. The count comes from current state,
+    /// and a layer removed from the project never appears as repaired. A pending reader
+    /// may clear an error before delivering data, so resolution also checks that it opened.
+    pub(crate) fn observe(&mut self, session: &Session) -> usize {
+        if self.project != session.opened {
+            self.project = session.opened;
+            self.by_layer.clear();
+        }
+        let mut open = 0;
+        for layer in session.project.maps.iter().flat_map(|map| &map.layers) {
+            let instance = layer.instance_id();
+            if attention::has_source_error(layer) {
+                open += 1;
+                let state = self.by_layer.entry(instance).or_insert(SourceState::ReadableAgain);
+                if !matches!(state, SourceState::Open { file, table }
+                    if file.as_deref() == layer.linked_file() && table.as_deref() == layer.linked_table())
+                {
+                    *state =
+                        SourceState::Open { file: layer.linked_file().map(String::from), table: layer.linked_table().map(String::from) };
+                }
+            } else if layer.source.as_ref().is_none_or(|source| source.is_open())
+                && layer.raster.as_ref().is_none_or(|raster| raster.data.is_some())
+                && let Some(state) = self.by_layer.get_mut(&instance)
+                && let SourceState::Open { file, table } = state
+            {
+                *state = if file.as_deref() != layer.linked_file() || table.as_deref() != layer.linked_table() {
+                    SourceState::LocationUpdated
+                } else {
+                    SourceState::ReadableAgain
+                };
+            }
+        }
+        open
+    }
+}
+
+fn tab_label(count: usize) -> String {
+    crate::i18n::fmt("Needs attention ({count})", &[("count", &count.to_string())])
+}
+
+/// The status-bar badge's words for `count` rows.
+pub(crate) fn badge_label(count: usize) -> String {
+    if count == 1 {
+        tl!("1 needs attention").to_string()
+    } else {
+        crate::i18n::fmt("{count} need attention", &[("count", &count.to_string())])
+    }
+}
+
 pub(crate) fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+    let count = attention::sources(&app.session.project).count();
+    // First opened with nothing to attend to, the pane shows what it has: History.
+    let tab = app.ui.messages_tab.get_or_insert(if count > 0 { Tab::NeedsAttention } else { Tab::History });
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(tab, Tab::NeedsAttention, tab_label(count));
+            ui.selectable_value(tab, Tab::History, tl!("History"));
+        });
+    });
+    let tab = *tab;
+    ui.separator();
+    match tab {
+        Tab::NeedsAttention => needs_attention(app, ui, t, count),
+        Tab::History => history(app, ui, t),
+    }
+}
+
+fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize) {
+    use crate::i18n::fmt;
+
+    let project = &app.session.project;
+    let mut selected = None;
+    let mut open_url = None;
+    egui::ScrollArea::vertical().id_salt("attention_rows").auto_shrink([false, false]).show(ui, |ui| {
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            if count == 0 {
+                ui.label(tl!("Nothing needs attention in this project."));
+            }
+            for row in attention::sources(project) {
+                ui.push_id((row.map.instance_id(), row.layer.instance_id()), |ui| {
+                    let heading = if project.maps.len() > 1 {
+                        fmt("Couldn't read {layer} in {map}.", &[("layer", &row.layer.name), ("map", &row.map.name)])
+                    } else {
+                        fmt("Couldn't read {layer}.", &[("layer", &row.layer.name)])
+                    };
+                    ui.label(RichText::new(heading).strong());
+                    let diagnostic = row.diagnostic();
+                    let cause = ui.label(diagnostic.translated_cause(fmt));
+                    if let Some(path) = &diagnostic.path {
+                        cause.on_hover_text(crate::i18n::shaped(path));
+                    }
+                    // What to do leads into the buttons: the cause's code says it more specifically
+                    // than the kind does. Learn more opens the guide entry for that advice.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(crate::i18n::t(diagnostic.action)).color(t.text_dim));
+                        // Kept whole: it moves to the next line rather than breaking in two.
+                        ui.scope(|ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            if ui.link(tl!("Learn more")).on_hover_text(&diagnostic.guide).clicked() {
+                                open_url = Some(diagnostic.guide.clone());
+                            }
+                        });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for action in row.actions() {
+                            let response = match action {
+                                SourceAction::Locate(_) => ui
+                                    .add_enabled(!cfg!(target_arch = "wasm32"), egui::Button::new(tl!("Repair Data Source…")))
+                                    .on_disabled_hover_text(tl!("Add the file again with Add Data in the browser.")),
+                                SourceAction::Select(_) => ui.button(tl!("Select layer")),
+                            };
+                            if response.clicked() {
+                                selected = Some((row.map.instance_id(), row.map.name.clone(), action));
+                            }
+                        }
+                    });
+                    // Details holds only exact text: the code, the full path and the system's words.
+                    egui::CollapsingHeader::new(tl!("Details")).show(ui, |ui| {
+                        if let Some(code) = diagnostic.error_code {
+                            ui.label(fmt("Error code: {code}", &[("code", code.spec().id)]));
+                        }
+                        if let Some(path) = &diagnostic.path {
+                            ui.label(fmt("Source: {path}", &[("path", path)]));
+                        }
+                        if let Some(error) = &diagnostic.error {
+                            ui.label(crate::i18n::shaped(error));
+                        }
+                    });
+                });
+                ui.separator();
+            }
+            let resolved: Vec<_> = project
+                .maps
+                .iter()
+                .flat_map(|map| &map.layers)
+                .filter_map(|layer| {
+                    let cause = match app.ui.resolved_attention.by_layer.get(&layer.instance_id())? {
+                        SourceState::LocationUpdated => tl!("Fixed by updating the source location."),
+                        SourceState::ReadableAgain => tl!("A later read succeeded."),
+                        SourceState::Open { .. } => return None,
+                    };
+                    (!attention::has_source_error(layer)).then_some((&layer.name, cause))
+                })
+                .collect();
+            if !resolved.is_empty() {
+                let label = crate::i18n::fmt("Resolved ({count})", &[("count", &resolved.len().to_string())]);
+                egui::CollapsingHeader::new(label).id_salt("resolved_attention").show(ui, |ui| {
+                    for (name, cause) in resolved {
+                        ui.label(RichText::new(crate::i18n::shaped(name)).strong());
+                        ui.label(RichText::new(cause).color(t.text_dim));
+                    }
+                });
+            }
+        });
+    });
+    if open_url.is_some() {
+        app.ui.open_url = open_url;
+    }
+    if let Some((map, name, action)) = selected {
+        if app.session.map().instance_id() != map {
+            // `map.activate` takes the first map of a name, and a project file can hold two: say so
+            // rather than bring the other one into view.
+            let first = app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(&name)).map(|m| m.instance_id());
+            if first != Some(map) {
+                let text = crate::i18n::fmt("Two maps are named {map}. Rename one of them, then try again.", &[("map", &name)]);
+                app.session.notify(text, true);
+                return;
+            }
+            if app.run("map.activate", json!({"name": name})).is_err() {
+                return;
+            }
+        }
+        let mut params = action.params();
+        match action {
+            SourceAction::Locate(_) => {
+                params["name"] = json!("repairSource");
+                let _ = app.run("ui.dialog", params);
+            }
+            SourceAction::Select(id) => {
+                // A layer the Layers filter hides stops being the active one on the next frame.
+                crate::panes::reveal_in_filter(app, id);
+                let _ = app.run(action.command(), params);
+            }
+        }
+    }
+}
+
+/// The History tab: its filters, Copy diagnostics and Clear, then the entries, newest first.
+fn history(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     // Background requests may finish without another UI action (including HEAD probes).
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     let generation = app.session.diagnostics.generation();

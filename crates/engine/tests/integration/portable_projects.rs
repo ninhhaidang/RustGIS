@@ -227,6 +227,11 @@ fn project_open_reports_missing_or_unreadable_layer_files() {
             assert!(matching[0].text.contains(name), "{name}: {matching:?}");
         }
     }
+    // Layers with a Needs attention row make no toast there; tile layers have no row.
+    for (prefix, has_row) in [("1 linked layer", true), ("2 raster layers", true), ("1 tile layer's file", false)] {
+        let notice = notices.iter().find(|n| n.text.contains(prefix)).unwrap();
+        assert_eq!(notice.is_source_attention(), has_row, "{prefix}");
+    }
     for prefix in ["2 raster layers could not be read", "1 tile layer's file could not be opened"] {
         assert!(broken.diagnostics.records().iter().any(|r| r.severity == Severity::Warning && r.message.contains(prefix)));
     }

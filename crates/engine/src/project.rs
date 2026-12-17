@@ -2199,7 +2199,9 @@ impl Project {
         }
         self.unread_rasters.absorb(unread_rasters);
         let failed_reads = [
-            unread_vectors.read_warning("1 vector layer could not be read: {layers}", "{n} vector layers could not be read: {layers}"),
+            unread_vectors
+                .read_warning("1 vector layer could not be read: {layers}", "{n} vector layers could not be read: {layers}")
+                .map(ReadNotice::in_needs_attention),
             unread_tiles
                 .read_warning("1 tile layer's file could not be opened: {layers}", "{n} tile layers' files could not be opened: {layers}"),
         ];
@@ -3138,6 +3140,12 @@ impl ReadNotice {
         ReadNotice { text, loss: Some(code), severity: rustgis_data::diagnostics::Severity::Warning }
     }
 
+    /// Marks a notice whose layers all have a Needs attention row, so it makes no toast where
+    /// the badge shows them.
+    fn in_needs_attention(self) -> Self {
+        ReadNotice { text: NoticeText::SourceAttention(Box::new(self.text)), ..self }
+    }
+
     pub(crate) fn english(&self) -> String {
         self.text.english()
     }
@@ -3227,6 +3235,7 @@ impl Tally {
     /// [`LossCode::DroppedUnreadableLayer`]: the layer stays, without its data.
     pub(crate) fn raster_read_warning(&self) -> Option<ReadNotice> {
         self.read_warning("1 raster layer could not be read: {layers}", "{n} raster layers could not be read: {layers}")
+            .map(ReadNotice::in_needs_attention)
     }
 
     fn read_warning(&self, one: &'static str, many: &'static str) -> Option<ReadNotice> {
