@@ -615,6 +615,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("shaded-relief-light-color", command_colours_light),
     ("raster-tone-curve", command_sets_tone_curve),
     ("shaded-relief-adapt", command_sets_adapt),
+    ("shaded-relief-z-scaling", command_sets_z_adjust),
     ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
     ("layout-publication-crs", command_gives_publication_crs),
@@ -734,6 +735,21 @@ fn command_sets_adapt(id: &str, params: &Value) -> bool {
             .and_then(|s| crate::cmd::f(s, "adapt"))
             .is_some_and(|v| crate::cmd::raster::relief_adapt(Some(v)).is_ok_and(|a| a > 0.0)),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_adapt)),
+        _ => false,
+    }
+}
+
+/// A saved `raster.symbology` that adjusts a Shaded Relief's Z factor to the scale (#4000): an
+/// older reader runs it without the key, saying nothing, so the relief would flatten as the map
+/// zooms out. Read as the command reads it (`"zScaling": "adjusted"`, in any case); `null`, `"none"`
+/// and a refused value ask for none, which an older reader draws. A recorded `raster.reliefPreset`
+/// step's settings are read the same way.
+fn command_sets_z_adjust(id: &str, params: &Value) -> bool {
+    let adjusted = |p: &Value| p.get("zScaling").and_then(Value::as_str).is_some_and(|t| t.trim().eq_ignore_ascii_case("adjusted"));
+    match id {
+        "raster.symbology" => crate::cmd::raster::symbology_is_relief(params) && adjusted(params),
+        "raster.reliefPreset" => params.get("settings").is_some_and(adjusted),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_z_adjust)),
         _ => false,
     }
 }
@@ -2991,6 +3007,12 @@ fn sets_adapt(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { adapt, .. } if *adapt != 0.0))
 }
 
+/// Whether a layer adjusts its Shaded Relief's Z factor to the scale (#4000): an older reader would
+/// light it with the one Z factor and save the layer again without the setting.
+fn sets_z_adjust(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { z_adjust: Some(_), .. }))
+}
+
 /// Whether a layer generalises its Shaded Relief (#3145): an older reader would light every
 /// landform and save the layer again without the setting.
 fn sets_generalize(layer: &Layer) -> bool {
@@ -3262,6 +3284,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (colours_light(layer), "shaded-relief-light-color"),
         (sets_tone_curve(layer), "raster-tone-curve"),
         (sets_adapt(layer), "shaded-relief-adapt"),
+        (sets_z_adjust(layer), "shaded-relief-z-scaling"),
         (sets_texture(layer), "shaded-relief-texture"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
@@ -3361,6 +3384,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut widths = false;
     let mut tone_curve = false;
     let mut adapt = false;
+    let mut z_scaling = false;
     let mut heat = false;
     let mut clustered = false;
     let mut merged = false;
@@ -3430,6 +3454,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         light_color |= map.layers.iter().any(colours_light);
         tone_curve |= map.layers.iter().any(sets_tone_curve);
         adapt |= map.layers.iter().any(sets_adapt);
+        z_scaling |= map.layers.iter().any(sets_z_adjust);
         texture |= map.layers.iter().any(sets_texture);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         widths |= map.layers.iter().any(sizes_lines);
@@ -3480,6 +3505,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (light_color, "shaded-relief-light-color"),
         (tone_curve, "raster-tone-curve"),
         (adapt, "shaded-relief-adapt"),
+        (z_scaling, "shaded-relief-z-scaling"),
         (texture, "shaded-relief-texture"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
@@ -4317,6 +4343,9 @@ mod tests {
             "shaded-relief-adapt" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_adapt.rgis")).unwrap()
             }
+            "shaded-relief-z-scaling" if wanted => {
+                Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_z_scaling.rgis")).unwrap()
+            }
             _ => Project::default(),
         };
         let mut s = crate::Session::new(base);
@@ -4426,6 +4455,7 @@ mod tests {
             "raster-tone-curve",
             "raster-class-style",
             "shaded-relief-adapt",
+            "shaded-relief-z-scaling",
             "layout-legend-patch-size",
             "layout-legend-patch-shape",
             "layout-legend-wrap",
@@ -5397,6 +5427,18 @@ mod tests {
             // An arrow on a line stroke (#882 piece 9b); a null one draws the line as before.
             (&["line-arrows"], "layer.lineStrokes", json!({"strokes": [{"width": 1, "arrow": {"heads": "both"}}]})),
             (&[], "layer.lineStrokes", json!({"strokes": [{"width": 1, "arrow": null}]})),
+            // A Z factor adjusted to the scale (#4000): only "adjusted", on a Shaded Relief, in a
+            // step or a recorded preset; none, null and another renderer are what an older reader runs.
+            (&["shaded-relief-z-scaling"], "raster.symbology", json!({"type": "shadedRelief", "zScaling": "adjusted"})),
+            (&["shaded-relief-z-scaling"], "raster.symbology", json!({"type": "shadedRelief", "zScaling": " Adjusted "})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "zScaling": "none"})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "zScaling": null})),
+            (&[], "raster.symbology", json!({"type": "stretch", "zScaling": "adjusted"})),
+            (
+                &["shaded-relief-z-scaling", "raster-relief-preset"],
+                "raster.reliefPreset",
+                json!({"preset": "Mine", "settings": {"zScaling": "adjusted"}}),
+            ),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (capability, id, params) in samples {
@@ -8251,6 +8293,7 @@ mod tests {
             "flats",
             "generalize",
             "adapt",
+            "z_adjust",
             "texture",
             "sun_color",
             "shadow_color",
@@ -8259,6 +8302,7 @@ mod tests {
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
                 "flats" => json!({"amount": 0.0, "size": 6}),
+                "z_adjust" => json!({"power": 0.664, "factor": 0.024}),
                 "balanced" => json!(true),
                 "sun_color" | "shadow_color" => serde_json::to_value(rustgis_map::Rgba::rgb(0xFF, 0xFB, 0xF3)).unwrap(),
                 _ => json!(0.4),
@@ -8279,6 +8323,7 @@ mod tests {
                     "flats" => "shaded-relief-flats",
                     "generalize" => "shaded-relief-generalize",
                     "adapt" => "shaded-relief-adapt",
+                    "z_adjust" => "shaded-relief-z-scaling",
                     "texture" => "shaded-relief-texture",
                     "sun_color" | "shadow_color" => "shaded-relief-light-color",
                     _ => "shaded-relief-effects",

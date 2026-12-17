@@ -240,6 +240,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-element-shadow",
     "layout-ellipse-shadow",
     KEYFRAME_TURN,
+    "shaded-relief-z-scaling",
 ];
 /// An animation keyframe keeping the view's bearing or pitch (`Keyframe::bearing`,
 /// `Keyframe::pitch`, #4497), north-up and untilted too: an older reader would play and export it

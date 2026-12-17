@@ -34,6 +34,9 @@ const LIGHT_DEFAULTS: &[(&str, fn() -> Value)] = &[
     ("sunColor", || Value::Null),
     ("shadowColor", || Value::Null),
     ("adapt", || Value::Null),
+    ("zScaling", || Value::Null),
+    ("zPower", || Value::Null),
+    ("zPixelFactor", || Value::Null),
     ("rock", || json!(false)),
 ];
 
@@ -207,6 +210,8 @@ const NUMBERS: &[&str] = &[
     "generalize",
     "texture",
     "adapt",
+    "zPower",
+    "zPixelFactor",
 ];
 
 /// The lights `raster.symbology` clamps into a range, with it: a preset outside it is refused.
@@ -393,6 +398,7 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
         sun_color,
         shadow_color,
         adapt,
+        z_adjust,
         // Every field named, so one a later change adds isn't left out of presets unnoticed. The
         // band and ramp belong to the data, not the light.
         band: _,
@@ -419,6 +425,9 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
     m.insert("sunColor".into(), sun_color.map_or(Value::Null, |c| json!(c.hex())));
     m.insert("shadowColor".into(), shadow_color.map_or(Value::Null, |c| json!(c.hex())));
     m.insert("adapt".into(), json!(adapt));
+    m.insert("zScaling".into(), z_adjust.map_or(Value::Null, |_| json!("adjusted")));
+    m.insert("zPower".into(), z_adjust.map_or(Value::Null, |z| json!(z.power)));
+    m.insert("zPixelFactor".into(), z_adjust.map_or(Value::Null, |z| json!(z.factor)));
     m.insert("rock".into(), rock.map_or(json!(false), |r| json!({"from": r.from, "to": r.to, "color": r.color.hex()})));
     Some(m)
 }

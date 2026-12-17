@@ -10,7 +10,7 @@ use rustgis_geom::Extent;
 use rustgis_map::curve::{self, Channel, ToneCurve};
 use rustgis_map::raster::{
     BroughtIn, Flats, GENERALIZE_MAX, Normalizer, Ranged, RasterLayer, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, Stretch,
-    classify_manual, classify_masked, short_num, unique_values,
+    ZAdjust, classify_manual, classify_masked, short_num, unique_values,
 };
 use rustgis_map::{ClassMethod, Ramp, RasterDefaults};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ pub fn commands() -> Vec<C> {
             .read_ahead("Add Data", true, |_, p, _| Ok(add_bytes_ahead(p).into()))
             .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.las|.laz|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "columns"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)", "scaled"?: bool (as layer.addData)}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour (tinted when sunColor or shadowColor is set) and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "grey"?: bool (shadedRelief without its colour ramp)}"#,
+            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour (tinted when sunColor or shadowColor is set) and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "zScaling"?: "none"|"adjusted"|null (shadedRelief: "adjusted" lights with a Z factor that grows as the map zooms out, zFactor + p^zPower × zPixelFactor, p being the ground size of a drawn pixel in metres at the view's centre (never below the DEM's cell), so the relief doesn't flatten; applies to the sun's and the fill light, while cast shadows and the sky keep zFactor; left out, kept; null or "none", the default: zFactor at every scale), "zPower"?: 0..2|null (shadedRelief, adjusted: the power of p, default 0.664; refused without "adjusted"), "zPixelFactor"?: 0..1000|null (shadedRelief, adjusted: the term's factor, default 0.024; refused without "adjusted"), "grey"?: bool (shadedRelief without its colour ramp)}"#,
         ),
         C::new("raster.stretch", "Stretch Type", "Style › Rendering", stretch).inputs(stretch_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
@@ -2404,6 +2404,7 @@ pub(crate) fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     }
     let done = symbology_applied(s, p)?;
     say_unused_light_colours(s, p);
+    say_unused_z_scaling(s, p);
     Ok(done)
 }
 
@@ -2419,6 +2420,24 @@ fn say_unused_light_colours(s: &mut Session, p: &Value) {
             _ => NoticeText::term("sunColor and shadowColor ignored: they colour only a Shaded Relief's light"),
         };
         s.notify_text(key, false);
+    }
+}
+
+/// The Z scaling (#4000) given to a renderer other than a Shaded Relief, which passes it over: said
+/// once the command has done what it was asked. `null` and `"none"` ask nothing of another
+/// renderer: not said.
+fn say_unused_z_scaling(s: &mut Session, p: &Value) {
+    let asked = |k: &str| match p.get(k) {
+        None | Some(Value::Null) => false,
+        Some(Value::String(t)) if k == "zScaling" => !t.trim().eq_ignore_ascii_case("none"),
+        Some(_) => true,
+    };
+    let unused: Vec<&str> = ["zScaling", "zPower", "zPixelFactor"].into_iter().filter(|k| asked(k)).collect();
+    if !unused.is_empty() && !symbology_is_relief(p) {
+        s.notify_text(
+            NoticeText::format("{keys} ignored: they scale a Shaded Relief's Z factor only", [("keys", unused.join(", ").into())]),
+            false,
+        );
     }
 }
 
@@ -2590,6 +2609,11 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                     }
                     _ => (0.0, None, 0.0, 0.0, 0.0),
                 };
+                // And its Z factor's adjustment to the scale (#4000).
+                let cur_z_adjust = match rl.style.renderer {
+                    RasterRenderer::ShadedRelief { z_adjust, .. } => z_adjust,
+                    _ => None,
+                };
                 // And its light's colours (#3772).
                 let (cur_sun, cur_shade) = match rl.style.renderer {
                     RasterRenderer::ShadedRelief { sun_color, shadow_color, .. } => (sun_color, shadow_color),
@@ -2657,6 +2681,7 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                         Some(Value::Null) => 0.0,
                         Some(_) => relief_adapt(f(p, "adapt"))?,
                     },
+                    z_adjust: relief_z_adjust(p, cur_z_adjust)?,
                 }
             }
             other => return Err(format!("unknown raster symbology '{other}'")),
@@ -3004,6 +3029,7 @@ pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<us
     say_out_of_range(s, &odd);
     repair_relief_light_colours(s, range.clone(), &which);
     say_adapt_out_of_range(s, range.clone(), &which);
+    say_z_adjust_out_of_range(s, range.clone(), &which);
     say_style_out_of_range(s, range, &which);
 }
 
@@ -3140,6 +3166,61 @@ fn say_adapt_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which:
     s.notify_loss(rustgis_data::loss::LossCode::ChangedRepaired, text);
 }
 
+/// A Shaded Relief's Z factor adjusted to the scale (#4000) with a power or factor outside what
+/// `raster.symbology` takes (0 to [`ZAdjust::MAX_POWER`], 0 to [`ZAdjust::MAX_FACTOR`]), in the
+/// layers `which` picks of the maps `range` (a file written by hand): each set to the nearest, as it
+/// is drawn (past the range, the end; below 0, 0; not a number, ArcGIS Pro's default). Said as a loss
+/// (`changed.repaired`), with each layer's details as data.
+fn say_z_adjust_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: &impl Fn(&rustgis_map::Layer) -> bool) {
+    let mut set: Vec<NoticeText> = Vec::new();
+    for m in s.project.maps.get_mut(range).unwrap_or_default() {
+        let map = m.name.clone();
+        for l in m.layers.iter_mut().filter(|l| which(l)) {
+            let name = l.name.clone();
+            if let Some(RasterRenderer::ShadedRelief { z_adjust: Some(a), .. }) = l.raster.as_mut().map(|r| &mut r.style.renderer)
+                && (!(0.0..=ZAdjust::MAX_POWER).contains(&a.power) || !(0.0..=ZAdjust::MAX_FACTOR).contains(&a.factor))
+            {
+                let power = if a.power.is_nan() { ZAdjust::DEFAULT.power } else { a.power.clamp(0.0, ZAdjust::MAX_POWER) };
+                let factor = if a.factor.is_nan() { ZAdjust::DEFAULT.factor } else { a.factor.clamp(0.0, ZAdjust::MAX_FACTOR) };
+                set.push(NoticeText::format(
+                    "{layer} in {map} (power {power}, factor {factor}, now power {to_power}, factor {to_factor})",
+                    [
+                        ("layer", name.into()),
+                        ("map", map.clone().into()),
+                        ("power", a.power.to_string().into()),
+                        ("factor", a.factor.to_string().into()),
+                        ("to_power", power.to_string().into()),
+                        ("to_factor", factor.to_string().into()),
+                    ],
+                ));
+                *a = ZAdjust { power, factor };
+            }
+        }
+    }
+    let (max_power, max_factor) = (ZAdjust::MAX_POWER, ZAdjust::MAX_FACTOR);
+    let text = match set.len() {
+        0 => return,
+        1 => NoticeText::format(
+            "{layer}: its Shaded Relief's Z scaling was outside 0 to {max_power} for the power or 0 to {max_factor} for the factor, so it is set to the nearest it can be",
+            [
+                ("layer", NoticeText::list_capped(set)),
+                ("max_power", max_power.to_string().into()),
+                ("max_factor", max_factor.to_string().into()),
+            ],
+        ),
+        n => NoticeText::format(
+            "{count} Shaded Reliefs had a Z scaling outside 0 to {max_power} for the power or 0 to {max_factor} for the factor, so each is set to the nearest it can be: {layers}",
+            [
+                ("count", n.to_string().into()),
+                ("max_power", max_power.to_string().into()),
+                ("max_factor", max_factor.to_string().into()),
+                ("layers", NoticeText::list_capped(set)),
+            ],
+        ),
+    };
+    s.notify_loss(rustgis_data::loss::LossCode::ChangedRepaired, text);
+}
+
 /// Says, of the Shaded Reliefs recorded in `Session::reliefs_landing` whose pixels have landed
 /// since, their textures' holes and their values outside a land elevation, as
 /// [`say_relief_out_of_range`] says them as they open: one notice of each kind, from their band's
@@ -3220,6 +3301,48 @@ pub(crate) fn relief_light_color(p: &Value, k: &str) -> Result<Option<rustgis_ma
         return Err(bad());
     }
     Ok(Some(c))
+}
+
+/// A Shaded Relief's Z factor adjusted to the scale (#4000, see `raster.symbology`): `zScaling`
+/// `"adjusted"` or `"none"` (or null), with `zPower` and `zPixelFactor` for the adjusted one. Left
+/// out, each keeps the layer's (`current`), and a new adjustment takes ArcGIS Pro's defaults.
+/// A value outside its range, another text, or `zPower` or `zPixelFactor` without `"adjusted"` is
+/// refused by name, never brought into range or dropped.
+pub(crate) fn relief_z_adjust(p: &Value, current: Option<ZAdjust>) -> Result<Option<ZAdjust>, String> {
+    let adjusted = match p.get("zScaling") {
+        None => current.is_some(),
+        Some(Value::Null) => false,
+        Some(Value::String(t)) if t.trim().eq_ignore_ascii_case("none") => false,
+        Some(Value::String(t)) if t.trim().eq_ignore_ascii_case("adjusted") => true,
+        Some(_) => return Err("\"zScaling\" must be \"none\" or \"adjusted\", or null for none".into()),
+    };
+    let number = |k: &str, hi: f64| -> Result<Option<f64>, String> {
+        match p.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => f(p, k)
+                .filter(|v| (0.0..=hi).contains(v))
+                .map(Some)
+                .ok_or_else(|| format!("\"{k}\" must be a number from 0 to {hi}, or null for its default")),
+        }
+    };
+    let (power, factor) = (number("zPower", ZAdjust::MAX_POWER)?, number("zPixelFactor", ZAdjust::MAX_FACTOR)?);
+    if !adjusted {
+        if power.is_some() || factor.is_some() {
+            return Err("\"zPower\" and \"zPixelFactor\" need \"zScaling\": \"adjusted\"".into());
+        }
+        return Ok(None);
+    }
+    // Left out, a number keeps the layer's; null (or a new adjustment) is the default.
+    let base = current.unwrap_or(ZAdjust::DEFAULT);
+    let pick = |k: &str, given: Option<f64>, kept: f64, default: f64| match p.get(k) {
+        None => kept,
+        Some(Value::Null) => default,
+        Some(_) => given.unwrap_or(default),
+    };
+    Ok(Some(ZAdjust {
+        power: pick("zPower", power, base.power, ZAdjust::DEFAULT.power),
+        factor: pick("zPixelFactor", factor, base.factor, ZAdjust::DEFAULT.factor),
+    }))
 }
 
 /// A Shaded Relief's `"adapt"` (#3149, see `raster.symbology`), `v` being the number of degrees

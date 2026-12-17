@@ -3553,6 +3553,7 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
         sun_color: None,
         shadow_color: None,
         adapt: 0.0,
+        z_adjust: None,
     };
     for shadow in [0.0, 1.0] {
         let map = ramp_map(relief(shadow), rustgis_map::raster::Stretch::MinMax);
@@ -3725,6 +3726,7 @@ fn page_settles_with_suns(suns: &[f64]) {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         };
         let mut m = Map::new(name.clone());
         assert_eq!(m.add_raster("dem", copy), 1);
@@ -3810,6 +3812,7 @@ fn a_reliefs_shadow_softness_changes_its_page_only_off_the_default() {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         };
         let mut m = Map::new("m");
         assert_eq!(m.add_raster("dem", rl), 1);
@@ -3877,6 +3880,7 @@ fn a_reliefs_aerial_perspective_lightens_its_page() {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         };
         let map = ramp_map(relief, rustgis_map::raster::Stretch::MinMax);
         colorbar_page(&map, Orientation::Horizontal, false, "").data().iter().map(|c| u64::from(*c)).sum::<u64>()
@@ -3920,6 +3924,7 @@ fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         };
         let mut m = Map::new("m");
         assert_eq!(m.add_raster("dem", rl), 1);
@@ -3979,6 +3984,116 @@ fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
     assert!(hills_bar == today_bar && steep_bar == today_bar, "the colour bar is the same at any terrain type");
     let (today, hills, steep) = (spread(&today), spread(&hills), spread(&steep));
     assert!(steep < today && today < hills, "{steep} {today} {hills}");
+}
+
+/// A layout export with `z_adjust` draws a Shaded Relief at each frame's scale (#4000): the
+/// coarser frame uses a larger Z factor and shows stronger slope shading, while cast shadows keep
+/// the configured `z_factor` at both scales.
+#[test]
+fn a_reliefs_adjusted_z_factor_grows_with_layout_frame_scale_while_cast_shadows_stay() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    use rustgis_map::raster::ZAdjust;
+    // Uniform east-facing gentle slope (100 m cells, 5 m drop per column) plus a tall ridge near
+    // the west edge that casts a shadow across the middle when `shadow > 0`.
+    let (w, h) = (64usize, 64usize);
+    let mut heights = vec![0.0f32; w * h];
+    for row in 0..h {
+        for col in 0..w {
+            let slope_h = (w - col) as f32 * 5.0;
+            let wall = if (8..=12).contains(&col) { 600.0 } else { 0.0 };
+            heights[row * w + col] = slope_h + wall;
+        }
+    }
+    let gt = GeoTransform { origin_x: -3200.0, origin_y: 3200.0, pixel_width: 100.0, pixel_height: -100.0 };
+    let dem = Raster::new("dem", w as u32, h as u32, vec![heights], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+    let render_frame_grey = |scale: f64, z_factor: f64, z_adjust: Option<ZAdjust>, shadow: f64| {
+        let mut rl = rustgis_map::raster::RasterLayer::from_path(dem.clone(), "dem.tif");
+        rl.style.resampling = rustgis_map::raster::Resampling::Nearest;
+        rl.style.renderer = rustgis_map::raster::RasterRenderer::ShadedRelief {
+            band: 0,
+            ramp: None,
+            azimuth: 270.0,
+            altitude: 45.0,
+            z_factor,
+            shadow,
+            sky: 0.0,
+            texture: 0.0,
+            fill: 0.0,
+            rock: None,
+            ambient: None,
+            balanced: false,
+            shadow_softness: None,
+            aerial: 0.0,
+            terrain_type: 0.0,
+            flats: None,
+            generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
+            adapt: 0.0,
+            z_adjust,
+        };
+        let shadows = rl.cast_shadows(true, (0, 0), || {});
+        let mut m = Map::new("m");
+        assert_eq!(m.add_raster("dem", rl), 1);
+        let mut l = Layout::new("Layout", 100.0, 100.0);
+        let frame = ElementKind::MapFrame {
+            map: "m".into(),
+            center: Coord::new(0.0, 0.0),
+            scale,
+            shape: FrameShape::Rectangle,
+            grid: None,
+            grids: Vec::new(),
+            sections: Vec::new(),
+            extent_of: None,
+            extent_color: rustgis_map::layout::INDICATOR_COLOR,
+            extent_width: rustgis_map::layout::INDICATOR_WIDTH,
+            extent_fill: None,
+            more_extents: Vec::new(),
+            extent_numbers: false,
+            hide_graticule: false,
+            border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
+            border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
+            bearing: 0.0,
+            pitch: 0.0,
+        };
+        l.add("m", (10.0, 10.0, 80.0, 80.0), frame);
+        let drawn = render(&l, &mut [m], 72.0, &PageInfo::default()).unwrap();
+        // Sample the middle of the frame (which sits on the uniform east-facing slope past the wall).
+        let (cx, cy) = (drawn.width() / 2, drawn.height() / 2);
+        let p = drawn.pixel(cx, cy).unwrap();
+        let shadow_bytes = match shadows {
+            rustgis_map::raster::CastShadows::Ready(g) => Some(g),
+            _ => None,
+        };
+        ([p.red(), p.green(), p.blue()], shadow_bytes)
+    };
+    let adjust = ZAdjust::DEFAULT;
+    // Two frame scales: 1:1,000,000 (~265 m/px) vs 1:10,000,000 (~2646 m/px).
+    let (s_fine, s_coarse) = (1.0e6, 1.0e7);
+    let (fine_adj, fine_sh) = render_frame_grey(s_fine, 1.0, Some(adjust), 1.0);
+    let (coarse_adj, coarse_sh) = render_frame_grey(s_coarse, 1.0, Some(adjust), 1.0);
+    let (fine_fixed, fixed_sh) = render_frame_grey(s_fine, 1.0, None, 1.0);
+    let (coarse_fixed, _) = render_frame_grey(s_coarse, 1.0, None, 1.0);
+    // Unadjusted: the uniform slope shades the same at both scales.
+    assert_eq!(fine_fixed, coarse_fixed, "without z_adjust both scales draw the same Z");
+    // Adjusted: the coarser scale draws a stronger Z, changing the slope's brightness.
+    assert_ne!(fine_adj, coarse_adj, "adjusted Z differs across layout frame scales");
+    assert_ne!(coarse_adj, coarse_fixed, "coarser scale diverges from the unadjusted Z");
+    // Without cast shadows, each layout scale matches the manual adjusted Z for `scale * PAPER_M_PER_PT`.
+    let (fine_adj_nosh, _) = render_frame_grey(s_fine, 1.0, Some(adjust), 0.0);
+    let (coarse_adj_nosh, _) = render_frame_grey(s_coarse, 1.0, Some(adjust), 0.0);
+    let (manual_fine, _) = render_frame_grey(s_fine, adjust.z_factor(1.0, s_fine * rustgis_map::layout::PAPER_M_PER_PT), None, 0.0);
+    let (manual_coarse, _) = render_frame_grey(s_coarse, adjust.z_factor(1.0, s_coarse * rustgis_map::layout::PAPER_M_PER_PT), None, 0.0);
+    assert_eq!(fine_adj_nosh, manual_fine, "fine layout scale matches its manual adjusted Z");
+    assert_eq!(coarse_adj_nosh, manual_coarse, "coarse layout scale matches its manual adjusted Z");
+    // Cast shadows keep the base z_factor at both scales: the 600 m wall casts ~600 m (6 cells)
+    // at z_factor=1 (leaving the centre at 2000 m lit), whereas manual_coarse with z~5.5 casts
+    // ~3300 m and darkens the centre.
+    let (manual_coarse_sh, _) =
+        render_frame_grey(s_coarse, adjust.z_factor(1.0, s_coarse * rustgis_map::layout::PAPER_M_PER_PT), None, 1.0);
+    assert_eq!(coarse_adj, coarse_adj_nosh, "centre stays outside the base-Z cast shadow");
+    assert!(manual_coarse_sh[0] < coarse_adj[0], "higher shadow Z would darken centre: {manual_coarse_sh:?} vs {coarse_adj:?}");
+    assert!(fine_sh.is_some() && fine_sh == coarse_sh && fine_sh == fixed_sh, "cast shadows stay at the base Z");
 }
 
 /// A map with one 100 × 1 raster valued 0–99 by column, styled by `renderer`.

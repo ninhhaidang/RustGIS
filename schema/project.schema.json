@@ -1459,7 +1459,8 @@
           "raster-classify-manual",
           "layout-element-shadow",
           "layout-ellipse-shadow",
-          "keyframe-turn"
+          "keyframe-turn",
+          "shaded-relief-z-scaling"
         ],
         "type": "string"
       },
@@ -1681,7 +1682,8 @@
     "raster-classify-manual",
     "layout-element-shadow",
     "layout-ellipse-shadow",
-    "keyframe-turn"
+    "keyframe-turn",
+    "shaded-relief-z-scaling"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

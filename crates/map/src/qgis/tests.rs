@@ -1449,6 +1449,7 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         }
     );
     assert!(report.notes.iter().any(|n| n.text.contains("saturation")));

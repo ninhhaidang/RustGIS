@@ -9440,6 +9440,8 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             sun_color,
             shadow_color,
             adapt,
+            // Set by the command (#4000); the panel has no row for it yet, and its edits leave it as it is.
+            z_adjust: _,
         } => {
             use rustgis_engine::map::shadow::{SOFT_EDGE_MAX, SOFT_EDGE_MIN, soft_edge};
             let (az, alt, zf, sh, sk, fl) = (*azimuth, *altitude, *z_factor, *shadow, *sky, *fill);

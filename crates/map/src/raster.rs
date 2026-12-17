@@ -3309,7 +3309,39 @@ pub enum RasterRenderer {
         /// see [`crate::adapt`]); 0, the default, lights everything from `azimuth`.
         #[serde(default, skip_serializing_if = "is_no_light")]
         adapt: f64,
+        /// A Z factor that grows with the scale (#4000, see [`ZAdjust`]): the sun's and the fill
+        /// light's Z is `z_factor` plus a term worked out from the ground size of a drawn pixel, so
+        /// the relief doesn't flatten as the map zooms out. Cast shadows and the sky keep
+        /// `z_factor`: their grids are traced once over the whole raster. None, the default, draws
+        /// with `z_factor` at every scale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z_adjust: Option<ZAdjust>,
     },
+}
+
+/// Shaded Relief's Z factor adjusted to the scale (#4000), as ArcGIS Pro's Hillshade "Adjusted"
+/// scaling works it out: `Z = z_factor + pixel^power × factor`, with `pixel` the ground size of a
+/// drawn pixel in metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ZAdjust {
+    pub power: f64,
+    pub factor: f64,
+}
+
+impl ZAdjust {
+    /// ArcGIS Pro's defaults.
+    pub const DEFAULT: ZAdjust = ZAdjust { power: 0.664, factor: 0.024 };
+    /// The widest settings taken: a power or factor past them only overflows or is a typo.
+    pub const MAX_POWER: f64 = 2.0;
+    pub const MAX_FACTOR: f64 = 1000.0;
+
+    /// The Z factor to light with where a drawn pixel covers `pixel_m` metres of ground: never
+    /// below `base`'s own (the term is not negative), and `base` where the pixel size isn't a
+    /// positive number.
+    pub fn z_factor(&self, base: f64, pixel_m: f64) -> f64 {
+        let term = pixel_m.powf(self.power) * self.factor;
+        if pixel_m.is_finite() && pixel_m > 0.0 && term.is_finite() { base + term.max(0.0) } else { base }
+    }
 }
 
 /// A light's colour as the factor of each channel (red, green, blue), scaled to unit luminance
@@ -5837,6 +5869,7 @@ mod tests {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         }
     }
 
@@ -6959,6 +6992,7 @@ mod tests {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         };
         let (mut rocky, mut plain) = (RasterStyle::default_for(&r), RasterStyle::default_for(&r));
         (rocky.renderer, plain.renderer) = (relief(Some(rock)), relief(None));
@@ -7023,6 +7057,7 @@ mod tests {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         };
         let relief = |altitude, ambient, balanced| tinted_relief(None, altitude, ambient, balanced);
         // Grey relief: white shaded, so a channel is 255 times the light.
@@ -7118,6 +7153,7 @@ mod tests {
             sun_color: None,
             shadow_color: None,
             adapt: 0.0,
+            z_adjust: None,
         }
     }
 
@@ -7390,6 +7426,37 @@ mod tests {
             assert_eq!(relief_hillshade(&wall, 50.0, 50.0, azimuth, 45.0, 2.0, terrain_type), want, "{terrain_type} {azimuth}");
         }
         assert!(hillshade(&wall, 50.0, 50.0, 270.0, 45.0, 2.0) > 0, "lit without a terrain type");
+    }
+
+    /// A Shaded Relief that adjusts its Z factor to the scale (#4000) keeps it through a round trip,
+    /// and one that doesn't saves without the key and reads from files that never had it.
+    #[test]
+    fn a_z_factor_adjusted_to_the_scale_is_saved_only_when_set() {
+        let old = r#"{"ShadedRelief":{"band":0,"ramp":null,"azimuth":315.0,"altitude":45.0,"z_factor":1.0}}"#;
+        let read: RasterRenderer = serde_json::from_str(old).unwrap();
+        assert!(matches!(read, RasterRenderer::ShadedRelief { z_adjust: None, .. }));
+        assert!(!serde_json::to_string(&read).unwrap().contains("z_adjust"), "an unset one is not written");
+        let set = r#"{"ShadedRelief":{"band":0,"ramp":null,"azimuth":315.0,"altitude":45.0,"z_factor":1.0,"z_adjust":{"power":0.664,"factor":0.024}}}"#;
+        let read: RasterRenderer = serde_json::from_str(set).unwrap();
+        assert!(matches!(read, RasterRenderer::ShadedRelief { z_adjust: Some(a), .. } if a == ZAdjust::DEFAULT));
+        let back: RasterRenderer = serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+        assert_eq!(back, read);
+    }
+
+    /// The adjusted Z factor: the set one plus the pixel's ground size to a power, times a factor;
+    /// the set one where the size is no positive number.
+    #[test]
+    fn the_adjusted_z_factor_grows_with_the_ground_a_pixel_covers() {
+        let a = ZAdjust::DEFAULT;
+        // About 0.23 at a 30 m pixel, 2.4 at 1 km and 11 at 10 km, as ArcGIS Pro's table reads.
+        for (m, term) in [(30.0, 0.23), (1000.0, 2.36), (10_000.0, 10.86)] {
+            assert!((a.z_factor(2.0, m) - 2.0 - term).abs() < 0.12, "{m}: {}", a.z_factor(2.0, m));
+        }
+        for m in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(a.z_factor(2.0, m), 2.0, "{m}");
+        }
+        // A power or factor that overflows leaves the set Z.
+        assert_eq!(ZAdjust { power: 2.0, factor: f64::MAX }.z_factor(1.0, 1e300), 1.0);
     }
 
     /// Flat ground's detail (#3143): a metre above the neighbourhood brightens by 40 at full
