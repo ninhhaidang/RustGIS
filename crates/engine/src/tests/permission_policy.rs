@@ -29,6 +29,61 @@ fn pending(s: &Session, scope: &Scope, call: &Call) -> Pending {
     }
 }
 
+#[test]
+fn permission_policy_terminal_codes_distinguish_asking_from_denial() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = world();
+    let path = std::env::temp_dir().join(format!("rustgis-policy-terminal-{}.rgis", std::process::id()));
+    assert!(!path.exists());
+    let call = Call::command("project.saveAs", json!({"path":path}));
+    let before = serde_json::to_value(&s.project).unwrap();
+    let depth = s.undo_depth();
+    let ask = Scope::agent(AgentAccess::Review, false, "terminal", None, Arc::new(Live(AtomicBool::new(true))));
+    let deny = Scope::agent(AgentAccess::Refuse, false, "terminal", None, Arc::new(Live(AtomicBool::new(true))));
+    // A review remains a successful approval-card flow, with no operation performed.
+    let approval = pending(&s, &ask, &call);
+    assert!(!approval.review().remember);
+    let script = Call::script(&format!("project.saveAs {}", json!({"path":path})));
+    let mut codes = Vec::new();
+    for call in [&call, &script] {
+        for (scope, detail) in
+            [(ask.clone(), "This call can't ask for your approval"), (deny.clone(), "these actions are reserved to the user")]
+        {
+            let error = s.run_scoped(scope, call).unwrap_err();
+            codes.push(ErrorCode::from_message(&error).map(|c| c.spec().id));
+            assert!(error.contains(detail), "{error}");
+            assert!(!error.contains(path.to_str().unwrap()), "the policy refusal must not expose the save path: {error}");
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+            assert_eq!(s.undo_depth(), depth);
+            assert!(!path.exists());
+        }
+    }
+    let error = match s.review(&deny, &call) {
+        Outcome::Refused(error) => error,
+        _ => panic!("denied policy cannot offer approval"),
+    };
+    codes.push(ErrorCode::from_message(&error).map(|c| c.spec().id));
+    // Project edits still run for either principal, and Undo remains usable.
+    for scope in [ask, deny] {
+        s.run_scoped(scope.clone(), &Call::command("layer.rename", json!({"layer":"Cities","name":"Towns"}))).unwrap();
+        assert!(s.map().layers.iter().any(|l| l.name == "Towns"));
+        s.run_scoped(scope, &Call::command("edit.undo", json!({}))).unwrap();
+        assert!(s.map().layers.iter().any(|l| l.name == "Cities"));
+        assert!(!s.map().layers.iter().any(|l| l.name == "Towns"));
+        assert_eq!(s.undo_depth(), depth);
+    }
+    assert_eq!(
+        codes,
+        [
+            Some("error.approval-required"),
+            Some("error.operation-not-permitted"),
+            Some("error.approval-required"),
+            Some("error.operation-not-permitted"),
+            Some("error.operation-not-permitted"),
+        ]
+    );
+}
+
 /// A MapLibre style file on this computer (#2388) is a file read as well as the network reach
 /// every tile layer has; a style by its web address is not.
 #[test]
@@ -83,12 +138,15 @@ fn permission_policy_reload_requires_file_authority_in_every_ingress() {
     imported["imported"] = json!(true);
     s.run("task.new", &imported).unwrap();
     let full = Scope::agent(AgentAccess::Full, false, "reload-imported-full", None, Arc::new(Live(AtomicBool::new(true))));
-    assert!(s.run_scoped(full, &Call::command("task.run", json!({"task":"Imported reload"}))).is_err());
+    let error = s.run_scoped(full, &Call::command("task.run", json!({"task":"Imported reload"}))).unwrap_err();
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::OperationNotPermitted));
+    assert!(error.contains("which a task from a file can't do") && error.contains("make a new task with that step"), "{error}");
 
     plugin("policy-reload-edit", &["edit"]);
     let source = s.map().layer(id).unwrap().source.clone().unwrap();
     let error = forward(&mut s, "policy-reload-edit", "layer.reloadData", params.clone()).unwrap_err();
     assert!(error.contains("'files' permission"), "{error}");
+    assert!(error.contains("[error.operation-not-permitted]"), "the guest retains the host refusal: {error}");
     assert!(s.map().layer(id).unwrap().source.as_ref().unwrap().same_opening(&source));
     plugin("policy-reload-files", &["edit", "files"]);
     forward(&mut s, "policy-reload-files", "layer.reloadData", params.clone()).unwrap();
@@ -1200,7 +1258,9 @@ fn permission_policy_async_actor_and_streamed_preparation() {
     assert_eq!(s.undo_actor(), Some(Some("rightful")));
     assert_eq!(s.actor, None);
     let foreign = Scope::agent(AgentAccess::Allow, true, "foreign", Some("foreign".into()), Arc::new(Live(AtomicBool::new(true))));
-    assert!(s.run_scoped(foreign, &Call::command("edit.undo", Value::Null)).is_err());
+    let error = s.run_scoped(foreign, &Call::command("edit.undo", Value::Null)).unwrap_err();
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::OperationNotPermitted));
+    assert!(error.contains("another agent's step") && error.contains("only its own top step"), "{error}");
     s.run_scoped(scope, &Call::command("edit.undo", Value::Null)).unwrap();
     assert_eq!(s.actor, None);
 }
@@ -3012,7 +3072,7 @@ fn permission_policy_full_access_reviews_and_runs_local_rasters_and_saves_alike(
         let style = Call::command("layer.addData", json!({"path": gpkg}));
         let error = s.run_scoped(scope.clone(), &style).unwrap_err();
         assert!(
-            error.starts_with("'layer.addData' was not run: a QGIS style (.qml) beside ")
+            error.starts_with("[error.approval-required] 'layer.addData' was not run: a QGIS style (.qml) beside ")
                 && error.contains("sample.gpkg")
                 && error.contains("add it with \"qgisStyle\": false"),
             "{error}"
@@ -3020,7 +3080,7 @@ fn permission_policy_full_access_reviews_and_runs_local_rasters_and_saves_alike(
         // A script's line that asks is named, with its reason.
         let script = Call::script(&format!("layer.addData {}", json!({"path": gpkg})));
         let error = s.run_scoped(scope.clone(), &script).unwrap_err();
-        assert!(error.starts_with("line 1: 'layer.addData' was not run: a QGIS style"), "{error}");
+        assert!(error.starts_with("[error.approval-required] line 1: 'layer.addData' was not run: a QGIS style"), "{error}");
         // A format whose files RustGIS can't list asks with or without a style: the refusal
         // doesn't suggest "qgisStyle": false, which wouldn't let it run.
         let shp = dir.join("roads.shp");
@@ -3077,7 +3137,7 @@ fn permission_policy_full_access_save_over_another_file_asks() {
         assert!(matches!(s.review(scope, &over), Outcome::NeedsApproval(_)));
         let error = s.run_scoped(scope.clone(), &over).unwrap_err();
         assert!(
-            error.starts_with("'project.saveAs' was not run: ")
+            error.starts_with("[error.approval-required] 'project.saveAs' was not run: ")
                 && error.contains("someone-else.rgis already exists and isn't the open project's file; ")
                 && error.ends_with(way_out),
             "{error}"
@@ -3105,6 +3165,7 @@ fn permission_policy_full_access_save_over_another_file_asks() {
         assert_eq!(there, s.run_scoped(scope.clone(), &missing_shp).unwrap_err());
         assert!(there.contains("was not run: a project saves to a .rgis file, not a .shp one.") && !there.contains("exists"), "{there}");
         assert!(!there.contains("asks you first"), "{there}");
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&there), None, "the save input refusal keeps its own cause: {there}");
     }
     assert_eq!(std::fs::read_to_string(&shp).unwrap(), "");
     assert!(!dir.join("missing.shp").exists());
@@ -3227,7 +3288,7 @@ fn permission_policy_full_access_refusal_names_a_protected_file() {
     let error = s.run_scoped(outside_agent(AssistantAccess::Full), &Call::command("project.saveAs", json!({"path": path}))).unwrap_err();
     assert!(!path.exists());
     assert!(
-        error.starts_with("'project.saveAs' was not run: ")
+        error.starts_with("[error.approval-required] 'project.saveAs' was not run: ")
             && error.contains("project.rgis is in, or links into, RustGIS's own settings, data or plugin folders"),
         "{error}"
     );

@@ -345,7 +345,7 @@ fn script_task_errors_keep_codes_and_context() {
         s.project.tasks[0].steps[0].params = params;
         let error = s.run("task.run", &json!({"task":"Nested"})).unwrap_err();
         if code == ErrorCode::UnknownCommand {
-            assert_eq!(ErrorCode::from_message(&error), None, "{error}");
+            assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::OperationNotPermitted), "{error}");
             assert!(error.contains("which a task from a file can't do"), "{error}");
         } else {
             assert_eq!(ErrorCode::from_message(&error), Some(code), "{error}");

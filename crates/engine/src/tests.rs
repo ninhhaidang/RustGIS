@@ -3522,6 +3522,7 @@ fn a_qgis_raster_style_colours_a_raster() {
 fn imported_tasks_and_notebooks_reject_network_and_reserved_actions() {
     let mut s = world();
     plugin("eng-item-containment", &[]);
+    let mut policy_codes = Vec::new();
     for (command, params) in [
         ("layer.geocode", json!({"layer": "Cities", "address": "name"})),
         ("connection.test", json!({"id": "saved-connection"})),
@@ -3531,10 +3532,12 @@ fn imported_tasks_and_notebooks_reject_network_and_reserved_actions() {
         let task = json!({"name": "From a file", "steps": steps});
         let why = s.run("task.import", &json!({"text": task.to_string()})).unwrap_err();
         assert!(why.contains("network") && why.contains("imported"), "{why}");
+        policy_codes.push(rustgis_data::error::ErrorCode::from_message(&why).map(|code| code.spec().id));
         // Opened projects and later edits reach the execution check without task.import.
         s.run("task.new", &json!({"name": command, "steps": steps, "imported": true})).unwrap();
         let why = s.run("task.run", &json!({"task": command})).unwrap_err();
         assert!(why.contains("from a file"), "{why}");
+        policy_codes.push(rustgis_data::error::ErrorCode::from_message(&why).map(|code| code.spec().id));
     }
     let text = json!({"name": "Shared", "cells": [
         {"kind": "code", "source": "select.all {\"layer\":\"Cities\"}"},
@@ -3553,6 +3556,7 @@ fn imported_tasks_and_notebooks_reject_network_and_reserved_actions() {
     assert_eq!(result["error"], 2);
     assert!(rustgis_plugins::get("eng-item-containment").is_some(), "no uninstall handler ran");
     rustgis_plugins::unload("eng-item-containment");
+    assert_eq!(policy_codes, [Some("error.operation-not-permitted"); 6]);
 }
 
 /// Plugin tools are rejected through all imported item runners, including models' direct tool
@@ -33199,6 +33203,7 @@ fn a_model_from_a_file_checks_each_step_with_its_tool() {
     s.run("model.new", &json!({"name": "Export", "steps": export, "imported": true})).unwrap();
     let e = s.run("model.run", &json!({"name": "Export"})).unwrap_err();
     assert!(e.contains("step 1 (vectorToPmtiles)") && e.contains("from a file"), "{e}");
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&e).map(|code| code.spec().id), Some("error.operation-not-permitted"));
     assert!(s.take_gp_files().is_empty(), "nothing was exported");
     // Made here, the same model runs.
     s.run("model.new", &json!({"name": "Export here", "steps": export})).unwrap();

@@ -415,7 +415,7 @@ pub fn commands() -> Vec<C> {
             let t: Task = serde_json::from_str(&text).map_err(|e| format!("not a RustGIS task: {e}"))?;
             // A task from a file is someone else's: it may not read or write files, or run scripts.
             if let Some((i, st)) = t.steps.iter().enumerate().find(|(_, st)| touches_files(s, &st.command, &st.params)) {
-                return Err(format!("step {} ({}) reads or writes files, uses the network or runs other software or reserved actions, which imported tasks can't do", i + 1, st.command));
+                return Err(ErrorCode::OperationNotPermitted.message(format!("step {} ({}) reads or writes files, uses the network or runs other software or reserved actions, which imported tasks can't do", i + 1, st.command)));
             }
             let steps = serde_json::to_value(&t.steps).map_err(|e| e.to_string())?;
             s.run("task.new", &json!({"name": t.name, "description": t.description, "steps": steps, "imported": true}))
@@ -1422,11 +1422,11 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
         }
         // Tasks that came in a file (imported, or inside an opened project) can't reach outside the project.
         if !s.item_trusted("task", &t.name) && touches_files(s, &st.command, &st.params) {
-            return Err(format!(
+            return Err(ErrorCode::OperationNotPermitted.message(format!(
                 "step {} ({}) reads or writes files, uses the network or runs other software or reserved actions, which a task from a file can't do; make a new task with that step to run it",
                 i + 1,
                 st.command
-            ));
+            )));
         }
         let spec = *s.registry.get(&st.command).ok_or_else(|| {
             ErrorCode::UnknownCommand.message(format!(

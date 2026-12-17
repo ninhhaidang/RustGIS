@@ -128,7 +128,7 @@ fn verdict<'n>(s: &Session, scope: &Scope, node: &'n Node, context: &DecisionCon
     // An admitted operation still checks live settings and its captured load before any work.
     let v = kind(s, &scope.kind, node, context);
     if v.0 == Decision::Deny {
-        return Err(refusal(s, &scope.kind, node));
+        return Err(rustgis_data::error::ErrorCode::OperationNotPermitted.message(refusal(s, &scope.kind, node)));
     }
     scope.check(node.effects)?;
     node.current()?;
@@ -318,8 +318,8 @@ pub(super) fn unasked(s: &Session, scope: &Scope, root: &Node, context: &Decisio
             .or_else(|| (decide(s, scope, n, context).ok() != Some(Decision::Allow)).then_some(n))
     }
     let node = asking(s, scope, root, context).unwrap_or(root);
-    let why = match verdict(s, scope, node, context) {
-        Ok((_, why)) => why,
+    let (decision, why) = match verdict(s, scope, node, context) {
+        Ok(verdict) => verdict,
         Err(refused) => return refused,
     };
     // A save refused as named fails at every level: its reason, not a higher level, is the way out.
@@ -333,7 +333,14 @@ pub(super) fn unasked(s: &Session, scope: &Scope, root: &Node, context: &Decisio
     let way_out = way_out(&scope.kind);
     let line = node.line.map(|line| format!("line {line}: ")).unwrap_or_default();
     let refusal = rustgis_data::error::ErrorCode::with_context(&why_text(why, way_out), format!("{line}'{}' was not run", node.id()));
-    format!("{refusal}. This call can't ask for your approval")
+    let refusal = format!("{refusal}. This call can't ask for your approval");
+    if matches!(decision, Decision::Ask | Decision::Remember)
+        && !matches!(why, Why::Files(Held::Unlisted(crate::cmd::Unlisted::Refused(_))))
+    {
+        rustgis_data::error::ErrorCode::ApprovalRequired.message(refusal)
+    } else {
+        refusal
+    }
 }
 
 /// The way out a refusal names for this caller: what it may do itself, and its Full access. It

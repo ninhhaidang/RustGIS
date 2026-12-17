@@ -2019,7 +2019,8 @@ fn model_script(s: &mut Session, p: &Value) -> CmdResult {
     // a model from a file.
     let from_file = |n: &str| s.project.models.iter().any(|m| m.name.eq_ignore_ascii_case(n)) && !s.item_trusted("model", n);
     if !trusted || ps(p, "name").is_some_and(from_file) {
-        return Err(format!("{name} came in a file, so it can't become a script; make a new model with its steps"));
+        return Err(ErrorCode::OperationNotPermitted
+            .message(format!("{name} came in a file, so it can't become a script; make a new model with its steps")));
     }
     // A run of steps reads `%n` and layers otherwise than a graph's connections do.
     if p.get("graph").is_none_or(Value::is_null) && s.project.models.iter().any(|m| m.name.eq_ignore_ascii_case(&name) && m.graph.is_none())
@@ -2078,11 +2079,11 @@ fn run_steps(s: &mut Session, model: Model) -> CmdResult {
             .enumerate()
             .find(|(_, st)| super::items::touches_files(s, "gp.run", &json!({"tool": st.tool, "params": st.params})))
     {
-        return Err(format!(
+        return Err(ErrorCode::OperationNotPermitted.message(format!(
             "step {} ({}) reads or writes files, uses the network or runs other software, which a model from a file can't do; make a new model with that step to run it",
             i + 1,
             st.tool
-        ));
+        )));
     }
     // The parameters the steps ignore are said once for the run, as a graph's run says them
     // (#2307). A failed run's error carries them, as its notices go back with its changes.

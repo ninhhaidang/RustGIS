@@ -104,6 +104,16 @@ error_codes! {
         "The operating system refused access to a file or folder.",
         "Check the file and folder permissions, or choose a location you can read or write.",
     ),
+    ApprovalRequired => (
+        "error.approval-required",
+        "This operation needs your approval, but this call cannot ask for or use it.",
+        "Follow the diagnostic's guidance for this caller. Run the operation yourself in RustGIS, or use a caller that can request and consume your approval.",
+    ),
+    OperationNotPermitted => (
+        "error.operation-not-permitted",
+        "This caller or imported item is not permitted to perform this operation.",
+        "Follow the diagnostic's guidance for the caller or imported item. Use a permitted caller or recreate the imported steps as instructed; approval does not remove every restriction.",
+    ),
     ProjectPathRequired => (
         "error.project-path-required",
         "Choose where to save this project.",

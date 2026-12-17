@@ -1450,8 +1450,12 @@ impl Node {
             // Report the actual pinned child operation before its vehicle's broad effects.
             // Both decisions still finish before the vehicle's first effect.
             for c in &n.children {
-                let child = visit(s, &scope, c, context)
-                    .map_err(|e| c.line.map_or_else(|| e.clone(), |line| format!("line {line} ({}): {e}", c.id())))?;
+                let child = visit(s, &scope, c, context).map_err(|e| {
+                    c.line.map_or_else(
+                        || e.clone(),
+                        |line| rustgis_data::error::ErrorCode::with_context(&e, format!("line {line} ({})", c.id())),
+                    )
+                })?;
                 d = d.max(child);
             }
             Ok(d.max(own?))
