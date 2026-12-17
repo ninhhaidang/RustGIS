@@ -23,6 +23,28 @@ use serde_json::Value;
 use super::workflows::{Input, Made};
 use crate::Session;
 
+/// A block loop's read/computation text or an owned writer failure. The callbacks
+/// that write files retain the latter until the output adapter supplies its recovery advice.
+pub(crate) enum BlockError {
+    Text(String),
+    Data(rustgis_data::DataError),
+}
+
+impl From<String> for BlockError {
+    fn from(error: String) -> Self {
+        Self::Text(error)
+    }
+}
+
+impl BlockError {
+    pub(crate) fn into_data(self) -> rustgis_data::DataError {
+        match self {
+            Self::Text(error) => rustgis_data::DataError::of_conversion(error),
+            Self::Data(error) => error,
+        }
+    }
+}
+
 /// Columns of a block: with the tiles' rows ([`cogwrite::TILE`]), 2 million pixels, a few tens of
 /// megabytes for an image of a few bands.
 const BLOCK_COLUMNS: u32 = if cfg!(test) { 384 } else { 4096 };
@@ -388,13 +410,13 @@ impl Reading {
     /// columns and rows: at the file's full size, holding all of them, counted as the run's
     /// progress (its own steps not), Cancel looked at between them. Gives how many values were
     /// rounded as they were read.
-    pub(crate) fn each_block(
+    pub(crate) fn each_block<E: From<String>>(
         &self,
         cols: (u32, u32),
         rows: (u32, u32),
         size: (u32, u32),
-        mut each: impl FnMut((u32, u32), (u32, u32), &rustgis_data::raster::PartRead) -> Result<(), String>,
-    ) -> Result<u64, String> {
+        mut each: impl FnMut((u32, u32), (u32, u32), &rustgis_data::raster::PartRead) -> Result<(), E>,
+    ) -> Result<u64, E> {
         let source = Source { input: &self.input, layer: &self.layer, path: &self.path, full: self.full, nodata: &self.nodata };
         let (bw, bh) = (size.0.max(1), size.1.max(1));
         let (across, down) = (cols.1.saturating_sub(cols.0).div_ceil(bw), rows.1.saturating_sub(rows.0).div_ceil(bh));
@@ -404,7 +426,7 @@ impl Reading {
             let (r0, r1) = (rows.0 + by * bh, (rows.0 + (by + 1) * bh).min(rows.1));
             for bx in 0..across {
                 let (c0, c1) = (cols.0 + bx * bw, (cols.0 + (bx + 1) * bw).min(cols.1));
-                rustgis_analysis::control::uncounted(|| -> Result<_, String> {
+                rustgis_analysis::control::uncounted(|| -> Result<_, E> {
                     let (read, _count, _) = source.block((c0, c1), (r0, r1))?;
                     rounded = rounded.saturating_add(read.raster.rounded.iter().sum::<u64>());
                     each((c0, c1), (r0, r1), &read)
@@ -553,7 +575,7 @@ impl Blocks {
         let Some(folder) = folder else {
             // A result that fits: held whole, made a block at a time.
             let mut whole = rustgis_analysis::rasterops::new_band(fw as usize, fh as usize, nodata)?;
-            let (grid, crs, rounded) = blocks.each_row(&cells, halo, |r0, rows, _| {
+            let (grid, crs, rounded) = blocks.each_row::<String>(&cells, halo, |r0, rows, _| {
                 count(rows);
                 let at = r0 as usize * fw as usize;
                 if let Some(d) = whole.get_mut(at..at + rows.len()) {
@@ -576,7 +598,7 @@ impl Blocks {
         let (dest, staged, (info, overview, rounded)) = write_new(&folder, &out, |w| {
             let (mut sink, mut stream) = (Some(w), None);
             let (_, _, rounded) = blocks
-                .each_row(&cells, halo, |_, rows, (grid, crs)| {
+                .each_row::<BlockError>(&cells, halo, |_, rows, (grid, crs)| {
                     count(rows);
                     // Placed on the file's full grid, as a read of all of it places it.
                     if stream.is_none() {
@@ -584,13 +606,13 @@ impl Blocks {
                             Raster::new(out.clone(), 1, 1, vec![vec![nodata]], grid, crs, Some(f64::from(nodata)), ColorHint::Gray, kind)
                                 .map_err(|e| e.to_string())?;
                         let t = named(t);
-                        let w = sink.take().ok_or("the result's file was started twice")?;
-                        stream = Some(self::stream(&t, fw, fh, shape.samples(), w)?);
+                        let w = sink.take().ok_or_else(|| "the result's file was started twice".to_string())?;
+                        stream = Some(self::stream(&t, fw, fh, shape.samples(), w).map_err(BlockError::Data)?);
                     }
-                    stream.as_mut().map_or(Ok(()), |s: &mut cogwrite::TileStream<_>| s.put(rows).map_err(|e| e.to_string()))
+                    stream.as_mut().map_or(Ok(()), |s: &mut cogwrite::TileStream<_>| s.put(rows).map_err(BlockError::Data))
                 })
-                // A Cancel stays one, as on the path that holds its result.
-                .map_err(rustgis_data::DataError::of_conversion)?;
+                // A Cancel stays one; a writer's error keeps its cause.
+                .map_err(BlockError::into_data)?;
             let (info, overview) = stream.ok_or_else(|| rustgis_data::DataError::Format(format!("{layer}: it has no pixels")))?.finish()?;
             Ok((info, overview, rounded))
         })?;
@@ -610,8 +632,8 @@ pub(crate) fn stream<'a, W: std::io::Write + std::io::Seek>(
     h: u32,
     samples: cogwrite::Samples,
     out: &'a mut W,
-) -> Result<cogwrite::TileStream<'a, W>, String> {
-    Ok(cogwrite::TileStream::new(template, w, h, samples, out).map_err(|e| e.to_string())?.keeping(OVERVIEW_SAMPLES))
+) -> rustgis_data::Result<cogwrite::TileStream<'a, W>> {
+    Ok(cogwrite::TileStream::new(template, w, h, samples, out)?.keeping(OVERVIEW_SAMPLES))
 }
 
 /// The most bytes a [`stream`] of a raster `w` × `h` of `bands` bands holds at once, given its
@@ -744,12 +766,12 @@ impl Source<'_> {
     /// file's full grid and system) as it is made. Each block is counted as the run's progress, its own steps not
     /// ([`rustgis_analysis::control::uncounted`]), and Cancel is looked at between them. Gives the
     /// full grid, its system, and how many values were rounded as they were read.
-    fn each_row(
+    fn each_row<E: From<String>>(
         &self,
         cells: &impl Fn(&Raster, &rustgis_geom::Extent, [usize; 4]) -> Result<Vec<f32>, String>,
         halo: u32,
-        mut row: impl FnMut(u32, &[f32], (rustgis_data::raster::GeoTransform, rustgis_data::raster::Crs)) -> Result<(), String>,
-    ) -> Result<(rustgis_data::raster::GeoTransform, rustgis_data::raster::Crs, u64), String> {
+        mut row: impl FnMut(u32, &[f32], (rustgis_data::raster::GeoTransform, rustgis_data::raster::Crs)) -> Result<(), E>,
+    ) -> Result<(rustgis_data::raster::GeoTransform, rustgis_data::raster::Crs, u64), E> {
         let (fw, fh) = self.full;
         let tile = cogwrite::TILE;
         let (across, down) = (fw.div_ceil(BLOCK_COLUMNS), fh.div_ceil(tile));
@@ -774,7 +796,7 @@ impl Source<'_> {
                 let r = &read.raster;
                 let (ax, ay) = read.at;
                 if values.len() != r.width as usize * r.height as usize {
-                    return Err(format!("{}: a block's values aren't its pixels", self.layer));
+                    return Err(format!("{}: a block's values aren't its pixels", self.layer).into());
                 }
                 placed.get_or_insert((read.grid.0, r.crs));
                 rounded = rounded.saturating_add(r.rounded.iter().sum::<u64>());
@@ -784,7 +806,7 @@ impl Source<'_> {
                     let dst = (y - r0) as usize * fw as usize + c0 as usize;
                     let n = (c1 - c0) as usize;
                     let (Some(s), Some(d)) = (values.get(src..src + n), rows.get_mut(dst..dst + n)) else {
-                        return Err(format!("{}: a block's values don't fit its place in the result", self.layer));
+                        return Err(format!("{}: a block's values don't fit its place in the result", self.layer).into());
                     };
                     d.copy_from_slice(s);
                 }

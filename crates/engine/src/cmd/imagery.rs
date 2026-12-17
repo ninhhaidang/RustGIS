@@ -2020,7 +2020,7 @@ pub(crate) fn supervised_work(s: &Session, p: &Value) -> Result<super::workflows
             };
             let (top, strip) = training_strips(under.start, reading.chunk().map(|c| c.1), fits);
             reading
-                .each_block((cols.start, cols.end), (top, under.end), (width, strip), |_, _, read| {
+                .each_block::<String>((cols.start, cols.end), (top, under.end), (width, strip), |_, _, read| {
                     means.add(&read.raster, read.at, &read.grid.0).map_err(String::from)
                 })
                 .map_err(explain)?;
@@ -2647,7 +2647,7 @@ fn resample_in_blocks(
         let mut res: Vec<Vec<f32>> = Vec::new();
         let mut first: Option<Raster> = None;
         let mut marks: Vec<bool> = Vec::new();
-        let rounded = reading.each_block((0, w * k), (0, h * k), size, |cols, rows, read| {
+        let rounded = reading.each_block::<String>((0, w * k), (0, h * k), size, |cols, rows, read| {
             let r = &read.raster;
             if res.is_empty() {
                 res = (0..r.band_count())
@@ -2697,14 +2697,17 @@ fn resample_in_blocks(
         let (mut sink, mut stream, mut row) = (Some(sink), None, Vec::new());
         let mut marks: Vec<bool> = Vec::new();
         let rounded = reading
-            .each_block((0, w * k), (0, h * k), size, |cols, rows, read| {
+            .each_block::<super::in_blocks::BlockError>((0, w * k), (0, h * k), size, |cols, rows, read| {
                 marks.resize(read.raster.band_count(), false);
                 marks.iter_mut().enumerate().for_each(|(b, m)| *m |= read.raster.band_rounded(b));
                 if stream.is_none() {
                     // Placed, named and coloured as a resample held is, its bands floats.
                     let t = resampled_as(read, k, &out)?;
-                    let sink = sink.take().ok_or("the result's file was started twice")?;
-                    stream = Some(super::in_blocks::stream(&t, w, h, raster::cogwrite::Samples::Floats, sink)?);
+                    let sink = sink.take().ok_or_else(|| "the result's file was started twice".to_string())?;
+                    stream = Some(
+                        super::in_blocks::stream(&t, w, h, raster::cogwrite::Samples::Floats, sink)
+                            .map_err(super::in_blocks::BlockError::Data)?,
+                    );
                     let empty = resample_empty(&read.raster);
                     row = (0..t.band_count()).map(|_| rasterops::new_band(w as usize, oh as usize, empty)).collect::<Result<_, _>>()?;
                 }
@@ -2723,14 +2726,14 @@ fn resample_in_blocks(
                 if cols.1 == w * k {
                     let n = ((rows.1 - rows.0) / k) as usize * w as usize;
                     let rows: Vec<&[f32]> = row.iter().map(|b| b.get(..n.min(row_len)).unwrap_or_default()).collect();
-                    stream
-                        .as_mut()
-                        .map_or(Ok(()), |s: &mut raster::cogwrite::TileStream<_>| s.put_bands(&rows).map_err(|e| e.to_string()))?;
+                    stream.as_mut().map_or(Ok(()), |s: &mut raster::cogwrite::TileStream<_>| {
+                        s.put_bands(&rows).map_err(super::in_blocks::BlockError::Data)
+                    })?;
                 }
                 Ok(())
             })
-            // A Cancel stays one, as on the path that holds its result.
-            .map_err(rustgis_data::DataError::of_conversion)?;
+            // A Cancel stays one; a writer's error keeps its cause.
+            .map_err(super::in_blocks::BlockError::into_data)?;
         let stream = stream.ok_or_else(|| rustgis_data::DataError::Format(format!("{}: it has no pixels", reading.layer())))?;
         let (_, mut overview) = stream.finish()?;
         // The blocks average values rounded when the file was read, some or all of them, as a

@@ -2410,3 +2410,72 @@ fn streamed_output_permission_failure_keeps_code_and_allows_retry() {
     s.run("edit.undo", &Value::Null).unwrap();
     assert!(s.map().layer_by_name("output").is_none());
 }
+
+/// Limit only a fresh process's output files, after its input has been written. A write beyond
+/// the buffer fails while a row of tiles is being produced, not just at the final flush.
+#[cfg(target_os = "linux")]
+#[test]
+fn streamed_tile_writes_keep_their_io_cause() {
+    use rustgis_data::error::ErrorCode;
+    const TEST: &str = "tests::tiled_files::streamed_tile_writes_keep_their_io_cause";
+    const INPUT: &str = "RUSTGIS_STREAM_REFUSAL_INPUT";
+    const MODE: &str = "RUSTGIS_STREAM_REFUSAL_MODE";
+    if let Some(path) = std::env::var_os(INPUT) {
+        let path = std::path::PathBuf::from(path);
+        let mode = std::env::var(MODE).unwrap();
+        let (_held, _blocks) = (HeldWhole::at(1_000_000), BlocksPast::at(300_000));
+        let mut s = Session::new(Project::default());
+        s.path = Some(path.with_file_name(format!("{mode}.rgis")));
+        s.run("layer.addData", &json!({"path":path})).unwrap();
+        let (command, params) = if mode == "function" {
+            ("raster.function", json!({"layer":"noise", "function":"bandMath", "expression":"b1 * 1.25", "name":"output"}))
+        } else {
+            ("raster.process", json!({"layer":"noise", "operation":"resample", "factor":2,"name":"output"}))
+        };
+        let before = serde_json::to_value(&s.project).unwrap();
+        let history = s.history_position();
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::FileTooLarge), "{mode}: {error}");
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+        assert_eq!(s.history_position(), history);
+        let folder = path.with_file_name(format!("{mode}.rgis.data"));
+        assert!(!folder.exists(), "a failed run removes the folder it made");
+        return;
+    }
+    let d = dir("tile-write-cause");
+    const N: u32 = 1024;
+    // Noise must overflow the 1 MiB output buffer during a tile callback; highly compressed
+    // pixels could postpone the refusal until the final flush, which already keeps its cause.
+    let bands = (0..3)
+        .map(|band| {
+            (0..N * N)
+                .map(|i| {
+                    let bits = (i + band * N * N).wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+                    f32::from_bits(0x3f80_0000 | ((bits ^ (bits >> 16)) & 0x007f_ffff))
+                })
+                .collect()
+        })
+        .collect();
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 1.0 / f64::from(N), pixel_height: -1.0 / f64::from(N) };
+    let raster = Raster::new("noise", N, N, bands, gt, Crs::LonLat, None, ColorHint::Rgb { alpha: false }, "Float32").unwrap();
+    let path = d.join("noise.tif");
+    rustgis_data::raster::cogwrite::write_file(&raster, 0, &path).unwrap();
+    let mut failures = Vec::new();
+    for mode in ["function", "resample"] {
+        // A shell sets the child-only soft limit and ignored SIGXFSZ before exec. Rust code
+        // needs no unsafe signal or resource-limit calls; this process's limits never change.
+        let output = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -S -f 1; exec \"$@\"", "rustgis-stream-refusal"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(INPUT, &path)
+            .env(MODE, mode)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success() || !stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;") {
+            failures.push(format!("{mode}: {stdout}\n{}", String::from_utf8_lossy(&output.stderr)));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
