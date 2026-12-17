@@ -948,13 +948,16 @@ pub(crate) fn typed_place(map: &Map, p: &Value, moving: bool) -> Result<(Coord, 
     } else if let Some(crs) = crs {
         // Numbers in the named system: an easting and a northing, or whatever it counts.
         let axis = |keys: [&str; 2]| -> Result<f64, String> {
-            let key = keys.iter().find(|k| given(k)).ok_or_else(|| format!("{} is required (or a position)", keys[1]))?;
+            let key = keys.iter().find(|k| given(k)).ok_or_else(|| {
+                let supplied = keys.iter().copied().find(|k| p.get(*k).is_some()).unwrap_or(keys[1]);
+                super::required_parameter(p, supplied, &format!("{} is required (or a position)", keys[1]))
+            })?;
             match p.get(*key) {
                 Some(Value::String(t)) => t.trim().parse::<f64>().ok(),
                 _ => f(p, key),
             }
             .filter(|v| v.is_finite())
-            .ok_or_else(|| format!("{key} must be a number in {crs}"))
+            .ok_or_else(|| rustgis_data::error::ErrorCode::InvalidParameter.message(format!("{key} must be a number in {crs}")))
         };
         // Both names of one axis: one would be passed over.
         if ["lon", "x"].iter().all(|k| given(k)) || ["lat", "y"].iter().all(|k| given(k)) {
@@ -968,16 +971,22 @@ pub(crate) fn typed_place(map: &Map, p: &Value, moving: bool) -> Result<(Coord, 
     } else {
         // A number, or text in degrees or degrees, minutes and seconds (`74°0′22″W`).
         let axis = |keys: [&str; 2], latitude: bool| -> Result<f64, String> {
-            let key = keys.iter().find(|k| given(k)).ok_or_else(|| format!("{} is required (or a position)", keys[0]))?;
+            let key = keys.iter().find(|k| given(k)).ok_or_else(|| {
+                let supplied = keys.iter().copied().find(|k| p.get(*k).is_some()).unwrap_or(keys[0]);
+                super::required_parameter(p, supplied, &format!("{} is required (or a position)", keys[0]))
+            })?;
             match p.get(*key) {
                 Some(Value::String(t)) => t.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map_or_else(|| read_axis(t, latitude), Ok),
-                _ => f(p, key).ok_or_else(|| format!("{key} must be a number of degrees, or text such as \"74°0′22″W\"")),
+                _ => f(p, key).ok_or_else(|| {
+                    rustgis_data::error::ErrorCode::InvalidParameter
+                        .message(format!("{key} must be a number of degrees, or text such as \"74°0′22″W\""))
+                }),
             }
         };
         (axis(["lon", "x"], false)?, axis(["lat", "y"], true)?, None)
     };
     if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
-        return Err("longitude must be within ±180 and latitude within ±90".into());
+        return Err(rustgis_data::error::ErrorCode::InvalidParameter.message("longitude must be within ±180 and latitude within ±90"));
     }
     Ok((Coord::new(lon, lat), notice))
 }

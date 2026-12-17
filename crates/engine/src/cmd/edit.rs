@@ -1,6 +1,7 @@
 //! Edit tab: create and delete features, edit attributes and fields, of a layer or of a
 //! standalone table (`"table"`).
 
+use rustgis_data::error::ErrorCode;
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
 use serde_json::{Value as Json, json};
@@ -150,11 +151,11 @@ fn add_point(s: &mut Session, p: &Json) -> CmdResult {
     // Keep this command's ingress to the documented X/Y pair; the shared parser also serves
     // commands accepting a combined position, which this form does not offer.
     if ["position", "lon", "lat"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null())) {
-        return Err("use x and y for a coordinate point".into());
+        return Err(ErrorCode::InvalidParameter.message("use x and y for a coordinate point"));
     }
     for key in ["x", "y"] {
         if p.get(key).is_none_or(Json::is_null) {
-            return Err(format!("{key} is required"));
+            return Err(super::required_parameter(p, key, &format!("{key} is required")));
         }
     }
     // Combined positions are rejected above; the X/Y path produces no approximation notice.
@@ -163,7 +164,7 @@ fn add_point(s: &mut Session, p: &Json) -> CmdResult {
     let name = match p.get("name") {
         None | Some(Json::Null) => "",
         Some(Json::String(t)) => t.trim(),
-        _ => return Err("name must be text".into()),
+        _ => return Err(ErrorCode::InvalidParameter.message("name must be text")),
     };
     let field = if let Some(id) = target {
         let l = s.map().layer(id).ok_or("no layer")?;
@@ -1261,7 +1262,7 @@ fn set_value(s: &mut Session, p: &Json) -> CmdResult {
     let class_style = match p.get("classStyle") {
         None => false,
         Some(Json::Bool(on)) => *on,
-        Some(_) => return Err("classStyle must be true or false".into()),
+        Some(_) => return Err(ErrorCode::InvalidParameter.message("classStyle must be true or false")),
     };
     if class_style && matches!(target(s, p)?, Target::Table(_)) {
         return Err("automatic class styling requires a layer, not a standalone table".into());
@@ -1271,8 +1272,13 @@ fn set_value(s: &mut Session, p: &Json) -> CmdResult {
     }
     let t = write_target(s, p)?;
     // A row past `usize` (on a 32-bit build) is no row, not a row it wraps round to.
-    let row = usize::try_from(p.get("row").and_then(Json::as_u64).ok_or("row is required")?).map_err(|_| "no such row")?;
-    let fi = field_of(s, t, ps(p, "field").ok_or("field is required")?)?;
+    let row = usize::try_from(
+        p.get("row")
+            .and_then(Json::as_u64)
+            .ok_or_else(|| super::required_parameter(p, "row", "row is required (a non-negative whole number)"))?,
+    )
+    .map_err(|_| "no such row")?;
+    let fi = field_of(s, t, ps(p, "field").ok_or_else(|| super::required_parameter(p, "field", "field is required (text)"))?)?;
     let raw = p.get("value").cloned().unwrap_or(Json::Null);
     let input = Value::from_json(&raw);
     let id = match t {
@@ -2386,7 +2392,10 @@ fn land_table_edit(s: &mut Session, p: &Json, command: &str) -> Option<CmdResult
 /// cancellation never installs partial output. Writes field `fi`.
 fn calculate_table(input: &Dataset, fi: usize, p: &Json) -> Result<(Dataset, WriteLosses), String> {
     let ty = input.fields.get(fi).map(|f| f.ty).ok_or("no field")?;
-    let expr = ps(p, "expression").map(str::trim).filter(|e| !e.is_empty()).ok_or("expression is required")?;
+    let expr = ps(p, "expression")
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| super::required_parameter(p, "expression", "expression is required (non-empty text)"))?;
     let calc = Calculation::parse(expr, input)?;
     let (out, mut losses) = evaluate(&calc, input, (0..input.features.len()).collect(), ty)?;
     let mut result = input.clone();
@@ -2529,10 +2538,14 @@ fn calculate_field(s: &mut Session, p: &Json) -> CmdResult {
         return result;
     }
     let t = write_target(s, p)?;
-    let field = ps(p, "field").ok_or("field is required")?;
+    let field = ps(p, "field").ok_or_else(|| super::required_parameter(p, "field", "field is required (text)"))?;
     let fi =
         field_in(&data(s, t)?.fields, field)?.ok_or_else(|| format!("no field named '{field}'; use Add Field (edit.addField) first"))?;
-    let expr = ps(p, "expression").map(str::trim).filter(|e| !e.is_empty()).ok_or("expression is required")?.to_string();
+    let expr = ps(p, "expression")
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| super::required_parameter(p, "expression", "expression is required (non-empty text)"))?
+        .to_string();
     let Target::Layer(id) = t else {
         editing_on(s)?;
         let (ty, field) = data(s, t)?.fields.get(fi).map(|f| (f.ty, f.name.clone())).ok_or("no field")?;
@@ -2936,6 +2949,161 @@ mod tests {
         s.run("script.run", &json!({"script": script})).unwrap_err();
         assert_eq!(s.map().layers[0].dataset.features.len(), rows, "the script's edit is rolled back");
         assert!(dropped(&s, mark).is_empty(), "{:?}", dropped(&s, mark));
+    }
+
+    #[test]
+    fn coordinate_point_parameter_errors_preserve_data_and_history() {
+        use rustgis_data::error::ErrorCode::{InvalidParameter, MissingParameter};
+        let mut s = Session::new(crate::Project::default());
+        s.run("edit.enable", &json!({"on": true})).unwrap();
+        s.run("edit.addPoint", &json!({"x": 14.3, "y": -41.2, "name": "Survey"})).unwrap();
+        s.run("edit.addPoint", &json!({"x": 15, "y": -40})).unwrap();
+        s.run("edit.undo", &json!({})).unwrap();
+        let before = serde_json::to_value(&s.project).unwrap();
+        let history = (s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>());
+        let mut observed = Vec::new();
+        let mut expected = Vec::new();
+        for (p, code, detail) in [
+            (json!({"y": 0}), MissingParameter, "x is required"),
+            (json!({"x": null, "y": 0}), InvalidParameter, "x is required"),
+            (json!({"x": 0}), MissingParameter, "y is required"),
+            (json!({"x": 0, "y": null}), InvalidParameter, "y is required"),
+            (json!({"x": false, "y": 0}), InvalidParameter, "x must be a number of degrees, or text such as \"74°0′22″W\""),
+            (json!({"x": 0, "y": []}), InvalidParameter, "y must be a number of degrees, or text such as \"74°0′22″W\""),
+            (json!({"x": "bad", "y": 0, "crs": "EPSG:3857"}), InvalidParameter, "x must be a number in EPSG:3857"),
+            (json!({"x": 0, "y": {}, "crs": "EPSG:3857"}), InvalidParameter, "y must be a number in EPSG:3857"),
+            (json!({"x": 181, "y": 0}), InvalidParameter, "longitude must be within ±180 and latitude within ±90"),
+            (json!({"x": 0, "y": 91}), InvalidParameter, "longitude must be within ±180 and latitude within ±90"),
+            (json!({"x": 0, "y": 0, "name": false}), InvalidParameter, "name must be text"),
+            (json!({"x": 0, "y": 0, "position": "0, 0"}), InvalidParameter, "use x and y for a coordinate point"),
+            (json!({"x": 0, "y": 0, "lon": 0}), InvalidParameter, "use x and y for a coordinate point"),
+            (json!({"x": 0, "y": 0, "lat": 0}), InvalidParameter, "use x and y for a coordinate point"),
+        ] {
+            observed.push(s.run("edit.addPoint", &p).unwrap_err());
+            expected.push(code.message(detail));
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "{p}");
+            assert_eq!((s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>()), history, "{p}");
+        }
+
+        for command in ["map.goToXY", "map.convertPosition"] {
+            let error = s.run(command, &json!({"x": 181, "y": 0})).unwrap_err();
+            observed.push(error);
+            expected.push(InvalidParameter.message("longitude must be within ±180 and latitude within ±90"));
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+            assert_eq!((s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>()), history);
+        }
+        for crs in [Json::Null, json!("EPSG:3857")] {
+            for (mut p, code) in [(json!({"y": 0}), MissingParameter), (json!({"x": null, "y": 0}), InvalidParameter)] {
+                p["crs"] = crs.clone();
+                let error = s.run("map.goToXY", &p).unwrap_err();
+                observed.push(error);
+                let key = if crs.is_null() { "lon" } else { "x" };
+                expected.push(code.message(format!("{key} is required (or a position)")));
+                assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+                assert_eq!((s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>()), history);
+            }
+        }
+        assert_eq!(observed, expected);
+        s.run("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.map().layers[0].dataset.features.len(), 2);
+        assert_eq!(s.map().layers[0].dataset.value(0, 0), &Value::Text("Survey".into()));
+    }
+
+    #[test]
+    fn attribute_parameter_errors_match_prepared_tables_without_changing_history() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_data::error::ErrorCode::{InvalidParameter, MissingParameter};
+        let (mut observed_routes, mut expected_routes) = (Vec::new(), Vec::new());
+        for route in ["layer", "table", "prepared table"] {
+            let mut s = Session::new(crate::Project::default());
+            let mut ds = Dataset::new("inputs", GeometryType::None, vec![Field::new("n", FieldType::Double)]);
+            ds.push(None, vec![Value::Float(7.0)]);
+            let target =
+                if route == "layer" { json!({"layer": s.map_mut().add_dataset(ds)}) } else { json!({"table": s.project.add_table(ds)}) };
+            s.run("edit.enable", &json!({"on": true})).unwrap();
+            let invoke = |s: &mut Session, command, mut p: Json| {
+                p.as_object_mut().unwrap().extend(target.as_object().unwrap().clone());
+                if route == "prepared table" {
+                    let ahead = read_ahead(s, command, &p)?;
+                    assert!(ahead.reads());
+                    let read = ahead.run(&rustgis_analysis::control::Control::stoppable())?;
+                    read_land(s, read)
+                } else {
+                    s.run(command, &p)
+                }
+            };
+            invoke(&mut s, "edit.setValue", json!({"row": 0, "field": "n", "value": 3})).unwrap();
+            s.run("edit.undo", &json!({})).unwrap();
+            let before = serde_json::to_value(&s.project).unwrap();
+            let history = (s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>());
+            let mut observed = Vec::new();
+            let mut expected = Vec::new();
+            for (command, p, code, detail) in [
+                ("edit.setValue", json!({"field": "n"}), MissingParameter, "row is required (a non-negative whole number)"),
+                ("edit.setValue", json!({"row": null, "field": "n"}), InvalidParameter, "row is required (a non-negative whole number)"),
+                ("edit.setValue", json!({"row": -1, "field": "n"}), InvalidParameter, "row is required (a non-negative whole number)"),
+                ("edit.setValue", json!({"row": 0.5, "field": "n"}), InvalidParameter, "row is required (a non-negative whole number)"),
+                ("edit.setValue", json!({"row": "0", "field": "n"}), InvalidParameter, "row is required (a non-negative whole number)"),
+                ("edit.setValue", json!({"row": 0}), MissingParameter, "field is required (text)"),
+                ("edit.setValue", json!({"row": 0, "field": null}), InvalidParameter, "field is required (text)"),
+                ("edit.setValue", json!({"row": 0, "field": 1}), InvalidParameter, "field is required (text)"),
+                (
+                    "edit.setValue",
+                    json!({"row": 0, "field": "n", "classStyle": null}),
+                    InvalidParameter,
+                    "classStyle must be true or false",
+                ),
+                (
+                    "edit.setValue",
+                    json!({"row": 0, "field": "n", "classStyle": "true"}),
+                    InvalidParameter,
+                    "classStyle must be true or false",
+                ),
+                ("edit.calculateField", json!({"expression": "1"}), MissingParameter, "field is required (text)"),
+                ("edit.calculateField", json!({"field": null, "expression": "1"}), InvalidParameter, "field is required (text)"),
+                ("edit.calculateField", json!({"field": false, "expression": "1"}), InvalidParameter, "field is required (text)"),
+                ("edit.calculateField", json!({"field": "n"}), MissingParameter, "expression is required (non-empty text)"),
+                (
+                    "edit.calculateField",
+                    json!({"field": "n", "expression": null}),
+                    InvalidParameter,
+                    "expression is required (non-empty text)",
+                ),
+                (
+                    "edit.calculateField",
+                    json!({"field": "n", "expression": 1}),
+                    InvalidParameter,
+                    "expression is required (non-empty text)",
+                ),
+                (
+                    "edit.calculateField",
+                    json!({"field": "n", "expression": "  "}),
+                    InvalidParameter,
+                    "expression is required (non-empty text)",
+                ),
+            ] {
+                observed.push(invoke(&mut s, command, p.clone()).unwrap_err());
+                expected.push(code.message(detail));
+                assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "{route}: {command} {p}");
+                assert_eq!((s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>()), history, "{route}: {command} {p}");
+            }
+            observed_routes.push((route, observed));
+            expected_routes.push((route, expected));
+            s.run("edit.redo", &json!({})).unwrap();
+            let t = super::target(&s, &target).unwrap();
+            assert_eq!(data(&s, t).unwrap().value(0, 0), &Value::Float(3.0));
+            invoke(&mut s, "edit.calculateField", json!({"field": "n", "expression": "n + 1.5"})).unwrap();
+            assert_eq!(data(&s, t).unwrap().value(0, 0), &Value::Float(4.5));
+            s.run("edit.undo", &json!({})).unwrap();
+            assert_eq!(data(&s, t).unwrap().value(0, 0), &Value::Float(3.0));
+            s.run("edit.redo", &json!({})).unwrap();
+            assert_eq!(data(&s, t).unwrap().value(0, 0), &Value::Float(4.5));
+            invoke(&mut s, "edit.setValue", json!({"row": 0, "field": "n"})).unwrap();
+            assert_eq!(data(&s, t).unwrap().value(0, 0), &Value::Null, "an omitted value stays null");
+            s.run("edit.undo", &json!({})).unwrap();
+            assert_eq!(data(&s, t).unwrap().value(0, 0), &Value::Float(4.5));
+        }
+        assert_eq!(observed_routes, expected_routes);
     }
 
     #[test]
