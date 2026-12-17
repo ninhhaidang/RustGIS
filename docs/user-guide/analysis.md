@@ -743,8 +743,11 @@ that body's sphere. **Mensuration Tools** (`raster.measure`) measure distances, 
 the same way, on the ellipsoid on the Earth and on the body's sphere elsewhere. A distance along the
 surface spaces its height samples along the path on the sphere and takes each step's ground run
 from the leg it lies on at that leg's length on the ellipsoid, so over level ground it equals the
-distance. A volume still takes one cell size for the whole raster, at its centre's latitude. The
-Radius tools still measure a local Mercator distance, so those can differ from the numbers above.
+distance. Where the line has no elevation, off the raster or on no-data, the ground is taken as
+level, and a notice says at how many of its points; with no elevation at any of them there is no
+distance along the surface. A volume leaves out cells with no data, and says how many; it doesn't
+count the part of its polygon that lies off the raster. It still takes one cell size for the whole
+raster, at its centre's latitude. The Radius tools still measure a local Mercator distance, so those can differ from the numbers above.
 
 For an ambiguous area, the `raster.measure` command with `kind: "area"` returns an error without a measurement object. To request its finite closed-ring perimeter, use `kind: "distance"` and repeat the first point at the end. The on-map Measure overlay continues to show perimeter alongside the area refusal.
 

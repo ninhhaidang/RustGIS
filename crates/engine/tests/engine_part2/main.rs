@@ -10322,6 +10322,88 @@ fn stl_is_a_listed_item_kind() {
     assert!(rustgis_engine::cmd::items::ITEMS.contains(&("stl", "stl", "STL 3D model")));
 }
 
+/// A length over the surface says how many of its points have no elevation, where it takes the
+/// ground as level, off the raster as on no-data, and is none where no point has any; a volume
+/// says how many cells it leaves out. Ground with elevation throughout says nothing (#4838).
+#[test]
+fn a_surface_length_and_a_volume_say_what_has_no_elevation() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    let mut s = new_session(Project::default());
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 0.0055, pixel_width: 0.001, pixel_height: -0.001 };
+    // A sawtooth of 100 m every 5 columns: whole, with no data in columns 20 to 79, ending at
+    // column 50, and with no data at all.
+    let mut add = |name: &str, width: u32, empty: std::ops::Range<u32>| {
+        let z = (0..width * 11).map(|i| i % width).map(|c| if empty.contains(&c) { -9999.0 } else { (c / 5 % 2 * 100) as f32 }).collect();
+        let r = Raster::new(name, width, 11, vec![z], gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+        s.map_mut().add_raster(name, rustgis_map::RasterLayer::from_path(r, format!("{name}.tif")));
+    };
+    add("saw", 100, 0..0);
+    add("gap", 100, 20..80);
+    add("half", 50, 0..0);
+    add("void", 100, 0..100);
+    // A world grid with both repeated edge columns (-180° and 180°) empty.
+    let world_gt = GeoTransform { origin_x: -185.0, origin_y: 15.0, pixel_width: 10.0, pixel_height: -10.0 };
+    let world_z: Vec<f32> = (0..37 * 3).map(|i| if matches!(i % 37, 0 | 36) { -9999.0 } else { 10.0 }).collect();
+    let world = Raster::new("world_empty", 37, 3, vec![world_z], world_gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+    s.map_mut().add_raster("world_empty", rustgis_map::RasterLayer::from_path(world, "world_empty.tif"));
+    let mut measure = |layer: &str, kind: &str, points: Value| {
+        let mark = s.notice_mark();
+        let m = s.run("raster.measure", &json!({"layer": layer, "kind": kind, "points": points, "base": 0})).map_err(|e| e.to_string());
+        let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.loss(), n.text.clone())).collect();
+        (m, said)
+    };
+    let line = json!([[0.0005, 0.0], [0.0995, 0.0]]);
+    let (whole, said) = measure("saw", "distance", line.clone());
+    let whole = whole.unwrap();
+    let (flat, over) = (whole["metres"].as_f64().unwrap(), whole["surfaceMetres"].as_f64().unwrap());
+    assert!(over > flat + 600.0 && said.is_empty(), "{whole} {said:?}");
+    let code = Some(LossCode::DroppedCalculationResult);
+    for (layer, none) in [("gap", 302), ("half", 250)] {
+        let (m, said) = measure(layer, "distance", line.clone());
+        let m = m.unwrap();
+        assert!(m["surfaceMetres"].as_f64().is_some_and(|l| l > flat && l < over), "{layer}: {m}");
+        let text = format!(
+            "raster.measure: {none} of 500 points along the line are off the elevation raster {layer} or on no-data, so they have no elevation, and the length over the surface takes the ground to and from them as level"
+        );
+        assert_eq!(said, [(code, text)], "{layer}");
+    }
+    // On no ground at all, no-data or off the raster: no length over it, as without a layer.
+    for (layer, points) in [("void", line.clone()), ("saw", json!([[1.0, 1.0], [1.1, 1.0]]))] {
+        let (m, said) = measure(layer, "distance", points);
+        let m = m.unwrap();
+        assert!(m["surfaceMetres"].is_null() && m["metres"].as_f64().is_some_and(|l| l > 10_000.0), "{layer}: {m}");
+        let text = format!(
+            "raster.measure: 500 of 500 points along the line are off the elevation raster {layer} or on no-data, so they have no elevation, and there is no length over the surface"
+        );
+        assert_eq!(said, [(code, text)], "{layer}");
+    }
+    // Columns 10 to 29 of 3 rows.
+    let ring = json!([[0.01, -0.0016], [0.03, -0.0016], [0.03, 0.0014], [0.01, 0.0014]]);
+    let (m, said) = measure("saw", "volume", ring.clone());
+    assert!(m.as_ref().is_ok_and(|m| m["cells"] == 60) && said.is_empty(), "{m:?} {said:?}");
+    let (m, said) = measure("gap", "volume", ring.clone());
+    assert!(m.as_ref().is_ok_and(|m| m["cells"] == 30), "{m:?}");
+    let text = "raster.measure: 30 of 60 cells of the elevation raster gap in the polygon have no data, so the volume leaves them out";
+    assert_eq!(said, [(code, text.to_string())]);
+    // Columns 19 and 20 of one row.
+    let (m, said) = measure("gap", "volume", json!([[0.019, -0.0004], [0.021, -0.0004], [0.021, 0.0004], [0.019, 0.0004]]));
+    assert!(m.as_ref().is_ok_and(|m| m["cells"] == 1), "{m:?}");
+    let text = "raster.measure: 1 of 2 cells of the elevation raster gap in the polygon has no data, so the volume leaves it out";
+    assert_eq!(said, [(code, text.to_string())]);
+    let (m, said) = measure("void", "volume", ring);
+    // Refused, with the error alone said.
+    assert_eq!(m, Err("none of the 60 cells in the polygon has an elevation".to_string()));
+    assert!(said.iter().all(|(code, _)| code.is_none()), "{said:?}");
+    // A polygon spanning both empty repeated edge columns counts the shared ground once per row.
+    let (m, said) = measure("world_empty", "volume", json!([[-181.0, -11.0], [181.0, -11.0], [181.0, 11.0], [-181.0, 11.0]]));
+    // 3 rows × 35 valid interior columns = 105 cells; the repeated ±180° edge counts once per row (3 of 108).
+    assert!(m.as_ref().is_ok_and(|m| m["cells"] == 105), "{m:?}");
+    let text =
+        "raster.measure: 3 of 108 cells of the elevation raster world_empty in the polygon have no data, so the volume leaves them out";
+    assert_eq!(said, [(code, text.to_string())]);
+}
+
 /// A DEM in feet measures its volume in cubic metres, as the same ground in metres does: a box
 /// 10 high on 10 × 10 cells of 10 US survey feet is 100 · 10 · 3.048² m³ (#3346).
 #[test]

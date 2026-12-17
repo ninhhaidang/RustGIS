@@ -12484,8 +12484,21 @@ fn mensuration_measures_the_earth_on_the_ellipsoid() {
         // Every leg counts, even where the samples skip vertices (a zigzag of 998 short legs), and a
         // path across the antimeridian is its short way, as the flat length takes it.
         let zigzag: Vec<[f64; 2]> = (0..999).map(|i| [10.0 + 0.001 * (i % 2) as f64, 60.0]).collect();
-        for path in [json!(zigzag), json!([[179.0, 0.0], [-179.0, 0.0]])] {
-            let m = s.run("raster.measure", &json!({"layer": "Level", "kind": "distance", "points": path})).unwrap();
+        let dem = Raster::new(
+            "Date line",
+            40,
+            40,
+            vec![vec![100.0f32; 1600]],
+            GeoTransform { origin_x: 170.0, origin_y: 10.0, ..gt },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        s.map_mut().add_raster("Date line", rustgis_map::RasterLayer::from_path(dem, "date_line.tif"));
+        for (layer, path) in [("Level", json!(zigzag)), ("Date line", json!([[179.0, 0.0], [-179.0, 0.0]]))] {
+            let m = s.run("raster.measure", &json!({"layer": layer, "kind": "distance", "points": path})).unwrap();
             assert!((m["surfaceMetres"].as_f64().unwrap() / m["metres"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{m}");
         }
     }

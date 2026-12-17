@@ -1998,6 +1998,35 @@ impl Raster {
         Some(turn / self.transform.pixel_width.abs())
     }
 
+    /// Whether the last column repeats the first, the same ground a whole turn round: a world grid
+    /// in degrees or in Web Mercator whose cells are centred on -180° and on 180° (edge centres one
+    /// turn apart within coordinate-rounding tolerance, matching [`Raster::edge_cols`]). Counted in
+    /// the file's columns, not those of an overview of it.
+    pub fn repeats_column(&self) -> bool {
+        let file_w = f64::from(self.overview.map_or(self.width, |o| o.0));
+        if file_w < 2.0 {
+            return false;
+        }
+        let sx = self.file_pixels().0;
+        self.turn_cols().is_some_and(|turn| {
+            let file_turn = turn * sx;
+            let tol = (file_turn * 1e-9).min(0.01);
+            ((file_w - file_turn) - 1.0).abs() <= tol
+        })
+    }
+
+    /// The other of the two columns that hold the same ground ([`Raster::repeats_column`]), for
+    /// `col` one of them. `None` on an overview, whose edge columns hold other ground too.
+    pub fn repeated_col(&self, col: i64) -> Option<i64> {
+        let last = i64::from(self.width) - 1;
+        let other = match col {
+            0 => last,
+            c if c == last => 0,
+            _ => return None,
+        };
+        (self.overview.is_none() && self.repeats_column()).then_some(other)
+    }
+
     /// How far past the grid's west or east edge, in columns, a point is still taken as on it, a
     /// rounding away: in a system in degrees or metres about 4 cm at the equator, and in any no more
     /// than a hundredth of a column. A world grid's edges are often given to the centimetre
@@ -2023,8 +2052,10 @@ impl Raster {
     /// Mercator one at a longitude a turn round where it has that place and not the one given
     /// (#4593); a geographic grid spanning exactly one turn is read across its seam, between its
     /// last column and its first, as the map draws it. A point on the grid's west or east edge
-    /// ([`Raster::edge_cols`]), as 180° is on a world grid, is on it. The elevation profiles read this
-    /// (`profile.*`, and a layout's profiles beside a map frame, #2863).
+    /// ([`Raster::edge_cols`]), as 180° is on a world grid, is on it. On a grid whose last column
+    /// repeats its first ([`Raster::repeats_column`]), a cell of one of them with no data takes the
+    /// other's value (#4853). The elevation profiles read this (`profile.*`, and a layout's profiles
+    /// beside a map frame, #2863).
     pub fn bilinear(&self, band: usize, lonlat: Coord) -> Option<f64> {
         let w = self.transformer.from_lonlat(lonlat)?;
         let (x, y) = self.transform.to_pixel(w);
@@ -2041,23 +2072,32 @@ impl Raster {
             None if on_grid(&x) => x,
             None => self.turn_cols().and_then(turned).unwrap_or(x),
         };
-        // The nearest column, read where the four cells don't all have a value: the edge's is the
-        // one inside it.
-        let near = (x - 0.5).round() as i64;
-        let near = if full.is_none() && on_grid(&x) { near.clamp(0, (i64::from(self.width) - 1).max(0)) } else { near };
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (c0, r0) = (x.floor() as i64, y.floor() as i64);
-        let (fx, fy) = (x - c0 as f64, y - r0 as f64);
-        let v = |c: i64, r: i64| {
-            let c = full.map_or(c, |w| if c < 0 || c >= w { c.rem_euclid(w) } else { c });
-            self.value(band, c, r).map(f64::from)
-        };
-        match (v(c0, r0), v(c0 + 1, r0), v(c0, r0 + 1), v(c0 + 1, r0 + 1)) {
-            (Some(a), Some(b), Some(c), Some(d)) => {
-                Some(a * (1.0 - fx) * (1.0 - fy) + b * fx * (1.0 - fy) + c * (1.0 - fx) * fy + d * fx * fy)
+        let read = |x: f64| {
+            // The nearest column, read where the four cells don't all have a value: the edge's is
+            // the one inside it.
+            let near = (x - 0.5).round() as i64;
+            let near = if full.is_none() && on_grid(&x) { near.clamp(0, (i64::from(self.width) - 1).max(0)) } else { near };
+            let (x, y) = (x - 0.5, y - 0.5);
+            let (c0, r0) = (x.floor() as i64, y.floor() as i64);
+            let (fx, fy) = (x - c0 as f64, y - r0 as f64);
+            let v = |c: i64, r: i64| {
+                let c = full.map_or(c, |w| if c < 0 || c >= w { c.rem_euclid(w) } else { c });
+                let value = self.value(band, c, r);
+                value.or_else(|| self.value(band, self.repeated_col(c)?, r)).map(f64::from)
+            };
+            match (v(c0, r0), v(c0 + 1, r0), v(c0, r0 + 1), v(c0 + 1, r0 + 1)) {
+                (Some(a), Some(b), Some(c), Some(d)) => {
+                    Some(a * (1.0 - fx) * (1.0 - fy) + b * fx * (1.0 - fy) + c * (1.0 - fx) * fy + d * fx * fy)
+                }
+                _ => v(near, y.round() as i64),
             }
-            _ => v(near, y.round() as i64),
-        }
+        };
+        // An overview of a grid that repeats a column has both in cells wider than they are: no data
+        // in one, and the same place is read a turn round, where the overview has it.
+        read(x).or_else(|| {
+            let turn = self.turn_cols().filter(|_| self.overview.is_some() && self.repeats_column())?;
+            [x - turn, x + turn].into_iter().find(on_grid).and_then(read)
+        })
     }
 
     /// Cell size in the raster's units (x, y).
@@ -4078,6 +4118,92 @@ pub(crate) mod tests {
             Raster::new("s", 4, 2, vec![row.iter().chain(&row).copied().collect()], gt, Crs::LonLat, None, ColorHint::Gray, "Float32")
                 .unwrap();
         assert_eq!(short.bilinear(0, Coord::new(5.0, 0.0)), Some(10.0));
+    }
+
+    /// A world grid whose last column repeats its first (cells centred on -180° and on 180°) with
+    /// no data down one of the two, as `gdalwarp` can leave it, is read as the grid with both, on
+    /// the cells' centres and between them, in degrees and in Web Mercator (#4853). A cell with no
+    /// data anywhere else stays without any, as does the column where neither has any.
+    #[test]
+    fn a_repeated_column_with_no_data_is_read_in_the_other() {
+        // 37 columns of 10° centred on -180° to 180°, each with its number for a height, the last
+        // with the first's.
+        let grid = |crs: Crs, empty: &[u32]| {
+            let cell = if crs == Crs::LonLat { 10.0 } else { std::f64::consts::PI * rustgis_geom::MERCATOR_R / 18.0 };
+            let gt = GeoTransform { origin_x: -18.5 * cell, origin_y: cell, pixel_width: cell, pixel_height: -cell };
+            let data = (0..74).map(|i| if empty.contains(&(i % 37)) { -9999.0 } else { (i % 37 % 36) as f32 + 100.0 }).collect();
+            Raster::new("node", 37, 2, vec![data], gt, crs, Some(-9999.0), ColorHint::Gray, "Float32").unwrap()
+        };
+        let at = |r: &Raster, lon: f64| r.bilinear(0, Coord::new(lon, 0.0)).map(|v| (v * 1e6).round() / 1e6);
+        for crs in [Crs::LonLat, Crs::WebMercator] {
+            for empty in [0, 36] {
+                let r = grid(crs, &[empty]);
+                assert_eq!((at(&r, 180.0), at(&r, -180.0)), (Some(100.0), Some(100.0)), "{crs:?}, column {empty} empty");
+                let both = grid(crs, &[]);
+                for lon in [-185.0, -184.0, -182.0, -178.0, -176.0, -175.0, -172.0, 172.0, 175.0, 176.0, 178.0, 182.0, 184.0, 185.0] {
+                    assert!(at(&r, lon).is_some(), "{crs:?}, column {empty} empty: {lon}°");
+                    assert_eq!(at(&r, lon), at(&both, lon), "{crs:?}, column {empty} empty: {lon}°");
+                }
+                assert_eq!(at(&r, 175.0), Some(117.5), "between column 35, at 135, and the one at 180°, at 100");
+            }
+            // No data in both: none at 180°. None in a column away from the edge, or beside it: none there.
+            let r = grid(crs, &[0, 36]);
+            assert_eq!((at(&r, 180.0), at(&r, -180.0), at(&r, -170.0)), (None, None, Some(101.0)), "{crs:?}");
+            let r = grid(crs, &[1, 18, 35]);
+            for lon in [0.0, -170.0, 190.0, 170.0, -175.0] {
+                assert_eq!(at(&r, lon), None, "{crs:?}: {lon}°");
+            }
+        }
+        // One column short of it, the last is not the first's ground.
+        let r = grid(Crs::LonLat, &[35]);
+        let short = Raster::new(
+            "short",
+            36,
+            1,
+            vec![r.bands[0].data[..36].to_vec()],
+            GeoTransform { origin_y: 5.0, ..r.transform },
+            Crs::LonLat,
+            Some(-9999.0),
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        assert_eq!((at(&short, 170.0), at(&short, -180.0)), (None, Some(100.0)));
+        // Edge centres not one turn apart (36.4 columns per turn on a 37-column grid): last column
+        // is different ground (~176°), so no-data there does not read the first column.
+        let cell = 360.0 / 36.4;
+        let mut skew_data: Vec<f32> = (0..37).map(|i| i as f32 + 100.0).collect();
+        skew_data[36] = -9999.0;
+        let skew = Raster::new(
+            "skew",
+            37,
+            1,
+            vec![skew_data],
+            GeoTransform { origin_x: -180.0 - 0.5 * cell, origin_y: 5.0, pixel_width: cell, pixel_height: -10.0 },
+            Crs::LonLat,
+            Some(-9999.0),
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        assert!(!skew.repeats_column());
+        let last_lon = -180.0 + 36.0 * cell;
+        assert_eq!((at(&skew, last_lon), at(&skew, -180.0)), (None, Some(100.0)));
+        // Web Mercator edges rounded to the centimetre (20037508.34 m) still repeat their edge column.
+        let cm_cell = (2.0 * 20_037_508.34) / 36.0;
+        let cm = Raster::new(
+            "cm",
+            37,
+            1,
+            vec![vec![10.0; 37]],
+            GeoTransform { origin_x: -20_037_508.34 - 0.5 * cm_cell, origin_y: cm_cell, pixel_width: cm_cell, pixel_height: -cm_cell },
+            Crs::WebMercator,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        assert!(cm.repeats_column());
     }
 
     /// A world Web Mercator grid is read at a longitude past 180° as at the same place within

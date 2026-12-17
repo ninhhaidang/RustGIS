@@ -2951,11 +2951,9 @@ pub(super) fn turns_onto(r: &Raster, e: &Extent) -> Option<f64> {
     let turns = [0.0, -turn, turn, -2.0 * turn, 2.0 * turn];
     if let Some(t) = turns.iter().find(|t| x0 + **t >= first && x1 + **t <= last) {
         // A point the grid has is read there, not a turn round, so a box with one isn't turned: but
-        // on a grid whose last column repeats its first (cells centred on -180° and on 180°), whose
-        // ground there is the same. Counted in the file's columns, not the overview's `r` may hold.
-        let file_w = r.overview.map_or(w, |o| f64::from(o.0));
-        let repeats = (0.5..1.5).contains(&((w - turn) * file_w / w));
-        let on_it = !repeats && x0 <= w + edge && x1 >= -edge;
+        // on a grid whose last column repeats its first ([`Raster::repeats_column`]), whose ground
+        // there is the same.
+        let on_it = !r.repeats_column() && x0 <= w + edge && x1 >= -edge;
         return (*t == 0.0 || !on_it).then_some(*t);
     }
     // Partly off the grid: on one side of it the rest has no ground, held or read. On one going all
@@ -3618,6 +3616,11 @@ const MAX_MEASURE_POINTS: usize = 10_000;
 /// moving Mensuration onto the desktop read queue is part 2 of #4740). The volume scan holds no
 /// per-cell list beyond the read raster and checks Cancel (`rustgis_data::progress::check`) across
 /// its rows and columns.
+///
+/// Where the ground has no elevation, a distance over the surface takes it as level and a volume
+/// leaves it out, and either says how much (#4838): a distance how many of the points it reads, a
+/// volume how many of the raster's cells in its polygon. What of the polygon lies off the raster
+/// has no cells, so it isn't counted.
 fn measure(s: &mut Session, p: &Value) -> CmdResult {
     let given = p.get("points").and_then(Value::as_array).ok_or("points is required")?;
     // Refused over the limit: a measurement of the first points would read as the whole
@@ -3655,6 +3658,8 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
     // sphere and scales.
     let body = s.map().body();
     let earth = body.is_earth();
+    // What has no elevation, said once the measurement is made.
+    let mut missing: Option<String> = None;
     let out = match kind {
         "distance" => {
             if pts.len() < 2 {
@@ -3681,11 +3686,20 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
             // Along the surface when there's an elevation raster. The profile spaces its samples
             // along the path on the sphere; on the Earth each step's ground run is taken from the
             // legs it covers at their length on the ellipsoid, so level ground gives the flat
-            // length exactly.
-            let surface = dem.as_ref().map(|d| {
+            // length exactly. A step to or from a point with no elevation is level; with none at
+            // any point there is no surface, as without a layer.
+            let surface = dem.as_ref().and_then(|d| {
                 let ground = |along: f64| if earth { ellipsoid_along(&legs, along) } else { body.length(along) };
                 let prof = rasterops::profile(d, 0, &pts, 500);
-                prof.windows(2)
+                let none = prof.iter().filter(|at| at.2.is_none()).count();
+                let then = if none < prof.len() {
+                    "the length over the surface takes the ground to and from them as level"
+                } else {
+                    "there is no length over the surface"
+                };
+                missing = super::workspace::no_elevation(s, p, "the line", (none, prof.len()), then);
+                let over = prof
+                    .windows(2)
                     .map(|w| match w {
                         [a, c] => {
                             let dh = match (a.2, c.2) {
@@ -3697,7 +3711,8 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
                         }
                         _ => 0.0,
                     })
-                    .sum::<f64>()
+                    .sum::<f64>();
+                (none < prof.len()).then_some(over)
             });
             json!({"kind": "distance", "metres": flat, "surfaceMetres": surface})
         }
@@ -3754,9 +3769,13 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
                 rows: &std::ops::Range<u32>,
                 e: &Extent,
                 rings: &[Vec<Coord>],
-                mut visit: impl FnMut(f64),
+                mut visit: impl FnMut(Option<f64>),
             ) -> Result<(), String> {
                 let tr = d.transformer();
+                let inside = |col: i64, row: i64| {
+                    let w = d.transform.to_world(col as f64 + 0.5, row as f64 + 0.5);
+                    tr.to_lonlat(w).is_some_and(|ll| e.contains(ll) && rustgis_data::geometry::polygon_contains(rings, ll))
+                };
                 for row in rows.clone().map(i64::from) {
                     if cols.is_empty() {
                         rustgis_data::progress::check().map_err(|err| err.to_string())?;
@@ -3766,35 +3785,58 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
                         if step % 4096 == 0 {
                             rustgis_data::progress::check().map_err(|err| err.to_string())?;
                         }
-                        let w = d.transform.to_world(col as f64 + 0.5, row as f64 + 0.5);
-                        let Some(ll) = tr.to_lonlat(w) else { continue };
-                        if !e.contains(ll) || !rustgis_data::geometry::polygon_contains(rings, ll) {
+                        if !inside(col, row) {
                             continue;
                         }
-                        if let Some(v) = d.value(0, col, row) {
-                            visit(v as f64);
+                        let mut v = d.value(0, col, row);
+                        // A cell with no data in one of two columns that hold the same ground takes
+                        // the other's (#4853). Where the polygon has that one too, the pair is counted
+                        // once: with its own value, or as no data at the column met first.
+                        if v.is_none()
+                            && let Some(other) = d.repeated_col(col)
+                        {
+                            let partner_in = u32::try_from(other).is_ok_and(|c| cols.contains(&c)) && inside(other, row);
+                            if partner_in && (d.value(0, other, row).is_some() || col > other) {
+                                continue;
+                            }
+                            if !partner_in {
+                                v = d.value(0, other, row);
+                            }
                         }
+                        visit(v.map(f64::from));
                     }
                 }
                 Ok(())
             }
+            let empty = |none: usize| match none {
+                0 => "no cells fall in the polygon".to_string(),
+                1 => "the one cell in the polygon has no elevation".to_string(),
+                _ => format!("none of the {none} cells in the polygon has an elevation"),
+            };
             let base = match base {
                 Some(b) => b,
                 None => {
                     let mut lowest = f64::INFINITY;
-                    let mut any = false;
-                    scan_volume_cells(d, &cols, &rows, &e, &rings, |v| {
-                        lowest = lowest.min(v);
-                        any = true;
+                    let (mut any, mut none) = (false, 0usize);
+                    scan_volume_cells(d, &cols, &rows, &e, &rings, |v| match v {
+                        Some(v) => {
+                            lowest = lowest.min(v);
+                            any = true;
+                        }
+                        None => none += 1,
                     })?;
                     if !any {
-                        return Err("no cells fall in the polygon".into());
+                        return Err(empty(none));
                     }
                     lowest
                 }
             };
-            let (mut above, mut below, mut n) = (0.0, 0.0, 0usize);
+            let (mut above, mut below, mut n, mut none) = (0.0, 0.0, 0usize, 0usize);
             scan_volume_cells(d, &cols, &rows, &e, &rings, |v| {
+                let Some(v) = v else {
+                    none += 1;
+                    return;
+                };
                 let dz = v - base;
                 if dz > 0.0 {
                     above += dz * cx * cy;
@@ -3804,12 +3846,22 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
                 n += 1;
             })?;
             if n == 0 {
-                return Err("no cells fall in the polygon".into());
+                return Err(empty(none));
+            }
+            if none > 0 {
+                let layer =
+                    super::given_layer(s.map(), p, "layer").and_then(Result::ok).map_or_else(String::new, |l| format!(" {}", l.name));
+                let (have, them) = if none == 1 { ("has", "it") } else { ("have", "them") };
+                missing = Some(format!(
+                    "{none} of {} cells of the elevation raster{layer} in the polygon {have} no data, so the volume leaves {them} out",
+                    n + none
+                ));
             }
             json!({"kind": "volume", "cubicMetresAbove": above, "cubicMetresBelow": below, "base": base, "cells": n})
         }
         k => return Err(format!("unknown measurement '{k}'")),
     };
+    super::workspace::say_missing(s, "raster.measure", missing.as_slice());
     s.measurements.push(out.clone());
     if s.measurements.len() > 500 {
         s.measurements.remove(0);

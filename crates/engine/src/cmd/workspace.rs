@@ -246,7 +246,7 @@ pub fn commands() -> Vec<C> {
             // What has no elevation, points and whole lines, in one notice.
             let unplaced = (unplaced > 0)
                 .then(|| format!("{unplaced} line(s) have a place that can't be given in longitude/latitude, so they get no profile"));
-            let said: Vec<String> = no_elevation(s, p, along, of_all).into_iter().chain(unplaced).collect();
+            let said: Vec<String> = no_elevation(s, p, along, of_all, SUMMARY_LEAVES_OUT).into_iter().chain(unplaced).collect();
             say_missing(s, "Profile Along Selected Lines", &said);
             Ok(Value::Array(out))
         }).inputs(profile_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -635,26 +635,29 @@ fn profile(s: &mut Session, p: &Value, path: &[Coord], command: &str) -> CmdResu
     let r = ground(s, p, &[path], command)?;
     let (out, read) = profile_on(&r, samples, path)?;
     say_profile_samples(s, command, clamped_samples);
-    let said = no_elevation(s, p, "the line", read);
+    let said = no_elevation(s, p, "the line", read, SUMMARY_LEAVES_OUT);
     say_missing(s, command, said.as_slice());
     Ok(out)
 }
 
-/// How many points read along the line or lines (`along`) of a profile command run with `p` have no
-/// elevation (#4593), when any has none: `read` is how many have none, and how many there are
-/// ([`profile_on`]).
-fn no_elevation(s: &Session, p: &Value, along: &str, (none, of): (usize, usize)) -> Option<String> {
+/// What a profile's summary does with points that have no elevation ([`no_elevation`]).
+const SUMMARY_LEAVES_OUT: &str = "the minimum, maximum, gain and loss leave them out";
+
+/// How many points read along the line or lines (`along`) of a command run with `p` (a profile, or
+/// a distance over the surface) have no elevation (#4593), when any has none: `read` is how many
+/// have none, and how many there are ([`profile_on`]); `then` is what the command does with them.
+pub(super) fn no_elevation(s: &Session, p: &Value, along: &str, (none, of): (usize, usize), then: &str) -> Option<String> {
     if none == 0 {
         return None;
     }
     let layer = super::given_layer(s.map(), p, "layer").and_then(Result::ok).map_or_else(String::new, |l| format!(" {}", l.name));
     Some(format!(
-        "{none} of {of} points along {along} are off the elevation raster{layer} or on no-data, so they have no elevation, and the minimum, maximum, gain and loss leave them out"
+        "{none} of {of} points along {along} are off the elevation raster{layer} or on no-data, so they have no elevation, and {then}"
     ))
 }
 
-/// Says in one notice what a profile `command` has no elevation for, if anything.
-fn say_missing(s: &mut Session, command: &str, said: &[String]) {
+/// Says in one notice what `command` has no elevation for, if anything.
+pub(super) fn say_missing(s: &mut Session, command: &str, said: &[String]) {
     if !said.is_empty() {
         s.notify_loss(rustgis_data::loss::LossCode::DroppedCalculationResult, format!("{command}: {}", said.join("; ")).into());
     }
