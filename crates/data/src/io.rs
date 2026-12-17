@@ -6496,7 +6496,7 @@ impl<W: std::io::Write> CsvWriter<W> {
             head.extend(csv_names_in(fields, crs));
         }
         head.extend(fields.iter().map(|f| csv_header(&f.name)));
-        w.write_record(&head).map_err(|e| DataError::Format(e.to_string()))?;
+        w.write_record(&head).map_err(csv_write_error)?;
         Ok(CsvWriter { w: Some(w), point, columns: head.len() })
     }
 
@@ -6526,10 +6526,10 @@ impl<W: std::io::Write> CsvWriter<W> {
         let w = self.w.as_mut().ok_or_else(csv_stopped)?;
         for (guard, text) in &row {
             let written = if guard.is_empty() { w.write_field(text.as_bytes()) } else { w.write_field(format!("{guard}{text}")) };
-            written.map_err(|e| DataError::Format(e.to_string()))?;
+            written.map_err(csv_write_error)?;
         }
         // Ends the row.
-        w.write_record(None::<&[u8]>).map_err(|e| DataError::Format(e.to_string()))?;
+        w.write_record(None::<&[u8]>).map_err(csv_write_error)?;
         Ok(())
     }
 
@@ -6537,7 +6537,7 @@ impl<W: std::io::Write> CsvWriter<W> {
     /// it are out of the `csv` writer.
     fn write_past(&mut self, row: &[(&str, Cow<'_, str>)]) -> Result<()> {
         let w = self.w.take().ok_or_else(csv_stopped)?;
-        let mut out = w.into_inner().map_err(|e| DataError::Format(e.to_string()))?;
+        let mut out = w.into_inner().map_err(|e| DataError::from(e.into_error()))?;
         for (i, (guard, text)) in row.iter().enumerate() {
             if i > 0 {
                 out.write_all(b",")?;
@@ -6551,7 +6551,16 @@ impl<W: std::io::Write> CsvWriter<W> {
 
     /// Flushes the rows and gives the writer back.
     pub(crate) fn finish(self) -> Result<W> {
-        self.w.ok_or_else(csv_stopped)?.into_inner().map_err(|e| DataError::Format(e.to_string()))
+        self.w.ok_or_else(csv_stopped)?.into_inner().map_err(|e| DataError::from(e.into_error()))
+    }
+}
+
+/// Keeps a CSV writer's I/O cause; format failures retain the CSV diagnostic.
+fn csv_write_error(error: csv::Error) -> DataError {
+    let message = error.to_string();
+    match error.into_kind() {
+        csv::ErrorKind::Io(error) => DataError::from(error),
+        _ => DataError::Format(message),
     }
 }
 
@@ -10716,6 +10725,74 @@ mod tests {
             let (parts, ..) = shapefile_parts_within(&ds, Crs::LonLat, None, &Limit::new(max)).unwrap();
             assert_eq!(parts, unlimited, "{max}");
         }
+    }
+
+    #[test]
+    fn csv_buffer_completion_preserves_io_and_cancellation() {
+        struct Refused {
+            on_write: bool,
+            cancelled: bool,
+        }
+        impl Refused {
+            fn error(&self) -> std::io::Error {
+                if self.cancelled {
+                    std::io::Error::other(DataError::Cancelled)
+                } else {
+                    std::io::Error::new(std::io::ErrorKind::StorageFull, "CSV storage refusal")
+                }
+            }
+        }
+        impl std::io::Write for Refused {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.on_write { Err(self.error()) } else { Ok(bytes.len()) }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(self.error())
+            }
+        }
+        let single = vec![Field::new("note", FieldType::Text)];
+        let cases = [
+            ("finish", "kept text".to_string(), single.clone()),
+            ("write_past", format!("={}", "x".repeat(crate::capped::PIECE + 1)), single.clone()),
+            ("row spill", "x".repeat(20_000), single),
+            (
+                "header spill",
+                "kept text".to_string(),
+                (0..200).map(|i| Field::new(format!("survey_observation_measurement_at_collection_site_{i}"), FieldType::Text)).collect(),
+            ),
+        ];
+        for (site, text, fields) in cases {
+            let mut ds = Dataset::new("t", GeometryType::None, fields.clone());
+            ds.push(None, vec![Value::Text(text.clone()); fields.len()]);
+            for on_write in [false, true] {
+                for cancelled in [false, true] {
+                    let out = Refused { on_write, cancelled };
+                    // write_past drains the header before a guarded long cell. Ordinary long
+                    // cells and wide headers spill inside csv::Writer's record/field calls.
+                    let error = CsvWriter::new(out, &fields, GeometryType::None, Crs::LonLat)
+                        .and_then(|mut writer| writer.write(&ds.features).and_then(|()| writer.finish().map(drop)))
+                        .unwrap_err();
+                    if cancelled {
+                        assert!(matches!(error, DataError::Cancelled), "{site}, write={on_write}: {error:?}");
+                    } else {
+                        assert_eq!(error.code(), Some(crate::error::ErrorCode::StorageFull), "{site}, write={on_write}: {error:?}");
+                        let DataError::Io(error) = error else { panic!("concrete I/O error lost") };
+                        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+                        assert_eq!(error.to_string(), "CSV storage refusal");
+                    }
+                }
+            }
+            let written = to_csv(&ds).unwrap();
+            let (read, _) = read_csv(&written, "read").unwrap();
+            assert_eq!(read.features.len(), 1);
+            assert_eq!(read.fields.len(), fields.len());
+            assert_eq!(read.features.value(0, 0), &Value::Text(text));
+        }
+        let mut csv = csv::Writer::from_writer(Vec::new());
+        csv.write_record(["a", "b"]).unwrap();
+        let error = csv.write_record(["one"]).unwrap_err();
+        let DataError::Format(message) = csv_write_error(error) else { panic!("CSV format failure changed kind") };
+        assert_eq!(message, "CSV error: found record with 1 fields, but the previous record has 2 fields");
     }
 
     /// A CSV row holding a long cell the formula guard applies to reads as every other row: the
