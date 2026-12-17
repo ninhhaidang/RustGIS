@@ -27,6 +27,7 @@ fn curved(line: &[(f32, f32)]) -> Candidate {
         lock_form: 0,
         lock_lines: 0,
         fits: EVERY_FORM,
+        inside: 0,
         line: Some(LinePlaces::default()),
         curves: Some(label_places::Curves::new(
             Arc::new(label_places::CurveSpec {

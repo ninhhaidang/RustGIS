@@ -1,5 +1,5 @@
-//! A polygon's label on two lines where it fits nowhere on one: the same places, in the same
-//! order, as on one line.
+//! A polygon's label on two lines: where only that is whole inside it (#4855), and where it fits
+//! nowhere on one, at the same places, in the same order, as on one line.
 
 use super::*;
 
@@ -41,6 +41,235 @@ fn block_until_not_on_one_line(m: &mut Map, v: &View) -> Option<PlacedLabel> {
         obstacle(m, at(v, end), 4.0);
     }
     panic!("still on one line");
+}
+
+/// Half the side of a square, in degrees, whose name fits whole inside on two lines, not on one.
+fn only_on_two(v: &View) -> f64 {
+    let (mut m, _) = area(NAME, WIDE_AREA);
+    let one = placed(&mut m, v, NAME).unwrap();
+    let width = |text: &str| f64::from(text::label_width(&PlacedLabel { text: text.into(), ..one.clone() }));
+    assert!(width(TWO) * 1.3 < width(NAME));
+    (width(TWO) + width(NAME)) / 4.0 * v.camera.res / 111_319.49
+}
+
+/// The name as drawn, on its lines.
+fn lines(m: &mut Map, v: &View) -> String {
+    placed(m, v, NAME).unwrap().text
+}
+
+/// Alone in a polygon it doesn't fit on one line, with no label in its way, the name goes on two
+/// (#4855): with other places tried and without, and in a tilted view. A polygon long enough on the
+/// screen of a turned view keeps it on one.
+#[test]
+fn a_name_whole_inside_its_polygon_only_on_two_lines_goes_on_two() {
+    let half = only_on_two(&view());
+    for tries in [false, true] {
+        for (bearing, pitch, text) in [(0.0, 0.0, TWO), (90.0, 0.0, NAME), (0.0, 20.0, TWO)] {
+            let (mut m, id) = rect(NAME, half, WIDE_AREA);
+            class(&mut m, id).other_positions = tries;
+            let mut v = view();
+            (v.camera.bearing, v.camera.pitch) = (bearing, pitch);
+            assert_eq!(lines(&mut m, &v), text, "tries {tries}, turned {bearing}, tilted {pitch}");
+            class(&mut m, id).stack = false;
+            assert_eq!(lines(&mut m, &v), NAME, "off: past its sides");
+        }
+    }
+}
+
+/// Where the name is judged is where it is drawn: above its label point where its class puts it
+/// there, and at the size a reference scale gives it.
+#[test]
+fn a_name_is_judged_at_its_place_and_size() {
+    let v = view();
+    for larger in [1.0_f32, 2.0] {
+        let half = only_on_two(&v) * f64::from(larger);
+        let height = {
+            let (mut m, _) = area(NAME, WIDE_AREA);
+            let size = placed(&mut m, &v, NAME).unwrap().size * larger;
+            f64::from(text::block_height(TWO, size)) * v.camera.res / 111_319.49
+        };
+        for (placement, text) in [(LabelPlacement::Center, TWO), (LabelPlacement::Above, NAME)] {
+            let (mut m, id) = rect(NAME, half, height * 0.75);
+            let l = m.layer_mut(id).unwrap();
+            l.labels.default.placement = placement;
+            // (The view's scale, at 96 points an inch, is 1:377,953.)
+            l.reference_scale = Some(377_953.0 * f64::from(larger));
+            assert_eq!(lines(&mut m, &v), text, "{placement:?}, {larger} times as big");
+        }
+        let (mut m, id) = rect(NAME, half, height * 1.5);
+        let l = m.layer_mut(id).unwrap();
+        (l.labels.default.placement, l.reference_scale) = (LabelPlacement::Above, Some(377_953.0 * f64::from(larger)));
+        assert_eq!(lines(&mut m, &v), TWO, "with room above, {larger} times as big");
+    }
+}
+
+/// A text that doesn't break, of one word or on lines already, stays where it is without `stack`,
+/// and its boxes aren't judged; nor are those of a point's label, or of a locked one.
+#[test]
+fn a_text_that_does_not_break_stays_where_it_was() {
+    let v = view();
+    let boxes = |m: &mut Map| {
+        area_labels::BOXED.with(|n| n.set(0));
+        let l = render(m, &v).unwrap().labels.into_iter().find(|l| !l.text.is_empty()).unwrap();
+        (area_labels::BOXED.with(std::cell::Cell::get), l)
+    };
+    for name in ["Santiago", TWO] {
+        let (mut m, id) = area(name, WIDE_AREA);
+        class(&mut m, id).other_positions = true;
+        let (judged, stacking) = boxes(&mut m);
+        class(&mut m, id).stack = false;
+        assert_eq!((judged, stacking), (0, boxes(&mut m).1), "{name}");
+    }
+    assert_eq!(boxes(&mut town(NAME).0).0, 0, "a point's");
+    let (mut m, _) = area(NAME, WIDE_AREA);
+    assert!(boxes(&mut m).0 > 0);
+    m.label_display.locked = true;
+    boxes(&mut m);
+    assert_eq!(boxes(&mut m).0, 0, "locked");
+}
+
+/// Both lines are kept inside, out of holes and notches, and a name that isn't whole inside on two
+/// lines either is placed as without the test: on one line, where it was.
+#[test]
+fn a_name_whole_inside_on_no_lines_stays_as_it_was() {
+    let v = view();
+    let half = only_on_two(&v);
+    let put = |rings: &[&[(f64, f64)]], stack: bool| {
+        let mut m = Map::new("Map");
+        let mut d = Dataset::new("areas", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+        let ring = |p: &&[(f64, f64)]| p.iter().chain(p.first()).map(|&(x, y)| Coord::new(x * half, y * half)).collect();
+        d.push(Some(Geometry::Polygon(vec![rings.iter().map(ring).collect()])), vec![Value::Text(NAME.into())]);
+        let id = m.add_dataset(d);
+        m.layer_mut(id).unwrap().labels.enabled = true;
+        let c = class(&mut m, id);
+        (c.field, c.stack) = ("name".into(), stack);
+        placed(&mut m, &v, NAME).unwrap()
+    };
+    let square: &[_] = &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    assert_eq!(put(&[square], true).text, TWO);
+    // A hole, and a notch, over the end of the second line alone.
+    let hole: &[_] = &[(0.5, -0.2), (0.6, -0.2), (0.6, -0.1), (0.5, -0.1)];
+    let notched: &[_] = &[(-1.0, -1.0), (1.0, -1.0), (1.0, -0.2), (0.5, -0.15), (1.0, -0.1), (1.0, 1.0), (-1.0, 1.0)];
+    let narrow: &[_] = &[(-0.3, -1.0), (0.3, -1.0), (0.3, 1.0), (-0.3, 1.0)];
+    for rings in [&[square, hole][..], &[notched], &[narrow]] {
+        let stacked = put(rings, true);
+        assert_eq!((stacked.text.as_str(), &stacked), (NAME, &put(rings, false)), "{rings:?}");
+    }
+}
+
+/// A name whole inside on one line stays on one, also where its first place is taken and one
+/// further inside is free.
+#[test]
+fn a_name_whole_inside_on_one_line_stays_on_one() {
+    let v = view();
+    let (mut m, id) = area(NAME, WIDE_AREA);
+    class(&mut m, id).other_positions = true;
+    let first = placed(&mut m, &v, NAME).unwrap();
+    obstacle(&mut m, at(&v, (first.center_x(), first.y)), 4.0);
+    let next = placed(&mut m, &v, NAME).unwrap();
+    assert!(next.text == NAME && (next.y - first.y).abs() > 1.0, "{next:?} {first:?}");
+}
+
+/// A lock keeps the two lines at another zoom too, where one would fit.
+#[test]
+fn a_lock_keeps_a_name_on_two_lines_inside() {
+    let v = view();
+    for tries in [false, true] {
+        let (mut m, id) = area(NAME, only_on_two(&v));
+        class(&mut m, id).other_positions = tries;
+        m.label_display.locked = true;
+        assert_eq!(lines(&mut m, &v), TWO);
+        let mut near = v;
+        near.camera.res /= 4.0;
+        assert_eq!(lines(&mut m, &near), TWO, "locked, tries {tries}");
+        m.label_display.locked = false;
+        assert_eq!(lines(&mut m, &near), NAME, "unlocked, tries {tries}");
+    }
+}
+
+/// Moving the map a little keeps each name, well in view, on the lines it has.
+#[test]
+fn moving_the_map_keeps_a_names_lines() {
+    let half = only_on_two(&view());
+    for (tries, half, text) in [(false, half, TWO), (true, half, TWO), (true, WIDE_AREA, NAME)] {
+        let (mut m, id) = area(NAME, half);
+        class(&mut m, id).other_positions = tries;
+        for step in 0..40 {
+            let mut v = view();
+            v.camera.center.x += f64::from(step) * 0.37 * v.camera.res;
+            v.camera.center.y -= f64::from(step) * 0.61 * v.camera.res;
+            assert_eq!(lines(&mut m, &v), text, "step {step}, tries {tries}");
+        }
+    }
+}
+
+/// On a layer large enough to have a display copy, the frames after the first, which read that and
+/// not the exact outlines, break the same names as the first, however little room there is round a
+/// name; so does one with a feature selected. No outline is read of a polygon smaller than its name.
+#[test]
+fn later_frames_break_the_same_names_as_the_first() {
+    const SIDES: usize = 6_000;
+    let v = view();
+    let degree = 111_319.49 / v.camera.res;
+    let mut d = Dataset::new("areas", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    for i in 0..40 {
+        // From 8 points round the middle, too small for the name either way, to 47.
+        let r = (8.0 + f64::from(i)) / degree;
+        let (x, y) = ((f64::from(i % 8) - 3.5) * 98.0 / degree, (f64::from(i / 8) - 2.0) * 98.0 / degree);
+        let ring = (0..=SIDES).map(|k| {
+            let a = (k % SIDES) as f64 / SIDES as f64 * std::f64::consts::TAU;
+            Coord::new(x + r * a.cos(), y + r * a.sin())
+        });
+        d.push(Some(Geometry::Polygon(vec![vec![ring.collect()]])), vec![Value::Text(NAME.into())]);
+    }
+    let mut m = Map::new("Map");
+    let id = m.add_dataset(d);
+    let labels = &mut m.layer_mut(id).unwrap().labels;
+    (labels.enabled, labels.default.field, labels.default.stack) = (true, "name".into(), true);
+    for shift in 0..8 {
+        // (The outlines kept start over, with the label points a frame before worked out.)
+        m.layer_mut(id).unwrap().touch_geometry();
+        let mut v = v;
+        v.camera.res *= 1.0 + f64::from(shift) * 0.004;
+        let mut frame = || {
+            super::PROJECTED_ROWS.set(0);
+            area_labels::THINNED.with(|n| n.set(0));
+            let labels = render(&mut m, &v).unwrap().labels;
+            (super::PROJECTED_ROWS.get(), area_labels::THINNED.with(std::cell::Cell::get), labels)
+        };
+        let (first, read, labels) = frame();
+        assert_eq!((first, labels.len()), (40, 40));
+        let two = labels.iter().filter(|l| l.text == TWO).count();
+        assert!((1..30).contains(&two), "{two} on two lines");
+        assert!((20..38).contains(&read), "{read} outlines read");
+        assert_eq!(frame(), (0, read, labels.clone()), "shift {shift}");
+        m.layer_mut(id).unwrap().selection = vec![0];
+        assert_eq!(render(&mut m, &v).unwrap().labels, labels, "selected, shift {shift}");
+        m.layer_mut(id).unwrap().selection.clear();
+    }
+}
+
+/// The box test itself: a box that just fits is inside, and an edge into it, a hole within it, a
+/// corner of the outline in it or a place outside isn't.
+#[test]
+fn a_box_is_inside_where_no_edge_runs_into_it() {
+    use area_labels::box_inside;
+    let ring = |p: &[(f32, f32)]| p.to_vec();
+    let square = ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    let rings = std::slice::from_ref(&square);
+    assert!(box_inside(rings, (5.0, 5.0), (10.0, 10.0)), "it just fits");
+    assert!(!box_inside(rings, (5.1, 5.0), (10.0, 10.0)));
+    assert!(!box_inside(rings, (15.0, 5.0), (2.0, 2.0)), "outside");
+    assert!(!box_inside(rings, (5.0, 5.0), (30.0, 30.0)), "round the whole polygon");
+    let hole = ring(&[(4.0, 4.0), (6.0, 4.0), (5.0, 6.0)]);
+    let holed = [square, hole];
+    assert!(!box_inside(&holed, (5.0, 5.0), (8.0, 8.0)), "a hole within it");
+    assert!(!box_inside(&holed, (5.0, 4.5), (0.2, 0.2)), "in the hole");
+    assert!(box_inside(&holed, (2.0, 5.0), (3.9, 9.0)), "beside it");
+    // A slanted edge past a corner of the box: their extents cross, they don't.
+    let triangle = [ring(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)])];
+    assert!(box_inside(&triangle, (2.5, 2.5), (4.9, 4.9)));
+    assert!(!box_inside(&triangle, (2.5, 2.5), (5.1, 5.1)));
 }
 
 #[test]

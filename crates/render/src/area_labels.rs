@@ -439,6 +439,35 @@ pub(super) fn holds(mut rings: Vec<Vec<(f32, f32)>>, (w, h): (f32, f32)) -> impl
     move |(x, y)| rustgis_tiles::symbols::signed_distance((x / aspect, y), &rings) >= reach
 }
 
+/// Whether an upright box `w` by `h` centred on a point lies whole inside `rings`, holes kept out
+/// (#4855): no edge runs into it, and its centre is inside. Unlike [`holds`], a box that only just
+/// fits is inside, and the rings are read where they are: one pass over them for each place and
+/// size. Inside the rings as given, thinned as [`holds`] says.
+pub(super) fn box_inside(rings: &[Vec<(f32, f32)>], (x, y): (f32, f32), (w, h): (f32, f32)) -> bool {
+    #[cfg(test)]
+    BOXED.with(|n| n.set(n.get() + 1));
+    let (w, h) = (w / 2.0, h / 2.0);
+    let mut inside = false;
+    for ring in rings {
+        for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let ((ax, ay), (bx, by)) = ((a.0 - x, a.1 - y), (b.0 - x, b.1 - y));
+            // Apart from the box across, down or square to the edge: else the edge is in it.
+            let apart = ax.max(bx) <= -w
+                || ax.min(bx) >= w
+                || ay.max(by) <= -h
+                || ay.min(by) >= h
+                || (ax * by - ay * bx).abs() >= w * (by - ay).abs() + h * (bx - ax).abs();
+            if !apart {
+                return false;
+            }
+            if (ay > 0.0) != (by > 0.0) && ax - ay * (bx - ax) / (by - ay) > 0.0 {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
 /// The rings of `g`'s label part as [`pole`] searches them, in the points of the view the frame is
 /// `shown` in (none: the frame's own), cut to the frame and that view with `clip`.
 pub(super) fn shown_rings(
@@ -501,6 +530,8 @@ thread_local! {
     pub(super) static THINNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The containment tests [`holds`] built on this thread.
     pub(super) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The boxes [`box_inside`] tested on this thread.
+    pub(super) static BOXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// [`glyphs`]' characters `advances` wide and `height` tall, as [`Line::curved`] takes them.

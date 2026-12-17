@@ -1168,7 +1168,11 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   counted in characters ("Bosnia and" over "Herzegovina"): for a point, its own place, then, with
   **Try other places round the point**, the others; for a polygon, its place, then, with **Try other
   places inside and around the polygon**, those, further inside only where both lines are inside it,
-  whether or not one line would be. Its lines align as the class's **Line alignment** says. Only
+  whether or not one line would be. Before that, a polygon's label goes where all of it is inside its
+  polygon, holes kept out: at the first of its places free where it is on one line, or else at the
+  first where it is on two, also with no other label in its way. So a long name goes on two lines
+  inside a small municipality rather than on one past its boundary, and a name that is whole inside
+  neither way is placed as any other. Its lines align as the class's **Line alignment** says. Only
   where those fail too does a callout move it, on one line, and View Unplaced shows it on one line.
   Text of one word, or already on several lines (wrapping, or a line break in the value), isn't
   stacked, nor a label moved by hand or of a class showing all labels, nor one set square to a line

@@ -3529,7 +3529,8 @@ pub struct LabelClass {
     #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
     pub other_positions: bool,
     /// A point's label that fits nowhere on one line tries the same places on two ([`stacked`],
-    /// #3779). Off by default: placed so, it may take the place another label has today.
+    /// #3779). A polygon's goes first where it is whole inside the polygon, on one line or else on
+    /// two (#4855). Off by default: placed so, it may take the place another label has today.
     #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
     pub stack: bool,
     /// A point's or a polygon's label that fits nowhere at its size tries smaller ones down to this
