@@ -241,7 +241,18 @@ rustgis-cli ask --login                             # sign in with ChatGPT to us
 rustgis-cli ask --sample --provider chatgpt "Zoom to Tokyo"
 ```
 
-The provider is `--provider` (`anthropic`, `openai`, `chatgpt`, `gemini`, `openrouter`, `ollama`, `custom`, `requesty`, `trustedrouter`, `opper`, `mistral`, `ollama-cloud`),
+Choose [Amazon Bedrock](user-guide/assistant.md#amazon-bedrock) explicitly.
+Set `AWS_BEARER_TOKEN_BEDROCK` for a Bedrock key. Without a key, set
+`RUSTGIS_BEDROCK_USE_AWS_CREDENTIALS=1` for environment or static profile
+credentials, or `cli` for an AWS CLI profile such as SSO. Set `AWS_PROFILE`
+to select a profile. These examples send billable requests in `us-east-1`.
+
+```sh
+AWS_REGION=us-east-1 rustgis-cli ask --sample --provider bedrock --model us.amazon.nova-lite-v1:0 "List the layers"
+AWS_REGION=us-east-1 rustgis-cli ask --sample --provider bedrock-mantle --model openai.gpt-oss-20b "List the layers"
+```
+
+The provider is `--provider` (`anthropic`, `openai`, `chatgpt`, `gemini`, `openrouter`, `ollama`, `custom`, `requesty`, `trustedrouter`, `opper`, `mistral`, `ollama-cloud`, `bedrock`, `bedrock-mantle`),
 else `RUSTGIS_ASSISTANT_PROVIDER`, else the first with a key in the environment (not Ollama Cloud,
 which `OLLAMA_API_KEY` alone never selects), else the app's
 saved provider when `--use-saved-secrets` is set, else Ollama. ChatGPT sign-in is used only when

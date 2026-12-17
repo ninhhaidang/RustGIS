@@ -248,6 +248,8 @@ Click the model name or the gear to open the settings. The assistant works with:
 | Opper | A Swedish gateway to hundreds of models, built for keeping data in the EU. It doesn't store request content by default, but a model name without a route prefix may run outside the EU. | `claude-sonnet-5-5` | [platform.opper.ai](https://platform.opper.ai), or `OPPER_API_KEY` |
 | Mistral | Mistral AI's own API, from France. Paid API requests aren't used for training by default; on a free account, turn training off under Privacy in the admin panel. Labs and Preview models may train regardless of that setting. | `mistral-small-2603` | [console.mistral.ai](https://console.mistral.ai/api-keys), or `MISTRAL_API_KEY`; for [EU inference](https://docs.mistral.ai/inference/regional-inference), set **Address** to `https://api.eu.mistral.ai/v1` (supported models only; 10% surcharge) |
 | Ollama Cloud | Open models that Ollama runs in its cloud, mainly in the United States and at times in Europe. Ollama says it doesn't store or log prompts and responses and doesn't train on them; it keeps usage metadata. | `gpt-oss:120b` | [ollama.com](https://ollama.com/settings/keys), or `OLLAMA_API_KEY`; model names are the cloud catalog's, without `-cloud` |
+| Amazon Bedrock Runtime | Amazon Web Services (US) runs the models. Prompts and replies aren't used to train them. AWS may retain them for abuse checks depending on model and account settings. | `us.amazon.nova-lite-v1:0` | [AWS console](https://console.aws.amazon.com/bedrock/home#/api-keys), `AWS_BEARER_TOKEN_BEDROCK` or [AWS credentials](#amazon-bedrock) |
+| Amazon Bedrock Mantle | Amazon Web Services (US) runs the models. Prompts and replies aren't used to train them. AWS may retain them for abuse checks depending on model and account settings. | `openai.gpt-oss-20b` | [AWS console](https://console.aws.amazon.com/bedrock/home#/api-keys), `AWS_BEARER_TOKEN_BEDROCK` or [AWS credentials](#amazon-bedrock) |
 
 Last checked: November 2026. These descriptions apply to the presets' default addresses.
 If **Address** is changed, the chosen service's policy applies. These summaries aren't guarantees
@@ -270,6 +272,49 @@ only when you choose that provider. Saved settings win over the environment. The
 field changes the endpoint for providers other than ChatGPT; use the OpenAI-compatible API
 path (usually `/v1`) for local servers. Models that call tools well give the best results;
 small local models may stop early or skip steps.
+
+### Amazon Bedrock
+
+Select **Amazon Bedrock Runtime** for Converse or **Amazon Bedrock Mantle** for
+OpenAI Chat Completions. These presets are available on desktop, mobile and
+the command line. A Bedrock key alone never selects either provider.
+
+Enter the model ID as AWS gives it. Runtime also accepts an inference profile ID
+or ARN. Refresh lists foundation models with text output on Runtime and models
+on Mantle. A listing doesn't guarantee access or support for tools and pictures.
+For example, Mantle's `openai.gpt-oss-20b` takes text only. For pictures, try
+`openai.gpt-5.4` on Mantle or `us.amazon.nova-lite-v1:0` on Runtime.
+
+Set the region with `AWS_REGION` or `AWS_DEFAULT_REGION` before starting RustGIS.
+The default is `us-east-1`. **Address** overrides the region. Use the corresponding
+regional AWS address for each service.
+
+| Provider | Default address | Environment override |
+| --- | --- | --- |
+| Runtime | `https://bedrock-runtime.us-east-1.amazonaws.com` | `RUSTGIS_BEDROCK_URL` |
+| Mantle | `https://bedrock-mantle.us-east-1.api.aws/v1` | `RUSTGIS_BEDROCK_MANTLE_URL` |
+
+Mantle uses `/openai/v1` for hosted GPT-5 and GPT-6 models. Replies stream by
+default. Set `RUSTGIS_BEDROCK_STREAM=0` for a single reply.
+
+A Bedrock API key in settings or `AWS_BEARER_TOKEN_BEDROCK` takes precedence.
+To use an AWS identity, leave the key empty and unset that variable. Select the
+profile with `AWS_PROFILE` (default `default`) and choose one of these modes.
+
+- `RUSTGIS_BEDROCK_USE_AWS_CREDENTIALS=1` signs with `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` first. Include `AWS_SESSION_TOKEN` for temporary
+  credentials. Without environment keys, RustGIS reads static keys from
+  `~/.aws/credentials` and `~/.aws/config`. The profile's endpoint is ignored.
+- `RUSTGIS_BEDROCK_USE_AWS_CREDENTIALS=cli` runs
+  `aws configure export-credentials --format process` for the selected profile
+  on each request. Install AWS CLI v2 and sign in first for SSO or configure
+  a role profile for AssumeRole. Use this mode only with a trusted CLI and profile.
+
+Requests can incur charges and send layer names, rows, tool results and
+pictures to AWS. Inference profiles can route across regions. Review
+[data protection](https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html)
+and [retention settings](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html)
+for each service and region.
 
 ### Steps
 

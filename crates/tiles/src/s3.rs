@@ -477,7 +477,7 @@ pub fn public_url(url: &str, region: Option<&str>) -> Result<String, String> {
 
 /// Whether `r` has the form of an AWS region code (a two- to four-letter area such as `eusc`, lowercase words, and a
 /// 1-2 digit number, such as `us-east-1`, `ap-southeast-2`, or `us-gov-west-1`).
-fn valid_aws_region(r: &str) -> bool {
+pub fn valid_aws_region(r: &str) -> bool {
     let parts: Vec<&str> = r.split('-').collect();
     let Some((number, words)) = parts.split_last() else { return false };
     let word = |w: &&str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase());
@@ -759,7 +759,7 @@ pub fn prepare(url: &str) -> Result<Prepared, String> {
     };
     // Sent in the form it is signed in: the path's parts encoded as S3 encodes them.
     let url = canonical_url(&url)?;
-    let headers = sign_get(&url, &region, cr, &amz_date(now_secs()))?;
+    let headers = sign_get(&url, &region, cr, &signing_date())?;
     Ok(Prepared { url, headers, signed: true, anonymous: false })
 }
 
@@ -973,6 +973,11 @@ pub struct Request<'a> {
     pub payload_hash: &'a str,
 }
 
+/// Signature Version 4 hashes the exact bytes sent, including an empty GET body.
+pub fn payload_hash(body: &[u8]) -> String {
+    hex(&Sha256::digest(body))
+}
+
 /// The Authorization header of a request (Signature Version 4).
 pub fn authorization(r: &Request<'_>, region: &str, service: &str, date: &str, cr: &Credentials) -> String {
     let day = date.get(..8).unwrap_or(date);
@@ -984,7 +989,7 @@ pub fn authorization(r: &Request<'_>, region: &str, service: &str, date: &str, c
     let canonical_headers: String = headers.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
     let canonical = format!("{}\n{}\n{}\n{canonical_headers}\n{signed}\n{}", r.method, r.path, canonical_query(r.query), r.payload_hash);
     let scope = format!("{day}/{region}/{service}/aws4_request");
-    let to_sign = format!("AWS4-HMAC-SHA256\n{date}\n{scope}\n{}", hex(&Sha256::digest(canonical.as_bytes())));
+    let to_sign = format!("AWS4-HMAC-SHA256\n{date}\n{scope}\n{}", payload_hash(canonical.as_bytes()));
     let key = [day, region, service, "aws4_request"]
         .iter()
         .fold(format!("AWS4{}", cr.secret_access_key).into_bytes(), |k, part| hmac(&k, part.as_bytes()).to_vec());
@@ -1038,6 +1043,11 @@ fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
 
 fn now_secs() -> i64 {
     web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// The current timestamp for a Signature Version 4 request.
+pub fn signing_date() -> String {
+    amz_date(now_secs())
 }
 
 /// `YYYYMMDDTHHMMSSZ` of a Unix time.
@@ -1165,6 +1175,21 @@ pub struct Profile {
     pub credentials: Option<Credentials>,
     pub region: Option<String>,
     pub endpoint: Option<String>,
+}
+
+/// Reads the local AWS files for an explicitly requested profile (S3 or Bedrock).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_profile(name: &str) -> Profile {
+    let home = ["HOME", "USERPROFILE"].into_iter().filter_map(std::env::var_os).find(|h| !h.is_empty()).map(std::path::PathBuf::from);
+    let read = |var: &str, file: &str| {
+        std::env::var_os(var)
+            .map(std::path::PathBuf::from)
+            .or_else(|| home.as_ref().map(|h| h.join(".aws").join(file)))
+            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() < 1 << 20))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default()
+    };
+    profile(&read("AWS_SHARED_CREDENTIALS_FILE", "credentials"), &read("AWS_CONFIG_FILE", "config"), name)
 }
 
 /// Reads a profile from the shared credentials and config files' text: `[name]` in the

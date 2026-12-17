@@ -45,18 +45,7 @@ fn credentials(p: &Value) -> Result<(Option<Credentials>, Option<String>, Option
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Some(name) = text("profile") {
-            let home = super::given_paths::home_folder();
-            let file = |var: &str, default: &str| {
-                std::env::var_os(var).map(std::path::PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".aws").join(default)))
-            };
-            // Small text files; anything else is ignored.
-            let read = |path: Option<std::path::PathBuf>| {
-                path.filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() < 1 << 20))
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .unwrap_or_default()
-            };
-            let pr =
-                s3::profile(&read(file("AWS_SHARED_CREDENTIALS_FILE", "credentials")), &read(file("AWS_CONFIG_FILE", "config")), &name);
+            let pr = s3::load_profile(&name);
             return match pr.credentials {
                 Some(c) => Ok((Some(c), pr.region, pr.endpoint, "profile")),
                 None => Err(format!("the AWS profile '{name}' has no access key (in ~/.aws/credentials or ~/.aws/config)")),

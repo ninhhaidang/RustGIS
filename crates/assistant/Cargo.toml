@@ -22,6 +22,8 @@ image = { workspace = true, features = ["jpeg", "webp"] }
 # Calling the model on the desktop and the command line. The browser calls it with its own fetch
 # (the web app's `Services::http`).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Prelude and message checksums in a Bedrock ConverseStream response.
+crc32fast = "1"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 # Random bytes for the sign-in's PKCE verifier and state.
 getrandom = "0.4"

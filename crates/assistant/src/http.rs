@@ -28,9 +28,21 @@ fn send_with(req: &HttpRequest, timeout: std::time::Duration, mut on_chunk: Opti
             diagnostics::message_with_address(url, "only HTTPS addresses, or plain HTTP on this computer or network, are allowed").into()
         );
     }
+    let deadline = web_time::Instant::now() + timeout;
+    let signed = crate::bedrock::sign::headers(req, deadline)?;
+    let request_headers = signed.as_ref().unwrap_or(&req.headers);
+    let http_timeout = if signed.is_some() {
+        let remaining = deadline.saturating_duration_since(web_time::Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::transport(TransportFailure::Timeout, "timed out waiting for AWS credentials"));
+        }
+        remaining
+    } else {
+        timeout
+    };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         // Models can think for minutes on a hard request.
-        .timeout_global(Some(timeout))
+        .timeout_global(Some(http_timeout))
         .http_status_as_error(false)
         // An API key is never sent on to another address.
         .max_redirects(0)
@@ -41,14 +53,14 @@ fn send_with(req: &HttpRequest, timeout: std::time::Duration, mut on_chunk: Opti
     let result = match (req.method, &req.body) {
         ("POST", body) => {
             let mut b = agent.post(url).header("User-Agent", ua);
-            for (k, v) in &req.headers {
+            for (k, v) in request_headers {
                 b = b.header(k.as_str(), v.as_str());
             }
             b.send(body.as_deref().unwrap_or(""))
         }
         _ => {
             let mut b = agent.get(url).header("User-Agent", ua);
-            for (k, v) in &req.headers {
+            for (k, v) in request_headers {
                 b = b.header(k.as_str(), v.as_str());
             }
             b.call()
@@ -62,18 +74,31 @@ fn send_with(req: &HttpRequest, timeout: std::time::Duration, mut on_chunk: Opti
         .collect();
     let limit = reply_limit(req);
     let mut reader = resp.body_mut().with_config().limit(limit as u64).reader();
+    let converse = (200..300).contains(&status) && crate::bedrock::is_converse(req);
+    if converse && url.ends_with("/converse-stream") {
+        let body = crate::bedrock::reply::stream(reader, |chunk| {
+            if let Some(f) = on_chunk.as_mut() {
+                f(chunk);
+            }
+        })?;
+        return Ok(HttpResponse { status, body, headers });
+    }
     let mut body = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
         let n = std::io::Read::read(&mut reader, &mut chunk)
             .map_err(|e| Error::transport(TransportFailure::Interrupted, format!("reading the reply: {e}")))?;
         let Some(piece) = chunk.get(..n).filter(|p| !p.is_empty()) else { break };
-        if (200..300).contains(&status)
+        if !converse
+            && (200..300).contains(&status)
             && let Some(f) = on_chunk.as_mut()
         {
             f(piece);
         }
         body.extend_from_slice(piece);
+    }
+    if converse {
+        body = crate::bedrock::reply::completion(&body)?;
     }
     Ok(HttpResponse { status, body, headers })
 }

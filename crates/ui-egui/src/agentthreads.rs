@@ -723,6 +723,7 @@ fn builtin_brand(provider: &str) -> &'static str {
         "openai" | "chatgpt" => "ChatGPT",
         "gemini" => "Gemini",
         "mistral" => "Mistral",
+        "bedrock" | "bedrock-mantle" => "Amazon Bedrock",
         "ollama" | "ollama-cloud" => "Ollama",
         other => rustgis_assistant::provider::preset(other).map_or("", |p| p.label),
     }
@@ -734,6 +735,8 @@ fn builtin_route(provider: &str, base_url: &str) -> &'static str {
     let here = ["://localhost", "://127.", "://[::1]"].iter().any(|h| base_url.contains(h));
     match provider {
         "chatgpt" => "Your ChatGPT account",
+        "bedrock" => "Bedrock Runtime",
+        "bedrock-mantle" => "Bedrock Mantle",
         "ollama-cloud" => "Your Ollama account",
         "ollama" | "custom" if here => "This computer",
         "ollama" | "custom" => "Your server",

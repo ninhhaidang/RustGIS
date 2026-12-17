@@ -18,6 +18,7 @@ pub mod agent;
 pub mod attach;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod audit;
+mod bedrock;
 pub mod chatgpt;
 pub mod compact;
 pub mod docs;

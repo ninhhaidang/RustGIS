@@ -953,6 +953,10 @@ pub(crate) fn list_models(app: &mut RustGisApp, cfg: &Config, ctx: &egui::Contex
         return;
     }
     app.assistant.catalog_pending = false;
+    if let Some(why) = cfg.models_missing() {
+        app.assistant.models_error = Some(why.into());
+        return;
+    }
     let req = provider::models_request(cfg);
     app.assistant.models_slot = Some(dispatch(app, req, cfg.login().then(|| cfg.binding()), None, ctx));
 }
