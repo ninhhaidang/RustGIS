@@ -173,26 +173,9 @@ pub fn commands() -> Vec<C> {
             Ok(json!({"keyframes": m.animation.len()}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r#"{"index"?: number (the last one when omitted), "all"?: bool}"#),
-        C::new("animation.export", "Export Animation", "View › Animation", |s, p| {
-            let written = s.notice_mark();
-            // As the Export Animation button says: its frames are drawn on the one thread the
-            // browser has.
-            if s.downloads_files() {
-                return Err("exporting animations needs the desktop app".into());
-            }
-            let path = ps(p, "path").ok_or("path is required (a .zip of PNG frames)")?.to_string();
-            if !path.to_ascii_lowercase().ends_with(".zip") {
-                return Err("path must end in .zip (PNG frames); video and GIF aren't written by animation.export".into());
-            }
-            let (bytes, middle) = animation_zip(s, p)?;
-            rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
-            // Said of a file written.
-            if let Some(note) = middle {
-                s.say(note);
-            }
-            s.retain_written_notices(written);
-            Ok(json!({"path": path, "bytes": bytes.len()}))
-        }).inputs(map_render_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("animation.export", "Export Animation", "View › Animation", |s, p| super::exports::write_here(s, p, "animation.export"))
+        .inputs(map_render_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        .export("Export Animation", animation_work)
         .view()
         .params(r#"{"path": "*.zip", "fps"?: 1..30, "width"?: px (64 to 1920, 640 by default), "height"?: px (64 to 1080, 400 by default)} (a value outside its range is refused; the map view at its current size, at each keyframe's centre, scale, bearing and pitch, is fitted into each frame, as share.exportMap does)"#),
         // Profiles.
@@ -681,9 +664,20 @@ fn selected_lines(s: &Session, p: &Value, all: bool) -> Result<(Vec<Vec<Coord>>,
     }
 }
 
-/// Every keyframe-to-keyframe move rendered as PNG frames in a zip.
-fn animation_zip(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Option<rustgis_data::loss::Note>), String> {
-    let keys = s.map().animation.clone();
+/// Draws every keyframe-to-keyframe move as PNG frames in a zip. The frames are drawn from a copy
+/// of the map, as an orbit's are ([`super::view::orbit_work`]), so the view never moves: the app
+/// draws them on a thread of its own, with a frame a step of progress and Cancel between frames
+/// (#4600), and a script where it is called ([`super::exports::write_here`]).
+fn animation_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
+    // As the Export Animation button says: its frames are drawn on the one thread the browser has.
+    if s.downloads_files() {
+        return Err("exporting animations needs the desktop app".into());
+    }
+    let path = ps(p, "path").ok_or("path is required (a .zip of PNG frames)")?.to_string();
+    if !path.to_ascii_lowercase().ends_with(".zip") {
+        return Err("path must end in .zip (PNG frames); video and GIF aren't written by animation.export".into());
+    }
+    let keys = &s.map().animation;
     if keys.len() < 2 {
         return Err("add at least two keyframes".into());
     }
@@ -697,93 +691,99 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Option<rustgis_
     if count > 3000 || count as f64 * w * h > 1.5e9 {
         return Err(format!("the animation would have {count} frames at {w:.0} × {h:.0}; lower the fps, the durations or the size"));
     }
-    let saved = s.map().camera;
-    // Each frame is the map view at its current size, at the keyframe's centre, scale, bearing
-    // and pitch, fitted
-    // into the frame (as an exported map is: `share::map_png_unsaid`), not the middle of the view
-    // at the keyframe's scale (#4225).
-    let mut frames = Vec::new();
-    let mut n = 0;
+    let (mut map, view_size) = (s.map().detached(), s.view_size);
+    // What the layers read in place had still to say stays with the session; what the frames' reads
+    // note goes back to it as the export lands.
+    map.layers.iter_mut().filter_map(|l| l.source.as_mut()).for_each(rustgis_map::source::SourceLayer::leave_unsaid);
+    let cameras = animation_cameras(&mut map, fps)?;
     // The least of the view's width and height a frame holds ([`super::share::view_held`]), said
     // once.
-    let view_size = s.view_size;
-    let (mut least_wide, mut least_high) = (1.0f64, 1.0f64);
-    // A centre the map's projection can't place ends the export (#4600): drawn at the last centre
-    // placed, the frame would be off the keyframes' path. `between` names the keyframes.
-    let unplaced = |c: Coord, between: String| {
-        format!(
-            "the map's projection can't place the centre of a frame {between} ({:.4}, {:.4}): set the keyframes where the projection holds the path between them, or show the map in a world projection",
-            c.x, c.y
-        )
-    };
-    let mut render = |s: &mut Session, mc: Coord, scale: f64, (bearing, pitch): (f64, f64)| -> Result<(), String> {
-        let m = s.map_mut();
-        m.camera.center = mc;
-        m.set_scale(scale);
-        m.camera.set_bearing(bearing);
-        m.camera.set_pitch(pitch);
-        let (wide, high) = super::share::view_held(m.camera, view_size, Some(w), Some(h));
-        least_wide = least_wide.min(wide);
-        least_high = least_high.min(high);
-        let png = super::share::map_png_unsaid(s, Some(w), Some(h), Some(96.0))?;
-        n += 1;
-        frames.push((format!("frame_{n:04}.png"), png));
-        Ok(())
-    };
-    // What the frames say of their cast shadows and credits is said once, about the animation.
-    let result = super::share::saying_shadows(s, "The animation", |s| {
-        let mut result = Ok(());
-        'frames: for (k, pair) in keys.windows(2).enumerate() {
-            let [a, b2] = pair else { continue };
-            let steps = (b2.seconds * fps).round().max(1.0) as usize;
-            for i in 0..steps {
-                let t = i as f64 / steps as f64;
-                // Smooth in and out; scale changes geometrically.
-                let e = t * t * (3.0 - 2.0 * t);
-                let c = Coord::new(a.center.x + (b2.center.x - a.center.x) * e, a.center.y + (b2.center.y - a.center.y) * e);
-                let sc = rustgis_map::camera::scale_between(a.scale, b2.scale, e);
-                // Bearing and pitch eased as the centre is; a keyframe saved without them keeps
-                // the camera's (#4497).
-                let turn = Keyframe::turn_between(a, b2, e, (saved.bearing, saved.pitch));
-                let Some(mc) = s.map().to_map(c) else {
-                    // Counted from 1, with the indexes `animation.remove` takes, from 0.
-                    let between = if i == 0 {
-                        format!("at keyframe {} of {} (animation.remove's index {k})", k + 1, keys.len())
-                    } else {
-                        format!(
-                            "between keyframes {} and {} of {} (animation.remove's indexes {k} and {})",
-                            k + 1,
-                            k + 2,
-                            keys.len(),
-                            k + 1
-                        )
-                    };
-                    result = Err(unplaced(c, between));
-                    break 'frames;
-                };
-                if let Err(e) = render(s, mc, sc, turn) {
-                    result = Err(e);
-                    break 'frames;
-                }
-            }
-        }
-        if result.is_ok()
-            && let Some(last) = keys.last()
-        {
-            result = match s.map().to_map(last.center) {
-                Some(mc) => render(s, mc, last.scale, Keyframe::turn_between(last, last, 1.0, (saved.bearing, saved.pitch))),
-                None => {
-                    Err(unplaced(last.center, format!("at keyframe {0} of {0} (animation.remove's index {1})", keys.len(), keys.len() - 1)))
-                }
-            };
-        }
-        result
+    let least = cameras.iter().fold((1.0f64, 1.0f64), |(wide, high), camera| {
+        let held = super::share::view_held(*camera, view_size, Some(w), Some(h));
+        (wide.min(held.0), high.min(held.1))
     });
-    s.map_mut().camera = saved;
-    result?;
     let into = format!("{w:.0} × {h:.0} frames at every keyframe");
-    let middle = super::share::middle_only("The animation", &into, "some frames show", (least_wide, least_high), true);
-    Ok((rustgis_data::zip::write(&frames)?, middle))
+    let middle = super::share::middle_only("The animation", &into, "some frames show", least, true);
+    Ok(Box::new(move || {
+        let mut shadows = Vec::new();
+        let written = (|| {
+            let mut frames = cameras.iter();
+            let (made, said) = rustgis_render::shadows_said(|| {
+                super::time::animate(cameras.len(), None, |_| {
+                    map.camera = *frames.next().ok_or("the animation has no more frames")?;
+                    // The map view at its current size fitted into the frame, as an exported map is,
+                    // not the middle of the view at the keyframe's scale (#4225).
+                    super::share::png_of(&mut map, view_size, Some(w), Some(h), Some(96.0), &rustgis_data::capped::Limit::none())
+                })
+            });
+            let bytes = made?;
+            // What the frames said of their cast shadows and credits, once for the export.
+            shadows = super::share::shadow_warnings("The animation", said);
+            shadows.extend(middle);
+            rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
+            Ok(json!({"path": path, "bytes": bytes.len()}))
+        })();
+        let mut wrote = super::exports::drawn_with_notes(std::slice::from_ref(&map), Vec::new(), shadows, written, path)?;
+        map.layers.retain(|l| l.source.is_some());
+        if let Some(then) = wrote.then.take() {
+            wrote.then = Some(Box::new(move |s: &mut Session, answer: &mut Value| {
+                s.take_noted(map.layers.iter_mut());
+                then(s, answer)
+            }));
+        }
+        Ok(wrote)
+    }))
+}
+
+/// The camera of each frame of `map`'s animation at `fps`, at the keyframes' centre, scale, bearing
+/// and pitch and between them, found on `map`, a copy to draw. A centre the map's projection can't
+/// place is refused, naming the keyframes (#4600): drawn at the last centre placed, the frame would
+/// be off their path.
+fn animation_cameras(map: &mut rustgis_map::Map, fps: f64) -> Result<Vec<rustgis_map::camera::Camera>, String> {
+    let keys = map.animation.clone();
+    let saved = map.camera;
+    let mut cameras = Vec::new();
+    let mut place = |c: Coord, scale: f64, (bearing, pitch): (f64, f64), at: &dyn Fn() -> String| {
+        map.camera.center = map.to_map(c).ok_or_else(|| {
+            format!(
+                "the map's projection can't place the centre of a frame {} ({:.4}, {:.4}): set the keyframes where the projection holds the path between them, or show the map in a world projection",
+                at(), c.x, c.y
+            )
+        })?;
+        map.set_scale(scale);
+        map.camera.set_bearing(bearing);
+        map.camera.set_pitch(pitch);
+        cameras.push(map.camera);
+        Ok::<_, String>(())
+    };
+    // A keyframe counted from 1, with the index `animation.remove` takes, from 0.
+    let at_keyframe = |k: usize| format!("at keyframe {} of {} (animation.remove's index {k})", k + 1, keys.len());
+    for (k, pair) in keys.windows(2).enumerate() {
+        let [a, b2] = pair else { continue };
+        let steps = (b2.seconds * fps).round().max(1.0) as usize;
+        for i in 0..steps {
+            let t = i as f64 / steps as f64;
+            // Smooth in and out; scale changes geometrically.
+            let e = t * t * (3.0 - 2.0 * t);
+            let c = Coord::new(a.center.x + (b2.center.x - a.center.x) * e, a.center.y + (b2.center.y - a.center.y) * e);
+            let sc = rustgis_map::camera::scale_between(a.scale, b2.scale, e);
+            // Bearing and pitch eased as the centre is; a keyframe saved without them keeps the
+            // camera's (#4497).
+            let turn = Keyframe::turn_between(a, b2, e, (saved.bearing, saved.pitch));
+            place(c, sc, turn, &|| {
+                if i == 0 {
+                    return at_keyframe(k);
+                }
+                let (from, to, of) = (k + 1, k + 2, keys.len());
+                format!("between keyframes {from} and {to} of {of} (animation.remove's indexes {k} and {from})")
+            })?;
+        }
+    }
+    if let Some(last) = keys.last() {
+        let turn = Keyframe::turn_between(last, last, 1.0, (saved.bearing, saved.pitch));
+        place(last.center, last.scale, turn, &|| at_keyframe(keys.len() - 1))?;
+    }
+    Ok(cameras)
 }
 
 /// The project's size and the session's state (Diagnostic Monitor). Read-only, so the monitor can

@@ -227,6 +227,7 @@ const REFUSED: &[(&str, &str, &str)] = &[
     ("offline.package", "site.rgisfield", "use Package for the Field on the ribbon"),
     ("map.exportOrbit", "spin.gif", "the web app can't export an orbit; open the project in the desktop app"),
     ("map.exportBlock", "block.glb", "the web app can't export a block; open the project in the desktop app"),
+    ("animation.export", "a.zip", "exporting animations needs the desktop app"),
     ("source.publish", "unused", "publish from the desktop app"),
     ("stac.download", "unused", "download STAC assets in the desktop app"),
     ("share.analyzeGeoLens", "unused", "publishing to GeoLens runs in the desktop app"),

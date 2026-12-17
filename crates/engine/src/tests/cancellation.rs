@@ -177,6 +177,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("share.exportMap", json!({"path": out("map.png"), "width": 64, "height": 48})),
         ("map.exportOrbit", json!({"path": out("orbit.zip"), "frames": 3, "width": 64, "height": 64, "dpi": 48})),
         ("map.exportBlock", json!({"path": out("block.glb"), "texture": 256})),
+        ("animation.export", json!({"path": out("animation.zip"), "fps": 2, "width": 64, "height": 64})),
         ("layout.export", json!({"path": out("layout.pdf"), "dpi": 36})),
         ("report.export", json!({"path": out("report.pdf"), "dpi": 36})),
         ("source.publish", json!({"layer": "towns"})),
@@ -216,6 +217,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // don't draw it.
     let mut bands = session(&s);
     bands.run("layer.addDataBytes", &json!({"fileName": "bands.tif", "data": tiny_bands()})).unwrap();
+    // Two keyframes a second apart, three frames at 2 a second, on a copy as the others need none.
+    let mut animated = session(&s);
+    animated.run("animation.add", &Value::Null).unwrap();
+    animated.run("animation.add", &json!({"seconds": 1})).unwrap();
     for (command, p) in &exports {
         // A block's model needs a block on the DEM, which the other exports don't draw.
         let block = *command == "map.exportBlock";
@@ -226,6 +231,8 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             &field
         } else if p["band"] == "all" {
             &bands
+        } else if *command == "animation.export" {
+            &animated
         } else {
             &s
         };

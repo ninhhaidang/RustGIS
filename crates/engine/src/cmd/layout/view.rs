@@ -72,8 +72,26 @@ impl Session {
         if copy.made != (self.opened, self.revision) {
             return;
         }
+        self.take_noted(copy.maps.iter_mut().flat_map(|m| &mut m.layers));
+        for layer in copy.maps.iter().flat_map(|m| &m.layers) {
+            let instance = layer.instance_id();
+            let live = self.project.maps.iter_mut().flat_map(|m| &mut m.layers).find(|l| l.instance_id() == instance);
+            if let Some(live) = live {
+                live.adopt_cache(layer);
+            }
+        }
+        // Then what the copy's reads noted, now the layers hold it.
+        self.notice_landed_pixels();
+        // And the places its drawing couldn't give.
+        self.say_unplaced();
+    }
+
+    /// Takes what the reads of `layers`, drawn on a copy of their map, noted in their sources to the
+    /// live layers, for [`Session::notice_landed_pixels`] to say, and says their ambiguous areas. A
+    /// layer removed or opened anew since the copy was made keeps its own.
+    pub(crate) fn take_noted<'a>(&mut self, layers: impl Iterator<Item = &'a mut rustgis_map::Layer>) {
         let mut shown = Vec::new();
-        for layer in copy.maps.iter_mut().flat_map(|m| &mut m.layers) {
+        for layer in layers {
             let instance = layer.instance_id();
             let areas = layer.source.is_some() && crate::cmd::design::has_area_display(layer);
             let live = self.project.maps.iter_mut().flat_map(|m| &mut m.layers).find(|l| l.instance_id() == instance);
@@ -84,15 +102,10 @@ impl Session {
             {
                 shown.push(&*layer);
             }
-            live.adopt_cache(layer);
         }
         if let Some(message) = crate::cmd::design::display_area_messages(shown.into_iter()) {
             self.notify(message, false);
         }
-        // Then what the copy's reads noted, now the layers hold it.
-        self.notice_landed_pixels();
-        // And the places its drawing couldn't give.
-        self.say_unplaced();
     }
 }
 

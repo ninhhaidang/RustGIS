@@ -39980,7 +39980,10 @@ fn exports_run_on_another_thread() {
     let at = |name: &str| dir.join(name).display().to_string();
     s.run("layer.addDataText", &json!({"fileName": "ranks.csv", "text": "name,score\na,1\nb,3\nc,3\n"})).unwrap();
     s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "map"})).unwrap();
+    s.run("animation.add", &Value::Null).unwrap();
+    s.run("animation.add", &json!({"seconds": 1})).unwrap();
     for (command, file, p) in [
+        ("animation.export", "animation.zip", json!({"fps": 2, "width": 64, "height": 64})),
         ("data.convert", "converted.geojson", json!({"layer": "Cities", "format": "geojson"})),
         ("data.convert", "converted.wkt.csv", json!({"layer": "Cities", "format": "wkt"})),
         ("share.exportMap", "map.png", json!({"width": 64, "height": 48})),
@@ -47053,7 +47056,12 @@ fn an_animation_says_when_its_frames_cant_fit_the_view() {
     let said = |s: &mut Session, w: u32, h: u32| {
         let mark = s.notice_mark();
         s.run("animation.export", &json!({"path": dir.join(format!("a-{w}.zip")), "fps": 1, "width": w, "height": h})).unwrap();
-        let said = s.notices_since(mark).iter().filter(|n| n.text.contains("zoom")).map(|n| (n.text.clone(), n.loss())).collect::<Vec<_>>();
+        let said = s
+            .notices_since(mark)
+            .iter()
+            .filter(|n| n.text.contains("can't zoom out"))
+            .map(|n| (n.text.clone(), n.loss()))
+            .collect::<Vec<_>>();
         // Each is the loss of the view's extent, which --strict, scripts and agents see.
         assert!(said.iter().all(|(_, code)| *code == Some(rustgis_data::loss::LossCode::DroppedViewExtent)), "{said:?}");
         said.into_iter().map(|(text, _)| text).collect::<Vec<_>>()

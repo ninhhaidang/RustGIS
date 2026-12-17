@@ -901,6 +901,10 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   follow. That scale stops at the map's farthest and closest zooms: a frame far smaller than a
   view already zoomed out near the farthest shows only the middle of the view, cut on one side
   or both, which the export says (`dropped.view-extent`), as Export Map, Export Orbit and the time animation do for theirs, and a frame larger than a view at the closest zoom shows more ground round it. A frame whose centre the map's projection can't place, such as one on the way to a keyframe outside a UTM zone, ends the export with an error naming the keyframes it falls between; nothing is written.
+  The frames are drawn from a copy of the map made as the export starts. In the desktop app **Export** draws them
+  in the background, so the window stays free: the status bar shows the export, how far it has come
+  and **Cancel**, which stops it between frames and writes nothing, so a file already at that path
+  stays as it was. From a script or the command line the command runs to its end before it answers.
   Between two keyframes the view turns the short way round (from 350° to 10° it turns 20°
   through north) and tilts as smoothly as it moves. A keyframe added before RustGIS kept bearing
   and pitch follows the view's own as it is when the animation plays or is exported. A project

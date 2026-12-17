@@ -1,7 +1,7 @@
-//! Export Features, Export Raster, Export Map and Export Layout on the desktop write their file
-//! on a thread of their own (#1291 step 3), so a large layer, raster or map doesn't hold the
-//! window: the status bar shows the export under way, how far it has come and Cancel, and
-//! [`land`] says what it wrote, as the command says when it runs here.
+//! Export Features, Export Raster, Export Map, Export Animation and Export Layout on the desktop
+//! write their file on a thread of their own (#1291 step 3), so a large layer, raster or map
+//! doesn't hold the window: the status bar shows the export under way, how far it has come and
+//! Cancel, and [`land`] says what it wrote, as the command says when it runs here.
 
 use std::sync::Arc;
 
@@ -428,6 +428,51 @@ mod tests {
         assert_eq!(rustgis_engine::data::zip::read(&std::fs::read(&path).unwrap()).unwrap().len(), 3);
         assert_eq!(app.session.map().camera, camera);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// View › Animation › Export draws its frames on a thread of its own (#4600): a second
+    /// export is refused before its file is picked, the view stays where it is, and a cancelled one
+    /// leaves the file there before as it was.
+    #[test]
+    fn export_animation_draws_on_a_thread() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        app.run("map.goToXY", json!({"lon": 10.0, "lat": 45.0, "scale": 20_000_000})).unwrap();
+        app.run("animation.add", Value::Null).unwrap();
+        app.run("map.goToXY", json!({"lon": 2.0, "lat": 48.0, "scale": 4_000_000})).unwrap();
+        app.run("animation.add", json!({"seconds": 0.2})).unwrap();
+        let camera = app.session.map().camera;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("animation.zip");
+        let pick = || crate::dialogs::PICKED.with(|c| *c.borrow_mut() = Some(path.display().to_string()));
+        let landed = |app: &mut RustGisApp| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            while land(app) {
+                assert!(std::time::Instant::now() < end, "Export Animation never landed");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: export workers publish completion to the frame's polled slot
+            }
+        };
+        pick();
+        assert_eq!(app.run("ui.exportAnimation", Value::Null).unwrap()["started"], "Export Animation");
+        pick();
+        assert!(app.run("ui.exportAnimation", Value::Null).unwrap_err().contains("still running"));
+        assert!(crate::dialogs::PICKED.with(|c| c.borrow_mut().take()).is_some(), "refused before the file is picked");
+        landed(&mut app);
+        let exported = format!("Exported {}", path.display());
+        assert!(app.session.notices.iter().any(|n| n.text == exported && !n.error), "{:?}", app.session.notices.last());
+        // Two frames for 0.2 s at 10 a second, then the last view.
+        let written = std::fs::read(&path).unwrap();
+        assert_eq!(rustgis_engine::data::zip::read(&written).unwrap().len(), 3);
+        assert_eq!(app.session.map().camera, camera);
+        // Close to 3,000 frames: Cancel comes long before the last.
+        app.run("animation.add", json!({"seconds": 299})).unwrap();
+        pick();
+        app.run("ui.exportAnimation", Value::Null).unwrap();
+        app.export_job.as_ref().unwrap().control.cancel();
+        landed(&mut app);
+        assert!(app.session.notices.last().is_some_and(|n| n.error && n.text.contains("cancelled")), "{:?}", app.session.notices.last());
+        assert!(std::fs::read(&path).unwrap() == written, "the file there before is as it was");
+        assert_eq!(app.session.map().camera, camera);
     }
 
     /// The ribbon's Export Map to a `.tif` writes a GeoTIFF on a thread like the PNG, at 192 DPI
