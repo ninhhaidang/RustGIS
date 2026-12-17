@@ -610,11 +610,19 @@ pub(crate) fn esri_crs(code: Option<u32>, wkt: Option<&str>, report: &mut ReadRe
             if let Some(note) = note {
                 report.messages.push(note.prefixed("coordinate system"));
             }
+            // A vertical system the WKT gives after its own isn't kept by the code either.
+            if let Some(note) = wkt.and_then(crate::raster::wkt::vertical_note) {
+                report.messages.push(note.prefixed("coordinate system"));
+            }
             by_code
         }
-        (None, Some(wkt)) => match over_code.unwrap_or_else(|| crate::raster::wkt::read_wkt(wkt)) {
-            Ok((c, note)) => {
-                if let Some(n) = note {
+        // Read in place of the code, the WKT's vertical system is said apart, as by `read_wkt_noted`.
+        (None, Some(wkt)) => match over_code
+            .map(|read| read.map(|(c, note)| (c, note.into_iter().chain(crate::raster::wkt::vertical_note(wkt)).collect::<Vec<_>>())))
+            .unwrap_or_else(|| crate::raster::wkt::read_wkt_noted(wkt))
+        {
+            Ok((c, notes)) => {
+                for n in notes {
                     report.messages.push(n.prefixed("coordinate system"));
                 }
                 match c.transformer() {

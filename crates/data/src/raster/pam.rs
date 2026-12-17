@@ -656,7 +656,8 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
     let mut systems = root.children().filter(|n| n.has_tag_name("SRS"));
     if let Some(srs) = systems.next() {
         let text = srs.text().unwrap_or_default();
-        let parsed = if text.contains('[') { super::wkt::read_wkt(text) } else { super::Crs::parse(text).map(|crs| (crs, None)) };
+        let parsed =
+            if text.contains('[') { super::wkt::read_wkt_noted(text) } else { super::Crs::parse(text).map(|crs| (crs, Vec::new())) };
         match parsed.and_then(|(crs, note)| crs.transformer().map(|_| (crs, note))) {
             Ok((crs, note)) => {
                 pam.crs = Some(crs);

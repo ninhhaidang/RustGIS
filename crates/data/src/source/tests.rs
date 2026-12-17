@@ -1463,6 +1463,30 @@ fn custom_srs_reads(path: &Path) -> Vec<(Option<Geometry>, Vec<String>)> {
         .collect()
 }
 
+/// A definition that gives a vertical system after its own (#4785) says it isn't kept, whether
+/// the definition or the EPSG code beside it places the layer; without one, nothing is said.
+#[test]
+fn a_gpkg_definition_with_heights_after_its_system_says_they_are_not_kept() {
+    let grid = r#"PROJCS["Hong_Kong_1980_Grid",GEOGCS["GCS_Hong_Kong_1980",DATUM["D_Hong_Kong_1980",SPHEROID["International_1924",6378388.0,297.0]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",836694.05],PARAMETER["False_Northing",819069.8],PARAMETER["Central_Meridian",114.1785555555556],PARAMETER["Scale_Factor",1.0],PARAMETER["Latitude_Of_Origin",22.31213333333334],UNIT["Meter",1.0]]"#;
+    let heights = format!(
+        r#"{grid},VERTCS["Hong_Kong_Principal_Datum",VDATUM["Hong_Kong_Principal_Datum"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#
+    );
+    let p = dir().join("vertcs_beside_a_code.gpkg");
+    for (organization, code) in [("EPSG", 2326), ("CUSTOM", 0)] {
+        for (definition, said) in [(heights.as_str(), 1), (grid, 0)] {
+            write_custom_srs_gpkg(&p, organization, code, definition);
+            let desktop = open_path(&p, None).unwrap();
+            let browser = gpkg_mem::GpkgMemSource::open_shared(Shared(Arc::new(std::fs::read(&p).unwrap())), None).unwrap();
+            for src in [desktop.as_ref(), &browser as &dyn FeatureSource] {
+                let notes = &src.info().notes;
+                let dropped: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
+                assert_eq!(dropped.len(), said, "{organization} {code}: {:?}", notes.texts().collect::<Vec<_>>());
+                assert!(dropped.iter().all(|n| n.text.contains("'Hong_Kong_Principal_Datum'")), "{dropped:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_gpkg_system_without_an_epsg_code_is_read_from_its_definition() {
     // #1476: a custom row (organization CUSTOM, code 0) with the WKT of Origen-Nacional.

@@ -2421,7 +2421,7 @@ pub fn apply_world_file(path: &Path, mut r: Raster) -> Result<Raster> {
         }
     };
     let Some(crs) = crs else {
-        let why = note.map_or_else(String::new, |n| format!(" (the .prj file: {})", n.as_str()));
+        let why = note.first().map_or_else(String::new, |n| format!(" (the .prj file: {})", n.as_str()));
         r.lost.push(format!(
             "the world file {name} places it, but no .prj beside it says the coordinate system{why}: {unplaced}; put a .prj next to it and add it again"
         ));
@@ -2429,7 +2429,7 @@ pub fn apply_world_file(path: &Path, mut r: Raster) -> Result<Raster> {
     };
     match r.placed_by_world_file(&wf, crs) {
         Ok(mut r) => {
-            r.lost.extend(note.map(|n| n.prefixed("the .prj file")));
+            r.lost.extend(note.into_iter().map(|n| n.prefixed("the .prj file")));
             Ok(r)
         }
         Err((r, why)) => {
@@ -2932,17 +2932,29 @@ pub fn given_crs_set_aside(text: &str, own: Crs) -> Result<Option<String>> {
 /// What a `.prj` beside a file placed by the `"crs"` given (`given`) says, as for an ASCII grid
 /// ([`read_ascii`]): one naming another system is set aside, one that can't be read (or names a
 /// system RustGIS doesn't know) isn't read, and one naming the same, or none there, says nothing.
-/// A refusal of the run's guard stops the read.
-fn prj_set_aside(path: &Path, given: Crs) -> Result<Option<crate::loss::Note>> {
+/// One that is read also says the vertical system it gives after its own, which the system given
+/// doesn't keep either. A refusal of the run's guard stops the read.
+fn prj_set_aside(path: &Path, given: Crs) -> Result<Vec<crate::loss::Note>> {
+    let unread =
+        || vec![crate::loss::Note::plain(format!("the .prj file isn't read: the coordinate system given ({}) is used", given.label()))];
     Ok(match sidecar_crs(path) {
         Err(DataError::Io(e)) if crate::open_guard::refusal(&e) => return Err(DataError::Io(e)),
-        Ok((Some(prj), _)) if prj != given => {
-            Some(format!("the .prj file's coordinate system ({}) is set aside for the one given ({})", prj.label(), given.label()))
+        Ok((Some(prj), notes)) => {
+            let other = (prj != given).then(|| {
+                crate::loss::Note::plain(format!(
+                    "the .prj file's coordinate system ({}) is set aside for the one given ({})",
+                    prj.label(),
+                    given.label()
+                ))
+            });
+            let vertical = notes.into_iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs));
+            other.into_iter().chain(vertical.map(|n| n.prefixed("the .prj file"))).collect()
         }
-        Ok((None, Some(_))) | Err(_) => Some(format!("the .prj file isn't read: the coordinate system given ({}) is used", given.label())),
-        _ => None,
-    }
-    .map(crate::loss::Note::plain))
+        // A `.prj` there that can't be read, or names a system RustGIS doesn't know.
+        Ok((None, notes)) if !notes.is_empty() => unread(),
+        Err(_) => unread(),
+        Ok((None, _)) => Vec::new(),
+    })
 }
 
 /// What a TIFF with no GeoTIFF tags (read without coordinates) says of a `"crs"` given: there is
@@ -3040,20 +3052,20 @@ pub fn read_ascii_bytes(file_name: &str, bytes: &[u8], crs: Option<&str>) -> Res
 
 /// An ASCII grid's or GeoTIFF's explicit coordinate system (EPSG code, PROJ text or WKT) and what
 /// reading it approximated, said as the `crs` parameter's.
-fn ascii_crs(text: &str) -> Result<(Crs, Option<crate::loss::Note>)> {
+fn ascii_crs(text: &str) -> Result<(Crs, Vec<crate::loss::Note>)> {
     let (crs, note) = if text.contains('[') {
-        let (crs, note) = wkt::read_wkt(text).map_err(DataError::Format)?;
-        let note = if crs.is_planetary() { wkt::file_crs_note(text, crs) } else { note };
-        (crs, note)
+        let (crs, notes) = wkt::read_wkt_noted(text).map_err(DataError::Format)?;
+        let notes = if crs.is_planetary() { wkt::file_crs_note(text, crs).into_iter().collect() } else { notes };
+        (crs, notes)
     } else {
         let crs = Crs::parse(text).map_err(DataError::Format)?;
         // A PROJ definition naming an ellipsoid and no shift to WGS 84 is said, as a WKT's datum is.
         let note = wkt::typed_crs_note(text, crs).or_else(|| {
             crs.lacks_datum_shift().then(|| crate::loss::Note::loss(crate::loss::LossCode::ApproximatedDatum, zarr::NO_DATUM_SHIFT))
         });
-        (crs, note)
+        (crs, note.into_iter().collect())
     };
-    Ok((crs, note.map(|n| n.prefixed("crs"))))
+    Ok((crs, note.into_iter().map(|n| n.prefixed("crs")).collect()))
 }
 
 /// Reads a raster from a file's name and bytes (a browser upload); a PDF's first page.
@@ -3088,34 +3100,22 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<Raster> {
 
 /// An ASCII grid at `path`, with an explicit CRS in preference to the `.prj` next to it.
 pub(crate) fn read_ascii(path: &Path, text: &str, name: &str, nodata: Option<f64>, given: Option<&str>) -> Result<Raster> {
-    let mut set_aside = None;
+    let mut set_aside = Vec::new();
     let (crs, note) = match given.map(str::trim).filter(|c| !c.is_empty()) {
         Some(system) => {
             let (crs, note) = ascii_crs(system)?;
-            // A readable `.prj` naming another system is set aside for the one given: said.
-            set_aside = match sidecar_crs(path) {
-                // One the run's guard refuses stops the read, a system given or not (#4005).
-                Err(DataError::Io(e)) if crate::open_guard::refusal(&e) => return Err(DataError::Io(e)),
-                Ok((Some(prj), _)) if prj != crs => {
-                    Some(format!("the .prj file's coordinate system ({}) is set aside for the one given ({})", prj.label(), crs.label()))
-                }
-                // A `.prj` there that can't be read, or names a system RustGIS doesn't know.
-                Ok((None, Some(_))) | Err(_) => {
-                    Some(format!("the .prj file isn't read: the coordinate system given ({}) is used", crs.label()))
-                }
-                _ => None,
-            }
-            .map(crate::loss::Note::plain);
+            // One the run's guard refuses stops the read, a system given or not (#4005).
+            set_aside = prj_set_aside(path, crs)?;
             (Some(crs), note)
         }
         None => {
             let (crs, note) = sidecar_crs(path)?;
-            (crs, note.map(|n| n.prefixed("the .prj file")))
+            (crs, note.into_iter().map(|n| n.prefixed("the .prj file")).collect())
         }
     };
     // An unreadable definition explains the assumption itself; a missing definition says it is
     // missing. A readable system keeps its other notes, without repeating the planetary body.
-    let mut r = ascii::read_with_nodata(text, name, crs, nodata, note.as_ref().map(crate::loss::Note::as_str).filter(|_| crs.is_none()))?;
+    let mut r = ascii::read_with_nodata(text, name, crs, nodata, note.first().map(crate::loss::Note::as_str).filter(|_| crs.is_none()))?;
     if crs.is_some() {
         r.lost.extend(note);
     }
@@ -3127,23 +3127,23 @@ pub(crate) fn read_ascii(path: &Path, text: &str, name: &str, nodata: Option<f64
 /// definition returns no system and explains why, so the grid says it assumes longitude/latitude. Another body's system RustGIS
 /// doesn't understand is an error instead, because the grid would land in the wrong place as
 /// longitude/latitude.
-fn sidecar_crs(path: &Path) -> Result<(Option<Crs>, Option<crate::loss::Note>)> {
+fn sidecar_crs(path: &Path) -> Result<(Option<Crs>, Vec<crate::loss::Note>)> {
     let found = prj_path(path);
     let Some(prj) = found.as_deref().map(read_prj_file).transpose()?.flatten() else {
         // One that is there but can't be read as text (not UTF-8, too large to be one) is said too.
-        return Ok((None, found.is_some().then(|| crate::loss::Note::plain("it can't be read as text"))));
+        return Ok((None, found.is_some().then(|| crate::loss::Note::plain("it can't be read as text")).into_iter().collect()));
     };
-    match wkt::read_wkt(&prj) {
-        Ok((crs, note)) => {
+    match wkt::read_wkt_noted(&prj) {
+        Ok((crs, notes)) => {
             // The raster's body channel reports planetary interpretation once; datum and
             // projection notices from this sidecar must otherwise be preserved, and so must a
             // shift the file gives that isn't applied.
-            let note = if crs.is_planetary() { wkt::file_crs_note(&prj, crs) } else { note };
-            Ok((Some(crs), note))
+            let notes = if crs.is_planetary() { wkt::file_crs_note(&prj, crs).into_iter().collect() } else { notes };
+            Ok((Some(crs), notes))
         }
         Err(e) => match planetary::refused_wkt(&prj, &e) {
             Some(refused) => Err(DataError::Format(format!("the .prj file: {refused}"))),
-            None => Ok((None, Some(crate::loss::Note::plain(e)))),
+            None => Ok((None, vec![crate::loss::Note::plain(e)])),
         },
     }
 }
@@ -4115,6 +4115,27 @@ pub(crate) mod tests {
             assert!(off < 0.01, "{what}: {off} m off");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `"crs"` given in place of a `.prj` with a vertical system after its own still says the
+    /// vertical system isn't kept, whether the two name one system or not (#4785).
+    #[test]
+    fn a_crs_given_beside_a_prj_with_heights_says_they_are_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.asc");
+        std::fs::write(&path, "ncols 2\nnrows 2\nxllcorner 500000\nyllcorner 3900000\ncellsize 10\n1 2\n3 4\n").unwrap();
+        let wkt = wkt::to_wkt(Crs::Epsg(32615)).unwrap();
+        let heights = r#",VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],UNIT["Meter",1.0]]"#;
+        for (given, aside) in [("EPSG:32615", 0), ("EPSG:32616", 1)] {
+            for (prj, vertical) in [(wkt.clone(), 0), (format!("{wkt}{heights}"), 1)] {
+                std::fs::write(path.with_extension("prj"), prj).unwrap();
+                let r = read_path_with(&path, None, Some(given)).unwrap();
+                let said = |code| r.lost.iter().filter(|n| n.loss == Some(code)).count();
+                assert_eq!(said(crate::loss::LossCode::DroppedVerticalCrs), vertical, "{given}: {:?}", r.lost);
+                assert_eq!(r.lost.iter().filter(|n| n.contains("is set aside for the one given")).count(), aside, "{given}: {:?}", r.lost);
+                assert_eq!(r.lost.len(), vertical + aside, "{given}: {:?}", r.lost);
+            }
+        }
     }
 
     /// An ASCII grid on disk says it is read as WGS 84 when no `.prj` gives its system, and says

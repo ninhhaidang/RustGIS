@@ -989,6 +989,26 @@ fn planetary_systems_are_said_or_refused() {
     );
 }
 
+/// A vertical system after the WKT's own (#4785) is said as not kept, whether the code or the WKT
+/// places the layer; without one, nothing is said.
+#[test]
+fn a_vertical_system_after_the_wkts_own_is_said() {
+    let esri_bng = r#"PROJCS["British_National_Grid",GEOGCS["GCS_OSGB_1936",DATUM["D_OSGB_1936",SPHEROID["Airy_1830",6377563.396,299.3249646]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",400000.0],PARAMETER["False_Northing",-100000.0],PARAMETER["Central_Meridian",-2.0],PARAMETER["Scale_Factor",0.9996012717],PARAMETER["Latitude_Of_Origin",49.0],UNIT["Meter",1.0]]"#;
+    let heights = format!(
+        r#"{esri_bng},VERTCS["Newlyn",VDATUM["Ordnance_Datum_Newlyn"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#
+    );
+    for code in [Some(27700), None] {
+        for (wkt, said) in [(heights.as_str(), 1), (esri_bng, 0)] {
+            let mut report = ReadReport::default();
+            let (crs, t) = esri_crs(code, Some(wkt), &mut report).unwrap();
+            assert!(crs.is_some() && t.is_some(), "{code:?}: {crs:?}");
+            let dropped: Vec<_> = report.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
+            assert_eq!(dropped.len(), said, "{code:?}: {:?}", report.messages);
+            assert!(dropped.iter().all(|n| n.text.contains("'Newlyn'")), "{dropped:?}");
+        }
+    }
+}
+
 /// #1677: an EPSG code is used as a `.prj`'s own `AUTHORITY` is: when the WKT gives no shift to WGS
 /// 84, as Esri's doesn't, or the code's own. Another shift is read from the WKT. An Esri code is
 /// used whatever shift its WKT gives, and another shift is said to be set aside. Neither kind of code, both the Earth's, is used for another

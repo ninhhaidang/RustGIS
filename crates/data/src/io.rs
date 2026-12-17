@@ -8218,9 +8218,9 @@ pub(crate) fn read_shapefile_parts_with_encoding(
 /// would land in the wrong place as longitude/latitude.
 pub(crate) fn shapefile_crs(prj: Option<&str>, report: &mut ReadReport) -> Result<Option<(Crs, crate::raster::Transformer)>> {
     let Some(prj) = prj else { return Ok(None) };
-    let crs = match crate::raster::wkt::read_wkt(prj) {
-        Ok((c, note)) => {
-            if let Some(n) = note {
+    let crs = match crate::raster::wkt::read_wkt_noted(prj) {
+        Ok((c, notes)) => {
+            for n in notes {
                 report.messages.push(n.prefixed("the .prj file"));
             }
             c

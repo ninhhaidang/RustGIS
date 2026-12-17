@@ -181,11 +181,14 @@ impl Original {
         }
     }
 
+    fn prj_text(&self) -> Option<&str> {
+        std::str::from_utf8(self.prj.as_deref()?).ok()
+    }
+
     /// The coordinate system its `.prj` names, as the reader takes it (`None` for none, one it
     /// can't read).
     fn crs(&self) -> Option<Crs> {
-        let text = std::str::from_utf8(self.prj.as_deref()?).ok()?;
-        crate::raster::wkt::read_wkt(text).ok().map(|(c, _)| c)
+        crate::raster::wkt::read_wkt_noted(self.prj_text()?).ok().map(|(c, _)| c)
     }
 }
 
@@ -432,6 +435,9 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
             return Err(refused(path, format!("the layer is in {}, which a .prj can't describe", written_crs.label())));
         };
         notes.push(format!("{}: its .prj now says {}, the system the layer is in", path.display(), written_crs.label()));
+        // The old one's vertical system goes with it.
+        let vertical = original.prj_text().and_then(crate::raster::wkt::vertical_note);
+        notes.extend(vertical.map(|n| n.prefixed(&format!("{}: its old .prj is replaced", path.display()))));
         parts.push(("prj", prj.into_bytes()));
     }
     let mut targets: Vec<(PathBuf, Vec<u8>)> = parts.into_iter().map(|(e, bytes)| (files.path(e), bytes)).collect();
@@ -1250,6 +1256,33 @@ mod tests {
         // Only the reusable lock sidecar remains; no staged or backup parts.
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert!(names.iter().all(|n| !n.starts_with('.') || n == ".parcels.shp.rustgis-lock"), "{names:?}");
+    }
+
+    /// A `.prj` with a vertical system after its own (#4785) names the layer's system, so an edit
+    /// keeps the file's `.prj` as it is. One replaced by another system's says what it loses.
+    #[test]
+    fn an_edit_keeps_a_prj_with_a_vertical_system_after_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parcels.shp");
+        crate::io::write_path_in(&parcels(), &path, Crs::Epsg(32615)).unwrap();
+        let mut prj = std::fs::read(path.with_extension("prj")).unwrap();
+        prj.extend_from_slice(br#",VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],UNIT["Meter",1.0]]"#);
+        std::fs::write(path.with_extension("prj"), &prj).unwrap();
+        let (mut ds, sync) = read(&path);
+        assert_eq!(ds.crs, Some(Crs::Epsg(32615)));
+        let mut rows: Vec<_> = ds.features.iter().cloned().collect();
+        rows[0].attrs[0] = Value::Text("Smyth".into());
+        ds.features = rows.into();
+        let published = shapefile(&ds, &path, &sync).unwrap();
+        assert!(published.notes.is_empty(), "{:?}", published.notes);
+        assert_eq!(std::fs::read(path.with_extension("prj")).unwrap(), prj);
+
+        let (ds, sync) = read(&path);
+        assert_eq!(ds.value(0, 0), &Value::Text("Smyth".into()));
+        let defined = crate::io::define_projection(&ds, Crs::WebMercator).unwrap();
+        let published = shapefile(&defined, &path, &sync).unwrap();
+        let lost: Vec<_> = published.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
+        assert!(matches!(lost[..], [n] if n.contains("'NAVD_1988'")), "{:?}", published.notes);
     }
 
     /// A shortest decimal padded with zeros must not acquire binary floating-point digits

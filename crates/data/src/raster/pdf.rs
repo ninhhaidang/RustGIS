@@ -1446,7 +1446,7 @@ struct Viewport {
     lpts: Vec<(f64, f64)>,
     crs: Crs,
     def: Option<String>,
-    note: Option<crate::loss::Note>,
+    note: Vec<crate::loss::Note>,
 }
 
 impl Viewport {
@@ -1541,12 +1541,16 @@ fn viewport(vp: &Dict<'_>, measure: &Dict<'_>, gcs: Option<&Dict<'_>>, text: Opt
     let unreadable = |e: String| format!("its coordinate system can't be read ({e})");
     let (crs, note) = match (text, epsg) {
         (Some(t), Some(code)) => match (wkt::read_wkt_over_code(t, code), Crs::from_epsg(code)) {
-            (Some(read), _) => read.map_err(unreadable)?,
-            (None, Some(crs)) => (crs, None),
-            (None, None) => wkt::read_wkt(t).map_err(|_| unknown(code))?,
+            // A vertical system after the text's own is said apart, whichever system is used.
+            (Some(read), _) => {
+                let (crs, note) = read.map_err(unreadable)?;
+                (crs, note.into_iter().chain(wkt::vertical_note(t)).collect())
+            }
+            (None, Some(crs)) => (crs, wkt::vertical_note(t).into_iter().collect()),
+            (None, None) => wkt::read_wkt_noted(t).map_err(|_| unknown(code))?,
         },
-        (Some(t), None) => wkt::read_wkt(t).map_err(unreadable)?,
-        (None, Some(code)) => (Crs::from_epsg(code).ok_or_else(|| unknown(code))?, None),
+        (Some(t), None) => wkt::read_wkt_noted(t).map_err(unreadable)?,
+        (None, Some(code)) => (Crs::from_epsg(code).ok_or_else(|| unknown(code))?, Vec::new()),
         (None, None) => return Err("it doesn't say its coordinate system".into()),
     };
     let def = match crs {
@@ -2123,6 +2127,22 @@ mod tests {
         for gcs in [format!("/Type /GEOGCS /WKT {clean}"), format!("/Type /GEOGCS /EPSG 4326 /WKT {clean}")] {
             let r = read_bytes("geo", tiny_pdf("0 0 72 36", &geo(&gcs)), None, true).unwrap();
             assert!(r.georeferenced && r.lost.is_empty(), "{:?}", r.lost);
+        }
+    }
+
+    /// A vertical system after the coordinate system's text (#4785) is said as not kept, whether
+    /// the text or the code beside it places the page; without one, nothing is said.
+    #[test]
+    fn a_vertical_system_after_the_coordinate_system_is_said() {
+        let wgs84 = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
+        let heights =
+            r#",VERTCS["EGM96_Geoid",VDATUM["EGM96_Geoid"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+        for code in ["", "/EPSG 4326 "] {
+            for (text, said) in [(format!("{wgs84}{heights}"), 1), (wgs84.to_string(), 0)] {
+                let r = read_bytes("geo", tiny_pdf("0 0 72 36", &geo(&format!("/Type /GEOGCS {code}/WKT ({text})"))), None, true).unwrap();
+                let dropped = r.lost.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).count();
+                assert!(r.georeferenced && dropped == said, "{code}{text}: {:?}", r.lost);
+            }
         }
     }
 

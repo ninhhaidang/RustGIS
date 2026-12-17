@@ -2921,6 +2921,19 @@ impl Transformer {
 mod tests {
     use super::*;
 
+    /// Text refused for a vertical system after its own takes no room among the systems kept: that
+    /// is seen before the system is read (#4785).
+    #[test]
+    fn a_refused_vertical_system_keeps_no_custom_system() {
+        let kept = || custom_table().lock().unwrap().iter().filter(|d| d.proj4.contains("123457")).count();
+        let grid = r#"PROJCS["Refused",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",123457.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",3.5],PARAMETER["Scale_Factor",1.0],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#;
+        let heights = format!(r#"{grid},VERTCS["h",VDATUM["d"],UNIT["Meter",1.0]]"#);
+        assert!(super::super::wkt::read_wkt(&heights).is_err());
+        assert_eq!(kept(), 0);
+        assert!(super::super::wkt::read_wkt_noted(&heights).is_ok());
+        assert_eq!(kept(), 1);
+    }
+
     /// A refusal that names the form to give doesn't use `<code>`, which the redactor reads as the
     /// start of a body and cuts the notice at (#4220).
     #[test]
