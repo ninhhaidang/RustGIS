@@ -194,6 +194,7 @@ pub const CAPABILITIES: &[&str] = &[
     "label-repel",
     "label-repel-breaks",
     "label-callout-from",
+    "label-priority",
     "layer-raster-mask",
     "layer-shadow",
     "layer-glow",

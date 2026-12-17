@@ -82,6 +82,7 @@ fn labeling_buffers(labels: &rustgis_map::Labeling) -> usize {
             class.by.size.as_ref(),
             class.by.color.as_ref(),
             class.by.angle.as_ref(),
+            class.priority.as_ref(),
             class.square_to.as_ref().map(|square| &square.layer),
             class.guide.as_ref().map(|guide| &guide.layer),
             class.guide.as_ref().and_then(|guide| guide.field.as_ref()),
@@ -1192,6 +1193,7 @@ mod tests {
                     class.wrap_char = Some(text());
                     class.by =
                         rustgis_map::label_by::LabelBy { text: Some(text()), size: Some(text()), color: Some(text()), angle: Some(text()) };
+                    class.priority = Some(text());
                     class.square_to = Some(rustgis_map::symbology::SquareTo { layer: text(), within: 1.0, side: Default::default() });
                     class.guide = Some(rustgis_map::symbology::LabelGuide { layer: text(), field: Some(text()) });
                     class.callout_from = Some([text(), text()]);

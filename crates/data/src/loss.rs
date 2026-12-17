@@ -347,6 +347,12 @@ loss_codes! {
         "A callout's line back to its feature was left out: Convert To Annotation could not give the feature's point in longitude and latitude, a saved callout line setting of a label class did not read when a project was opened, the fields its lines start at were deleted or are missing from the layer a style was put on, or a layer no longer gives them as numbers (a service refreshed, a source replaced, a project opened or a layer file added). The label is drawn without that line.",
         "Convert the layer again in a coordinate system that can give longitude and latitude, or draw the line yourself; for a saved setting, convert the layer's labels again.",
     ),
+    DroppedLabelPriority => (
+        "dropped.label-priority",
+        Dropped,
+        "A label class's priority, which orders its labels where they compete, was removed: a field it reads was deleted, or a style or symbology with it was put on a layer that doesn't have its fields or where it gives no number; or it is kept but doesn't read on the layer's fields when a project is opened or labels are turned on. The class's labels are placed as without one.",
+        "Set the label class's priority field again, in the Labeling pane or with labels.placement, to a field of the layer.",
+    ),
     DroppedHiddenFill => (
         "dropped.hidden-fill",
         Dropped,
@@ -656,7 +662,7 @@ loss_codes! {
     ApproximatedStyle => (
         "approximated.style",
         Approximated,
-        "A web style draws part of a layer's symbology differently from the map, such as line widths by a field that grow by area on the map and in a straight line in the style.",
+        "A web style draws part of a layer's symbology differently from the map, such as line widths by a field that grow by area on the map and in a straight line in the style, or labels whose priority the style leaves out.",
         "Set the layer's symbology to what the style can draw (for widths by a field, Scaling In a straight line, and no Width expression over them), then share or export the style again."
     ),
     ApproximatedServiceStyle => (

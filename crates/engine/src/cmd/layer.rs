@@ -693,7 +693,7 @@ pub fn commands() -> Vec<C> {
                 was_on = l.labels.enabled;
                 l.labels.enabled = on.unwrap_or(!l.labels.enabled);
             })?;
-            say_unread_callout_lines(s, id, was_on);
+            say_unread_label_fields(s, id, was_on);
             Ok(done)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_feature_layer)
@@ -725,7 +725,7 @@ pub fn commands() -> Vec<C> {
                 labels.enabled = true;
                 Ok(())
             })?;
-            say_unread_callout_lines(s, id, was_on);
+            say_unread_label_fields(s, id, was_on);
             Ok(done)
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?, "class"?: name (none: the Default class, by whatever name it has), "field": name}"#)
         .when(need_feature_layer),
@@ -2321,9 +2321,23 @@ pub(crate) fn with(s: &mut Session, p: &Value, f: impl FnOnce(&mut rustgis_map::
 }
 
 /// Says it when labels that were off are on now and a class's callout line fields can't be read,
-/// so they draw without a line (#4558, #4737). A layer whose fields haven't come yet is left to the
+/// so they draw without a line (#4558, #4737), or its priority can't, so they are placed as
+/// without one (#4826). A layer whose fields haven't come yet is left to the
 /// source route that gives them (`Layer::sync_source`), which says it once they are known.
-pub(crate) fn say_unread_callout_lines(s: &mut Session, id: u32, was_on: bool) {
+pub(crate) fn say_unread_label_fields(s: &mut Session, id: u32, was_on: bool) {
+    let n = s
+        .map()
+        .layer(id)
+        .filter(|l| !was_on && l.labels.enabled && !l.fields_come_later())
+        .map_or(0, |l| l.labels.priorities_unread(&l.dataset));
+    if n > 0 {
+        let name = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
+        let text = crate::notice_text::NoticeText::format(
+            "{layer}: the priority of {n} label class(es) doesn't read on the layer's fields, so their labels are placed as without one until the fields return",
+            [("layer", name.into()), ("n", n.to_string().into())],
+        );
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedLabelPriority, text);
+    }
     let text = s.map().layer(id).filter(|l| !was_on && l.labels.enabled && !l.fields_come_later()).and_then(|l| {
         let n = l.labels.callout_lines_unread(&l.dataset).len();
         (n > 0).then(|| {

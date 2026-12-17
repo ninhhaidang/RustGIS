@@ -1434,19 +1434,10 @@ impl Parser<'_> {
             _ => false,
         }
     }
-    /// The date field `e` can give a value of: the field itself, or one passed through `if`,
-    /// `coalesce`, `nullif` or `CASE`. Other functions give numbers or text.
+    /// The date field `e` can give a value of ([`given_field`]).
     fn date_field(&self, e: &Expr) -> Option<&crate::Field> {
-        match e {
-            Expr::Field(i) => self.ds.fields.get(*i).filter(|f| f.ty.is_temporal()),
-            Expr::Call(Func::If, args) => args.iter().skip(1).find_map(|a| self.date_field(a)),
-            Expr::Call(Func::Coalesce, args) => args.iter().find_map(|a| self.date_field(a)),
-            Expr::Call(Func::NullIf, args) => args.first().and_then(|a| self.date_field(a)),
-            Expr::Case { arms, otherwise, .. } => {
-                arms.iter().map(|(_, then)| then).chain(otherwise.as_deref()).find_map(|a| self.date_field(a))
-            }
-            _ => None,
-        }
+        let is_date = |i: usize| self.ds.fields.get(i).is_some_and(|f| f.ty.is_temporal());
+        given_field(e, &is_date).and_then(|i| self.ds.fields.get(i))
     }
     fn sum(&mut self) -> Result<Expr, ParseFailure> {
         self.chain(&[Arith::Add, Arith::Sub], Self::product)
@@ -1761,6 +1752,20 @@ pub fn reads_field(e: &Expr, field: usize) -> bool {
                 || arms.iter().any(|(w, t)| reads_field(w, field) || reads_field(t, field))
                 || otherwise.as_deref().is_some_and(|e| reads_field(e, field))
         }
+    }
+}
+
+/// The first field `wanted` that `e` can give the value of as it is: the field itself, or one passed
+/// through `if`, `coalesce`, `nullif` or `CASE`. Other functions give numbers or text.
+pub fn given_field(e: &Expr, wanted: &dyn Fn(usize) -> bool) -> Option<usize> {
+    let of = |e: &Expr| given_field(e, wanted);
+    match e {
+        Expr::Field(i) => Some(*i).filter(|i| wanted(*i)),
+        Expr::Call(Func::If, args) => args.iter().skip(1).find_map(of),
+        Expr::Call(Func::Coalesce, args) => args.iter().find_map(of),
+        Expr::Call(Func::NullIf, args) => args.first().and_then(of),
+        Expr::Case { arms, otherwise, .. } => arms.iter().map(|(_, then)| then).chain(otherwise.as_deref()).find_map(of),
+        _ => None,
     }
 }
 

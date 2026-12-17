@@ -552,6 +552,10 @@ fn compatible(
     }
     // The fields a callout's line starts at are numbers while the map draws its line (#4558).
     numeric.extend(l.labels.in_order().filter(|c| c.callout.is_some()).flat_map(|c| c.callout_from.iter().flatten().map(String::as_str)));
+    // And what a priority reads (#4826), which would rank none by text such as "1,200".
+    let ranks: Vec<_> = l.labels.in_order().filter_map(|c| query::parse_fields(c.priority.as_deref()?, &l.dataset).ok()).collect();
+    let ranking = |i: usize| ranks.iter().any(|e| query::reads_field(e, i));
+    numeric.extend(l.dataset.fields.iter().enumerate().filter(|(i, _)| ranking(*i)).map(|(_, f)| f.name.as_str()));
     numeric.retain(|name| read_before(name).is_some_and(|f| f.ty.is_numeric()));
     numeric.sort_unstable();
     numeric.dedup();
@@ -561,9 +565,20 @@ fn compatible(
         .collect();
     if !changed.is_empty() {
         return Err(format!(
-            "{path}: field {} must remain numeric for {}'s symbology, rotation, extrusion, diagrams or callout lines; choose a source with numeric declarations",
+            "{path}: field {} must remain numeric for {}'s symbology, rotation, extrusion, diagrams, callout lines or label priorities; choose a source with numeric declarations",
             changed.join(", "),
             l.name
+        ));
+    }
+    // Nor can a priority rank by text that is dates now, as Convert Field to Dates refuses.
+    let now_dates = |i: usize| {
+        let Some(was) = l.dataset.fields.get(i) else { return false };
+        !was.ty.is_temporal() && candidate.field_index(&was.name).and_then(|j| candidate.fields.get(j)).is_some_and(|f| f.ty.is_temporal())
+    };
+    if let Some(f) = ranks.iter().find_map(|e| query::given_field(e, &now_dates)).and_then(|i| l.dataset.fields.get(i)) {
+        return Err(format!(
+            "{path}: field {} holds dates, which {}'s label priorities can't rank by; choose a file that keeps its type",
+            f.name, l.name
         ));
     }
     let check = |expression: &str| -> Result<(), String> {
@@ -577,9 +592,20 @@ fn compatible(
                     ));
                 }
                 Ok(_) => {
-                    let names =
-                        l.dataset.fields.iter().enumerate().filter(|(i, _)| query::reads_field(&before, *i)).map(|(_, f)| f.name.as_str());
-                    let moved: Vec<String> = names.filter_map(|n| moved_to(&l.dataset, &candidate, n)).collect();
+                    let names: Vec<&str> = (l.dataset.fields.iter().enumerate())
+                        .filter(|(i, _)| query::reads_field(&before, *i))
+                        .map(|(_, f)| f.name.as_str())
+                        .collect();
+                    // (A field named like a literal, `null`, would otherwise read as the literal.)
+                    let gone: Vec<&str> = names.iter().copied().filter(|n| candidate.field_index(n).is_none()).collect();
+                    if !gone.is_empty() {
+                        return Err(format!(
+                            "{path} has no field {}, which {}'s configured expression `{expression}` reads: choose a file that has its fields",
+                            gone.join(", "),
+                            l.name
+                        ));
+                    }
+                    let moved: Vec<String> = names.into_iter().filter_map(|n| moved_to(&l.dataset, &candidate, n)).collect();
                     if !moved.is_empty() {
                         return Err(format!(
                             "{path}: {}'s configured expression `{expression}` would read another field than it does now ({}): choose a file that keeps those fields",
@@ -645,10 +671,7 @@ fn compatible(
     }
     for class in l.labels.in_order() {
         let by = &class.by;
-        for e in [class.where_.as_deref(), by.text.as_deref(), by.size.as_deref(), by.color.as_deref(), by.angle.as_deref()]
-            .into_iter()
-            .flatten()
-        {
+        for e in [&class.where_, &by.text, &by.size, &by.color, &by.angle, &class.priority].into_iter().filter_map(|e| e.as_deref()) {
             check(e)?;
         }
     }
@@ -874,6 +897,40 @@ mod tests {
         fields[1] = Field::new("FROM_X", FieldType::Text);
         let refused = super::compatible(&layer, GeometryType::Point, &fields, "text.fgb").unwrap_err();
         assert!(refused.contains("FROM_X") && refused.contains("callout lines"), "{refused}");
+    }
+
+    /// A label priority (#4826) keeps its source to files with its field, still numeric.
+    #[test]
+    fn a_replacement_that_a_label_priority_cannot_rank_by_is_refused() {
+        use rustgis_data::{Dataset, Field, FieldType, GeometryType};
+        let mut fields = vec![Field::new("name", FieldType::Text), Field::new("people", FieldType::Integer)];
+        let mut layer = rustgis_map::Layer::new(1, Dataset::new("towns", GeometryType::Point, fields.clone()));
+        layer.labels.default.field = "name".into();
+        layer.labels.default.priority = Some("\"people\"".into());
+        assert!(super::compatible(&layer, GeometryType::Point, &fields, "kept.fgb").is_ok());
+        assert!(super::compatible(&layer, GeometryType::Point, &fields[..1], "lost.fgb").unwrap_err().contains("people"));
+        fields[1] = Field::new("people", FieldType::Text);
+        let refused = super::compatible(&layer, GeometryType::Point, &fields, "text.fgb").unwrap_err();
+        assert!(refused.contains("field people must remain numeric") && refused.contains("label priorities"), "{refused}");
+        // Text that reads as a number ("20240101") ranks, and dates don't; a number worked out from
+        // the field still does.
+        let code = |ty| [Field::new("name", FieldType::Text), Field::new("code", ty)];
+        layer.dataset = Dataset::new("towns", GeometryType::Point, code(FieldType::Text).to_vec());
+        for (by, kept) in [("code", false), ("coalesce(code, 0)", false), ("length(code)", true)] {
+            layer.labels.default.priority = Some(by.into());
+            assert!(super::compatible(&layer, GeometryType::Point, &code(FieldType::Text), "text.fgb").is_ok(), "{by}");
+            let dates = super::compatible(&layer, GeometryType::Point, &code(FieldType::Date), "dates.fgb");
+            assert_eq!(dates.is_ok(), kept, "{by}: {dates:?}");
+        }
+        // A field named as a literal, in any class: without it the expression would read the literal.
+        let fields = [Field::new("name", FieldType::Text), Field::new("null", FieldType::Integer)];
+        layer.dataset = Dataset::new("towns", GeometryType::Point, fields.to_vec());
+        layer.labels.default.priority = None;
+        let by = Some("case when null > 1 then 100 else 0 end".into());
+        layer.labels.classes = vec![rustgis_map::LabelClass { name: "Big".into(), priority: by, ..layer.labels.default.clone() }];
+        assert!(super::compatible(&layer, GeometryType::Point, &fields, "kept.fgb").is_ok());
+        let refused = super::compatible(&layer, GeometryType::Point, &fields[..1], "lost.fgb").unwrap_err();
+        assert!(refused.contains("has no field null"), "{refused}");
     }
 
     #[test]

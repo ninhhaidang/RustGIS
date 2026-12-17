@@ -285,6 +285,11 @@ the labels the map draws a line from) requires `label-callout-from`, in a layer 
 reader would start every line at the annotation's own point, drawing none, and save the layer again
 without the setting.
 
+A label class that ranks its own labels (`labels.placement` with a `priorityField`, or with
+`priorityReversed` on) requires `label-priority`, in a layer, a saved style or a saved
+`labels.placement` step: an older reader would place the labels in the rows' order and save the layer
+again without the setting, or run the step without it.
+
 Projects and map files with a tile layer drawn nearest (`map.setTiles` with `"resampling":
 "nearest"`) require `tile-resampling`, so an older reader refuses them instead of drawing the layer
 blended and saving it again without the setting. So do projects with a saved `map.addTiles` or

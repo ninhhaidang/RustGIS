@@ -265,6 +265,10 @@ struct Class {
     min_size: Option<serde_json::Value>,
     #[serde(default)]
     repel: Option<serde_json::Value>,
+    #[serde(default)]
+    priority: Option<serde_json::Value>,
+    #[serde(default)]
+    priority_reversed: Option<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -307,6 +311,10 @@ struct Labels {
     min_size: Option<serde_json::Value>,
     #[serde(default)]
     repel: Option<serde_json::Value>,
+    #[serde(default)]
+    priority: Option<serde_json::Value>,
+    #[serde(default)]
+    priority_reversed: Option<serde_json::Value>,
     #[serde(default)]
     classes: Vec<Class>,
 }
@@ -412,6 +420,17 @@ fn unread_repel(value: Option<&serde_json::Value>) -> usize {
     }
 }
 
+/// How many of a class's priority settings (#4826) don't read: an expression that isn't text (read
+/// as none; one too long is counted with the expressions) and an order that isn't true or false.
+fn unread_priority(by: Option<&serde_json::Value>, reversed: Option<&serde_json::Value>) -> usize {
+    usize::from(by.is_some_and(|v| !v.is_null() && !v.is_string())) + usize::from(damaged_flag(reversed))
+}
+
+/// Whether a class's priority is longer than the reader takes.
+fn long_priority(by: Option<&serde_json::Value>) -> bool {
+    by.and_then(serde_json::Value::as_str).is_some_and(|t| !t.trim().is_empty() && rustgis_map::label_by::over_bound(t))
+}
+
 /// How much of its line a fitted label is spread over (#2265) that isn't a number (read as the
 /// default) or is out of its range (held to it); null is the default.
 fn adjusted_stretch(value: Option<&serde_json::Value>) -> bool {
@@ -480,7 +499,7 @@ impl ClassLosses {
         if default.is_empty() {
             default = DEFAULT_LABEL_CLASS.into();
         }
-        self.expressions = self.expressions.saturating_add(labels.by.long);
+        self.expressions = self.expressions.saturating_add(labels.by.long + usize::from(long_priority(labels.priority.as_ref())));
         self.listed = self.listed.saturating_add(labels.by.listed);
         let mut kept: Vec<String> = Vec::new();
         for class in &labels.classes {
@@ -495,7 +514,7 @@ impl ClassLosses {
             if name.is_empty() || same(&default) || kept.iter().any(|o| same(o)) {
                 self.unnamed_or_repeated = self.unnamed_or_repeated.saturating_add(1);
             } else {
-                self.expressions = self.expressions.saturating_add(class.by.long);
+                self.expressions = self.expressions.saturating_add(class.by.long + usize::from(long_priority(class.priority.as_ref())));
                 self.listed = self.listed.saturating_add(class.by.listed);
                 kept.push(name);
             }
@@ -541,7 +560,7 @@ fn count<'a>(
     let (mut moves, mut callouts, mut offsets, mut flags, mut squares, mut stretches) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut guides, mut weights, mut clearances, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
     let (mut obstacles, mut stacks, mut least, mut overruns, mut repels) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    let mut callout_lines = 0usize;
+    let (mut callout_lines, mut priorities) = (0usize, 0usize);
     let mut diagrams = rustgis_map::diagram::DiagramAudit::default();
     for layer in raw {
         diagrams = diagrams.plus(layer.diagram);
@@ -556,6 +575,7 @@ fn count<'a>(
         stacks = stacks.saturating_add(usize::from(damaged_flag(labels.stack.as_ref())));
         least = least.saturating_add(usize::from(adjusted_min_size(labels.min_size.as_ref())));
         repels = repels.saturating_add(unread_repel(labels.repel.as_ref()));
+        priorities = priorities.saturating_add(unread_priority(labels.priority.as_ref(), labels.priority_reversed.as_ref()));
         weights = weights.saturating_add(usize::from(adjusted_weight(labels.weight.as_ref())));
         // An obstacle weight (#3526) is held to the same whole numbers.
         obstacles = obstacles.saturating_add(usize::from(adjusted_weight(labels.obstacle_weight.as_ref())));
@@ -574,6 +594,7 @@ fn count<'a>(
             stacks = stacks.saturating_add(usize::from(damaged_flag(class.stack.as_ref())));
             least = least.saturating_add(usize::from(adjusted_min_size(class.min_size.as_ref())));
             repels = repels.saturating_add(unread_repel(class.repel.as_ref()));
+            priorities = priorities.saturating_add(unread_priority(class.priority.as_ref(), class.priority_reversed.as_ref()));
             weights = weights.saturating_add(usize::from(adjusted_weight(class.weight.as_ref())));
             clearances = clearances.saturating_add(usize::from(adjusted_clearance(class.clearance.as_ref())));
             duplicates = duplicates.saturating_add(usize::from(adjusted_duplicates(class.remove_duplicates.as_ref())));
@@ -644,6 +665,18 @@ fn count<'a>(
                     "{name}: {repels} label repel setting(s) that didn't read turned off or left at their defaults while opening {what}"
                 )
                 .into(),
+            ),
+        ));
+    }
+    if priorities > 0 {
+        coded.push((
+            ReadPart::Labels,
+            ReadNotice::loss(
+                LossCode::ChangedRepaired,
+                NoticeText::format(
+                    "{name}: {n} label priority setting(s) that didn't read turned off while opening {what}",
+                    [("name", name.clone().into()), ("n", priorities.to_string().into()), ("what", NoticeText::term(what))],
+                ),
             ),
         ));
     }
@@ -820,7 +853,7 @@ pub(crate) fn effect_notices<'a>(
 ) -> Vec<(rustgis_data::loss::LossCode, crate::notice_text::NoticeText)> {
     let (mut held, mut raster, mut clusters, mut displaced) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut glow_held, mut glow_raster) = (Vec::new(), Vec::new());
-    let mut unread_lines = Vec::new();
+    let (mut unread_lines, mut unread_priorities) = (Vec::new(), Vec::new());
     for l in layers {
         match l.shadow {
             Some(_) if l.is_raster() => raster.push(&l.name),
@@ -845,6 +878,10 @@ pub(crate) fn effect_notices<'a>(
         // neither says anything (#4558).
         if l.labels.enabled && !l.fields_come_later() && !l.labels.callout_lines_unread(&l.dataset).is_empty() {
             unread_lines.push(&l.name);
+        }
+        // Nor a priority by a field the layer doesn't have (#4826), in the same way.
+        if l.labels.enabled && !l.fields_come_later() && l.labels.priorities_unread(&l.dataset) > 0 {
+            unread_priorities.push(&l.name);
         }
     }
     use crate::notice_text::NoticeText;
@@ -896,6 +933,13 @@ pub(crate) fn effect_notices<'a>(
             [("n", unread_lines.len().to_string().into()), ("names", names_text(&unread_lines))],
         );
         notices.push((rustgis_data::loss::LossCode::DroppedCalloutLine, text));
+    }
+    if !unread_priorities.is_empty() {
+        let text = NoticeText::format(
+            "{n} layer(s) ({names}): the priority of label classes doesn't read on the layer's fields, so their labels are placed as without one until the fields return",
+            [("n", unread_priorities.len().to_string().into()), ("names", names_text(&unread_priorities))],
+        );
+        notices.push((rustgis_data::loss::LossCode::DroppedLabelPriority, text));
     }
     notices
 }

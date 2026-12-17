@@ -1523,6 +1523,13 @@ fn check_layer_dates(s: &Session, id: u32, fi: usize, ty: FieldType) -> Result<S
         if c.where_.as_deref().is_some_and(|w| !reads(w)) {
             return Err(format!("label class '{}' wouldn't read '{name}' as dates: change its clause first", c.name));
         }
+        // (Nor is a date a number to rank by: a priority can't give the field's own value.)
+        let gives = |t: &str| {
+            rustgis_data::query::parse_fields(t, &l.dataset).is_ok_and(|e| rustgis_data::query::given_field(&e, &|i| i == fi).is_some())
+        };
+        if c.priority.as_deref().is_some_and(|t| !reads(t) || gives(t)) {
+            return Err(format!("label class '{}' wouldn't rank its labels by '{name}' as dates: change its priority field first", c.name));
+        }
     }
     // An attribute rule that stops reading would stop checking or calculating, without a word.
     let rule_reads = |r: &rustgis_map::design::AttributeRule, ds: &rustgis_data::Dataset| match r.kind {
@@ -1684,9 +1691,9 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     let by = &l.symbol_by;
     let by_read = [&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].map(|t| t.as_deref().is_some_and(needs));
     // And the labels' expressions by feature that read it, class by class, Default first (#2147).
-    let label_read: Vec<[bool; 4]> = std::iter::once(&l.labels.default)
+    let label_read: Vec<[bool; 5]> = std::iter::once(&l.labels.default)
         .chain(&l.labels.classes)
-        .map(|c| [&c.by.text, &c.by.size, &c.by.color, &c.by.angle].map(|t| t.as_deref().is_some_and(needs)))
+        .map(|c| [&c.by.text, &c.by.size, &c.by.color, &c.by.angle, &c.priority].map(|t| t.as_deref().is_some_and(needs)))
         .collect();
     // And the label classes' clauses that read it: one that still parses without it would go on to
     // read a field named the same but for case (#1955).
@@ -1716,7 +1723,8 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     // Nor the labels' expressions by feature (#2147): one that read the field is removed, and the
     // label draws as without it. Judged by the field it read, as the symbol's are. Said once for
     // the layer, naming each class's parts.
-    let mut label_gone = Vec::new();
+    // (The priority apart: its loss has a code.)
+    let (mut label_gone, mut priority_gone) = (Vec::new(), Vec::new());
     let classes = std::iter::once(&mut l.labels.default).chain(l.labels.classes.iter_mut());
     for (c, read) in classes.zip(&label_read) {
         let by = &mut c.by;
@@ -1727,6 +1735,11 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
                 *text = None;
                 gone.push(part);
             }
+        }
+        if read.last() == Some(&true) {
+            // (The next priority set isn't reversed for this one.)
+            (c.priority, c.priority_reversed) = (None, false);
+            priority_gone.push((format!("{}'s priority", c.name), 1));
         }
         if !gone.is_empty() {
             label_gone.push((format!("{}'s {}", c.name, and_list(&gone)), gone.len()));
@@ -1754,7 +1767,7 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
             [("layer", l.name.clone().into()), ("classes", clauses_gone.join(", ").into()), ("field", removed.clone().into())],
         )
     });
-    let label_note = match label_gone.as_slice() {
+    let [label_note, priority_note] = [label_gone, priority_gone].map(|gone| match gone.as_slice() {
         [] => None,
         [(one, n)] => {
             let (what, it) = if *n == 1 { ("expression", "it is") } else { ("expressions", "they are") };
@@ -1764,7 +1777,7 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
             let each: Vec<&str> = many.iter().map(|(class, _)| class.as_str()).collect();
             Some(format!("{}: its label expressions read the deleted field {removed}, so they are removed: {}", l.name, each.join("; ")))
         }
-    };
+    });
     // The layer's labels turn off if the Default class was on it, which starts again from the
     // layer's first name-like field (keeping its name, clause, visibility and the expressions left),
     // said; by a text expression that still reads, Default only loses the field. Another class on
@@ -1988,6 +2001,9 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     .flatten()
     {
         s.notify_text(note, false);
+    }
+    if let Some(note) = priority_note {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedLabelPriority, note.into());
     }
     if let Some(note) = lines_note {
         s.notify_loss(rustgis_data::loss::LossCode::DroppedCalloutLine, note);

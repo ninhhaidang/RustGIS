@@ -3460,8 +3460,12 @@ impl From<LabelingFile> for Labeling {
     /// names are kept as the commands keep them ([`label_class_name`]; Default's is "Default"
     /// when it has none), and at most [`MAX_LABEL_CLASSES`] classes, each named, by a name no
     /// class before it nor Default has (ASCII case aside). The others are dropped, since commands
-    /// and annotation classes (`"CLASS" = 'name'`) tell classes apart by name.
+    /// and annotation classes (`"CLASS" = 'name'`) tell classes apart by name. An order left
+    /// without a priority that read (#4826) goes with it: it ranks nothing.
     fn from(mut f: LabelingFile) -> Self {
+        for c in std::iter::once(&mut f.default).chain(&mut f.classes) {
+            c.priority_reversed &= c.priority.is_some();
+        }
         f.default.name = label_class_name(&f.default.name);
         if f.default.name.is_empty() {
             f.default.name = DEFAULT_LABEL_CLASS.into();
@@ -3589,6 +3593,16 @@ pub struct LabelClass {
     /// equal weights keep the layer above and the class listed first ahead.
     #[serde(default = "default_label_weight", deserialize_with = "de_label_weight", skip_serializing_if = "is_default_label_weight")]
     pub weight: u8,
+    /// What ranks the class's own labels where they compete (#4826), such as a town's population:
+    /// an expression, or one field's name in quotes. The higher number wins, and a feature without
+    /// a number comes last. It orders the labels after the weight, the layer and the class, and
+    /// leaves none out.
+    #[serde(default, deserialize_with = "crate::label_by::de_text", skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// The lower [`priority`](LabelClass::priority) wins instead, as for a road's class. False
+    /// without a priority.
+    #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
+    pub priority_reversed: bool,
     /// The room (points, within [`LABEL_CLEARANCE`], [`DEFAULT_LABEL_CLEARANCE`] by default) its
     /// labels' text keeps free of other labels; two labels keep both their clearances apart.
     #[serde(
@@ -4663,6 +4677,8 @@ impl LabelClass {
             overrun: None,
             show_all: false,
             weight: DEFAULT_LABEL_WEIGHT,
+            priority: None,
+            priority_reversed: false,
             clearance: DEFAULT_LABEL_CLEARANCE,
             remove_duplicates: None,
             callout: None,
@@ -4765,13 +4781,14 @@ impl Labeling {
     }
 
     /// Turns the labels off and starts the Default class again on `ds`'s first name-like field
-    /// (`LabelClass::default_for`), keeping its name, clause, visibility and expressions by
-    /// feature (#2147; those reading the deleted field are removed before): its field was deleted.
+    /// (`LabelClass::default_for`), keeping its name, clause, visibility, expressions by feature
+    /// and priority (#2147; those reading the deleted field are removed before): its field was deleted.
     /// (A service refresh keeps Default's text symbol instead, and clears its field.)
     pub fn restart_default(&mut self, ds: &Dataset) {
         self.enabled = false;
         let old = std::mem::replace(&mut self.default, LabelClass::default_for(ds));
         (self.default.name, self.default.visible, self.default.where_, self.default.by) = (old.name, old.visible, old.where_, old.by);
+        (self.default.priority, self.default.priority_reversed) = (old.priority, old.priority_reversed);
     }
 
     /// Points every class on a field `ds` doesn't have at the Default class's field, or the first
@@ -4833,6 +4850,13 @@ impl Labeling {
         self.in_order().filter(|c| c.callout_line_unread(ds)).map(|c| c.name.clone()).collect()
     }
 
+    /// How many classes have a priority that doesn't read on `ds`, as by a field it lacks (#4826):
+    /// kept, and their labels placed as without one until it reads.
+    pub fn priorities_unread(&self, ds: &Dataset) -> usize {
+        let unread = |c: &&LabelClass| c.priority.as_deref().is_some_and(|by| rustgis_data::query::parse_fields(by, ds).is_err());
+        self.in_order().filter(unread).count()
+    }
+
     /// The note for a layer whose callout line settings `ds` can't give, kept and drawn without a
     /// line until the fields return; none when every setting reads.
     pub fn callout_lines_note(&self, ds: &Dataset) -> Option<rustgis_data::loss::Note> {
@@ -4843,6 +4867,19 @@ impl Labeling {
                 format!("{n} label class(es) have callout lines that start at fields the layer doesn't give now, so their labels are drawn without a line until the fields return"),
             )
         })
+    }
+
+    /// The notes for label settings `ds` can't give, kept until the fields return: callout lines
+    /// ([`Labeling::callout_lines_note`]) and priorities (#4826).
+    pub fn unread_notes(&self, ds: &Dataset) -> impl Iterator<Item = rustgis_data::loss::Note> + use<> {
+        let n = self.priorities_unread(ds);
+        let priorities = (n > 0).then(|| {
+            rustgis_data::loss::Note::loss(
+                rustgis_data::loss::LossCode::DroppedLabelPriority,
+                format!("{n} label class(es) have a priority that doesn't read on the fields the layer gives now, so their labels are placed as without one until the fields return"),
+            )
+        });
+        self.callout_lines_note(ds).into_iter().chain(priorities)
     }
 
     /// Takes the callout line setting off every class `unread` says of, returning their names: it is

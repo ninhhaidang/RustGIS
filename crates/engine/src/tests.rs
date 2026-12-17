@@ -109,6 +109,7 @@ mod label_convert_callout;
 mod label_convert_sites;
 #[path = "tests/label_obstacles.rs"]
 mod label_obstacles;
+mod label_priority;
 mod label_repel;
 mod label_shrink;
 mod label_stack;

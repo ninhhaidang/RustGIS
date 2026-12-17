@@ -325,6 +325,8 @@ fn class(
         overrun,
         show_all: false,
         weight: crate::symbology::DEFAULT_LABEL_WEIGHT,
+        priority: None,
+        priority_reversed: false,
         clearance: crate::symbology::DEFAULT_LABEL_CLEARANCE,
         remove_duplicates: None,
         callout: None,

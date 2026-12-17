@@ -1040,15 +1040,26 @@ pub(crate) fn note_label_classes(s: &mut Session, kind: &str, p: &Value) {
             format!("{}'s style labels every feature with its Default class; its label classes' SQL clauses aren't in it.", l.name)
         })
     };
-    // Its expressions have no MapLibre equivalent written for them.
-    let by = (l.labels.default.visible && !no_field && !l.labels.default.by.is_empty()).then(|| {
-        format!(
-            "{}'s style labels with the Default class's field and text symbol ({}); its label expressions aren't in it.",
-            l.name, l.labels.default.field
-        )
+    // Its expressions and its priority (#4826) have no MapLibre equivalent written for them. The
+    // priority of another class it draws is lost too.
+    let ranked = l.labels.in_order().any(|c| c.visible && c.priority.is_some());
+    let lost = match (l.labels.default.by.is_empty(), !ranked) {
+        (true, true) => None,
+        (false, true) => Some("its label expressions aren't in it"),
+        (true, false) => Some("its label priority isn't in it"),
+        (false, false) => Some("its label expressions and priority aren't in it"),
+    };
+    let by = lost.filter(|_| l.labels.default.visible && !no_field).map(|lost| {
+        format!("{}'s style labels with the Default class's field and text symbol ({}); {lost}.", l.name, l.labels.default.field)
     });
-    for text in text.into_iter().chain(by) {
-        s.notify(text, false);
+    // A priority lost has its code, in the notice that says it: with no labels in the style, the first.
+    let no_labels = !l.labels.default.visible || no_field;
+    for (text, says_it) in [(text, no_labels), (by, true)] {
+        match text {
+            Some(text) if ranked && says_it => s.notify_loss(rustgis_data::loss::LossCode::ApproximatedStyle, text.into()),
+            Some(text) => s.notify(text, false),
+            None => {}
+        }
     }
 }
 

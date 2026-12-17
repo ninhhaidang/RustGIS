@@ -99,7 +99,9 @@ pub(crate) fn has_area_display(l: &rustgis_map::Layer) -> bool {
         .chain(l.renderer.expression())
         .chain([&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].into_iter().filter_map(|text| text.as_deref()))
         .chain(std::iter::once(&l.labels.default).chain(l.labels.classes.iter()).flat_map(|class| {
-            [&class.where_, &class.by.text, &class.by.size, &class.by.color, &class.by.angle].into_iter().filter_map(|text| text.as_deref())
+            [&class.where_, &class.by.text, &class.by.size, &class.by.color, &class.by.angle, &class.priority]
+                .into_iter()
+                .filter_map(|text| text.as_deref())
         }))
         .any(uses_area)
 }

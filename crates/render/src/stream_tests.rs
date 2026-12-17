@@ -999,6 +999,8 @@ fn chunked_label_compaction_keeps_late_priorities_stable_ties_and_nan_order() {
             )
                 .into()
         })
+        // The last to come rank highest among the few that rank at all (#4826).
+        .map(|c: Candidate| Candidate { rank: if c.key.1 % 1000 == 999 { (c.key.1 as f64).into() } else { Rank::NONE }, ..c })
         .collect();
     let expected = place_labels(candidates.clone(), vec![], 320.0, 240.0, false);
     let mut compacted = Vec::new();

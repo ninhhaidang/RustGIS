@@ -1100,12 +1100,77 @@ pub(crate) fn obstacle_help() -> &'static str {
     )
 }
 
+/// The rows for what ranks the class's own labels (#4826): the numeric field whose higher value wins
+/// where they compete, or the expression a command set, and whether the lower wins instead.
+fn priority(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
+    use rustgis_engine::data::query::{Expr, parse_fields};
+    let ds = &l.dataset;
+    let cur = c.it.priority.as_deref();
+    let read = cur.map(|t| parse_fields(t, ds));
+    let on = match &read {
+        Some(Ok(Expr::Field(i))) => ds.fields.get(*i).map(|f| f.name.as_str()),
+        _ => None,
+    };
+    let shown = match (cur, &read) {
+        (Some(t), Some(Err(_))) => crate::i18n::fmt("{name} (not in the layer)", &[("name", t)]),
+        (Some(t), _) => on.unwrap_or(t).to_string(),
+        (None, _) => tl!("<None>").to_string(),
+    };
+    let search_id = layer_key(app, l).with("label_pane_priority_search");
+    let input_label = ui.label(tl!("Priority field"));
+    egui::ComboBox::from_id_salt("label_pane_priority")
+        .selected_text(shown)
+        .width(180.0)
+        .truncate()
+        .height(320.0)
+        .close_behavior(SEARCHED_LIST_CLOSES)
+        .show_ui(ui, |ui| {
+            let search = list_search(ui, search_id, tl!("Search fields"));
+            if ui.selectable_label(cur.is_none(), tl!("<None>")).clicked() {
+                if cur.is_some() {
+                    run(app, "labels.placement", c.params(json!({"priorityField": null})));
+                }
+                end_search(ui, search_id);
+            }
+            let mut matching = ds.fields.iter().filter(|f| f.ty.is_numeric() && f.name.to_lowercase().contains(&search)).peekable();
+            if !ds.fields.iter().any(|f| f.ty.is_numeric()) {
+                ui.weak(tl!("This layer has no numeric field"));
+            } else if matching.peek().is_none() {
+                ui.weak(tl!("No fields match"));
+            }
+            for f in matching {
+                if ui.selectable_label(on == Some(f.name.as_str()), &f.name).clicked() {
+                    if on != Some(f.name.as_str()) {
+                        run(app, "labels.placement", c.params(json!({"priorityField": f.name})));
+                    }
+                    end_search(ui, search_id);
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!(
+            "Where labels of this class compete, the feature with the higher value wins; one without a number comes last. It leaves no label out."
+        ));
+    ui.end_row();
+    if cur.is_some() {
+        let input_label = ui.label(tl!("Lowest value first"));
+        let mut lowest = c.it.priority_reversed;
+        let help = tl!("The lower value wins instead, as for a road class where 1 is the main road.");
+        if ui.checkbox(&mut lowest, "").labelled_by(input_label.id).on_hover_text(help).changed() {
+            run(app, "labels.placement", c.params(json!({"priorityReversed": lowest})));
+        }
+        ui.end_row();
+    }
+}
+
 /// Where labels crowd: every one shown, over the others, rather than some left out; the class's
-/// weight, the heavier winning where labels compete; its clearance, the room its labels keep free
-/// of others; whether it removes duplicates, one label of a text where its features lie closer than
-/// so far (#2847); callouts, which move a crowded label to a free spot nearby with a line back
-/// to its feature, no longer than so far; and, for a layer with points, lines or polygons, the weight of those as
-/// obstacles for labels: the layer's, whichever class is shown (#3526).
+/// weight, the heavier winning where labels compete, and what ranks its own labels; its clearance,
+/// the room its labels keep free of others; whether it removes duplicates, one label of a text
+/// where its features lie closer than so far (#2847); callouts, which move a crowded label to a
+/// free spot nearby with a line back to its feature, no longer than so far; and, for a layer with
+/// points, lines or polygons, the weight of those as obstacles for labels: the layer's, whichever
+/// class is shown (#3526).
 fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
     use rustgis_engine::map::symbology::{
         CALLOUT_REACH, DEFAULT_LABEL_DUPLICATES, LABEL_CLEARANCE, LABEL_DUPLICATES, callout_reach, label_clearance, label_duplicates,
@@ -1129,6 +1194,7 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
             run(app, "labels.placement", c.params(json!({"weight": w})));
         }
         ui.end_row();
+        priority(app, ui, l, c);
         // The layer's features as obstacles (#3526, #3613, #3675), for the layers the engine takes it for, whatever
         // the class shown; 0 is none.
         if l.takes_obstacle_weight() {
@@ -2303,6 +2369,46 @@ mod tests {
         h.get_by_role_and_label(Role::CheckBox, "Set how far past the line's ends").click();
         h.run();
         assert_eq!(class(&h).0, None);
+    }
+
+    /// A label class's priority field (#4826) is chosen in Position from the numeric fields, with the
+    /// order's check box once there is one; one a command set by an expression, or on a field since
+    /// gone, shows as it is.
+    #[test]
+    fn a_label_priority_is_set_in_the_pane() {
+        use egui::accesskit::Role;
+        let mut h = harness(with_cities());
+        h.run();
+        open_tab(&mut h, "Position");
+        let class = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            let c = &h.state().session.map().layer_by_name("Cities").unwrap().labels.default;
+            (c.priority.clone(), c.priority_reversed)
+        };
+        let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.get_by_role_and_label(Role::ComboBox, "Priority field").value();
+        assert_eq!(shown(&h).as_deref(), Some("<None>"));
+        assert!(h.query_by_label("Lowest value first").is_none(), "nothing to turn round");
+        h.get_by_role_and_label(Role::ComboBox, "Priority field").click();
+        h.run();
+        assert!(h.query_by_label("adm0name").is_none(), "a text field isn't offered");
+        h.get_by_label("pop_max").click();
+        h.run();
+        assert_eq!(class(&h), (Some("\"pop_max\"".into()), false));
+        assert_eq!(shown(&h).as_deref(), Some("pop_max"));
+        h.get_by_role_and_label(Role::CheckBox, "Lowest value first").click();
+        h.run();
+        assert_eq!(class(&h), (Some("\"pop_max\"".into()), true));
+        let id = layer_id(h.state(), "Cities");
+        h.state_mut().session.run("labels.placement", &json!({"layer": id, "priorityField": "pop_max / 2"})).unwrap();
+        h.run();
+        assert_eq!(shown(&h).as_deref(), Some("pop_max / 2"));
+        h.state_mut().session.map_mut().layer_mut(id).unwrap().labels.default.priority = Some("\"gone\"".into());
+        h.run();
+        assert_eq!(shown(&h).as_deref(), Some("\"gone\" (not in the layer)"));
+        h.get_by_role_and_label(Role::ComboBox, "Priority field").click();
+        h.run();
+        h.get_by_label("<None>").click();
+        h.run();
+        assert_eq!(class(&h), (None, false));
     }
 
     /// A label class's weight (#2803) is shown and set in Position, beside Show all labels.

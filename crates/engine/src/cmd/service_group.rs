@@ -465,7 +465,7 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                 .labels
                 .in_order()
                 .map(|c| {
-                    [&c.by.text, &c.by.size, &c.by.color, &c.by.angle]
+                    [&c.by.text, &c.by.size, &c.by.color, &c.by.angle, &c.priority]
                         .into_iter()
                         .filter(|t| t.is_some() && !reads(t, &layer.dataset))
                         .count()

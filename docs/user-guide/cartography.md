@@ -906,12 +906,27 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
 - **Weight** (Labeling pane › Position): where labels compete for a place, the heavier class's
   label wins, whatever its layer's place in the list, as QGIS's label priority (0 to 10, 5 to
   start with). Between equal weights the layer above wins, then the class listed first, then the
-  bigger polygon; labels moved by hand still come before all of them. So the rivers' names can
-  win over the towns' without moving the river layer above them, which would change what draws
-  on top (`labels.placement={"layer": "Rivers", "weight": 8}`; a fraction is rounded and a number
+  class's **Priority field**, then the bigger polygon; labels moved by hand still come before all
+  of them. So the rivers' names can win over the towns' without moving the river layer above
+  them, which would change what draws on top
+  (`labels.placement={"layer": "Rivers", "weight": 8}`; a fraction is rounded and a number
   past 0 or 10 brought to it, with a notice; `null` is 5).
-- **Obstacle weight** (Labeling pane › Position, under Weight, for a layer with points, lines or
-  polygons): how much labels keep off a layer's points, lines and polygons (0 to 10, 0 to start
+- **Priority field** (Labeling pane › Position, under Weight): where labels of one class compete for
+  a place, the feature with the higher value in this numeric field wins, whatever the order of the
+  rows and the length of the names, so a big city's name comes before its smaller neighbours'.
+  **Lowest value first** turns the order round, as for a road class where 1 is the main road. A
+  feature with no value, or one that is no number, comes after those with one (true and false count
+  as 1 and 0, so `"capital = 1"` puts the capitals first). It ranks the labels
+  of one class only, after the weights, the layers' order and the classes' order: values of two
+  layers or two classes are never compared. It leaves no label out: a name with room shows whatever
+  its value. A line's repeated labels share its value, so those of a higher line come before a lower
+  line's first (`labels.placement={"layer": "Cities", "priorityField": "pop_max"}`, with
+  `"priorityReversed": true` for the lowest first; the command also takes an expression, as
+  `"pop_max / area"`, and `null` is none). Delete Field removes a priority that read the field, and
+  a style or symbology put on a layer that can't rank by its priority leaves it out, each with a
+  notice; Convert To Annotation keeps none.
+- **Obstacle weight** (Labeling pane › Position, under Priority field, for a layer with points,
+  lines or polygons): how much labels keep off a layer's points, lines and polygons (0 to 10, 0 to start
   with: no obstacle). A label whose class's **Weight** isn't above it isn't placed over one of
   them: it tries its other places where its class has them or its callout, else it is left out and
   shows in View Unplaced. A heavier label goes over them. A line counts as wide as its stroke,
@@ -1061,9 +1076,9 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   reports invalid, duplicate or excess moved-label entries that were ignored, callout lengths that
   were adjusted, label weights and obstacle weights that were not a whole number from 0 to 10,
   label clearances that were not a number from 0 to 100 points, label duplicate distances that
-  were not a number from 1 to 2000 points, and Show all labels settings that were not true or
-  false. A callout length given to `labels.placement` outside 5 to 500 points is brought within
-  range with a notice. Clean settings give no such notice.
+  were not a number from 1 to 2000 points, label priorities that did not read, and Show all labels
+  settings that were not true or false. A callout length given to `labels.placement` outside 5 to
+  500 points is brought within range with a notice. Clean settings give no such notice.
 - **Font**: the labels' font family, any installed on the computer (Labeling pane › Symbol
   › **Font**; type part of a name to find it), or the label font the interface uses. Bold and
   italic take the family's own bold and italic faces where it has them, of normal width where the

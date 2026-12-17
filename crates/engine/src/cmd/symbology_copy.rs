@@ -164,7 +164,7 @@ fn label_reads(l: &Layer) -> Vec<String> {
     let mut expressions = Vec::new();
     for c in std::iter::once(&l.labels.default).chain(&l.labels.classes) {
         let by = &c.by;
-        let texts = c.where_.iter().chain([&by.text, &by.size, &by.color, &by.angle].into_iter().flatten());
+        let texts = c.where_.iter().chain([&by.text, &by.size, &by.color, &by.angle, &c.priority].into_iter().flatten());
         expressions.extend(texts.filter(|t| !t.trim().is_empty() && reads(t)).cloned());
     }
     expressions

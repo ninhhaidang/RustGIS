@@ -824,12 +824,10 @@ impl Layer {
             if let Some(removed) = removed {
                 source.saw_read_notes(&[removed.into()]);
             }
-            // The saved lines' fields may be among those gone (#4558).
-            // (Labels that are off draw nothing, so there is no line to lose.)
-            if self.labels.enabled
-                && let Some(note) = self.labels.callout_lines_note(&self.dataset)
-            {
-                source.saw_read_notes(&[note]);
+            // The saved lines' or priorities' fields may be among those gone (#4558, #4826).
+            // (Labels that are off draw nothing, so there is nothing to lose.)
+            if self.labels.enabled {
+                self.labels.unread_notes(&self.dataset).for_each(|note| source.saw_read_notes(&[note]));
             }
         }
         self.touch_replacement();
@@ -1062,9 +1060,10 @@ impl Layer {
                     let note = self.added_source_fields_note(&fields);
                     let had_none = self.dataset.fields.is_empty();
                     self.dataset.fields = fields;
-                    // A layer that had no fields takes them now, so a line setting they can't give
-                    // is said here, once (#4558); with saved fields a mismatch is refused above.
-                    let line_note = if had_none && self.labels.enabled { self.labels.callout_lines_note(&self.dataset) } else { None };
+                    // A layer that had no fields takes them now, so a line setting or a priority they
+                    // can't give is said here, once (#4558, #4826); with saved fields a mismatch is
+                    // refused above.
+                    let unread = (had_none && self.labels.enabled).then(|| self.labels.unread_notes(&self.dataset));
                     if let Some(source) = &mut self.source {
                         if source.schema_refused {
                             source.clear_error();
@@ -1073,9 +1072,7 @@ impl Layer {
                         if let Some(note) = note {
                             source.saw_read_notes(&[note]);
                         }
-                        if let Some(note) = line_note {
-                            source.saw_read_notes(&[note]);
-                        }
+                        unread.into_iter().flatten().for_each(|note| source.saw_read_notes(&[note]));
                     }
                 }
                 Err(error) => {
@@ -6061,6 +6058,7 @@ mod tests {
         layer.labels.default.callout_from = Some(["FROM_X".into(), "FROM_Y".into()]);
         layer.labels.enabled = true;
         layer.labels.default.callout = Some(60.0);
+        layer.labels.default.priority = Some("gone".into());
         let previous = layer.replacement_revision();
         layer.refresh_replaced_source().unwrap();
         assert!(layer.labels.default.callout_from.is_some(), "kept: the columns may come back");
@@ -6072,12 +6070,13 @@ mod tests {
         let notes = layer.source.as_mut().unwrap().take_read_notes();
         assert!(notes.iter().any(|n| n.contains("1 saved column") && n.contains("'gone'")), "{notes:?}");
         assert!(notes.iter().any(|n| n.contains("callout lines that start at fields the layer doesn't give")), "{notes:?}");
+        assert_eq!(notes.iter().filter(|n| n.contains("a priority that doesn't read")).count(), 1, "{notes:?}");
         assert_eq!(notes.iter().filter(|n| n.contains("2 saved label move(s) reset")).count(), 1);
         // With the labels off there is no line to lose, so nothing is said of it.
         layer.labels.enabled = false;
         layer.refresh_replaced_source().unwrap();
         let notes = layer.source.as_mut().unwrap().take_read_notes();
-        assert!(notes.iter().all(|n| !n.contains("callout lines")), "{notes:?}");
+        assert!(notes.iter().all(|n| !n.contains("callout lines") && !n.contains("priority")), "{notes:?}");
         layer.labels.enabled = true;
         layer.sync_source(&view, true);
         assert_eq!(layer.dataset.features.len(), 1);
@@ -6164,6 +6163,19 @@ mod tests {
         assert!(layer.load_all_reported().unwrap().1.messages.is_empty());
         layer.sync_source(&Extent::new(-180.0, -80.0, 180.0, 80.0), true);
         assert!(layer.source.as_mut().unwrap().take_read_notes().is_empty());
+    }
+
+    /// A layer saved without its fields takes them when its source opens: a label priority they
+    /// can't give is said then, once (#4826).
+    #[test]
+    fn a_priority_the_sources_fields_cannot_give_is_said_when_they_come() {
+        for (by, said) in [("gone", 1), ("rank", 0)] {
+            let mut layer = linked_schema_layer(&[], &["rank"]);
+            (layer.labels.enabled, layer.labels.default.priority) = (true, Some(by.into()));
+            layer.sync_source(&Extent::new(-180.0, -80.0, 180.0, 80.0), true);
+            let notes = layer.source.as_mut().unwrap().take_read_notes();
+            assert_eq!(notes.iter().filter(|n| n.contains("a priority that doesn't read")).count(), said, "{by}: {notes:?}");
+        }
     }
 
     /// A text field an old project lists for a source's date column becomes a date field, unless

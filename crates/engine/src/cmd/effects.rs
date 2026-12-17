@@ -31,14 +31,16 @@ fn need_polygons(s: &Session) -> Option<&'static str> {
 
 /// The most rows [`weighs_nothing`] reads a field for: about 20 ms on the window's thread at
 /// most (measured: 17 ms for a million failed number parses), where it runs with
-/// `layer.aggregation`, a project's opening and a service refresh.
+/// `layer.aggregation`, `labels.placement`'s priority (#4826), a project's opening and a service
+/// refresh.
 pub(crate) const WEIGHT_ROWS_READ: usize = 1_000_000;
 
 /// The most rows an expression weight is worked out for by [`weighs_nothing`]: an expression
 /// costs more a row than reading a field.
 pub(crate) const WEIGHT_EXPRESSION_ROWS: usize = 100_000;
 
-/// What [`weighs_nothing`] finds of a heat map's weight; a weight is named quoted, for a message.
+/// What [`weighs_nothing`] finds of a heat map's weight, or of a label class's priority; either is
+/// named quoted, for a message.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Weighing {
     /// A row gives a number, or the weight isn't judged (a numeric field, an empty or new layer,

@@ -2526,6 +2526,7 @@ fn expression_keys_are_marked_by_their_type() {
         "labels.by text",
         "labels.class.add where",
         "labels.class.update where",
+        "labels.placement priorityField",
         "layer.addDownload where",
         "layer.addUrl where",
         "layer.aggregation weight",

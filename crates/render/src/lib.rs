@@ -428,6 +428,7 @@ use rustgis_data::query::Env;
 use rustgis_data::{Dataset, Geometry, GeometryType};
 use rustgis_geom::{Coord, Extent, extent_to_merc, lonlat_to_merc};
 use rustgis_map::globe::{V3, densify};
+use rustgis_map::label_by::{LabelRank, Rank};
 use rustgis_map::layout::TextAlign;
 use rustgis_map::{Camera, Globe, LabelPlacement, LineMark, LineStroke, Map, Marker, Rgba, Symbol};
 pub use text::{covers_quietly, halo_reach};
@@ -2969,6 +2970,7 @@ fn draw_fields(layer: &rustgis_map::Layer) -> Option<Vec<usize>> {
             class.by.size.as_deref(),
             class.by.color.as_deref(),
             class.by.angle.as_deref(),
+            class.priority.as_deref(),
         ]);
     }
     for name in names.into_iter().flatten() {
@@ -3101,6 +3103,12 @@ struct Candidate {
     /// Its class's weight (#2803), [`PLACED_FIRST`] for a label moved by hand or fixed: placed
     /// before any lighter one, whatever its priority.
     weight: u8,
+    /// Its layer's place and its class's in the layer, among equal weights: the layer above, then
+    /// the class listed first, has the greater. Above 0 for a layer's label.
+    tier: f64,
+    /// Its class's priority for its feature (#4826): compared only within its tier.
+    /// [`Rank::NONE`] without one.
+    rank: Rank,
     priority: f64,
     key: rustgis_map::LabelKey,
     // Ready slots and deferred curve positions are mutually exclusive. Slot 0 is the
@@ -3365,6 +3373,8 @@ impl From<(PlacedLabel, f64, rustgis_map::LabelKey)> for Candidate {
         Candidate {
             label,
             weight,
+            tier: 0.0,
+            rank: Rank::NONE,
             priority,
             key,
             alternatives: Vec::new(),
@@ -3393,7 +3403,7 @@ const GRAPHIC_TEXT_KEY: rustgis_map::LabelKey = (u32::MAX, u64::MAX, 0, 0);
 
 /// A fixed label (a graphic's text) as a tilted view places it: before every other.
 fn fixed_candidate(label: PlacedLabel) -> Candidate {
-    Candidate { weight: PLACED_FIRST, ..(label, f64::MAX, GRAPHIC_TEXT_KEY).into() }
+    Candidate { weight: PLACED_FIRST, tier: f64::MAX, ..(label, f64::MAX, GRAPHIC_TEXT_KEY).into() }
 }
 
 /// A tile style's label, placed after every layer's own: the lightest weight, and a priority
@@ -3402,11 +3412,16 @@ fn tile_candidate(label: PlacedLabel, priority: f64, i: usize) -> Candidate {
     Candidate { weight: 0, ..(label, priority - 1e13, (u32::MAX, i as u64, 0, 0)).into() }
 }
 
-/// The order labels are placed in: the heavier first, then the higher priority; a priority of no
-/// number last, not first (`total_cmp` puts NaN above everything).
+/// The order labels are placed in: the heavier first, then the layer above and the class listed
+/// first, then the higher rank among a class's own labels (#4826), then the higher priority; a
+/// priority of no number last, not first (`total_cmp` puts NaN above everything).
 fn placed_first(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
     let rank = |p: f64| if p.is_nan() { f64::NEG_INFINITY } else { p };
-    b.weight.cmp(&a.weight).then_with(|| rank(b.priority).total_cmp(&rank(a.priority)))
+    b.weight
+        .cmp(&a.weight)
+        .then_with(|| b.tier.total_cmp(&a.tier))
+        .then_with(|| b.rank.total_cmp(&a.rank))
+        .then_with(|| rank(b.priority).total_cmp(&rank(a.priority)))
 }
 
 #[cfg(test)]
@@ -8696,6 +8711,12 @@ fn render_frame_attempt(
             } else {
                 Vec::new()
             };
+            // And its priority (#4826).
+            let label_ranks: Vec<Option<LabelRank>> = if labels.enabled && !display.paused {
+                labels.in_order().map(|c| LabelRank::with_env(c, ds_ptr, chunk_label_env.clone())).collect()
+            } else {
+                Vec::new()
+            };
             // Each class's two fields a callout's line starts at (#4558), looked up once.
             let label_from: Vec<Option<[usize; 2]>> = if labels.enabled && !display.paused {
                 let field = |name: &String| ds_ptr.field_index(name);
@@ -9675,12 +9696,15 @@ fn render_frame_attempt(
                         }
                         // Heavier classes first (#2803; labels moved by hand before all of them,
                         // so the others keep off them), then, among equals, layers above, the
-                        // classes listed first (#732), then bigger polygons: a class
-                        // (ci ≤ MAX_LABEL_CLASSES, 1e9 each) never outweighs a layer (1e12), nor
-                        // an area (≤ 1e8) a class. A line's repeats come after its label at the
-                        // middle, nearest first (lines have no area).
+                        // classes listed first (#732), then the class's own priority (#4826), then
+                        // bigger polygons: a class (ci ≤ MAX_LABEL_CLASSES, 1e9 each) never
+                        // outweighs a layer (1e12), nor an area (≤ 1e8) a class. A line's repeats
+                        // come after its label at the middle, nearest first (lines have no area),
+                        // and share its rank: a line that ranks higher has them all first.
                         let weight = if moved.is_some() { PLACED_FIRST } else { class.weight };
-                        let pri = (n_layers - li) as f64 * 1e12 - ci as f64 * 1e9 + area;
+                        let tier = (n_layers - li) as f64 * 1e12 - ci as f64 * 1e9;
+                        let rank = label_ranks.get(ci).and_then(Option::as_ref).map_or(Rank::NONE, |r| r.of(ds_ptr, row));
+                        let pri = tier + area;
                         let last = places.len().saturating_sub(1);
                         for (n, (i, mut lx, mut ly, mut angle, mut glyphs)) in places.into_iter().enumerate() {
                             let key = (lid, label_id(row), ci, i);
@@ -9829,6 +9853,8 @@ fn render_frame_attempt(
                                     glyphs,
                                 },
                                 weight,
+                                tier,
+                                rank,
                                 priority: pri - i as f64,
                                 key,
                                 alternatives,
@@ -15102,6 +15128,8 @@ mod tests {
         let taken = |alternatives: Vec<(f32, f32)>| Candidate {
             label: label("Taken", 100.0, None, 0.0),
             weight: 5,
+            tier: 0.0,
+            rank: Rank::NONE,
             priority: 1.0,
             key: (1, 0, 0, 0),
             alternatives: alternatives.into_iter().map(LabelPlace::from).collect(),
@@ -15156,6 +15184,8 @@ mod tests {
         let candidate = Candidate {
             label: base.clone(),
             weight: 5,
+            tier: 0.0,
+            rank: Rank::NONE,
             priority: 1.0,
             key: (1, 0, 0, 0),
             way: None,
@@ -15205,6 +15235,8 @@ mod tests {
         let c = Candidate {
             label: base,
             weight: 5,
+            tier: 0.0,
+            rank: Rank::NONE,
             priority: 1.0,
             key: (1, 0, 0, 0),
             way: None,
@@ -15240,6 +15272,8 @@ mod tests {
         let offer = |(x, y): (f32, f32), alternatives: Vec<(f32, f32)>| Candidate {
             label: PlacedLabel { x, y, ..label("Paris", 0.0, None, 0.0) },
             weight: 5,
+            tier: 0.0,
+            rank: Rank::NONE,
             priority: 1.0,
             key: (1, 0, 0, 0),
             alternatives: alternatives.into_iter().map(LabelPlace::from).collect(),
@@ -15305,6 +15339,8 @@ mod tests {
                     Candidate {
                         label: l,
                         weight: 5,
+                        tier: 0.0,
+                        rank: Rank::NONE,
                         priority: -f64::from(i),
                         key: (u32::MAX, i as u64, 0, 0),
                         alternatives,
@@ -24934,6 +24970,9 @@ mod obstacle_labels_tests;
 
 #[cfg(test)]
 mod stack_labels_tests;
+
+#[cfg(test)]
+mod label_priority_tests;
 
 #[cfg(test)]
 mod to_come_tests {
