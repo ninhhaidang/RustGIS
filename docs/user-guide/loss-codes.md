@@ -120,6 +120,14 @@ Cells of a raster inside the area asked for were left out, because they could no
 
 **What to do:** Where the notice says a box on each side reaches them, ask for one area on each side of the antimeridian; else read the whole raster. For an interpolation, give a cell size that divides the latitudes asked for, or, near a pole, a `crs` that holds it, such as a polar stereographic one.
 
+### `dropped.overlap` { #dropped.overlap }
+
+Tiles of a raster mosaic overlap and hold different values there. The mosaic shows the first tile listed, so the later tiles' values in those cells were left out.
+
+**Where you see it:** Add Raster Mosaic (`stac.addMosaic`), and **Download as mosaic** in the STAC Search pane. The notice gives how many values differed, at the detail the mosaic was read at.
+
+**What to do:** Put the tile to show first in the list, or clip the tiles so they don't overlap.
+
 ### `dropped.outside-input` { #dropped.outside-input }
 
 Cells of a raster were left without a value in a result because they lie outside another raster the result combines them with, so there was nothing to combine them with there.

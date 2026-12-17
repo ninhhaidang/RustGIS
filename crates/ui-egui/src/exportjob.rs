@@ -137,6 +137,15 @@ pub fn land(app: &mut RustGisApp) -> bool {
             crate::diskwatch::wrote(app, write, answer);
         }
     }
+    // A download asked to add its files as a mosaic does so now, from the list it saved: another
+    // background step, so the window isn't held for the tiles. A download that failed or was
+    // cancelled adds nothing.
+    if command == "stac.download" && std::mem::take(&mut app.ui.stac.mosaic_after) {
+        let list = landed.as_ref().ok().and_then(|answer| answer.get("list")).and_then(serde_json::Value::as_str).map(str::to_string);
+        if let Some(list) = list {
+            app.ui.stac.error = app.run("stac.addMosaic", json!({"path": list})).err();
+        }
+    }
     if matches!(command, "project.save" | "project.saveAs") {
         if landed.is_ok() {
             app.note_recent_project();

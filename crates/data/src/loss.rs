@@ -149,6 +149,12 @@ loss_codes! {
         "Cells of a raster inside the area asked for were left out, because they could not be laid out in one grid with the rest of the area. An area across the antimeridian on a grid that does not go round the globe is one example.",
         "Where the notice says a box on each side reaches them, ask for one area on each side of the antimeridian; else read the whole raster."
     ),
+    DroppedOverlap => (
+        "dropped.overlap",
+        Dropped,
+        "Tiles of a raster mosaic overlap and hold different values there. The mosaic shows the first tile listed, so the later tiles' values in those cells were left out.",
+        "Put the tile to show first in the list, or clip the tiles so they don't overlap."
+    ),
     DroppedOutsideInput => (
         "dropped.outside-input",
         Dropped,

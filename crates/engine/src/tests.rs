@@ -18033,6 +18033,147 @@ fn stac_download_saves_each_items_asset() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `stac.download` with `list` (#4543) saves a STAC ItemCollection of what it saved beside the files:
+/// each item names its file in the folder, an earlier list is replaced, and nothing else is.
+#[test]
+fn stac_download_writes_a_list_of_what_it_saved() {
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (base, _) = serve_stac_items(&["a", "b"]);
+    let url = |id: &str| json!({"url": format!("{base}/{id}.json")});
+    let mut s = Session::new(Project::default());
+    let run = |s: &mut Session, items: &[Value], list: &str| s.run("stac.download", &json!({"items": items, "folder": dir, "list": list}));
+    let r = run(&mut s, &[url("a"), url("b")], "mosaic.json").unwrap();
+    let list: Value = serde_json::from_slice(&std::fs::read(dir.join("mosaic.json")).unwrap()).unwrap();
+    assert_eq!(r["list"].as_str().map(std::path::Path::new), Some(dir.join("mosaic.json").as_path()), "{r}");
+    let features = list["features"].as_array().unwrap();
+    assert_eq!((list["type"].as_str(), features.len()), (Some("FeatureCollection"), 2), "{list}");
+    for (feature, file) in features.iter().zip(r["files"].as_array().unwrap()) {
+        let name = std::path::Path::new(file.as_str().unwrap()).file_name().unwrap().to_str().unwrap();
+        assert_eq!(feature["assets"].as_object().unwrap().values().next().unwrap()["href"], name, "{feature}");
+        assert_eq!(feature["type"], "Feature", "{feature}");
+    }
+    assert_eq!((features[0]["id"].as_str(), features[1]["id"].as_str()), (Some("a"), Some("b")), "{list}");
+    // Again: the files are kept, and the list is replaced, which is said.
+    let mark = s.notice_mark();
+    run(&mut s, &[url("a")], "mosaic.json").unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("replacing the earlier one")), "{:?}", s.notices_since(mark));
+    let list: Value = serde_json::from_slice(&std::fs::read(dir.join("mosaic.json")).unwrap()).unwrap();
+    assert_eq!(list["features"].as_array().map(Vec::len), Some(1), "{list}");
+    // No list unless asked for, and a name that is not a plain .json file name is refused.
+    assert!(s.run("stac.download", &json!({"items": [url("a")], "folder": dir})).unwrap().get("list").is_none());
+    for bad in ["../up.json", "sub/dir.json", "notes.txt", ".json", "a:b.json"] {
+        let why = run(&mut s, &[url("a")], bad).unwrap_err();
+        assert!(why.contains("list is a file name ending in .json"), "{bad}: {why}");
+    }
+    // Something else of that name is never replaced, and the run leaves its own files out.
+    std::fs::write(dir.join("notes.json"), r#"{"remember": "the milk"}"#).unwrap();
+    let (base, asked) = serve_stac_items(&["c"]);
+    let why = run(&mut s, &[json!({"url": format!("{base}/c.json")})], "notes.json").unwrap_err();
+    assert!(asked.lock().unwrap().is_empty(), "refused before anything is fetched: {asked:?}");
+    assert!(why.contains("isn't a list") && std::fs::read_to_string(dir.join("notes.json")).unwrap().contains("milk"), "{why}");
+    assert!(
+        std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).all(|f| !f.file_name().to_string_lossy().starts_with("c_")),
+        "a refused list leaves no files"
+    );
+    // A user's own vector file of that name is a FeatureCollection too, but its features carry no assets.
+    let own = r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null,"properties":{"name":"mine"}}]}"#;
+    std::fs::write(dir.join("mine.json"), own).unwrap();
+    let why = run(&mut s, &[json!({"url": format!("{base}/c.json")})], "mine.json").unwrap_err();
+    assert!(why.contains("isn't a list") && std::fs::read_to_string(dir.join("mine.json")).unwrap() == own, "{why}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `stac.addMosaic` (#4543): the tiles a list names are one layer that keeps the list and the asset
+/// to be read again with the project, a tile left out is said, and Undo removes the layer.
+#[test]
+fn stac_add_mosaic_makes_one_layer_from_a_list_of_tiles() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-mosaic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, x, value) in [("a.tif", 0.0, 1.0f32), ("b.tif", 4.0, 2.0)] {
+        let gt = GeoTransform { origin_x: x, origin_y: 4.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new(name, 4, 4, vec![vec![value; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        std::fs::write(dir.join(name), geotiff::write(&r, 0).unwrap()).unwrap();
+    }
+    let item = |id: &str, href: &str| json!({"type": "Feature", "id": id, "assets": {"data": {"href": href}}});
+    let list = dir.join("area.json");
+    let features = [item("a", "a.tif"), item("b", "b.tif"), item("web", "https://example.org/w.tif")];
+    std::fs::write(&list, json!({"type": "FeatureCollection", "features": features}).to_string()).unwrap();
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let depth = s.undo_depth();
+    s.run("stac.addMosaic", &json!({"path": list, "name": "Area"})).unwrap();
+    let layer = s.map().layer_by_name("Area").and_then(|l| l.raster.as_ref()).unwrap();
+    let data = layer.data.as_ref().unwrap();
+    assert_eq!((data.width, data.height, data.overview), (8, 4, None));
+    assert_eq!(layer.path.as_deref(), list.to_str());
+    assert_eq!(layer.subdataset, None);
+    let notices = s.notices_since(mark);
+    let left: Vec<_> = notices.iter().filter(|n| n.loss() == Some(LossCode::DroppedFeature)).collect();
+    assert!(left.len() == 1 && left[0].text.contains("1 of its 3 items") && left[0].text.contains("web address"), "{notices:?}");
+    assert_eq!(s.undo_depth(), depth + 1);
+    // Saved with the project, which holds the list and not the pixels: opened, it reads the tiles again.
+    let project = dir.join("area.rgis");
+    s.run("project.saveAs", &json!({"path": project})).unwrap();
+    assert!(std::fs::metadata(&project).unwrap().len() < 20_000, "the tiles aren't embedded");
+    let mut t = Session::new(Project::default());
+    t.run("project.open", &json!({"path": project})).unwrap();
+    let again = t.map().layer_by_name("Area").and_then(|l| l.raster.as_ref()).unwrap();
+    let again = again.data.as_ref().unwrap();
+    assert_eq!((again.width, again.height, again.value(0, 6, 1)), (8, 4, Some(2.0)));
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.map().layer_by_name("Area").is_none());
+    // The asset asked for is kept; one the items lack, or a list that isn't one, is an error.
+    s.run("stac.addMosaic", &json!({"path": list, "asset": "data", "name": "Again"})).unwrap();
+    let layer = s.map().layer_by_name("Again").and_then(|l| l.raster.as_ref()).unwrap();
+    assert_eq!(layer.subdataset.as_deref(), Some("data"));
+    let why = s.run("stac.addMosaic", &json!({"path": list, "asset": "nir"})).unwrap_err();
+    assert!(why.contains("none of its items can be read") && why.contains("no nir asset"), "{why}");
+    let junk = dir.join("junk.json");
+    std::fs::write(&junk, "not a list").unwrap();
+    assert!(s.run("stac.addMosaic", &json!({"path": junk})).is_err());
+    assert!(s.run("stac.addMosaic", &json!({})).unwrap_err().contains("path is a STAC ItemCollection"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A list given by a relative path is kept absolute, as a raster file's is, so a project saved in
+/// another folder finds it; a parameter that isn't text is refused, not read as left out; and an
+/// empty FeatureCollection of the list's name is the user's own file.
+#[test]
+fn stac_mosaic_paths_and_parameters() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let dir = std::path::PathBuf::from(format!("rustgis-stac-mosaic-relative-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 4.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let r = Raster::new("a", 4, 4, vec![vec![1.0; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    std::fs::write(dir.join("a.tif"), geotiff::write(&r, 0).unwrap()).unwrap();
+    let list = dir.join("area.json");
+    let item = json!({"type": "Feature", "id": "a", "assets": {"data": {"href": "a.tif"}}});
+    std::fs::write(&list, json!({"type": "FeatureCollection", "features": [item]}).to_string()).unwrap();
+    let mut s = Session::new(Project::default());
+    let added = s.run("stac.addMosaic", &json!({"path": list, "name": "Near"}));
+    let kept = s.map().layer_by_name("Near").and_then(|l| l.raster.as_ref()).and_then(|r| r.path.clone());
+    let asset = s.run("stac.addMosaic", &json!({"path": list, "asset": 5}));
+    let name = s.run("stac.addMosaic", &json!({"path": list, "name": ["x"]}));
+    let folder = std::path::absolute(&dir).unwrap();
+    let url = json!({"url": "http://127.0.0.1:9/a.json"});
+    let number = s.run("stac.download", &json!({"items": [url], "folder": folder, "list": 5}));
+    let own = r#"{"type":"FeatureCollection","name":"mine","features":[]}"#;
+    std::fs::write(dir.join("empty.json"), own).unwrap();
+    let empty = s.run("stac.download", &json!({"items": [url], "folder": folder, "list": "empty.json"}));
+    let _ = std::fs::remove_dir_all(&dir);
+    added.unwrap();
+    assert!(kept.as_deref().is_some_and(|p| std::path::Path::new(p).is_absolute()), "{kept:?}");
+    assert!(asset.unwrap_err().contains("asset is text"));
+    assert!(name.unwrap_err().contains("name is text"));
+    assert!(number.unwrap_err().contains("list is a file name ending in .json"));
+    assert!(empty.unwrap_err().contains("isn't a list"));
+}
+
 /// A registry that lists a platform's package RustGIS can't use (#1821) says so, with which;
 /// one read whole says nothing.
 #[test]

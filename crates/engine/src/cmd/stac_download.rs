@@ -1,6 +1,7 @@
 //! `stac.download`: one asset of each of several STAC items, saved to a folder (#4543). It runs as
 //! an export: off the window, with progress by file and Cancel between files. A file already being
-//! received runs to its end, and only one is held in memory at a time.
+//! received runs to its end, and only one is held in memory at a time. With `list` it also writes a
+//! STAC ItemCollection of what it saved beside the files, which `stac.addMosaic` reads as one layer.
 
 use serde_json::Value;
 
@@ -15,7 +16,7 @@ pub fn commands() -> Vec<C> {
             .export("Download STAC Assets", download_work)
             .view()
             .params(
-                r#"{"items": [STAC items as stac.search returns them, or {"url": an item's address}, each with its own "asset"?: key], "asset"?: key for those without one (default: each item's, as stac.addAsset picks it), "folder": where the files are saved (made when missing; a file already downloaded there from the same address is kept and not fetched again), "anonymous"?: bool (read without any saved login or implicit credentials)}"#,
+                r#"{"items": [STAC items as stac.search returns them, or {"url": an item's address}, each with its own "asset"?: key], "asset"?: key for those without one (default: each item's, as stac.addAsset picks it), "folder": where the files are saved (made when missing; a file already downloaded there from the same address is kept and not fetched again), "list"?: a .json file name in the folder (a STAC ItemCollection of the items saved, naming their files, for stac.addMosaic; replaces an earlier list of that name, and is refused if the name holds anything else), "anonymous"?: bool (read without any saved login or implicit credentials)}"#,
             ),
     ]
 }
@@ -64,9 +65,27 @@ mod desktop {
         let folder = ps(p, "folder").map(str::trim).filter(|f| !f.is_empty()).ok_or("give folder (where the files are saved)")?;
         let folder = PathBuf::from(folder);
         let asset = parse_asset_key(p)?.map(str::to_string);
+        // Not text is refused, rather than read as no list asked for.
+        let list = match p.get("list").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => match v.as_str().map(str::trim) {
+                Some("") => None,
+                name => Some(list_name(name.unwrap_or_default())?),
+            },
+        };
         let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
         let items = items.clone();
-        Ok(Box::new(move || download(&items, asset.as_deref(), &folder, anonymous)))
+        Ok(Box::new(move || download(&items, asset.as_deref(), &folder, anonymous, list.as_deref())))
+    }
+
+    /// The file name a list is saved as: a plain `.json` name, which can't climb out of the folder.
+    fn list_name(name: &str) -> Result<String, String> {
+        let plain = !name.contains(['/', '\\', ':']) && name != "." && name != ".." && name.len() <= MAX_NAME;
+        if plain && name.to_ascii_lowercase().ends_with(".json") && name.len() > ".json".len() {
+            Ok(name.to_string())
+        } else {
+            Err("list is a file name ending in .json, such as mosaic.json: it is saved in the folder".into())
+        }
     }
 
     /// The files and folders one run made, taken away again unless it finishes: a cancelled export
@@ -90,19 +109,23 @@ mod desktop {
         }
     }
 
-    fn download(items: &[Value], asset: Option<&str>, folder: &Path, anonymous: bool) -> Result<Wrote, String> {
+    fn download(items: &[Value], asset: Option<&str>, folder: &Path, anonymous: bool, list: Option<&str>) -> Result<Wrote, String> {
         rustgis_data::progress::begin(items.len());
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
-        let mut made = Made::default();
         rustgis_data::open_guard::check(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        // Before anything is fetched: a name that will be refused costs no download.
+        if let Some(name) = list {
+            replaces_a_list(&folder.join(name))?;
+        }
+        let mut made = Made::default();
         made.folders = folder.ancestors().take_while(|a| !a.as_os_str().is_empty() && !a.exists()).map(Path::to_path_buf).collect();
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let (mut files, mut failed) = (Vec::new(), Vec::new());
+        let (mut files, mut failed, mut entries) = (Vec::new(), Vec::new(), Vec::new());
         let (mut reused, mut shortened) = (0usize, 0usize);
         for (n, given) in items.iter().enumerate() {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             match one(given, asset, folder, anonymous) {
-                Ok((path, had, cut)) => {
+                Ok((path, had, cut, entry)) => {
                     let saved = path.display().to_string();
                     // Two ticked items may name one address: one file, counted once.
                     if !files.contains(&saved) {
@@ -112,6 +135,7 @@ mod desktop {
                             made.files.push(path);
                         }
                         files.push(saved);
+                        entries.push(entry);
                         shortened += usize::from(cut);
                     }
                 }
@@ -123,6 +147,8 @@ mod desktop {
             return Err(format!("nothing was downloaded: {}", named(&failed)));
         }
         let downloaded = files.len() - reused;
+        // Written while the run can still take its files away: a list that can't be saved fails it.
+        let listed = list.map(|name| write_list(folder, name, &files, entries)).transpose()?;
         // Finished: what it made stays.
         made.files.clear();
         made.folders.clear();
@@ -146,7 +172,16 @@ mod desktop {
             ));
         }
         notes.push(Note::plain(format!("{downloaded} file(s) downloaded to {}", folder.display())));
-        let answer = json!({"folder": folder.display().to_string(), "files": files, "downloaded": downloaded, "reused": reused, "failed": failed.len()});
+        let mut answer = json!({"folder": folder.display().to_string(), "files": files, "downloaded": downloaded, "reused": reused, "failed": failed.len()});
+        if let Some((path, replaced)) = listed {
+            let said = if replaced {
+                "list of {n} item(s) written to {path}, replacing the earlier one"
+            } else {
+                "list of {n} item(s) written to {path}"
+            };
+            notes.push(Note::plain(said.replace("{n}", &files.len().to_string()).replace("{path}", &path)));
+            answer["list"] = json!(path);
+        }
         Ok(Wrote {
             answer,
             notes,
@@ -171,7 +206,12 @@ mod desktop {
 
     /// Saves one item's asset, saying where it is, whether it was there already and whether its
     /// name was cut short; a failure gives the item's id when it was read.
-    fn one(given: &Value, asset: Option<&str>, folder: &Path, anonymous: bool) -> Result<(PathBuf, bool, bool), (Option<String>, String)> {
+    fn one(
+        given: &Value,
+        asset: Option<&str>,
+        folder: &Path,
+        anonymous: bool,
+    ) -> Result<(PathBuf, bool, bool, Value), (Option<String>, String)> {
         // An item given whole is read as `stac.addAsset` reads one: its assets may only be public.
         let wrapped = if given.get("url").is_some() && given.get("assets").is_none() { given.clone() } else { json!({"item": given}) };
         let item = crate::cmd::stac::item(&wrapped, anonymous).map_err(|e| (None, e))?;
@@ -184,9 +224,10 @@ mod desktop {
         }
         let media = item.pick(Some(&key)).map(|a| a.media_type.clone()).unwrap_or_default();
         let (name, cut) = file_name(&item.id, &href, &media);
-        let path = folder.join(name);
+        let path = folder.join(&name);
+        let entry = list_entry(&item, &key, &media, &name);
         if path.is_file() {
-            return Ok((path, true, cut));
+            return Ok((path, true, cut, entry));
         }
         // Refuse a dangling symlink or directory rather than writing through or removing it on cancel.
         if path.symlink_metadata().is_ok() {
@@ -203,7 +244,72 @@ mod desktop {
         }
         rustgis_data::open_guard::check(folder).map_err(|e| fail(e.to_string()))?;
         rustgis_data::io::write_atomic(&path, &bytes).map_err(|e| fail(e.to_string()))?;
-        Ok((path, false, cut))
+        Ok((path, false, cut, entry))
+    }
+
+    /// The item as a list gives it: a STAC item whose one asset is the file saved, by its name in
+    /// the folder (the list is saved there), so the folder can be moved.
+    fn list_entry(item: &stac::Item, key: &str, media: &str, file: &str) -> Value {
+        let mut asset = json!({"href": file});
+        if !media.is_empty() {
+            asset["type"] = json!(media);
+        }
+        let mut entry = json!({
+            "type": "Feature",
+            "stac_version": "1.0.0",
+            "id": item.id,
+            "geometry": item.geometry,
+            "properties": {"datetime": (item.own_datetime && !item.datetime.is_empty()).then_some(&item.datetime)},
+            "links": [],
+            "assets": {key: asset},
+        });
+        if let Some(bbox) = item.bbox {
+            entry["bbox"] = json!(bbox);
+        }
+        if !item.collection.is_empty() {
+            entry["collection"] = json!(item.collection);
+        }
+        entry
+    }
+
+    /// Whether `v` is a list of this kind: a FeatureCollection whose every feature carries `assets`, as each
+    /// entry written here does. A user's own vector file of that name has features without them.
+    fn is_a_list(v: &Value) -> bool {
+        v.get("type").and_then(Value::as_str) == Some("FeatureCollection")
+            && v.get("features")
+                .and_then(Value::as_array)
+                .is_some_and(|f| !f.is_empty() && f.iter().all(|i| i.get("assets").is_some_and(Value::is_object)))
+    }
+
+    /// Whether a list saved at `path` replaces an earlier one, refusing anything else already there.
+    fn replaces_a_list(path: &Path) -> Result<bool, String> {
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => {
+                let earlier = (m.len() <= 64 << 20).then(|| std::fs::read(path).ok()).flatten();
+                let ours = earlier.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|v| is_a_list(&v));
+                if !ours {
+                    return Err(format!("{} already exists and isn't a list: give list another name", path.display()));
+                }
+                Ok(true)
+            }
+            Ok(_) => Err(format!("{} already exists and isn't a file: give list another name", path.display())),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Saves the list of `entries` as `name` in `folder`, and says whether it replaced one. A file of that
+    /// name that is not a list (a STAC item, a notes file) is never replaced, nor is one named as a tile.
+    fn write_list(folder: &Path, name: &str, files: &[String], entries: Vec<Value>) -> Result<(String, bool), String> {
+        let path = folder.join(name);
+        if files.iter().any(|f| Path::new(f).file_name().is_some_and(|n| n == name)) {
+            return Err(format!("{name} is the name of a downloaded file: give list another name"));
+        }
+        // Looked at again: the folder may have changed while the files were fetched.
+        rustgis_data::open_guard::check(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let replaced = replaces_a_list(&path)?;
+        let text = serde_json::to_vec_pretty(&json!({"type": "FeatureCollection", "features": entries})).map_err(|e| e.to_string())?;
+        rustgis_data::io::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((path.display().to_string(), replaced))
     }
 
     /// Reads an optional `"asset"` key name, refusing non-string, non-null values rather than

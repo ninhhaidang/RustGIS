@@ -29,6 +29,8 @@ mod image_grid;
 mod lerc;
 mod lzw;
 mod mask;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mosaic;
 pub mod pam;
 #[cfg(feature = "pdf")]
 pub mod pdf;
@@ -2534,6 +2536,14 @@ fn read_path_with_placing(path: &Path, subdataset: Option<&str>, crs: Option<&st
         #[cfg(target_arch = "wasm32")]
         return Err(DataError::Unsupported(GPKG_RASTER_DESKTOP_ONLY.into()));
     }
+    // A STAC ItemCollection of GeoTIFF tiles on this computer, read as one raster (#4543): the
+    // asset taken from each item is the layer's `subdataset`.
+    if mosaic_list_name(&path.to_string_lossy()) {
+        #[cfg(not(target_arch = "wasm32"))]
+        return mosaic::read(path, subdataset.map(str::trim).filter(|s| !s.is_empty()));
+        #[cfg(target_arch = "wasm32")]
+        return Err(DataError::Unsupported(MOSAIC_DESKTOP_ONLY.into()));
+    }
     // A Zarr store's variable and slice (`t2m[time=3]`).
     #[cfg(not(target_arch = "wasm32"))]
     if zarr::is_store(path) {
@@ -2580,6 +2590,16 @@ fn unused_gps(exif: &[u8]) -> Option<crate::loss::Note> {
         ),
     ))
 }
+
+/// A raster mosaic list's name (`.json` or `.geojson`): the raster reader reads only those it is told
+/// are one (`stac.addMosaic`, or a layer saved from it), so a GeoJSON file added as data stays a vector.
+fn mosaic_list_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".json") || lower.ends_with(".geojson")
+}
+
+#[cfg(target_arch = "wasm32")]
+const MOSAIC_DESKTOP_ONLY: &str = "a raster mosaic names tile files on this computer, which the web app can't read: use the desktop app";
 
 /// What reading an SRTM tile or DTED file (`name`) with a subdataset (`"layer"`) or a coordinate
 /// system (`"crs"`) says: they hold one band and give their own coordinates, so neither applies,
