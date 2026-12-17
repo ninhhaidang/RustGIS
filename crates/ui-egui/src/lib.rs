@@ -9009,6 +9009,8 @@ impl RustGisApp {
     ) -> Result<Value, String> {
         use rustgis_engine::data::source::remote;
         let fields = rustgis_engine::cmd::layer::chosen_fields(&params)?;
+        // A GeoParquet's nested columns, read as fields of the features in a box.
+        let columns = rustgis_engine::cmd::layer::chosen_columns(&params)?.unwrap_or_default();
         // No "Reading" notice here: its probe gave one already.
         let slot: Slot<TableReadResult> = Slot::default();
         let land = slot.clone();
@@ -9037,6 +9039,7 @@ impl RustGisApp {
                         &address,
                         extent,
                         filter,
+                        columns,
                         Box::new(move |r| {
                             if anonymous {
                                 remote::forget_file(&fetched);
@@ -12097,6 +12100,35 @@ mod record_tests {
         assert!(app.session.map().layer_by_name("Private").is_some());
         assert_eq!(app.ws.recording.as_ref().unwrap().len(), 1);
         assert!(app.session.notices_since(mark).iter().any(|n| n.text.contains("isn't recorded")));
+    }
+
+    /// A box of a GeoParquet by its address is read with the `"columns"` asked for, off the frame
+    /// (#4632): the read says the path the file hasn't, and lands as a layer, which refuses
+    /// `"columns"` for a table's rows only.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_vector_area_is_read_with_its_columns_off_the_frame() {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value};
+        let _turn = crate::fetching::turn();
+        let mut points = Dataset::new("pts", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        points.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), vec![Value::Text("a".into())]);
+        points.push(Some(Geometry::Point(Coord::new(9.0, 9.0))), vec![Value::Text("b".into())]);
+        let slow = crate::fetching::slow_ranges(rustgis_engine::data::source::parquet::write(&points).unwrap());
+        let mut app = RustGisApp::with_sample();
+        let mark = app.session.notice_mark();
+        let p = json!({"url": format!("{}/pts.parquet", slow.origin), "bbox": [0, 0, 5, 5], "columns": ["nope"], "name": "Named"});
+        app.add_url(&p, None, None).unwrap();
+        assert_eq!(app.ui.table_reads.len(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.session.map().layer_by_name("Named").is_none() {
+            assert!(std::time::Instant::now() < deadline, "the area wasn't read: {:?}", app.session.notices_since(mark));
+            app.poll_data_downloads();
+            std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: the area is read off the frame
+        }
+        let layer = app.session.map().layer_by_name("Named").unwrap();
+        assert_eq!(layer.dataset.features.len(), 1);
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(said.iter().any(|t| t.contains("1 column asked for isn't in the file: nope")), "{said:?}");
     }
 
     /// An area read asked anonymously in text (`"true"`, as the engine reads it) stays anonymous

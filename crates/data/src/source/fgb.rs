@@ -1650,10 +1650,10 @@ mod geometry_fits_tests {
             super::super::remote::testing::serve(&url, bytes.clone());
             let extent = Extent::new(0.0, 0.0, 4.0, 4.0);
             let (send, receive) = std::sync::mpsc::channel();
-            super::super::read_url_extent(&url, extent, None, Box::new(move |result| send.send(result).unwrap()));
+            super::super::read_url_extent(&url, extent, None, Vec::new(), Box::new(move |result| send.send(result).unwrap()));
             // test-wait: a range reader that fails to deliver its result should fail the test.
             let ranged = receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
-            let fallback = super::super::read_downloaded_extent(&url, bytes, extent, None).unwrap();
+            let fallback = super::super::read_downloaded_extent(&url, bytes, extent, None, &[]).unwrap();
             // After the point, the row shares its box and is found and counted; first, its box is
             // empty and nothing finds it. Both reads go through the index and agree.
             let counted = (!unlocated_first).then_some("points: 1 feature without a location was left out of the area");
@@ -1699,7 +1699,7 @@ mod geometry_fits_tests {
             bytes.extend_from_slice(fbb.finished_data());
         }
         let extent = Extent::new(0.0, 0.0, 4.0, 4.0);
-        let (ds, report) = super::super::read_downloaded_extent("https://example.com/lines.fgb", bytes, extent, None).unwrap();
+        let (ds, report) = super::super::read_downloaded_extent("https://example.com/lines.fgb", bytes, extent, None, &[]).unwrap();
         assert_eq!(ds.features.len(), 1);
         let losses: Vec<_> = report.messages.iter().filter(|n| n.loss == Some(LossCode::DroppedFeature)).map(|n| n.as_str()).collect();
         assert_eq!(losses, ["lines: 1 feature without a location and 1 unreadable row were left out of the area"]);
@@ -1738,7 +1738,7 @@ mod geometry_fits_tests {
                 bytes.extend_from_slice(fbb.finished_data());
             }
             let extent = Extent::new(0.0, 0.0, 4.0, 4.0);
-            let (ds, report) = super::super::read_downloaded_extent("https://example.com/points.fgb", bytes, extent, None).unwrap();
+            let (ds, report) = super::super::read_downloaded_extent("https://example.com/points.fgb", bytes, extent, None, &[]).unwrap();
             assert_eq!(ds.features.len(), 1);
             assert!(report.messages.iter().all(|n| !n.as_str().contains("uncounted")), "read without an index, they are counted");
             let losses: Vec<_> = report.messages.iter().filter(|n| n.loss == Some(LossCode::DroppedFeature)).map(|n| n.as_str()).collect();
