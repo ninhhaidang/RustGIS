@@ -362,7 +362,7 @@ fn remembered_database_exact_address_and_explicit_precedence_packets() {
     let (_, key) = rustgis_engine::connections::database_key(&server.address).unwrap();
     rustgis_data::source::duckdb::remember_password(&key, "explicit-sentinel");
     explicit.run("project.openText", &json!({"text":project(&server.address)})).unwrap();
-    assert_eq!(server.take(), b"explicit-sentinel\0");
+    // Refused, the login is asked once for both layers of the database.
     assert_eq!(server.take(), b"explicit-sentinel\0");
     server.empty();
     // An explicit login without a password must not replace the address's own password with the
@@ -1022,4 +1022,81 @@ fn peer_bridge_text_naming_a_new_database_source_never_loads_a_saved_login() {
     assert_eq!(store.loads(), loads, "a source the exchange didn't retain must not load a saved login");
     server.empty();
     assert!(report.notices().iter().any(|n| n.contains("reconnect")), "{report:?}");
+}
+
+/// Layers of one database that each hold a password in their address, read in place, each try
+/// their own: the first's refusal doesn't answer for the second.
+#[test]
+fn remembered_database_layers_with_their_own_passwords_each_log_in() {
+    if isolated("remembered_database_layers_with_their_own_passwords_each_log_in") {
+        return;
+    }
+    let server = Server::new();
+    let mut p = world().project;
+    for (layer, password) in p.map_mut().layers.iter_mut().zip(["first-sentinel", "second-sentinel"]) {
+        let address = format!("{} password={password}", server.address);
+        layer.source = Some(serde_json::from_value(json!({"postgis":{"database":address,"table":"roads","family":"Lines"}})).unwrap());
+    }
+    let mut s = app(Arc::new(MemorySecrets::new()), "{}");
+    s.run("project.openText", &json!({"text":serde_json::to_string(&p).unwrap()})).unwrap();
+    assert_eq!(server.take(), b"first-sentinel\0");
+    assert_eq!(server.take(), b"second-sentinel\0");
+    server.empty();
+}
+
+/// Addresses that differ only in an option their label leaves out keep passwords of their own: the
+/// refusal of the one without a password doesn't answer for the one whose password was typed.
+#[test]
+fn remembered_database_addresses_of_one_label_each_log_in() {
+    use rustgis_data::source::duckdb;
+    if isolated("remembered_database_addresses_of_one_label_each_log_in") {
+        return;
+    }
+    let server = Server::new();
+    let typed = format!("{} passfile=/none", server.address);
+    let mut p = world().project;
+    for (layer, address) in p.map_mut().layers.iter_mut().zip([&server.address, &typed]) {
+        layer.source = Some(serde_json::from_value(json!({"postgis":{"database":address,"table":"roads","family":"Lines"}})).unwrap());
+    }
+    let mut s = app(Arc::new(MemorySecrets::new()), "{}");
+    duckdb::remember_password(&rustgis_engine::connections::database_key(&typed).unwrap().1, "typed-sentinel");
+    s.run("project.openText", &json!({"text":serde_json::to_string(&p).unwrap()})).unwrap();
+    assert_eq!(server.take(), b"typed-sentinel\0");
+    server.empty();
+}
+
+/// A project of several databases, read in place: whichever thread opens each, the server is sent the
+/// password typed for one address and never the saved connection's held in the session for the others.
+#[test]
+fn remembered_database_project_read_sends_typed_passwords_and_no_saved_one() {
+    use rustgis_data::source::duckdb;
+    if isolated("remembered_database_project_read_sends_typed_passwords_and_no_saved_one") {
+        return;
+    }
+    let server = Server::new();
+    let of = |name: &str| server.address.replace("dbname=gis", &format!("dbname={name}"));
+    let key = |address: &str| rustgis_engine::connections::database_key(address).unwrap().1;
+    // Enough databases that the calling thread can't open them all itself.
+    let saved: Vec<String> = (0..4).map(|i| of(&format!("saved{i}"))).collect();
+    let typed = of("typed");
+    let mut p = world().project;
+    let pattern = p.map_mut().layers[0].clone();
+    let layers = saved.iter().chain([&typed]).map(|address| {
+        let mut layer = pattern.clone();
+        layer.source = Some(serde_json::from_value(json!({"postgis":{"database":address,"table":"roads","family":"Lines"}})).unwrap());
+        layer
+    });
+    p.map_mut().layers = layers.collect();
+    let mut s = app(Arc::new(MemorySecrets::new()), "{}");
+    for (i, address) in saved.iter().enumerate() {
+        duckdb::set_connection_password(&key(address), &format!("saved-{i}"), Some("saved-sentinel"));
+    }
+    duckdb::remember_password(&key(&typed), "typed-sentinel");
+    // From a file: that read has passwords of its own, apart from the session's.
+    let path = std::env::temp_dir().join(format!("rustgis-engine-database-passwords-{}.rgis", std::process::id()));
+    std::fs::write(&path, serde_json::to_string(&p).unwrap()).unwrap();
+    s.run("project.open", &json!({"path":path.to_string_lossy()})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(server.take(), b"typed-sentinel\0");
+    server.empty();
 }

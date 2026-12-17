@@ -154,8 +154,38 @@ type Passwords = std::collections::HashMap<String, Entry>;
 
 static PASSWORDS: std::sync::LazyLock<std::sync::Mutex<Passwords>> = std::sync::LazyLock::new(Default::default);
 
+/// A project read's own password cache, shared with the threads it opens databases on.
+type Isolated = std::sync::Arc<std::sync::Mutex<Passwords>>;
+
 thread_local! {
-    static ISOLATED_PASSWORDS: RefCell<Option<Passwords>> = const { RefCell::new(None) };
+    static ISOLATED_PASSWORDS: RefCell<Option<Isolated>> = const { RefCell::new(None) };
+}
+
+/// The password cache this thread's connections use, for a thread it starts to use too
+/// ([`PasswordScope::enter`]): a project read's own ([`with_isolated_passwords`]), so a worker
+/// opening its databases never falls back to the session's saved connections' logins.
+#[derive(Clone, Default)]
+pub struct PasswordScope(Option<Isolated>);
+
+/// This thread's password cache, to hand to a thread it starts ([`PasswordScope`]).
+pub fn password_scope() -> PasswordScope {
+    PasswordScope(ISOLATED_PASSWORDS.with(|cache| cache.borrow().clone()))
+}
+
+/// Restores a thread's own password cache when a [`PasswordScope::enter`] ends.
+pub struct EnteredPasswords(Option<Isolated>);
+
+impl Drop for EnteredPasswords {
+    fn drop(&mut self) {
+        ISOLATED_PASSWORDS.with(|cache| *cache.borrow_mut() = self.0.take());
+    }
+}
+
+impl PasswordScope {
+    /// Uses this cache on this thread until the guard goes.
+    pub fn enter(&self) -> EnteredPasswords {
+        EnteredPasswords(ISOLATED_PASSWORDS.with(|cache| cache.replace(self.0.clone())))
+    }
 }
 
 /// Runs a project-file read with a password cache of its own on this thread, holding only the
@@ -163,30 +193,21 @@ thread_local! {
 /// as the project read hasn't landed. Passwords parsed during the read stay local to it.
 /// Database opens started after the project lands choose their logins separately.
 pub fn with_isolated_passwords<T>(read: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Passwords>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ISOLATED_PASSWORDS.with(|cache| *cache.borrow_mut() = self.0.take());
-        }
-    }
     let typed: Passwords = with_passwords(|all| {
         all.iter()
             .filter(|(_, e)| e.connection_id.is_none())
             .map(|(dsn, e)| (dsn.clone(), Entry { password: e.password.clone(), connection_id: None }))
             .collect()
     });
-    let _restore = Restore(ISOLATED_PASSWORDS.with(|cache| cache.replace(Some(typed))));
+    let _restore = PasswordScope(Some(std::sync::Arc::new(std::sync::Mutex::new(typed)))).enter();
     read()
 }
 
 fn with_passwords<T>(use_cache: impl FnOnce(&mut Passwords) -> T) -> T {
-    ISOLATED_PASSWORDS.with(|cache| {
-        if let Some(isolated) = cache.borrow_mut().as_mut() {
-            use_cache(isolated)
-        } else {
-            use_cache(&mut PASSWORDS.lock().unwrap_or_else(|e| e.into_inner()))
-        }
-    })
+    match ISOLATED_PASSWORDS.with(|cache| cache.borrow().clone()) {
+        Some(isolated) => use_cache(&mut isolated.lock().unwrap_or_else(|e| e.into_inner())),
+        None => use_cache(&mut PASSWORDS.lock().unwrap_or_else(|e| e.into_inner())),
+    }
 }
 
 /// Remembers a connection's password for this session, as typed for its address (the saved
@@ -1292,6 +1313,32 @@ fn ours(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_reads_own_passwords_reach_the_threads_it_starts() {
+        // A cache of the test's own, so another test that clears the session's can't clear it.
+        let _own = PasswordScope(Some(Default::default())).enter();
+        let (saved, typed) = ("host=scope-test-saved dbname=a", "host=scope-test-typed dbname=a");
+        set_connection_password(saved, "scope-test", Some("saved"));
+        remember_password(typed, "typed");
+        let seen = with_isolated_passwords(|| {
+            let scope = password_scope();
+            std::thread::scope(|threads| {
+                std::thread::Builder::new()
+                    .spawn_scoped(threads, || {
+                        let _passwords = scope.enter();
+                        (has_password(saved), has_password(typed))
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            })
+        });
+        // Outside the read, the session's own cache is back.
+        let after = has_password(saved);
+        assert_eq!(seen, (false, true));
+        assert!(after);
+    }
 
     /// A stand-in `duckdb` that writes its arguments and its standard input to files beside it.
     #[cfg(unix)]

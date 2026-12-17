@@ -745,6 +745,20 @@ fn database_open_error(e: rustgis_data::DataError) -> rustgis_data::DataError {
     }
 }
 
+/// Connects to a PostgreSQL layer's server, sharing a connection already open to it with the
+/// same password: the first step of [`open_postgis`], and all a login check needs.
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_postgis(pg: &PostgisOrigin) -> rustgis_data::Result<Arc<rustgis_data::source::postgis::Conn>> {
+    use rustgis_data::source::{duckdb::Database, postgis};
+    let Database::Postgres(dsn) = Database::parse(&pg.database) else {
+        return Err(rustgis_data::DataError::Format(rustgis_data::diagnostics::message_with_address(
+            &pg.database,
+            "not a PostgreSQL connection",
+        )));
+    };
+    postgis::connect(&dsn, false).map_err(database_open_error)
+}
+
 /// Connects to a PostGIS layer's table again (a project opening). Only a password given this
 /// session is sent: a project file names its server, which must never get the user's own
 /// credentials (`PGPASSWORD`, the password file) just for being opened.
@@ -756,19 +770,27 @@ fn open_postgis(pg: &PostgisOrigin) -> rustgis_data::Result<Box<dyn FeatureSourc
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use rustgis_data::source::{duckdb::Database, postgis};
-        let Database::Postgres(dsn) = Database::parse(&pg.database) else {
-            return Err(rustgis_data::DataError::Format(rustgis_data::diagnostics::message_with_address(
-                &pg.database,
-                "not a PostgreSQL connection",
-            )));
-        };
-        let conn = postgis::connect(&dsn, false).map_err(database_open_error)?;
+        use rustgis_data::source::postgis;
+        let conn = connect_postgis(pg)?;
         // A source let go while it connected stops here, before reading its table.
         rustgis_data::progress::check()?;
         let table = postgis::find_table(&conn, &pg.table)?;
         Ok(Box::new(postgis::PostgisSource::open(conn, table, pg.family, pg.crs.as_deref())?))
     }
+}
+
+/// Connects to a MySQL or MariaDB layer's server, sharing a connection already open to it with the
+/// same password: the first step of [`open_mysql`], and all a login check needs.
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_mysql(my: &MysqlOrigin) -> rustgis_data::Result<Arc<rustgis_data::source::mysql::Conn>> {
+    use rustgis_data::source::{duckdb::Database, mysql};
+    let Database::Mysql(address) = Database::parse(&my.database) else {
+        return Err(rustgis_data::DataError::Format(rustgis_data::diagnostics::message_with_address(
+            &my.database,
+            "not a MySQL or MariaDB connection",
+        )));
+    };
+    mysql::connect(&address, false).map_err(database_open_error)
 }
 
 /// Connects to a MySQL or MariaDB layer's table again (a project opening). Only a password given
@@ -781,19 +803,27 @@ fn open_mysql(my: &MysqlOrigin) -> rustgis_data::Result<Box<dyn FeatureSource>> 
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use rustgis_data::source::{duckdb::Database, mysql};
-        let Database::Mysql(address) = Database::parse(&my.database) else {
-            return Err(rustgis_data::DataError::Format(rustgis_data::diagnostics::message_with_address(
-                &my.database,
-                "not a MySQL or MariaDB connection",
-            )));
-        };
-        let conn = mysql::connect(&address, false).map_err(database_open_error)?;
+        use rustgis_data::source::mysql;
+        let conn = connect_mysql(my)?;
         // A source let go while it connected stops here, before reading its table.
         rustgis_data::progress::check()?;
         let table = mysql::find_table(&conn, &my.table)?;
         Ok(Box::new(mysql::MysqlSource::open(conn, table, my.family, my.crs.as_deref())?))
     }
+}
+
+/// Connects to a SQL Server layer's server, sharing a connection already open to it with the
+/// same password: the first step of [`open_sqlserver`], and all a login check needs.
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_sqlserver(ms: &SqlServerOrigin) -> rustgis_data::Result<Arc<rustgis_data::source::sqlserver::Conn>> {
+    use rustgis_data::source::{duckdb::Database, sqlserver};
+    let Database::Sqlserver(address) = Database::parse(&ms.database) else {
+        return Err(rustgis_data::DataError::Format(rustgis_data::diagnostics::message_with_address(
+            &ms.database,
+            "not a SQL Server connection",
+        )));
+    };
+    sqlserver::connect(&address, false).map_err(database_open_error)
 }
 
 /// Connects to a SQL Server layer's table again (a project opening). Only a password given
@@ -806,14 +836,8 @@ fn open_sqlserver(ms: &SqlServerOrigin) -> rustgis_data::Result<Box<dyn FeatureS
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use rustgis_data::source::{duckdb::Database, sqlserver};
-        let Database::Sqlserver(address) = Database::parse(&ms.database) else {
-            return Err(rustgis_data::DataError::Format(rustgis_data::diagnostics::message_with_address(
-                &ms.database,
-                "not a SQL Server connection",
-            )));
-        };
-        let conn = sqlserver::connect(&address, false).map_err(database_open_error)?;
+        use rustgis_data::source::sqlserver;
+        let conn = connect_sqlserver(ms)?;
         // A source let go while it connected stops here, before reading its table.
         rustgis_data::progress::check()?;
         let table = sqlserver::find_table(&conn, &ms.table)?;
@@ -944,6 +968,12 @@ impl rustgis_data::progress::Probe for OpeningProgress {
 #[cfg(not(target_arch = "wasm32"))]
 type LocalWork = Box<dyn FnOnce() -> rustgis_data::Result<Box<dyn FeatureSource>> + Send>;
 
+/// A database layer's login, checked alone before its database's other layers open side by side
+/// ([`open_databases`]): a connection to its server, returned so it stays open, and shared, while
+/// they open.
+#[cfg(not(target_arch = "wasm32"))]
+type LoginCheck = Box<dyn FnOnce() -> rustgis_data::Result<Box<dyn std::any::Any + Send>> + Send>;
+
 /// A source's open waiting to run off the frame: its result lands in the source's slot, which
 /// it doesn't keep alive. Once every copy of the source is let go (a layer removed, a project
 /// replaced for good), its Cancel says so ([`OpeningProgress`]): one not started yet doesn't
@@ -955,6 +985,27 @@ pub struct LocalOpen {
     progress: Option<Arc<OpeningProgress>>,
     still: Option<rustgis_data::source::remote::Still>,
     work: Option<LocalWork>,
+    /// Its login checked alone, for a database layer ([`SourceLayer::defer_database_open`]).
+    login: Option<LoginCheck>,
+    /// The Cancel of the run that waits for it, as well as its own ([`open_databases_in_place`]).
+    outer: Option<Arc<dyn rustgis_data::progress::Probe>>,
+}
+
+/// Cancelled when either is; counts on the first.
+#[cfg(not(target_arch = "wasm32"))]
+struct EitherCancels(Arc<dyn rustgis_data::progress::Probe>, Arc<dyn rustgis_data::progress::Probe>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl rustgis_data::progress::Probe for EitherCancels {
+    fn cancelled(&self) -> bool {
+        self.0.cancelled() || self.1.cancelled()
+    }
+    fn begin(&self, total: u64) {
+        self.0.begin(total);
+    }
+    fn advance(&self, n: u64) {
+        self.0.advance(n);
+    }
 }
 
 /// An open let go without landing (its thread gone) lands as an error, so its layer doesn't
@@ -977,20 +1028,39 @@ impl LocalOpen {
     /// refused for its login.
     fn run(mut self) -> bool {
         let work = self.work.take();
-        let _progress = rustgis_data::progress::install(self.progress.clone().map(|p| p as Arc<dyn rustgis_data::progress::Probe>));
-        let result = rustgis_data::source::remote::with_optional_still(self.still.clone(), || {
+        let result = self
+            .within(|| work.ok_or_else(|| rustgis_data::DataError::Format("opening the layer stopped before it finished".into()))?())
+            .map(Arc::from);
+        let login = matches!(result, Err(rustgis_data::DataError::Login(_)));
+        Self::land(&self.land, result.map_err(OpenFailure::typed), login);
+        login
+    }
+
+    /// Checks its login alone, when it is a database layer's: `None` when it has none to check.
+    fn check_login(&mut self) -> Option<rustgis_data::Result<Box<dyn std::any::Any + Send>>> {
+        let check = self.login.take()?;
+        Some(self.within(check))
+    }
+
+    /// Runs `f` with this open's Cancel (and the waiting run's) and authority, a panic caught as
+    /// an error.
+    fn within<T>(&self, f: impl FnOnce() -> rustgis_data::Result<T>) -> rustgis_data::Result<T> {
+        use rustgis_data::progress::Probe;
+        let own = self.progress.clone().map(|p| p as Arc<dyn Probe>);
+        let probe = match (own, self.outer.clone()) {
+            (Some(own), Some(outer)) => Some(Arc::new(EitherCancels(own, outer)) as Arc<dyn Probe>),
+            (own, outer) => own.or(outer),
+        };
+        let _progress = rustgis_data::progress::install(probe);
+        rustgis_data::source::remote::with_optional_still(self.still.clone(), || {
             rustgis_data::progress::check()?;
-            let work = work.ok_or_else(|| rustgis_data::DataError::Format("opening the layer stopped before it finished".into()))?;
-            let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|payload| {
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {
                 let incident = rustgis_data::incident::caught(payload.as_ref());
                 Err(rustgis_data::DataError::Format(rustgis_data::incident::message("Opening the layer", false, &incident.id)))
             })?;
             rustgis_data::progress::check()?;
-            Ok(Arc::from(source))
-        });
-        let login = matches!(result, Err(rustgis_data::DataError::Login(_)));
-        Self::land(&self.land, result.map_err(OpenFailure::typed), login);
-        login
+            Ok(done)
+        })
     }
 
     /// Lands `result` without running the open.
@@ -1010,9 +1080,10 @@ impl LocalOpen {
 
 /// Opens the databases' layers off the frame ([`SourceLayer::defer_database_open`]), each
 /// database's opens together, on at most the threads there are in all: the databases side by
-/// side, each with its share of the threads. Within one, the first open runs alone, so a server
-/// that refuses the login is asked once and the others land refused without sending it again;
-/// then the rest side by side on its share, at most the server's shared clients
+/// side, each with its share of the threads. Within one, the login is checked first, alone (a
+/// connection to the server, which the opens then share), so a server that refuses it is asked
+/// once and every open lands refused without sending it again; then the opens side by side on
+/// its share, at most the server's shared clients
 /// ([`rustgis_data::source::postgis::read_clients`]), as more would only wait for a client. Each
 /// looks at its own Cancel. A thread the system refuses lands every open as an error.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1027,10 +1098,7 @@ pub fn open_databases(databases: Vec<Vec<LocalOpen>>) {
         move || {
             let _diagnostics = capture.enter();
             let databases = waiting.lock().ok().and_then(|mut w| w.take()).unwrap_or_default();
-            // One budget for both levels: each database's share of the threads.
-            let side = rustgis_data::threads::for_items(databases.len()).max(1);
-            let share = (rustgis_data::threads::max() / side).clamp(1, rustgis_data::source::postgis::read_clients());
-            side_by_side(databases, side, &capture, |opens, capture| run_together(opens, share, capture));
+            run_databases(databases, &capture);
             wake();
         }
     };
@@ -1041,6 +1109,37 @@ pub fn open_databases(databases: Vec<Vec<LocalOpen>>) {
         }
         wake();
     }
+}
+
+/// Opens the databases' layers as [`open_databases`] does, and returns once every one has landed:
+/// for a session that opens a project in place (the command line, Python, scripts), whose layers
+/// then take what landed as they are read, rather than opening one after another. Each also
+/// stops when the calling run is cancelled.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_databases_in_place(databases: Vec<Vec<LocalOpen>>) {
+    let outer = rustgis_data::progress::current();
+    let databases: Vec<Vec<LocalOpen>> = databases
+        .into_iter()
+        .map(|opens| {
+            opens
+                .into_iter()
+                .map(|mut open| {
+                    open.outer.clone_from(&outer);
+                    open
+                })
+                .collect()
+        })
+        .collect();
+    run_databases(databases, &rustgis_data::diagnostics::Capture::current());
+}
+
+/// Runs the databases' opens side by side, each database's on its share of the threads.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_databases(databases: Vec<Vec<LocalOpen>>, capture: &rustgis_data::diagnostics::Capture) {
+    // One budget for both levels: each database's share of the threads.
+    let side = rustgis_data::threads::for_items(databases.len()).max(1);
+    let share = (rustgis_data::threads::max() / side).clamp(1, rustgis_data::source::postgis::read_clients());
+    side_by_side(databases, side, capture, |opens, capture| run_together(opens, share, capture));
 }
 
 /// Runs `each` on every item, side by side on up to the threads there are for them and at most
@@ -1055,8 +1154,12 @@ fn side_by_side<T: Send>(
 ) {
     let slots: Vec<Mutex<Option<T>>> = items.into_iter().map(|o| Mutex::new(Some(o))).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
+    // A project read's own logins (`with_isolated_passwords`) on every worker, as on this thread:
+    // none falls back to the session's saved connections' before the project lands.
+    let passwords = rustgis_data::source::duckdb::password_scope();
     let work = || {
         let _diagnostics = capture.enter();
+        let _passwords = passwords.enter();
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
             let Some(slot) = slots.get(i) else { return };
@@ -1076,30 +1179,52 @@ fn side_by_side<T: Send>(
     });
 }
 
-/// Runs one database's opens on up to `share` threads, this one among them.
+/// Runs one database's opens on up to `share` threads, this one among them: its login checked
+/// first, alone (the first open's connection, kept open for the others to share), or, for opens
+/// with no login to check, the whole first open. A refusal lands on every open; another failure
+/// to connect lands on the first, and the others open side by side.
 #[cfg(not(target_arch = "wasm32"))]
-fn run_together(opens: Vec<LocalOpen>, share: usize, capture: &rustgis_data::diagnostics::Capture) {
-    let mut opens = opens.into_iter();
-    let Some(first) = opens.next() else { return };
-    let refused = {
-        let land = first.land.clone();
-        let refused = first.run();
-        wake();
-        // The first one's refusal, said by each of the others.
-        refused.then(|| land.upgrade().and_then(|slot| slot.lock().ok().and_then(|r| r.clone())))
+fn run_together(mut opens: Vec<LocalOpen>, share: usize, capture: &rustgis_data::diagnostics::Capture) {
+    let Some(first) = opens.first_mut() else { return };
+    let mut connected = None;
+    let refused = match first.check_login() {
+        Some(Ok(connection)) => {
+            connected = Some(connection);
+            None
+        }
+        Some(Err(e @ rustgis_data::DataError::Login(_))) => Some(OpenFailure::typed(e)),
+        // The first open's own failure to connect: it lands that, and the others open side by side.
+        Some(Err(e)) => {
+            opens.remove(0).skip(Err(OpenFailure::typed(e)), false);
+            wake();
+            None
+        }
+        None => {
+            let first = opens.remove(0);
+            let land = first.land.clone();
+            let refused = first.run();
+            wake();
+            // The first one's refusal, said by each of the others.
+            refused.then(|| {
+                land.upgrade()
+                    .and_then(|slot| slot.lock().ok().and_then(|r| r.clone()))
+                    .and_then(|r| r.err())
+                    .unwrap_or_else(|| "the server refused the login".into())
+            })
+        }
     };
-    let rest: Vec<LocalOpen> = opens.collect();
     if let Some(said) = refused {
-        let said = said.and_then(|r| r.err()).unwrap_or_else(|| "the server refused the login".into());
-        for open in rest {
+        for open in opens {
             open.skip(Err(said.clone()), true);
         }
+        wake();
         return;
     }
-    side_by_side(rest, share, capture, |open, _| {
+    side_by_side(opens, share, capture, |open, _| {
         open.run();
         wake();
     });
+    drop(connected);
 }
 
 /// Asks the app for a frame (the waker) with nothing new to draw: what landed while the map drew
@@ -2292,7 +2417,14 @@ impl SourceLayer {
             })),
             login: Default::default(),
         });
-        let open = LocalOpen { land: Arc::downgrade(&slot), progress: slot.progress.clone(), still: slot.still.clone(), work: Some(work) };
+        let open = LocalOpen {
+            land: Arc::downgrade(&slot),
+            progress: slot.progress.clone(),
+            still: slot.still.clone(),
+            work: Some(work),
+            login: None,
+            outer: None,
+        };
         self.handle = None;
         self.clear_error();
         self.reset();
@@ -2310,9 +2442,13 @@ impl SourceLayer {
 
     /// Whether a project opening in a window opens this saved database layer off the frame
     /// ([`SourceLayer::defer_database_open`]), rather than as it is read. One waiting to be
-    /// connected again by hand isn't.
+    /// connected again by hand isn't, nor one whose remote path is read before its database, as
+    /// [`SourceLayer::open_saved`] reads it.
     pub fn reopens_database(&self) -> bool {
-        cfg!(not(target_arch = "wasm32")) && self.is_database() && !self.reconnect_required
+        cfg!(not(target_arch = "wasm32"))
+            && self.is_database()
+            && !self.reconnect_required
+            && !self.path.as_deref().is_some_and(rustgis_data::source::is_remote_name)
     }
 
     /// Makes this saved database layer wait for an open off the frame, run with its database's
@@ -2323,18 +2459,25 @@ impl SourceLayer {
         if !self.reopens_database() || self.is_open() || self.is_pending() || self.error.is_some() {
             return None;
         }
+        fn kept<C: Send + Sync + 'static>(c: rustgis_data::Result<Arc<C>>) -> rustgis_data::Result<Box<dyn std::any::Any + Send>> {
+            c.map(|c| Box::new(c) as Box<dyn std::any::Any + Send>)
+        }
         let columns = self.columns.clone();
-        let work: LocalWork = if let Some(pg) = self.postgis.clone() {
-            Box::new(move || open_postgis(&pg).map(|s| with_columns(s, &columns)))
+        let (work, login): (LocalWork, LoginCheck) = if let Some(pg) = self.postgis.clone() {
+            let check = pg.clone();
+            (Box::new(move || open_postgis(&pg).map(|s| with_columns(s, &columns))), Box::new(move || kept(connect_postgis(&check))))
         } else if let Some(my) = self.mysql.clone() {
-            Box::new(move || open_mysql(&my).map(|s| with_columns(s, &columns)))
+            let check = my.clone();
+            (Box::new(move || open_mysql(&my).map(|s| with_columns(s, &columns))), Box::new(move || kept(connect_mysql(&check))))
         } else {
             let ms = self.sqlserver.clone()?;
-            Box::new(move || open_sqlserver(&ms).map(|s| with_columns(s, &columns)))
+            let check = ms.clone();
+            (Box::new(move || open_sqlserver(&ms).map(|s| with_columns(s, &columns))), Box::new(move || kept(connect_sqlserver(&check))))
         };
         self.conversion_fallback = None;
         self.conversion_notes_unsaid.clear();
-        let open = self.begin_local(work);
+        let mut open = self.begin_local(work);
+        open.login = Some(login);
         static NEXT: AtomicU64 = AtomicU64::new(1);
         self.deferred_open = Some(NEXT.fetch_add(1, Ordering::Relaxed));
         Some(open)
@@ -3534,6 +3677,116 @@ mod tests {
             super::database_open_error(DataError::Io(std::io::Error::from(std::io::ErrorKind::NotFound))).code(),
             Some(ErrorCode::FileNotFound)
         );
+    }
+
+    /// The threads that open a project read's databases use the read's own passwords: a saved
+    /// connection's login in the session's cache isn't theirs to send, and one typed for an address is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn database_open_workers_use_the_project_reads_passwords() {
+        use rustgis_data::source::duckdb;
+        use std::sync::{Condvar, Mutex};
+        if rustgis_data::threads::for_items(2) < 2 {
+            eprintln!("skipped: one thread, so no worker to check");
+            return;
+        }
+        let (saved, typed) = ("host=worker-scope-saved dbname=a", "host=worker-scope-typed dbname=a");
+        duckdb::set_connection_password(saved, "worker-scope", Some("saved"));
+        duckdb::remember_password(typed, "typed");
+        let capture = rustgis_data::diagnostics::Capture::current();
+        // Each item waits a while for the other, so one of them runs on the worker thread.
+        let (arrived, met) = (Mutex::new(0usize), Condvar::new());
+        let seen = Mutex::new(Vec::new());
+        duckdb::with_isolated_passwords(|| {
+            super::side_by_side(vec![0, 1], 2, &capture, |_, _| {
+                let mut n = arrived.lock().unwrap();
+                *n += 1;
+                met.notify_all();
+                // test-wait: the other item's arrival has no signal but this one; bounded so a worker that didn't start fails the test instead of hanging it
+                let _ = met.wait_timeout_while(n, std::time::Duration::from_secs(10), |n| *n < 2).unwrap();
+                seen.lock().unwrap().push((std::thread::current().id(), duckdb::has_password(saved), duckdb::has_password(typed)));
+            });
+        });
+        duckdb::forget_connection_password("worker-scope");
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_ne!(seen[0].0, seen[1].0, "one item ran on a worker");
+        // The saved login isn't the workers' to send; the password typed for an address is.
+        assert!(seen.iter().all(|&(_, saved, typed)| !saved && typed), "{seen:?}");
+    }
+
+    /// A database's login is checked alone, once: a refusal lands on each of its layers without
+    /// opening any; a connection is kept, for the opens to share, until all of them, the first
+    /// among them, have run side by side. Opened in place, they also stop with the waiting run.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_database_checks_its_login_alone_then_opens_its_layers_together() {
+        use rustgis_data::DataError;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        let capture = rustgis_data::diagnostics::Capture::current();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let connection = Arc::new(());
+        let layers = || [super::SourceLayer::default(), super::SourceLayer::default(), super::SourceLayer::default()];
+        // Each open says whether the checked connection was still open as it ran.
+        let opens = |layers: &mut [super::SourceLayer], login: &dyn Fn() -> super::LoginCheck| -> Vec<super::LocalOpen> {
+            layers
+                .iter_mut()
+                .map(|l| {
+                    let (opened, shared) = (opened.clone(), Arc::downgrade(&connection));
+                    let mut open = l.begin_local(Box::new(move || {
+                        opened.fetch_add(1, Ordering::Relaxed);
+                        Err(DataError::Format(format!("connected: {}", shared.strong_count() > 1)))
+                    }));
+                    open.login = Some(login());
+                    open
+                })
+                .collect()
+        };
+
+        let mut refused = layers();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let check = || -> super::LoginCheck {
+            let checks = checks.clone();
+            Box::new(move || {
+                checks.fetch_add(1, Ordering::Relaxed);
+                Err(DataError::Login("password authentication failed".into()))
+            })
+        };
+        super::run_together(opens(&mut refused, &check), 3, &capture);
+        assert_eq!((checks.load(Ordering::Relaxed), opened.load(Ordering::Relaxed)), (1, 0));
+        for l in &mut refused {
+            assert!(l.open().unwrap_err().contains("password authentication failed"));
+            assert!(l.login);
+        }
+
+        let mut connected = layers();
+        let check = || -> super::LoginCheck {
+            // Held only once the check runs, so the opens see what `run_together` keeps.
+            let connection = Arc::downgrade(&connection);
+            Box::new(move || Ok(Box::new(connection.upgrade()) as Box<dyn std::any::Any + Send>))
+        };
+        let given = opens(&mut connected, &check);
+        // Only the first open's check runs: the others' are never needed.
+        super::run_together(given, 3, &capture);
+        assert_eq!(opened.load(Ordering::Relaxed), 3);
+        for l in &mut connected {
+            assert_eq!(l.open().unwrap_err(), "connected: true");
+            assert!(!l.login);
+        }
+        assert_eq!(Arc::strong_count(&connection), 1);
+
+        let before = opened.load(Ordering::Relaxed);
+        let mut stopped = layers();
+        let given = opens(&mut stopped, &check);
+        let _stop = rustgis_data::progress::also_stop_when(Arc::new(AtomicBool::new(true)));
+        super::open_databases_in_place(vec![given]);
+        assert_eq!(opened.load(Ordering::Relaxed), before);
+        for l in &mut stopped {
+            assert!(l.open().unwrap_err().contains("cancel"), "{:?}", l.error);
+        }
     }
 
     struct ReadFailure {

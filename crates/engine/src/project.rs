@@ -1958,6 +1958,13 @@ impl Project {
             }
         }
         done.renamed.add_kind(unique_names(self.ramps.iter_mut().map(|r| r.name_mut())), "color ramp(s)");
+        // Saved database layers opened here open side by side, each database's together, before
+        // each layer below takes what landed: one after another, each waits for its server's
+        // replies in turn.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !defer_databases {
+            open_databases_in_place(&mut self.maps);
+        }
         for m in &mut self.maps {
             // Groups from project files must stay shallow, bounded and unambiguous. Children
             // refer to existing ordinary layers; no layer belongs to two groups.
@@ -2689,6 +2696,49 @@ impl Project {
         let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
         Self::read_json(&text, true, dir.as_deref(), true, None, held, defer_point_clouds, false)
     }
+}
+
+/// Opens the saved database layers of `maps` side by side, each database's together
+/// ([`rustgis_map::source::open_databases_in_place`]), for a project opened in place: those a
+/// window would open off the frame ([`crate::connections::defers_database`]), not open, opening or
+/// failed. Returns once each has landed, for its layer to take as it is repaired.
+///
+/// One refusal answers for every layer opened together, so they are those that log in with the same
+/// password: grouped by the exact address, as passwords are kept, not by its label. An address that
+/// holds a password in one of its layers is left to the repair, one layer after another, as each of
+/// them may bring another.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_databases_in_place(maps: &mut [Map]) {
+    use crate::connections::{defers_database, layer_database};
+    use rustgis_data::source::duckdb::Database;
+    let own_passwords: std::collections::BTreeSet<String> = maps
+        .iter()
+        .flat_map(|m| &m.layers)
+        .filter_map(|l| layer_database(l.source.as_ref()?))
+        .map(|(_, db)| Database::parse_secret(db))
+        .filter_map(|(db, password)| password.map(|_| db.label()))
+        .collect();
+    let mut databases = std::collections::BTreeMap::<String, Vec<rustgis_map::source::LocalOpen>>::new();
+    for l in maps.iter_mut().flat_map(|m| m.layers.iter_mut()) {
+        // As the repair below: a layer with a path it can't place (a project-relative one, read
+        // without its folder) is refused there before its source opens, so it isn't opened here.
+        if l.file_paths_mut().into_iter().any(|(p, record)| !record && rustgis_map::paths::is_project_relative(p)) {
+            continue;
+        }
+        let Some(src) = l.source.as_mut() else { continue };
+        // As the repair below: a layer read from an S3 bucket waits for its connection.
+        if !defers_database(src) || src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed) {
+            continue;
+        }
+        let Some(key) = layer_database(src).map(|(_, db)| Database::parse_secret(db).0.label()) else { continue };
+        if own_passwords.contains(&key) {
+            continue;
+        }
+        if let Some(open) = src.defer_database_open() {
+            databases.entry(key).or_default().push(open);
+        }
+    }
+    rustgis_map::source::open_databases_in_place(databases.into_values().collect());
 }
 
 /// Starts reading the overviews of a map's raster layers read in place and not read yet, all at
