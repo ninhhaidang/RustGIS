@@ -1058,6 +1058,14 @@ fn add_styled_layer(
         if let Some(what) = layer.style.grouping_renderer() {
             report.skipped(name, format!("its {what} renderer, which groups only points"));
         }
+        // A raster draws as it did: a wrapper (or the two nested) is said as its twins above,
+        // as `apply_style_to` says a feature style on a raster.
+        if layer.style.inverted || layer.style.inverted_around_merged {
+            report.skipped(name, "its inverted polygon renderer, which fills only around polygons");
+        }
+        if layer.style.merged {
+            report.skipped(name, "its merged feature renderer, which merges only lines and polygons");
+        }
         layer.style.apply(l);
         return Ok(Some(added_name));
     }
@@ -1083,6 +1091,7 @@ fn add_styled_layer(
     layer.style.check_extrusion(l, name, report);
     layer.style.check_heat(l, name, report);
     layer.style.check_grouping(l, name, report);
+    layer.style.check_merged(l, name, report);
     bind_time(l, name, layer.style.time.as_deref(), report);
     Ok(Some(added_name))
 }
@@ -3730,6 +3739,7 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         // How the layer drew its points, which the style's own of the same kind may replace
         // (said after `check_heat`).
         let before = l.aggregation.clone();
+        let merge_before = (l.merged, l.inverted);
         // Its renderer, or its own heat map, clusters or displacement, takes the place of the
         // layer's, as in QGIS: said.
         if let Some(text) = style.replaced_effect(l) {
@@ -3743,6 +3753,10 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         style.check_extrusion(l, name, report);
         style.check_heat(l, name, report);
         style.check_grouping(l, name, report);
+        style.check_merged(l, name, report);
+        if let Some(text) = style.own_merge_replaced(merge_before, l) {
+            report.approximated(name, text);
+        }
         // The layer's own settings of the same kind, replaced by the style's where they differ:
         // said.
         if let Some(text) = style.own_effect_replaced(before.as_ref(), l) {

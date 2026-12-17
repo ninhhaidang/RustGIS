@@ -85,3 +85,36 @@ fn filling_outside_is_required_by_name() {
     let script = json!({"script": "layer.invertPolygons {\"layer\": \"Countries\", \"on\": true}"});
     assert_eq!(required("script.run", script), Some(json!(["polygons-inverted"])));
 }
+
+/// A QGIS style's inverted polygon renderer fills outside the layer's polygons, its "Merge polygons
+/// before rendering" merges them too; a style without one fills inside again, as QGIS's renderer
+/// replaces the wrapper.
+#[test]
+fn a_qgis_inverted_polygon_renderer_fills_outside() {
+    let qml = |name: &str| {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../map/testdata/qgis/generated/qml/renderer-{name}.qml")),
+        )
+        .unwrap()
+    };
+    let mut s = world();
+    let r = s.run("style.importQgis", &json!({"layer": "Countries", "text": qml("invertedPolygonRenderer-merged-first")})).unwrap();
+    let l = s.map().layer_by_name("Countries").unwrap();
+    assert!(l.inverted && l.merged, "{r}");
+    assert!(!r["notes"].to_string().contains("inverted"), "{r}");
+    assert_eq!(requires(&s), Some(json!(["features-merged", "polygons-inverted"])));
+    let r = s.run("style.importQgis", &json!({"layer": "Countries", "text": qml("singleSymbol")})).unwrap();
+    let l = s.map().layer_by_name("Countries").unwrap();
+    assert!(!l.inverted && !l.merged);
+    assert!(r["notes"].to_string().contains("the layer's Merge features and Fill outside, turned off"), "{r}");
+    assert!(requires(&s).is_none());
+    // On a point layer the renderer inside draws it, said.
+    let r = s.run("style.importQgis", &json!({"layer": "Cities", "text": qml("invertedPolygonRenderer")})).unwrap();
+    assert!(!s.map().layer_by_name("Cities").unwrap().inverted);
+    assert!(r["notes"].to_string().contains("which fills only around polygons"), "{r}");
+    // Kept on an extruded layer, drawn filled, said.
+    s.run("layer.extrusion", &json!({"layer": "Countries", "type": "height", "height": 50})).unwrap();
+    let r = s.run("style.importQgis", &json!({"layer": "Countries", "text": qml("invertedPolygonRenderer")})).unwrap();
+    assert!(s.map().layer_by_name("Countries").unwrap().inverted);
+    assert!(r["notes"].to_string().contains("its inverted polygon renderer, kept, its polygons drawn filled"), "{r}");
+}

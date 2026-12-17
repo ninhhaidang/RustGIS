@@ -336,6 +336,41 @@ def write_25d():
 attempt("2.5D renderers", write_25d)
 
 
+def write_wrappers():
+    """Inverted polygon and merged feature renderers around other renderers, inside each other,
+    with QGIS's "Merge polygons before rendering", and a merged feature renderer of lines."""
+    def fill():
+        return QgsSymbol.defaultSymbol(layer("polygons").geometryType())
+
+    def cats():
+        return QgsCategorizedSymbolRenderer("kind", [QgsRendererCategory(v, fill(), v) for v in ("a", "b")])
+
+    def merged_first():
+        r = QgsInvertedPolygonRenderer(QgsSingleSymbolRenderer(fill()))
+        r.setPreprocessingEnabled(True)
+        return r
+
+    line = QgsSymbol.defaultSymbol(layer("lines").geometryType())
+    for name, lname, make in [
+        ("invertedPolygonRenderer-merged-first", "polygons", merged_first),
+        ("invertedPolygonRenderer-categorizedSymbol", "polygons", lambda: QgsInvertedPolygonRenderer(cats())),
+        ("invertedPolygonRenderer-mergedFeatureRenderer", "polygons",
+         lambda: QgsInvertedPolygonRenderer(QgsMergedFeatureRenderer(QgsSingleSymbolRenderer(fill())))),
+        ("mergedFeatureRenderer-invertedPolygonRenderer", "polygons",
+         lambda: QgsMergedFeatureRenderer(QgsInvertedPolygonRenderer(QgsSingleSymbolRenderer(fill())))),
+        ("mergedFeatureRenderer-categorizedSymbol", "polygons", lambda: QgsMergedFeatureRenderer(cats())),
+        ("mergedFeatureRenderer-lines", "lines", lambda: QgsMergedFeatureRenderer(QgsSingleSymbolRenderer(line.clone()))),
+    ]:
+        def one(name=name, lname=lname, make=make):
+            vl = layer(lname)
+            vl.setRenderer(make())
+            save_qml(vl, f"renderer-{name}")
+        attempt(f"renderer {name}", one)
+
+
+attempt("wrapping renderers", write_wrappers)
+
+
 def write_heatmaps():
     """Heat map renderers with their radius, unit, weight, maximum, quality and ramp set, as
     QGIS's renderer widget sets them."""

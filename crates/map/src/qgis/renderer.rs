@@ -137,9 +137,54 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
             }
         }
         "invertedPolygonRenderer" | "mergedFeatureRenderer" => {
-            report.approximated(layer, format!("its {} renderer, drawn by the renderer inside it", wrapper_name(kind)));
-            if let Some(inner) = child(r, "renderer-v2").filter(|_| depth < 8) {
-                read_depth(inner, layer, style, report, depth + 1);
+            let inner = child(r, "renderer-v2").filter(|_| depth < 8);
+            let inverted = kind == "invertedPolygonRenderer";
+            // An inverted polygon renderer around a merged feature renderer QGIS 4.4 draws as
+            // nothing at all: nor does RustGIS (the other way round, it is filled outside the
+            // merged polygons, as with "Merge polygons before rendering").
+            if inverted && inner.is_some_and(|i| i.attribute("type") == Some("mergedFeatureRenderer")) {
+                // Said by `Style::check_merged`, which knows whether the layer is one of graphics.
+                style.inverted_around_merged = true;
+                nothing_drawn(style);
+            } else if inner.is_none() {
+                let (what, code) = if inverted {
+                    ("inverted polygon", LossCode::ApproximatedPolygonsInverted)
+                } else {
+                    ("merged feature", LossCode::ApproximatedMergedFeatures)
+                };
+                report.lost(
+                    layer,
+                    NoteKind::Approximated,
+                    code,
+                    format!("its {what} renderer, which has no renderer inside it to draw with"),
+                );
+            } else {
+                if inverted {
+                    style.inverted = true;
+                    // QGIS's "Merge polygons before rendering".
+                    style.merged_first |= r.attribute("preprocessing") == Some("1");
+                } else {
+                    style.merged = true;
+                }
+                if let Some(inner) = inner {
+                    read_depth(inner, layer, style, report, depth + 1);
+                }
+                // A renderer inside it that draws no symbol RustGIS reads (a single symbol without
+                // its symbol), or a heat map, which the wrapper doesn't go with: said here, as
+                // `Style::apply` takes the wrapper only with a renderer.
+                if style.renderer.is_none() {
+                    let (what, code) = if inverted {
+                        ("inverted polygon", LossCode::ApproximatedPolygonsInverted)
+                    } else {
+                        ("merged feature", LossCode::ApproximatedMergedFeatures)
+                    };
+                    let text = if style.heat.is_some() {
+                        format!("its {what} renderer, around a heat map renderer: the heat map drawn without it")
+                    } else {
+                        format!("its {what} renderer, whose renderer inside it has nothing to draw with")
+                    };
+                    report.lost(layer, NoteKind::Approximated, code, text);
+                }
             }
         }
         "heatmapRenderer" => heatmap(r, layer, style, report),
@@ -1374,12 +1419,14 @@ fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &Sym
 
 /// No feature drawn: QGIS's null renderer, a rule-based one with no rule that draws, and
 /// categories by an expression that doesn't read with none switched on. An extrusion the layer
-/// had is taken off: its roofs and walls would still be drawn.
+/// had is taken off: its roofs and walls would still be drawn, and so are the layer's own symbol
+/// expressions, which would paint the hidden symbol.
 fn nothing_drawn(style: &mut Style) {
     style.renderer = Some(Renderer::Single(symbol::hidden()));
     style.line_strokes = Some(Vec::new());
     style.fill_layers = Some(Vec::new());
     style.extrusion = Some(None);
+    style.symbol_by = Some(Default::default());
     style.draws_nothing = true;
 }
 
@@ -1593,14 +1640,4 @@ fn else_label(rule: &Rule) -> Option<String> {
 
 fn is_else(f: &str) -> bool {
     f.trim().eq_ignore_ascii_case("ELSE")
-}
-
-fn wrapper_name(kind: &str) -> &str {
-    match kind {
-        "pointCluster" => "point cluster",
-        "pointDisplacement" => "point displacement",
-        "invertedPolygonRenderer" => "inverted polygon",
-        "mergedFeatureRenderer" => "merged feature",
-        other => other,
-    }
 }

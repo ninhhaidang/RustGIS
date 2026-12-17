@@ -404,6 +404,18 @@ pub struct Style {
     /// draws, or categories by an expression that doesn't read with none switched on): a point cluster or displacement renderer around it has no point to group, as in
     /// QGIS. Import metadata only.
     pub draws_nothing: bool,
+    /// Its features of one class merged before they're drawn ([`crate::Layer::merged`]): QGIS's
+    /// merged feature renderer. Applied with its renderer to a polygon or line layer.
+    pub merged: bool,
+    /// Filled outside its polygons ([`crate::Layer::inverted`]): QGIS's inverted polygon
+    /// renderer. Applied with its renderer to a polygon layer.
+    pub inverted: bool,
+    /// Its polygons merged before they're filled outside: the inverted polygon renderer's "Merge
+    /// polygons before rendering", applied with [`Style::inverted`].
+    pub merged_first: bool,
+    /// Its renderer is an inverted polygon renderer around a merged feature renderer, which QGIS
+    /// draws as nothing: said by [`Style::check_merged`] (a graphics layer keeps its own symbols).
+    pub inverted_around_merged: bool,
     /// Its diagram: a pie or bar chart on each feature.
     pub diagram: Option<crate::DiagramSettings>,
     /// The scaled diagram's original classification, for checking once the destination fields
@@ -683,6 +695,12 @@ impl Style {
         }
         if let Some(r) = &self.renderer {
             layer.renderer = r.clone();
+            // Merged or filled outside as its renderer says, as QGIS's renderer replaces the
+            // wrapper around the one it had: only on a layer that can be (not a graphics layer).
+            let kind = layer.geometry_type();
+            let shapes = !layer.graphics && matches!(kind, rustgis_data::GeometryType::Polygon | rustgis_data::GeometryType::Polyline);
+            layer.inverted = self.inverted && shapes && kind == rustgis_data::GeometryType::Polygon;
+            layer.merged = (self.merged && shapes) || (self.merged_first && layer.inverted);
         }
         if let Some(sh) = self.shadow {
             layer.shadow = sh;
@@ -1047,6 +1065,77 @@ impl Style {
     pub fn check_grouping(&self, layer: &crate::Layer, name: &str, report: &mut Report) {
         if let Some(what) = self.grouping_renderer().filter(|_| layer.geometry_type() != rustgis_data::GeometryType::Point) {
             report.skipped(name, format!("its {what} renderer, which groups only points: its features drawn ungrouped"));
+        }
+    }
+
+    /// Says a style's merged feature or inverted polygon renderer that the layer it was applied
+    /// to doesn't draw: one of the wrong kind (it draws with the renderer inside), or one whose
+    /// features are styled one by one, extruded or read in place (the setting kept, drawn apart).
+    pub fn check_merged(&self, layer: &crate::Layer, name: &str, report: &mut Report) {
+        use rustgis_data::GeometryType as G;
+        if self.renderer.is_none() {
+            return;
+        }
+        // What draws in place of a wrapper the layer can't take: a graphics layer draws each
+        // graphic's own symbol, whatever the renderer.
+        let instead = if layer.graphics { "each graphic keeps its own symbol" } else { "drawn by the renderer inside it" };
+        if self.inverted_around_merged {
+            let what = "its merged feature renderer inside an inverted polygon renderer, which QGIS draws as nothing";
+            if layer.graphics {
+                let text = format!("{what}: {instead}");
+                report.lost(name, NoteKind::Approximated, LossCode::ApproximatedPolygonsInverted, text);
+            } else {
+                report.skipped(name, format!("{what}: nor does RustGIS"));
+            }
+        }
+        let kind = layer.geometry_type();
+        if self.inverted && (layer.graphics || kind != G::Polygon) {
+            let merged = if self.merged_first { " (its polygons merged first)" } else { "" };
+            report.lost(
+                name,
+                NoteKind::Approximated,
+                LossCode::ApproximatedPolygonsInverted,
+                format!("its inverted polygon renderer{merged}, which fills only around polygons: {instead}"),
+            );
+        } else if let Some(why) = layer.inverted_apart_on(false, layer.source.is_some()) {
+            report.lost(
+                name,
+                NoteKind::Approximated,
+                LossCode::ApproximatedPolygonsInverted,
+                format!("its inverted polygon renderer, kept, its polygons drawn filled: {why}"),
+            );
+        }
+        if self.merged && (layer.graphics || !matches!(kind, G::Polygon | G::Polyline)) {
+            report.lost(
+                name,
+                NoteKind::Approximated,
+                LossCode::ApproximatedMergedFeatures,
+                format!("its merged feature renderer, which merges only lines and polygons: {instead}"),
+            );
+        } else if let Some(why) = layer.merged_apart_on(false) {
+            // Merged by the inverted polygon renderer's "Merge polygons before rendering" alone.
+            let what = if self.merged {
+                "its merged feature renderer, kept, its features"
+            } else {
+                "its inverted polygon renderer's Merge polygons before rendering, kept, its polygons"
+            };
+            report.lost(name, NoteKind::Approximated, LossCode::ApproximatedMergedFeatures, format!("{what} drawn apart: {why}"));
+        }
+    }
+
+    /// Said after applying, `before` being the layer's Merge features and Fill outside then: those
+    /// its renderer turned off, as QGIS's renderer takes the place of the wrapper around the one
+    /// it had.
+    pub fn own_merge_replaced(&self, before: (bool, bool), layer: &crate::Layer) -> Option<String> {
+        self.renderer.as_ref()?;
+        let off: Vec<&str> = [(before.0 && !layer.merged, "Merge features"), (before.1 && !layer.inverted, "Fill outside")]
+            .into_iter()
+            .filter_map(|(o, n)| o.then_some(n))
+            .collect();
+        match off.as_slice() {
+            [] => None,
+            [one] => Some(format!("the layer's {one}, turned off: the style's renderer has none")),
+            _ => Some("the layer's Merge features and Fill outside, turned off: the style's renderer has neither".to_string()),
         }
     }
 

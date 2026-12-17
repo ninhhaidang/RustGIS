@@ -388,8 +388,16 @@ Each layer keeps its look:
   or there are more than 200 rules, or they are too long for one expression, every feature is
   drawn with the first rule's symbol, noted; when no rule draws (each switched off, or none with
   a symbol), nothing is drawn, as with QGIS's null renderer (an extrusion the layer had is taken
-  off). The inverted polygon and merged feature renderers
-  are drawn by the renderer inside them, noted. The point cluster renderer becomes
+  off). The inverted polygon renderer becomes
+  [Fill outside](cartography.md#fill-outside) and the merged feature renderer
+  [Merge features](cartography.md#merge-features), each drawn with the renderer inside it; the
+  inverted polygon renderer's "Merge polygons before rendering", or a merged feature renderer
+  around it, turns on both. As in QGIS, Fill outside goes only on a polygon layer and Merge
+  features on a polygon or line layer (on another, the renderer inside draws it, noted), and an
+  inverted polygon renderer around a merged feature renderer draws nothing, noted. Where the
+  layer draws its features apart (styled feature by feature, extruded, or read in place from its
+  file), the setting is kept and the notes say why. A style without either turns off the layer's
+  own Merge features and Fill outside, as QGIS's renderer replaces the one it had, noted. The point cluster renderer becomes
   [clusters](cartography.md#layer-effects) on a point layer and the point displacement renderer
   [displacement](cartography.md#layer-effects), each drawing its points with the renderer inside
   it (around a renderer that draws nothing, nothing is grouped): its distance in millimetres, points, pixels or inches as points, held to 1 to 200 (one in
