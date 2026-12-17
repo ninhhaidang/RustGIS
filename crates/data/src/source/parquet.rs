@@ -3568,6 +3568,10 @@ pub fn values_note(ds: &crate::Dataset, target: &str) -> Option<crate::loss::Not
 /// flag per column without buffering the source. That pass checks Cancel but counts no writes.
 /// Returns the writer, the values each field couldn't hold, and the notes on date-times, which
 /// name no file: the caller says the path.
+///
+/// A large row group's columns are encoded on up to [`crate::threads::max`] threads, and the
+/// group's encoded columns are then held until it is written; on one thread, one at a time.
+/// Cancel is looked at between columns: one column's encoding is a step without a check.
 pub(crate) fn write_features<W: std::io::Write + Send>(
     geometry_type: GeometryType,
     fields: &[Field],
@@ -3575,8 +3579,19 @@ pub(crate) fn write_features<W: std::io::Write + Send>(
     out: W,
     feed: &mut dyn FnMut(&mut dyn FnMut(&[Feature]) -> Result<()>) -> Result<()>,
 ) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
+    write_features_on(crate::threads::max(), geometry_type, fields, crs, out, feed)
+}
+
+/// [`write_features`] with a large row group's columns encoded on at most `threads` threads.
+fn write_features_on<W: std::io::Write + Send>(
+    threads: usize,
+    geometry_type: GeometryType,
+    fields: &[Field],
+    crs: Crs,
+    out: W,
+    feed: &mut dyn FnMut(&mut dyn FnMut(&[Feature]) -> Result<()>) -> Result<()>,
+) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
     use parquet::basic::{Compression, Encoding, Repetition, ZstdLevel};
-    use parquet::data_type::{BoolType, ByteArrayType, DoubleType, Int32Type, Int64Type};
     use parquet::file::metadata::KeyValue;
     use parquet::file::properties::WriterProperties;
     use parquet::file::writer::SerializedFileWriter;
@@ -3644,23 +3659,11 @@ pub(crate) fn write_features<W: std::io::Write + Send>(
             props = props.set_column_dictionary_enabled(path.clone(), false).set_column_encoding(path, Encoding::BYTE_STREAM_SPLIT);
         }
     }
-    let mut w = SerializedFileWriter::new(out, schema, Arc::new(props.build())).map_err(err)?;
+    let props = Arc::new(props.build());
+    let leaves = parquet::schema::types::SchemaDescriptor::new(schema.clone());
+    let mut w = SerializedFileWriter::new(out, schema, props.clone()).map_err(err)?;
+    let group = GroupWriter { fields, layout: &layout, has_geom, leaves: &leaves, props: &props };
 
-    /// The row group's next column writer; an error should the schema end first.
-    fn next_column<'a, W: std::io::Write + Send>(
-        rg: &'a mut parquet::file::writer::SerializedRowGroupWriter<'_, W>,
-    ) -> Result<parquet::file::writer::SerializedColumnWriter<'a>> {
-        rg.next_column().map_err(err)?.ok_or_else(|| DataError::Format("GeoParquet: the schema ended early".into()))
-    }
-    /// The present values of an optional column and its definition levels.
-    fn levels<T>(values: impl Iterator<Item = Option<T>>) -> (Vec<T>, Vec<i16>) {
-        let (mut vals, mut defs) = (Vec::new(), Vec::new());
-        for v in values {
-            defs.push(i16::from(v.is_some()));
-            vals.extend(v);
-        }
-        (vals, defs)
-    }
     let mut types: Vec<&'static str> = Vec::new();
     let mut extent = Extent::EMPTY;
     // Per field, the values written as null because its type couldn't hold them.
@@ -3675,67 +3678,38 @@ pub(crate) fn write_features<W: std::io::Write + Send>(
                 }
                 extent = extent.union(&g.extent());
             }
+            // A large group's columns are encoded apart on several threads and spliced into the file
+            // in schema order: the same bytes whichever thread encoded them. On one thread each is
+            // written before the next is encoded, so only one is held, and an output with a limit
+            // (a browser download) stops at the column that passes it.
+            let parts = group.parts();
+            let at_once = encode_threads(rows, parts.len(), threads);
             let mut rg = w.next_row_group().map_err(err)?;
-            if has_geom {
-                let (vals, defs) = levels(rows.iter().map(|f| f.geometry.as_ref().map(|g| ByteArray::from(wkb::encode(g)))));
-                let mut c = next_column(&mut rg)?;
-                c.typed::<ByteArrayType>().write_batch(&vals, Some(&defs), None).map_err(err)?;
-                c.close().map_err(err)?;
-                // A feature's bounding box, `None` without geometry (or with an empty one).
-                let boxes: Vec<Option<Extent>> =
-                    rows.iter().map(|f| f.geometry.as_ref().map(|g| g.extent()).filter(|e| !e.is_empty())).collect();
-                for corner in 0..4 {
-                    let (vals, defs) = levels(boxes.iter().map(|b| {
-                        b.map(|e| match corner {
-                            0 => e.min_x,
-                            1 => e.min_y,
-                            2 => e.max_x,
-                            _ => e.max_y,
-                        })
-                    }));
-                    let mut c = next_column(&mut rg)?;
-                    c.typed::<DoubleType>().write_batch(&vals, Some(&defs), None).map_err(err)?;
-                    c.close().map_err(err)?;
+            let mut append = |part: &Part, done: Encoded| -> Result<()> {
+                if let Part::Field(i) = part
+                    && let Some(c) = unfit_counts.get_mut(*i)
+                {
+                    *c = c.saturating_add(done.unfit);
                 }
-            }
-            for (i, f) in fields.iter().enumerate() {
-                let attr = |r: &Feature| r.attrs.get(i).cloned().unwrap_or(Value::Null);
-                // A value the column's type can't hold is written as null, and counted.
-                if let Some(n) = unfit_counts.get_mut(i) {
-                    *n = n.saturating_add(rows.iter().filter(|r| r.attrs.get(i).is_some_and(|v| unfit(f.ty, v))).count());
+                for (bytes, close) in done.columns {
+                    crate::progress::check()?;
+                    rg.append_column(&bytes, close).map_err(err)?;
                 }
-                let mut c = next_column(&mut rg)?;
-                match f.ty {
-                    FieldType::Integer => {
-                        let (v, d) = levels(rows.iter().map(|r| int_cell(&attr(r))));
-                        c.typed::<Int64Type>().write_batch(&v, Some(&d), None).map_err(err)?;
-                    }
-                    FieldType::Double => {
-                        let (v, d) = levels(rows.iter().map(|r| attr(r).as_f64()));
-                        c.typed::<DoubleType>().write_batch(&v, Some(&d), None).map_err(err)?;
-                    }
-                    FieldType::Boolean => {
-                        let (v, d) = levels(rows.iter().map(|r| bool_cell(&attr(r))));
-                        c.typed::<BoolType>().write_batch(&v, Some(&d), None).map_err(err)?;
-                    }
-                    FieldType::Date => {
-                        let (v, d) = levels(rows.iter().map(|r| date_cell(&attr(r)).map(crate::Date::days)));
-                        c.typed::<Int32Type>().write_batch(&v, Some(&d), None).map_err(err)?;
-                    }
-                    FieldType::DateTime if layout.modes.get(i) != Some(&3) => {
-                        let (v, d) = levels(rows.iter().map(|r| datetime_cell(&attr(r)).map(crate::DateTime::micros)));
-                        c.typed::<Int64Type>().write_batch(&v, Some(&d), None).map_err(err)?;
-                    }
-                    FieldType::Text | FieldType::DateTime => {
-                        let (v, d) = levels(rows.iter().map(|r| match attr(r) {
-                            Value::Null => None,
-                            v if unfit(f.ty, &v) => None,
-                            v => Some(ByteArray::from(v.to_string().into_bytes())),
-                        }));
-                        c.typed::<ByteArrayType>().write_batch(&v, Some(&d), None).map_err(err)?;
-                    }
+                Ok(())
+            };
+            if at_once <= 1 {
+                for part in &parts {
+                    crate::progress::check()?;
+                    append(part, group.encode(*part, rows)?)?;
                 }
-                c.close().map_err(err)?;
+            } else {
+                let encoded = on_threads(parts.len(), at_once, &|k| match parts.get(k) {
+                    Some(part) => group.encode(*part, rows),
+                    None => Err(DataError::Format("GeoParquet: a column part out of range".into())),
+                })?;
+                for (part, done) in parts.iter().zip(encoded) {
+                    append(part, done)?;
+                }
             }
             rg.close().map_err(err)?;
         }
@@ -3767,6 +3741,245 @@ pub(crate) fn write_features<W: std::io::Write + Send>(
     Ok((w.into_inner().map_err(err)?, unfit_counts, layout.notes(fields, "")))
 }
 
+/// One part of a row group's columns, encoded on its own: the geometry, its four box corners, or
+/// a field.
+#[derive(Clone, Copy)]
+enum Part {
+    Geometry,
+    Corners,
+    Field(usize),
+}
+
+/// A part encoded: its column chunks in schema order, as Parquet bytes with what closing each
+/// column gave, and the values written as null because a field's type couldn't hold them.
+struct Encoded {
+    columns: Vec<(Bytes, parquet::column::writer::ColumnCloseResult)>,
+    unfit: usize,
+}
+
+/// What encoding a row group's columns needs: the schema's leaves and the writer's settings.
+struct GroupWriter<'a> {
+    fields: &'a [Field],
+    layout: &'a DateLayout,
+    has_geom: bool,
+    leaves: &'a parquet::schema::types::SchemaDescriptor,
+    props: &'a parquet::file::properties::WriterPropertiesPtr,
+}
+
+/// Cells (rows × columns) in a row group below which its columns are encoded on one thread.
+const PARALLEL_CELLS: usize = 1 << 18;
+/// Bytes a row takes in a thread's buffers for a column, beside its text: the value, its
+/// definition level and the encoder's share.
+const COLUMN_ROW_BYTES: usize = 128;
+
+impl GroupWriter<'_> {
+    /// The group's parts, in schema order.
+    fn parts(&self) -> Vec<Part> {
+        let geometry = if self.has_geom { vec![Part::Geometry, Part::Corners] } else { Vec::new() };
+        geometry.into_iter().chain((0..self.fields.len()).map(Part::Field)).collect()
+    }
+
+    /// The leaf column at `k` in the schema.
+    fn leaf(&self, k: usize) -> Result<ColumnDescPtr> {
+        (k < self.leaves.num_columns())
+            .then(|| self.leaves.column(k))
+            .ok_or_else(|| DataError::Format("GeoParquet: the schema ended early".into()))
+    }
+
+    /// Encodes `part` of the group `rows`.
+    fn encode(&self, part: Part, rows: &[Feature]) -> Result<Encoded> {
+        use parquet::data_type::{BoolType, ByteArrayType, DoubleType, Int32Type, Int64Type};
+        /// The present values of an optional column and its definition levels.
+        fn levels<T>(values: impl Iterator<Item = Option<T>>) -> (Vec<T>, Vec<i16>) {
+            let (mut vals, mut defs) = (Vec::new(), Vec::new());
+            for v in values {
+                defs.push(i16::from(v.is_some()));
+                vals.extend(v);
+            }
+            (vals, defs)
+        }
+        let first_field = if self.has_geom { 5 } else { 0 };
+        match part {
+            Part::Geometry => {
+                let (vals, defs) = levels(rows.iter().map(|f| f.geometry.as_ref().map(|g| ByteArray::from(wkb::encode(g)))));
+                let column = self.column(0, &mut |c| c.typed::<ByteArrayType>().write_batch(&vals, Some(&defs), None).map(drop))?;
+                Ok(Encoded { columns: vec![column], unfit: 0 })
+            }
+            Part::Corners => {
+                // A feature's bounding box, `None` without geometry (or with an empty one).
+                let boxes: Vec<Option<Extent>> =
+                    rows.iter().map(|f| f.geometry.as_ref().map(|g| g.extent()).filter(|e| !e.is_empty())).collect();
+                let columns = (0..4)
+                    .map(|corner| {
+                        crate::progress::check()?;
+                        let (vals, defs) = levels(boxes.iter().map(|b| {
+                            b.map(|e| match corner {
+                                0 => e.min_x,
+                                1 => e.min_y,
+                                2 => e.max_x,
+                                _ => e.max_y,
+                            })
+                        }));
+                        self.column(1 + corner, &mut |c| c.typed::<DoubleType>().write_batch(&vals, Some(&defs), None).map(drop))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Encoded { columns, unfit: 0 })
+            }
+            Part::Field(i) => {
+                let f = self.fields.get(i).ok_or_else(|| DataError::Format("GeoParquet: a field out of range".into()))?;
+                // A value the column's type can't hold is written as null, and counted: the values
+                // that aren't null less those written.
+                let (mut values, mut written) = (0usize, 0usize);
+                let column = self.column(first_field + i, &mut |c| {
+                    written = match f.ty {
+                        FieldType::Integer => {
+                            let (v, d) = levels(cells(rows, i, &mut values).map(int_cell));
+                            c.typed::<Int64Type>().write_batch(&v, Some(&d), None)?;
+                            v.len()
+                        }
+                        FieldType::Double => {
+                            let (v, d) = levels(cells(rows, i, &mut values).map(Value::as_f64));
+                            c.typed::<DoubleType>().write_batch(&v, Some(&d), None)?;
+                            v.len()
+                        }
+                        FieldType::Boolean => {
+                            let (v, d) = levels(cells(rows, i, &mut values).map(bool_cell));
+                            c.typed::<BoolType>().write_batch(&v, Some(&d), None)?;
+                            v.len()
+                        }
+                        FieldType::Date => {
+                            let (v, d) = levels(cells(rows, i, &mut values).map(|v| date_cell(v).map(crate::Date::days)));
+                            c.typed::<Int32Type>().write_batch(&v, Some(&d), None)?;
+                            v.len()
+                        }
+                        FieldType::DateTime if self.layout.modes.get(i) != Some(&3) => {
+                            let (v, d) = levels(cells(rows, i, &mut values).map(|v| datetime_cell(v).map(crate::DateTime::micros)));
+                            c.typed::<Int64Type>().write_batch(&v, Some(&d), None)?;
+                            v.len()
+                        }
+                        FieldType::Text | FieldType::DateTime => {
+                            let (v, d) = levels(cells(rows, i, &mut values).map(|v| match v {
+                                Value::Null => None,
+                                v if unfit(f.ty, v) => None,
+                                Value::Text(s) => Some(ByteArray::from(s.as_bytes().to_vec())),
+                                v => Some(ByteArray::from(v.to_string().into_bytes())),
+                            }));
+                            c.typed::<ByteArrayType>().write_batch(&v, Some(&d), None)?;
+                            v.len()
+                        }
+                    };
+                    Ok(())
+                })?;
+                Ok(Encoded { columns: vec![column], unfit: values.saturating_sub(written) })
+            }
+        }
+    }
+
+    /// The leaf column at `k` encoded by `write` into a buffer of its own, which the file
+    /// writer splices in as it is.
+    fn column(
+        &self,
+        k: usize,
+        write: &mut dyn FnMut(&mut parquet::file::writer::SerializedColumnWriter<'_>) -> parquet::errors::Result<()>,
+    ) -> Result<(Bytes, parquet::column::writer::ColumnCloseResult)> {
+        use parquet::file::writer::{SerializedColumnWriter, SerializedPageWriter, TrackedWrite};
+        let descr = self.leaf(k)?;
+        let mut sink = TrackedWrite::new(Vec::new());
+        let mut closed = None;
+        {
+            let pages = Box::new(SerializedPageWriter::new(&mut sink));
+            let inner = parquet::column::writer::get_column_writer(descr, self.props.clone(), pages);
+            let mut c = SerializedColumnWriter::new(
+                inner,
+                Some(Box::new(|r| {
+                    closed = Some(r);
+                    Ok(())
+                })),
+            );
+            write(&mut c).map_err(err)?;
+            c.close().map_err(err)?;
+        }
+        let closed = closed.ok_or_else(|| DataError::Format("GeoParquet: a column closed without its metadata".into()))?;
+        Ok((Bytes::from(sink.into_inner().map_err(err)?), closed))
+    }
+}
+
+/// The value of the field at `i` of each of `rows` (null for a row without one), counting in
+/// `values` those that aren't null.
+fn cells<'r>(rows: &'r [Feature], i: usize, values: &'r mut usize) -> impl Iterator<Item = &'r Value> + 'r {
+    static NULL: Value = Value::Null;
+    rows.iter().map(move |r| {
+        let v = r.attrs.get(i).unwrap_or(&NULL);
+        *values += usize::from(!v.is_null());
+        v
+    })
+}
+
+/// The threads to encode the group `rows` in `parts` parts on: one for a small group and in the
+/// browser, otherwise at most `threads`, one per part, and as many as
+/// [`crate::memory::thread_scratch`] holds a copy of the group's widest text column for.
+fn encode_threads(rows: &[Feature], parts: usize, threads: usize) -> usize {
+    if cfg!(target_arch = "wasm32") || threads <= 1 || rows.len().saturating_mul(parts) < PARALLEL_CELLS {
+        return 1;
+    }
+    // Each field's text in the group.
+    let mut text = vec![0usize; rows.iter().map(|r| r.attrs.len()).max().unwrap_or(0)];
+    for row in rows {
+        for (bytes, value) in text.iter_mut().zip(&row.attrs) {
+            if let Value::Text(s) = value {
+                *bytes = bytes.saturating_add(s.len());
+            }
+        }
+    }
+    let widest = text.into_iter().max().unwrap_or(0);
+    let each = rows.len().saturating_mul(COLUMN_ROW_BYTES).saturating_add(widest).max(1);
+    threads.min(parts).min(1 + crate::memory::thread_scratch() / each)
+}
+
+/// `work` on each of `0..n`, on `threads` threads, this one among them, the results in their
+/// order: each takes the next item until none are left, one has failed or the run is cancelled
+/// (the run's probe installed on each), looking at Cancel before each, and once more after they
+/// all finish. A thread the OS refuses leaves its share to the others; one that panics passes its
+/// panic on. The first failure in item order is returned.
+fn on_threads<T: Send>(n: usize, threads: usize, work: &(dyn Fn(usize) -> Result<T> + Sync)) -> Result<Vec<T>> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    let next = AtomicUsize::new(0);
+    let stopped = AtomicBool::new(false);
+    let probe = crate::progress::current();
+    let run = || -> Vec<(usize, Result<T>)> {
+        let _probe = crate::progress::install(probe.clone());
+        let mut done = Vec::new();
+        while !stopped.load(Relaxed) {
+            let k = next.fetch_add(1, Relaxed);
+            if k >= n {
+                break;
+            }
+            let r = crate::progress::check().and_then(|()| work(k));
+            if r.is_err() {
+                stopped.store(true, Relaxed);
+            }
+            done.push((k, r));
+        }
+        done
+    };
+    let mut done = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, run).ok()).collect();
+        let mut done = run();
+        for h in others {
+            match h.join() {
+                Ok(d) => done.extend(d),
+                Err(p) => std::panic::resume_unwind(p),
+            }
+        }
+        done
+    });
+    // A Cancel that came after the last item was taken, which no thread may have seen.
+    crate::progress::check()?;
+    done.sort_unstable_by_key(|(k, _)| *k);
+    let out: Vec<T> = done.into_iter().map(|(_, r)| r).collect::<Result<_>>()?;
+    if out.len() == n { Ok(out) } else { Err(DataError::Format("GeoParquet: a column part was never encoded".into())) }
+}
+
 /// The rows of a group (ids from `base + 1`, `rows` of them) that the sample still holds, and
 /// where in the sample each one sits. The sample is in id order (groups are read in order and
 /// the sampler keeps order), so the search starts at the group's first possible id and stops at its last.
@@ -3788,6 +4001,48 @@ fn rows_held<T>(items: &[T], id: impl Fn(&T) -> u64, base: u64, rows: usize) -> 
 mod tests {
     use super::*;
     use parquet::column::page::{Page, PageMetadata, PageReader};
+
+    /// A group large enough to be encoded on several threads gives the file one thread writes,
+    /// byte for byte, with the same values counted as written as null, over two groups.
+    #[test]
+    fn columns_encoded_on_several_threads_give_the_same_file() {
+        use crate::{Coord, Geometry};
+        let fields = [
+            Field::new("n", FieldType::Integer),
+            Field::new("x", FieldType::Double),
+            Field::new("name", FieldType::Text),
+            Field::new("open", FieldType::Boolean),
+            Field::new("day", FieldType::Date),
+            Field::new("at", FieldType::DateTime),
+        ];
+        let rows: Vec<Feature> = (0..WRITE_GROUP_ROWS as u64 + 4_000)
+            .map(|id| {
+                let geometry = (id % 7 != 0).then(|| Geometry::Point(Coord::new(id as f64 / 1e3, (id % 97) as f64)));
+                let attrs = vec![
+                    if id % 11 == 0 { Value::Text("many".into()) } else { Value::Int(id as i64 % 1000) },
+                    if id % 13 == 0 { Value::Null } else { Value::Float(id as f64 * 0.25) },
+                    Value::Text(format!("parcel {}", id % 5000)),
+                    if id % 17 == 0 { Value::Text("yes".into()) } else { Value::Bool(id % 2 == 0) },
+                    crate::Date::from_days(18_000 + (id % 400) as i64).map_or(Value::Null, Value::Date),
+                    Value::Text("2024-05-06T07:08:09".into()),
+                ];
+                Feature::new(id + 1, geometry, attrs)
+            })
+            .collect();
+        let write =
+            |threads| write_features_on(threads, GeometryType::Point, &fields, Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap();
+        assert!(encode_threads(&rows[..WRITE_GROUP_ROWS], 2 + fields.len(), 4) > 1, "the first group is encoded on several threads");
+        let (one, one_unfit, _) = write(1);
+        let expected_unfit: Vec<usize> = [6_322, 0, 0, 4_091, 0, 0].into();
+        assert_eq!(one_unfit, expected_unfit);
+        for threads in [2, 3, 8] {
+            let (many, unfit, _) = write(threads);
+            assert!(many == one, "{threads} threads wrote another file");
+            assert_eq!(unfit, expected_unfit, "{threads} threads");
+        }
+        let back = ParquetSource::open_bytes(one, "points").unwrap();
+        assert_eq!(back.info().count, Some(rows.len() as u64));
+    }
 
     /// An empty line has no location; a one-vertex line has a place but no shape, so it is
     /// unreadable. Both are said in one notice.
