@@ -928,4 +928,55 @@ mod tests {
         assert!(failed.is_err());
         assert!(s.notices_since(mark).iter().any(|n| n.text.contains("/p/.x.unpacking-1-0;")), "{:?}", s.notices_since(mark));
     }
+
+    /// A corrupt dataset whose read ran ahead on the read thread is reported as failed when the
+    /// command lands, without reading the file a second time.
+    #[test]
+    fn a_corrupt_package_member_read_ahead_is_not_read_again() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+        struct Dir(PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-package-corrupt-ahead-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let towns = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+        let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+        w.set_content_methods(vec![EncoderMethod::LZMA.into()]);
+        for (name, text) in [
+            ("esriinfo/item.pkinfo", "<pkinfo><name>C</name><version>3.1</version><type>Map Package</type></pkinfo>"),
+            ("p30/towns.geojson", towns),
+            ("p30/bad.geojson", "not valid geojson"),
+        ] {
+            w.push_archive_entry(ArchiveEntry::new_file(name), Some(std::io::Cursor::new(text.as_bytes().to_vec()))).unwrap();
+        }
+        let path = dir.0.join("C.mpkx");
+        std::fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
+        let mut s = Session::new(crate::Project::default());
+        s.set_packages_folder(Some(dir.0.join("Packages")));
+        let p = json!({"path": path.display().to_string()});
+        let ready = ahead(&s, &p, true).unwrap().run_here().unwrap();
+        let unpacked_bad = {
+            let read = ready.value.downcast_ref::<PackageRead>().unwrap();
+            let bad = read.opened.as_ref().unwrap().members.iter().find(|m| m.item == "p30/bad.geojson").unwrap();
+            assert!(bad.ready.is_some(), "prepared read ran ahead");
+            PathBuf::from(ps(&bad.params, "path").unwrap())
+        };
+        // Replace the unpacked file with valid GeoJSON before landing: a second read on the
+        // command thread would succeed and add a second layer.
+        std::fs::write(&unpacked_bad, towns).unwrap();
+        let mark = s.notice_mark();
+        let result = super::super::reads::placing(&mut s, Some(ready), |s| add(s, &p)).unwrap();
+        assert_eq!(result["layers"].as_array().map(Vec::len), Some(1), "only towns added; bad.geojson not read again");
+        assert!(
+            s.notices_since(mark).iter().any(|n| {
+                n.loss() == Some(rustgis_data::loss::LossCode::DroppedFeature) && n.text.contains("C.mpkx: p30/bad.geojson wasn't added:")
+            }),
+            "{:?}",
+            s.notices_since(mark)
+        );
+    }
 }
