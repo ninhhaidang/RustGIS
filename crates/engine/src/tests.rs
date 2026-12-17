@@ -16754,6 +16754,111 @@ fn view_of(s: &mut Session, e: rustgis_geom::Extent) -> crate::render::View {
     crate::render::View { width: 800.0, height: 600.0, pixels_per_point: 1.0, camera: s.map().camera, sky: false }
 }
 
+/// Selecting by rectangle, polygon or radius on a layer read in place searches only the part read
+/// for the view, and says so (#4630), as Select By Attributes does (#4498). Clean inputs (a layer
+/// held back by a group, a streamed layer fully read in view, or a layer loaded whole) get no
+/// partial-search notice, and several partly-read layers combine into one notice.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn selecting_an_area_on_a_streamed_layer_says_how_much_it_searched() {
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let first_file = Cleanup(grid_fgb("byarea", 50));
+    let second_file = Cleanup(grid_fgb("byarea2", 20));
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": first_file.0.display().to_string(), "stream": true})).unwrap();
+    let layer = s.map().layers[0].id;
+    assert!(s.map().layers[0].selectable);
+    let around = json!([[-60, -50], [60, -50], [60, 50], [-60, 50]]);
+    let areas = [
+        ("select.byRect", json!({"minLon": -179.0, "minLat": -80.0, "maxLon": 179.0, "maxLat": 80.0})),
+        ("select.byPolygon", json!({"points": around})),
+        ("select.byRadius", json!({"lon": 0.0, "lat": 0.0, "radius": 1_000_000.0})),
+    ];
+
+    // Single streamed layer with nothing read yet: every area command reports the unread part.
+    for (command, params) in &areas {
+        let mark = s.notice_mark();
+        s.run(command, params).unwrap();
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(notices.len(), 1, "{command}: {notices:?}");
+        assert!(
+            notices[0].contains("byarea") && notices[0].contains("0 of its 2500") && notices[0].contains("layer.loadAll"),
+            "{command}: {notices:?}"
+        );
+    }
+
+    // A streamed layer held back by a hidden group is not searched and gets no notice.
+    let group = s.run("group.add", &json!({"name": "Hidden", "layers": [layer]})).unwrap()["group"].clone();
+    s.run("group.set", &json!({"group": group, "visible": false})).unwrap();
+    for (command, params) in &areas {
+        let mark = s.notice_mark();
+        s.run(command, params).unwrap();
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(notices.is_empty(), "{command} on group-held layer: {notices:?}");
+    }
+    s.run("group.set", &json!({"group": group, "visible": true})).unwrap();
+
+    // Multiple partly-read streamed layers produce one combined notice with a count.
+    let second_id = s.run("layer.addData", &json!({"path": second_file.0.display().to_string(), "stream": true})).unwrap()["layer"]
+        .as_u64()
+        .unwrap() as u32;
+    let mark = s.notice_mark();
+    s.run("select.byRect", &areas[0].1).unwrap();
+    let combined: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert_eq!(combined.len(), 1, "combined notice: {combined:?}");
+    assert!(
+        combined[0].contains("2 streamed layers")
+            && combined[0].contains("byarea (0 of 2500)")
+            && combined[0].contains("byarea2 (0 of 400)")
+            && combined[0].contains("layer.loadAll"),
+        "combined notice: {combined:?}"
+    );
+    s.run("layer.remove", &json!({"layer": second_id})).unwrap();
+
+    // Streamed layer with all features already read for the view: no partial-search notice.
+    let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
+    assert_eq!(s.map().layer(layer).unwrap().dataset.features.len(), 2500);
+    for (command, params) in &areas {
+        let mark = s.notice_mark();
+        s.run(command, params).unwrap();
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(notices.is_empty(), "{command} on fully read view: {notices:?}");
+    }
+
+    // Layer loaded whole (no longer streamed): no partial-search notice.
+    s.run("layer.loadAll", &json!({"layer": layer})).unwrap();
+    assert!(!s.map().layer(layer).unwrap().is_streamed());
+    for (command, params) in &areas {
+        let mark = s.notice_mark();
+        s.run(command, params).unwrap();
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(notices.is_empty(), "{command} on loaded layer: {notices:?}");
+    }
+
+    // Streamed layer whose total count isn't known reports that there may be more.
+    let unknown_id = s.map().layers.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+    let mut unknown = rustgis_map::Layer::new_streamed(unknown_id, rustgis_map::source::SourceLayer::default());
+    unknown.name = "mystery".into();
+    s.map_mut().layers.push(unknown);
+    let mark = s.notice_mark();
+    s.run("select.byRect", &areas[0].1).unwrap();
+    let unknown_notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert_eq!(unknown_notices.len(), 1, "unknown total: {unknown_notices:?}");
+    assert!(
+        unknown_notices[0].contains("mystery")
+            && unknown_notices[0].contains("total isn't known")
+            && unknown_notices[0].contains("layer.loadAll"),
+        "unknown total: {unknown_notices:?}"
+    );
+}
+
 /// Select By Attributes on a layer read in place tried the clause on the part read for the view
 /// only, and says so, instead of "0 features selected" alone (#4498).
 #[cfg(not(target_arch = "wasm32"))]
