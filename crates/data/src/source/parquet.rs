@@ -3978,7 +3978,7 @@ fn encode_threads(rows: &[Feature], parts: usize, threads: usize) -> usize {
 /// (the run's probe installed on each), looking at Cancel before each, and once more after they
 /// all finish. A thread the OS refuses leaves its share to the others; one that panics passes its
 /// panic on. The first failure in item order is returned.
-pub(super) fn on_threads<T: Send>(n: usize, threads: usize, work: &(dyn Fn(usize) -> Result<T> + Sync)) -> Result<Vec<T>> {
+pub(crate) fn on_threads<T: Send>(n: usize, threads: usize, work: &(dyn Fn(usize) -> Result<T> + Sync)) -> Result<Vec<T>> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     let next = AtomicUsize::new(0);
     let stopped = AtomicBool::new(false);
@@ -4014,7 +4014,7 @@ pub(super) fn on_threads<T: Send>(n: usize, threads: usize, work: &(dyn Fn(usize
     crate::progress::check()?;
     done.sort_unstable_by_key(|(k, _)| *k);
     let out: Vec<T> = done.into_iter().map(|(_, r)| r).collect::<Result<_>>()?;
-    if out.len() == n { Ok(out) } else { Err(DataError::Format("GeoParquet: a column part was never encoded".into())) }
+    if out.len() == n { Ok(out) } else { Err(DataError::Format("a part of the file was never encoded".into())) }
 }
 
 /// The rows of a group (ids from `base + 1`, `rows` of them) that the sample still holds, and

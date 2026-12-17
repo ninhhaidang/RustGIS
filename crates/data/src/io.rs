@@ -24,6 +24,7 @@ pub use vector_read::{ReadInput, ReadOptions, ReadSource, read};
 pub(crate) mod vector_write;
 use vector_write::{ByteWriter, Losses, PathInput, PathWriter, TextInput, TextWriter};
 
+mod shapefile_encode;
 #[cfg(not(target_arch = "wasm32"))]
 mod shapefile_export;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1328,7 +1329,9 @@ fn write_path_as(
     let target = path.to_string_lossy();
     let notes = || {
         let mut notes: Vec<_> = unplaced_export_note(&target, &ds.name, unplaced, crs).into_iter().collect();
-        if leaving_out {
+        // A desktop `.shp` export counts its dBase value losses as it writes the rows.
+        let counted_in_writer = !cfg!(target_arch = "wasm32") && ext == "shp";
+        if leaving_out && !counted_in_writer {
             // The file is in place: Cancel can't take it back, nor its notices.
             notes.extend(shapefile_export_values_notes(ds, &ext, &target, || Ok(())).unwrap_or_default());
         }
@@ -1463,12 +1466,7 @@ fn save_shapefile(
     // Streamed parts can spend a full source pass in staging after copying the old modes.
     #[cfg(unix)]
     for (_, part) in &staged {
-        if destination_permissions(part.destination())? != part.destination_permissions {
-            return Err(DataError::Format(format!(
-                "{}: permissions changed during Shapefile export. Try the export again",
-                part.destination().display()
-            )));
-        }
+        part.check_destination_mode()?;
     }
     let staged: Vec<_> = staged.iter_mut().filter_map(|(_, part)| part.tmp.take().map(|tmp| (tmp, part.path.clone()))).collect();
     let (kept, stale_left) = place_shapefile(files.file(), &staged, &stale)?;
@@ -2103,9 +2101,10 @@ fn open_staged(path: std::path::PathBuf, buffer: usize) -> std::io::Result<(Stag
     open_staged_with(path, buffer, false)
 }
 
-/// [`open_staged`]; `private` (for a write installed only by [`StagedWrite::commit`]) makes a
-/// file replacing another owner-only (0600) while it is written, as a long write leaves time for
-/// the destination's mode to be narrowed meanwhile, and `commit` gives it the mode it has then.
+/// [`open_staged`]; `private` (for a write installed only by [`StagedWrite::commit`] or after
+/// [`StagedWrite::take_destination_mode`], which give it the destination's mode) makes a file
+/// replacing another owner-only (0600) while it is written, as a long write leaves time for the
+/// destination's mode to be narrowed meanwhile.
 fn open_staged_with(
     path: std::path::PathBuf,
     buffer: usize,
@@ -2184,6 +2183,38 @@ impl StagedWrite {
     /// The destination resolved at staging time, after following any symbolic links.
     pub fn destination(&self) -> &Path {
         &self.path
+    }
+
+    /// Refuses a Shapefile's part whose destination was given another mode since it was staged.
+    #[cfg(unix)]
+    fn check_destination_mode(&self) -> Result<()> {
+        if destination_permissions(&self.path)? != self.destination_permissions {
+            return Err(DataError::Format(format!(
+                "{}: permissions changed during Shapefile export. Try the export again",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Gives `file`, this part written owner-only ([`open_staged_with`]), the mode of the one it
+    /// replaces, unless that changed meanwhile. By its handle: in a folder others can write to, its
+    /// name could lead to another file by now. Mounts that can't chmod need no call when it
+    /// already has the mode.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_destination_mode(&self, file: &std::fs::File) -> Result<()> {
+        #[cfg(unix)]
+        {
+            self.check_destination_mode()?;
+            if let Some(mode) = &self.destination_permissions
+                && file.metadata()?.permissions() != *mode
+            {
+                file.set_permissions(mode.clone())?;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = file;
+        Ok(())
     }
 
     /// The synced output after its writer closed. On Windows this is when its last-write
@@ -8350,11 +8381,10 @@ fn integral_numeric_to_integer(ds: &mut Dataset, decimals: &[u8]) {
 /// WGS 84 as ESRI WKT, for a Shapefile's `.prj`.
 pub(crate) const WGS84_PRJ: &str = "GEOGCS[\"GCS_WGS_1984\",DATUM[\"D_WGS_1984\",SPHEROID[\"WGS_1984\",6378137.0,298.257223563]],PRIMEM[\"Greenwich\",0.0],UNIT[\"Degree\",0.0174532925199433]]";
 
-/// The longest prefix of `s` whose text takes at most `max` bytes in `encoding`, cut at a
+/// The longest prefix of `s` whose text takes at most `max` bytes in `encoder`'s code page, cut at a
 /// character boundary: what a `.dbf` in that code page holds of it.
-fn cut_encoded<'a>(s: &'a str, max: usize, encoding: &crate::dbf::DbfEncoding) -> &'a str {
+fn cut_encoded<'a>(s: &'a str, max: usize, encoder: &shapefile::dbase::encoding::DynEncoding) -> &'a str {
     use shapefile::dbase::encoding::Encoding;
-    let encoder = encoding.decoder();
     let fits = |t: &str| encoder.encode(t).map_or(t.len(), |b| b.len()) <= max;
     if fits(s) {
         return s;
@@ -8803,16 +8833,8 @@ fn count_dbf_losses(row: crate::RowRef<'_>, fields: &[Field], decimals: &[usize]
             FieldType::Date if !value.asks_null() && dbf_date(value).is_none() => loss.empty += 1,
             FieldType::Integer | FieldType::Double => {
                 let d = decimals.get(k).copied().unwrap_or(0);
-                match dbf_number(value, field.ty, d, if field.ty == FieldType::Integer { 18 } else { 24 }) {
-                    None => loss.empty += 1,
-                    Some(number) => {
-                        // The writer uses fixed decimal text, including ties rounded to even.
-                        let written = format!("{number:.d$}").parse::<f64>().ok();
-                        if written != value.as_f64() {
-                            loss.rounded += 1;
-                        }
-                    }
-                }
+                let width = if field.ty == FieldType::Integer { 18 } else { 24 };
+                shapefile_encode::count_dbf_number_loss(value, field.ty, d, width, loss);
             }
             FieldType::Boolean if dbf_boolean(value).is_none() => loss.empty += 1,
             _ => {}
@@ -9377,28 +9399,17 @@ impl TextLosses {
                 // field's extended data, a GPX multipoint's waypoints): by its first copy, the
                 // name, whose loss is never less than the extended data's.
                 if let Some(read) = reads.first() {
-                    // dBase keeps only the text before a NUL in the 254 bytes a Character column
-                    // keeps: counted apart, and what's kept then loses its trailing spaces as
-                    // other text does; a blank one, read as null, the NUL's notice says (#2415).
-                    let mut s = s.as_str();
-                    if *read == TextRead::Dbf
-                        && let Some(at) = s.bytes().take(254).position(|b| b == 0)
-                    {
-                        loss.nul += 1;
-                        s = s.get(..at).unwrap_or_default();
-                        if s.trim_end_matches(' ').is_empty() {
-                            continue;
-                        }
+                    if *read == TextRead::Dbf {
+                        shapefile_encode::count_dbf_text_loss(s, loss);
+                        continue;
                     }
+                    let s = s.as_str();
                     let trimmed = s.trim();
                     let count = match read {
                         TextRead::Cell if s.is_empty() => &mut loss.blank,
-                        TextRead::Cell | TextRead::Dbf if Value::is_null_marker(s) => &mut loss.markers,
+                        TextRead::Cell if Value::is_null_marker(s) => &mut loss.markers,
                         TextRead::Cell if s.strip_prefix('\'').is_some_and(|rest| rest.starts_with(FORMULA_START)) => &mut loss.apostrophe,
                         TextRead::Cell if trimmed.is_empty() => &mut loss.blank_in_numbers,
-                        // A Character column; text cut to 254 bytes is said as cut.
-                        TextRead::Dbf if s.len() <= 254 && s.trim_end_matches(' ').is_empty() => &mut loss.blank,
-                        TextRead::Dbf if s.len() <= 254 && s.ends_with(' ') => &mut loss.padded,
                         TextRead::Name if trimmed.is_empty() => &mut loss.blank,
                         TextRead::Name if trimmed.len() < s.len() => &mut loss.name_padded,
                         TextRead::Data if s.is_empty() => &mut loss.blank_in_numbers,
@@ -10113,7 +10124,8 @@ fn kept_column(ds: &Dataset, k: usize, name: &str, style: &DbfStyle, new: Spec) 
                 text.len() <= usize::from(was.len) && text.parse::<f64>().ok() == v.as_f64()
             }) || ty == b'F' && dbf_float_exponent(v, field.ty, d, usize::from(was.len)).is_some()
         }),
-        (FieldType::Boolean, b'L') | (FieldType::Date, b'D') => true,
+        // A width these kinds don't have isn't kept: the header gives their own.
+        (FieldType::Boolean, b'L') | (FieldType::Date, b'D') => return (new, None),
         (FieldType::Text | FieldType::DateTime, b'C') => values().all(|v| encoded_len(v) <= usize::from(was.len)),
         // Another kind of field now: say how its physical column changes too.
         _ => return (new, Some(format!("'{}' {kept} to {new}", dbf_notice_name(&field.name)))),
@@ -10151,6 +10163,9 @@ fn shapefile_parts_within(
     style: Option<&DbfStyle>,
     limit: &Limit,
 ) -> Result<(Vec<(&'static str, Vec<u8>)>, usize, Vec<String>)> {
+    use shapefile_encode as encode;
+    use std::io::Write as _;
+
     let names = dbf_names(&ds.fields);
     let decimals = shapefile_decimals(ds, crate::progress::check)?;
     let mut widened = Vec::new();
@@ -10168,92 +10183,64 @@ fn shapefile_parts_within(
             }
         })
         .collect();
-    let table = shapefile_table(&names, &specs, style)?;
+    let layout = encode::DbfLayout::new(&ds.fields, &specs);
+    let encoding = style.map(|s| s.encoding.decoder());
     // The room the `.shp` and `.shx` hold of the limit, asked while the writer has them.
     let (shp_room, shx_room) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let (mut shp, mut shx, mut dbf) = (limit.watched_buffer(&shp_room), limit.watched_buffer(&shx_room), limit.buffer());
-    let mut left_out = 0;
-    let mut written = 0;
-    {
-        let mut shapes = shapefile::ShapeWriter::with_shx(&mut shp, &mut shx);
-        let mut table = table.build_with_dest(&mut dbf);
-        let multi_points = ds.features.rows().any(|f| matches!(f.geometry(), Some(Geometry::MultiPoint(_))));
-        // What the `.shp` and `.shx` come to with each shape: their headers, then the records.
-        let (mut shp_bytes, mut shx_bytes) = (SHAPEFILE_HEADER, SHAPEFILE_HEADER);
-        for f in &ds.features {
-            crate::progress::step(1)?;
-            // A shape is copied to be written: one whose record can't fit beside what the three
-            // files hold is refused first.
-            if limit.bounded()
-                && let Some(g) = f.geometry()
-                && let Some(bytes) = shapefile_record_bytes(g, ds.geometry_type, multi_points)
-            {
-                shp_bytes = shp_bytes.saturating_add(bytes);
-                shx_bytes = shx_bytes.saturating_add(SHX_RECORD);
-                // Only what passes the room the `.shp` and `.shx` already hold is more to hold.
-                let more = |bytes: usize, room: &AtomicUsize| bytes.saturating_sub(room.load(std::sync::atomic::Ordering::Relaxed));
-                limit.fits_more(more(shp_bytes, &shp_room).saturating_add(more(shx_bytes, &shx_room)))?;
-            }
-            if write_shape(&mut shapes, f.geometry(), ds.geometry_type, multi_points)? {
-                let record = shapefile_record(f, &ds.fields, &names, &specs, style);
-                table.write_record(&record).map_err(shapefile_error)?;
-                written += 1;
-            } else {
-                left_out += 1;
-            }
+    // Their headers are filled in once the records are written.
+    shp.write_all(&[0; SHAPEFILE_HEADER])?;
+    shx.write_all(&[0; SHAPEFILE_HEADER])?;
+    dbf.write_all(&encode::dbf_header(&names, &specs, style)?)?;
+    let multi_points = ds.features.rows().any(|f| matches!(f.geometry(), Some(Geometry::MultiPoint(_))));
+    let (mut left_out, mut written, mut bounds) = (0, 0, encode::ShpBox::EMPTY);
+    // What the `.shp` and `.shx` come to with each shape: their headers, then the records.
+    let (mut shp_bytes, mut shx_bytes) = (SHAPEFILE_HEADER, SHAPEFILE_HEADER);
+    let (mut shape, mut record) = (Vec::new(), Vec::new());
+    for f in &ds.features {
+        crate::progress::step(1)?;
+        // A shape is copied to be written: one whose record can't fit beside what the three
+        // files hold is refused first.
+        if limit.bounded()
+            && let Some(g) = f.geometry()
+            && let Some(bytes) = shapefile_record_bytes(g, ds.geometry_type, multi_points)
+        {
+            // Only what passes the room the `.shp` and `.shx` already hold is more to hold.
+            let more = |bytes: usize, room: &AtomicUsize| bytes.saturating_sub(room.load(std::sync::atomic::Ordering::Relaxed));
+            let (shp_after, shx_after) = (shp_bytes.saturating_add(bytes), shx_bytes.saturating_add(SHX_RECORD));
+            limit.fits_more(more(shp_after, &shp_room).saturating_add(more(shx_after, &shx_room)))?;
         }
-        check_shapes_written(written, ds.geometry_type)?;
-        shapes.finalize().map_err(shapefile_error)?;
-        table.finalize().map_err(shapefile_error)?;
+        shape.clear();
+        let Some(encoded) = encode::encode_shape(&mut shape, f.geometry(), ds.geometry_type, multi_points)? else {
+            left_out += 1;
+            continue;
+        };
+        written += 1;
+        encode::number_record(&mut shape, 0, written)?;
+        shx.write_all(&encode::words(shp_bytes as u64)?.to_be_bytes())?;
+        shx.write_all(&encoded.words.to_be_bytes())?;
+        shp.write_all(&shape)?;
+        shp_bytes = shp_bytes.saturating_add(shape.len());
+        shx_bytes = shx_bytes.saturating_add(SHX_RECORD);
+        bounds.add_box(encoded.bounds);
+        record.clear();
+        encode::encode_dbf_record(&mut record, f, &layout, encoding.as_ref(), None)?;
+        dbf.write_all(&record)?;
+    }
+    check_shapes_written(written, ds.geometry_type)?;
+    dbf.write_all(&[encode::DBF_EOF])?;
+    let (mut shp, mut shx, mut dbf) = (shp.into_inner(), shx.into_inner(), dbf.into_inner());
+    let shape_type = encode::shape_type_code(ds.geometry_type, multi_points);
+    for (file, bytes) in [(&mut shp, shp_bytes), (&mut shx, shx_bytes)] {
+        if let Some(header) = file.get_mut(..SHAPEFILE_HEADER) {
+            header.copy_from_slice(&encode::shp_header(shape_type, bytes as u64, bounds)?);
+        }
+    }
+    if let Some(count) = dbf.get_mut(encode::DBF_COUNT_AT..encode::DBF_COUNT_AT + 4) {
+        count.copy_from_slice(&encode::dbf_count(written)?);
     }
     let prj = shapefile_prj(crs);
-    let mut dbf = dbf.into_inner();
-    if let Some(style) = style {
-        // The file's language driver, whatever `dbase` takes the encoding for, and its float
-        // columns marked `F` again.
-        if let Some(b) = dbf.get_mut(29) {
-            *b = style.ldid;
-        }
-        for (k, spec) in specs.iter().enumerate() {
-            if spec.ty == b'F'
-                && let Some(b) = dbf.get_mut(32 + k * 32 + 11)
-            {
-                *b = b'F';
-            }
-        }
-    }
-    if specs.iter().any(|spec| spec.ty == b'F') {
-        // A number a kept float column holds only in exponent notation, which `dbase` doesn't
-        // write, goes into its cell now, right-aligned as numbers are: after the header, its
-        // record's deletion flag and the columns before it. The records are the features
-        // `write_shape` kept, counted again rather than held, so nothing is kept per cell.
-        let le16 = |at: usize| dbf.get(at..at + 2).and_then(|b| <[u8; 2]>::try_from(b).ok()).map(|b| usize::from(u16::from_le_bytes(b)));
-        let (Some(header), Some(stride)) = (le16(8), le16(10)) else {
-            return Err(shapefile_error("the written table has no header"));
-        };
-        let starts: Vec<usize> = specs
-            .iter()
-            .scan(1usize, |at, spec| {
-                let start = *at;
-                *at += usize::from(spec.len);
-                Some(start)
-            })
-            .collect();
-        let kept = ds.features.rows().filter(|f| shapefile_keeps(f.geometry(), ds.geometry_type));
-        for (record, f) in kept.enumerate() {
-            crate::progress::check()?;
-            for (k, (field, spec)) in ds.fields.iter().zip(&specs).enumerate().filter(|(_, (_, spec))| spec.ty == b'F') {
-                let (d, width) = (usize::from(spec.decimals), usize::from(spec.len));
-                let Some(text) = dbf_float_exponent(f.value(k), field.ty, d, width) else { continue };
-                // `dbase` left this cell empty: one missed would publish a blank number.
-                let start = starts.get(k).copied().ok_or_else(|| shapefile_error("a number's column is missing from the written table"))?;
-                let at = header + record * stride + start;
-                let cell = dbf.get_mut(at..at + width).ok_or_else(|| shapefile_error("a number's cell is past the written table"))?;
-                cell.copy_from_slice(format!("{text:>width$}").as_bytes());
-            }
-        }
-    }
-    let mut parts = vec![("shp", shp.into_inner()), ("shx", shx.into_inner()), ("dbf", dbf)];
+    let mut parts = vec![("shp", shp), ("shx", shx), ("dbf", dbf)];
     parts.extend(prj.map(|p| ("prj", p.into_bytes())));
     parts.push(("cpg", b"UTF-8".to_vec()));
     Ok((parts, left_out, widened))
@@ -10295,97 +10282,6 @@ fn shapefile_table(names: &[String], specs: &[Spec], style: Option<&DbfStyle>) -
         };
     }
     Ok(table)
-}
-
-fn shapefile_record(
-    r: crate::RowRef<'_>,
-    fields: &[Field],
-    names: &[String],
-    specs: &[Spec],
-    style: Option<&DbfStyle>,
-) -> shapefile::dbase::Record {
-    use shapefile::dbase::{FieldValue, Record};
-    let mut rec = Record::default();
-    for (k, (f, n)) in fields.iter().zip(names).enumerate() {
-        let v = r.value(k);
-        let decimals = specs.get(k).map_or(0, |s| usize::from(s.decimals));
-        let width = specs.get(k).map_or(0, |s| usize::from(s.len));
-        let value = match f.ty {
-            FieldType::Integer | FieldType::Double => FieldValue::Numeric(dbf_number(v, f.ty, decimals, width)),
-            FieldType::Boolean => FieldValue::Logical(dbf_boolean(v)),
-            FieldType::Date => FieldValue::Date(dbf_date(v).and_then(|d| {
-                let (y, m, d) = d.ymd();
-                shapefile::dbase::Date::new(u32::try_from(d).ok()?, u32::try_from(m).ok()?, u32::try_from(y).ok()?).ok()
-            })),
-            FieldType::Text | FieldType::DateTime => FieldValue::Character((!v.is_null()).then(|| match style {
-                Some(style) => cut_encoded(&v.shown_text(), 254, &style.encoding).to_string(),
-                None => cut(&v.shown_text(), 254).to_string(),
-            })),
-        };
-        rec.insert(n.clone(), value);
-    }
-    rec
-}
-
-fn write_shape(
-    writer: &mut shapefile::ShapeWriter<impl std::io::Write + std::io::Seek>,
-    geometry: Option<&Geometry>,
-    gt: GeometryType,
-    multi_points: bool,
-) -> Result<bool> {
-    let pt = |c: &Coord| shapefile::Point::new(c.x, c.y);
-    let finite = |c: &&Coord| c.x.is_finite() && c.y.is_finite();
-    let written = match (geometry, gt) {
-        (Some(Geometry::Point(c)), GeometryType::Point) if !multi_points && finite(&c) => {
-            writer.write_shape(&pt(c)).map_err(shapefile_error)?;
-            true
-        }
-        (Some(g @ (Geometry::Point(_) | Geometry::MultiPoint(_))), GeometryType::Point) => {
-            let mut pts = Vec::new();
-            // The finite ones alone, whose record the limit has been checked for.
-            g.for_each_coord(|c| {
-                if finite(&&c) {
-                    pts.push(pt(&c));
-                }
-            });
-            if pts.is_empty() {
-                false
-            } else {
-                writer.write_shape(&shapefile::Multipoint::new(pts)).map_err(shapefile_error)?;
-                true
-            }
-        }
-        (Some(Geometry::Line(parts)), GeometryType::Polyline) => {
-            let parts: Vec<Vec<shapefile::Point>> =
-                parts.iter().map(|p| p.iter().filter(finite).map(pt).collect::<Vec<_>>()).filter(|p| p.len() >= 2).collect();
-            if parts.is_empty() {
-                false
-            } else {
-                writer.write_shape(&shapefile::Polyline::with_parts(parts)).map_err(shapefile_error)?;
-                true
-            }
-        }
-        (Some(Geometry::Polygon(polys)), GeometryType::Polygon) => {
-            let mut rings = Vec::new();
-            for poly in polys {
-                let mut it = poly.iter().map(|r| r.iter().filter(finite).map(pt).collect::<Vec<_>>()).filter(|r| r.len() >= 3);
-                // A polygon whose outer ring is gone loses its holes too.
-                let outer_kept = poly.first().is_some_and(|r| r.iter().filter(finite).count() >= 3);
-                if let Some(outer) = it.next().filter(|_| outer_kept) {
-                    rings.push(shapefile::PolygonRing::Outer(outer));
-                    rings.extend(it.map(shapefile::PolygonRing::Inner));
-                }
-            }
-            if rings.is_empty() {
-                false
-            } else {
-                writer.write_shape(&shapefile::Polygon::with_rings(rings)).map_err(shapefile_error)?;
-                true
-            }
-        }
-        _ => false,
-    };
-    Ok(written)
 }
 
 /// The bytes of a `.shp` file's header, and of a `.shx` file's.
@@ -11017,10 +10913,10 @@ mod tests {
     /// Text is cut to what its code page holds in the bytes given, at a character boundary.
     #[test]
     fn text_is_cut_to_its_code_page_bytes() {
-        let cp1252 = crate::dbf::DbfEncoding::Standard(encoding_rs::WINDOWS_1252);
+        let cp1252 = crate::dbf::DbfEncoding::Standard(encoding_rs::WINDOWS_1252).decoder();
         let e = "é".repeat(300);
         assert_eq!(cut_encoded(&e, 254, &cp1252).chars().count(), 254);
-        assert_eq!(cut_encoded(&e, 254, &crate::dbf::DbfEncoding::Utf8).chars().count(), 127);
+        assert_eq!(cut_encoded(&e, 254, &crate::dbf::DbfEncoding::Utf8.decoder()).chars().count(), 127);
         assert_eq!(cut_encoded("short", 254, &cp1252), "short");
         assert_eq!(cut_encoded("ab", 0, &cp1252), "");
     }
@@ -11143,16 +11039,47 @@ mod tests {
         let before = files();
         let mut visits = 0;
         let features = [crate::Feature::new(1, Some(Geometry::Point(Coord::new(3.0, 4.0))), vec![Value::Text("new".into())])];
-        let result = write_shapefile_chunks(&ds, ds.geometry_type, &path, Crs::LonLat, &mut |write| {
+        let result = write_shapefile_chunks(&ds, ds.geometry_type, &path, Crs::LonLat, Some(1), false, &mut |_, write| {
             visits += 1;
             if visits == 2 {
+                let staged: Vec<_> = files().into_iter().map(|(_, p)| p).filter(|p| !before.iter().any(|(_, b)| b == p)).collect();
+                assert_eq!(staged.len(), 3);
+                for part in staged {
+                    assert_eq!(std::fs::metadata(&part)?.permissions().mode() & 0o777, 0o600, "{part:?} is readable by others");
+                }
                 std::fs::set_permissions(&dbf, std::fs::Permissions::from_mode(0o600))?;
             }
-            write(&features)
+            write(features.to_vec())
         });
         assert!(matches!(result, Err(e) if e.to_string().contains("permissions changed")));
-        assert_eq!(std::fs::metadata(&dbf).unwrap().permissions().mode() & 0o777, 0o600);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dbf), 0o600);
         assert_eq!(files(), before);
+
+        // One that goes through leaves each part the mode it had.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_path(&ds, &path).unwrap();
+        assert_eq!((mode(&path), mode(&dbf)), (0o640, 0o600));
+    }
+
+    /// A logical or date column whose width isn't its kind's (a planted `L(2)`) is written at its
+    /// kind's, in the header and the records alike.
+    #[test]
+    fn a_column_of_another_width_than_its_kinds_is_written_at_its_kinds() {
+        let fields = vec![Field::new("YES", FieldType::Boolean), Field::new("DAY", FieldType::Date), Field::new("NAME", FieldType::Text)];
+        let mut ds = Dataset::new("a", GeometryType::Point, fields);
+        let day = Value::parse_stored("2026-12-17", FieldType::Date);
+        ds.push_next(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Bool(true), day, Value::Text("abc".into())]);
+        let column = |name: &str, ty, len| crate::dbf::Column { name: name.as_bytes().to_vec(), ty, len, decimals: 0 };
+        let style = DbfStyle {
+            encoding: crate::dbf::DbfEncoding::Utf8,
+            ldid: 0,
+            columns: vec![column("YES", b'L', 2), column("DAY", b'D', 10), column("NAME", b'C', 3)],
+        };
+        let (parts, _, _) = shapefile_parts_styled(&ds, Crs::LonLat, Some(&style)).unwrap();
+        let dbf = &parts.iter().find(|(ext, _)| *ext == "dbf").unwrap().1;
+        let raw = crate::dbf::raw_table(dbf).expect("records as long as the header says");
+        assert_eq!(raw.records, [[&b"t"[..], b"20261217", b"abc"]]);
     }
 
     /// Placing a Shapefile's parts: old parts whose copies can't be removed once the new ones land

@@ -139,15 +139,22 @@ pub(crate) fn geopackage(input: PathInput<'_>) -> Result<PathWritten> {
 
 pub(crate) fn shapefile(input: PathInput<'_>) -> Result<PathWritten> {
     let PathInput { ds, path, crs, leaving_out, compare, .. } = input;
-    save_shapefile(path, crs, &ds.fields, leaving_out, compare, |files| {
-        crate::progress::begin(ds.features.len());
-        let (parts, left_out) = shapefile_parts_in(ds, crs)?;
-        let staged = parts
-            .into_iter()
-            .map(|(ext, bytes)| {
-                stage_at(files.path(ext), 8 << 10, |out| std::io::Write::write_all(out, &bytes)).map(|(stage, ())| (ext, stage))
-            })
-            .collect::<std::io::Result<Vec<_>>>()?;
-        Ok((staged, left_out))
-    })
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        shapefile_export::write_dataset(ds, path, crs, leaving_out, compare)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        save_shapefile(path, crs, &ds.fields, leaving_out, compare, |files| {
+            crate::progress::begin(ds.features.len());
+            let (parts, left_out) = shapefile_parts_in(ds, crs)?;
+            let staged = parts
+                .into_iter()
+                .map(|(ext, bytes)| {
+                    stage_at(files.path(ext), 8 << 10, |out| std::io::Write::write_all(out, &bytes)).map(|(stage, ())| (ext, stage))
+                })
+                .collect::<std::io::Result<Vec<_>>>()?;
+            Ok((staged, left_out))
+        })
+    }
 }

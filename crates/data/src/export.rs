@@ -305,7 +305,10 @@ fn write_chunks_as(
         input.held_in = held;
         (expr, Cow::<Dataset>::Owned(input))
     });
-    let mut feed = |add: &mut dyn FnMut(&[Feature]) -> Result<()>| -> Result<()> {
+    let mut feed_owned = |writing: bool, add: &mut dyn FnMut(Vec<Feature>) -> Result<()>| -> Result<()> {
+        // A pass that only measures the rows needn't place them.
+        let (count_read_places, count_extent, count_mercator) =
+            (writing && count_read_places, writing && count_extent, writing && count_mercator);
         // A writer that needs another pass feeds and counts the features again.
         total = 0;
         filtered = 0;
@@ -412,7 +415,7 @@ fn write_chunks_as(
                     &crate::io::written_values(chunk.iter().map(crate::Feature::as_row), &layer.fields),
                 );
             }
-            crate::progress::without_counting(|| add(&chunk))
+            crate::progress::without_counting(|| add(chunk))
         })?;
         skipped = batch.skipped;
         unread_dates = batch.unread_dates;
@@ -431,6 +434,7 @@ fn write_chunks_as(
         }
         Ok(())
     };
+    let mut feed = |add: &mut dyn FnMut(&[Feature]) -> Result<()>| feed_owned(true, &mut |chunk| add(&chunk));
     let mut table = None;
     let mut unfit = Vec::new();
     let mut date_messages = Vec::new();
@@ -438,7 +442,8 @@ fn write_chunks_as(
     let left_out = match ext {
         #[cfg(not(target_arch = "wasm32"))]
         "shp" => {
-            let written = crate::io::write_shapefile_chunks(layer, geometry_type, path, crs, &mut feed)?;
+            let written =
+                crate::io::write_shapefile_chunks(layer, geometry_type, path, crs, src.info().count, t.is_some(), &mut feed_owned)?;
             format_notes = written.notes.into();
             declaration_changes = written.declaration_changes;
             written.left_out
