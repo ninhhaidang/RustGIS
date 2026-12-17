@@ -1350,8 +1350,8 @@ fn write_plan_to<W: Write + Seek>(r: &Raster, plan: &Plan, flavour: Flavour, out
 
     let ifds: Vec<Vec<Entry>> = levels.iter().enumerate().map(|(i, lv)| entries(r, plan, lv, i == 0, &geo, big)).collect();
     let head = build_head(&ifds, big);
-    out.seek(SeekFrom::Start(0)).map_err(err)?;
-    out.write_all(&head.bytes).map_err(err)?;
+    out.seek(SeekFrom::Start(0))?;
+    out.write_all(&head.bytes)?;
     let mut pos = head.bytes.len() as u64;
 
     // Smallest overview first, the full image last; each in row order.
@@ -1380,7 +1380,7 @@ fn write_plan_to<W: Write + Seek>(r: &Raster, plan: &Plan, flavour: Flavour, out
             if !big && pos + zipped.len() as u64 > u64::from(u32::MAX) {
                 return Err(err("the file is too large for classic TIFF"));
             }
-            out.write_all(&zipped).map_err(err)?;
+            out.write_all(&zipped)?;
             if let Some(p) = order.get(k).and_then(|(i, _, _)| places.get_mut(*i)) {
                 p.push((pos, zipped.len() as u64));
             }
@@ -1414,10 +1414,10 @@ fn fill_tables<W: Write + Seek>(
                 bytes.extend_from_slice(&u32::try_from(v).map_err(|e| err(e.to_string()))?.to_le_bytes());
             }
         }
-        out.seek(SeekFrom::Start(p.at)).map_err(|e| err(e.to_string()))?;
-        out.write_all(&bytes).map_err(|e| err(e.to_string()))?;
+        out.seek(SeekFrom::Start(p.at))?;
+        out.write_all(&bytes)?;
     }
-    out.seek(SeekFrom::Start(end)).map_err(|e| err(e.to_string()))?;
+    out.seek(SeekFrom::Start(end))?;
     Ok(())
 }
 
@@ -1527,8 +1527,8 @@ pub(super) fn write_strips<W: Write + Seek>(
     // A directory's entries go in tag order.
     e.sort_by_key(|e| e.tag);
     let head = build_head(&[e], big);
-    out.seek(SeekFrom::Start(0)).map_err(strip_err)?;
-    out.write_all(&head.bytes).map_err(strip_err)?;
+    out.seek(SeekFrom::Start(0))?;
+    out.write_all(&head.bytes)?;
     let mut pos = head.bytes.len() as u64;
 
     let effort = if img.classes { DEFLATE_CLASSES } else { DEFLATE_FAST };
@@ -1550,7 +1550,7 @@ pub(super) fn write_strips<W: Write + Seek>(
             if !big && pos + zipped.len() as u64 > u64::from(u32::MAX) {
                 return Err(strip_err("the file is too large for classic TIFF"));
             }
-            out.write_all(&zipped).map_err(strip_err)?;
+            out.write_all(&zipped)?;
             if let Some(p) = places.first_mut() {
                 p.push((pos, zipped.len() as u64));
             }
@@ -1785,7 +1785,7 @@ fn write_file_with<T>(path: &Path, encode: impl FnOnce(&mut std::io::BufWriter<s
         let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
         let info = encode(&mut w)?;
-        let f = w.into_inner().map_err(|e| err(e.error()))?;
+        let f = w.into_inner().map_err(|e| DataError::from(e.into_error()))?;
         f.sync_all()?;
         drop(f);
         // A cancel that came while it was written leaves the file there before as it was. This is
@@ -1966,8 +1966,8 @@ impl<'a, W: Write + Seek> TileStream<'a, W> {
                 head.bytes.len() >> 20
             )));
         }
-        out.seek(SeekFrom::Start(0)).map_err(err)?;
-        out.write_all(&head.bytes).map_err(err)?;
+        out.seek(SeekFrom::Start(0))?;
+        out.write_all(&head.bytes)?;
         let count = levels.len();
         Ok(TileStream {
             out,
@@ -2177,7 +2177,7 @@ impl<'a, W: Write + Seek> TileStream<'a, W> {
                 if !big && *pos + zipped.len() as u64 > u64::from(u32::MAX) {
                     return Err(err("the file is too large for classic TIFF"));
                 }
-                out.write_all(&zipped).map_err(err)?;
+                out.write_all(&zipped)?;
                 if let Some(p) = places.get_mut(i) {
                     p.push((*pos, zipped.len() as u64));
                 }
@@ -2429,6 +2429,102 @@ mod tests {
     fn utm(w: u32, h: u32, bands: Vec<Vec<f32>>, color: ColorHint, data_type: &str, nodata: Option<f64>) -> Raster {
         let gt = GeoTransform { origin_x: 500_000.0, origin_y: 4_000_000.0, pixel_width: 30.0, pixel_height: -30.0 };
         Raster::new("t", w, h, bands, gt, Crs::from_epsg(32617).unwrap(), nodata, color, data_type).unwrap()
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Refuse {
+        Write(usize),
+        Seek(usize),
+    }
+
+    struct RefusingWriter {
+        bytes: Cursor<Vec<u8>>,
+        refuse: Option<Refuse>,
+        writes: usize,
+        seeks: usize,
+    }
+
+    impl RefusingWriter {
+        fn check(&self, operation: Refuse) -> std::io::Result<()> {
+            if self.refuse == Some(operation) {
+                return Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "writer storage refusal"));
+            }
+            Ok(())
+        }
+    }
+
+    impl Write for RefusingWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            self.check(Refuse::Write(self.writes))?;
+            self.bytes.write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for RefusingWriter {
+        fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+            self.seeks += 1;
+            self.check(Refuse::Seek(self.seeks))?;
+            self.bytes.seek(position)
+        }
+    }
+
+    #[test]
+    fn writer_io_causes_survive_headers_pixels_and_tables() {
+        use crate::error::ErrorCode;
+
+        let r = utm(2, 2, vec![vec![1.25, 2.5, 3.75, 4.0]], ColorHint::Gray, "Float32", None);
+        for writer in ["cog", "typed cog", "stream", "strips"] {
+            let encode = |out: &mut RefusingWriter| -> Result<()> {
+                match writer {
+                    "cog" => write_to(&r, 0, Flavour::Classic, out).map(|_| ()),
+                    "typed cog" => write_to_as(&r, 0, ExportOptions::default(), Flavour::Classic, out).map(|_| ()),
+                    "stream" => {
+                        let mut stream = TileStream::new(&r, 2, 2, Samples::Floats, out)?;
+                        stream.put(&r.bands[0].data)?;
+                        stream.finish().map(|_| ())
+                    }
+                    _ => write_strips(
+                        Strips {
+                            w: 2,
+                            h: 2,
+                            spp: 1,
+                            sample: Sample::Float32,
+                            photometric: 1,
+                            extra: Vec::new(),
+                            classes: false,
+                            tags: Vec::new(),
+                        },
+                        out,
+                        |rows, bytes| {
+                            bytes.extend(r.bands[0].data[rows.start * 2..rows.end * 2].iter().flat_map(|v| v.to_le_bytes()));
+                            Ok(())
+                        },
+                    ),
+                }
+            };
+            let mut out = RefusingWriter { bytes: Cursor::new(Vec::new()), refuse: None, writes: 0, seeks: 0 };
+            encode(&mut out).unwrap();
+            let seeks = out.seeks;
+            let mut dec = Decoder::new(Cursor::new(out.bytes.into_inner())).unwrap();
+            assert_eq!(dec.dimensions().unwrap(), (2, 2), "{writer}");
+            let DecodingResult::F32(pixels) = dec.read_image().unwrap() else { panic!("{writer}: expected float pixels") };
+            assert_eq!(pixels, vec![1.25, 2.5, 3.75, 4.0], "{writer}");
+
+            // First seek/header write, pixel write, table patch and final seek back to the end.
+            for refuse in [Refuse::Seek(1), Refuse::Write(1), Refuse::Write(2), Refuse::Write(3), Refuse::Seek(seeks)] {
+                let mut out = RefusingWriter { bytes: Cursor::new(Vec::new()), refuse: Some(refuse), writes: 0, seeks: 0 };
+                let error = encode(&mut out).unwrap_err();
+                assert_eq!(error.code(), Some(ErrorCode::StorageFull), "{writer}, {refuse:?}: {error}");
+                let DataError::Io(cause) = error else { panic!("{writer}, {refuse:?}: lost I/O cause") };
+                assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
+                assert_eq!(cause.to_string(), "writer storage refusal");
+            }
+        }
     }
 
     /// An alpha cell equal to the no-data value is drawn see-through on the map, so the COG
