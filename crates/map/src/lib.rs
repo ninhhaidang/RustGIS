@@ -1806,6 +1806,15 @@ impl Layer {
         self.stroke_levels && (self.has_fills() || self.fill_outline_level.is_some())
     }
 
+    /// A polygon's stacked `fills` ([`Layer::style_and_fills`]) in the order they lie over one
+    /// another on the map, bottom first: by level while it draws in levels, as stacked otherwise.
+    pub fn fills_as_drawn<'a>(&self, fills: &'a [fills::FillLayer]) -> std::borrow::Cow<'a, [fills::FillLayer]> {
+        if !self.draws_fill_levels() {
+            return fills.into();
+        }
+        fills::in_levels(fills).into_iter().map(|(_, f)| f).collect()
+    }
+
     /// Whether it keeps a level for its fills of its own: a fill's ([`fills::FillLayer::level`],
     /// the layer's or a class's, or one No Fill hid) or its outlines' ([`Layer::fill_outline_level`]).
     pub fn keeps_fill_levels(&self) -> bool {

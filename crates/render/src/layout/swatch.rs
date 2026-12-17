@@ -540,11 +540,7 @@ pub(super) fn stacked_swatch(
             if l.draws_fill_levels() {
                 // Level by level, as the map draws a feature's fills in levels: those at or below
                 // its outline's level, the outline, then those above.
-                let ordered: Vec<(u8, rustgis_map::fills::FillLayer)> = {
-                    let mut v: Vec<_> = fills.iter().enumerate().map(|(i, f)| (f.level_at(i), *f)).collect();
-                    v.sort_by_key(|(lv, _)| *lv);
-                    v
-                };
+                let ordered = rustgis_map::fills::in_levels(fills);
                 let top = ordered.last().map_or(0, |(lv, _)| *lv);
                 let outline = l.fill_outline_level.unwrap_or(top);
                 let none = rustgis_map::Rgba::new(0, 0, 0, 0);

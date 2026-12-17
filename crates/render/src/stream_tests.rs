@@ -3002,7 +3002,7 @@ fn levels_drawn_a_batch_at_a_time_are_said() {
     m.layers[0].line_strokes = vec![mark(12.0), mark(4.0)];
     m.layers[0].stroke_levels = true;
     let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: m.camera, sky: false };
-    let said = |size: usize| {
+    let said_of = |m: &Map, size: usize| {
         let mut actual = m.clone();
         actual.layers[0] = streamed(&m.layers[0], size);
         crate::approximations::take();
@@ -3011,6 +3011,7 @@ fn levels_drawn_a_batch_at_a_time_are_said() {
             .iter()
             .any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedLevels) && n.contains("a batch of features at a time"))
     };
+    let said = |size| said_of(&m, size);
     assert!(!said(100), "one batch");
     assert!(said(2), "three batches");
     // Room for one waiting in each batch of two: one past it in each, three said together.
@@ -3023,6 +3024,20 @@ fn levels_drawn_a_batch_at_a_time_are_said() {
     r.unwrap();
     let notes = crate::approximations::take();
     assert!(notes.iter().any(|n| n.contains("3 of its features are drawn a feature at a time")), "{notes:?}");
+    // A mixed layer's points in the batches after its polygon's draw at once, over its levels: said
+    // too (#4566). In the batches before it they end up under them, as in one batch.
+    let c = |x: f64, y: f64| Coord::new(x * 0.001, y * 0.001);
+    let polygon = Geometry::Polygon(vec![vec![vec![c(0.0, 0.0), c(5.0, 0.0), c(5.0, 1.0), c(0.0, 1.0), c(0.0, 0.0)]]]);
+    for (at, expected) in [(0, true), (5, false)] {
+        let mut ds = Dataset::new("mixed", GeometryType::Point, vec![]);
+        for i in 0..6 {
+            ds.push(Some(if i == at { polygon.clone() } else { Geometry::Point(c(i as f64, 0.0)) }), vec![]);
+        }
+        let mut mixed = Map::new("test");
+        mixed.add_dataset(ds);
+        (mixed.layers[0].stroke_levels, mixed.layers[0].fill_outline_level) = (true, Some(2));
+        assert_eq!(said_of(&mixed, 2), expected, "polygon at {at}");
+    }
 }
 
 /// Points of a layer read in place, drawn apart by Displacement with symbol levels on: their

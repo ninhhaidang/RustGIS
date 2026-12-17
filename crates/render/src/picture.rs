@@ -241,6 +241,8 @@ struct Decoded {
     /// ([`pack`]), leaving less for new images, but never refused: without it each place would
     /// compress a copy of its own. At most about as much again as the decoded copies.
     packed: OnceLock<Option<Arc<Pixels>>>,
+    /// Its colour as a whole ([`marker_mean`]), worked out the first time it is asked for.
+    mean: OnceLock<rustgis_map::Rgba>,
 }
 
 /// A picture marker's decoded image, or why it is drawn as a circle.
@@ -363,7 +365,7 @@ fn marker_in(store: &mut Store, b64: &str) -> Marker {
     let held = u64::from(fw) * u64::from(fh) * 4;
     store.budget.take(pixels, held, (RUN_MARKER_PIXELS, RUN_MARKER_BYTES))?;
     let found = decode_bytes(&bytes, MARKER_SIDE)
-        .map(|(image, aspect)| Arc::new(Decoded { image: Arc::new(image), aspect, packed: OnceLock::new() }))
+        .map(|(image, aspect)| Arc::new(Decoded { image: Arc::new(image), aspect, packed: OnceLock::new(), mean: OnceLock::new() }))
         .ok_or(NotAnImage);
     // Settled to what it holds: nothing for one that doesn't decode. Its pixels stay charged: one
     // can fail at its last row, having taken the time they stand for, and charging less would let
@@ -445,7 +447,7 @@ fn svg_in(store: &mut Store, id: u128, bytes: &[u8]) -> Marker {
             return Err(NotAnImage);
         };
         // Its proportions as drawn, as a PNG's: one thinner than a pixel is drawn a pixel thick.
-        Ok(Arc::new(Decoded { image: Arc::new(image), aspect: ph as f32 / pw as f32, packed: OnceLock::new() }))
+        Ok(Arc::new(Decoded { image: Arc::new(image), aspect: ph as f32 / pw as f32, packed: OnceLock::new(), mean: OnceLock::new() }))
     });
     if keep_refusal || !matches!(found, Err(PastRunPixels)) {
         store.images.insert(id, found.clone());
@@ -708,6 +710,33 @@ pub(crate) fn marker_image(p: Picture, side: u32) -> Option<(Pixmap, f32)> {
     let small = image::imageops::thumbnail(&view, sw, sh);
     let pm = Pixmap::from_vec(small.into_raw(), tiny_skia::IntSize::from_wh(sw, sh)?)?;
     Some((pm, found.aspect))
+}
+
+/// The colour picture marker `p`'s image makes as a whole, the mean of its pixels by how opaque
+/// each is, as opaque as they are on average; and its height for its width. `None` where it's
+/// drawn as a circle. Its pixels (at most [`MARKER_SIDE`] a side) are read once for the run.
+pub(crate) fn marker_mean(p: Picture) -> Option<(rustgis_map::Rgba, f32)> {
+    let found = marker_met(p).ok()?;
+    Some((*found.mean.get_or_init(|| mean(&found.image)), found.aspect))
+}
+
+/// The mean of `image`'s pixels, each weighing as much as it is opaque.
+fn mean(image: &Pixmap) -> rustgis_map::Rgba {
+    use rustgis_map::Rgba;
+    // Premultiplied, so a sum over the alphas' sum is the colour.
+    let mut sum = [0u64; 4];
+    for p in image.pixels() {
+        for (s, v) in sum.iter_mut().zip([p.red(), p.green(), p.blue(), p.alpha()]) {
+            *s += u64::from(v);
+        }
+    }
+    let [r, g, b, a] = sum.map(|v| v as f64);
+    if a <= 0.0 {
+        return Rgba::new(0, 0, 0, 0);
+    }
+    let byte = |v: f64| v.round().clamp(0.0, 255.0) as u8;
+    let of = |v: f64| byte(v / a * 255.0);
+    Rgba::new(of(r), of(g), of(b), byte(a / image.pixels().len() as f64))
 }
 
 /// Picture marker `p`'s height for its width; or why it is drawn as a circle.

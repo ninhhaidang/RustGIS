@@ -166,8 +166,9 @@ a fill colour partly transparent is laid over `color`). The contacts go straight
 outlined: only where they cross the box's edge comes from the map, and the walls show no dip or
 thickness. Off every polygon the walls are `color`, and so is the background of a polygon with
 no solid fill. The hatches and markers of the class's fill layers (Fill Layers) over its topmost
-solid fill, or over `color` when it has none, are drawn on the wall too, in its plane and in
-perspective, as a geologic block diagram shows its rock units: a hatch's angle is from the
+solid fill (by level where the layer draws its fills in levels), or over `color` when it has
+none, are drawn on the wall too, in its plane and in perspective, as a geologic block diagram
+shows its rock units: a hatch's angle is from the
 horizontal (0° gives bedding lines), and a pattern is as big on the wall as on the ground at the
 view's centre (a reference scale grows it as it does on the ground). A pattern too fine to draw
 on a wall shows as its colour mixed over the fill. Gradient and shapeburst fills aren't drawn on
@@ -226,9 +227,9 @@ With water on the terrain (below), `"block": {"water": {"depth": 12}}` shows it 
 section: where the block's edge (a round block's circle too) runs inside a water polygon (the first in the layer's rows where
 they overlap, among the features its definition query keeps), the wall shows a band of water from
 the water's level down to its floor, over the walls' colours, in the water layer's solid fill (the
-topmost of its fill layers; one partly transparent laid over a light blue, as a section is opaque),
-lit as the wall is and darker with depth, half as bright at the full
-depth, with a line at the level and one along the floor as dark as the shore band. A DEM holds the
+topmost of its fill layers, by level where it draws them in levels; one partly transparent laid
+over a light blue, as a section is opaque), lit as the wall is and darker with
+depth, half as bright at the full depth, with a line at the level and one along the floor as dark as the shore band. A DEM holds the
 water's surface, not its bed, so the depth is given: `"depth"` in metres for every water body, or
 `"field": "prof"` names a numeric field of the water layer holding each one's depth (`"depth"` then
 serves the rows with no value, empty or 0). Both are stretched by the exaggeration, and the floor

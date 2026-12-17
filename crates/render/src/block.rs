@@ -741,10 +741,11 @@ pub(crate) fn runs(map: &Map, b: &Block, scale: f64, env: &rustgis_data::query::
         None => (b.walls, Vec::new()),
         Some(r) => {
             let (sym, _, fills) = styler.style_and_fills(r);
-            if left_off(sym.fill, fills) {
+            let fills = layer.fills_as_drawn(fills);
+            if left_off(sym.fill, &fills) {
                 plain.borrow_mut().insert(r);
             }
-            let (color, mut patterns) = unit_paint(sym.fill, fills, b.walls);
+            let (color, mut patterns) = unit_paint(sym.fill, &fills, b.walls);
             if grow != 1.0 {
                 patterns.iter_mut().for_each(|(p, _)| *p = grown(*p, grow));
             }
@@ -846,8 +847,9 @@ pub(crate) fn band_runs(map: &Map, b: &Block, ground: &Ground, scale: f64, env: 
             // As given: one deeper than the ground stands over the base stops there, said.
             let thickness = d * x;
             let (sym, _, fills) = styler.style_and_fills(r);
-            let (color, patterns) = unit_paint(sym.fill, fills, b.walls);
-            if !patterns.is_empty() || band_leaves_off(sym.fill, fills) {
+            let fills = layer.fills_as_drawn(fills);
+            let (color, patterns) = unit_paint(sym.fill, &fills, b.walls);
+            if !patterns.is_empty() || band_leaves_off(sym.fill, &fills) {
                 plain.insert(r);
             }
             let class = layer.renderer.unique_class(&layer.dataset, r, &classer);
@@ -892,10 +894,10 @@ fn left_off(fill: Rgba, fills: &[FillLayer]) -> bool {
 }
 
 /// How a wall looks under a polygon whose symbol fills with `fill`, or with the stacked `fills`
-/// in its place: the topmost solid fill laid over the walls' own colour `walls` by its opacity
-/// (`walls` where nothing solid fills it), and the hatches and markers stacked over that fill,
-/// bottom first, each in its colour (a fill without one takes `fill`). Gradients and shapebursts
-/// are left off walls.
+/// in its place ([`rustgis_map::Layer::fills_as_drawn`]): the topmost solid fill laid over the
+/// walls' own colour `walls` by its opacity (`walls` where nothing solid fills it), and the hatches
+/// and markers stacked over that fill, bottom first, each in its colour (a fill without one takes
+/// `fill`). Gradients and shapebursts are left off walls.
 fn unit_paint(fill: Rgba, fills: &[FillLayer], walls: Rgba) -> (Rgba, Vec<(FillPattern, Rgba)>) {
     let top = fills.iter().rposition(|f| matches!(f.pattern, FillPattern::Solid));
     let solid = if fills.is_empty() { Some(fill) } else { top.and_then(|i| fills.get(i)).map(|f| f.color.unwrap_or(fill)) };
@@ -1219,7 +1221,7 @@ pub(crate) fn water_runs(map: &Map, b: &Block, ground: &Ground, res: f64, scale:
             // Its topmost solid fill, as the walls' units take theirs, laid over a light blue by its
             // opacity: a section is opaque.
             let (sym, _, fills) = styler.style_and_fills(row);
-            let color = unit_paint(sym.fill, fills, SECTION_WATER).0;
+            let color = unit_paint(sym.fill, &layer.fills_as_drawn(fills), SECTION_WATER).0;
             let edges = near_box.entry(p).or_insert_with(|| {
                 // Tested in longitude and latitude (Web Mercator keeps each axis in order, so an
                 // edge's box meets the box's the same), only those near it put in Web Mercator.
@@ -1346,8 +1348,12 @@ fn draw_patterns(
         let tint = |pm: &mut Pixmap| {
             // A dot's outline lit and fogged as its fill is.
             let mut pattern = pattern;
-            if let FillPattern::Dots { outline: Some(o), .. } = &mut pattern {
-                *o = tone(*o);
+            if let FillPattern::Dots { marker, outline, .. } = &mut pattern {
+                *outline = outline.map(&tone);
+                // A wall's image dots are drawn as circles in the fill's colour, below.
+                if matches!(marker, rustgis_map::Marker::Picture(_)) {
+                    *marker = rustgis_map::Marker::Circle;
+                }
             }
             let ink = crate::pattern_fill::tint(&[FillLayer { level: None, color: Some(c), pattern }], c);
             let all = tiny_skia::Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32);
@@ -3019,6 +3025,17 @@ mod tests {
         draw_patterns(&mut pm, &mask, &[(hollow, Rgba::new(0, 0, 0, 0))], ((0.0, 1e6), (0.0, 1e6)), (1.0, 1.0), fogged, at);
         let p = pm.pixel(10, 10).unwrap().demultiply();
         assert!(p.alpha() > 0 && p.blue() == p.red(), "{p:?}");
+        // An image's dots, which a wall draws as circles in the fill's colour, too.
+        let fine = |marker| {
+            let mut pm = Pixmap::new(20, 20).unwrap();
+            let FillPattern::Dots { size, spacing, displacement, offset, .. } = hollow else { panic!("dots") };
+            let dots = FillPattern::Dots { marker, size, outline: None, outline_width: 0.0, spacing, displacement, offset };
+            draw_patterns(&mut pm, &mask, &[(dots, blue)], ((0.0, 1e6), (0.0, 1e6)), (1.0, 1.0), |c| c, at);
+            pm.pixel(10, 10).unwrap()
+        };
+        let image = rustgis_map::Marker::Picture(rustgis_map::Picture::new(&crate::tests::picture_png()));
+        let shown = fine(image);
+        assert!(shown.blue() > 0 && shown == fine(rustgis_map::Marker::Circle), "{shown:?}");
         // A vertical line whose top is behind the eye (here, above 15 up) is drawn up to where it
         // leaves the view, not left off.
         let mut pm = Pixmap::new(20, 20).unwrap();
@@ -3073,6 +3090,65 @@ mod tests {
         let bare =
             FillLayer { level: None, color: Some(blue), pattern: FillPattern::Hatch { angle: 0.0, spacing: 4.0, width: 0.0, offset: 0.0 } };
         assert_eq!(unit_paint(red, &[bare], walls), (walls, Vec::new()));
+    }
+
+    /// #4566: red at level 10 under blue at level 0: with fill levels on the map draws red on top,
+    /// so do the walls, the band and the water's section, the patterns over it in level order too.
+    #[test]
+    fn a_blocks_sides_take_the_fill_on_top_by_level_as_the_map_does() {
+        use rustgis_map::view::{BandThickness, BlockWater, WallsTop};
+        let (red, blue) = (Rgba::rgb(255, 0, 0), Rgba::rgb(0, 0, 255));
+        let solid = |c, level| FillLayer { level: Some(level), color: Some(c), pattern: FillPattern::Solid };
+        let mut lake = block_over_lakes(
+            &[(&[[-3000.0, -3000.0, 3000.0, 3000.0]], None)],
+            Some(BlockWater { depth: Some(10.0), field: None, bed: None }),
+        );
+        let block = lake.0.view.terrain.as_mut().and_then(|t| t.block.as_mut()).unwrap();
+        block.walls_layer = Some("lagos".into());
+        block.walls_top = Some(WallsTop { layer: "lagos".into(), thickness: BandThickness::Metres(30.0) });
+        let (mut m, b, g, res) = lake;
+        let env = Default::default();
+        let on_top = |m: &Map| {
+            let wall = runs(m, &b, 10_000.0, &env);
+            let band = band_runs(m, &b, &g, 10_000.0, &env);
+            let water = water_runs(m, &b, &g, res, 10_000.0, &env);
+            (wall[0][0].color, band[0][0].color, water[0][0].color)
+        };
+        let layer = |m: &mut Map, on: bool, fills: Vec<FillLayer>| {
+            let l = m.layers.iter_mut().find(|l| l.name == "lagos").unwrap();
+            (l.stroke_levels, l.fill_layers) = (on, fills);
+        };
+        layer(&mut m, false, vec![solid(red, 10), solid(blue, 0)]);
+        assert_eq!(on_top(&m), (blue, blue, blue), "levels off: as stacked");
+        // The cut is kept between drawings ([`LAST`]): switching levels, or changing one, is seen.
+        layer(&mut m, true, vec![solid(red, 10), solid(blue, 0)]);
+        assert_eq!(on_top(&m), (red, red, red), "levels on: the highest");
+        layer(&mut m, true, vec![solid(red, 1), solid(blue, 1)]);
+        assert_eq!(on_top(&m), (blue, blue, blue), "one level: as stacked");
+        // Two hatches stacked over the red by level, the stack's last one under the other.
+        let hatch = |angle, level| FillLayer {
+            level: Some(level),
+            color: Some(blue),
+            pattern: FillPattern::Hatch { angle, spacing: 6.0, width: 1.0, offset: 0.0 },
+        };
+        layer(&mut m, true, vec![hatch(0.0, 9), solid(red, 2), hatch(45.0, 8), hatch(90.0, 1)]);
+        let patterns = runs(&m, &b, 10_000.0, &env)[0][0].patterns.iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(patterns, [hatch(45.0, 8).pattern, hatch(0.0, 9).pattern]);
+        // What the band and the walls leave off is said by the same order: a gradient under the top
+        // solid by its level says nothing, one over it by its level is said of both.
+        let gradient =
+            |level| FillLayer { level: Some(level), color: Some(blue), pattern: serde_json::from_str(r#"{"kind": "gradient"}"#).unwrap() };
+        let mut said = |fills| {
+            layer(&mut m, true, fills);
+            let before = crate::approximations::keep();
+            runs(&m, &b, 10_000.0, &env);
+            band_runs(&m, &b, &g, 10_000.0, &env);
+            let said = crate::approximations::take();
+            crate::approximations::restore(before);
+            (said.len(), ["gradient and shapeburst fills", "top band shows solid"].map(|t| said.iter().any(|s| s.contains(t))))
+        };
+        assert_eq!(said(vec![solid(red, 5), gradient(1)]), (0, [false, false]));
+        assert_eq!(said(vec![gradient(5), solid(red, 1)]), (2, [true, true]));
     }
 
     #[test]

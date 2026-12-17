@@ -46613,6 +46613,99 @@ fn stroke_levels_reach_point_and_polygon_layers() {
     assert!(!s.project.required_capabilities().contains(&crate::project::FILL_LEVELS));
 }
 
+/// `outlineLevel` reaches a layer with polygons among its points, as `layer.fillLayers` does
+/// (#4566); a layer of points alone has no outlines to give a level.
+#[test]
+fn an_outline_level_reaches_the_polygons_of_a_mixed_layer() {
+    let mut s = Session::new(Project::default());
+    let point = |x: f64| json!({"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [x, x]}});
+    let ring = json!([[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]);
+    let polygon = json!({"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": ring}});
+    let mut add = |name: &str, features: Value| {
+        let text = json!({"type": "FeatureCollection", "features": features}).to_string();
+        s.run("layer.addDataText", &json!({"name": name, "fileName": "cells.geojson", "text": text})).unwrap();
+    };
+    add("mixed", json!([point(0.2), point(0.8), polygon]));
+    add("points", json!([point(0.2), point(0.8)]));
+    assert_eq!(s.map().layer_by_name("mixed").unwrap().geometry_type(), rustgis_data::GeometryType::Point);
+    let answer = s.run("layer.strokeLevels", &json!({"layer": "mixed", "on": true, "outlineLevel": 2})).unwrap();
+    assert_eq!(answer, json!({"on": true, "outlineLevel": 2}));
+    let answer = s.run("layer.strokeLevels", &json!({"layer": "mixed", "outlineLevel": null})).unwrap();
+    assert_eq!(answer, json!({"on": true, "outlineLevel": null}));
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.map().layer_by_name("mixed").unwrap().fill_outline_level, Some(2));
+    let refused = s.run("layer.strokeLevels", &json!({"layer": "points", "outlineLevel": 2})).unwrap_err();
+    assert_eq!(refused.to_string(), "outlineLevel works on layers containing polygons");
+    // A level kept from when the layer had polygons is cleared without them.
+    let id = s.map().layer_by_name("points").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().fill_outline_level = Some(2);
+    s.run("layer.strokeLevels", &json!({"layer": "points", "outlineLevel": null})).unwrap();
+    assert_eq!(s.map().layer_by_name("points").unwrap().fill_outline_level, None);
+}
+
+/// Read in place, a layer takes an outline level whatever the view has loaded, as its source may
+/// hold polygons elsewhere; with none loaded that is said. One set before is cleared.
+#[test]
+fn a_layer_read_in_place_takes_an_outline_level_and_says_when_no_polygon_is_loaded() {
+    let dir = std::env::temp_dir().join(format!("rustgis-4566-{}-{}", std::process::id(), line!()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let feature = |kind: &str, at: Value| json!({"type": "Feature", "properties": {}, "geometry": {"type": kind, "coordinates": at}});
+    let points: Vec<Value> = (0..3).map(|x| feature("Point", json!([x, 0]))).collect();
+    // Two squares far from the points, the second over the first one's right edge, at 51.3°.
+    let square = |w: f64, e: f64| feature("Polygon", json!([[[w, 40], [e, 40], [e, 41], [w, 41], [w, 40]]]));
+    let mixed = [points.clone(), vec![square(50.0, 51.3), square(50.7, 52.6)]].concat();
+    let mut s = Session::new(Project::default());
+    s.run("map.basemap", &json!({"name": "blank"})).unwrap();
+    for (name, features) in [("points", points), ("mixed", mixed)] {
+        let path = dir.join(format!("{name}.geojson"));
+        std::fs::write(&path, json!({"type": "FeatureCollection", "features": features}).to_string()).unwrap();
+        s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true, "name": name})).unwrap();
+        assert!(s.map().layer_by_name(name).unwrap().is_streamed());
+    }
+    let grey = rustgis_map::Symbol {
+        fill: rustgis_map::Rgba::rgb(128, 128, 128),
+        stroke: rustgis_map::Rgba::rgb(0, 0, 0),
+        stroke_width: 4.0,
+        size: 4.0,
+        marker: rustgis_map::Marker::Circle,
+    };
+    let id = s.map().layer_by_name("mixed").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().renderer = rustgis_map::Renderer::Single(grey);
+    // Whether setting `level` on `layer` is taken and said.
+    let set = |s: &mut Session, layer: &str, level: Value| {
+        let mark = s.notice_mark();
+        let answer = s.run("layer.strokeLevels", &json!({"layer": layer, "on": true, "outlineLevel": level})).unwrap();
+        assert_eq!(answer, json!({"on": true, "outlineLevel": level}));
+        s.notices_since(mark).iter().any(|n| n.text.contains("no polygons among the features loaded for this view"))
+    };
+    let polygons = |s: &Session| s.map().layer_by_name("mixed").unwrap().has_geometry(rustgis_data::GeometryType::Polygon);
+    // In a view of the points alone.
+    s.map_mut().sync_sources(&rustgis_geom::Extent::new(-1.0, -1.0, 4.0, 1.0), 1000.0, true);
+    assert!(!polygons(&s));
+    for layer in ["points", "mixed"] {
+        assert!(set(&mut s, layer, json!(1)), "{layer}");
+        assert!(!set(&mut s, layer, Value::Null), "{layer}, cleared");
+    }
+    // The first square's right edge, in the middle of a view of them, shows over the second's fill
+    // with the level set in the view of the points.
+    let edge = |s: &mut Session| {
+        let path = dir.join("map.png");
+        s.run("map.zoomToExtent", &json!({"extent": [49.3, 40, 53.3, 41]})).unwrap();
+        s.run("share.exportMap", &json!({"path": path.display().to_string(), "width": 200, "height": 200, "dpi": 96})).unwrap();
+        let p = crate::render::decode_png(&std::fs::read(&path).unwrap()).unwrap();
+        let p = p.pixel(p.width() / 2, p.height() / 2).unwrap();
+        [p.red(), p.green(), p.blue()]
+    };
+    assert_eq!(edge(&mut s), [128; 3], "no level");
+    assert!(set(&mut s, "mixed", json!(1)));
+    assert_eq!(edge(&mut s), [0; 3]);
+    // With the polygons loaded there is nothing to say.
+    s.map_mut().sync_sources(&rustgis_geom::Extent::new(49.0, 39.0, 54.0, 42.0), 1000.0, true);
+    assert!(polygons(&s));
+    assert!(!set(&mut s, "mixed", json!(2)));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Line Of Sight reads the ground at each cell a long line crosses, as the viewshed's rays do
 /// (#4248): on the issue's 20 km line over 10 m cells, a one-cell wall halfway hides the far end
 /// from both, and nothing is said. A line as many cells long as Line Of Sight reads points, or

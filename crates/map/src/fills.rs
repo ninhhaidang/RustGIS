@@ -450,6 +450,14 @@ impl FillLayer {
     }
 }
 
+/// `fills` in the order a layer drawing in levels lays them, bottom first, each with its level
+/// ([`FillLayer::level_at`]): by level, those of one level as stacked.
+pub fn in_levels(fills: &[FillLayer]) -> Vec<(u8, FillLayer)> {
+    let mut ordered: Vec<(u8, FillLayer)> = fills.iter().enumerate().map(|(i, f)| (f.level_at(i), *f)).collect();
+    ordered.sort_by_key(|(level, _)| *level);
+    ordered
+}
+
 /// A layer's fills read leniently: at most [`MAX_FILLS`], each [`FillLayer::clamped`]; one that
 /// isn't a fill is left out, and a value that isn't a list is none, so a damaged entry doesn't
 /// make the project unreadable.

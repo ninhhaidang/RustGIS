@@ -529,11 +529,10 @@ pub(crate) fn fills_editor(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tok
 /// many of them its outline goes over: those up to its level (`outline`, else the top fill's), as
 /// the map draws it; all of them otherwise.
 pub(crate) fn in_levels(fills: &[FillLayer], levels: bool, outline: Option<u8>) -> (Vec<FillLayer>, usize) {
-    let mut v: Vec<(u8, FillLayer)> = fills.iter().enumerate().map(|(i, f)| (f.level_at(i), *f)).collect();
     if !levels {
         return (fills.to_vec(), fills.len());
     }
-    v.sort_by_key(|(l, _)| *l);
+    let v = rustgis_engine::map::fills::in_levels(fills);
     let under = outline.map_or(v.len(), |o| v.iter().filter(|(l, _)| *l <= o).count());
     (v.into_iter().map(|(_, f)| f).collect(), under)
 }

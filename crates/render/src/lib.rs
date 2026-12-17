@@ -7845,7 +7845,8 @@ fn render_frame_attempt(
                     // fills or an outline level wait, and go down a level at a time after the rest
                     // (each batch of a streamed layer on its own); a point with no marks of its own
                     // draws its marker at level 0, a polygon with no stacked fills its fill, as
-                    // QGIS's symbol of one layer at pass 0.
+                    // QGIS's symbol of one layer at pass 0; so does a line of one stroke, among polygons
+                    // that wait.
                     let has_strokes = layer.has_strokes();
                     let levels = layer.stroke_levels && has_strokes;
                     // (In wireframe a polygon is its outline alone.)
@@ -7951,21 +7952,30 @@ fn render_frame_attempt(
                         // A feature under a pixel across: blend its coverage into the pixels it touches
                         // (a dense layer seen whole is mostly these, and a path each is slow). Not
                         // stacked strokes: a splat would draw them unshifted, in one colour. Stacked
-                        // fills show as the colour they make together at that size. Nor a polygon
-                        // waiting to be drawn in levels: its fill and outline go down with their
-                        // levels (one past the room drawn now is splatted here).
-                        let splat_sym = if fills.is_empty() { sym } else { Symbol { fill: pattern_fill::tint(fills, sym.fill), ..sym } };
+                        // fills show as the colour they make together at that size. Nor a feature
+                        // waiting for polygons to be drawn in levels: a polygon's fill and outline go
+                        // down with their levels (one past the room drawn now is splatted here).
+                        // (A point or line waits only behind a feature that waits: drawn now, it would
+                        // end up under that one.)
+                        let in_turn = fill_levels && (matches!(g, Geometry::Polygon(_)) || !stacked.is_empty());
+                        let splat_sym = || {
+                            if fills.is_empty() {
+                                sym
+                            } else {
+                                Symbol { fill: pattern_fill::tint(&layer.fills_as_drawn(fills), sym.fill), ..sym }
+                            }
+                        };
                         if globe.is_none()
                             && !layer.graphics
                             && strokes.is_empty()
-                            && !(fill_levels && matches!(g, Geometry::Polygon(_)) && stacked.len() < level_room)
+                            && !(in_turn && stacked.len() < level_room)
                             && let Some(e) = drawn_extents.get(row)
-                            && (ctx.splat(dest, e, g, &splat_sym)
+                            && (ctx.splat(dest, e, g, &splat_sym())
                                 || (!gpu && direct && fills.is_empty() && ctx.small_polygon(dest, e, g, &sym)))
                         {
-                            // (A polygon here in a layer drawing fills in levels found no room to
-                            // wait: drawn now, counted as the others past the room are.)
-                            if fill_levels && matches!(g, Geometry::Polygon(_)) {
+                            // (One here in a layer drawing fills in levels found no room to wait:
+                            // drawn now, counted as the others past the room are.)
+                            if in_turn {
                                 levels_past.set(levels_past.get() + 1);
                             }
                             continue;
@@ -7978,9 +7988,9 @@ fn render_frame_attempt(
                             _ => std::borrow::Cow::Borrowed(strokes),
                         };
                         let waits = match g {
-                            Geometry::Point(_) | Geometry::MultiPoint(_) => levels,
-                            Geometry::Line(_) => levels && !strokes.is_empty(),
-                            Geometry::Polygon(_) => fill_levels,
+                            Geometry::Point(_) | Geometry::MultiPoint(_) => levels || in_turn,
+                            Geometry::Line(_) => in_turn || levels && !strokes.is_empty(),
+                            Geometry::Polygon(_) => in_turn,
                         };
                         let room = stacked.len() < level_room;
                         if waits && !room {
@@ -8015,7 +8025,9 @@ fn render_frame_attempt(
                                     approximations::marks_capped();
                                 }
                             }
-                            Geometry::Polygon(polys) if !fills.is_empty() => ctx.filled(dest, polys, &sym, fills),
+                            // (One past the room, in a layer drawing fills in levels, still stacks its
+                            // own fills by level, as the block's walls show them.)
+                            Geometry::Polygon(polys) if !fills.is_empty() => ctx.filled(dest, polys, &sym, &layer.fills_as_drawn(fills)),
                             _ => ctx.feature(dest, g, &sym),
                         }
                     }
@@ -8053,12 +8065,12 @@ fn render_frame_attempt(
                         }
                         let Some((g, turn, row, capped)) = stacked.get_mut(f) else { continue };
                         since_look += rustgis_map::lod::vertices(g);
+                        let e = drawn_extents.get(*row).copied().unwrap_or_else(|| g.extent());
+                        let splat =
+                            |ctx: &Ctx, dest: &mut Canvas, s: &Symbol| globe.is_none() && !layer.graphics && ctx.splat(dest, &e, g, s);
                         // A polygon's fills at this level, then its outline if it is at it; one
                         // under a pixel across as the coverage each would have (see `splat`).
                         if let Geometry::Polygon(polys) = g {
-                            let e = drawn_extents.get(*row).copied().unwrap_or_else(|| g.extent());
-                            let splat =
-                                |ctx: &Ctx, dest: &mut Canvas, s: &Symbol| globe.is_none() && !layer.graphics && ctx.splat(dest, &e, g, s);
                             let (sym, _, fills) =
                                 if has_fills { styler.style_and_fills(*row) } else { (styler.style(*row).0, &[] as &[_], &[] as &[_]) };
                             let (_, outline) = polygon_levels(fills, layer.fill_outline_level);
@@ -8070,16 +8082,9 @@ fn render_frame_attempt(
                             } else {
                                 let here: Vec<rustgis_map::fills::FillLayer> =
                                     fills.iter().enumerate().filter(|(i, fl)| fl.level_at(*i) == level).map(|(_, fl)| *fl).collect();
-                                // Bottom first, in runs: pictures keep their path (a tint has no
-                                // colour of theirs); a run of other fills is blended in under a
-                                // pixel as the colour it makes.
-                                let picture = |fl: &rustgis_map::fills::FillLayer| {
-                                    rustgis_map::fills::fills_have_pictures(std::slice::from_ref(fl), |_| true)
-                                };
-                                for run in here.chunk_by(|a, b| picture(a) == picture(b)) {
-                                    if picture(&run[0]) || !splat(ctx, dest, &Symbol { fill: pattern_fill::tint(run, sym.fill), ..bare }) {
-                                        ctx.filled(dest, polys, &bare, run);
-                                    }
+                                // Under a pixel, blended in as the colour they make together.
+                                if !splat(ctx, dest, &Symbol { fill: pattern_fill::tint(&here, sym.fill), ..bare }) {
+                                    ctx.filled(dest, polys, &bare, &here);
                                 }
                             }
                             let rim = Symbol { fill: Rgba::new(0, 0, 0, 0), ..sym };
@@ -8093,6 +8098,13 @@ fn render_frame_attempt(
                         one.clear();
                         one.extend(strokes.iter().enumerate().filter(|(i, s)| s.level_at(*i) == level).map(|(_, s)| *s));
                         let points: &[Coord] = match g {
+                            // A line of one stroke, waiting with the layer's polygons.
+                            Geometry::Line(_) if strokes.is_empty() => {
+                                if !splat(ctx, dest, sym) {
+                                    ctx.feature(dest, g, sym);
+                                }
+                                continue;
+                            }
                             Geometry::Line(parts) => {
                                 *capped |= stroke_paths.draw(ctx, dest, parts, sym, &one);
                                 continue;
@@ -8109,8 +8121,9 @@ fn render_frame_attempt(
                         }
                     }
                     // A second batch of a layer read in place that draws in levels: its levels went
-                    // down after the first batch's, all of them.
-                    if !stacked.is_empty() {
+                    // down after the first batch's, all of them. (Or only points and lines, drawn at
+                    // once over the polygons of a batch before.)
+                    if !stacked.is_empty() || fill_levels && drew_any && level_batches.get() > 0 {
                         level_batches.set(level_batches.get() + 1);
                         if level_batches.get() > 1 {
                             approximations::levels_by_batch(&layer.name);
@@ -22545,7 +22558,7 @@ mod tests {
         // The one drawn at once is said, as any past the room is.
         let notes = approximations::take();
         assert!(notes.iter().any(|n| n.contains("1 of its features is drawn a feature at a time")), "{notes:?}");
-        // A picture fill at a solid fill's level keeps its path; the solid is still blended in.
+        // A picture fill and a solid one at one level are blended in together.
         let l = small.layer_mut(tiny).unwrap();
         let dots = FillPattern::Dots {
             marker: rustgis_map::Marker::Picture(rustgis_map::Picture::new(&picture_png())),
@@ -23411,6 +23424,134 @@ mod tests {
         r.unwrap();
         let notes = approximations::take();
         assert!(notes.iter().any(|n| n.contains("1 of its features is drawn a feature at a time")), "{notes:?}");
+        // One with no room still stacks its own fills by level, as a block's walls do (#4566): the
+        // red at level 2 over the grey stacked after it; under a pixel across too.
+        let l = m.layer_mut(id).unwrap();
+        l.fill_layers.swap(0, 1);
+        l.renderer = rustgis_map::Renderer::Single(Symbol { stroke_width: 0.0, ..symbol });
+        let mut alone = |res: f64| {
+            let camera = Camera { res, ..camera };
+            LEVEL_LIMIT.with(|c| c.set(Some(0)));
+            let r = render(&mut m, &View { camera, ..view });
+            LEVEL_LIMIT.with(|c| c.set(None));
+            colour(&r.unwrap(), 100)
+        };
+        assert_eq!(alone(1500.0), (255, 0, 0));
+        let (r, g, _) = alone(150_000.0);
+        assert!(r > g + 30, "{r} {g}");
+        approximations::take();
+    }
+
+    /// #4566: polygons under a pixel filled with a picture as dots show the picture's colour, not
+    /// the fill's own, which its dots never show; levels on or off alike.
+    #[test]
+    fn polygons_under_a_pixel_show_their_picture_fills_own_colour() {
+        use rustgis_map::fills::{FillLayer, FillPattern};
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut d = Dataset::new("cells", GeometryType::Polygon, vec![]);
+        // 0.6 px squares, one a pixel, at 1500 m a pixel.
+        let px = 1500.0 / 111_319.49;
+        for i in -20..20 {
+            for j in -20..20 {
+                let (x, y) = (f64::from(i) * px, f64::from(j) * px);
+                let c = |dx: f64, dy: f64| Coord::new(x + dx * px, y + dy * px);
+                d.push(Some(Geometry::Polygon(vec![vec![vec![c(0.0, 0.0), c(0.6, 0.0), c(0.6, 0.6), c(0.0, 0.6), c(0.0, 0.0)]]])), vec![]);
+            }
+        }
+        let id = m.add_dataset(d);
+        let none = Rgba::new(0, 0, 0, 0);
+        let symbol = Symbol { fill: none, stroke: none, stroke_width: 0.0, size: 0.0, marker: Marker::Circle };
+        m.layer_mut(id).unwrap().renderer = rustgis_map::Renderer::Single(symbol);
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1500.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 60.0, height: 60.0, pixels_per_point: 1.0, camera, sky: false };
+        // The pixels clearly green, and those clearly magenta.
+        let mut drawn = |marker: Marker, levels: bool| {
+            let l = m.layer_mut(id).unwrap();
+            l.stroke_levels = levels;
+            l.fill_layers = vec![FillLayer {
+                level: None,
+                color: Some(Rgba::rgb(255, 0, 255)),
+                pattern: FillPattern::Dots {
+                    marker,
+                    size: 4.0,
+                    outline: None,
+                    outline_width: 0.0,
+                    spacing: [4.0, 4.0],
+                    displacement: [0.0, 0.0],
+                    offset: [0.0, 0.0],
+                },
+            }];
+            let r = render(&mut m, &view).unwrap();
+            let count = |f: fn(i32, i32, i32) -> bool| {
+                r.pixmap.pixels().iter().filter(|p| f(p.red().into(), p.green().into(), p.blue().into())).count()
+            };
+            (count(|r, g, b| g > r + 30 && g > b + 30), count(|r, g, b| r > g + 30 && b > g + 30))
+        };
+        let green = Marker::Picture(solid_png(16, 16, [0, 200, 0, 255]));
+        for levels in [false, true] {
+            let (greens, magentas) = drawn(green, levels);
+            assert!(greens > 1000 && magentas == 0, "levels {levels}: {greens} green, {magentas} magenta");
+            let (greens, magentas) = drawn(Marker::Circle, levels);
+            assert!(greens == 0 && magentas > 1000, "levels {levels}, circles: {greens} green, {magentas} magenta");
+        }
+    }
+
+    /// A mixed layer whose polygons draw in levels keeps its points and lines at level 0, each in
+    /// its row's turn (#4566): a polygon before them in the layer, waiting for its levels, doesn't
+    /// bury them.
+    #[test]
+    fn a_mixed_layers_points_and_lines_stay_over_a_polygon_waiting_for_its_levels() {
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut d = Dataset::new("mixed", GeometryType::Point, vec![]);
+        // 1500 m a pixel, so 0.0135° a pixel: a square 80 px across, a point and a line in it.
+        let c = |x: f64, y: f64| Coord::new(x * 1500.0 / 111_319.49, y * 1500.0 / 111_319.49);
+        let ring = vec![c(-40.0, -40.0), c(40.0, -40.0), c(40.0, 40.0), c(-40.0, 40.0), c(-40.0, -40.0)];
+        d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        d.push(Some(Geometry::Point(c(0.0, 0.0))), vec![]);
+        d.push(Some(Geometry::Line(vec![vec![c(-30.0, 20.0), c(30.0, 20.0)]])), vec![]);
+        let id = m.add_dataset(d);
+        let (red, black) = (Rgba::rgb(255, 0, 0), Rgba::rgb(0, 0, 0));
+        let symbol = Symbol { fill: red, stroke: black, stroke_width: 4.0, size: 20.0, marker: Marker::Circle };
+        let l = m.layer_mut(id).unwrap();
+        l.renderer = rustgis_map::Renderer::Single(symbol);
+        l.stroke_levels = true;
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1500.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 100.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        // On the line, on the point's outline, and in the square off both.
+        let mut seen = || {
+            let r = render(&mut m, &view).unwrap();
+            [(50, 30), (60, 50), (25, 65)].map(|(x, y)| {
+                let p = r.pixmap.pixel(x, y).unwrap();
+                Rgba::rgb(p.red(), p.green(), p.blue())
+            })
+        };
+        assert_eq!(seen(), [black, black, red], "no outline level: each in its row's turn");
+        m.layer_mut(id).unwrap().fill_outline_level = Some(2);
+        let mut seen = || {
+            let r = render(&mut m, &view).unwrap();
+            [(50, 30), (60, 50), (25, 65), (10, 50)].map(|(x, y)| {
+                let p = r.pixmap.pixel(x, y).unwrap();
+                Rgba::rgb(p.red(), p.green(), p.blue())
+            })
+        };
+        assert_eq!(seen(), [black, black, red, black], "and with one");
+        // Points and lines with nothing waiting before them draw at once and take none of the room.
+        let l = m.layer_mut(id).unwrap();
+        let mut d = Dataset::new("mixed", GeometryType::Point, vec![]);
+        for row in [1, 2, 0] {
+            d.push(l.dataset.features[row].geometry.clone(), vec![]);
+        }
+        l.dataset = d;
+        approximations::take();
+        LEVEL_LIMIT.with(|c| c.set(Some(1)));
+        let r = render(&mut m, &view);
+        LEVEL_LIMIT.with(|c| c.set(None));
+        let p = r.unwrap().pixmap.pixel(50, 30).unwrap();
+        assert_eq!((p.red(), p.green(), p.blue()), (255, 0, 0), "the polygon, last, is over the line");
+        let notes = approximations::take();
+        assert!(!notes.iter().any(|n| n.contains("a feature at a time")), "{notes:?}");
     }
 
     #[test]
