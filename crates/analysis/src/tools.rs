@@ -2396,7 +2396,8 @@ fn own_part(m: &MultiPolygon<f64>, own: &Geometry, mask: &MultiPolygon<f64>, ins
 /// or vertex it shares with a line the tool leaves whole, or doesn't cut, is still the other line's
 /// (#4158); and whether it is instead as the overlay gave it: when there is no step, the line can't
 /// be indexed, or a stretch of it would be left with one vertex. Even a line wholly inside the mask
-/// goes through the overlay.
+/// goes through the overlay here; Clip keeps one it would give back unchanged without it
+/// ([`line_kept_whole`]).
 fn own_line_part(g: &Geometry, own: &Geometry, mask: &MultiPolygon<f64>, inside: bool) -> Option<(Geometry, bool)> {
     let Geometry::Line(parts) = g else { return part(g, mask, inside).map(|g| (g, false)) };
     // Broken here, in the line's own coordinates, as [`part`] breaks it.
@@ -2498,8 +2499,19 @@ fn overlay_rounded_said(tool: &str, which: &str, lines: bool) -> rustgis_data::l
 fn clip_feature_work(largest: usize, largest_polygon: usize, largest_line: usize, candidates: usize) -> usize {
     largest
         .saturating_mul(2)
-        .saturating_add(putting_back_bytes(largest_polygon).max(line_putting_back_bytes(largest_line)))
+        .saturating_add(putting_back_bytes(largest_polygon).max(line_kept_whole_bytes(largest_line)))
         .saturating_add(candidates.saturating_mul(std::mem::size_of::<usize>()))
+}
+
+/// A Clip line's work, for one of `n` bytes of coordinates (none for no line): its vertices put
+/// back ([`line_putting_back_bytes`]), or the check whether the overlay would give it back unchanged
+/// ([`line_kept_whole`]: its coordinates, 16 bytes each, its edges, 32, and their order, 8, for each
+/// of up to [`KEEP_WHOLE_COORDS`] coordinates), whichever is more.
+fn line_kept_whole_bytes(n: usize) -> usize {
+    match n {
+        0 => 0,
+        n => line_putting_back_bytes(n).max(KEEP_WHOLE_COORDS.min(n / 16).saturating_mul(56)),
+    }
 }
 
 /// What putting a line feature's vertices back in its part ([`own_line_part`]) holds for one of `n`
@@ -2856,7 +2868,7 @@ impl<'a> OwnVertices<'a> {
     }
 }
 
-/// Where a polygon feature lies against one clip mask, found without an overlay.
+/// Where a polygon or line feature lies against one clip mask, found without an overlay.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
     /// All of it is inside the mask, clear of its edges: Clip keeps it as it is.
@@ -2870,7 +2882,8 @@ enum Place {
 
 /// The most coordinates a polygon feature may have to be kept whole without the overlay: the
 /// validity check holds about 100 bytes for each ([`crate::validity`]), so a thread's share is
-/// about a megabyte.
+/// about a megabyte. A line's limit too: its check holds about 56 bytes for each
+/// ([`line_kept_whole`]).
 const KEEP_WHOLE_COORDS: usize = 10_000;
 
 /// A clip mask's edges, on a grid, so that the edges near a feature are found without going
@@ -2968,16 +2981,120 @@ fn fit_to_place(whole: &MultiPolygon<f64>, ext: &Extent) -> bool {
 /// float comparison against an edge the feature might poke out of; a point on an edge is
 /// [`Place::Edge`], for the overlay to decide.
 fn place_against(whole: &MultiPolygon<f64>, ext: &Extent, mask: &MultiPolygon<f64>, edges: &MaskEdges) -> Place {
+    place_at(whole.coords_iter().next(), ext, mask, edges)
+}
+
+/// [`place_against`] for a feature whose box, `ext`, holds `first`, one of its points in the run's
+/// plane: with no mask edge in `ext`, all of it is where that point is.
+fn place_at(first: Option<geo::Coord<f64>>, ext: &Extent, mask: &MultiPolygon<f64>, edges: &MaskEdges) -> Place {
     use geo::algorithm::coordinate_position::{CoordPos, CoordinatePosition};
     if edges.near(mask, ext) {
         return Place::Edge;
     }
-    let Some(c) = whole.coords_iter().next() else { return Place::Edge };
+    let Some(c) = first else { return Place::Edge };
     match mask.coordinate_position(&c) {
         CoordPos::Inside => Place::Inside,
         CoordPos::Outside => Place::Outside,
         CoordPos::OnBoundary => Place::Edge,
     }
+}
+
+/// A line feature Clip may place against its masks without the overlay ([`place_at`]): one
+/// stretch of two to [`KEEP_WHOLE_COORDS`] coordinates, all finite, in the run's plane. `None` for
+/// any other (several parts, which the overlay may join or split, or a coordinate that isn't a
+/// number, where it breaks the line), which goes to the overlay.
+fn line_to_place(g: &Geometry) -> Option<Vec<geo::Coord<f64>>> {
+    let Geometry::Line(parts) = g else { return None };
+    let [part] = parts.as_slice() else { return None };
+    if !(2..=KEEP_WHOLE_COORDS).contains(&part.len()) || part.iter().any(crate::convert::not_finite) {
+        return None;
+    }
+    let plane = |&c: &Coord| {
+        let c = crate::convert::to_plane(c);
+        geo::Coord { x: c.x, y: c.y }
+    };
+    let pts: Vec<geo::Coord<f64>> = part.iter().map(plane).collect();
+    pts.iter().all(|c| c.x.is_finite() && c.y.is_finite()).then_some(pts)
+}
+
+/// How many steps of the overlay's grid a line Clip keeps whole stays clear of itself by
+/// ([`line_kept_whole`]): far more than the overlay's rounding (half a step), so it can't snap.
+const LINE_CLEAR_STEPS: f64 = 64.0;
+
+/// The most pairs of edges [`line_kept_whole`] looks at for each edge, whose boxes overlap from west
+/// to east: a line that needs more (one doubling back along itself many times) goes to the overlay.
+const LINE_CLEAR_PAIRS: usize = 64;
+
+/// Whether the overlay gives back a line wholly inside a mask as it is: `pts`, one stretch in the
+/// run's plane ([`line_to_place`]), its edges each longer than `tol`, no two of them within `tol` of
+/// each other except consecutive ones (and a closed line's last and first) at the vertex they
+/// share, without folding back. The overlay adds a vertex where a line crosses or touches itself,
+/// joins edges that overlap, drops repeated points and edges shorter than its grid: a line clear of
+/// all of these by `tol`, many steps of that grid, comes out of it unchanged, so Clip can keep it as
+/// the layer has it. Edges are compared by their boxes, sorted from west to east; `false` past
+/// [`LINE_CLEAR_PAIRS`] comparisons for each edge, which bounds the work on a line of any shape.
+fn line_kept_whole(pts: &[geo::Coord<f64>], tol: f64) -> bool {
+    use geo::algorithm::line_intersection::line_intersection;
+    let edges: Vec<geo::Line<f64>> = pts.windows(2).filter_map(|w| Some(geo::Line::new(*w.first()?, *w.get(1)?))).collect();
+    let n = edges.len();
+    let closed = n >= 1 && pts.first() == pts.last();
+    if n == 0 || (closed && n < 3) || !(tol.is_finite() && tol > 0.0) {
+        return false;
+    }
+    let dist = |p: geo::Coord<f64>, l: &geo::Line<f64>| {
+        let d = l.delta();
+        let len2 = d.x * d.x + d.y * d.y;
+        // An edge too long to square (past about 1e154), or a difference past the largest number: the
+        // distance can't be measured, so it is taken as near, and the line goes to the overlay
+        // rather than being kept on a comparison that can't be made.
+        if !len2.is_finite() {
+            return 0.0;
+        }
+        let t = if len2 > 0.0 { (((p.x - l.start.x) * d.x + (p.y - l.start.y) * d.y) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let d = (p.x - l.start.x - t * d.x).hypot(p.y - l.start.y - t * d.y);
+        if d.is_finite() { d } else { 0.0 }
+    };
+    if edges.iter().any(|e| dist(e.end, &geo::Line::new(e.start, e.start)) <= tol) {
+        return false;
+    }
+    // Consecutive edges meet at their shared vertex; folding back, one runs along the other.
+    let folds = |a: &geo::Line<f64>, b: &geo::Line<f64>| dist(b.end, a) <= tol || dist(a.start, b) <= tol;
+    let consecutive = edges.windows(2).filter_map(|w| Some((w.first()?, w.get(1)?)));
+    let closing = if closed { edges.last().zip(edges.first()) } else { None };
+    if consecutive.chain(closing).any(|(a, b)| folds(a, b)) {
+        return false;
+    }
+    let adjacent = |i: usize, j: usize| i.abs_diff(j) == 1 || (closed && i.min(j) == 0 && i.max(j) == n - 1);
+    let mut order: Vec<usize> = (0..n).collect();
+    let min_x = |i: usize| edges.get(i).map_or(f64::INFINITY, |e| e.start.x.min(e.end.x));
+    order.sort_by(|&i, &j| min_x(i).total_cmp(&min_x(j)));
+    let mut budget = n.saturating_mul(LINE_CLEAR_PAIRS);
+    for (k, &i) in order.iter().enumerate() {
+        let Some(a) = edges.get(i) else { return false };
+        let (ax, ay0, ay1) = (a.start.x.max(a.end.x) + tol, a.start.y.min(a.end.y) - tol, a.start.y.max(a.end.y) + tol);
+        for &j in order.iter().skip(k + 1) {
+            let Some(b) = edges.get(j) else { return false };
+            if b.start.x.min(b.end.x) > ax {
+                break;
+            }
+            budget = match budget.checked_sub(1) {
+                Some(left) => left,
+                None => return false,
+            };
+            if adjacent(i, j) || b.start.y.max(b.end.y) < ay0 || b.start.y.min(b.end.y) > ay1 {
+                continue;
+            }
+            let near = line_intersection(*a, *b).is_some()
+                || dist(a.start, b) <= tol
+                || dist(a.end, b) <= tol
+                || dist(b.start, a) <= tol
+                || dist(b.end, a) <= tol;
+            if near {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Clip each input feature to the union of only the selected clip polygons whose projected
@@ -2986,6 +3103,8 @@ fn place_against(whole: &MultiPolygon<f64>, ext: &Extent, mask: &MultiPolygon<f6
 /// is kept as it is (as the layer has it, wound as the overlay winds a polygon; one of several
 /// polygons as their union, with their vertices put back), and the masks it is outside take nothing
 /// from it, so only those whose edges may cross it are unioned and overlaid (see [`place_against`]).
+/// So is a line of one stretch: one inside a mask is kept as the layer has it when the overlay would
+/// give it back unchanged ([`line_kept_whole`]), and the masks it is outside take nothing from it.
 /// An overlaid polygon feature's part gets back the feature's own vertices the overlay moved by no
 /// more than half a step of its grid, and next to those the ones it left out along the edges it kept
 /// ([`OwnVertices`]), so the borders it shares with features the masks don't cross are usually
@@ -3207,7 +3326,7 @@ impl MaskCache {
 /// budget, and their recent unions of several masks share `cache_bytes` (by default the other
 /// half of [`crate::parallel::scratch_budget`], less the masks' edge indexes made so far). The masks'
 /// edge indexes ([`MaskEdges`]) are shared by the threads and kept for the run: grid references to
-/// the masks' edges, made when a polygon feature first needs a mask's (holding each of its edges'
+/// the masks' edges, made when a polygon or line feature first needs a mask's (holding each of its edges'
 /// boxes meanwhile, twice its coordinates, on one thread).
 fn clip_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>, cache_bytes: Option<usize>) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
@@ -3284,7 +3403,7 @@ fn clip_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>, cache_bytes: Opti
         }
         (near, ext)
     };
-    // Each mask's edges, made when a polygon feature first needs them (on any thread).
+    // Each mask's edges, made when a polygon or line feature first needs them (on any thread).
     let edges: Vec<std::sync::OnceLock<MaskEdges>> = masks.iter().map(|_| std::sync::OnceLock::new()).collect();
     // The union of the masks a feature meets, when they are several, can be far larger than any
     // one mask (at most all of them). Its size is taken as theirs together, which it doesn't
@@ -3361,9 +3480,40 @@ fn clip_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>, cache_bytes: Opti
                 let shape = dissolved(g);
                 // A polygon feature wholly inside one mask is kept as it is, and the masks it is
                 // wholly outside take nothing from it: the overlay (and the union of the masks
-                // it meets) is only for those whose edges it may cross.
+                // it meets) is only for those whose edges it may cross. So is a line of one
+                // stretch, kept as it is only when the overlay would give it back unchanged.
                 let mut crossing = Cow::Borrowed(near.as_slice());
-                if let Some(whole) = to_multipolygon(&shape).filter(|whole| fit_to_place(whole, &ext)) {
+                if let Some(pts) = line_to_place(g) {
+                    let mut edge = Vec::with_capacity(near.len());
+                    let mut whole = None;
+                    for &i in &near {
+                        let place = masks.get(i).zip(edges.get(i)).map_or(Place::Edge, |((mask, _), cell)| {
+                            place_at(pts.first().copied(), &ext, mask, cell.get_or_init(|| MaskEdges::new(mask)))
+                        });
+                        match place {
+                            // Clear of itself by many steps of the grid of an overlay with all the
+                            // masks it meets, which is never finer than one with fewer of them.
+                            Place::Inside
+                                if *whole.get_or_insert_with(|| {
+                                    let reach = near.iter().filter_map(|&m| masks.get(m)).fold(ext, |e, (_, me)| e.union(me));
+                                    let corners = [(reach.min_x, reach.min_y), (reach.max_x, reach.max_y)];
+                                    rustgis_data::overlay::grid_step(corners.into_iter())
+                                        .is_some_and(|step| line_kept_whole(&pts, LINE_CLEAR_STEPS * step))
+                                }) =>
+                            {
+                                cache.big = None;
+                                return Ok(Some((g.clone(), false, false)));
+                            }
+                            Place::Inside | Place::Edge => edge.push(i),
+                            Place::Outside => {}
+                        }
+                    }
+                    if edge.is_empty() {
+                        cache.big = None;
+                        return Ok(None);
+                    }
+                    crossing = Cow::Owned(edge);
+                } else if let Some(whole) = to_multipolygon(&shape).filter(|whole| fit_to_place(whole, &ext)) {
                     let mut edge = Vec::with_capacity(near.len());
                     let mut valid = None;
                     for &i in &near {
@@ -20578,6 +20728,191 @@ mod tests {
         }
     }
 
+    /// Lines the overlay would change even wholly inside a mask are never kept whole: it adds a
+    /// vertex where a line crosses or touches itself, joins overlapping edges, drops repeated points
+    /// and edges shorter than its grid. Simple lines, closed ones too, are.
+    #[test]
+    fn lines_kept_whole_are_those_the_overlay_leaves_alone() {
+        let line = |pts: &[(f64, f64)]| pts.iter().map(|&(x, y)| geo::Coord { x, y }).collect::<Vec<_>>();
+        let tol = 1e-3;
+        for (name, pts, kept) in [
+            ("one edge", line(&[(1.0, 1.0), (2.0, 2.5)]), true),
+            ("zigzag", line(&[(1.0, 1.0), (2.0, 2.5), (3.0, 1.2), (4.1, 3.3)]), true),
+            ("straight through a vertex", line(&[(1.0, 1.0), (2.0, 1.0), (3.0, 1.0)]), true),
+            ("closed", line(&[(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 1.0)]), true),
+            ("figure of eight", line(&[(1.0, 1.0), (3.0, 3.0), (3.0, 1.0), (1.0, 3.0)]), false),
+            ("touching itself", line(&[(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (2.0, 1.0)]), false),
+            ("repeated point", line(&[(1.0, 1.0), (2.0, 2.0), (2.0, 2.0), (3.0, 1.0)]), false),
+            ("back along itself", line(&[(1.0, 1.0), (3.0, 1.0), (2.0, 1.0)]), false),
+            ("shorter than the tolerance", line(&[(1.0, 1.0), (1.0 + 1e-4, 1.0)]), false),
+            ("passing close to itself", line(&[(1.0, 1.0), (3.0, 1.0), (3.0, 2.0), (2.0, 2.0), (2.0, 1.0 + 1e-4)]), false),
+            ("closed on two edges", line(&[(1.0, 1.0), (2.0, 1.0), (1.0, 1.0)]), false),
+            ("one point", line(&[(1.0, 1.0)]), false),
+        ] {
+            assert_eq!(line_kept_whole(&pts, tol), kept, "{name}");
+        }
+        assert!(!line_kept_whole(&line(&[(1.0, 1.0), (2.0, 2.0)]), 0.0));
+        assert!(!line_kept_whole(&line(&[(1.0, 1.0), (2.0, 2.0)]), f64::NAN));
+        // A line doubling back along itself in many hairpins runs out of comparisons, and goes to
+        // the overlay, rather than costing the square of its edges.
+        let hairpins: Vec<_> = (0..2_000).map(|i| geo::Coord { x: f64::from(i % 2) * 10.0, y: f64::from(i) * 0.01 }).collect();
+        assert!(!line_kept_whole(&hairpins, 1e-4));
+        // Lines of several parts, of one point, or with a coordinate that isn't a number aren't looked at.
+        let at = |x, y| Coord::new(x, y);
+        for parts in [
+            vec![vec![at(1.0, 1.0), at(2.0, f64::NAN)]],
+            vec![vec![at(1.0, 1.0), at(f64::INFINITY, 2.0)]],
+            vec![vec![at(1.0, 1.0), at(1e308, 2.0)]],
+            vec![vec![at(1.0, 1.0), at(2.0, 2.0)], vec![at(3.0, 3.0), at(4.0, 3.0)]],
+            vec![vec![at(1.0, 1.0)]],
+        ] {
+            assert!(line_to_place(&Geometry::Line(parts.clone())).is_none(), "{parts:?}");
+        }
+    }
+
+    /// The edges of a line feature's stretches, each from its lesser end, sorted: two lines with the
+    /// same are the same line however it is split into stretches or which way they run.
+    fn edges_of(g: &Geometry) -> Vec<[(f64, f64); 2]> {
+        let Geometry::Line(parts) = g else { return vec![] };
+        let mut e: Vec<[(f64, f64); 2]> = parts
+            .iter()
+            .flat_map(|p| p.windows(2))
+            .map(|w| {
+                let (a, b) = ((w[0].x, w[0].y), (w[1].x, w[1].y));
+                if a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).is_le() { [a, b] } else { [b, a] }
+            })
+            .collect();
+        e.sort_by(|p, q| {
+            p.iter().zip(q).fold(std::cmp::Ordering::Equal, |o, (a, b)| o.then(a.0.total_cmp(&b.0)).then(a.1.total_cmp(&b.1)))
+        });
+        e
+    }
+
+    /// Whether `a` and `b` have the same edges, their ends within `tol`.
+    fn same_edges(a: &Geometry, b: &Geometry, tol: f64) -> bool {
+        let (ea, eb) = (edges_of(a), edges_of(b));
+        ea.len() == eb.len()
+            && ea.iter().zip(&eb).all(|(p, q)| p.iter().zip(q).all(|(a, b)| (a.0 - b.0).abs() <= tol && (a.1 - b.1).abs() <= tol))
+    }
+
+    /// A line whose edges are too long to square (coordinates near 1e300) isn't kept whole on a
+    /// comparison that can't be made: this one runs back along itself.
+    #[test]
+    fn a_line_too_long_to_measure_goes_to_the_overlay() {
+        let pts = [geo::Coord { x: -1e300, y: 0.0 }, geo::Coord { x: 1e300, y: 0.0 }, geo::Coord { x: 0.0, y: 1e-3 }];
+        assert!(!line_kept_whole(&pts, 1e-6));
+        // This one starts beside its own last edge, which is too long to square: that edge's nearest
+        // point can't be found, and the distance to its start (1) isn't the distance to the edge.
+        let beside = [(1.0, 1e-9), (1.0, 5.0), (0.0, 5.0), (0.0, 0.0), (1e200, 0.0)].map(|(x, y)| geo::Coord { x, y });
+        assert!(!line_kept_whole(&beside, 1e-6));
+        // The first shape at a size that can be measured is refused for folding back, as it should be.
+        let small = [geo::Coord { x: -1.0, y: 0.0 }, geo::Coord { x: 1.0, y: 0.0 }, geo::Coord { x: 0.0, y: 1e-9 }];
+        assert!(!line_kept_whole(&small, 1e-6));
+    }
+
+    /// Every line [`line_kept_whole`] accepts comes out of the overlay with the same edges, wholly
+    /// inside a mask: random walks of many sizes, some crossing themselves, a few near the grid's
+    /// scale. The overlay can hand a simple line back in two stretches; Clip keeps it in one.
+    #[test]
+    fn lines_kept_whole_come_out_of_the_overlay_unchanged() {
+        let mask = union_all(&to_multipolygon(&sq(-60.0, -60.0, 120.0)).unwrap());
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut accepted, mut refused) = (0, 0);
+        for i in 0..2_000 {
+            let step = [1e-9, 1e-6, 1e-3, 0.05, 1.0, 5.0][i % 6];
+            let n = 2 + (next() * 24.0) as usize;
+            let mut c = Coord::new(next() * 40.0 - 20.0, next() * 40.0 - 20.0);
+            let mut part = vec![c];
+            for _ in 1..n {
+                c = Coord::new(c.x + (next() - 0.5) * step, c.y + (next() - 0.5) * step);
+                part.push(c);
+            }
+            if i % 7 == 0 {
+                part.push(part[0]);
+            }
+            let g = Geometry::Line(vec![part]);
+            let Some(pts) = line_to_place(&g) else { continue };
+            let ext = projected_extent(&g).union(&merc_extent(&mask));
+            let step = rustgis_data::overlay::grid_step([(ext.min_x, ext.min_y), (ext.max_x, ext.max_y)].into_iter()).unwrap();
+            if line_kept_whole(&pts, LINE_CLEAR_STEPS * step) {
+                accepted += 1;
+                // The same edges, exactly: the overlay may hand them back in more than one stretch.
+                let overlaid = clip_part(&g, &g, &mask).map(|(g, ..)| g);
+                assert!(overlaid.as_ref().is_some_and(|o| same_edges(o, &g, 0.0)), "line {i}: {overlaid:?}");
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(accepted > 100 && refused > 100, "{accepted} accepted, {refused} refused");
+    }
+
+    /// Clip keeps a simple line wholly inside a mask, and drops one wholly outside, without the
+    /// overlay, and gives every line the edges the overlay gives it: inside, outside, across an edge,
+    /// in a hole, crossing or touching itself, of several parts, and in two overlapping masks.
+    #[test]
+    fn clip_places_lines_as_the_overlay_cuts_them() {
+        let at = |x: f64, y: f64| Coord::new(x, y);
+        let mut masks = Dataset::new("masks", GeometryType::Polygon, vec![]);
+        masks.push(
+            Some(Geometry::Polygon(vec![vec![
+                vec![at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0), at(0.0, 0.0)],
+                vec![at(6.0, 6.0), at(8.0, 6.0), at(8.0, 8.0), at(6.0, 8.0), at(6.0, 6.0)],
+            ]])),
+            vec![],
+        );
+        masks.push(Some(sq(9.0, 0.0, 3.0)), vec![]);
+        let lines_of = [
+            vec![vec![at(1.0, 1.0), at(2.0, 2.5), at(3.0, 1.2)]],
+            vec![vec![at(1.0, 1.0), at(3.0, 1.0), at(3.0, 3.0), at(1.0, 1.0)]],
+            vec![vec![at(20.0, 20.0), at(21.0, 22.0)]],
+            vec![vec![at(-1.0, 5.0), at(4.0, 5.0)]],
+            vec![vec![at(6.5, 6.5), at(7.5, 7.5)]],
+            vec![vec![at(1.0, 1.0), at(3.0, 3.0), at(3.0, 1.0), at(1.0, 3.0)]],
+            vec![vec![at(1.0, 4.0), at(2.0, 4.0)], vec![at(2.0, 4.0), at(3.0, 4.5)]],
+            vec![vec![at(9.5, 1.0), at(9.5, 2.0)]],
+            vec![vec![at(11.0, 1.0), at(11.5, 2.0)]],
+            vec![vec![at(1.0, 9.0), at(2.0, 9.0), at(2.0, 9.0), at(3.0, 9.5)]],
+            vec![vec![at(1.0, 5.5), at(3.0, 5.5), at(3.0, 7.0), at(2.0, 5.5)]],
+            // A vertex in the middle of a straight edge, which the overlay leaves out and puts back.
+            vec![vec![at(1.0, 3.5), at(2.0, 3.5), at(3.0, 3.5)]],
+        ];
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![Field::new("row", FieldType::Integer)]);
+        for (i, parts) in lines_of.iter().enumerate() {
+            lines.push(Some(Geometry::Line(parts.clone())), vec![Value::Int(i as i64)]);
+        }
+        let polys: Vec<_> = masks.features.iter().filter_map(|f| to_multipolygon(f.geometry.as_ref()?)).flat_map(|m| m.0).collect();
+        let union = union_all(polys.iter());
+        let want: Vec<(i64, Geometry)> = lines
+            .features
+            .iter()
+            .filter_map(|f| {
+                let g = f.geometry.as_ref()?;
+                Some((f.attrs[0].as_f64()? as i64, clip_part(g, g, &union)?.0))
+            })
+            .collect();
+        let m = Map(HashMap::from([("masks".into(), masks), ("lines".into(), lines)]));
+        let out = layer(crate::run("clip", &m, &serde_json::json!({"input": "lines", "clip": "masks"})).unwrap());
+        let got: Vec<(i64, Geometry)> =
+            out.features.iter().map(|f| (f.attrs[0].as_f64().unwrap() as i64, f.geometry.clone().unwrap())).collect();
+        // The same rows and edges; a crossing a mask edge where Clip leaves out the mask the line
+        // is outside is on a grid of its own, a hair from the one with every mask (as for polygons).
+        assert_eq!(got.iter().map(|(r, _)| *r).collect::<Vec<_>>(), want.iter().map(|(r, _)| *r).collect::<Vec<_>>());
+        for ((row, g), (_, w)) in got.iter().zip(&want) {
+            assert!(same_edges(g, w, 1e-7), "row {row}: {g:?} / {w:?}");
+        }
+        // The simple lines inside are kept exactly; the one outside and the one in the hole are gone.
+        for row in [0, 1, 7, 8] {
+            assert!(got.iter().any(|(r, g)| *r == row && *g == Geometry::Line(lines_of[row as usize].clone())), "row {row}");
+        }
+        assert!(!got.iter().any(|(r, _)| [2, 4].contains(r)));
+    }
+
     /// A line breaks at a coordinate that isn't a number: an infinite latitude isn't taken for a pole.
     #[test]
     fn clip_breaks_a_line_at_a_coordinate_that_is_not_a_number() {
@@ -20935,7 +21270,12 @@ mod tests {
         assert_eq!(clip_feature_work(1600, 0, 0, 3), 1600 * 2 + 3 * 8);
         assert_eq!(clip_feature_work(1600, 800, 0, 3), 1600 * 2 + 800 * 6 + 400 + KEEP_WHOLE_COORDS * 136 + 3 * 8);
         // A line's vertices are put back too (#4158), without the validity check.
-        assert_eq!(clip_feature_work(1600, 0, 1600, 3), 1600 * 2 + 1600 * 3 + 3 * 8);
+        // A line's check whether it can be kept whole (56 bytes a coordinate) outweighs putting its
+        // vertices back (48).
+        assert_eq!(clip_feature_work(1600, 0, 1600, 3), 1600 * 2 + 100 * 56 + 3 * 8);
+        assert_eq!(clip_feature_work(16, 0, 160_000, 3), 16 * 2 + 10_000 * 56 + 3 * 8);
+        // Past the coordinates a line can be kept whole with, only putting its vertices back.
+        assert_eq!(clip_feature_work(16, 0, 320_000, 3), 16 * 2 + 320_000 * 3 + 3 * 8);
     }
 
     /// Clips `input` by `mask` in a projected system's own plane, as for layers held in one.
