@@ -356,7 +356,7 @@ loss_codes! {
     DroppedLabelPriority => (
         "dropped.label-priority",
         Dropped,
-        "A label class's priority, which orders its labels where they compete, was removed: a field it reads was deleted, or a style or symbology with it was put on a layer that doesn't have its fields or where it gives no number; or it is kept but doesn't read on the layer's fields when a project is opened or labels are turned on. The class's labels are placed as without one.",
+        "A label class's priority, which orders its labels where they compete, was removed: a field it reads was deleted, or a style or symbology with it was put on a layer that doesn't have its fields or where it gives no number; or it is kept but can give labels no number: its fields are gone or hold dates when a project is opened, labels are turned on or the layer's source gives other fields, or a refreshed service gives text in them. Labels it gives no number come after any it gives one.",
         "Set the label class's priority field again, in the Labeling pane or with labels.placement, to a field of the layer.",
     ),
     DroppedHiddenFill => (

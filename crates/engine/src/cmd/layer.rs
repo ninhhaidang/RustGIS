@@ -2333,7 +2333,7 @@ pub(crate) fn say_unread_label_fields(s: &mut Session, id: u32, was_on: bool) {
     if n > 0 {
         let name = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
         let text = crate::notice_text::NoticeText::format(
-            "{layer}: the priority of {n} label class(es) doesn't read on the layer's fields, so their labels are placed as without one until the fields return",
+            "{layer}: the priority of {n} label class(es) doesn't read on the layer's fields, or gives dates, so labels it gives no number come after any it gives one",
             [("layer", name.into()), ("n", n.to_string().into())],
         );
         s.notify_loss(rustgis_data::loss::LossCode::DroppedLabelPriority, text);

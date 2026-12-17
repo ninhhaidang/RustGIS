@@ -906,9 +906,11 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
 - **Weight** (Labeling pane › Position): where labels compete for a place, the heavier class's
   label wins, whatever its layer's place in the list, as QGIS's label priority (0 to 10, 5 to
   start with). Between equal weights the layer above wins, then the class listed first, then the
-  class's **Priority field**, then the bigger polygon; labels moved by hand still come before all
-  of them. So the rivers' names can win over the towns' without moving the river layer above
-  them, which would change what draws on top
+  class's **Priority field**, then the bigger polygon, then the name whose box, with its line
+  breaks, is smaller, as more names fit that way (so for points and lines, which have no area;
+  names sized by an expression go as the rows do, or the biggest would all come last); labels moved
+  by hand still come before all of them. So the rivers' names can win over the towns' without moving
+  the river layer above them, which would change what draws on top
   (`labels.placement={"layer": "Rivers", "weight": 8}`; a fraction is rounded and a number
   past 0 or 10 brought to it, with a notice; `null` is 5).
 - **Priority field** (Labeling pane › Position, under Weight): where labels of one class compete for

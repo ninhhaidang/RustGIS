@@ -14,6 +14,7 @@ fn curved(line: &[(f32, f32)]) -> Candidate {
         tier: 0.0,
         rank: Rank::NONE,
         priority: 1.0,
+        box_area: 0.0,
         row: 0,
         remove_duplicates: None,
         marks_point: false,

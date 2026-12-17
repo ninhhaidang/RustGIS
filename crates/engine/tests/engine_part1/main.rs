@@ -6752,9 +6752,10 @@ fn locked_labels_stay_with_their_features_when_rows_move() {
     use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
     use rustgis_engine::render::View;
     let mut s = world();
-    // Three buoys on one spot of the South Atlantic: only the first one's label fits.
+    // Three buoys on one spot of the South Atlantic: only the first one's label fits, the shortest
+    // of those left (#4826).
     let mut d = Dataset::new("Buoys", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
-    for name in ["Alpha", "Beta", "Gamma"] {
+    for name in ["Beta", "Alpha", "Gamma"] {
         d.push(Some(Geometry::Point(rustgis_geom::Coord::new(-20.0, -30.0))), vec![V::Text(name.into())]);
     }
     let id = s.map_mut().add_dataset(d);
@@ -6764,16 +6765,16 @@ fn locked_labels_stay_with_their_features_when_rows_move() {
         let labels = rustgis_engine::render::render(s.map_mut(), &v).unwrap().labels;
         labels.into_iter().map(|l| l.text).filter(|t| ["Alpha", "Beta", "Gamma"].contains(&t.as_str())).collect()
     };
-    assert_eq!(draw(&mut s), ["Alpha"]);
+    assert_eq!(draw(&mut s), ["Beta"]);
     s.run("labels.lock", &json!({"on": true})).unwrap();
-    assert_eq!(draw(&mut s), ["Alpha"]);
+    assert_eq!(draw(&mut s), ["Beta"]);
     s.map_mut().layer_mut(id).unwrap().selection = vec![0];
     s.run("edit.delete", &Value::Null).unwrap();
-    assert!(draw(&mut s).is_empty(), "Beta's label wasn't placed when the lock was taken");
+    assert!(draw(&mut s).is_empty(), "Alpha's label wasn't placed when the lock was taken");
     s.run("labels.lock", &json!({"on": false})).unwrap();
-    assert_eq!(draw(&mut s), ["Beta"], "unlocked, Beta's fits");
+    assert_eq!(draw(&mut s), ["Alpha"], "unlocked, Alpha's fits");
     s.run("labels.lock", &json!({"on": true})).unwrap();
-    assert_eq!(draw(&mut s), ["Beta"], "and is locked in turn");
+    assert_eq!(draw(&mut s), ["Alpha"], "and is locked in turn");
 }
 
 /// A feature added after locking has no label, even when it takes the id of a feature deleted

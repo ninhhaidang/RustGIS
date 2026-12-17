@@ -151,6 +151,149 @@ fn a_lines_repeats_share_its_rank() {
     assert_eq!(place([1.0.into(), 2.0.into()]), ["Brook", "River"]);
 }
 
+/// Nor does a short name give a line's repeats a place before another line's first label.
+#[test]
+fn a_short_names_repeats_come_after_every_first_label() {
+    let mut m = Map::new("Map");
+    let mut d = Dataset::new("lines", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    let v = view();
+    let line = |y: f64, x0: f64, x1: f64| {
+        let at =
+            |x: f64| rustgis_geom::merc_to_lonlat(Coord::new(v.camera.center.x + x * v.camera.res, v.camera.center.y + y * v.camera.res));
+        Some(Geometry::Line(vec![vec![at(x0), at(x1)]]))
+    };
+    // A long line whose short name repeats, and a line beside it with room for its longer one.
+    d.push(line(0.0, -390.0, 390.0), vec![Value::Text("Ipe".into())]);
+    d.push(line(6.0, 60.0, 200.0), vec![Value::Text("Corrego Fundo".into())]);
+    let id = m.add_dataset(d);
+    m.layer_mut(id).unwrap().labels.enabled = true;
+    let c = class(&mut m, id);
+    (c.field, c.placement, c.repeat) = ("name".into(), LabelPlacement::Parallel, Some(60.0));
+    let shown = shown(&mut m);
+    assert!(shown.iter().filter(|n| *n == "Ipe").count() > 2, "it repeats: {shown:?}");
+    assert!(shown.iter().any(|n| n == "Corrego Fundo"), "{shown:?}");
+}
+
+/// Two competing names of one class that nothing else tells apart: the one with the smaller box is
+/// placed, whatever the rows' order. A long name on three lines has a squarer box than a short one on
+/// one, but not a smaller one. A priority comes before the box.
+#[test]
+fn between_equals_the_smaller_box_wins_whatever_the_row_order() {
+    for rows in [["Sao Sebastiao Preto", "Vila Rica"], ["Vila Rica", "Sao Sebastiao Preto"]] {
+        let mut m = Map::new("Map");
+        let ranks = rows.map(|name| if name == "Vila Rica" { 1.0 } else { 2.0 });
+        let id = points(&mut m, &[(rows[0], Value::Float(ranks[0]), 0.0), (rows[1], Value::Float(ranks[1]), 4.0)]);
+        assert_eq!(shown(&mut m), ["Vila Rica"], "{rows:?}");
+        class(&mut m, id).priority = Some(PRIORITY.into());
+        assert_eq!(shown(&mut m), ["Sao Sebastiao Preto"], "{rows:?}, by its priority");
+        class(&mut m, id).priority = None;
+        class(&mut m, id).wrap_length = 9;
+        assert_eq!(shown(&mut m), ["Vila Rica"], "{rows:?}, the long name on three lines");
+        class(&mut m, id).priority = Some(PRIORITY.into());
+        assert_eq!(shown(&mut m), ["Sao\nSebastiao\nPreto"], "{rows:?}, on three lines, by its priority");
+    }
+}
+
+/// Names sized by an expression go as the rows do: by their boxes, a village's small name would
+/// always come before a city's big one.
+#[test]
+fn names_sized_by_an_expression_keep_the_rows_order() {
+    for (rows, first) in [([("Sao Sebastiao", 3.0), ("Ipe", 1.0)], "Sao Sebastiao"), ([("Ipe", 1.0), ("Sao Sebastiao", 3.0)], "Ipe")] {
+        let mut m = Map::new("Map");
+        let id = points(&mut m, &[(rows[0].0, Value::Float(rows[0].1), 0.0), (rows[1].0, Value::Float(rows[1].1), 4.0)]);
+        assert_eq!(shown(&mut m), ["Ipe"], "one size: {rows:?}");
+        class(&mut m, id).by.size = Some(format!("{PRIORITY} * 6"));
+        assert_eq!(shown(&mut m), [first], "{rows:?}");
+    }
+}
+
+/// The box is the one of the name as it is placed: one abbreviated to fit its line goes before a
+/// name shorter than its whole one.
+#[test]
+fn the_box_compared_is_the_abbreviations() {
+    let v = view();
+    let at = |x: f64, y: f64| {
+        rustgis_geom::merc_to_lonlat(Coord::new(v.camera.center.x + x * v.camera.res, v.camera.center.y + y * v.camera.res))
+    };
+    for rows in [["Ribeirao Fundo", "Rio do Fundo"], ["Rio do Fundo", "Ribeirao Fundo"]] {
+        let map = |half: f64, apart: f64| {
+            let mut m = Map::new("Map");
+            let mut d = Dataset::new("lines", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+            for (y, name) in [0.0, apart].into_iter().zip(rows) {
+                d.push(Some(Geometry::Line(vec![vec![at(-half, y), at(half, y)]])), vec![Value::Text(name.into())]);
+            }
+            let id = m.add_dataset(d);
+            m.layer_mut(id).unwrap().labels.enabled = true;
+            let c = class(&mut m, id);
+            (c.field, c.placement, c.overrun) = ("name".into(), LabelPlacement::Curved, Some(0.0));
+            c.abbreviations = [("Ribeirao".to_owned(), "R.".to_owned())].into();
+            (m, id)
+        };
+        // Lines only the shorter whole name and the abbreviation fit.
+        let widths = render(&mut map(150.0, 60.0).0, &v).unwrap().labels.iter().map(|l| f64::from(text::label_width(l))).sum::<f64>();
+        let half = widths / 4.0;
+        let (mut apart, id) = map(half, 60.0);
+        class(&mut apart, id).fit = rustgis_map::symbology::LabelFit::Auto;
+        let mut both = shown(&mut apart);
+        both.sort();
+        assert_eq!(both, ["R. Fundo", "Rio do Fundo"], "with room");
+        let (mut m, id) = map(half, 4.0);
+        class(&mut m, id).fit = rustgis_map::symbology::LabelFit::Auto;
+        assert_eq!(shown(&mut m), ["R. Fundo"], "{rows:?}");
+    }
+}
+
+/// The box is the one with its line breaks: a name shorter than another on one line can take more
+/// room on two.
+#[test]
+fn the_box_compared_is_the_one_with_its_line_breaks() {
+    for rows in [["Sao Sebastiao", "Sebastianopolis"], ["Sebastianopolis", "Sao Sebastiao"]] {
+        let mut m = Map::new("Map");
+        let id = points(&mut m, &[(rows[0], Value::Null, 0.0), (rows[1], Value::Null, 4.0)]);
+        assert_eq!(shown(&mut m), ["Sao Sebastiao"], "{rows:?}");
+        class(&mut m, id).wrap_length = 9;
+        assert_eq!(shown(&mut m), ["Sebastianopolis"], "{rows:?}, the other on two lines");
+    }
+}
+
+/// The bigger polygon comes before the smaller box: a big municipality with a long name keeps it
+/// beside a small one with a short name.
+#[test]
+fn the_bigger_polygon_comes_before_the_smaller_box() {
+    for big_first in [true, false] {
+        let mut m = Map::new("Map");
+        let mut d = Dataset::new("areas", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+        let v = view();
+        let mut rows = vec![("Presidente Olegario", 60.0), ("Ipe", 30.0)];
+        if !big_first {
+            rows.reverse();
+        }
+        for (name, half) in rows {
+            let corner = |(x, y): (f64, f64)| {
+                let (x, y) = (x * half * v.camera.res, y * half * v.camera.res);
+                rustgis_geom::merc_to_lonlat(Coord::new(v.camera.center.x + x, v.camera.center.y + y))
+            };
+            let ring = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].map(corner).to_vec();
+            d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Text(name.into())]);
+        }
+        let id = m.add_dataset(d);
+        m.layer_mut(id).unwrap().labels.enabled = true;
+        class(&mut m, id).field = "name".into();
+        assert_eq!(shown(&mut m), ["Presidente Olegario"], "big first: {big_first}");
+    }
+}
+
+/// Boxes are compared in a class only: the layer above wins with the longer name.
+#[test]
+fn a_smaller_box_does_not_pass_the_layer_above() {
+    for names in [["Ipe", "Sao Sebastiao"], ["Sao Sebastiao", "Ipe"]] {
+        let mut m = Map::new("Map");
+        points(&mut m, &[(names[0], Value::Null, 0.0)]);
+        points(&mut m, &[(names[1], Value::Null, 4.0)]);
+        assert_eq!(shown(&mut m), [names[1]], "the layer above");
+    }
+}
+
 /// A layer drawn in chunks reads the field its priority names, and a layer whose labels are off
 /// doesn't.
 #[test]
