@@ -328,6 +328,11 @@ pub(super) fn glyphs(
 /// polygon with its outer ring wholly behind is left out, holes and all, as is a hole wholly
 /// behind. `None` when none is left.
 pub(super) fn screen_rings(ctx: &super::Ctx<'_>, polys: &[Vec<Vec<Coord>>]) -> Option<Vec<Vec<(f32, f32)>>> {
+    Some(screen_parts(ctx, polys)?.into_iter().flatten().collect())
+}
+
+/// [`screen_rings`], by part: each its outer ring, then its holes.
+fn screen_parts(ctx: &super::Ctx<'_>, polys: &[Vec<Vec<Coord>>]) -> Option<Vec<Vec<Vec<(f32, f32)>>>> {
     let near = |ring: &Vec<Coord>| {
         let mut e = Extent::EMPTY;
         ring.iter().for_each(|c| e.expand(*c));
@@ -338,18 +343,31 @@ pub(super) fn screen_rings(ctx: &super::Ctx<'_>, polys: &[Vec<Vec<Coord>>]) -> O
     let thinned = |ring: &Vec<Coord>| thin(ring, how, |c| (c.x, c.y));
     let Some(globe) = &ctx.globe else {
         let project = |c| ctx.screen(c).map(|(x, y)| (x as f32, y as f32));
-        return candidates.into_iter().flatten().map(|ring| thinned(ring).into_iter().map(project).collect()).collect();
+        let ring = |ring| thinned(ring).into_iter().map(project).collect();
+        return candidates.into_iter().map(|poly| poly.iter().map(ring).collect()).collect();
     };
     let cut = |ring: &Vec<Coord>| globe_outline(globe, thinned(ring));
-    let mut rings = Vec::new();
+    let mut parts = Vec::new();
     for poly in candidates {
         let mut cuts = poly.iter().map(cut);
         if let Some(outer) = cuts.next().filter(|outer| !outer.is_empty()) {
-            rings.push(outer);
-            rings.extend(cuts.filter(|hole| !hole.is_empty()));
+            parts.push(std::iter::once(outer).chain(cuts.filter(|hole| !hole.is_empty())).collect());
         }
     }
-    (!rings.is_empty()).then_some(rings)
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// The outline of a whole polygon on the screen, near the view, for how much of its name is over it
+/// (#4825): each part's rings as [`screen_rings`] gives them, cut a little past the view.
+pub(super) fn ground(ctx: &super::Ctx<'_>, polys: &[Vec<Vec<Coord>>]) -> Option<crate::label_line::Ground> {
+    let past = f64::from(super::LabelGrid::MARGIN);
+    let near = Extent { min_x: -past, min_y: -past, max_x: ctx.view.width + past, max_y: ctx.view.height + past };
+    let cut = |ring: Vec<(f32, f32)>| {
+        let ring: Vec<(f64, f64)> = ring.into_iter().map(|(x, y)| (f64::from(x), f64::from(y))).collect();
+        super::clip_ring(&ring, &near)
+    };
+    let parts = screen_parts(ctx, polys)?;
+    crate::label_line::Ground::of(parts.into_iter().map(|rings| rings.into_iter().map(cut).collect()))
 }
 
 /// A thinned ring's outline on the globe, in points, cut at the horizon. Closed first (thinning

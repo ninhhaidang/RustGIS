@@ -94,9 +94,11 @@ pub struct Collide {
     /// Its feature's place, where a callout's line starts: an offset (points) from where the
     /// label is drawn (`x`, `y`), so it moves with the label until it's placed.
     pub callout_anchor: Option<[f32; 2]>,
-    /// Once moved off its spot, its callout's line: from its feature to the edge of its text, as
+    /// Once moved off its spot, its callout's line: from its feature to its text, as
     /// offsets (points) from where the label is drawn (`x`, `y`), so it moves with the label.
     pub callout: Option<[f32; 4]>,
+    /// Its callout's line starts at a dot: its feature is a polygon, with no marker of its own there.
+    pub callout_dot: bool,
     /// Locked after a callout moved it: how far (points) it stays moved from its place, its line
     /// drawn back to its feature.
     pub callout_offset: Option<[f32; 2]>,
@@ -125,6 +127,7 @@ impl Default for Collide {
             callout_reach: 0.0,
             callout_anchor: None,
             callout: None,
+            callout_dot: false,
             callout_offset: None,
             callout_kept: false,
             pinned: false,

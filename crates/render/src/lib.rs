@@ -22,6 +22,7 @@ mod gradient_fill;
 mod guide_labels;
 mod held_selection;
 mod inverted;
+mod label_line;
 mod label_places;
 pub mod layout;
 mod line_arrows;
@@ -53,6 +54,7 @@ pub mod terrain;
 pub mod testing;
 mod text;
 mod value_mask;
+pub use label_line::CALLOUT_DOT;
 pub use text::CALLOUT_WIDTH;
 mod frame_cache;
 mod layer_meshes;
@@ -3133,6 +3135,14 @@ struct Candidate {
     /// Its class moves its crowded labels apart together (#4528): a point's or a polygon's label
     /// set by its feature, upright, on its own place.
     repel: Option<rustgis_map::LabelRepel>,
+    /// Its polygon on the screen, where its class may draw a line back to it: a name mostly over
+    /// its own polygon needs none (#4825).
+    ground: Option<std::sync::Arc<label_line::Ground>>,
+}
+
+/// Moves a label's polygon as `at` moves the label into another view or onto its ground.
+fn turn_ground(ground: &mut Option<std::sync::Arc<label_line::Ground>>, at: impl Fn(f32, f32) -> Option<(f32, f32)>) {
+    *ground = ground.take().and_then(|g| g.turned(at)).map(std::sync::Arc::new);
 }
 
 impl Candidate {
@@ -3149,6 +3159,7 @@ impl Candidate {
                     + glyphs(&c.label.glyphs)
                     + c.alternatives.iter().map(|a| size_of::<LabelPlace>() + glyphs(&a.glyphs)).sum::<usize>()
                     + c.curves.as_ref().map_or(0, label_places::Curves::bytes)
+                    + c.ground.as_ref().map_or(0, |g| g.bytes())
                     + line
             })
             .sum()
@@ -3368,6 +3379,7 @@ impl From<(PlacedLabel, f64, rustgis_map::LabelKey)> for Candidate {
             remove_duplicates: None,
             marks_point: false,
             repel: None,
+            ground: None,
         }
     }
 }
@@ -4013,6 +4025,7 @@ fn lift_labels(view: &View, ground: &terrain::Ground, candidates: &mut [Candidat
         (dx.is_finite() && dy.is_finite()).then_some((dx, dy))
     };
     for c in candidates.iter_mut() {
+        turn_ground(&mut c.ground, |x, y| offset(x, y).map(|(dx, dy)| (x + dx, y + dy)));
         if let Some([ax, ay]) = c.label.collide.callout_anchor {
             let (fx, fy) = (c.label.x + ax, c.label.y + ay);
             if let (Some((fdx, fdy)), Some((dx, dy))) = (offset(fx, fy), offset(c.label.x, c.label.y)) {
@@ -4382,6 +4395,7 @@ fn raise_labels(map: &Map, view: &View, candidates: &mut [Candidate]) {
             let delta = (sx as f32 - x, sy as f32 - y);
             (delta.0.is_finite() && delta.1.is_finite()).then_some(delta)
         };
+        turn_ground(&mut c.ground, |x, y| offset(x, y).map(|(dx, dy)| (x + dx, y + dy)));
         if let Some([ax, ay]) = l.collide.callout_anchor {
             let (fx, fy) = (l.x + ax, l.y + ay);
             if let (Some((fdx, fdy)), Some((dx, dy))) = (offset(fx, fy), offset(l.x, l.y)) {
@@ -8822,6 +8836,8 @@ fn render_frame_attempt(
                         .then(|| layer.display_label_point(row)?.get().copied())
                         .flatten();
                     let exact;
+                    // (How much of a name is over its own polygon is read off the row as it is drawn.)
+                    let drawn = g;
                     // The label point worked out here from the exact geometry, used as it is kept.
                     let mut fresh = None;
                     let g = if cached.is_some() {
@@ -8923,6 +8939,8 @@ fn render_frame_attempt(
                         }
                         _ => 0.0,
                     };
+                    // Its polygon on the screen, worked out once, for the first class that draws lines.
+                    let mut ground: Option<Option<std::sync::Arc<label_line::Ground>>> = None;
                     // The clauses are read for the features in view only.
                     for (ci, class) in classes.classes_of(ds_ptr, row) {
                         // Locked, only the labels placed then: one class's, not every class's (and
@@ -9756,6 +9774,12 @@ fn render_frame_attempt(
                             // Repelled where it is set by its feature, upright and straight.
                             let repel = repels.filter(|_| glyphs.is_empty() && curves.is_none() && angle.is_none() && anchor.is_some());
                             not_repelled.set(not_repelled.get() + usize::from(class.repel.is_some() && repel.is_none()));
+                            let polygon = match drawn {
+                                Geometry::Polygon(polys) if class.callout.is_some() || repel.is_some() => Some(polys),
+                                _ => None,
+                            };
+                            let ground = polygon
+                                .and_then(|p| ground.get_or_insert_with(|| area_labels::ground(ctx, p).map(std::sync::Arc::new)).clone());
                             label_candidates.push(Candidate {
                                 label: PlacedLabel {
                                     text,
@@ -9790,6 +9814,8 @@ fn render_frame_attempt(
                                         callout_anchor: anchor.map(|(ax, ay)| [ax as f32 - lx, ay as f32 - ly]),
                                         callout_offset: lock.as_ref().and_then(|k| k.get(&key)).and_then(|won| won.callout),
                                         callout_kept: from.is_some(),
+                                        // (At its label point, not at a place kept in fields.)
+                                        callout_dot: matches!(g, Geometry::Polygon(_)) && from.is_none(),
                                         pinned: moved.is_some(),
                                         source: fid.map(|id| (lid, id, ci as u32)),
                                         ..Default::default()
@@ -9817,6 +9843,7 @@ fn render_frame_attempt(
                                 remove_duplicates: class.remove_duplicates,
                                 marks_point: is_point,
                                 repel,
+                                ground,
                             });
                             // A layer held in memory gives its candidates up as they are
                             // gathered, not after the last, when nothing keeps them for a later frame.
@@ -11538,6 +11565,7 @@ fn line_near_anchor(ctx: &Ctx<'_>, parts: &[Vec<Coord>], anchor: (f32, f32), ove
 /// icon out of sight.
 fn tilt_candidate(mut c: Candidate, at: &(impl Fn(f32, f32) -> Option<(f32, f32)> + Clone + Send + Sync + 'static)) -> Option<Candidate> {
     let feature = c.label.collide.callout_anchor.and_then(|[ax, ay]| at(c.label.x + ax, c.label.y + ay));
+    turn_ground(&mut c.ground, at);
     if let Some(curves) = &mut c.curves {
         let mut preview = curves.preview_in(&mut c.label, at)?;
         preview.swap(&mut c.label);
@@ -11584,6 +11612,7 @@ fn tilt_candidate(mut c: Candidate, at: &(impl Fn(f32, f32) -> Option<(f32, f32)
 /// Alternative glyph positions may fail; their slots stay invalid rather than being renumbered.
 fn turn_candidate(c: &mut Candidate, at: impl Fn(f32, f32) -> Option<(f32, f32)> + Clone + Send + Sync + 'static) {
     let feature = c.label.collide.callout_anchor.and_then(|[ax, ay]| at(c.label.x + ax, c.label.y + ay));
+    turn_ground(&mut c.ground, &at);
     turn_with(&mut c.label, &at);
     if let Some((x, y)) = at(c.label.x, c.label.y) {
         (c.label.x, c.label.y) = (x, y);
@@ -11730,16 +11759,68 @@ fn boxes_extent(boxes: &[[f32; 4]]) -> Option<[f32; 4]> {
 }
 
 /// The callout's line a label would have where it is now, as offsets from its `x`, `y`: from its
-/// feature (`collide.callout_anchor`) to its text's nearest edge, when its class has callouts.
-/// For showing a label being moved by hand.
+/// feature (`collide.callout_anchor`) towards the middle of its text, when its class has callouts.
+/// For showing a label being moved by hand. (Where it is dropped, the line may go to another letter,
+/// clear of the other names, or not be drawn, over the label's own polygon: neither is known here.)
 pub fn callout_to(l: &PlacedLabel) -> Option<[f32; 4]> {
     let [ax, ay] = l.collide.callout_anchor.filter(|_| l.collide.callout_reach > 0.0)?;
-    let line = callout_line(&text_edges(l), [l.x + ax, l.y + ay])?;
+    let edge = callout_line(&text_edges(l), [l.x + ax, l.y + ay])?;
+    let line = label_line::Letters::of(l).line(edge, None, |_| true)?;
     Some([line[0] - l.x, line[1] - l.y, line[2] - l.x, line[3] - l.y])
 }
 
-/// A callout's line, from its feature at `anchor` to the nearest edge of the text's boxes; none
-/// when the text covers the feature.
+/// The most entries of the grid of texts a placement goes through for its lines to keep off them.
+const MOST_LINE_LOOKS: u64 = 2_000_000;
+
+#[cfg(test)]
+thread_local! {
+    /// The looks a placement on this thread has for its lines, in place of [`MOST_LINE_LOOKS`].
+    static LINE_LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(MOST_LINE_LOOKS) };
+}
+
+/// Draws the line of each placed label that has one to its letters (#4825): towards the middle of
+/// its name, or, where that would cross the text of another label or is longer than its callout's
+/// longest, to the nearest of them. One neither will do for, or can't be told to within the `looks`
+/// left, stays as it was placed. A label moved farther than that longest, by repel or by hand, has
+/// no limit: told by how far it is, as a lock doesn't say what moved it. (Each line takes about a
+/// tenth of a millisecond, its letters' outlines most of it; whether the frame was asked to stop
+/// isn't looked at.)
+fn draw_to_letters(out: &mut Placement, mut looks: u64, w: f32, h: f32) {
+    if out.labels.iter().all(|l| l.collide.callout.is_none()) {
+        return;
+    }
+    let mut texts = LabelGrid::new(w, h);
+    let mut owners = Vec::new();
+    for (i, l) in out.labels.iter().enumerate() {
+        for b in text_edges(l).into_iter().filter(|b| b.iter().all(|v| v.is_finite())) {
+            texts.insert(b);
+            owners.push(i);
+        }
+    }
+    let mut found = Vec::new();
+    for (i, l) in out.labels.iter_mut().enumerate() {
+        let Some([x0, y0, x1, y1]) = l.collide.callout.filter(|_| looks > 0) else { continue };
+        // (Within a hundredth of a point, as it is worked out again from where it was drawn.)
+        let near = callout_line(&text_edges(l), [l.x + x0, l.y + y0]);
+        let most = Some(l.collide.callout_reach)
+            .filter(|&most| !l.collide.pinned && near.is_some_and(|n| (n[2] - n[0]).hypot(n[3] - n[1]) <= most + 0.01));
+        let clear = |line: &[f32; 4]| {
+            let mut through = false;
+            let looked = texts.each_hit(&repel::extent(line), &mut found, looks, |k, b| {
+                through |= owners.get(k) != Some(&i) && repel::runs_through(line, b);
+            });
+            // (Past them, the look stopped short and told none.)
+            let whole = looked <= looks;
+            looks = looks.saturating_sub(looked);
+            whole && !through
+        };
+        let line = label_line::Letters::of(l).line([l.x + x0, l.y + y0, l.x + x1, l.y + y1], most, clear);
+        l.collide.callout = line.map(|line| [line[0] - l.x, line[1] - l.y, line[2] - l.x, line[3] - l.y]);
+    }
+}
+
+/// A callout's shortest line, from its feature at `anchor` to the nearest edge of the text's boxes;
+/// none when the text covers the feature.
 fn callout_line(text: &[[f32; 4]], anchor: [f32; 2]) -> Option<[f32; 4]> {
     let (length, to) = nearest_box_point(text, anchor, [0.0, 0.0])?;
     (length >= 1.0).then_some([anchor[0], anchor[1], to[0], to[1]])
@@ -11958,6 +12039,7 @@ fn place_labels_with_previews(
             remove_duplicates,
             marks_point,
             repel,
+            ground,
             ..
         } in std::iter::once(head).chain(fallbacks)
         {
@@ -12154,6 +12236,10 @@ fn place_labels_with_previews(
             {
                 l.collide.callout = Some(relative(&l, line));
             }
+            // A name mostly over its own polygon needs no line back to it (#4825).
+            if l.collide.callout.is_some() && ground.is_some_and(|g| g.holds_half(&text_edges(&l))) {
+                l.collide.callout = None;
+            }
             // Checked where it ends up, after a callout moved it: a duplicate takes no room and isn't
             // shown as unplaced, even when it was also short of room, as being a duplicate comes first.
             if duplicate(&l) {
@@ -12216,6 +12302,10 @@ fn place_labels_with_previews(
     }
     out.unplaced = unplaced;
     repelled.apply(&mut out, &obstacles, w, h, show_unplaced);
+    let looks = MOST_LINE_LOOKS;
+    #[cfg(test)]
+    let looks = looks.min(LINE_LOOKS.get());
+    draw_to_letters(&mut out, looks, w, h);
     out
 }
 
@@ -12274,6 +12364,8 @@ struct RepelStart {
     /// Which way its own place lies from its feature, for it to break into lines there; none where
     /// its class breaks no names.
     way: Option<LabelPlacement>,
+    /// Its polygon on the screen, as [`Candidate::ground`] has it.
+    ground: Option<std::sync::Arc<label_line::Ground>>,
 }
 
 impl RepelStart {
@@ -12381,6 +12473,7 @@ impl Repelled {
                 own,
                 anchor: c.line.as_ref().and_then(|line| line.anchors.first()).copied().flatten(),
                 way: c.way.filter(|_| repel.breaks > 1),
+                ground: c.ground.clone(),
             });
         }
         out
@@ -12432,6 +12525,8 @@ impl Repelled {
                 short: repel_short(s.repel, s.label.collide.callout_reach),
                 repel: s.repel,
                 shapes: s.shapes(),
+                dot: s.label.collide.callout_dot,
+                ground: s.ground.clone(),
             })
             .collect();
         // What they keep off: the labels placed but theirs, as they collide, the obstacles and the
@@ -12452,6 +12547,12 @@ impl Repelled {
         let mut points = LabelGrid::new(w, h);
         for &([x, y], r) in &self.points {
             points.insert([x - r, y - r, x + r, y + r]);
+        }
+        // And the dots the lines of the labels already placed start at (#4825).
+        for l in out.labels.iter().enumerate().filter_map(|(i, l)| (!moving.contains(&i) && l.collide.callout_dot).then_some(l)) {
+            if let Some([x, y, ..]) = l.collide.callout {
+                points.insert(label_line::dot_box([l.x + x, l.y + y], 0.0));
+            }
         }
         // (Room to gather each look's boxes in, kept from one look to the next.)
         let found = std::cell::RefCell::new(Vec::new());
@@ -12499,6 +12600,11 @@ impl Repelled {
             .collect();
         // (Their texts there as lines keep off them, without their class's clearance.)
         let home_text: Vec<Option<[f32; 4]>> = part.iter().map(|s| label_extent(placed(s)?)).collect();
+        // (And the dots of those a callout moved there.)
+        let dotted = |l: &PlacedLabel| {
+            l.collide.callout.filter(|_| l.collide.callout_dot).map(|[x, y, ..]| label_line::dot_box([l.x + x, l.y + y], 0.0))
+        };
+        let home_dot: Vec<Option<[f32; 4]>> = part.iter().map(|s| dotted(placed(s)?)).collect();
         let mut back = vec![false; part.len()];
         loop {
             let mut changed = false;
@@ -12509,16 +12615,20 @@ impl Repelled {
                 }
             }
             for (k, by) in moved.iter_mut().enumerate() {
-                let Some((b, line)) =
-                    by.filter(|_| !back[k]).zip(movers.get(k)).map(|(to, m)| (repel::moved(&m.text, to.by), m.line(to.by)))
-                else {
-                    continue;
-                };
-                // (Nor is its line drawn through one put back.)
-                let covers = |h: &[f32; 4]| b[0] < h[2] && h[0] < b[2] && b[1] < h[3] && h[1] < b[3];
-                let through = |t: &[f32; 4]| line.is_some_and(|l| repel::runs_through(&l, t));
-                let mut homes = back.iter().zip(home.iter().zip(&home_text)).filter(|(back, _)| **back);
-                if homes.any(|(_, (h, t))| h.as_ref().is_some_and(covers) || t.as_ref().is_some_and(through)) {
+                let Some((spot, m)) = by.as_mut().filter(|_| !back[k]).zip(movers.get(k)) else { continue };
+                let b = repel::moved(&m.text, spot.by);
+                // (Nor is its line drawn through one put back, nor the dot either's starts at under the
+                // other. The rooms they keep aren't asked for here: it would show fewer names.)
+                let dot = spot.routes.filter(|_| m.dot).map(|_| label_line::dot_box(m.feature, 0.0));
+                let covers = |h: &[f32; 4]| repel::overlaps(&b, h) || dot.is_some_and(|d| repel::overlaps(&d, h));
+                let on = |d: &[f32; 4]| repel::overlaps(&b, d);
+                let homes = || back.iter().zip(home.iter().zip(&home_text).zip(&home_dot)).filter(|(back, _)| **back);
+                let clear =
+                    |l: repel::Line| (!homes().any(|(_, ((_, t), _))| t.as_ref().is_some_and(|t| repel::runs_through(&l, t)))).then_some(l);
+                let had = spot.routes.is_some();
+                spot.routes = spot.routes.map(|l| l.map(clear)).and_then(|[a, b]| a.or(b).zip(b.or(a))).map(|(a, b)| [a, b]);
+                let through = had && spot.routes.is_none();
+                if through || homes().any(|(_, ((h, _), d))| h.as_ref().is_some_and(covers) || d.as_ref().is_some_and(on)) {
                     *by = None;
                     changed = true;
                 }
@@ -12601,7 +12711,7 @@ impl Repelled {
             }
             let mut l = s.label.clone();
             l.collide.callout = None;
-            let Some(repel::Spot { by: [dx, dy], lines }) = by else {
+            let Some(repel::Spot { by: [dx, dy], lines, routes }) = by else {
                 if show_unplaced && !l.text.is_empty() && out.unplaced.len() < 2000 {
                     out.unplaced.push(PlacedLabel { color: UNPLACED, halo: Some(halo_for(UNPLACED)), icon: None, ..l });
                     out.unplaced_layers.push(s.key.0);
@@ -12615,11 +12725,9 @@ impl Repelled {
             l.y += dy;
             // A line only for one moved off its own place, as a lock draws it again.
             let callout = (dx != 0.0 || dy != 0.0).then_some([dx, dy]);
-            if let Some(line) = callout_line(&text_edges(&l), s.feature)
-                .filter(|&line| callout.is_some() && repel_leads(line, s.repel, s.label.collide.callout_reach))
-            {
-                l.collide.callout = Some([line[0] - l.x, line[1] - l.y, line[2] - l.x, line[3] - l.y]);
-            }
+            // (As repel found it clear, where there are no looks left to take it to the letters. The
+            // one to the nearest edge where both are, as a lock draws it.)
+            l.collide.callout = routes.map(|[_, line]| [line[0] - l.x, line[1] - l.y, line[2] - l.x, line[3] - l.y]);
             l.collide.callout_anchor = Some([s.feature[0] - l.x, s.feature[1] - l.y]);
             if let Some(anchor) = s.anchor {
                 out.line_anchors.push((s.key, anchor));
@@ -14561,7 +14669,7 @@ mod tests {
     }
 
     /// While a label is dragged, its callout's line is worked out where it is: from its feature,
-    /// which stays put, to its text's nearest edge; none when its class has no callouts, or its
+    /// which stays put, towards the middle of its text; none when its class has no callouts, or its
     /// text covers its feature. Its extent is what picks it.
     #[test]
     fn a_dragged_label_s_callout_follows_it() {
@@ -14575,8 +14683,9 @@ mod tests {
         assert!(e[0] < 150.0 && 150.0 < e[2] && e[1] < 50.0 && 50.0 < e[3], "{e:?}");
         let [x0, y0, x1, y1] = callout_to(&l).expect("a line");
         assert_eq!((x0, y0), (-60.0, 30.0), "from the feature");
-        // To the text's bottom-left corner: the feature is below and to the left of it.
-        assert!(((l.x + x1) - e[0]).abs() < 1e-3 && ((l.y + y1) - e[3]).abs() < 1e-3);
+        // Towards the middle of the text, as far as its letters: the feature is below and to the left.
+        assert!((x0 * y1 - x1 * y0).abs() / x0.hypot(y0) < 0.5, "aimed at the middle: {x1}, {y1}");
+        assert!((e[0]..150.0).contains(&(l.x + x1)) && (50.0..e[3] + 0.5).contains(&(l.y + y1)), "{x1}, {y1} by {e:?}");
         let none = PlacedLabel { collide: Collide { callout_reach: 0.0, ..l.collide }, ..l.clone() };
         assert!(callout_to(&none).is_none(), "no callouts");
         let over = PlacedLabel { collide: Collide { callout_anchor: Some([0.0, 0.0]), ..l.collide }, ..l.clone() };
@@ -14648,7 +14757,8 @@ mod tests {
         // Its anchor names the feature from where it was moved to, as a drag's preview reads it.
         let [ax, ay] = second.collide.callout_anchor.expect("an anchor");
         assert!(((second.x + ax) - 100.0).abs() < 1e-3 && ((second.y + ay) - 60.0).abs() < 1e-3, "anchor follows the move");
-        assert_eq!(callout_to(second), second.collide.callout, "the preview's line is the placed one");
+        let preview = callout_to(second).expect("a drag shows its line");
+        assert_eq!((preview[0], preview[1]), (x0, y0), "from its feature too");
         let len = (x1 - x0).hypot(y1 - y0);
         assert!((1.0..=40.0).contains(&len), "{len} points");
         let (a, b) = (label_boxes(first).0, label_boxes(second).0);
@@ -14689,7 +14799,7 @@ mod tests {
         let line =
             |l: PlacedLabel| place_labels(vec![(l, 1e15, (u32::MAX, 1, 0, 0))], Vec::new(), 300.0, 120.0, false).labels[0].collide.callout;
         assert_eq!(line(clear), line(plain), "a moved label's line ends at the text");
-        // Crowded off its spot: moved, its line from its feature to its text's nearest edge.
+        // Crowded off its spot: moved, its line from its feature to its text, not its clearance.
         let at = |text: &str, collide: Collide| PlacedLabel {
             y: 50.0,
             collide: Collide { callout_anchor: Some([0.0, 10.0]), ..collide },
@@ -14703,9 +14813,8 @@ mod tests {
         let second = p.labels.iter().find(|l| l.text == "Second").expect("moved, not left out");
         let [x0, y0, x1, y1] = second.collide.callout.expect("a callout's line");
         let e = label_extent(second).unwrap();
-        let (fx, fy) = (second.x + x0, second.y + y0);
-        let to = [fx.clamp(e[0], e[2]), fy.clamp(e[1], e[3])];
-        assert!(((second.x + x1) - to[0]).abs() < 1e-3 && ((second.y + y1) - to[1]).abs() < 1e-3, "to the text's edge");
+        let (x, y) = (second.x + x1, second.y + y1);
+        assert!(e[0] - 0.5 < x && x < e[2] + 0.5 && e[1] - 0.5 < y && y < e[3] + 0.5, "to the text: {x}, {y} by {e:?}");
         assert!((x1 - x0).hypot(y1 - y0) <= 40.0, "within its reach, counted to the text");
     }
 
@@ -15007,6 +15116,7 @@ mod tests {
             remove_duplicates: None,
             marks_point: false,
             repel: None,
+            ground: None,
         };
         let at = |p: &Placement| p.labels.iter().map(|l| (l.text.clone(), l.x, l.y)).collect::<Vec<_>>();
         // None: left out, as before.
@@ -15059,6 +15169,7 @@ mod tests {
             remove_duplicates: None,
             marks_point: false,
             repel: None,
+            ground: None,
             alternatives: vec![other.clone()],
         };
         let blocker = label("Blocker", 100.0, None, 0.0);
@@ -15107,6 +15218,7 @@ mod tests {
             remove_duplicates: None,
             marks_point: false,
             repel: None,
+            ground: None,
             alternatives: vec![alternative.clone()],
         };
         let projected = tilt_candidate(c, &|x, y| (y > 50.0).then_some((2.0 * x + 10.0, 2.0 * y))).unwrap();
@@ -15142,6 +15254,7 @@ mod tests {
             remove_duplicates: None,
             marks_point: false,
             repel: None,
+            ground: None,
         };
         let c = tilt_candidate(offer((10.0, 50.0), vec![(10.0, 60.0), (10.0, 150.0), (20.0, 160.0)]), &at).unwrap();
         assert_eq!((c.label.x, c.label.y), (1010.0, 150.0));
@@ -15206,6 +15319,7 @@ mod tests {
                         remove_duplicates: None,
                         marks_point: false,
                         repel: None,
+                        ground: None,
                     }
                 })
                 .collect()
@@ -15335,6 +15449,10 @@ mod tests {
         let (kept, panned) = frame(&mut m, &view_at(5.05));
         assert_eq!(kept, 1, "a panned view projects the line alone");
         assert_eq!(panned, frame(&mut build().0, &view_at(5.05)).1, "placed as a frame of its own places them");
+        // Nor is one projected for how much of its name is over it (#4825).
+        m.layer_mut(id).unwrap().labels.default.repel = Some(rustgis_map::LabelRepel::default());
+        assert_eq!(frame(&mut m, &view_at(5.0)).0, 1, "a class that repels keeps its label points");
+        m.layer_mut(id).unwrap().labels.default.repel = None;
         // A class that may read the polygon's shape (other places inside it) projects it, as before.
         m.layer_mut(id).unwrap().labels.default.other_positions = true;
         assert_eq!(frame(&mut m, &view_at(5.0)).0, 7);
@@ -16187,10 +16305,13 @@ mod tests {
     }
 
     /// Crowds of points scattered by a fixed rule: no line is drawn through the name of another,
-    /// moved or not, nor any name over another, and the same crowd always gives the same labels.
+    /// moved or not, nor any name over another, and the same crowd always gives the same labels. So
+    /// too with no looks left to take the lines to the letters.
     #[test]
     fn repel_draws_no_line_through_a_name() {
-        for (n, spread) in [(40u64, 260.0f32), (90, 420.0), (150, 600.0)] {
+        let crowds = [(40u64, 260.0f32), (90, 420.0), (150, 600.0)];
+        for ((n, spread), looks) in crowds.into_iter().flat_map(|c| [(c, MOST_LINE_LOOKS), (c, 0)]) {
+            LINE_LOOKS.set(looks);
             let mut x = n;
             let mut next = || {
                 x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
@@ -16222,7 +16343,7 @@ mod tests {
                     let a = &boxes[i];
                     assert!(!(a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]), "{n}: {i} over {j}");
                     let line = l.collide.callout.map(|[x0, y0, x1, y1]| [l.x + x0, l.y + y0, l.x + x1, l.y + y1]);
-                    assert!(!line.is_some_and(|line| repel::runs_through(&line, b)), "{n}: {i}'s line through {j}");
+                    assert!(!line.is_some_and(|line| repel::runs_through(&line, b)), "{n}, {looks} looks: {i}'s line through {j}");
                 }
                 lines += usize::from(l.collide.callout.is_some());
             }
@@ -16230,6 +16351,7 @@ mod tests {
             let places = |l: &[PlacedLabel]| l.iter().map(|l| (l.x.to_bits(), l.y.to_bits(), l.collide.callout)).collect::<Vec<_>>();
             assert_eq!(places(&labels), places(&place()), "{n}: the same every time");
         }
+        LINE_LOOKS.set(MOST_LINE_LOOKS);
     }
 
     /// Names that may break into lines (#4528): the fourteen towns all show at every text size, few

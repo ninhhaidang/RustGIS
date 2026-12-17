@@ -33,6 +33,10 @@ pub(crate) struct Mover {
     /// The forms it may take (#4528), as built first and then broken into more lines each: none
     /// for a text that isn't broken. Its `text` and `edges` are those of the one it has.
     pub(crate) shapes: Vec<Shape>,
+    /// Its line starts at a dot, which the others keep off: its feature is a polygon (#4825).
+    pub(crate) dot: bool,
+    /// Its polygon on the screen: no line is drawn from a name mostly over it.
+    pub(crate) ground: Option<std::sync::Arc<crate::label_line::Ground>>,
 }
 
 /// A label's text in one of its forms, at the place that form takes where the label starts.
@@ -47,10 +51,13 @@ pub(crate) struct Shape {
 
 /// Where a label ends: its offset from where it starts in the form it ends in, and that form's
 /// lines (0 as built).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Spot {
     pub(crate) by: [f32; 2],
     pub(crate) lines: u8,
+    /// The ways its line may go there, where one is drawn ([`Mover::lines`]): the first is clear of
+    /// the texts, as is the second, the same one where only one is.
+    pub(crate) routes: Option<[Line; 2]>,
 }
 
 impl Shape {
@@ -86,13 +93,45 @@ impl Mover {
         }
     }
 
-    /// Its line once moved by `by`, from its feature to its text's nearest edge, where one is
-    /// drawn: not for a label where it starts, nor one no longer than [`short`](Self::short).
-    pub(crate) fn line(&self, by: [f32; 2]) -> Option<Line> {
+    /// Its line once moved by `by`, where one is drawn, from its feature towards the middle of its
+    /// text and, for where that crosses another's, to its text's nearest edge: not for a label where
+    /// it starts, nor one no farther than [`short`](Self::short) or mostly over its own polygon.
+    pub(crate) fn lines(&self, by: [f32; 2]) -> Option<[Line; 2]> {
+        let edges = moved(&self.edges, by);
+        let near = self.near_line(by)?;
+        let needed = !self.ground.as_ref().is_some_and(|g| g.holds_half(&[edges]));
+        needed.then(|| [crate::label_line::to_box(&edges, self.feature), near])
+    }
+
+    /// The first of its [`lines`](Self::lines) for a step, how much of it is over its polygon taken
+    /// from `seen` (where that was last worked out, and whether it was half) until it has moved a
+    /// point from there, or once the `looks` left for it are spent.
+    fn step_line(&self, by: [f32; 2], seen: &mut Option<([f32; 2], bool)>, looks: &mut u64) -> Option<Line> {
+        self.near_line(by)?;
+        let edges = moved(&self.edges, by);
+        if let Some(g) = &self.ground
+            && *looks > 0
+            && !seen.is_some_and(|(at, _)| (at[0] - by[0]).hypot(at[1] - by[1]) <= 1.0)
+        {
+            *looks = looks.saturating_sub(g.looks(&edges));
+            *seen = Some((by, g.holds_half(&[edges])));
+        }
+        let over = seen.is_some_and(|(_, over)| over);
+        (!over).then(|| crate::label_line::to_box(&edges, self.feature))
+    }
+
+    /// The second of its [`lines`](Self::lines), over its own polygon or not.
+    fn near_line(&self, by: [f32; 2]) -> Option<Line> {
         if by == [0.0; 2] {
             return None;
         }
         crate::callout_line(&[moved(&self.edges, by)], self.feature).filter(|l| (l[2] - l[0]).hypot(l[3] - l[1]) > self.short)
+    }
+
+    /// The box this one keeps off round the dot another's line starts at, short of the room it
+    /// keeps off points by `less`.
+    fn off_dot(&self, dot: [f32; 2], less: f32) -> [f32; 4] {
+        crate::label_line::dot_box(dot, (self.repel.point_padding - less).max(0.0))
     }
 }
 
@@ -127,6 +166,9 @@ const STALL: u32 = 400;
 /// is checked against): past them, the steps stop where they are, the step under way left
 /// unapplied (labels piled on one spot, each pair met every step, would take long to part).
 const MOST_PAIRS: u64 = 2_000_000;
+/// The most places of the labels' own polygons the steps go through to see which names are over them:
+/// past it, each is taken to be as it was last found.
+const MOST_OUTLINE: u64 = 10_000_000;
 /// How many steps go between looks at whether the frame was asked to stop.
 const STOP_EVERY: u32 = 32;
 /// What a label may still overlap at the end and be kept (points): the room the steps leave
@@ -269,7 +311,7 @@ pub(crate) fn moved(b: &[f32; 4], [dx, dy]: [f32; 2]) -> [f32; 4] {
     [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy]
 }
 
-fn overlaps(a: &[f32; 4], b: &[f32; 4]) -> bool {
+pub(crate) fn overlaps(a: &[f32; 4], b: &[f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
@@ -300,7 +342,7 @@ fn push(a: &[f32; 4], b: &[f32; 4], direction: RepelDirection, after: bool) -> [
 }
 
 /// Whether a line passes through a box (one that only touches its edge doesn't).
-fn crosses(line: &Line, b: &[f32; 4]) -> bool {
+pub(crate) fn crosses(line: &Line, b: &[f32; 4]) -> bool {
     let d = [line[2] - line[0], line[3] - line[1]];
     let (mut from, mut to) = (0.0f32, 1.0f32);
     for k in 0..2 {
@@ -364,7 +406,7 @@ fn push_off_line(b: &[f32; 4], line: &Line, direction: RepelDirection, after: bo
 }
 
 /// The box a line's ends are corners of.
-fn extent(l: &Line) -> [f32; 4] {
+pub(crate) fn extent(l: &Line) -> [f32; 4] {
     [l[0].min(l[2]), l[1].min(l[3]), l[0].max(l[2]), l[1].max(l[3])]
 }
 
@@ -523,7 +565,7 @@ impl Breaks {
                 for by in [at[i], [0.0; 2]].into_iter().chain(s.around(m.feature, m.repel.direction)) {
                     let Some(c) = cost(s, by, best.0) else { return Vec::new() };
                     if c < best.0 {
-                        best = (c, Some((Spot { by, lines: s.lines }, room(s, by))));
+                        best = (c, Some((Spot { by, lines: s.lines, routes: None }, room(s, by))));
                     }
                 }
             }
@@ -559,8 +601,9 @@ pub(crate) enum Ended {
 /// Moves `movers` apart in a `w` × `h` view, keeping off what `fixed` says. Where each one ends and
 /// in which of its forms, in their order, or none for one left out: crowded by more than its
 /// `max_overlaps` others where it started, or still overlapping another (one before it in the
-/// list wins), something fixed or its own point, or with its line through the text of another (one
-/// of `texts`, or one before it) or that one's through its own, once the steps are done; none at
+/// list wins), something fixed or its own point, over the dot of another's line or under that one
+/// with its own, or with its line through the text of another (one of `texts`, or one before it) or
+/// that one's through its own, once the steps are done; none at
 /// all in a frame asked to stop or where a look before or after the steps couldn't finish. With
 /// it, how the steps ended.
 pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f32, h: f32) -> (Vec<Option<Spot>>, Ended) {
@@ -600,7 +643,12 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
     let mut rooms: Vec<[f32; 4]> = movers.iter().zip(&padded).map(|(m, b)| room(m, b)).collect();
     let mut reach = rooms.clone();
     let mut lines: Vec<Option<Line>> = vec![None; n];
-    let (mut path, mut met) = (Vec::new(), vec![usize::MAX; n]);
+    // Where each was last looked for over its own polygon, and whether it was: looked for again
+    // once it has moved a point from there.
+    let mut over_own: Vec<Option<([f32; 2], bool)>> = vec![None; n];
+    let mut outline_left = MOST_OUTLINE;
+    let most_padding = movers.iter().map(|m| m.repel.point_padding).fold(0.0, f32::max);
+    let (mut path, mut met, mut near) = (Vec::new(), vec![usize::MAX; n], Vec::new());
     let mut swaps = Swaps { left: SWAPS_EACH * n, cells: Cells::new(w, h) };
     let mut breaks = Breaks { made: vec![0; n], left: MOST_FORM_PAIRS, view: [w, h], near: Vec::new(), hits: Vec::new() };
     let mut swapped = false;
@@ -622,7 +670,7 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
         for &i in &active {
             boxes[i] = moved(&padded[i], at[i]);
             reach[i] = moved(&rooms[i], at[i]);
-            lines[i] = movers[i].line(at[i]);
+            lines[i] = movers[i].step_line(at[i], &mut over_own[i], &mut outline_left);
             forces[i] = [0.0; 2];
             over[i] = false;
         }
@@ -691,6 +739,19 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
                 over[i] = true;
             }
         }
+        // The dot each line of a polygon's label starts at, kept off as a point is (#4825).
+        for &i in active.iter().filter(|&&i| movers[i].dot && lines[i].is_some()) {
+            let dot = movers[i].feature;
+            pairs_left = pairs_left.saturating_sub(cells.near(&crate::label_line::dot_box(dot, most_padding), &mut near));
+            for &j in near.iter().filter(|&&j| j != i) {
+                let off = movers[j].off_dot(dot, 0.0);
+                if overlaps(&boxes[j], &off) {
+                    let p = push(&boxes[j], &off, movers[j].repel.direction, true);
+                    forces[j] = [forces[j][0] + p[0], forces[j][1] + p[1]];
+                    over[j] = true;
+                }
+            }
+        }
         let mut crowded = 0usize;
         for &i in &active {
             if pairs_left == 0 {
@@ -750,6 +811,7 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
                 movers[i].take(spot.lines);
                 (at[i], lined[i]) = (spot.by, spot.lines);
                 padded[i] = grown(&movers[i].text, movers[i].repel.box_padding / 2.0);
+                over_own[i] = None;
                 rooms[i] = room(&movers[i], &padded[i]);
                 swapped = true;
             }
@@ -799,8 +861,10 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
     // nothing fixed and not its own point (the room round the boxes a little short, as the steps
     // leave it). (Its looks have a bound of their own, as many as the steps': one past it keeps
     // none moved, as a check not finished can't say one is clear.)
-    let mut kept: Vec<[f32; 4]> = Vec::new();
-    let (mut kept_texts, mut kept_lines): (Vec<[f32; 4]>, Vec<Line>) = (Vec::new(), Vec::new());
+    let mut kept: Vec<(usize, [f32; 4])> = Vec::new();
+    // (A line is the first of its label's that is clear of the texts kept.)
+    let (mut kept_texts, mut kept_lines): (Vec<[f32; 4]>, Vec<(usize, [Line; 2])>) = (Vec::new(), Vec::new());
+    let mut kept_dots: Vec<[f32; 2]> = Vec::new();
     let mut looks_left = MOST_PAIRS;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -820,30 +884,50 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
         let text = moved(&m.text, at[i]);
         let own = m.own.is_some_and(|own| overlaps(&grown(&text, -TOLERANCE), &own));
         let out_of_view = !overlaps(&text, &[0.0, 0.0, w, h]);
-        if out_of_view || !hits.is_empty() || own || kept.iter().any(|k| overlaps(&b, k)) {
+        if out_of_view || !hits.is_empty() || own || kept.iter().any(|(_, k)| overlaps(&b, k)) {
             out.push(None);
             continue;
         }
         let edges = moved(&m.edges, at[i]);
-        let line = m.line(at[i]);
-        let mut through = kept_lines.iter().any(|l| runs_through(l, &edges));
-        if let Some(line) = &line {
-            hits.clear();
-            let looked = texts(&extent(line), looks_left, &mut hits);
-            if looked > looks_left {
-                return (vec![None; n], Ended::Bound(dropped.iter().map(|d| !d).collect()));
+        let mut lines = m.lines(at[i]);
+        let dot = lines.filter(|_| m.dot).map(|_| m.feature);
+        let mut through = kept_lines.iter().any(|(_, l)| l.iter().all(|l| runs_through(l, &edges)))
+            || kept_dots.iter().any(|&d| overlaps(&b, &m.off_dot(d, TOLERANCE)))
+            || dot.is_some_and(|d| kept.iter().any(|(k, b)| overlaps(b, &movers[*k].off_dot(d, TOLERANCE))));
+        if let Some(both) = &mut lines {
+            let mut clear = [true; 2];
+            for (line, clear) in both.iter().zip(&mut clear) {
+                hits.clear();
+                let looked = texts(&extent(line), looks_left, &mut hits);
+                if looked > looks_left {
+                    return (vec![None; n], Ended::Bound(dropped.iter().map(|d| !d).collect()));
+                }
+                looks_left -= looked;
+                *clear = !hits.iter().chain(&kept_texts).any(|t| runs_through(line, t));
             }
-            looks_left -= looked;
-            through |= hits.iter().any(|o| runs_through(line, o)) || kept_texts.iter().any(|t| runs_through(line, t));
+            through |= clear == [false; 2];
+            // (One that isn't clear is not a way out for a later text either.)
+            *both = [both[usize::from(!clear[0])], both[usize::from(clear[1])]];
         }
         if through {
             out.push(None);
             continue;
         }
-        kept.push(b);
+        // Those already kept whose line passes through this text take their other one.
+        for (_, l) in &mut kept_lines {
+            let clear = l.map(|l| !runs_through(&l, &edges));
+            *l = [l[usize::from(!clear[0])], l[usize::from(clear[1])]];
+        }
+        kept.push((i, b));
         kept_texts.push(edges);
-        kept_lines.extend(line);
-        out.push(Some(Spot { by: at[i], lines: lined[i] }));
+        kept_lines.extend(lines.map(|l| (i, l)));
+        kept_dots.extend(dot);
+        out.push(Some(Spot { by: at[i], lines: lined[i], routes: None }));
+    }
+    for (i, l) in kept_lines {
+        if let Some(Some(spot)) = out.get_mut(i) {
+            spot.routes = Some(l);
+        }
     }
     // (The steps stop as soon as their bound is spent, the step under way left unapplied.)
     let ended = if pairs_left == 0 {
@@ -863,7 +947,43 @@ mod tests {
     fn mover(text: [f32; 4]) -> Mover {
         // (Its feature in its middle: no line back to it until it ends some way off.)
         let feature = [(text[0] + text[2]) / 2.0, (text[1] + text[3]) / 2.0];
-        Mover { text, weight: 5, own: None, edges: text, feature, short: 4.0, repel: LabelRepel::default(), shapes: Vec::new() }
+        Mover {
+            text,
+            weight: 5,
+            own: None,
+            edges: text,
+            feature,
+            short: 4.0,
+            repel: LabelRepel::default(),
+            shapes: Vec::new(),
+            dot: false,
+            ground: None,
+        }
+    }
+
+    impl Mover {
+        /// The line it is moved by, if one is drawn.
+        fn line(&self, by: [f32; 2]) -> Option<Line> {
+            self.lines(by).map(|l| l[0])
+        }
+    }
+
+    /// A text keeps off the dot of a polygon's label by its own class's room, whichever of the two
+    /// comes first.
+    #[test]
+    fn a_text_by_a_dot_is_kept_by_its_own_room_in_either_order() {
+        let direction = RepelDirection::Y;
+        let repel = |point_padding| LabelRepel { point_padding, direction, max_overlaps: None, ..LabelRepel::default() };
+        let text = Mover { weight: 255, repel: repel(0.0), ..mover([107.0, 95.0, 117.0, 105.0]) };
+        let polygon = Mover { weight: 0, dot: true, repel: repel(20.0), ..mover([70.0, 94.0, 130.0, 106.0]) };
+        for movers in [[text.clone(), polygon.clone()], [polygon, text]] {
+            let (spots, _) = super::repel(&movers, &none, &|_, _, _| 0, 400.0, 300.0);
+            for (m, spot) in movers.iter().zip(&spots) {
+                let spot = spot.unwrap_or_else(|| panic!("left out, dot {}: {spots:?}", m.dot));
+                assert!(!m.dot || m.line(spot.by).is_some(), "moved off, with a line from its dot: {spot:?}");
+                assert!(m.dot || spot.by[0].hypot(spot.by[1]) < 4.0, "by the dot still: {spot:?}");
+            }
+        }
     }
 
     /// A name of 120 × 12 points above its feature at (200, 120), or on two lines of 60.
@@ -880,7 +1000,7 @@ mod tests {
     fn a_name_breaks_only_where_that_is_better() {
         let go = |m: &Mover, fixed: &Fixed<'_>| super::repel(std::slice::from_ref(m), fixed, &|_, _, _| 0, 400.0, 300.0).0[0];
         let m = long(LabelRepel::default());
-        assert_eq!(go(&m, &none), Some(Spot { by: [0.0, 0.0], lines: 0 }), "room for one line");
+        assert_eq!(go(&m, &none), Some(Spot { by: [0.0, 0.0], lines: 0, routes: None }), "room for one line");
         // Two posts leave room above the feature for the narrow form only.
         let posts = |gap: f32| {
             move |_: usize, b: &[f32; 4], pad: f32, _: u64, out: &mut Vec<[f32; 4]>| {
@@ -893,7 +1013,7 @@ mod tests {
                 2
             }
         };
-        assert_eq!(go(&m, &posts(40.0)), Some(Spot { by: [0.0, 0.0], lines: 2 }));
+        assert_eq!(go(&m, &posts(40.0)), Some(Spot { by: [0.0, 0.0], lines: 2, routes: None }));
         let whole = Mover { shapes: Vec::new(), ..m.clone() };
         assert_eq!(go(&whole, &posts(40.0)), None, "no room on one line");
         // Something right above the feature: the two lines go beside it, or below along y.
@@ -904,7 +1024,7 @@ mod tests {
         for direction in [RepelDirection::Both, RepelDirection::X, RepelDirection::Y] {
             let m = long(LabelRepel { direction, ..LabelRepel::default() });
             let spot = go(&m, &above);
-            let Some(Spot { by: [x, y], lines: 2 }) = spot else {
+            let Some(Spot { by: [x, y], lines: 2, .. }) = spot else {
                 assert_eq!((direction, spot), (RepelDirection::X, None), "no room along x alone");
                 continue;
             };
@@ -925,7 +1045,7 @@ mod tests {
             let repel = LabelRepel { direction, ..LabelRepel::default() };
             let m = Mover { shapes: shapes.clone(), feature: [200.0, 150.0], repel, ..mover(shapes[0].text) };
             let go = |fixed: &Fixed<'_>| super::repel(std::slice::from_ref(&m), fixed, &|_, _, _| 0, 400.0, 300.0).0[0];
-            assert_eq!(go(&none), Some(Spot { by: [0.0; 2], lines: 0 }), "{direction:?}");
+            assert_eq!(go(&none), Some(Spot { by: [0.0; 2], lines: 0, routes: None }), "{direction:?}");
             // Two posts 120 points apart: one line doesn't fit between them with the room it keeps.
             let spot = go(&|_, b, pad, _, out| {
                 out.extend(
@@ -974,7 +1094,7 @@ mod tests {
         let out = go(MOST_FORM_PAIRS);
         assert_eq!(out.len(), 1, "one that breaks leaves the other its place: {out:?}");
         let end = |i: usize| {
-            let spot = out.iter().find(|o| o.0 == i).map_or(Spot { by: [0.0; 2], lines: 0 }, |o| o.1);
+            let spot = out.iter().find(|o| o.0 == i).map_or(Spot::default(), |o| o.1);
             moved(&grown(&m.shapes.iter().find(|s| s.lines == spot.lines).unwrap().text, 1.0), spot.by)
         };
         assert!(!overlaps(&end(0), &end(1)), "{out:?}");

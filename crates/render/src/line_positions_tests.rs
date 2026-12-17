@@ -16,6 +16,7 @@ fn curved(line: &[(f32, f32)]) -> Candidate {
         remove_duplicates: None,
         marks_point: false,
         repel: None,
+        ground: None,
         key: (1, 0, 0, 0),
         alternatives: Vec::new(),
         way: None,

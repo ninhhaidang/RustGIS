@@ -970,12 +970,16 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   "removeDuplicates": 300}`; a number past 1 or 2000 is brought to it, with a notice; `false` or
   `null` turns it off).
 - **Callouts** (Labeling pane › Position): a label crowded off its spot moves to the nearest free
-  spot nearby, and a line is drawn from its feature to the text, as QGIS's callouts. **at most**
-  sets how long the line may be (5 to 500 points, 40 to start with): a label with no free spot
-  that close is left out, or drawn over the others with Show all labels. The line takes the
-  label's colour, over its halo. Labels along lines and labels with an icon aren't moved
-  (`labels.placement={"layer": "Cities", "callout": 60}`; `true` keeps the length, `false` turns
-  them off).
+  spot nearby, and a line is drawn from its feature to the text, as QGIS's callouts. The line aims
+  at the middle of the name and stops half a millimetre from its letters. Where it would cross
+  another label or be longer than **at most** allows, it goes to the nearest letter instead, and
+  where that won't do either, to the edge of the room round the name. A polygon's line starts at a
+  small dot on its label point, inside the polygon. A name with at least half of itself over its own
+  polygon gets no line. **at most** sets how long the line may be (5 to 500 points, 40 to start
+  with): a label with no free spot that close is left out, or drawn over the others with Show all
+  labels. The line takes the label's colour, over its halo. Labels along lines and labels with an
+  icon aren't moved (`labels.placement={"layer": "Cities", "callout": 60}`; `true` keeps the length,
+  `false` turns them off).
 - **Repel** (Labeling pane › Position › **Move crowded labels apart**): a point's or a polygon's
   labels that crowd are moved apart together, as
   R's ggrepel does in a plot, not one at a time. The labels are placed as usual first, callouts
@@ -987,15 +991,17 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   repel and labels moved by hand push but stay where they are. To keep the labels off the points of
   a layer without labels, make it an obstacle (`obstacleWeight`). The result is used only where it
   shows more of those labels than the usual placement did, and no label that placement showed is
-  lost. A line, in the label's colour, joins a label moved off its own place to its feature. That
-  line takes room as the label does: where it would pass through another label's text, the two are
-  pushed apart (only the line's own label where the other stays), or its label goes back where the
-  usual placement had it, or is left out (a text that already covers the line's own feature doesn't
-  count). Two labels whose lines cross swap sides where that brings them nearer their features; in a
-  dense crowd some lines may still cross each other. The lines of callouts stay where they are, and
-  a label moved apart may end over one. All these lines are drawn under all the labels' texts. The
-  steps are counted, not timed, and nothing is random, so the same map and view give the same
-  labels; locked labels stay where repel put them
+  lost. A line, in the label's colour, joins a label moved off its own place to its feature, drawn
+  as a callout's is. The dot it starts at on a polygon is kept clear of the other labels, as a point
+  is. That line takes room as the label does: where it would pass through another label's text, the
+  two are pushed apart (only the line's own label where the other stays), or its label goes back
+  where the usual placement had it, or is left out (a text that already covers the line's own
+  feature doesn't count; of the repelled ones, none ends over a polygon's dot). Two labels whose
+  lines cross swap sides where that brings them nearer their features; in a dense crowd some lines
+  may still cross each other. The lines of callouts stay where they are, and a label moved apart may
+  end over one. All these lines are drawn under all the labels' texts. The steps are counted, not
+  timed, and nothing is random, so the same map and view give the same labels; locked labels stay
+  where repel put them
   (`labels.placement={"layer": "Cities", "repel": true}`; `false` or `null` turns it off).
 
     The settings are given as an object, set over those the class has, or over the defaults; `true`
@@ -1017,9 +1023,9 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
     - **maxOverlaps** (0 to 1000): a label crowded where it starts by more than this many others
       (labels, points and parts of obstacles; a turned or curved label counts once for each piece
       of it met) is left out, unless the usual placement showed it; `null` sets no limit.
-    - **minSegment** (0 to 500): how far from its point (a polygon's label point) a moved label
-      ends before a line joins them. In a class with callouts the line is drawn from 1 point away,
-      and it may be longer than the callouts' longest.
+    - **minSegment** (0 to 500): how far the nearest edge of a moved label ends from its point (a
+      polygon's label point) before a line joins them. In a class with callouts the line is drawn
+      from 1 point away, and it may be longer than the callouts' longest.
     - **maxIterations** (1 to 10,000): the most steps the labels are moved in.
     - **breaks** (1 to 3): the most lines a name may be broken into; 1 keeps every name on one line.
       As the labels are moved, a name takes two or three lines where that leaves it nearer its
@@ -1262,7 +1268,8 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   and its classes draw the line from there to the text, with the length and style of the class's
   callouts at the conversion. The fields exist only when the map draws such a line, and are empty
   for the other labels. When you move an annotation point by hand, the line stays on the feature and
-  its text end follows the text, and turning **Callouts** off on the annotation hides the lines. The
+  its text end follows the text (a polygon's line is kept without its dot), and turning **Callouts**
+  off on the annotation hides the lines. The
   conversion says how many labels keep their feature's place, and how many lines it couldn't keep
   (a point with no longitude and latitude). A project with these lines requires the `label-callout-from`
   capability: an older version refuses it instead of drawing the annotation without them. The lines

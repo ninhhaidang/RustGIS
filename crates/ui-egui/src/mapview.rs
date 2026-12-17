@@ -2593,16 +2593,19 @@ fn draw_label(p: &egui::Painter, l: &PlacedLabel, at: Pos2) {
     draw_label_text(p, l, at);
 }
 
-/// Paints a label's callout's line, from its feature to the edge of the text (its halo under the
-/// line, so it shows over the map).
+/// Paints a label's callout's line, from its feature to the text, with the dot it starts at on a
+/// polygon's (their halo under them, so they show over the map).
 fn draw_callout(p: &egui::Painter, l: &PlacedLabel, at: Pos2) {
     if let Some([x0, y0, x1, y1]) = l.collide.callout {
         let ends = [at + vec2(x0, y0), at + vec2(x1, y1)];
-        let width = rustgis_engine::render::CALLOUT_WIDTH;
-        if let Some(h) = l.halo {
-            p.line_segment(ends, Stroke::new(width + 2.0, crate::theme::c32(h)));
+        let inks = l.halo.map(|h| (h, 1.0)).into_iter().chain([(l.color, 0.0)]);
+        for (c, round) in inks {
+            let c = crate::theme::c32(c);
+            p.line_segment(ends, Stroke::new(rustgis_engine::render::CALLOUT_WIDTH + 2.0 * round, c));
+            if l.collide.callout_dot {
+                p.circle_filled(ends[0], rustgis_engine::render::CALLOUT_DOT + round, c);
+            }
         }
-        p.line_segment(ends, Stroke::new(width, crate::theme::c32(l.color)));
     }
 }
 
@@ -6643,6 +6646,28 @@ mod halo_tests {
         let first_text = output.shapes.iter().position(|s| matches!(s.shape, egui::Shape::Text(_))).expect("texts");
         assert_eq!(output.shapes.iter().filter(|s| is_line(&s.shape)).count(), 4, "two lines, each over its halo");
         assert!(last_line < first_text, "{last_line} then {first_text}");
+    }
+
+    /// On screen too, the line of a polygon's label starts at a dot, over its halo (#4825).
+    #[test]
+    fn a_polygons_callout_starts_at_a_dot() {
+        let circles = |dot: bool| {
+            let mut l = label(Some(1.0));
+            l.halo = Some(Rgba::rgb(255, 255, 255));
+            (l.collide.callout, l.collide.callout_dot) = (Some([-20.0, 0.0, -5.0, 0.0]), dot);
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx, &[], None);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| draw_labels(ui.painter(), [(&l, pos2(50.0, 50.0))].into_iter()));
+            output.textures_delta.clear();
+            let circle = |s: &egui::epaint::ClippedShape| match &s.shape {
+                egui::Shape::Circle(c) => Some((c.center, c.radius)),
+                _ => None,
+            };
+            output.shapes.iter().filter_map(circle).collect::<Vec<_>>()
+        };
+        let r = rustgis_engine::render::CALLOUT_DOT;
+        assert_eq!(circles(true), [(pos2(30.0, 50.0), r + 1.0), (pos2(30.0, 50.0), r)]);
+        assert!(circles(false).is_empty());
     }
 
     #[test]
