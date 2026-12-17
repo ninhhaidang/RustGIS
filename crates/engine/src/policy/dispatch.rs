@@ -1452,6 +1452,25 @@ impl Session {
         }
         Ok(())
     }
+    /// Layer bindings recorded for the currently executing `raster.functionChain` or
+    /// `raster.function` node when running under an approved plan (`policy.cursor`):
+    /// `Some((bound_ids, made_names))` for the active map, or `None` for direct / unbound calls.
+    pub(crate) fn bound_chain_targets(&self) -> Option<(Vec<(u32, u64)>, Vec<String>)> {
+        self.policy.cursor.as_ref()?;
+        let node = self.policy.nodes.last().filter(|n| matches!(n.id(), "raster.functionChain" | "raster.function"))?;
+        let map = self.map().instance_id();
+        let mut ids = Vec::new();
+        let mut made = Vec::new();
+        for target in &node.targets {
+            match target {
+                Target::LayerInMap { map: m, id, instance, .. } if *m == map => ids.push((*id, *instance)),
+                Target::Layer { key, .. } if key.map == map => ids.push((key.id, key.instance)),
+                Target::MadeLayer { map: m, name } if *m == map => made.push(name.clone()),
+                _ => {}
+            }
+        }
+        Some((ids, made))
+    }
     /// Captures restricted authority only while an admitted operation is executing.
     pub(crate) fn continuation(&self) -> Result<Continuation, String> {
         let node = self.policy.nodes.last().cloned().ok_or("late work needs an authorized initiating operation")?;

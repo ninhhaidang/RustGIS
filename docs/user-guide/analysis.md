@@ -1973,7 +1973,7 @@ click them on the map:
 | Workflow | What it does |
 | --- | --- |
 | Raster Functions | Slope in degrees or percent, aspect, hillshade (8-bit shades from 1 to 255, with 0 for no data), NDVI, band math (functions, conditions and other raster layers, e.g. `con('dem' < 0, int(sqrt(9.80665 * -b1)), 0)`), remapping, thresholds, resampling |
-| Function Editor | Chains raster functions, each on the previous output |
+| Function Editor | Chains raster functions in order on a raster, each step feeding the next; named outputs (`id`) and explicit inputs (`input`) require `raster.functionChain` command parameters |
 | Process | Clips a raster to the view or to a polygon layer, or resamples it ([below](#zonal-statistics-and-polygon-clipping)) |
 | Mosaic Rasters | Joins tiles of one grid into one raster, in the order listed, and can write it to a GeoTIFF ([under Imagery](#imagery)) |
 | Suitability Modeler | Scores rasters 1–10 and adds them with weights |
@@ -2100,6 +2100,38 @@ on the primary raster (`layer`), whose grid sets the output grid:
   layer (for example, `"cover resampled onto dem's grid, nearest"`). Cells outside a resampled
   layer are NoData. Resampled bands and the output must fit within this computer's `rasterSamples`
   memory budget, and a `layer` too large to read whole at its full size is refused: clip it first.
+
+**Function Chains** (`raster.functionChain`) run 1 to 20 raster function steps in order. By default,
+step 1 reads `layer` and each later step reads the previous step's output. Each step also accepts
+two optional fields:
+
+- `"id"`: a non-empty, unique name for this step's output within the chain.
+- `"input"`: an earlier step's `id`, or a raster layer's name or id in the map. Earlier step `id`s
+  win over map layers of the same name. Forward or unknown references are refused. Reading a layer
+  on another grid switches the current grid from that step on without resampling.
+
+A `bandMath` step inside a chain resolves quoted names (`'name'`, `'name'.b2`) to earlier step
+`id`s first, then to raster layers, using the same grid-matching, resampling (`resampling` override
+and [`approximated.resampled`](loss-codes.md#approximated.resampled) notice) and memory rules as
+standalone Band Math. In a chain that uses neither `id` nor `input`, quoting `layer` (or its
+underlying raster name after a layer rename) in a later step refers to the previous step's output;
+once any step sets `id` or `input`, quoting `layer` reads the original map layer instead (unless a
+step declares that same `id`, since step `id`s take precedence over map layers of the same name). Step
+outputs are dropped as soon as no later step references them. Whole-read chains that use `id`,
+`input`, or `bandMath` references to other layers or earlier steps check peak memory across
+whole-read layers, kept outputs, resampled bands and the current output against `rasterSamples`
+before running; chains without those features keep per-step admission, and chains that read in
+blocks stream and skip that aggregate check. Chains
+with a step `input` other than the immediately preceding step's `id`, or a `bandMath` reference
+beyond the step's current input (another raster layer, or an earlier step output other than the
+immediately preceding step's `id`; quoting `layer` in a chain without `id` or `input` stays on the
+current input), read whole rasters rather than streaming in blocks, refusing files or held overviews
+too large to read whole with advice to clip first. For example, combining slope from `dem` with a
+land-cover layer `cover` in one chain:
+
+```json
+{"layer":"dem","steps":[{"function":"slope","id":"s"},{"function":"bandMath","input":"dem","expression":"con('s' > 10 and 'cover' == 2, 1, 0)"}],"name":"steep_forest"}
+```
 
 Network routing solves each edge length on WGS 84 and reuses the most recent network graph
 across repeated routes, including command, model and script loops. Editing the network, changing
