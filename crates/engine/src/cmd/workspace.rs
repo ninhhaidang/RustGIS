@@ -591,7 +591,7 @@ fn dem(s: &Session, p: &Value) -> Result<std::sync::Arc<rustgis_data::raster::Ra
 
 /// The elevation raster `layer` names under `paths`, as [`super::workflows::ground_along`] reads it
 /// for `command`: for a layer read in place from a file, the part of its file under them (#4597).
-fn ground(s: &mut Session, p: &Value, paths: &[&[Coord]], command: &str) -> Result<super::workflows::Read, String> {
+pub(super) fn ground(s: &mut Session, p: &Value, paths: &[&[Coord]], command: &str) -> Result<super::workflows::Read, String> {
     if paths.iter().any(|path| path.iter().any(|c| !c.is_finite())) {
         return Err("a coordinate is not a number".into());
     }

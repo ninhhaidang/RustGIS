@@ -3608,6 +3608,13 @@ const MAX_MEASURE_POINTS: usize = 10_000;
 /// over the surface when `layer` gives heights; an area and perimeter; a height between two points;
 /// or a volume above a base), recorded in the session's results. The Earth measures on the WGS 84
 /// ellipsoid and another body on its sphere, as the Measure tool does.
+///
+/// For a layer read in place from a file, distance, height and volume read the part of the file
+/// under their points through [`super::workflows::ground_along`], or read the held overview with
+/// an `approximated.overview` notice on the app's window thread (which doesn't wait for a file;
+/// moving Mensuration onto the desktop read queue is part 2 of #4740). The volume scan holds no
+/// per-cell list beyond the read raster and checks Cancel (`rustgis_data::progress::check`) across
+/// its rows and columns.
 fn measure(s: &mut Session, p: &Value) -> CmdResult {
     let given = p.get("points").and_then(Value::as_array).ok_or("points is required")?;
     // Refused over the limit: a measurement of the first points would read as the whole
@@ -3617,12 +3624,29 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
     }
     let pts: Vec<Coord> = given.iter().map(point).collect::<Result<_, _>>()?;
     let kind = ps(p, "kind").ok_or("kind is required")?;
-    let dem = super::given_layer_name(s.map(), p, "layer")?.map(|n| raster_named(s, n)).transpose()?;
+    let held = super::given_layer_name(s.map(), p, "layer")?.map(|n| raster_named(s, n)).transpose()?;
     // A scan's heights would be read at the made-up place it is laid.
-    if let Some(d) = &dem {
+    if let Some(d) = &held {
         d.require_coordinates_coded()?;
     }
-    let z = |c: Coord| dem.as_ref().and_then(|d| rasterops::elevation_at(d, 0, c));
+    // A layer read in place from a file holds a small overview: the heights a distance, a height
+    // and a volume read are the file's under the points, or the run says it read the overview
+    // (#4740).
+    // A call its points refuse reads nothing and says nothing: its own checks below give the error.
+    let read = match (&held, kind) {
+        (Some(_), "distance") if pts.len() >= 2 => Some(super::workspace::ground(s, p, &[&pts], "raster.measure")?),
+        (Some(_), "volume") if pts.len() >= 3 => Some(super::workspace::ground(s, p, &[&pts], "raster.measure")?),
+        (Some(_), "height") => match pts.get(..2) {
+            Some(pair) => Some(super::workspace::ground(s, p, &[pair], "raster.measure")?),
+            None => None,
+        },
+        _ => None,
+    };
+    let dem: Option<&Raster> = match &read {
+        Some(r) => Some(&**r),
+        None => held.as_deref(),
+    };
+    let z = |c: Coord| dem.and_then(|d| rasterops::elevation_at(d, 0, c));
     // Ground lengths and areas on the map's body: the Earth measures on the WGS 84 ellipsoid, as the
     // Measure tool and the geoprocessing tools do (#939, #2568); another body measures on its
     // sphere and scales.
@@ -3708,30 +3732,66 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
             }
             let base = f(p, "base");
             let rings = vec![pts.clone()];
-            let (cx, cy) = d.cell_size_ground_m();
-            // A geographic raster's cells are degrees, measured on the Earth: on the map's body.
-            let (cx, cy) = if d.crs.is_geographic() { (body.length(cx), body.length(cy)) } else { (cx, cy) };
-            let (mut above, mut below, mut n, mut lowest) = (0.0, 0.0, 0usize, f64::INFINITY);
-            let mut cells = Vec::new();
+            // A geographic raster's cells are degrees, measured on the Earth: on the map's body, at
+            // the latitude of the raster the layer holds, not of the part of its file read, so a
+            // part measures its cells as the whole does.
+            let (cx, cy) = match &held {
+                Some(whole) if d.crs.is_geographic() => {
+                    let (cx, cy) = d.cell_size_m_on(&whole.extent());
+                    (body.length(cx), body.length(cy))
+                }
+                _ => d.cell_size_ground_m(),
+            };
             let mut e = Extent::EMPTY;
             pts.iter().for_each(|c| e.expand(*c));
             let (cols, rows) = pixel_window(d, &e)?;
-            let tr = d.transformer();
-            for row in rows.map(i64::from) {
-                for col in cols.clone().map(i64::from) {
-                    let w = d.transform.to_world(col as f64 + 0.5, row as f64 + 0.5);
-                    let Some(ll) = tr.to_lonlat(w) else { continue };
-                    if !e.contains(ll) || !rustgis_data::geometry::polygon_contains(&rings, ll) {
+            fn scan_volume_cells(
+                d: &Raster,
+                cols: &std::ops::Range<u32>,
+                rows: &std::ops::Range<u32>,
+                e: &Extent,
+                rings: &[Vec<Coord>],
+                mut visit: impl FnMut(f64),
+            ) -> Result<(), String> {
+                let tr = d.transformer();
+                for row in rows.clone().map(i64::from) {
+                    if cols.is_empty() {
+                        rustgis_data::progress::check().map_err(|err| err.to_string())?;
                         continue;
                     }
-                    if let Some(v) = d.value(0, col, row) {
-                        cells.push(v as f64);
-                        lowest = lowest.min(v as f64);
+                    for (step, col) in cols.clone().map(i64::from).enumerate() {
+                        if step % 4096 == 0 {
+                            rustgis_data::progress::check().map_err(|err| err.to_string())?;
+                        }
+                        let w = d.transform.to_world(col as f64 + 0.5, row as f64 + 0.5);
+                        let Some(ll) = tr.to_lonlat(w) else { continue };
+                        if !e.contains(ll) || !rustgis_data::geometry::polygon_contains(rings, ll) {
+                            continue;
+                        }
+                        if let Some(v) = d.value(0, col, row) {
+                            visit(v as f64);
+                        }
                     }
                 }
+                Ok(())
             }
-            let base = base.unwrap_or(lowest);
-            for v in &cells {
+            let base = match base {
+                Some(b) => b,
+                None => {
+                    let mut lowest = f64::INFINITY;
+                    let mut any = false;
+                    scan_volume_cells(d, &cols, &rows, &e, &rings, |v| {
+                        lowest = lowest.min(v);
+                        any = true;
+                    })?;
+                    if !any {
+                        return Err("no cells fall in the polygon".into());
+                    }
+                    lowest
+                }
+            };
+            let (mut above, mut below, mut n) = (0.0, 0.0, 0usize);
+            scan_volume_cells(d, &cols, &rows, &e, &rings, |v| {
                 let dz = v - base;
                 if dz > 0.0 {
                     above += dz * cx * cy;
@@ -3739,7 +3799,7 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
                     below -= dz * cx * cy;
                 }
                 n += 1;
-            }
+            })?;
             if n == 0 {
                 return Err("no cells fall in the polygon".into());
             }
