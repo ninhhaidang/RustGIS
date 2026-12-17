@@ -944,6 +944,11 @@ impl Crs {
     }
 }
 
+/// What a coordinate system given as a PROJ definition says when it names an ellipsoid and no shift
+/// to WGS 84 ([`Crs::lacks_datum_shift`]), as a WKT's datum without one does.
+pub const NO_DATUM_SHIFT: &str =
+    "its datum has no conversion to WGS 84 in the definition, so positions may be off by up to a few hundred metres";
+
 impl CustomCrs {
     /// What its transformer's notes are kept under ([`needs_a_missing_grid`]): its WKT's key when
     /// it has one ([`transformer_of_wkt`]), else its PROJ definition.

@@ -623,6 +623,12 @@ loss_codes! {
         "A raster on another grid or coordinate system was resampled onto the output grid so its cells could be combined with the primary raster.",
         "Project the raster onto the output grid beforehand (`raster.project` with `grid`), or pass `resampling` to choose how it is sampled."
     ),
+    ApproximatedMapProjection => (
+        "approximated.map-projection",
+        Approximated,
+        "The map couldn't take a coordinate system as its projection, such as a QGIS project's custom system that no EPSG or ESRI code names or a geographic system on another datum or prime meridian, so it is drawn in Web Mercator or in Equirectangular (plate carrée) on WGS 84 instead; the layers keep their own systems.",
+        "Set the map's projection yourself (map.projection) to an EPSG or ESRI code for the system, or for one near it."
+    ),
     ApproximatedStagingScale => (
         "approximated.staging-scale",
         Approximated,

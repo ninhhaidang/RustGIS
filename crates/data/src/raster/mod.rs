@@ -3269,6 +3269,11 @@ fn prj_path(path: &Path) -> Option<std::path::PathBuf> {
     crate::sidecar::find_one(path, "prj")
 }
 
+/// Whether a `.prj` sidecar file exists next to `path` (case-insensitively on the extension).
+pub fn has_prj(path: &Path) -> bool {
+    prj_path(path).is_some()
+}
+
 /// The text of the `.prj` next to a file (`None` when there's none, or it's too large to be one).
 /// One the run's guard refuses is the error ([`crate::open_guard::check`]), whatever its size.
 pub fn read_prj(path: &Path) -> Result<Option<String>> {

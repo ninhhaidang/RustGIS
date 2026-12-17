@@ -891,6 +891,14 @@ A raster on another grid or coordinate system was resampled onto the output grid
 
 **What to do:** Project the raster onto the output grid beforehand (`raster.project` with `grid`), or pass `resampling` to choose how it is sampled.
 
+### `approximated.map-projection` { #approximated.map-projection }
+
+The map couldn't take a coordinate system as its projection, such as a QGIS project's custom system that no EPSG or ESRI code names or a geographic system on another datum or prime meridian, so it is drawn in Web Mercator or in Equirectangular (plate carrée) on WGS 84 instead; the layers keep their own systems.
+
+**Where you see it:** Import QGIS Project (`project.importQgis`) when the project's coordinate system is a custom definition (a `USER:…` code with embedded WKT or PROJ) that no EPSG or ESRI code names, one RustGIS can't read or draw a map in, or a geographic system on a datum other than WGS 84 or a prime meridian other than Greenwich (drawn in Equirectangular on WGS 84, with longitudes taken as from Greenwich when the meridian differs). Layers whose files have no coordinate system of their own still take the definition embedded for them.
+
+**What to do:** Set the map's projection yourself (map.projection) to an EPSG or ESRI code for the system, or for one near it.
+
 ### `approximated.staging-scale` { #approximated.staging-scale }
 
 A GeoLibre tool's vector layers were staged in one UTM zone though they reach far from its central meridian, so a tool that measures on the plane measures lengths and areas too large there.

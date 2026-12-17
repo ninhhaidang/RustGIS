@@ -178,8 +178,11 @@ fn read_grid(g: Node, map_crs: Option<&str>, extent: [f64; 4], per_mm: Option<f6
     // (A custom system's code is 0: its PROJ string names its datum, WGS 84's itself rather than
     // shifted to it.)
     let wgs84 = |c: Crs| {
-        let def = code.as_deref().unwrap_or_default().to_ascii_lowercase();
-        c.epsg() == 4326 || (c.epsg() == 0 && !def.contains("+towgs84") && (def.contains("+datum=wgs84") || def.contains("+ellps=wgs84")))
+        c.epsg() == 4326
+            || c.custom_def().is_some_and(|d| {
+                let def = d.proj4.to_ascii_lowercase();
+                !def.contains("+towgs84") && (def.contains("+datum=wgs84") || def.contains("+ellps=wgs84"))
+            })
     };
     counts.datum += usize::from(crs.is_some_and(|c| c.is_geographic() && !wgs84(c)));
     // A measured grid names its system, so it draws in it whatever the map's is; a graticule is
@@ -484,13 +487,13 @@ fn older_font(g: Node, grid: &mut Grid, counts: &mut Counts) {
 }
 
 /// A coordinate system element's (`<spatialrefsys>`, or one holding it) system as a grid reads
-/// it: its code when that reads, else its PROJ string when that does (a custom system's code,
-/// `USER:…`, doesn't), else its code as written, to be said as unread.
+/// it: its code when that reads, else its WKT or PROJ string when that does (a custom system's
+/// code, `USER:…`, doesn't), else its code as written, to be said as unread.
 pub(super) fn readable_crs(node: Node) -> Option<String> {
     use rustgis_data::raster::Crs;
     let srs = if node.has_tag_name("spatialrefsys") { Some(node) } else { node.descendants().find(|d| d.has_tag_name("spatialrefsys")) }?;
     let text = |tag: &str| child(srs, tag).and_then(|n| n.text()).map(str::trim).filter(|t| !t.is_empty());
-    let named: Vec<&str> = [text("authid").filter(|a| a.contains(':')), text("proj4")].into_iter().flatten().collect();
+    let named: Vec<&str> = [text("authid").filter(|a| a.contains(':')), text("wkt"), text("proj4")].into_iter().flatten().collect();
     named.iter().find(|c| c.chars().count() <= MAX_GRID_CRS && Crs::parse(c).is_ok()).or(named.first()).map(|c| c.to_string())
 }
 

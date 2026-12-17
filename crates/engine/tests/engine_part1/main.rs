@@ -4536,6 +4536,7 @@ fn a_qgis_project_in_degrees_opens_in_equirectangular() {
   <mapcanvas name="theMapCanvas"><extent><xmin>5</xmin><ymin>45</ymin><xmax>15</xmax><ymax>50</ymax></extent></mapcanvas><projectlayers/></qgis>"#
         )
     };
+    let map_proj_code = rustgis_data::loss::LossCode::ApproximatedMapProjection.spec().id;
     let mut s = world();
     for (crs, datum_note) in [
         ("EPSG:4326", false),
@@ -4552,6 +4553,7 @@ fn a_qgis_project_in_degrees_opens_in_equirectangular() {
         let text = serde_json::to_string(&out["notes"]).unwrap();
         assert!(!text.contains("Web Mercator"), "{crs}: {text}");
         assert_eq!(text.contains("drawn in Equirectangular on WGS 84"), datum_note, "{crs}: {text}");
+        assert_eq!(out["notes"].as_array().unwrap().iter().any(|n| n["loss"] == map_proj_code), datum_note, "{crs}: {text}");
         // The saved view, read in degrees.
         let c = s.map().to_lonlat(s.map().camera.center).unwrap();
         assert!((c.x - 10.0).abs() < 0.5 && (c.y - 47.5).abs() < 0.5, "{crs}: {c:?}");
@@ -4561,6 +4563,7 @@ fn a_qgis_project_in_degrees_opens_in_equirectangular() {
     assert_eq!(s.map().projection.code(), "equirectangular");
     let text = serde_json::to_string(&out["notes"]).unwrap();
     assert!(text.contains("on WGS 84") && text.contains("from Greenwich"), "{text}");
+    assert!(out["notes"].as_array().unwrap().iter().any(|n| n["loss"] == map_proj_code), "{text}");
     // A projected one keeps its own projection.
     s.run("project.importQgis", &json!({"text": qgs("EPSG:2056").replace("<xmin>5</xmin>", "<xmin>2600000</xmin>")})).unwrap();
     assert_eq!(s.map().projection.code(), "EPSG:2056");
@@ -4568,6 +4571,7 @@ fn a_qgis_project_in_degrees_opens_in_equirectangular() {
 
 #[test]
 fn a_qgis_project_with_a_geographic_proj_string_keeps_its_saved_view() {
+    let map_proj_code = rustgis_data::loss::LossCode::ApproximatedMapProjection.spec().id;
     for (crs, datum_note, saved_view) in [
         ("+proj=longlat +datum=WGS84", false, true),
         ("+proj=latlong +datum=WGS84", false, true),
@@ -4587,6 +4591,7 @@ fn a_qgis_project_with_a_geographic_proj_string_keeps_its_saved_view() {
         let notes = serde_json::to_string(&out["notes"]).unwrap();
         assert!(!notes.contains("Web Mercator"), "{crs}: {notes}");
         assert_eq!(notes.contains("drawn in Equirectangular on WGS 84"), datum_note, "{crs}: {notes}");
+        assert_eq!(out["notes"].as_array().unwrap().iter().any(|n| n["loss"] == map_proj_code), datum_note, "{crs}: {notes}");
         let c = s.map().to_lonlat(s.map().camera.center).unwrap();
         assert_eq!((c.x - 10.0).abs() < 0.5 && (c.y - 47.5).abs() < 0.5, saved_view, "{crs}: {c:?}");
     }

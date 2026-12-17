@@ -519,7 +519,8 @@ fn steps_finer_than_rustgis_draws_are_said_across_systems() {
     }
 }
 
-/// A custom system shifted to WGS 84 is another datum, said; one on WGS 84 itself isn't.
+/// A custom system shifted to WGS 84 is another datum, said; one on WGS 84 itself isn't,
+/// whether given as PROJ or as WKT (not collapsing to `Crs::LonLat`).
 #[test]
 fn a_custom_geographic_systems_datum() {
     for (proj, said) in
@@ -531,6 +532,19 @@ fn a_custom_geographic_systems_datum() {
         let p = read(&project("EPSG:2056", &grid(attrs, &format!("{}{TEXT}{srs}", line("0.3", "MM", "solid")))), &mut report);
         assert_eq!(grid_of(&p).unwrap().kind, GridKind::Graticule);
         assert_eq!(texts(&report).iter().any(|t| t.contains("other than WGS 84")), said, "{proj}: {:?}", texts(&report));
+    }
+    // Custom geographic CRS on WGS 84 given as WKT (custom datum name so it parses as Custom, not
+    // Crs::LonLat) does not count toward `counts.datum`; a shifted WKT still does.
+    let wgs84_wkt = r#"GEOGCS["Custom WGS 84",DATUM["Custom_WGS84",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
+    let shifted_wkt = r#"GEOGCS["Custom Bessel",DATUM["Custom_Bessel",SPHEROID["Bessel 1841",6377397.155,299.1528128],TOWGS84[674.374,15.056,405.346,0,0,0,0]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
+    assert_ne!(rustgis_data::raster::Crs::parse(wgs84_wkt).unwrap(), rustgis_data::raster::Crs::LonLat);
+    for (wkt, said) in [(wgs84_wkt, false), (shifted_wkt, true)] {
+        let srs = format!(r#"<spatialrefsys><authid>USER:100001</authid><wkt>{wkt}</wkt></spatialrefsys>"#);
+        let attrs = r#"intervalX="0.005" intervalY="0.005" annotationFormat="3" showAnnotation="0""#;
+        let mut report = Report::default();
+        let p = read(&project("EPSG:2056", &grid(attrs, &format!("{}{TEXT}{srs}", line("0.3", "MM", "solid")))), &mut report);
+        assert_eq!(grid_of(&p).unwrap().kind, GridKind::Graticule);
+        assert_eq!(texts(&report).iter().any(|t| t.contains("other than WGS 84")), said, "{wkt}: {:?}", texts(&report));
     }
 }
 

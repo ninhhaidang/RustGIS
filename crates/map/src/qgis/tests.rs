@@ -6326,6 +6326,66 @@ fn a_file_that_is_not_qgis_says_its_root_whole() {
     }
 }
 
+/// Issue #3527: `projectCrs` and `maplayer/srs` resolve embedded `<wkt>` (preferred) or `<proj4>`
+/// when `<authid>` is QGIS-local (`USER:…`), blank, or unknown, and report parser errors when
+/// neither works.
+#[test]
+fn embedded_crs_prefers_wkt_falls_back_to_proj4_and_reports_errors() {
+    const WKT: &str = r#"PROJCS["Custom GK7",GEOGCS["Pulkovo 1942",DATUM["Pulkovo_1942",SPHEROID["Krassowsky 1940",6378245,298.3],TOWGS84[23.57,-140.95,-79.8,0,0.35,0.79,-0.22]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",39],PARAMETER["scale_factor",1],PARAMETER["false_easting",7500000],PARAMETER["false_northing",-1000000],UNIT["metre",1]]"#;
+    const PROJ: &str = "+proj=tmerc +lat_0=0 +lon_0=39 +k=1 +x_0=7500000 +y_0=-1000000 +ellps=krass +towgs84=23.57,-140.95,-79.8,0,0.35,0.79,-0.22 +units=m +no_defs";
+    const REORDERED_PROJ: &str = "+lat_0=0 +lon_0=39 +proj=tmerc +k=1 +x_0=7500000 +y_0=-1000000 +ellps=krass +towgs84=23.57,-140.95,-79.8,0,0.35,0.79,-0.22 +units=m +no_defs";
+    const UNSHIFTED_PROJ: &str = "+proj=tmerc +lat_0=0 +lon_0=39 +k=1 +x_0=7500000 +y_0=-1000000 +ellps=krass +units=m +no_defs";
+
+    let qgs = format!(
+        r#"<qgis>
+        <projectCrs><spatialrefsys><authid>USER:100001</authid><wkt>{WKT}</wkt><proj4>{PROJ}</proj4></spatialrefsys></projectCrs>
+        <projectlayers>
+          <maplayer type="raster"><id>l1</id><layername>ProjOnly</layername><provider>gdal</provider><datasource>a.asc</datasource>
+            <srs><spatialrefsys><authid></authid><wkt></wkt><proj4>{REORDERED_PROJ}</proj4></spatialrefsys></srs>
+          </maplayer>
+          <maplayer type="raster"><id>l2</id><layername>BadWktGoodProj</layername><provider>gdal</provider><datasource>b.asc</datasource>
+            <srs><spatialrefsys><authid>USER:100002</authid><wkt>garbage</wkt><proj4>{PROJ}</proj4></spatialrefsys></srs>
+          </maplayer>
+          <maplayer type="raster"><id>l3</id><layername>Unusable</layername><provider>gdal</provider><datasource>c.asc</datasource>
+            <srs><spatialrefsys><authid>USER:100003</authid><wkt>bad wkt</wkt><proj4>bad proj</proj4></spatialrefsys></srs>
+          </maplayer>
+          <maplayer type="raster"><id>l4</id><layername>Unshifted</layername><provider>gdal</provider><datasource>d.asc</datasource>
+            <srs><spatialrefsys><authid>USER:100004</authid><proj4>{UNSHIFTED_PROJ}</proj4></spatialrefsys></srs>
+          </maplayer>
+        </projectlayers></qgis>"#
+    );
+    let mut report = Report::default();
+    let project = read_project(&qgs, "", &mut report).unwrap();
+    // Map prefers WKT over PROJ4 and retains authid for notes.
+    assert!(project.crs.as_deref().is_some_and(|c| c.contains("PROJCS[\"Custom GK7\"")), "{:?}", project.crs);
+    assert_eq!(project.crs_authid.as_deref(), Some("USER:100001"));
+    assert_eq!(project.crs_error, None);
+    assert_eq!(project.crs_note, None);
+
+    // Blank authid + reordered PROJ4 resolves cleanly.
+    let l1 = &project.layers[0];
+    assert!(l1.crs.as_deref().is_some_and(|c| c.starts_with("+proj=tmerc")));
+    assert_eq!(l1.crs_authid, None);
+    assert_eq!(l1.crs_error, None);
+    assert_eq!(l1.crs_note, None);
+
+    // Garbage WKT falls back to valid PROJ4.
+    let l2 = &project.layers[1];
+    assert!(l2.crs.as_deref().is_some_and(|c| c.starts_with("+proj=tmerc")));
+    assert_eq!(l2.crs_error, None);
+
+    // Garbage WKT + garbage PROJ4 reports both definition kinds and parser errors.
+    let l3 = &project.layers[2];
+    assert_eq!(l3.crs, None);
+    let err = l3.crs_error.as_deref().expect("error reported");
+    assert!(err.contains("WKT:") && err.contains("PROJ:"), "{err}");
+
+    // Unshifted non-WGS84 ellipsoid carries LossCode::ApproximatedDatum.
+    let l4 = &project.layers[3];
+    assert!(l4.crs.is_some());
+    assert_eq!(l4.crs_note.as_ref().and_then(|n| n.loss), Some(LossCode::ApproximatedDatum));
+}
+
 #[test]
 fn rule_values_past_the_classes_kept_are_noted() {
     // 3,000 rules of two values each: 6,000 values, past the 4,096 classes kept.
