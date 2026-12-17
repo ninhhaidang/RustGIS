@@ -955,7 +955,9 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
 - **Profile**: elevation profiles along clicked points or selected lines, auto-completed to the
   raster's edge, or across a line (a cross section), with gain, loss and a chart. Move the pointer
   along the chart to read the distance and elevation there and see that place marked on the map; a
-  place with no elevation reads *no data*. On a raster read in place from a file, the pane's profiles
+  place with no elevation, off the raster or on no-data, reads *no data*, and a notice
+  ([`dropped.calculation-result`](loss-codes.md#dropped.calculation-result)) counts the points
+  without one. On a raster read in place from a file, the pane's profiles
   read the overview the layer holds, and a notice
   ([`approximated.overview`](loss-codes.md#approximated.overview)) says so; run through
   `rustgis-cli mcp` (not attached to the app) or a script outside the app, `profile.*` reads the part of the file under the line.

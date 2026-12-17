@@ -1696,6 +1696,112 @@ fn lines_round_past_a_whole_turns_edge_read_the_layers_raster() {
     assert!(said.len() == 1 && said[0].contains("as its file isn't there now"), "{said:?}");
 }
 
+/// A line past 180° on a world Web Mercator raster read in place reads the part of its file a turn
+/// round, where the raster has the place; one across 180°, or on from it, reads the overview the
+/// layer holds, whose columns go on there, and says so (#4593). Up to 180° itself the file is read,
+/// as before.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn lines_past_180_on_a_web_mercator_raster_read_the_place_a_turn_round() {
+    let d = dir("4593");
+    const N: u32 = 1025;
+    // Its edges to the centimetre, as files often give them: 3 mm short of 180°.
+    let half = 20_037_508.34;
+    let cell = 2.0 * half / f64::from(N);
+    // The height is the column.
+    let z = (0..N * N).map(|i| (i % N) as f32).collect();
+    let gt = GeoTransform { origin_x: -half, origin_y: half, pixel_width: cell, pixel_height: -cell };
+    let r = Raster::new("merc", N, N, vec![z], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+    let path = d.join("merc.tif");
+    rustgis_data::raster::cogwrite::write_file(&r, 0, &path).unwrap();
+    let _held = HeldWhole::at(1000);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert!(raster(&s, "merc").tiled);
+    // The column a longitude is at, counted from its centre, and at 180° the last one's, as the
+    // raster read whole gives it.
+    let column = |lon: f64| ((rustgis_geom::fold_lon(lon) + 180.0) / 360.0 * f64::from(N) - 0.5).clamp(0.0, f64::from(N - 1));
+    for (from, to, across) in
+        [(190.0, 195.0, false), (-170.0, -165.0, false), (170.0, 180.0, false), (180.0, 185.0, true), (179.0, 181.0, true)]
+    {
+        let mark = s.notice_mark();
+        let p = s.run("profile.create", &json!({"layer": "merc", "points": [[from, 0.0], [to, 0.0]], "samples": 51})).unwrap();
+        let z: Vec<Option<f64>> = p["samples"].as_array().unwrap().iter().map(|x| x["elevation"].as_f64()).collect();
+        assert!(z.iter().all(Option::is_some), "{from}° to {to}°: ground at every point: {z:?}");
+        // At its ends and, but for one across 180°, halfway: to half a cell of the overview, two
+        // columns wide, where that is read.
+        let off = if across { 1.0 } else { 0.01 };
+        for (at, lon) in [(0, from), (25, f64::midpoint(from, to)), (50, to)] {
+            if lon != 180.0 || at != 25 {
+                let (read, at) = (z[at].unwrap(), column(if lon == 180.0 { 179.999_999 } else { lon }));
+                assert!((read - at).abs() <= off, "{from}° to {to}°, at {lon}°: {read}, column {at}");
+            }
+        }
+        let los = s.run("analysis.lineOfSight", &json!({"layer": "merc", "from": [from, 0.0], "to": [to, 0.0]})).unwrap();
+        assert!(los["profile"].as_array().unwrap().iter().all(|r| r["elevation"].is_number()), "{from}° to {to}°: {los}");
+        let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.loss(), n.text.clone())).collect();
+        assert_eq!(said.len(), if across { 2 } else { 0 }, "{from}° to {to}°: {said:?}");
+        // The observer stands on the ground the profile starts on.
+        assert_eq!(los["profile"][0]["elevation"].as_f64().map(f64::round), z[0].map(f64::round), "{from}° to {to}°");
+        let overview = Some(rustgis_data::loss::LossCode::ApproximatedOverview);
+        assert!(said.iter().all(|(code, n)| *code == overview && n.contains("the line crosses 180°")), "{said:?}");
+    }
+}
+
+/// A grid of more than a turn, -180° to 190°, read in place: a line from 185° to 195° reads the
+/// grid's own columns as far as they go, as the whole raster is read, not a part of the file a turn
+/// west holding it all (#4593).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_line_partly_on_a_grid_of_more_than_a_turn_reads_its_own_columns() {
+    let d = dir("4593-wide");
+    const N: u32 = 1480;
+    // Quarter-degree cells: 1 past 180°, 0 elsewhere.
+    let z: Vec<f32> = (0..N * N).map(|i| if i % N >= 1440 { 1.0 } else { 0.0 }).collect();
+    let cell = std::f64::consts::PI * rustgis_geom::MERCATOR_R / 720.0;
+    let gt = GeoTransform { origin_x: -720.0 * cell, origin_y: 720.0 * cell, pixel_width: cell, pixel_height: -cell };
+    let r = Raster::new("wide", N, N, vec![z], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+    let path = d.join("wide.tif");
+    rustgis_data::raster::cogwrite::write_file(&r, 0, &path).unwrap();
+    let _held = HeldWhole::at(1000);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert!(raster(&s, "wide").tiled);
+    let p = s.run("profile.create", &json!({"layer": "wide", "points": [[185.0, 0.0], [195.0, 0.0]], "samples": 11})).unwrap();
+    let z: Vec<Option<f64>> = p["samples"].as_array().unwrap().iter().map(|x| x["elevation"].as_f64()).collect();
+    // 186° to 189° on its own columns; 191° to 195° only a turn west.
+    assert!(z[1..5].iter().all(|z| *z == Some(1.0)) && z[6..].iter().all(|z| *z == Some(0.0)), "{z:?}");
+}
+
+/// A world grid in longitude/latitude whose last column repeats its first (cells centred on -180°
+/// and on 180°), read in place: a line from 180° to 185° reads the part of its file a turn west, not
+/// the overview the layer holds, four times coarser here, though its first point is on that last
+/// column too (#4593).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_line_from_180_on_a_grid_that_repeats_its_first_column_reads_its_file() {
+    let d = dir("4593-node");
+    const W: u32 = 5761;
+    const H: u32 = 1601;
+    // Cells of 1/16°, each with its column's number for a height, the last with the first's.
+    let z: Vec<f32> = (0..W * H).map(|i| (i % W % (W - 1)) as f32).collect();
+    let gt = GeoTransform { origin_x: -180.03125, origin_y: 50.03125, pixel_width: 0.0625, pixel_height: -0.0625 };
+    let r = Raster::new("node", W, H, vec![z], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    let path = d.join("node.tif");
+    rustgis_data::raster::cogwrite::write_file(&r, 0, &path).unwrap();
+    let _held = HeldWhole::at(1000);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert!(raster(&s, "node").tiled);
+    assert_eq!(raster(&s, "node").data.as_ref().map(|h| (h.width, h.overview)), Some((1441, Some((W, H)))));
+    let mark = s.notice_mark();
+    let p = s.run("profile.create", &json!({"layer": "node", "points": [[180.0, 0.0], [185.0, 0.0]], "samples": 11})).unwrap();
+    let z: Vec<f64> = p["samples"].as_array().unwrap().iter().map(|x| x["elevation"].as_f64().unwrap()).collect();
+    assert!(z.iter().enumerate().all(|(i, z)| (z - 8.0 * i as f64).abs() < 1e-3), "{z:?}");
+    let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(said.is_empty(), "{said:?}");
+}
+
 /// A part of a file read at a coarser level than the file's still holds both cells either side of
 /// every point a line reads between cell centres (#4597): on a ramp whose height is its column, a
 /// profile read from the 257 level of a 1025 file, coarser than the 513 overview the layer holds,

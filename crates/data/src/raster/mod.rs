@@ -1984,6 +1984,27 @@ impl Raster {
         if wrapped < w { wrapped } else { c }
     }
 
+    /// The columns a whole turn of 360° spans, on a grid whose system puts a longitude past 180° a
+    /// turn away from the same place's within -180..180°: a geographic one, and Web Mercator.
+    /// `None` for any other, whose projection gives one place for both.
+    pub fn turn_cols(&self) -> Option<f64> {
+        let turn = match self.crs {
+            Crs::WebMercator => std::f64::consts::TAU * rustgis_geom::MERCATOR_R,
+            _ if self.transformer.is_geographic() => 360.0,
+            _ => return None,
+        };
+        Some(turn / self.transform.pixel_width.abs())
+    }
+
+    /// How far past the grid's west or east edge, in columns, a point is still taken as on it, a
+    /// rounding away: in a system in degrees or metres about 4 cm at the equator, and in any no more
+    /// than a hundredth of a column. A world grid's edges are often given to the centimetre
+    /// (20037508.34 m, 3 mm short of 180° in Web Mercator).
+    pub fn edge_cols(&self) -> f64 {
+        let round = if self.transformer.is_geographic() { 360.0 } else { std::f64::consts::TAU * rustgis_geom::MERCATOR_R };
+        (round * 1e-9 / self.transform.pixel_width.abs()).min(0.01)
+    }
+
     /// The width in columns of a geographic grid spanning exactly one turn of 360°, whose columns
     /// go round (its last is next to its first); `None` for any other grid. Its span is compared,
     /// rather than truncating `360 / pixel_width`: a regional grid can end partway through that
@@ -1996,27 +2017,44 @@ impl Raster {
     /// The value of `band` at a longitude/latitude point, read bilinearly between the four cell
     /// centres around it, in the raster's own system: the nearest cell's where one of the four is
     /// no-data or off the grid, and `None` where that one is too. A grid stored from 0 to 360° is
-    /// read at a western longitude in its columns past 180° ([`Raster::wrap_col`]); a geographic
-    /// grid spanning exactly one turn is read across its seam, between its last column and its
-    /// first, as the map draws it. The elevation profiles read this (`profile.*`, and a layout's
-    /// profiles beside a map frame, #2863).
+    /// read at a western longitude in its columns past 180° ([`Raster::wrap_col`]), and a Web
+    /// Mercator one at a longitude a turn round where it has that place and not the one given
+    /// (#4593); a geographic grid spanning exactly one turn is read across its seam, between its
+    /// last column and its first, as the map draws it. A point on the grid's west or east edge
+    /// ([`Raster::edge_cols`]), as 180° is on a world grid, is on it. The elevation profiles read this
+    /// (`profile.*`, and a layout's profiles beside a map frame, #2863).
     pub fn bilinear(&self, band: usize, lonlat: Coord) -> Option<f64> {
         let w = self.transformer.from_lonlat(lonlat)?;
         let (x, y) = self.transform.to_pixel(w);
-        let (x, y) = (self.wrap_col(x) - 0.5, y - 0.5);
+        // Off the grid, the same place whole turns round, where the grid has it. One on its west or
+        // east edge, or a rounding past it, is on it. (Not so its top and bottom: Web Mercator puts
+        // every place past 85.05° on those of a world grid.)
+        let edge = self.edge_cols();
+        let on_grid = |x: &f64| (-edge..=f64::from(self.width) + edge).contains(x);
+        let turned = |turn: f64| [x.rem_euclid(turn), x.rem_euclid(turn) - turn].into_iter().find(on_grid);
+        // One turn wide: its columns go round, so its two edges are one place.
+        let full = self.full_turn_width();
+        let x = match full {
+            Some(w) => x.rem_euclid(w as f64),
+            None if on_grid(&x) => x,
+            None => self.turn_cols().and_then(turned).unwrap_or(x),
+        };
+        // The nearest column, read where the four cells don't all have a value: the edge's is the
+        // one inside it.
+        let near = (x - 0.5).round() as i64;
+        let near = if full.is_none() && on_grid(&x) { near.clamp(0, (i64::from(self.width) - 1).max(0)) } else { near };
+        let (x, y) = (x - 0.5, y - 0.5);
         let (c0, r0) = (x.floor() as i64, y.floor() as i64);
         let (fx, fy) = (x - c0 as f64, y - r0 as f64);
-        // One turn wide: its columns go round.
-        let turn = self.full_turn_width();
         let v = |c: i64, r: i64| {
-            let c = turn.map_or(c, |w| if c < 0 || c >= w { c.rem_euclid(w) } else { c });
+            let c = full.map_or(c, |w| if c < 0 || c >= w { c.rem_euclid(w) } else { c });
             self.value(band, c, r).map(f64::from)
         };
         match (v(c0, r0), v(c0 + 1, r0), v(c0, r0 + 1), v(c0 + 1, r0 + 1)) {
             (Some(a), Some(b), Some(c), Some(d)) => {
                 Some(a * (1.0 - fx) * (1.0 - fy) + b * fx * (1.0 - fy) + c * (1.0 - fx) * fy + d * fx * fy)
             }
-            _ => v(x.round() as i64, y.round() as i64),
+            _ => v(near, y.round() as i64),
         }
     }
 
@@ -4015,6 +4053,81 @@ pub(crate) mod tests {
             Raster::new("s", 4, 2, vec![row.iter().chain(&row).copied().collect()], gt, Crs::LonLat, None, ColorHint::Gray, "Float32")
                 .unwrap();
         assert_eq!(short.bilinear(0, Coord::new(5.0, 0.0)), Some(10.0));
+    }
+
+    /// A world Web Mercator grid is read at a longitude past 180° as at the same place within
+    /// -180..180° (#4593), and 180° itself at its edge; a grid that goes on past the world's edge is
+    /// read there at the longitude given, and at the same place's other one, but only where it has
+    /// that place. A system that gives one place for both longitudes needs no turn.
+    #[test]
+    fn a_web_mercator_grid_is_read_past_180() {
+        let half = std::f64::consts::PI * rustgis_geom::MERCATOR_R;
+        // 36 columns of 10°, each with its own number for a height, the first at `west`.
+        let grid = |west: f64, columns: u32| {
+            let cell = half / 18.0;
+            let gt = GeoTransform { origin_x: half * west / 180.0, origin_y: cell, pixel_width: cell, pixel_height: -cell };
+            let data = (0..columns * 2).map(|i| (i % columns) as f32).collect();
+            Raster::new("m", columns, 2, vec![data], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap()
+        };
+        let at = |r: &Raster, lon: f64| r.bilinear(0, Coord::new(lon, 0.0)).map(|v| (v * 1e6).round() / 1e6);
+        let world = grid(-180.0, 36);
+        // -165° is the centre of column 1, -170° the edge of columns 0 and 1.
+        for (lon, value) in [(-165.0, 1.0), (195.0, 1.0), (-525.0, 1.0), (-170.0, 0.5), (190.0, 0.5), (165.0, 34.0), (-195.0, 34.0)] {
+            assert_eq!(at(&world, lon), Some(value), "{lon}");
+        }
+        // On the grid's two edges, its cell there, and half a cell either side of them too.
+        for (lon, value) in [(180.0, 35.0), (-180.0, 0.0), (179.99, 35.0), (180.01, 0.0), (-179.99, 0.0), (-180.01, 35.0)] {
+            assert_eq!(at(&world, lon), Some(value), "{lon}");
+        }
+        assert_eq!(at(&world, f64::NAN), None);
+        // Not so its top edge, where Web Mercator puts every place past 85.05° N: 89° N is off it.
+        let top = rustgis_geom::lonlat_to_merc(Coord::new(0.0, 89.0)).y;
+        let north = Raster { transform: GeoTransform { origin_y: top, ..world.transform }, ..world.clone() };
+        assert_eq!((north.bilinear(0, Coord::new(5.0, 84.0)), north.bilinear(0, Coord::new(5.0, 89.0))), (Some(18.0), None));
+        // From 150° to 210°: 195° at its own column, as before, and -165° at the same one.
+        let pacific = grid(150.0, 6);
+        for (lon, value) in [(155.0, Some(0.0)), (195.0, Some(4.0)), (-165.0, Some(4.0)), (145.0, None), (-145.0, None), (0.0, None)] {
+            assert_eq!(at(&pacific, lon), value, "{lon}");
+        }
+        // From -180° to 220°, with no data at 190° to 200°: the cell at 195° is there and has none, so
+        // the one at -165° isn't read for it.
+        let mut wide = grid(-180.0, 40);
+        wide.nodata = Some(37.0);
+        assert_eq!((at(&wide, 195.0), at(&wide, -165.0), at(&wide, 205.0), at(&wide, 225.0)), (None, Some(1.0), Some(38.0), Some(4.0)));
+        // A grid that ends at 180° has -180° on its edge too, and the ground past it is still off it;
+        // so on one that starts at -180°, and on either in longitude/latitude.
+        let lonlat = |west: f64| {
+            let gt = GeoTransform { origin_x: west, origin_y: 10.0, pixel_width: 10.0, pixel_height: -10.0 };
+            let data = [0.0, 1.0, 2.0].repeat(2);
+            Raster::new("g", 3, 2, vec![data], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap()
+        };
+        for r in [grid(150.0, 3), lonlat(150.0)] {
+            let read = [180.0, -180.0, -540.0, 180.2, -179.8, -170.0].map(|lon| at(&r, lon));
+            assert_eq!(read, [Some(2.0), Some(2.0), Some(2.0), None, None, None], "{:?}", r.crs);
+        }
+        for r in [grid(-180.0, 3), lonlat(-180.0)] {
+            let read = [180.0, -180.0, 180.0 - 1e-12, 179.8, -180.2, 170.0].map(|lon| at(&r, lon));
+            assert_eq!(read, [Some(0.0), Some(0.0), Some(0.0), None, None, None], "{:?}", r.crs);
+        }
+        // On one going all the way round in longitude/latitude, 180° and -180° read one cell where
+        // the four round them don't all have a value.
+        let gt = GeoTransform { origin_x: -180.0, origin_y: 10.0, pixel_width: 10.0, pixel_height: -10.0 };
+        let mut data: Vec<f32> = (0..72).map(|i| (i % 36) as f32).collect();
+        (data[0], data[36]) = (-9.0, -9.0);
+        let round = Raster::new("w", 36, 2, vec![data], gt, Crs::LonLat, Some(-9.0), ColorHint::Gray, "Float32").unwrap();
+        assert_eq!([180.0, -180.0, 540.0, -179.0].map(|lon| at(&round, lon)), [Some(35.0), Some(35.0), Some(35.0), None]);
+        // A world grid of 1 km cells whose edges are given to the centimetre, 3 mm short of 180°.
+        let cell = 2.0 * 20_037_508.34 / 40_000.0;
+        let gt = GeoTransform { origin_x: -20_037_508.34, origin_y: cell, pixel_width: cell, pixel_height: -cell };
+        let data = (0..80_000).map(|i| (i % 40_000) as f32).collect();
+        let rounded = Raster::new("r", 40_000, 2, vec![data], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+        assert_eq!([180.0, -180.0, 540.0].map(|lon| at(&rounded, lon)), [Some(39_999.0), Some(0.0), Some(39_999.0)]);
+        for epsg in [3395, 3832, 4087, 32601] {
+            let crs = Crs::from_epsg(epsg).unwrap();
+            let t = crs.transformer().unwrap();
+            let (past, within) = (t.from_lonlat(Coord::new(183.0, 10.0)).unwrap(), t.from_lonlat(Coord::new(-177.0, 10.0)).unwrap());
+            assert!((past.x - within.x).abs() < 1e-3 && (past.y - within.y).abs() < 1e-3, "EPSG:{epsg}: {past:?} {within:?}");
+        }
     }
 
     /// A geographic grid takes a place a turn away onto itself; a projected one gives the column

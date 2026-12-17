@@ -2891,30 +2891,40 @@ pub(super) fn extent_part_around(r: &Raster, e: &Extent) -> Option<rustgis_data:
     rustgis_data::raster::Part::new((x0 - pad) / w, (y0 - pad) / h, (x1 + pad) / w, (y1 + pad) / h)
 }
 
-/// The whole turns of 360°, in columns of the geographic raster `r`, that bring the box `e` onto
-/// its own columns, as [`Raster::wrap_col`] brings a point: -100° to the 260° column of a grid from
-/// 0 to 360°. 0 for a box already there or nowhere on `r`, and in any other system. `None` where
-/// the raster held reads on round its columns and a part of its file can't: the box lies across
-/// the grid's own edge, on both its sides a turn round, or, on a grid spanning a whole turn, on it
-/// or less than half a cell of `r` from it, between its last column's centre and its first's
+/// The whole turns of 360°, in columns of `r` ([`Raster::turn_cols`]: a geographic raster, or one
+/// in Web Mercator), that bring the box `e` onto its own columns, as [`Raster::bilinear`] brings a
+/// point: -100° to the 260° column of a grid from 0 to 360°, 190° to the -170° one of a world Web
+/// Mercator grid (#4593). 0 for a box already there or nowhere on `r`, and in any other system.
+/// `None` where the raster held reads on round its columns and a part of its file can't: the box
+/// lies across the grid's own edge, on both its sides a turn round, or fits a turn round but has a
+/// point on the grid's own columns, its edge with them (180° to 185° on a world Web Mercator one,
+/// whose 180° is its last column's); or, on a geographic grid spanning a whole turn, on it or less
+/// than half a cell of `r` from it, between its last column's centre and its first's
 /// ([`Raster::bilinear`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn turns_onto(r: &Raster, e: &Extent) -> Option<f64> {
-    if !r.transformer().is_geographic() {
-        return Some(0.0);
-    }
+    let Some(turn) = r.turn_cols() else { return Some(0.0) };
     let Some(px) = edge_pixels(r, e) else { return Some(0.0) };
     let (x0, x1) = px.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.0), b.max(p.0)));
-    let (w, turn) = (f64::from(r.width), 360.0 / r.cell_size().0);
+    let w = f64::from(r.width);
     let round = r.full_turn_width().is_some();
-    let (first, last) = if round { (0.5, w - 0.5) } else { (0.0, w) };
+    // A box up to the edge of a grid not read on round its columns, or past it by a rounding (180°
+    // on a world Web Mercator one), is on it.
+    let edge = r.edge_cols();
+    let (first, last) = if round { (0.5, w - 0.5) } else { (-edge, w + edge) };
     let turns = [0.0, -turn, turn, -2.0 * turn, 2.0 * turn];
     if let Some(t) = turns.iter().find(|t| x0 + **t >= first && x1 + **t <= last) {
-        return Some(*t);
+        // A point the grid has is read there, not a turn round, so a box with one isn't turned: but
+        // on a grid whose last column repeats its first (cells centred on -180° and on 180°), whose
+        // ground there is the same. Counted in the file's columns, not the overview's `r` may hold.
+        let file_w = r.overview.map_or(w, |o| f64::from(o.0));
+        let repeats = (0.5..1.5).contains(&((w - turn) * file_w / w));
+        let on_it = !repeats && x0 <= w + edge && x1 >= -edge;
+        return (*t == 0.0 || !on_it).then_some(*t);
     }
     // Partly off the grid: on one side of it the rest has no ground, held or read. On one going all
     // the way round, a box on its very edge is on it too.
-    let mut on = turns.into_iter().filter(|t| if round { x0 + t <= w && x1 + t >= 0.0 } else { x0 + t < w && x1 + t > 0.0 });
+    let mut on = turns.into_iter().filter(|t| if round { x0 + t <= w && x1 + t >= 0.0 } else { x0 + t < w - edge && x1 + t > edge });
     match (on.next(), on.next()) {
         (None, _) => Some(0.0),
         (Some(t), None) if !round => Some(t),

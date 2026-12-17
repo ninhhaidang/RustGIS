@@ -241,6 +241,33 @@ fn profiles_and_a_search_area_leave_out_what_they_cant_place() {
     }
 }
 
+/// A run with a line partly off the raster and one that can't be placed says both in one notice
+/// (#4593).
+#[test]
+fn a_profile_says_the_points_and_the_lines_without_elevation_in_one_notice() {
+    let mut s = session(true);
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().name.clone();
+    // From west of the DEM, whose edge is at 10° E.
+    let out = Geometry::Line(vec![vec![Coord::new(9.98, 45.02), Coord::new(10.02, 45.02)]]);
+    let far = Geometry::Line(vec![vec![Coord::new(1_000_000.0, 5_000_000.0), FAR]]);
+    crate::cmd::layer::add_dataset(&mut s, held("out", GeometryType::Polyline, vec![out], Some(far)));
+    s.run("select.rows", &json!({"layer": "out", "rows": [0, 1]})).unwrap();
+    let mark = s.notice_mark();
+    let p = s.run("profile.alongSelected", &json!({"layer": dem, "lines": "out", "samples": 100})).unwrap();
+    let none = p[0]["samples"].as_array().unwrap().iter().filter(|x| x["elevation"].is_null()).count();
+    assert!((40..60).contains(&none), "{none}");
+    let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.loss(), n.text.clone())).collect();
+    assert_eq!(
+        said,
+        [(
+            Some(rustgis_data::loss::LossCode::DroppedCalculationResult),
+            format!(
+                "Profile Along Selected Lines: {none} of 100 points along the line are off the elevation raster {dem} or on no-data, so they have no elevation, and the minimum, maximum, gain and loss leave them out; 1 line(s) have a place that can't be given in longitude/latitude, so they get no profile"
+            )
+        )]
+    );
+}
+
 /// A search area read from a file in its own system leaves out a feature it can't place and says
 /// so; a file whose places all convert says nothing of it.
 #[cfg(not(target_arch = "wasm32"))]

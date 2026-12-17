@@ -4718,6 +4718,44 @@ mod tests {
         assert_eq!(cells_on_path(&polar, &[a, b]).map(|(n, _)| n), Some(apart));
     }
 
+    /// On flat world grids that stop at 180°, a line from 179.99° to 180.01° reads the ground all the
+    /// way and sees its end, as one to -179.99° does (#4593), with a sample on 180° itself too, and
+    /// keeps the longitudes it was given. A grid that goes on past 180° (from 0 to 360°, or in a
+    /// Mercator about 150° E) is read there at 190° to 195° and at -170° to -165° alike.
+    #[test]
+    fn a_line_past_180_reads_the_ground_of_a_projected_grid() {
+        let half = std::f64::consts::PI * rustgis_geom::MERCATOR_R;
+        let flat = |crs: Crs, x: f64, w: u32, cell: f64| {
+            let gt = GeoTransform { origin_x: x, origin_y: cell * 1.5, pixel_width: cell, pixel_height: -cell };
+            Raster::new("flat", w, 3, vec![vec![0.0; w as usize * 3]], gt, crs, None, ColorHint::Gray, "Float32")
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        let epsg = |code: u32| Crs::from_epsg(code).unwrap_or_else(|| panic!("{code}"));
+        let no_ground = |prof: &[(f64, Coord, Option<f64>)]| prof.iter().filter(|p| p.2.is_none()).count();
+        for code in [3857, 3395] {
+            let world = flat(epsg(code), -half, 2000, half / 1000.0);
+            let from = Coord::new(179.99, 0.0);
+            for lon in [180.01, -179.99] {
+                let to = Coord::new(lon, 0.0);
+                // With 101 samples one is on 180°.
+                for samples in [100, 101] {
+                    let prof = profile(&world, 0, &[from, to], samples);
+                    assert_eq!((prof.len(), no_ground(&prof)), (samples, 0), "EPSG:{code} to {lon}, {samples} samples");
+                }
+                let (seen, prof) = line_of_sight(&world, 0, from, to, 1.7, 2.0, 400).unwrap_or_else(|| panic!("no line of sight"));
+                assert!(seen && prof.iter().all(|p| p.2 == Some(0.0)), "EPSG:{code} to {lon}");
+            }
+            let prof = profile(&world, 0, &[from, Coord::new(180.01, 0.0)], 100);
+            assert!(prof.iter().all(|p| (179.99..=180.01).contains(&p.1.x)), "EPSG:{code}: the longitudes given");
+        }
+        let cell = half / 1000.0;
+        for (name, grid) in [("0 to 360°", flat(Crs::LonLat, 0.0, 720, 0.5)), ("EPSG:3832", flat(epsg(3832), 0.0, 500, cell))] {
+            for (from, to) in [(190.0, 195.0), (-170.0, -165.0)] {
+                assert_eq!(no_ground(&profile(&grid, 0, &[Coord::new(from, 0.0), Coord::new(to, 0.0)], 50)), 0, "{name} from {from}");
+            }
+        }
+    }
+
     /// A line's cells are the larger of its column and row offsets, rounded up, the short way
     /// round as the profile runs: one cell across the antimeridian on a grid one turn wide (not
     /// 359), 9 on a regional grid the far end lies off, 10 on a grid from 0 to 360°, in NAD83 as
