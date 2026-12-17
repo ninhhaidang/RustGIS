@@ -26,7 +26,7 @@ fn download_work(_: &Session, _: &Value) -> Result<Work, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-use desktop::download_work;
+pub(crate) use desktop::download_work;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
@@ -41,7 +41,7 @@ mod desktop {
     use super::*;
     use crate::cmd::{b, ps};
     use crate::render::rustgis_tiles::address::Reach;
-    use crate::render::rustgis_tiles::{cache, stac};
+    use crate::render::rustgis_tiles::{cache, logins, stac};
 
     /// The most items one download takes.
     const MAX_ITEMS: usize = 500;
@@ -52,7 +52,7 @@ mod desktop {
     /// The most bytes of a file name before its digest and extension: file systems limit bytes.
     const MAX_NAME: usize = 150;
 
-    pub(super) fn download_work(s: &Session, p: &Value) -> Result<Work, String> {
+    pub(crate) fn download_work(s: &Session, p: &Value) -> Result<Work, String> {
         if s.downloads_files() {
             return Err("the web app can't save to a folder; download STAC assets in the desktop app".into());
         }
@@ -63,7 +63,7 @@ mod desktop {
         }
         let folder = ps(p, "folder").map(str::trim).filter(|f| !f.is_empty()).ok_or("give folder (where the files are saved)")?;
         let folder = PathBuf::from(folder);
-        let asset = ps(p, "asset").map(str::to_string);
+        let asset = parse_asset_key(p)?.map(str::to_string);
         let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
         let items = items.clone();
         Ok(Box::new(move || download(&items, asset.as_deref(), &folder, anonymous)))
@@ -94,6 +94,7 @@ mod desktop {
         rustgis_data::progress::begin(items.len());
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let mut made = Made::default();
+        rustgis_data::open_guard::check(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         made.folders = folder.ancestors().take_while(|a| !a.as_os_str().is_empty() && !a.exists()).map(Path::to_path_buf).collect();
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let (mut files, mut failed) = (Vec::new(), Vec::new());
@@ -176,8 +177,9 @@ mod desktop {
         let item = crate::cmd::stac::item(&wrapped, anonymous).map_err(|e| (None, e))?;
         let fail = |e: String| (Some(item.id.clone()), e);
         // An item may name its own asset, as the STAC Search pane's choice on each card does.
-        let (key, href) = item.asset_href(given.get("asset").and_then(Value::as_str).or(asset)).map_err(fail)?;
-        if !(href.starts_with("https://") || href.starts_with("http://")) {
+        let item_asset = parse_asset_key(given).map_err(fail)?.or(asset);
+        let (key, href) = item.asset_href(item_asset).map_err(fail)?;
+        if !is_web_href(&href) {
             return Err(fail(format!("its {key} asset is not at a web address")));
         }
         let media = item.pick(Some(&key)).map(|a| a.media_type.clone()).unwrap_or_default();
@@ -186,6 +188,11 @@ mod desktop {
         if path.is_file() {
             return Ok((path, true, cut));
         }
+        // Refuse a dangling symlink or directory rather than writing through or removing it on cancel.
+        if path.symlink_metadata().is_ok() {
+            return Err(fail(format!("{} already exists and is not a regular file", path.display())));
+        }
+        rustgis_data::open_guard::check(folder).map_err(|e| fail(e.to_string()))?;
         let signed = stac::sign_blocking(&href, item.signs_with_planetary_computer()).map_err(fail)?;
         let url = crate::service_logins::fetch_url(anonymous, &signed);
         let ceiling = if item.origin_reach == Reach::Public { Reach::Public } else { cache::ceiling_for(&url) };
@@ -194,8 +201,26 @@ mod desktop {
         if bytes.is_empty() {
             return Err(fail(format!("the server sent no bytes for its {key} asset")));
         }
+        rustgis_data::open_guard::check(folder).map_err(|e| fail(e.to_string()))?;
         rustgis_data::io::write_atomic(&path, &bytes).map_err(|e| fail(e.to_string()))?;
         Ok((path, false, cut))
+    }
+
+    /// Reads an optional `"asset"` key name, refusing non-string, non-null values rather than
+    /// falling back silently.
+    fn parse_asset_key(v: &Value) -> Result<Option<&str>, String> {
+        match v.get("asset") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_str())),
+            Some(_) => Err("asset must be a key name".into()),
+        }
+    }
+
+    /// Whether `href` (or its unwrapped `rustgis-login:` address) is an http(s) web address
+    /// (`Item::check_asset_scheme` also allows `s3://`, which is #4694).
+    pub(super) fn is_web_href(href: &str) -> bool {
+        let lower = logins::inner(href).to_ascii_lowercase();
+        lower.starts_with("https://") || lower.starts_with("http://")
     }
 
     /// A file name for an item's asset, from text that is hostile: the address's last part, with
@@ -204,7 +229,8 @@ mod desktop {
     /// is the one asked for (ids repeat between collections and catalogs). Also says whether the
     /// name was too long and lost its end, which keeps the id in front.
     pub(super) fn file_name(id: &str, href: &str, media: &str) -> (String, bool) {
-        let address = href.split(['?', '#']).next().unwrap_or_default();
+        let unwrapped = logins::inner(href);
+        let address = unwrapped.split(['?', '#']).next().unwrap_or_default();
         let last = clean(address.rsplit('/').next().unwrap_or_default());
         let id = clean(id);
         let stem = last.rsplit_once('.').map_or(last.as_str(), |(s, _)| s);
@@ -228,7 +254,7 @@ mod desktop {
             || (device.len() == 4
                 && (device.starts_with("COM") || device.starts_with("LPT"))
                 && device.ends_with(|c: char| c.is_ascii_digit()));
-        let digest: String = Sha256::digest(href.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let digest: String = Sha256::digest(unwrapped.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
         (format!("{}{whole}_{digest}.{extension}", if reserved { "_" } else { "" }), cut)
     }
 
@@ -259,6 +285,11 @@ mod desktop {
             assert_eq!(parts("con", "https://x.org/con", ""), "_con.dat");
             // One id and file name from two places (two collections) are two files.
             assert_ne!(file_name("T1", "https://x.org/a/B04.tif", "").0, file_name("T1", "https://x.org/b/B04.tif", "").0);
+            // A login-bound address keeps the same file name across activations and matches plain.
+            let b1 = rustgis_data::login_address::bind("0123456789abcdef", "https://x.org", "https://x.org/a/B04.tif").unwrap();
+            let b2 = rustgis_data::login_address::bind("fedcba9876543210", "https://x.org", "https://x.org/a/B04.tif").unwrap();
+            assert_eq!(file_name("T1", &b1, "").0, file_name("T1", "https://x.org/a/B04.tif", "").0);
+            assert_eq!(file_name("T1", &b1, "").0, file_name("T1", &b2, "").0);
             // A long stem is cut, the id before it kept whole.
             let stem = "s".repeat(300);
             let (long, cut) = file_name("item-7", &format!("https://x.org/{stem}.tif"), "");
@@ -269,6 +300,16 @@ mod desktop {
             for (name, _) in [file_name("a\\b:c", "https://x.org/%2e%2e%5cq.tif", ""), file_name("", "", "")] {
                 assert!(!name.contains(['/', '\\', ':']), "{name}");
             }
+        }
+
+        #[test]
+        fn web_href_accepts_upper_case_and_login_bound_schemes() {
+            assert!(is_web_href("https://example.org/a.tif"));
+            assert!(is_web_href("HTTP://example.org/a.tif"));
+            let bound = rustgis_data::login_address::bind("0123456789abcdef", "https://example.org", "HTTPS://example.org/a.tif").unwrap();
+            assert!(is_web_href(&bound));
+            assert!(!is_web_href("s3://bucket/a.tif"));
+            assert!(!is_web_href("rustgis-login:0123456789abcdef:19:https://example.org:s3://bucket/a.tif"));
         }
     }
 }

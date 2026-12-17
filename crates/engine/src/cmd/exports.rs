@@ -153,6 +153,7 @@ pub(crate) fn destination<'a>(id: &str, params: &'a Value, tool: Option<&rustgis
         Some(spec) if super::gp::writes_files(spec) => "output",
         Some(_) => return None,
         None if id == "layout.publication" => "coverage",
+        None if id == "stac.download" => "folder",
         None if AT_PATH.contains(&id) => "path",
         None => return None,
     };

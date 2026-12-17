@@ -2065,6 +2065,31 @@ fn open_guard_refuses_a_tile_export_whose_destination_was_swapped_after_its_admi
     assert!(!destination.protected.join("red.tif").exists(), "written into the plugin folder");
 }
 
+#[test]
+fn open_guard_refuses_stac_download_whose_folder_was_swapped_after_its_admission() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_stac_download_whose_folder_was_swapped_after_its_admission") {
+        return;
+    }
+    use rustgis_data::open_guard::{Guard, with_guard};
+    let s = Session::new(Project::default());
+    let root = Swap::fresh("stac-download-out", "dummy", b"");
+    let destination = Swap::new(&root.root, &root.root.join("out"), "notes.txt", b"");
+    let roots = vec![destination.protected.clone(), std::fs::canonicalize(&destination.protected).unwrap()];
+    let p = json!({
+        "items": [{"type": "Feature", "id": "s1", "collection": "c", "properties": {}, "assets": {"data": {"href": "https://example.org/a.tif"}}}],
+        "folder": destination.folder,
+    });
+    assert_eq!(
+        crate::cmd::exports::destination("stac.download", &p, None),
+        Some(("folder", destination.folder.to_string_lossy().as_ref()))
+    );
+    let work = crate::cmd::stac_download::download_work(&s, &p).unwrap();
+    destination.swap();
+    let export = Guard::new(roots, std::slice::from_ref(&destination.folder), YOURSELF);
+    let Err(error) = with_guard(Some(export), work) else { panic!("written through the link") };
+    assert!(error.contains(&refusal_at(&destination.folder, YOURSELF)), "{error}");
+}
+
 /// A vector PMTiles archive of one park in the middle of the world, as its file holds it.
 fn parks_pmtiles() -> Vec<u8> {
     use crate::render::rustgis_tiles::{mvt, pmtiles};
