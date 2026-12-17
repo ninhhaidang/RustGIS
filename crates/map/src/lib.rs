@@ -159,6 +159,15 @@ pub struct HiddenFills {
     pub partial: bool,
 }
 
+/// A streamed layer's area to read a piece at a time ([`Layer::extent_pieces`]): its source,
+/// opened, and the request for the area.
+#[derive(Clone)]
+pub struct ExtentPieces {
+    copy: source::SourceLayer,
+    src: std::sync::Arc<dyn rustgis_data::source::FeatureSource>,
+    req: rustgis_data::source::Request,
+}
+
 /// What a whole read of a layer's source ([`Layer::load_all_counted`]) couldn't read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Unreadable {
@@ -1393,6 +1402,59 @@ impl Layer {
             rustgis_data::source::materialize_extent(src, &req).map_err(|e| e.with_context(&src.info().name))
         })
         .map(|(ds, report)| Some(Self::counted_report((ds, report))))
+    }
+
+    /// [`Layer::load_extent_counted`]'s area, its source opened and the area asked for but not
+    /// read: for a caller that reads it a piece at a time ([`Layer::visit_extent_pieces`]), with
+    /// the dataset of no features the read would give, named and typed as the layer is. `None`
+    /// where `load_extent_counted` would be, for a remote source (which keeps its existing whole
+    /// area read path), and for a source that declares no geometry type, whose read takes its
+    /// first feature's, which a piece can't know.
+    pub fn extent_pieces(
+        &self,
+        request: impl FnOnce(rustgis_data::raster::Crs, Extent) -> Result<Option<rustgis_data::source::Request>, String>,
+    ) -> Result<Option<(ExtentPieces, Dataset)>, String> {
+        let Some(copy) = self.open_source()? else { return Ok(None) };
+        let Some((src, bounds)) = copy.extent_source() else { return Ok(None) };
+        if src.info().geometry_type == GeometryType::None || src.remote().is_some() {
+            return Ok(None);
+        }
+        let src = src.clone();
+        let Some(req) = request(src.coord_crs(), bounds)? else { return Ok(None) };
+        let empty = rustgis_data::source::extent_dataset(src.as_ref(), Vec::new()).map_err(|e| e.with_context(&src.info().name))?;
+        let (schema, _) = self.read_source_kept(&copy, None, || Ok((empty, rustgis_data::ReadReport::default())))?;
+        Ok(Some((ExtentPieces { copy, src, req }, schema)))
+    }
+
+    /// Reads `pieces` ([`Layer::extent_pieces`]) a piece at a time, each given to `visit` as
+    /// [`Layer::load_extent_counted`] would have held its rows ([`rustgis_data::source::visit_extent`]),
+    /// none kept, pieces of about `bytes`. Returns what the read couldn't read, as
+    /// `load_extent_counted` says it. An error of `visit`'s is returned as it is.
+    pub fn visit_extent_pieces(
+        &self,
+        pieces: &ExtentPieces,
+        bytes: usize,
+        visit: &mut dyn FnMut(Dataset) -> Result<(), String>,
+    ) -> Result<Unreadable, String> {
+        let ExtentPieces { copy, src, req } = pieces;
+        let mut failed = None;
+        let read = rustgis_data::source::visit_extent(src, req, bytes, &mut |piece| {
+            let (piece, _) = self
+                .read_source_kept(copy, None, || Ok((piece, rustgis_data::ReadReport::default())))
+                .map_err(rustgis_data::DataError::Format)?;
+            visit(piece).map_err(|e| {
+                // Kept as it is, not taken for the reader's.
+                failed = Some(e);
+                rustgis_data::DataError::Cancelled
+            })
+        });
+        let report = match (read, failed) {
+            (Err(_), Some(e)) => return Err(e),
+            (read, _) => read.map_err(|e| e.with_context(&src.info().name))?,
+        };
+        let empty = rustgis_data::source::extent_dataset(src.as_ref(), Vec::new()).map_err(|e| e.with_context(&src.info().name))?;
+        let read = self.read_source_kept(copy, None, || Ok((empty, report)))?;
+        Ok(Self::counted_report(read).1)
     }
 
     fn counted_report((ds, report): (Dataset, rustgis_data::ReadReport)) -> (Dataset, Unreadable) {
@@ -8169,5 +8231,45 @@ mod tests {
         ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
         ds.push(Some(ring(&[(-180.0, 90.0), (180.0, 90.0), (-90.0, -90.0), (90.0, -80.0), (-180.0, 90.0)])), vec![]);
         assert_eq!(Layer::new(0, ds).ambiguous_areas(), one);
+    }
+
+    /// A remote source with complete-extent bounds stays on the existing whole-area path rather
+    /// than entering piecewise Clip preparation.
+    #[test]
+    fn extent_pieces_declines_remote_sources() {
+        use rustgis_data::source::{Batch, FeatureSource, Request, SourceInfo, remote};
+        struct RemoteExtent(SourceInfo, std::sync::Arc<remote::Remote>);
+        impl FeatureSource for RemoteExtent {
+            fn info(&self) -> &SourceInfo {
+                &self.0
+            }
+            fn read(&self, _: &Request) -> rustgis_data::Result<Batch> {
+                Ok(Batch::default())
+            }
+            fn complete_extent_bounds(&self) -> Option<Extent> {
+                Some(self.0.extent)
+            }
+            fn remote(&self) -> Option<std::sync::Arc<remote::Remote>> {
+                Some(self.1.clone())
+            }
+        }
+        let url = "https://example.invalid/extent-pieces-remote-test.parquet";
+        let info = SourceInfo {
+            name: "remote".into(),
+            format: "GeoParquet",
+            geometry_type: GeometryType::Point,
+            fields: vec![],
+            extent: Extent::new(0.0, 0.0, 10.0, 10.0),
+            count: Some(10),
+            crs: "EPSG:4326".into(),
+            indexed: true,
+            notes: Default::default(),
+            zm_dropped: false,
+        };
+        let src: Box<dyn FeatureSource> = Box::new(RemoteExtent(info, remote::file(url)));
+        let layer = Layer::new_streamed(1, source::SourceLayer::from_path(url, None, src));
+        let pieces = layer.extent_pieces(|_, bounds| Ok(Some(Request { extent: Some(bounds), ..Request::all() }))).unwrap();
+        remote::forget_file(url);
+        assert!(pieces.is_none(), "remote sources must not enter piecewise preparation");
     }
 }

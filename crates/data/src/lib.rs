@@ -960,6 +960,17 @@ impl Dataset {
         Ok(places.notes(self.coord_crs()).collect())
     }
 
+    /// What [`Dataset::kept_unplaced_notes`] counts of its places, for a read in pieces to add up
+    /// and say once ([`ReadPlaces::add`]): `None` while its coordinates are longitude/latitude or
+    /// its system can't be converted, where that says nothing either.
+    pub(crate) fn unplaced_places(&self) -> std::result::Result<Option<ReadPlaces>, String> {
+        let Ok(to) = self.lonlat_conversion().map(raster::Reprojection::unnoted) else { return Ok(None) };
+        if to.is_identity() {
+            return Ok(None);
+        }
+        ReadPlaces::of(&self.features, &to).map(Some)
+    }
+
     /// [`Dataset::geometry_to_lonlat`] of `g`, feature `id`'s geometry, for an edit of that one
     /// feature: refused naming the layer and the feature when one of its places can't be given in
     /// longitude/latitude, so it can't be edited there.
@@ -1554,15 +1565,18 @@ impl ReadPlaces {
         });
         // A Cancel that came after the last piece was taken, which no thread may have seen.
         progress::check().map_err(|e| e.to_string())?;
-        counted.into_iter().try_fold(ReadPlaces::default(), |all, r| {
-            let r = r?;
-            Ok(ReadPlaces {
-                placed: all.placed + r.placed,
-                unplaced: all.unplaced + r.unplaced,
-                beyond: all.beyond + r.beyond,
-                all: all.all.union(&r.all),
-            })
+        counted.into_iter().try_fold(ReadPlaces::default(), |mut all, r| {
+            all.add(r?);
+            Ok(all)
         })
+    }
+
+    /// Adds what another part of the same read counted.
+    pub(crate) fn add(&mut self, other: ReadPlaces) {
+        self.placed += other.placed;
+        self.unplaced += other.unplaced;
+        self.beyond += other.beyond;
+        self.all = self.all.union(&other.all);
     }
 
     pub(crate) fn notes(&self, crs: raster::Crs) -> impl Iterator<Item = loss::Note> {

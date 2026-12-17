@@ -822,6 +822,19 @@ pub trait FeatureSource: Send + Sync {
     fn read_complete_extent(&self, _req: &Request) -> Result<Batch> {
         Err(DataError::Unsupported("a complete read by extent from this source".into()))
     }
+    /// [`FeatureSource::read_complete_extent`] a piece at a time, for a caller that keeps none of
+    /// the features: the same features in the same order, handed to `visit` in pieces of about
+    /// `bytes` each (one row group, or one large row, can make a piece larger). The
+    /// batch returned holds no features, and counts what the whole read would (rows skipped,
+    /// values unread, notes, matches). `None` where the source has no such read.
+    fn visit_complete_extent(
+        &self,
+        _req: &Request,
+        _bytes: usize,
+        _visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        None
+    }
     /// Reads a complete box for Add From URL. Unlocated rows do not match an area.
     fn read_url_area(&self, _req: &Request, _filter: Option<&AreaQuery>) -> Result<Batch> {
         Err(DataError::Unsupported("a URL area read from this source".into()))
@@ -1626,9 +1639,80 @@ fn finish_extent(src: &dyn FeatureSource, batch: Batch, budget: u64, smaller: &s
     materialize_batch(src, batch, None)
 }
 
-fn materialize_batch(src: &dyn FeatureSource, batch: Batch, held: Option<crate::Features>) -> Result<(Dataset, ReadReport)> {
+fn materialize_batch(src: &dyn FeatureSource, mut batch: Batch, held: Option<crate::Features>) -> Result<(Dataset, ReadReport)> {
+    let ds = batch_dataset(src, std::mem::take(&mut batch.features), held)?;
+    let mut report = batch_report(src, batch);
+    // The features kept with a place that can't be given in longitude/latitude, said once, as a
+    // file read whole says them; a source that said them when it was opened isn't counted again.
+    if !src.says_unplaced_at_open() {
+        let notes = ds.kept_unplaced_notes().map_err(DataError::of_conversion)?;
+        report.messages.extend(notes.into_iter().map(|n| n.prefixed(&src.info().name)));
+    }
+    Ok((ds, report))
+}
+
+/// [`materialize_extent`] a piece at a time ([`FeatureSource::visit_complete_extent`]), for a
+/// caller that keeps none of the features: each piece goes to `visit` as a dataset holding its
+/// rows as [`materialize_extent`] would hold them, and once every piece is visited, the read's
+/// report says what the whole read's would. So what is held at once is a piece, not the area.
+/// A source with no such read, or one whose read fails before its first piece other than for a
+/// Cancel, is read as [`materialize_extent`] reads it, and visited as one piece.
+pub fn visit_extent(
+    src: &std::sync::Arc<dyn FeatureSource>,
+    req: &Request,
+    bytes: usize,
+    visit: &mut dyn FnMut(Dataset) -> Result<()>,
+) -> Result<ReadReport> {
+    let mut visited = false;
+    // What the pieces' places count, to say as one read says them.
+    let mut places: Option<crate::ReadPlaces> = None;
+    let read = if src.remote().is_some() {
+        None
+    } else {
+        src.visit_complete_extent(req, bytes, &mut |features| {
+            visited = true;
+            let ds = batch_dataset(src.as_ref(), features, None)?;
+            if !src.says_unplaced_at_open()
+                && let Some(counted) = ds.unplaced_places().map_err(DataError::of_conversion)?
+            {
+                places.get_or_insert_with(Default::default).add(counted);
+            }
+            visit(ds)
+        })
+    };
+    match read {
+        // A read that thinned what it matched (past the feature limit) gave its visitor only part
+        // of the area: refused, as the whole read refuses it ([`finish_extent`]).
+        Some(Ok(batch)) if !batch.complete => {
+            Err(DataError::Format(format!("{}: the requested area exceeds the {MAX_LIMIT} feature read limit", src.info().name)))
+        }
+        Some(Ok(batch)) => {
+            let mut report = batch_report(src.as_ref(), batch);
+            if let Some(places) = places {
+                let notes = places.notes(src.coord_crs());
+                report.messages.extend(notes.map(|n| n.prefixed(&src.info().name)));
+            }
+            Ok(report)
+        }
+        Some(Err(e)) if visited || matches!(e, DataError::Cancelled) => Err(e),
+        _ => {
+            let (ds, report) = materialize_extent(src, req)?;
+            visit(ds)?;
+            Ok(report)
+        }
+    }
+}
+
+/// The dataset of an area read's `features` ([`visit_extent`]), named and typed as the source
+/// says, in its own system: with none, what a piece of it looks like.
+pub fn extent_dataset(src: &dyn FeatureSource, features: Vec<Feature>) -> Result<Dataset> {
+    batch_dataset(src, features, None)
+}
+
+/// The dataset of a read's `features` (or the rows `held` for them), named and typed as the
+/// source says, in its own system.
+fn batch_dataset(src: &dyn FeatureSource, features: Vec<Feature>, held: Option<crate::Features>) -> Result<Dataset> {
     let info = src.info();
-    let Batch { features, skipped, unread_dates, rounded_dates, null_text, notes, not_utf8, .. } = batch;
     let mut ds = Dataset::new(info.name.clone(), info.geometry_type, info.fields.clone());
     ds.crs = info.coordinate_system();
     // A shape with no place in longitude/latitude is kept as the source holds it
@@ -1648,6 +1732,19 @@ fn materialize_batch(src: &dyn FeatureSource, batch: Batch, held: Option<crate::
     };
     // Held as the source gives its features, in its own system.
     ds.held_in = src.coord_crs();
+    if ds.geometry_type == GeometryType::None
+        && let Some(g) = ds.features.rows().find_map(|f| f.geometry())
+    {
+        ds.geometry_type = g.kind();
+    }
+    Ok(ds)
+}
+
+/// What a read says beside its features: rows skipped, values unread or rounded, the source's
+/// notes and the batch's.
+fn batch_report(src: &dyn FeatureSource, batch: Batch) -> ReadReport {
+    let info = src.info();
+    let Batch { skipped, unread_dates, rounded_dates, null_text, notes, not_utf8, .. } = batch;
     let rounded = rounded_dates_note(&info.fields, &rounded_dates);
     let unread_dates = unread_dates_note(&info.fields, &unread_dates);
     let mut report = ReadReport {
@@ -1664,18 +1761,7 @@ fn materialize_batch(src: &dyn FeatureSource, batch: Batch, held: Option<crate::
     report.messages.extend(unread_dates.into_iter().chain(rounded).chain(null_text).map(|n| n.prefixed(&info.name)));
     report.messages.extend(notes.prefixed(&info.name));
     report.messages.extend(not_utf8.into_iter().map(|n| n.prefixed(&info.name)));
-    if ds.geometry_type == GeometryType::None
-        && let Some(g) = ds.features.rows().find_map(|f| f.geometry())
-    {
-        ds.geometry_type = g.kind();
-    }
-    // The features kept with a place that can't be given in longitude/latitude, said once, as a
-    // file read whole says them; a source that said them when it was opened isn't counted again.
-    if !src.says_unplaced_at_open() {
-        let notes = ds.kept_unplaced_notes().map_err(DataError::of_conversion)?;
-        report.messages.extend(notes.into_iter().map(|n| n.prefixed(&info.name)));
-    }
-    Ok((ds, report))
+    report
 }
 
 /// Every feature of a source in one read, with the rows it skipped and the values it counted
@@ -1769,7 +1855,7 @@ fn whole_read_budget_error(info: &SourceInfo, budget: u64, refusal: Option<&str>
 pub const WHOLE_READ_ADVICE: &str = "Clip or filter it first";
 
 /// Where the whole-read budget is changed.
-fn budget_setting() -> &'static str {
+pub fn budget_setting() -> &'static str {
     if cfg!(target_arch = "wasm32") {
         "Settings › Performance › Whole-Read Memory"
     } else {

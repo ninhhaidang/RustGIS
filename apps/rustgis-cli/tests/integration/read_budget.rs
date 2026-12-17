@@ -40,9 +40,10 @@ fn the_read_budget_option_reaches_whole_chunked_reads() {
 #[test]
 fn an_indexed_geopackage_clip_reports_an_area_over_the_read_budget() {
     let dir = TempDir::new("gpkg-clip-budget");
+    // Each feature alone is more than a 1 MiB budget leaves for one piece of the area.
     let mut data = Dataset::new("points", GeometryType::Point, vec![Field::new("text", FieldType::Text)]);
-    for x in 0..50 {
-        data.push_next(Some(Geometry::Point(Coord::new(f64::from(x), 0.0))), vec![Value::Text("x".repeat(40_000))]);
+    for x in [0, 20, 49] {
+        data.push_next(Some(Geometry::Point(Coord::new(f64::from(x), 0.0))), vec![Value::Text("x".repeat(700_000))]);
     }
     let input = dir.0.join("points.gpkg");
     io::write_path(&data, &input).unwrap();
@@ -153,4 +154,43 @@ fn a_refused_clip_says_what_would_let_it_read_only_the_area() {
     let err = clip("parquet");
     assert!(err.contains("the requested area exceeds the read budget; use a smaller clip area"), "{err}");
     assert!(err.contains("change the read budget in") && !err.contains("whole-read budget"), "{err}");
+}
+
+/// Clip reads an indexed GeoPackage's area a piece at a time, so an area past the read budget is
+/// clipped when what it keeps fits; what it keeps past the budget is refused, saying how to keep
+/// less.
+#[test]
+fn a_clip_read_in_pieces_keeps_within_the_read_budget() {
+    let dir = TempDir::new("gpkg-clip-pieces");
+    // 6,000 points of 400 bytes of text along a line, 1.2 MB of them in either mask's box: past
+    // a 1 MiB budget read whole.
+    let mut data = Dataset::new("points", GeometryType::Point, vec![Field::new("text", FieldType::Text)]);
+    for i in 0..6_000 {
+        data.push_next(Some(Geometry::Point(Coord::new(f64::from(i) / 100.0, -0.9))), vec![Value::Text("x".repeat(400))]);
+    }
+    let input = dir.0.join("points.gpkg");
+    io::write_path(&data, &input).unwrap();
+    let clip = |ring: [(f64, f64); 4]| {
+        let mut mask = Dataset::new("mask", GeometryType::Polygon, vec![]);
+        let ring: Vec<Coord> = ring.into_iter().map(|(x, y)| Coord::new(x, y)).collect();
+        mask.push_next(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        let mask_path = dir.0.join("mask.geojson");
+        io::write_path(&mask, &mask_path).unwrap();
+        let add = format!("layer.addData={}", json!({"path": input, "stream": true, "name": "points"}));
+        let mask = format!("layer.addData={}", json!({"path": mask_path, "name": "mask"}));
+        let run = format!("gp.run={}", json!({"tool": "clip", "params": {"input": "points", "clip": "mask"}}));
+        let args =
+            ["run", "--no-plugins", "--worldview", "default", "--read-budget-mib", "1", "--cmd", &add, "--cmd", &mask, "--cmd", &run];
+        command(&dir, &args).output().unwrap()
+    };
+    // A triangle whose box holds half the points and whose area holds 56 of them.
+    let out = clip([(-1.0, -1.0), (30.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("Clip: 56 features kept"), "{err}");
+    // A triangle that keeps the rest of the box's: refused.
+    let out = clip([(-1.0, -1.0), (30.0, -1.0), (30.0, 1.0), (-1.0, -1.0)]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "refused");
+    assert!(err.contains("Clip: the features kept of 'points' hold more than the 1 MiB read budget; use a smaller clip area"), "{err}");
 }
