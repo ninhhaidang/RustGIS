@@ -1145,7 +1145,7 @@ fn georeference_points_are_typed_in_a_table() {
     assert!(h.state().workflow.georef.is_empty());
     assert!(h.query_by_label("No control points yet.").is_some());
     for _ in 0..2 {
-        h.get_by_label("Add Point").click();
+        h.get_by_label("Add Row").click();
         h.step();
         h.step();
     }
@@ -1166,15 +1166,15 @@ fn georeference_points_are_typed_in_a_table() {
     // None of the table's text boxes lacks a name.
     let unnamed = h.unnamed_widgets();
     assert!(unnamed.is_empty(), "each coordinate cell is named for a screen reader: {unnamed:?}");
-    // The table's cells are the text boxes between its "Column" heading and "Add Point": wherever the other
+    // The table's cells are the text boxes between its "Column" heading and "Add Row": wherever the other
     // boxes (search, filters) are, and however many rows there are.
     let cells = |h: &egui_kittest::Harness<'_, RustGisApp>| {
-        let (top, bottom) = (h.get_by_role_and_label(Role::Label, "Column").rect().bottom(), h.get_by_label("Add Point").rect().top());
+        let (top, bottom) = (h.get_by_role_and_label(Role::Label, "Column").rect().bottom(), h.get_by_label("Add Row").rect().top());
         h.query_all_by_role(Role::TextInput).filter(|n| n.rect().top() > top && n.rect().bottom() < bottom).count()
     };
     assert_eq!(cells(&h), 8, "two rows of four");
     for (i, text) in ["0", "0", "10", "50", "2", "2", "10.02", "49.98"].into_iter().enumerate() {
-        let (top, bottom) = (h.get_by_role_and_label(Role::Label, "Column").rect().bottom(), h.get_by_label("Add Point").rect().top());
+        let (top, bottom) = (h.get_by_role_and_label(Role::Label, "Column").rect().bottom(), h.get_by_label("Add Row").rect().top());
         let cell = h.query_all_by_role(Role::TextInput).filter(|n| n.rect().top() > top && n.rect().bottom() < bottom).nth(i).unwrap();
         cell.click();
         cell.type_text(text);
@@ -1192,6 +1192,157 @@ fn georeference_points_are_typed_in_a_table() {
     h.step();
     assert_eq!(h.state().workflow.georef.len(), 1);
     assert_eq!(h.state().workflow.georef[0].1[0], "2");
+}
+
+/// #4800: a control point is picked on the image and then on the map, and Check Fit's residuals
+/// show beside the points until the table changes.
+#[test]
+fn georeference_points_are_picked_on_the_image_and_the_map() {
+    use rustgis_engine::geom::Coord;
+    let mut h = harness();
+    // Cells of one degree from (0, 0): longitude is the column, latitude 2 minus the row.
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.step();
+    let click = |h: &mut egui_kittest::Harness<'_, RustGisApp>, lon: f64, lat: f64| {
+        h.state_mut().workflow.pick.as_mut().unwrap().points.push(Coord::new(lon, lat));
+        h.step();
+        h.step();
+    };
+    let pending = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().workflow.pick.as_ref().unwrap().points.len();
+    h.get_by_label("Pick on Map").click();
+    h.step();
+    h.step();
+    // Off the image, the first click is refused and the pick waits for another.
+    click(&mut h, 5.0, 5.0);
+    assert!(h.state().workflow.error.is_some());
+    assert_eq!(pending(&h), 0);
+    // A layer whose read failed says why.
+    fn raster<'a>(h: &'a mut egui_kittest::Harness<'_, RustGisApp>) -> &'a mut rustgis_engine::map::raster::RasterLayer {
+        h.state_mut().session.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap()
+    }
+    let pixels = raster(&mut h).data.take();
+    raster(&mut h).error = Some("the file is gone".into());
+    click(&mut h, 0.5, 1.75);
+    assert_eq!(h.state().workflow.error.as_deref(), Some("the file is gone"));
+    (raster(&mut h).data, raster(&mut h).error) = (pixels, None);
+    // A layer read at every second pixel: the column and row are the file's.
+    let held = raster(&mut h).data.clone().unwrap();
+    raster(&mut h).data = Some(std::sync::Arc::new((*held).clone().read_at_step(2, (4, 4))));
+    click(&mut h, 0.5, 1.75);
+    click(&mut h, 10.0, 50.0);
+    assert_eq!(h.state_mut().workflow.georef.pop().unwrap().1, ["1", "0.5", "10.0000000", "50.0000000"].map(String::from));
+    // Given other pixels between the two clicks (a reload), the image point is dropped.
+    click(&mut h, 0.5, 1.75);
+    assert_eq!(pending(&h), 1);
+    // The same grid in a new allocation (a revision set on the data) keeps it.
+    let copy = (*raster(&mut h).data.clone().unwrap()).clone();
+    raster(&mut h).data = Some(std::sync::Arc::new(copy));
+    h.step();
+    h.step();
+    assert_eq!(pending(&h), 1);
+    raster(&mut h).data = Some(held);
+    h.step();
+    h.step();
+    assert_eq!(pending(&h), 0);
+    // On it, then anywhere on the map: a row.
+    click(&mut h, 0.5, 1.75);
+    assert!(h.state().workflow.error.is_none());
+    assert!(h.state().workflow.georef.is_empty());
+    click(&mut h, 10.0, 50.0);
+    assert_eq!(h.state().workflow.georef, vec![(true, ["0.5", "0.25", "10.0000000", "50.0000000"].map(String::from))]);
+    assert_eq!(pending(&h), 0, "picking goes on");
+    // Another layer drops the image point that was waiting.
+    click(&mut h, 0.5, 1.75);
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"other.asc", "data":grid})).unwrap();
+    h.state_mut().workflow.layer = "other".into();
+    h.step();
+    h.step();
+    assert_eq!(pending(&h), 0);
+    assert!(h.state().workflow.error.as_deref().is_some_and(|e| e.contains("dropped")));
+    // So does another map, even with a layer of the same name.
+    click(&mut h, 0.5, 1.75);
+    assert_eq!(pending(&h), 1);
+    h.state_mut().run("map.new", json!({"name": "Other Map"})).unwrap();
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"other.asc", "data":grid})).unwrap();
+    h.step();
+    h.step();
+    assert_eq!(h.state().workflow.layer, "other");
+    assert_eq!(pending(&h), 0);
+    // A click on the new map then starts over on its image, rather than finishing the old one.
+    click(&mut h, 0.5, 1.75);
+    assert_eq!(h.state().workflow.georef.len(), 1);
+    // Turned off, nothing is left waiting.
+    assert_eq!(pending(&h), 1);
+    h.get_by_label("Pick on Map").click();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.pick.is_none());
+    assert_eq!(h.state().workflow.georef.len(), 1);
+    // The residuals of Check Fit are a column of the table while it holds the points that were fitted.
+    h.state_mut().workflow.georef = rows("0 0 10 50\n2 0 10.02 50\n0 2 10 49.98\n2 2 10.02 49.98\n");
+    h.state_mut().workflow.transform = "Affine".into();
+    h.step();
+    let residual_labels = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label("Residual").count();
+    let before = residual_labels(&h);
+    h.get_by_label("Check Fit").click();
+    h.step();
+    h.step();
+    // The result's own table is headed Residual too: the column is the second.
+    assert_eq!(residual_labels(&h), before + 2, "the table has the residuals' column");
+    // A point left out has a residual from the engine, and none is shown for it.
+    let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label("0.00").count();
+    let all = shown(&h);
+    let dashes = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label("–").count();
+    let none = dashes(&h);
+    // A residual that isn't a number is not shown as a perfect fit.
+    h.state_mut().workflow.result.as_mut().unwrap()["residuals"][0]["pixels"] = json!([null, null]);
+    h.step();
+    assert_eq!(shown(&h), all - 1);
+    // A point in use the fit can't place shows a dash; one left out shows nothing.
+    assert_eq!(dashes(&h), none + 1);
+    h.state_mut().workflow.georef[3].0 = false;
+    h.step();
+    h.get_by_label("Check Fit").click();
+    h.step();
+    h.step();
+    assert_eq!(shown(&h), all - 1);
+    // A point left out of the fit has no dash, whatever its residual says.
+    let base = dashes(&h);
+    h.state_mut().workflow.result.as_mut().unwrap()["residuals"][3]["pixels"] = json!([null, null]);
+    h.step();
+    assert_eq!(dashes(&h), base);
+    h.state_mut().workflow.georef[0].1[0] = "1".into();
+    h.step();
+    h.step();
+    assert_eq!(residual_labels(&h), before + 1, "the column goes with the points it was fitted to");
+    // Another pane in view ends the pick, so map clicks are the map's again.
+    h.get_by_label("Pick on Map").click();
+    h.step();
+    h.state_mut().run("ui.pane.symbology", json!({})).unwrap();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.pick.is_none());
+    // Apply without a transform keeps the file's grid of a reduced raster, so the same rows place it
+    // the same again.
+    search_layer_command(&mut h, "raster.georeference");
+    h.step();
+    let held = raster(&mut h).data.clone().unwrap();
+    raster(&mut h).data = Some(std::sync::Arc::new((*held).clone().read_at_step(2, (4, 4))));
+    h.state_mut().workflow.georef = rows("0 0 10 50\n4 4 10.02 49.98\n");
+    h.state_mut().workflow.transform = String::new();
+    h.step();
+    h.get_by_label("Apply Control Points").click();
+    h.step();
+    h.step();
+    let placed = raster(&mut h).data.clone().unwrap();
+    assert_eq!(placed.file_pixels(), (2.0, 2.0));
+    assert_eq!(h.state().workflow.georef, rows("0 0 10 50\n4 4 10.02 49.98\n"));
+    h.get_by_label("Apply Control Points").click();
+    h.step();
+    h.step();
+    assert_eq!(raster(&mut h).data.clone().unwrap().transform, placed.transform);
 }
 
 /// #4714: Compare All says why a transformation's "Left out" cell is empty, as a single fit does.

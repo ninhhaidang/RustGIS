@@ -51,7 +51,7 @@ pub fn commands() -> Vec<C> {
         C::new("raster.georeference", "Georeference", "Imagery › Alignment", georeference).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .read_ahead("Georeference", true, |s, p, _| georeference_ahead(s, p).map(Into::into))
             .params(
-            r#"{"layer": raster name|id, "points"?: [[column, row, lon, lat], …] (two or more; each may end with on?: false to leave that point out; with "transform": [column, row, x, y, on?]), "extent"?: [minX, minY, maxX, maxY] in degrees, or in crs when given, | "view" (the map view, in the map's own system on a flat map of the Earth, so the raster fills the view as drawn); not with transform, "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (fits the points and warps the raster onto a north-up grid covering the warped image; without it the points and extent only shift and scale the grid), "pointsCrs"?: EPSG code or "EPSG:n" of the points' x and y (default 4326; with transform only, not with an extent), "crs"?: the output's (default pointsCrs); with an extent of four numbers, their system and the result's, "resampling"?: "nearest"|"bilinear"|"cubic" (default bilinear), "cellSize"?: output units (default about the source pixel's size on the ground), "name"?: new layer for the result (default replaces the layer's raster), "path"?: "*.tif" (also writes the warp as a cloud-optimised GeoTIFF); resampling, cellSize, name and path with transform only}"#,
+            r#"{"layer": raster name|id, "points"?: [[column, row, lon, lat], …] (column and row in the file's pixels, also for a raster read reduced; two or more; each may end with on?: false to leave that point out; with "transform": [column, row, x, y, on?]), "extent"?: [minX, minY, maxX, maxY] in degrees, or in crs when given, | "view" (the map view, in the map's own system on a flat map of the Earth, so the raster fills the view as drawn); not with transform, "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (fits the points and warps the raster onto a north-up grid covering the warped image; without it the points and extent only shift and scale the grid), "pointsCrs"?: EPSG code or "EPSG:n" of the points' x and y (default 4326; with transform only, not with an extent), "crs"?: the output's (default pointsCrs); with an extent of four numbers, their system and the result's, "resampling"?: "nearest"|"bilinear"|"cubic" (default bilinear), "cellSize"?: output units (default about the source pixel's size on the ground), "name"?: new layer for the result (default replaces the layer's raster), "path"?: "*.tif" (also writes the warp as a cloud-optimised GeoTIFF); resampling, cellSize, name and path with transform only}"#,
         ),
         C::new("raster.project", "Project Raster", "Analyze › Raster", project_raster).inputs(project_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layer": raster name|id, "crs"?: EPSG code or "EPSG:n" of the output (default the layer's), "cellSize"?: number or [x, y] in the output's units (default about the layer's pixel there), "origin"?: [x, y] a cell corner falls on (default [0, 0], so grids of the same cellSize line up), "extent"?: polygon layer (its selected or all features' bounds) | [west, south, east, north] in degrees | "view" (default the layer's footprint), "grid"?: raster layer whose coordinate system, cells and extent are taken exactly (instead of crs, cellSize, origin and extent), "resampling"?: "nearest" (default) | "bilinear" | "cubic" | "average" (the mean of the pixels whose centres fall in a cell) | "mode" (their most frequent value, the least of those tied), "name"?: new layer (default "<layer> projected"), "path"?: GeoTIFF to write it to}"#,
@@ -63,7 +63,7 @@ pub fn commands() -> Vec<C> {
         ),
         // A fit is a measurement of the points, not a project change: no undo step.
         C::new("raster.gcpFit", "Control Point Fit", "Imagery › Alignment", gcp_fit).roles(&[]).effects(crate::policy::Effects::NONE).view().read_ahead("Control Point Fit", true, |s, p, _| gcp_fit_ahead(s, p).map(Into::into)).params(
-            r#"{"points": [[column, row, x, y, on?], …] (on: 1/0 or true/false, default on), "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (default: similarity under 3 points, else affine), "compare"?: bool (fit every transform and recommend one; transform and leaveOneOut are then ignored), "leaveOneOut"?: bool (default true)}"#,
+            r#"{"points": [[column, row, x, y, on?], …] (column and row in the file's pixels; on: 1/0 or true/false, default on), "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (default: similarity under 3 points, else affine), "compare"?: bool (fit every transform and recommend one; transform and leaveOneOut are then ignored), "leaveOneOut"?: bool (default true)}"#,
         ),
         C::new("raster.change", "Change Detection", "Imagery › Image Analysis", change).inputs(change_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Change Detection", change_work)
@@ -335,6 +335,9 @@ fn georeference(s: &mut Session, p: &Value) -> CmdResult {
         if pts.len() < 2 {
             return Err("give at least two control points [column, row, lon, lat]".into());
         }
+        // The points are in the file's pixels, as a transform's are; the layer may hold bigger ones.
+        let ((sx, sy), (ox, oy)) = (r.file_pixels(), r.file_origin());
+        let pts: Vec<[f64; 4]> = pts.into_iter().map(|[c, row, x, y]| [(c - ox) / sx, (row - oy) / sy, x, y]).collect();
         // y = a·t + b by least squares.
         let fit = |ts: &[f64], ys: &[f64]| -> Option<(f64, f64)> {
             let n = ts.len() as f64;
@@ -350,12 +353,14 @@ fn georeference(s: &mut Session, p: &Value) -> CmdResult {
         let (rows, lats): (Vec<f64>, Vec<f64>) = pts.iter().map(|p| (p[1], p[3])).unzip();
         let (ax, bx) = fit(&cols, &lons).ok_or("the control points need different columns")?;
         let (ay, by) = fit(&rows, &lats).ok_or("the control points need different rows")?;
-        if ax <= 0.0 || ay >= 0.0 {
+        if !(ax > 0.0 && ay < 0.0) {
             return Err("the points must keep north up (longitude rising with columns, latitude falling with rows)".into());
         }
         GeoTransform { origin_x: bx, origin_y: by, pixel_width: ax, pixel_height: ay }
     };
-    let mut out = rebuild(&r, gt, crs, copied(&r)?)?;
+    // The same pixels, so the same file grid: control points go on being the file's pixels after
+    // the layer is placed, and after that is undone.
+    let mut out = rebuild(&r, gt, crs, copied(&r)?)?.with_file_grid_of(&r);
     // The same pixels, so the same values rounded when the file was read.
     out.rounded = r.rounded.clone();
     out.rounded_some = r.rounded_some.clone();

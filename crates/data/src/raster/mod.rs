@@ -1799,6 +1799,15 @@ impl Raster {
         r
     }
 
+    /// This raster, made of the same pixels as `from` on another grid, as the file's pixels see them:
+    /// read at the same step, of the same file, so a pixel of either is the same place in the file.
+    /// `from` must have this raster's width and height: nothing checks it, and the file grid would
+    /// describe pixels these don't match.
+    pub fn with_file_grid_of(mut self, from: &Raster) -> Raster {
+        (self.step, self.overview, self.posts) = (from.step, from.overview, from.posts);
+        self
+    }
+
     /// For other crates' tests: this raster as if read at every `step`-th pixel of a file of
     /// `full` pixels, as the readers mark one read within the memory budget.
     #[doc(hidden)]
@@ -1947,6 +1956,12 @@ impl Raster {
     /// The pixel under a longitude/latitude point.
     pub fn pixel_at(&self, lonlat: Coord) -> Option<(i64, i64)> {
         self.pixel_at_world(self.transformer.from_lonlat(lonlat)?)
+    }
+
+    /// The fractional column and row under a longitude/latitude point, on or off the raster.
+    pub fn pixel_position(&self, lonlat: Coord) -> Option<(f64, f64)> {
+        let (col, row) = self.transform.to_pixel(self.transformer.from_lonlat(lonlat)?);
+        Some((self.wrap_col(col), row))
     }
 
     /// The pixel under a place in the raster's own system.
@@ -4000,6 +4015,24 @@ pub(crate) mod tests {
             Raster::new("s", 4, 2, vec![row.iter().chain(&row).copied().collect()], gt, Crs::LonLat, None, ColorHint::Gray, "Float32")
                 .unwrap();
         assert_eq!(short.bilinear(0, Coord::new(5.0, 0.0)), Some(10.0));
+    }
+
+    /// A geographic grid takes a place a turn away onto itself; a projected one gives the column
+    /// as it falls, off the grid too.
+    #[test]
+    fn pixel_position_wraps_only_a_geographic_grid() {
+        let grid = |x0: f64, width: f64, crs: Crs| {
+            let gt = GeoTransform { origin_x: x0, origin_y: 1.0, pixel_width: width, pixel_height: -1.0 };
+            Raster::new("g", 4, 2, vec![vec![1.0; 8]], gt, crs, None, ColorHint::Gray, "Float32").unwrap()
+        };
+        let world = grid(0.0, 90.0, Crs::LonLat);
+        let col = |r: &Raster, lon: f64| r.pixel_position(Coord::new(lon, 0.0)).map(|p| p.0);
+        assert_eq!(col(&world, -22.5), Some(3.75));
+        assert_eq!(col(&world, 382.5), Some(0.25));
+        let utm = Crs::parse("EPSG:32618").unwrap();
+        let here = utm.transformer().unwrap().from_lonlat(Coord::new(-75.0, 0.0)).unwrap();
+        let projected = grid(here.x + 22.5, 90.0, utm);
+        assert!(col(&projected, -75.0).is_some_and(|c| (c + 0.25).abs() < 1e-6));
     }
 
     #[test]

@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use crate::RustGisApp;
 use crate::theme::{Tokens, semibold};
 
+/// The purpose of a Georeference control point pick.
+pub(crate) const GCP_PURPOSE: &str = "gcp";
+
 /// What the next map clicks are for, and the points so far.
 #[derive(Clone, Debug, Default)]
 pub struct Pick {
@@ -18,6 +21,15 @@ pub struct Pick {
 /// The systems a layer holds its coordinates in and was read in, and the project's.
 type LayerSystems =
     (rustgis_engine::data::raster::Crs, Option<rustgis_engine::data::raster::Crs>, Option<rustgis_engine::data::raster::Crs>);
+
+/// The pixel grid of a raster: its size, its pixels in the file's, and where it lies.
+type Grid = (u32, u32, (f64, f64), (f64, f64), rustgis_engine::data::raster::GeoTransform);
+
+/// The map, layer and pixel grid an image point was clicked on.
+type PickedOn = (u64, String, Option<Grid>);
+
+/// The Georeference table: whether each point is used, and its column, row, x and y as typed.
+type GeorefRows = Vec<(bool, [String; 4])>;
 
 /// The Workflows pane's inputs and results.
 #[derive(Default)]
@@ -39,7 +51,12 @@ pub struct Workflow {
     /// The Georeference pane's transformation, one of [`GEOREF_CHOICES`]' labels (empty: the default).
     pub transform: String,
     /// The Georeference control points: whether each is used, and its column, row, x and y as typed.
-    pub georef: Vec<(bool, [String; 4])>,
+    pub georef: GeorefRows,
+    /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
+    georef_image: Option<(PickedOn, f64, f64)>,
+    /// What the latest Check Fit was asked of (layer, transformation, points): its residuals show
+    /// beside the points while the table still holds them.
+    georef_fit: Option<(String, String, GeorefRows)>,
     pub pick: Option<Pick>,
     pub result: Option<Value>,
     pub error: Option<String>,
@@ -383,9 +400,67 @@ fn georef_points(rows: &[(bool, [String; 4])]) -> Result<Vec<Value>, (usize, usi
         .collect()
 }
 
+/// The column and row of a place clicked on a layer's image, in its file's pixels as
+/// `raster.georeference` takes them, or why there is none.
+fn image_position(app: &RustGisApp, c: rustgis_engine::geom::Coord) -> Result<(f64, f64), String> {
+    let layer = app.session.map().layer_by_name(&app.workflow.layer);
+    let raster = layer.and_then(|l| l.raster.as_ref()).ok_or_else(|| tl!("Choose a raster layer").to_string())?;
+    // A read that failed says why, rather than sounding like a wait.
+    let r = raster
+        .data
+        .as_ref()
+        .ok_or_else(|| raster.error.clone().unwrap_or_else(|| tl!("The layer's pixels aren't read yet").to_string()))?;
+    // A layer read reduced holds bigger pixels than its file's.
+    let ((sx, sy), (ox, oy)) = (r.file_pixels(), r.file_origin());
+    r.pixel_position(c)
+        .filter(|(col, row)| (0.0..f64::from(r.width)).contains(col) && (0.0..f64::from(r.height)).contains(row))
+        .map(|(col, row)| (col * sx + ox, row * sy + oy))
+        .ok_or_else(|| tl!("Click inside the image of the layer").to_string())
+}
+
+/// Takes the map clicks of a control point pick: the first on the image, the second where it
+/// belongs, then a row is added and the pick waits for the next.
+fn georef_pick(app: &mut RustGisApp) {
+    let points = app.workflow.pick.as_ref().filter(|p| p.purpose == GCP_PURPOSE).map(|p| p.points.clone()).unwrap_or_default();
+    let Some(&first) = points.first() else {
+        app.workflow.georef_image = None;
+        return;
+    };
+    // Another map may hold a layer of the same name, and a reload may give the layer another grid.
+    let pixels = app.session.map().layer_by_name(&app.workflow.layer).and_then(|l| l.raster.as_ref()?.data.as_ref());
+    let grid = pixels.map(|r| (r.width, r.height, r.file_pixels(), r.file_origin(), r.transform));
+    let target = (app.session.map().instance_id(), app.workflow.layer.clone(), grid);
+    let other_layer =
+        app.workflow.georef_image.as_ref().is_some_and(|((map, layer, on), ..)| (*map, layer, on) != (target.0, &target.1, &target.2));
+    if other_layer {
+        app.workflow.error = Some(tl!("The layer or map changed, so the image point was dropped; pick it again").to_string());
+    }
+    if !other_layer && app.workflow.georef_image.is_none() {
+        let found = image_position(app, first);
+        app.workflow.error = found.as_ref().err().cloned();
+        app.workflow.georef_image = found.ok().map(|(col, row)| (target, col, row));
+    }
+    let done = match (&app.workflow.georef_image, points.get(1)) {
+        (Some((_, col, row)), Some(m)) if !other_layer => {
+            // A thousandth of a pixel is finer than a click resolves, and keeps the cell short.
+            let thousandth = |v: f64| ((v * 1e3).round() / 1e3).to_string();
+            let cells = [thousandth(*col), thousandth(*row), format!("{:.7}", m.x), format!("{:.7}", m.y)];
+            app.workflow.georef.push((true, cells));
+            true
+        }
+        _ => false,
+    };
+    if done || other_layer || app.workflow.georef_image.is_none() {
+        app.workflow.georef_image = None;
+        if let Some(pick) = &mut app.workflow.pick {
+            pick.points.clear();
+        }
+    }
+}
+
 /// The table of control points: a row each, its cells typed, a box to leave a point out and a button
 /// to take it away.
-fn georef_table(ui: &mut Ui, rows: &mut Vec<(bool, [String; 4])>) {
+fn georef_table(ui: &mut Ui, rows: &mut GeorefRows, residuals: Option<&[Value]>) {
     let heads = [tl!("Column"), tl!("Row"), tl!("Lon"), tl!("Lat")];
     let mut remove = None;
     if rows.is_empty() {
@@ -394,25 +469,37 @@ fn georef_table(ui: &mut Ui, rows: &mut Vec<(bool, [String; 4])>) {
         // Only the rows in view are laid out: the engine takes up to 1000 points, and a frame that laid out
         // all their widgets (a box, four cells and a button each) would cost over 20 times a table of none.
         let height = ui.spacing().interact_size.y;
-        let widths = [38.0, 38.0, 62.0, 62.0];
+        // The residuals' column takes its room from the coordinates, only while it shows.
+        let degrees = if residuals.is_some() { 35.0 } else { 60.0 };
+        let widths = [42.0, 38.0, degrees, degrees];
         let mut table = egui_extras::TableBuilder::new(ui)
             .id_salt("wf_gcps")
             .striped(true)
             .vscroll(true)
             .max_scroll_height(200.0)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(egui_extras::Column::exact(44.0));
+            // Tight, so that the residual column fits the pane too.
+            .cell_margin(egui::Margin::symmetric(2, 0))
+            .column(egui_extras::Column::exact(34.0));
         for w in widths {
             table = table.column(egui_extras::Column::exact(w));
+        }
+        if residuals.is_some() {
+            table = table.column(egui_extras::Column::exact(44.0));
         }
         // The heading of each coordinate is the name of the cells under it, for a screen reader.
         let mut head_ids = Vec::new();
         table
-            .column(egui_extras::Column::exact(24.0))
+            .column(egui_extras::Column::exact(22.0))
             .header(height, |mut header| {
                 header.col(|_| {});
                 for h in &heads {
                     header.col(|ui| head_ids.push(ui.label(egui::RichText::new(h.to_string()).small().weak()).id));
+                }
+                if residuals.is_some() {
+                    header.col(|ui| {
+                        ui.label(egui::RichText::new(tl!("Residual")).small().weak()).on_hover_text(tl!("Residual in the file's pixels"));
+                    });
                 }
             })
             .body(|body| {
@@ -427,11 +514,34 @@ fn georef_table(ui: &mut Ui, rows: &mut Vec<(bool, [String; 4])>) {
                         used.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name.clone()));
                         used.on_hover_text(name);
                     });
-                    // The column and row are whole numbers, narrow; the coordinates take the room.
+                    // The column and row are short, narrow; the coordinates take the room.
                     for (cell, head) in cells.iter_mut().zip(&head_ids) {
                         row.col(|ui| {
-                            let edit = ui.add_sized([ui.available_width(), height], egui::TextEdit::singleline(cell));
+                            let edit = ui.add_sized(
+                                [ui.available_width(), height],
+                                egui::TextEdit::singleline(cell).margin(egui::Margin::symmetric(2, 2)),
+                            );
                             edit.labelled_by(*head);
+                        });
+                    }
+                    if let Some(res) = residuals {
+                        row.col(|ui| {
+                            // In pixels, the length of the (x, y) offset: blank for a point left out of the fit, a
+                            // dash for one in use that the fit can't place.
+                            if !*on {
+                                return;
+                            }
+                            let offset = res
+                                .get(i)
+                                .and_then(|r| r["pixels"].as_array())
+                                .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+                            if let Some((x, y)) = offset {
+                                let px = x.hypot(y);
+                                let decimals = if px < 100.0 { 2 } else { 0 };
+                                ui.label(egui::RichText::new(format!("{px:.decimals$}")).small());
+                            } else {
+                                ui.label(egui::RichText::new("–").small()).on_hover_text(tl!("No residual: the fit can't map this point"));
+                            }
                         });
                     }
                     row.col(|ui| {
@@ -447,9 +557,6 @@ fn georef_table(ui: &mut Ui, rows: &mut Vec<(bool, [String; 4])>) {
     }
     if let Some(i) = remove {
         rows.remove(i);
-    }
-    if ui.button(tl!("Add Point")).clicked() {
-        rows.push((true, Default::default()));
     }
 }
 
@@ -1691,7 +1798,26 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             if ui.button(tl!("Fit To Map View")).clicked() {
                 run(app, "raster.georeference", json!({"layer": app.workflow.layer, "extent": "view"}));
             }
-            georef_table(ui, &mut app.workflow.georef);
+            let fitted = app.workflow.georef_fit.as_ref().is_some_and(|(layer, transform, rows)| {
+                *layer == app.workflow.layer && *transform == app.workflow.transform && *rows == app.workflow.georef
+            });
+            let residuals = app.workflow.result.as_ref().filter(|_| fitted).and_then(|r| r["residuals"].as_array());
+            georef_table(ui, &mut app.workflow.georef, residuals.map(Vec::as_slice));
+            ui.horizontal_wrapped(|ui| {
+                pick_button(app, ui, GCP_PURPOSE, 2, "Pick on Map");
+                if ui.button(tl!("Add Row")).on_hover_text(tl!("Type the point's numbers yourself")).clicked() {
+                    app.workflow.georef.push((true, Default::default()));
+                }
+            });
+            georef_pick(app);
+            if app.workflow.pick.as_ref().is_some_and(|p| p.purpose == GCP_PURPOSE) {
+                let next = if app.workflow.georef_image.is_none() {
+                    tl!("1. Click the point on the image")
+                } else {
+                    tl!("2. Click where it belongs on the map")
+                };
+                ui.label(egui::RichText::new(next).small().weak());
+            }
             let choices: Vec<String> = GEOREF_CHOICES.iter().map(|(label, _)| label.to_string()).collect();
             if !choices.contains(&app.workflow.transform) {
                 // Today's behaviour until another is chosen: Apply keeps the pixels and only places the raster.
@@ -1732,6 +1858,12 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     Ok(pts) => {
                         // Automatic picks by the points in use, as `raster.gcpFit` does.
                         let transform = georef_transform(choice, app.workflow.georef.iter().filter(|r| r.0).count());
+                        if check {
+                            // An older fit's residuals don't show beside these points while this one is made.
+                            app.workflow.result = None;
+                            app.workflow.georef_fit =
+                                Some((app.workflow.layer.clone(), app.workflow.transform.clone(), app.workflow.georef.clone()));
+                        }
                         if compare || check {
                             let p = if compare {
                                 json!({"points": pts, "compare": true})
@@ -2127,8 +2259,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             }
         }
     }
-    // The spectral profile picks on until turned off: its button shows it, with no count.
-    if let Some(p) = app.workflow.pick.as_ref().filter(|p| p.purpose != crate::spectralui::PURPOSE) {
+    // The spectral profile picks on until turned off: its button shows it, with no count. A control
+    // point pick says beside its button which click comes next.
+    if let Some(p) = app.workflow.pick.as_ref().filter(|p| p.purpose != crate::spectralui::PURPOSE && p.purpose != GCP_PURPOSE) {
         ui.label(
             egui::RichText::new(crate::i18n::fmt(
                 "Click the map: {n} of {total}",
