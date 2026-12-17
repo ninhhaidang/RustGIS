@@ -4555,7 +4555,7 @@ fn a_geoparquet_collection_of_several_kinds_says_what_it_loses() {
     };
     let said = |members: &[&Geometry]| said_raw(7, &members.iter().map(|g| wkb::encode(g)).collect::<Vec<_>>());
     let notes = said(&[&point, &polygon]);
-    assert!(matches!(notes.as_slice(), [n] if n.contains("1 feature has several parts, of which only some are kept")), "{notes:?}");
+    assert!(matches!(notes.as_slice(), [n] if n.contains("1 feature lost parts of its geometry")), "{notes:?}");
     assert!(said(&[&point, &point]).is_empty());
     let line = |n: usize| Geometry::Line(vec![vec![Coord::new(0.0, 0.0); n]]);
     for with in [&[&point, &line(1)][..], &[&line(2), &line(1)], &[&point, &line(2)]] {
@@ -4569,6 +4569,33 @@ fn a_geoparquet_collection_of_several_kinds_says_what_it_loses() {
     };
     assert_eq!(said_raw(5, &[line(2), line(1)]), notes);
     assert!(said_raw(5, &[line(2), line(2)]).is_empty());
+}
+
+/// A view that samples a GeoParquet says what the features it gives lost, not one it left out.
+#[test]
+fn a_sampled_geoparquet_says_only_what_its_features_lose() {
+    let point = wkb::encode(&Geometry::Point(Coord::new(2.0, 2.0)));
+    let line = wkb::encode(&Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]]));
+    let collection = [vec![1, 7, 0, 0, 0, 2, 0, 0, 0], point.clone(), line].concat();
+    let field = arrow_schema::Field::new("geometry", arrow_schema::DataType::Binary, false);
+    let schema = Arc::new(arrow_schema::Schema::new(vec![field]));
+    let column = Arc::new(arrow_array::BinaryArray::from(vec![point.as_slice(), collection.as_slice()]));
+    let rows = arrow_array::RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
+    let geo = r#"{"version":"1.1.0","primary_column":"geometry","columns":{"geometry":{"encoding":"WKB","geometry_types":[]}}}"#;
+    let props = ::parquet::file::properties::WriterProperties::builder()
+        .set_key_value_metadata(Some(vec![::parquet::file::metadata::KeyValue::new("geo".to_string(), geo.to_string())]))
+        .build();
+    let mut file = Vec::new();
+    let mut writer = ::parquet::arrow::ArrowWriter::try_new(&mut file, schema, Some(props)).unwrap();
+    writer.write(&rows).unwrap();
+    writer.close().unwrap();
+    let source = open_bytes("c.parquet", file, None).unwrap();
+    for (limit, said) in [(1, 0), (2, 1)] {
+        let read = source.read(&Request { extent: Some(Extent::new(-5.0, -5.0, 5.0, 5.0)), limit, own: None }).unwrap();
+        assert_eq!(read.features.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2][..limit]);
+        let lost = read.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedGeometry)).count();
+        assert_eq!(lost, said, "{limit}: {:?}", read.notes);
+    }
 }
 
 /// A GeoParquet whose columns RustGIS has no field type for (a decimal too wide for a 64-bit

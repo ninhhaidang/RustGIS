@@ -36,6 +36,8 @@ pub struct Editable {
     pub rounded_dates: Vec<usize>,
     /// Text values that aren't valid UTF-8, by field ([`crate::source::Batch::not_utf8`]).
     pub not_utf8: Vec<usize>,
+    /// Rows whose geometry kept only some of its parts ([`crate::source::part_kept_note`]).
+    pub part_kept: usize,
     pub writable: bool,
 }
 
@@ -68,6 +70,10 @@ pub struct SavedRows {
     /// Per supplied field, text read back that isn't valid UTF-8 ([`crate::source::not_utf8_note`]),
     /// counted as [`SavedRows::rounded_dates`] is.
     pub not_utf8: Vec<usize>,
+    /// Rows read back whose geometry kept only some of its parts
+    /// ([`crate::source::part_kept_note`]), except updated rows whose stored geometry the save left
+    /// as it was: the load said those.
+    pub part_kept: usize,
 }
 
 /// An existing feature table; its read connection is never reused for writes.
@@ -165,6 +171,7 @@ impl EditTable {
             unread_dates: Vec::new(),
             rounded_dates: Vec::new(),
             not_utf8: Vec::new(),
+            part_kept: 0,
             writable: std::fs::metadata(&self.path).is_ok_and(|m| !m.permissions().readonly()),
         };
         {
@@ -179,10 +186,12 @@ impl EditTable {
             let mut rows = st.query([limit.clamp(1, MAX_EDITABLE) as i64]).map_err(err)?;
             while let Some(row) = rows.next().map_err(err)? {
                 let id = row.get::<_, i64>(key).map_err(err)?.cast_unsigned();
-                let Ok(geometry) = self.geometry(row.get_ref(geom).map_err(err)?, &Held::Own) else {
+                let stored = row.get_ref(geom).map_err(err)?;
+                let Ok((geometry, part)) = self.geometry(stored, &Held::Own) else {
                     out.skipped += 1;
                     continue;
                 };
+                out.part_kept += usize::from(part);
                 let mut hash = FNV_OFFSET;
                 for i in 0..self.columns.len() {
                     hash_value(&mut hash, row.get_ref(i).map_err(err)?);
@@ -314,6 +323,8 @@ impl EditTable {
         let mut utc_dates = vec![0usize; fields.len()];
         let mut fine_dates = vec![0usize; fields.len()];
         let (mut unread_dates, mut rounded_dates, mut not_utf8) = (Vec::new(), Vec::new(), Vec::new());
+        // The stored geometry, hashed, of each updated row read with only some of its parts.
+        let mut parts_before = HashMap::new();
         for (f, _) in &edits.updates {
             let row = current.get(&f.id.cast_signed()).ok_or_else(|| self.shape_error())?;
             let mut sets = Vec::new();
@@ -333,11 +344,14 @@ impl EditTable {
                 }
             }
             let old = ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?);
-            let stored = self.geometry(old, how).map_err(|why| self.unread(f.id, how, why))?;
+            let (stored, part) = self.geometry(old, how).map_err(|why| self.unread(f.id, how, why))?;
+            if part {
+                parts_before.insert(f.id.cast_signed(), fingerprint(std::iter::once(old)));
+            }
             let geometry_changed = stored != f.geometry;
             spatial_changed |= geometry_changed;
             if geometry_changed {
-                let blob = self.geometry_blob(f.geometry.as_ref(), Some((f.id, old)), how)?;
+                let blob = self.geometry_blob(f.geometry.as_ref(), Some((f.id, old, part)), how)?;
                 sets.push(format!("{} = ?", quote(self.geometry_column())));
                 args.push(blob);
             }
@@ -459,6 +473,7 @@ impl EditTable {
         removed.dedup();
         saved.deleted = edits.deletes.iter().filter(|(k, _)| !rows.contains_key(&k.cast_signed())).count();
         let mut features = Vec::with_capacity(keys.len());
+        let mut part_kept = 0usize;
         let originals = edits
             .updates
             .iter()
@@ -468,14 +483,15 @@ impl EditTable {
             .chain(additional.iter().filter(|k| rows.contains_key(*k)).map(|k| (None, *k)));
         for (original, k) in originals {
             let row = rows.get(&k).ok_or_else(|| DataError::Format(format!("row {k}: it was removed while saving")))?;
-            let geometry =
-                self.geometry(ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?), how).map_err(|why| match (how, why) {
-                    (Held::Other { crs, .. }, Unread::Unconverted) => DataError::Format(format!(
-                        "row {k}: its stored geometry can't be converted to {}, so nothing was saved",
-                        crs.label()
-                    )),
-                    _ => DataError::Format(format!("row {k}: its stored geometry can't be read, so nothing was saved")),
-                })?;
+            let read_back = ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?);
+            let (geometry, part) = self.geometry(read_back, how).map_err(|why| match (how, why) {
+                (Held::Other { crs, .. }, Unread::Unconverted) => {
+                    DataError::Format(format!("row {k}: its stored geometry can't be converted to {}, so nothing was saved", crs.label()))
+                }
+                _ => DataError::Format(format!("row {k}: its stored geometry can't be read, so nothing was saved")),
+            })?;
+            // Said at the load, unless the save (a trigger) replaced it.
+            part_kept += usize::from(part && parts_before.get(&k) != Some(&fingerprint(std::iter::once(read_back))));
             let mut feature = Feature { id: k.cast_unsigned(), geometry, attrs: vec![Value::Null; fields.len()] };
             if let Some(original) = original {
                 for &i in &unstored_fields {
@@ -559,6 +575,7 @@ impl EditTable {
             unread_dates,
             rounded_dates,
             not_utf8,
+            part_kept,
         }))
     }
 
@@ -615,33 +632,35 @@ impl EditTable {
     // `Err` says why a geometry isn't there: unreadable, or (in another system) not converted;
     // `Ok(None)` is a valid NULL or empty geometry. As the table holds it, in longitude/latitude
     // (for a layer a project saved before RustGIS kept a table's own coordinates), or in another
-    // system.
-    fn geometry(&self, v: ValueRef<'_>, how: &Held) -> std::result::Result<Option<Geometry>, Unread> {
+    // system. With whether it kept only some of its parts ([`wkb::drops_members`]).
+    fn geometry(&self, v: ValueRef<'_>, how: &Held) -> std::result::Result<(Option<Geometry>, bool), Unread> {
         match v {
-            ValueRef::Null => Ok(None),
-            ValueRef::Blob(b) if is_empty_blob(b) => Ok(None),
+            ValueRef::Null => Ok((None, false)),
+            ValueRef::Blob(b) if is_empty_blob(b) => Ok((None, false)),
             ValueRef::Blob(b) => {
-                let g = split_blob(b).and_then(|(_, body)| wkb::decode(body)).ok_or(Unread::Unreadable)?;
+                let (g, part) = split_blob(b).and_then(|(_, body)| wkb::decode_parts(body)).ok_or(Unread::Unreadable)?;
                 let placed = match how {
                     Held::Own => Some(g),
                     Held::LonLat => self.src.reproject.to_lonlat_geometry(g),
                     Held::Other { to_held, .. } => to_held.whole_geometry(&g),
                 };
-                placed.map(Some).ok_or(Unread::Unconverted)
+                placed.map(|g| (Some(g), part)).ok_or(Unread::Unconverted)
             }
             _ => Err(Unread::Unreadable),
         }
     }
 
-    fn geometry_blob(&self, g: Option<&Geometry>, row: Option<(u64, ValueRef<'_>)>, how: &Held) -> Result<Sql> {
+    /// `g` as the table stores it. For an update, `row` is the row's key, its stored geometry and
+    /// whether that was read with only some of its parts.
+    fn geometry_blob(&self, g: Option<&Geometry>, row: Option<(u64, ValueRef<'_>, bool)>, how: &Held) -> Result<Sql> {
         // Check before returning NULL: removing geometry must not silently drop existing Z/M.
-        let has_zm = row.is_some_and(|(_, v)| match v {
+        let has_zm = row.is_some_and(|(_, v, _)| match v {
             ValueRef::Blob(b) => split_blob(b).is_some_and(|(_, body)| wkb::has_zm(body)),
             _ => false,
         });
         if self.z == 1 || self.m == 1 || has_zm {
             let message = match row {
-                Some((k, _)) => format!(
+                Some((k, ..)) => format!(
                     "row {}: its geometry has Z or M values, which RustGIS doesn't keep, so its geometry can't be saved (its attributes can)",
                     k.cast_signed()
                 ),
@@ -652,11 +671,15 @@ impl EditTable {
             };
             return Err(DataError::Format(message));
         }
+        // Checked before returning NULL too: the stored parts that weren't read would go with it.
+        if let Some((k, _, true)) = row {
+            return Err(DataError::Format(crate::source::edits::parts_refused(&format!("row {}", k.cast_signed()))));
+        }
         let Some(g) = g else {
             return Ok(Sql::Null);
         };
         // An update's row by its key; an insert is a new feature, which has none yet.
-        let subject = || row.map(|(k, _)| format!("row {}", k.cast_signed())).unwrap_or_else(|| "a new feature".into());
+        let subject = || row.map(|(k, ..)| format!("row {}", k.cast_signed())).unwrap_or_else(|| "a new feature".into());
         let unconverted = || DataError::Format(format!("{}: its geometry can't be converted to {}", subject(), self.src.reproject.label()));
         // A coordinate that isn't a number can't be stored (it reads back as an empty or
         // unreadable geometry), nor converted: an infinite one could convert to a finite pole.
@@ -829,8 +852,9 @@ fn stored_extent(value: ValueRef<'_>, key: i64, strict: bool) -> Result<Extent> 
         value => {
             let extent = if strict {
                 match value {
-                    ValueRef::Blob(bytes) => split_blob(bytes)
-                        .and_then(|(envelope, body)| wkb::decode(body).map(|geometry| envelope.unwrap_or_else(|| geometry.extent()))),
+                    ValueRef::Blob(bytes) => {
+                        split_blob(bytes).and_then(|(envelope, body)| wkb::stored_extent(body).map(|extent| envelope.unwrap_or(extent)))
+                    }
                     _ => None,
                 }
             } else {
@@ -942,7 +966,7 @@ fn native_extent(v: ValueRef<'_>) -> Option<Extent> {
         return None;
     }
     let (envelope, body) = split_blob(b)?;
-    envelope.or_else(|| wkb::decode(body).map(|g| g.extent())).filter(|e| !e.is_empty())
+    envelope.or_else(|| wkb::stored_extent(body)).filter(|e| !e.is_empty())
 }
 
 fn register_functions(conn: &Connection) -> Result<()> {
@@ -1659,6 +1683,163 @@ mod tests {
         );
         assert_eq!(conn.query_row("SELECT count(*) FROM roads", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
         assert_eq!(conn.query_row("SELECT geom FROM roads WHERE fid = 4", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), b"GP\0\x03");
+    }
+
+    /// A collection of a point and a polygon loads as its point, which every read says with the
+    /// count; a save refuses to write that row's shape (the polygon would go) or to remove it, but
+    /// writes its attributes. A collection of two points loads whole: nothing is said, and it saves.
+    #[test]
+    fn gpkg_collection_parts_are_said_and_never_overwritten() {
+        use super::super::super::{FeatureSource, Request, gpkg_mem::GpkgMemSource, materialize};
+        use crate::loss::LossCode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.gpkg");
+        let point = Geometry::Point(Coord::new(1.0, 2.0));
+        let mut ds = crate::Dataset::new("c", crate::GeometryType::Point, vec![Field::new("name", crate::FieldType::Text)]);
+        ds.push(Some(point.clone()), vec![Value::Text("old".into())]);
+        super::super::write(&ds, &path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        register_functions(&conn).unwrap();
+        conn.execute("UPDATE gpkg_geometry_columns SET geometry_type_name = 'GEOMETRY'", []).unwrap();
+        let ring = vec![Coord::new(3.0, 3.0), Coord::new(4.0, 3.0), Coord::new(4.0, 4.0), Coord::new(3.0, 3.0)];
+        let polygon = Geometry::Polygon(vec![vec![ring]]);
+        let stored = || conn.query_row("SELECT geom FROM c", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+        for (second, lossy) in [(&polygon, true), (&point, false)] {
+            let mut body = vec![1, 7, 0, 0, 0, 2, 0, 0, 0];
+            body.extend(wkb::encode(&point));
+            body.extend(wkb::encode(second));
+            let original = header_blob(&body, &point.extent().union(&second.extent()), 4326);
+            conn.execute("UPDATE c SET geom = ?1", [&original]).unwrap();
+
+            let lost = |notes: &crate::loss::Notes| {
+                let said = notes.iter().filter(|n| n.loss == Some(LossCode::DroppedGeometry)).count();
+                assert!(
+                    notes.iter().all(|n| n.loss != Some(LossCode::DroppedGeometry) || n.contains("1 feature lost parts of its geometry")),
+                    "{notes:?}"
+                );
+                said
+            };
+            let want = usize::from(lossy);
+            let file = GpkgSource::open(&path, None).unwrap();
+            let upload = GpkgMemSource::open_shared(super::super::super::Shared(Arc::new(std::fs::read(&path).unwrap())), None).unwrap();
+            let all = Request { extent: None, limit: 1000, own: None };
+            let view = Request { extent: Some(Extent::new(0.0, 0.0, 5.0, 5.0)), ..all };
+            for source in [&file as &dyn FeatureSource, &upload] {
+                assert_eq!(lost(&materialize(source).unwrap().1.messages), want);
+                assert_eq!(lost(&source.read(&all).unwrap().notes), want);
+                assert_eq!(lost(&source.read(&view).unwrap().notes), want);
+                assert_eq!(lost(&source.visit_chunks(None, 1 << 20, &mut |_| Ok(())).unwrap().notes), want);
+            }
+            assert_eq!(lost(&file.read_complete_extent(&view).unwrap().notes), want);
+
+            let table = EditTable::open(&path, "c").unwrap();
+            let read = table.read_editable(MAX_EDITABLE).unwrap();
+            assert_eq!(read.part_kept, want);
+            let save = |edits: &Edits| {
+                let revision = table.read_editable(1).unwrap().revision;
+                table.save(edits, &table.info().fields, std::iter::empty(), &revision, table.coord_crs())
+            };
+            let mut attributes = update(&table, read.features[0].geometry.clone());
+            attributes.updates[0].0.attrs[0] = Value::Text(format!("new {lossy}"));
+            let saved = save(&attributes).unwrap().unwrap();
+            // The load said its parts already.
+            assert_eq!((saved.changes.updated, saved.part_kept), (1, 0));
+            assert_eq!(stored(), original);
+            for shape in [None, Some(Geometry::Point(Coord::new(9.0, 9.0)))] {
+                let saved = save(&update(&table, shape));
+                if lossy {
+                    let error = saved.unwrap_err().to_string();
+                    assert!(error.contains("row 1 has an edited shape") && error.contains("Nothing was saved"), "{error}");
+                    assert_eq!(stored(), original);
+                } else {
+                    assert_eq!(saved.unwrap().unwrap().changes.updated, 1);
+                }
+            }
+        }
+    }
+
+    /// A sample that leaves out the collection says nothing of its parts, saving another attribute
+    /// of one stored without an envelope keeps all of its parts in the spatial index, and a row the
+    /// save reads back with only some of its parts (the column's default) is counted.
+    #[test]
+    fn gpkg_collection_parts_are_counted_and_indexed_as_stored() {
+        use super::super::super::{FeatureSource, Request, gpkg_mem::GpkgMemSource};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.gpkg");
+        let point = Geometry::Point(Coord::new(1.0, 2.0));
+        let mut ds = crate::Dataset::new("c", crate::GeometryType::Point, vec![Field::new("name", crate::FieldType::Text)]);
+        ds.push(Some(point.clone()), vec![Value::Text("clean".into())]);
+        ds.push(Some(point.clone()), vec![Value::Text("parts".into())]);
+        super::super::write(&ds, &path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        register_functions(&conn).unwrap();
+        conn.execute("UPDATE gpkg_geometry_columns SET geometry_type_name = 'GEOMETRY'", []).unwrap();
+        let ring = vec![Coord::new(30.0, 30.0), Coord::new(40.0, 30.0), Coord::new(40.0, 40.0), Coord::new(30.0, 30.0)];
+        let mut body = vec![1, 7, 0, 0, 0, 2, 0, 0, 0];
+        body.extend(wkb::encode(&point));
+        body.extend(wkb::encode(&Geometry::Polygon(vec![vec![ring]])));
+        // No envelope: flags of a little-endian header alone.
+        let collection = [b"GP\0\x01".as_slice(), &4326i32.to_le_bytes(), &body].concat();
+        conn.execute("UPDATE c SET geom = ?1 WHERE fid = 2", [&collection]).unwrap();
+
+        // Once by the index, then by a scan, as an upload always is.
+        let indexed = |path: &Path| GpkgSource::open(path, None).unwrap();
+        let plain = dir.path().join("plain.gpkg");
+        std::fs::copy(&path, &plain).unwrap();
+        let no_extent = "DROP TABLE rtree_c_geom; UPDATE gpkg_contents SET min_x = NULL";
+        Connection::open(&plain).unwrap().execute_batch(no_extent).unwrap();
+        let upload = GpkgMemSource::open_shared(super::super::super::Shared(Arc::new(std::fs::read(&plain).unwrap())), None).unwrap();
+        // Measured from the geometries, with the parts left out, as no extent is declared.
+        assert_eq!(upload.info().extent, Extent::new(1.0, 2.0, 40.0, 40.0));
+        let view = |limit| Request { extent: Some(Extent::new(0.0, 0.0, 50.0, 50.0)), limit, own: None };
+        for source in [&indexed(&path) as &dyn FeatureSource, &indexed(&plain), &upload] {
+            for (limit, said) in [(1, 0), (2, 1)] {
+                let read = source.read(&view(limit)).unwrap();
+                assert_eq!(read.features.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2][..limit]);
+                let lost = read.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedGeometry)).count();
+                assert_eq!(lost, said, "{limit}: {:?}", read.notes);
+            }
+        }
+
+        let table = EditTable::open(&path, "c").unwrap();
+        let read = table.read_editable(MAX_EDITABLE).unwrap();
+        let mut edited = read.features[1].clone();
+        edited.attrs[0] = Value::Text("new".into());
+        let edits = Edits { updates: vec![(edited, read.versions[1].1)], ..Default::default() };
+        let save = |edits: &Edits, revision: &str| {
+            table.save(edits, &table.info().fields, [1, 2].into_iter(), revision, table.coord_crs()).unwrap().unwrap()
+        };
+        let saved = save(&edits, &read.revision);
+        assert_eq!((saved.changes.updated, saved.part_kept), (1, 0));
+        let within = "SELECT count(*) FROM rtree_c_geom WHERE id = 2 AND minx <= 1 AND maxx >= 40 AND miny <= 2 AND maxy >= 40";
+        assert_eq!(conn.query_row(within, [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+
+        // A trigger stands in for a default: the row inserted without a shape is given one.
+        conn.execute_batch(
+            "CREATE TRIGGER shaped AFTER INSERT ON c BEGIN UPDATE c SET geom = (SELECT geom FROM c WHERE fid = 2) WHERE fid = NEW.fid; END",
+        )
+        .unwrap();
+        let table = EditTable::open(&path, "c").unwrap();
+        let edits = Edits { inserts: vec![Feature { id: 9, geometry: None, attrs: vec![Value::Null] }], ..Default::default() };
+        let saved = table.save(&edits, &table.info().fields, [1, 2].into_iter(), &saved.revision, table.coord_crs()).unwrap().unwrap();
+        assert_eq!((saved.features[0].geometry.as_ref(), saved.part_kept), (Some(&point), 1));
+
+        // An edited attribute whose trigger replaces a collection read in part with another: new.
+        let replaced = "CREATE TRIGGER moved AFTER UPDATE OF name ON c BEGIN
+            UPDATE c SET geom = (SELECT geom FROM c WHERE fid = 2) WHERE fid = NEW.fid; END";
+        let mut other = collection.clone();
+        // The low byte of the point's x, after the 8-byte header, the collection's 9 and the point's 5.
+        other[8 + 9 + 5] ^= 1;
+        conn.execute("UPDATE c SET geom = ?1 WHERE fid = 1", [&other]).unwrap();
+        conn.execute_batch(replaced).unwrap();
+        let table = EditTable::open(&path, "c").unwrap();
+        let read = table.read_editable(MAX_EDITABLE).unwrap();
+        assert_eq!(read.part_kept, 3);
+        let mut edited = read.features[0].clone();
+        edited.attrs[0] = Value::Text("moved".into());
+        let edits = Edits { updates: vec![(edited, read.versions[0].1)], ..Default::default() };
+        let saved = table.save(&edits, &table.info().fields, [1, 2, 3].into_iter(), &read.revision, table.coord_crs()).unwrap().unwrap();
+        assert_eq!((saved.changes.updated, saved.part_kept), (1, 1));
     }
 
     #[test]

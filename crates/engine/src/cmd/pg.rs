@@ -217,6 +217,7 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         let read: std::collections::HashMap<u64, i64> = editable.versions.iter().copied().collect();
         let n = editable.features.len();
         let unread = rustgis_data::source::unread_dates_note(&src.info().fields, &editable.unread_dates);
+        let parts = rustgis_data::source::part_kept_note(editable.part_kept);
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
         l.dataset.fields = src.info().fields.clone();
         l.dataset.features = editable.features.into();
@@ -233,6 +234,9 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         s.notify(format!("{name}: edits discarded; {n} rows loaded again from {}", edit.origin.table), false);
         if let Some(note) = unread {
             s.say(note.prefixed(&name));
+        }
+        if let Some(note) = parts {
+            s.say(note.map_text(|note| format!("{name}: {note}; {}", super::gpkg::PARTS_KEPT)));
         }
         Ok(json!({"features": n, "matched": editable.matched}))
     }
@@ -417,6 +421,9 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(note) = rustgis_data::source::unread_dates_note(&info.fields, &editable.unread_dates) {
                 s.say(note.prefixed(&layer_name));
+            }
+            if let Some(note) = rustgis_data::source::part_kept_note(editable.part_kept) {
+                s.say(note.map_text(|note| format!("{layer_name}: {note}; {}", super::gpkg::PARTS_KEPT)));
             }
             if !editable.writable {
                 s.notify(format!("{layer_name}: this user can't insert, update or delete its rows, so edits can't be saved to it"), false);

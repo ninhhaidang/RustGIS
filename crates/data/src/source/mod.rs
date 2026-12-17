@@ -291,6 +291,20 @@ pub struct Batch {
     pub not_utf8: Vec<usize>,
 }
 
+/// What a read says of the `features` that kept only some of their parts
+/// ([`crate::wkb::drops_members`]).
+pub fn part_kept_note(features: usize) -> Option<crate::loss::Note> {
+    let what = match features {
+        0 => return None,
+        1 => "1 feature lost parts of its geometry".to_string(),
+        n => format!("{n} features lost parts of their geometry"),
+    };
+    Some(crate::loss::Note::loss(
+        crate::loss::LossCode::DroppedGeometry,
+        format!("{what}: only the parts and holes that can be read, of the first part's type (points, lines or polygons), are kept"),
+    ))
+}
+
 /// A vector area read leaves out features whose geometry has no location: counted by its tally,
 /// which [`read_area`] takes to say them with the area's unreadable rows in one notice.
 fn unlocated_area_note(count: usize) -> Option<crate::loss::Note> {
@@ -2479,6 +2493,23 @@ impl<T> Sampler<T> {
     /// Whether every match was kept.
     pub(crate) fn complete(&self) -> bool {
         self.step == 1
+    }
+}
+
+impl Sampler<(Feature, bool)> {
+    /// The features kept, each given with whether its geometry kept only some of its parts, and
+    /// what is said of those that did ([`part_kept_note`]): none a full sample left out again.
+    pub(crate) fn features(self) -> (Vec<Feature>, Option<crate::loss::Note>) {
+        let mut part_kept = 0;
+        let features = self
+            .items
+            .into_iter()
+            .map(|(feature, part)| {
+                part_kept += usize::from(part);
+                feature
+            })
+            .collect();
+        (features, part_kept_note(part_kept))
     }
 }
 

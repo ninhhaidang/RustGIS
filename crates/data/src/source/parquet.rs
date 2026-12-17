@@ -1106,8 +1106,10 @@ impl ParquetSource {
         let (mut unread_dates, mut rounded_dates) = (Vec::new(), Vec::new());
         let mut skipped = 0;
         let mut unlocated = 0usize;
-        // Features that kept only some of their parts.
+        // Features that kept only some of their parts: counted in a complete read, which keeps every
+        // one, and by id for a sample, which may leave some out again.
         let mut part_kept = 0usize;
+        let mut in_part = std::collections::HashSet::new();
         let mut starts = Vec::with_capacity(md.num_row_groups());
         let mut first_row = 0u64;
         // From the declared row counts, not the capped ones, so ids stay put whatever is read.
@@ -1291,7 +1293,13 @@ impl ParquetSource {
                         }
                     }
                     let before = sample.items.len();
-                    part_kept += usize::from(drops(k, &feature));
+                    if drops(k, &feature) {
+                        if complete_extent {
+                            part_kept += 1;
+                        } else {
+                            in_part.insert(feature.id);
+                        }
+                    }
                     sample.keep(feature);
                     thinned |= sample.items.len() <= before;
                 }
@@ -1383,7 +1391,9 @@ impl ParquetSource {
                     attrs.iter().enumerate().map(|(field, col)| col.value(k, field, &mut unread_dates, &mut rounded_dates)).collect();
                 let feature = Feature { id: base.saturating_add(r as u64 + 1), geometry, attrs: values };
                 let (added, before) = (super::memory::feature_bytes(&feature) as u64, sample.items.len());
-                part_kept += usize::from(drops(k, &feature));
+                if drops(k, &feature) {
+                    in_part.insert(feature.id);
+                }
                 sample.keep(feature);
                 charge(&sample.items, added, sample.items.len() <= before, g)?;
             }
@@ -1391,7 +1401,8 @@ impl ParquetSource {
         let matched = (if late { sample.seen() } else { matched }).saturating_mul(thinned as u64);
         let mut notes = crate::loss::Notes::default();
         notes.extend(super::unlocated_area_note(unlocated));
-        notes.extend(part_kept_note(part_kept));
+        part_kept += sample.items.iter().filter(|f| in_part.contains(&f.id)).count();
+        notes.extend(super::part_kept_note(part_kept));
         let complete = sample.complete() && thinned == 1;
         let features = match pieces {
             Some((_, visit)) if complete_extent => {
@@ -1620,23 +1631,9 @@ impl ParquetSource {
             }
         }
         sink.finish()?;
-        out.notes.extend(part_kept_note(part_kept));
+        out.notes.extend(super::part_kept_note(part_kept));
         Ok(out)
     }
-}
-
-/// What a read says of the `features` that kept only some of their parts
-/// ([`wkb::drops_members`]).
-fn part_kept_note(features: usize) -> Option<crate::loss::Note> {
-    let what = match features {
-        0 => return None,
-        1 => "1 feature has several parts".to_string(),
-        n => format!("{n} features have several parts"),
-    };
-    Some(crate::loss::Note::loss(
-        crate::loss::LossCode::DroppedGeometry,
-        format!("{what}, of which only some are kept: those that can be read, of the first one's type (points, lines or polygons)"),
-    ))
 }
 
 /// A whole traversal keeps the encoded geometries and decoded fields of one row group

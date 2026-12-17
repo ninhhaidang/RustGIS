@@ -1064,6 +1064,8 @@ pub struct Editable {
     /// Values in date fields that weren't dates RustGIS holds (`infinity`, a year BC or past
     /// 9999), read as empty: their count for each field ([`super::unread_dates_note`]).
     pub unread_dates: Vec<usize>,
+    /// Rows whose geometry kept only some of its parts ([`super::part_kept_note`]).
+    pub part_kept: usize,
 }
 
 /// One geometry column of a table (one family of it, for a column of mixed types), read live.
@@ -1358,14 +1360,16 @@ impl PostgisSource {
             matched,
             writable,
             unread_dates: Vec::new(),
+            part_kept: 0,
         };
         for r in &rows {
             // Dates that aren't ones are counted in the rows kept.
             let mut unread = Vec::new();
-            let (Some(f), Some(v)) = (self.feature(r, &mut unread), r.try_get::<_, Option<i64>>(version).ok().flatten()) else {
+            let (Some((f, part)), Some(v)) = (self.feature(r, &mut unread), r.try_get::<_, Option<i64>>(version).ok().flatten()) else {
                 continue;
             };
             super::add_unread_dates(&mut out.unread_dates, &unread);
+            out.part_kept += usize::from(part);
             out.versions.push((f.id, v));
             out.features.push(f);
         }
@@ -1373,11 +1377,12 @@ impl PostgisSource {
     }
 
     /// A row read as a feature: the id, the geometry (WKB) and the fields, in the order of
-    /// `select`. `None` without an id or a geometry RustGIS reads. A value of a date field that
-    /// isn't a date RustGIS holds is null, counted in `unread` ([`Batch::unread_dates`]).
-    fn feature(&self, r: &postgres::Row, unread: &mut Vec<usize>) -> Option<Feature> {
+    /// `select`, and whether the geometry kept only some of its parts ([`wkb::decode_parts`]).
+    /// `None` without an id or a geometry RustGIS reads. A value of a date field that isn't a date
+    /// RustGIS holds is null, counted in `unread` ([`Batch::unread_dates`]).
+    fn feature(&self, r: &postgres::Row, unread: &mut Vec<usize>) -> Option<(Feature, bool)> {
         let id = r.try_get::<_, Option<i64>>(0).ok().flatten()?;
-        let geometry = r.try_get::<_, Option<Vec<u8>>>(1).ok().flatten().and_then(|b| wkb::decode(&b))?;
+        let (geometry, part) = r.try_get::<_, Option<Vec<u8>>>(1).ok().flatten().and_then(|b| wkb::decode_parts(&b))?;
         let attrs = self
             .info
             .fields
@@ -1399,7 +1404,7 @@ impl PostgisSource {
             })
             .collect();
         // A negative key keeps its bits: still one id per row, and the same on every read.
-        Some(Feature { id: id.cast_unsigned(), geometry: Some(geometry), attrs })
+        Some((Feature { id: id.cast_unsigned(), geometry: Some(geometry), attrs }, part))
     }
 
     /// The table's spatial index on the column, if it has one (a view has none of its own).
@@ -1537,10 +1542,11 @@ impl PostgisSource {
 
     /// The feature row `r` gives, when it is within `req`: `None` for one outside it, and for one
     /// whose shape can't be read or placed, which is counted in `out.skipped`. Its dates that
-    /// aren't ones are counted in `out` when it is kept.
-    fn kept(&self, r: &postgres::Row, req: &Request, out: &mut Batch) -> Option<Feature> {
+    /// aren't ones are counted in `out` when it is kept, and in `part_kept` whether its shape kept
+    /// only some of its parts.
+    fn kept(&self, r: &postgres::Row, req: &Request, out: &mut Batch, part_kept: &mut usize) -> Option<Feature> {
         let mut unread = Vec::new();
-        let Some(mut feature) = self.feature(r, &mut unread) else {
+        let Some((mut feature, part)) = self.feature(r, &mut unread) else {
             out.skipped += 1;
             return None;
         };
@@ -1564,6 +1570,7 @@ impl PostgisSource {
             return None;
         }
         super::add_unread_dates(&mut out.unread_dates, &unread);
+        *part_kept += usize::from(part);
         Some(feature)
     }
 
@@ -1973,21 +1980,21 @@ impl PostgisSource {
                 .enumerate()
                 .map(|(i, e)| if i == 1 && !own { format!("{} AS c{i}", self.lonlat_wkb) } else { format!("{e} AS c{i}") })
                 .collect();
-            let current: std::collections::HashMap<u64, Feature> = t
+            let current: std::collections::HashMap<u64, (Feature, bool)> = t
                 .query(format!("SELECT {} FROM {from} WHERE {k} = ANY($1::int8[])", cols.join(", ")).as_str(), &[&ids])?
                 .iter()
                 .filter_map(|r| self.feature(r, &mut Vec::new()))
-                .map(|mut f| {
+                .map(|(mut f, part)| {
                     // In the edits' system; one that can't be converted there differs, and the
                     // edit's is written.
                     if let Some(to) = &to_held {
                         f.geometry = f.geometry.as_ref().and_then(|g| to.whole_geometry(g));
                     }
-                    (f.id, f)
+                    (f.id, (f, part))
                 })
                 .collect();
             // The rows whose shape the update writes: it differs from the stored one.
-            let reshaped = |f: &Feature| f.geometry.as_ref().is_some_and(|g| current.get(&f.id).and_then(|w| w.geometry.as_ref()) != Some(g));
+            let reshaped = |f: &Feature| f.geometry.as_ref().is_some_and(|g| current.get(&f.id).and_then(|(w, _)| w.geometry.as_ref()) != Some(g));
             // Those whose stored shape has heights or measures, which a column of no fixed
             // dimensions can hold: an edited shape written there would lose them. Rows whose shape
             // isn't written aren't read again.
@@ -2006,18 +2013,26 @@ impl PostgisSource {
                 let mut params: Vec<Param> = Vec::new();
                 for tg in &targets {
                     let value = f.attrs.get(tg.field).unwrap_or(&Value::Null);
-                    if was.and_then(|w| w.attrs.get(tg.read)) == Some(value) {
+                    if was.and_then(|(w, _)| w.attrs.get(tg.read)) == Some(value) {
                         continue;
                     }
                     count_offset(&mut saved, tg.field, &tg.ty, value);
                     params.push(Box::new(text_value(value)));
                     sets.push(format!("{} = CAST(${}::text AS {})", ident(&tg.name), params.len(), tg.ty));
                 }
+                // A removed shape isn't written, so nothing of a row read in part is lost, but the
+                // edit can't be kept either.
+                if f.geometry.is_none() && was.is_some_and(|(w, part)| *part && w.geometry.is_some()) {
+                    return Ok(Err(format!("{}: {}", self.table.label(), super::edits::parts_refused(&what(0, true, f)))));
+                }
                 if let Some(g) = &f.geometry
                     && reshaped(f)
                 {
                     if dims > 2 || raised.contains(&f.id.cast_signed()) {
                         return Ok(Err(self.heights_refused(&what(0, true, f))));
+                    }
+                    if was.is_some_and(|(_, part)| *part) {
+                        return Ok(Err(format!("{}: {}", self.table.label(), super::edits::parts_refused(&what(0, true, f)))));
                     }
                     let Some(bytes) = encode(g) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
                     params.push(Box::new(bytes));
@@ -2238,12 +2253,14 @@ impl FeatureSource for PostgisSource {
         })?;
         let step = stride(matched, limit);
         out.matched = matched;
+        let mut part_kept = 0usize;
         for r in &rows {
-            if let Some(feature) = self.kept(r, req, &mut out) {
+            if let Some(feature) = self.kept(r, req, &mut out, &mut part_kept) {
                 out.features.push(feature);
             }
         }
         out.complete = step <= 1 && (rows.len() as u64) >= out.matched;
+        out.notes.extend(super::part_kept_note(part_kept));
         Ok(out)
     }
 
@@ -2300,6 +2317,7 @@ impl FeatureSource for PostgisSource {
         let cols: Vec<String> = self.select.iter().enumerate().map(|(i, e)| format!("{e} AS c{i}")).collect();
         let sql = format!("SELECT {} FROM {} WHERE {filter}", cols.join(", "), self.table.sql_from());
         let mut out = Batch { complete: true, ..Batch::default() };
+        let mut part_kept = 0usize;
         let probe = crate::progress::current();
         let cancelled = || probe.as_ref().is_some_and(|p| p.cancelled());
         crate::progress::check()?;
@@ -2393,7 +2411,7 @@ impl FeatureSource for PostgisSource {
                     while let Some(r) = rows.next().map_err(pg)? {
                         waiting.store(0, Ordering::Release);
                         out.matched += 1;
-                        if let Some(feature) = self.kept(&r, &req, &mut out) {
+                        if let Some(feature) = self.kept(&r, &req, &mut out, &mut part_kept) {
                             chunks.push(feature)?;
                         }
                         crate::progress::step(1)?;
@@ -2432,7 +2450,10 @@ impl FeatureSource for PostgisSource {
             String::new()
         };
         match walked {
-            Ok(()) => Ok(out),
+            Ok(()) => {
+                out.notes.extend(super::part_kept_note(part_kept));
+                Ok(out)
+            }
             Err(_) if idle.load(Ordering::Relaxed) => Err(DataError::Format(format!(
                 "the server sent nothing for {} seconds, so the read was stopped{unsent}",
                 idle_for.as_secs()
@@ -3402,6 +3423,54 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(saved.is_ok(), "{saved:?}");
         assert_eq!(stored("flat", 1), "POINT(5 6)");
+    }
+
+    /// A collection of a point and a line loads with the parts of its first type: every read says
+    /// so, and a save refuses its edited shape, which would replace the line, but not its attributes.
+    #[test]
+    #[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+    fn postgis_live_collection_parts_are_said_and_never_overwritten() {
+        let Ok(dsn) = std::env::var("RUSTGIS_TEST_POSTGIS") else { return };
+        let super::super::duckdb::Database::Postgres(dsn) = super::super::duckdb::Database::parse(&dsn) else { panic!("not a connection") };
+        let writer = connect_writable(&dsn, true).unwrap_or_else(|e| panic!("{e}"));
+        let name = format!("{SCRATCH}parts_{}", std::process::id());
+        struct Dropped<'a>(&'a Conn, &'a str);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                // A failed drop leaves the table behind, which the next run drops first.
+                let _ = self.0.with(|c| c.batch_execute(&format!("DROP TABLE IF EXISTS {}", self.1)));
+            }
+        }
+        let _dropped = Dropped(&writer, &name);
+        let text = "GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(3 4,5 6))";
+        let setup = format!(
+            "DROP TABLE IF EXISTS {name}; CREATE TABLE {name} (id integer PRIMARY KEY, note text, geom geometry); \
+             INSERT INTO {name} VALUES (1, 'old', ST_GeomFromText('{text}', 4326))"
+        );
+        writer.with(|c| c.batch_execute(&setup)).unwrap_or_else(|e| panic!("{e}"));
+        let src = PostgisSource::open(writer.clone(), find_table(&writer, &name).unwrap(), None, None).unwrap_or_else(|e| panic!("{e}"));
+        let said = |notes: &crate::loss::Notes| notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedGeometry)).count();
+        assert_eq!(said(&src.read(&Request::all()).unwrap().notes), 1);
+        assert_eq!(said(&src.visit_chunks(None, 1 << 20, &mut |_| Ok(())).unwrap().notes), 1);
+        let edits = || {
+            let read = src.read_editable(None, 10).unwrap();
+            assert_eq!(read.part_kept, 1);
+            Edits { updates: vec![(read.features[0].clone(), read.versions[0].1)], ..Edits::default() }
+        };
+        for geometry in [Some(crate::Geometry::Point(rustgis_geom::Coord::new(9.0, 9.0))), None] {
+            let mut shape = edits();
+            shape.updates[0].0.geometry = geometry;
+            let error = src.save(&shape, &src.info().fields, src.coord_crs()).map(|_| ()).unwrap_err().to_string();
+            assert!(error.contains("row 1 has an edited shape") && error.contains("Nothing was saved"), "{error}");
+        }
+        let mut attributes = edits();
+        let note = src.info().fields.iter().position(|f| f.name == "note").unwrap();
+        attributes.updates[0].0.attrs[note] = Value::Text("new".into());
+        assert_eq!(src.save(&attributes, &src.info().fields, src.coord_crs()).unwrap().unwrap().updated, 1);
+        let sql = format!("SELECT ST_AsText(geom), note FROM {name}");
+        let stored: (String, String) =
+            writer.with(|c| c.query_one(sql.as_str(), &[]).and_then(|r| Ok((r.try_get(0)?, r.try_get(1)?)))).unwrap();
+        assert_eq!(stored, (text.to_string(), "new".to_string()));
     }
 
     /// Layers of one server read side by side, each statement on a client of its own, up to the

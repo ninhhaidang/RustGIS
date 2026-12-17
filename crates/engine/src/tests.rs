@@ -34620,6 +34620,31 @@ fn geopackage_edits_save_back() {
         assert_eq!(counts(&mut s), (0, 0, 0));
     }
     assert_eq!(s.run("gpkg.saveEdits", &p).unwrap()["saved"], false);
+
+    // A collection of a line and a point loads as the line, said with its code however it is
+    // loaded, and a changed shape isn't saved over it.
+    db.execute("UPDATE gpkg_geometry_columns SET m = 0, geometry_type_name = 'GEOMETRY'", []).unwrap();
+    let blob: Vec<u8> = db.query_row("SELECT geom FROM roads WHERE fid = 1", [], |r| r.get(0)).unwrap();
+    let point = rustgis_data::wkb::encode(&Geometry::Point(Coord::new(1_000_000.0, 2_000_000.0)));
+    let collection = [&blob[..40], &[1, 7, 0, 0, 0, 2, 0, 0, 0], &blob[40..], &point].concat();
+    db.execute("UPDATE roads SET geom = ?1 WHERE fid = 1", [&collection]).unwrap();
+    for (command, params) in [("gpkg.discardEdits", p.clone()), ("gpkg.addLayer", json!({"path": path, "table": "roads", "name": "R2"}))] {
+        let mark = s.notice_mark();
+        s.run(command, &params).unwrap();
+        let said = |n: &crate::Notice| {
+            n.loss() == Some(rustgis_data::loss::LossCode::DroppedGeometry)
+                && n.text.contains("1 feature lost parts of its geometry")
+                && n.text.ends_with("refuses an edited shape")
+        };
+        assert_eq!(s.notices_since(mark).iter().filter(|n| said(n)).count(), 1, "{command}: {:?}", s.notices_since(mark));
+    }
+    let r1 = row_of(&s, 1);
+    let l = s.map_mut().layer_mut(id).unwrap();
+    l.dataset.features.set_geometry(r1, Some(Geometry::Line(vec![moved.clone()])));
+    l.touch_geometry();
+    let e = s.run("gpkg.saveEdits", &p).unwrap_err();
+    assert!(e.contains("row 1 has an edited shape"), "{e}");
+    assert_eq!(db.query_row("SELECT geom FROM roads WHERE fid = 1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), collection);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -1280,11 +1280,13 @@ impl SqlServerSource {
     /// and the fields, in the order of the select, with the geometry's box in longitude/latitude
     /// (`None` for one with no place there, [`Reproject::read`]). `None` without an id or a
     /// geometry RustGIS reads. A value of a date field that isn't a date RustGIS holds is null, counted in `unread` ([`Batch::unread_dates`]).
-    fn row_feature(&self, r: &Row, unread: &mut Vec<usize>) -> Option<(Feature, Option<Extent>)> {
+    /// Last, whether the geometry kept only some of its parts ([`wkb::decode_parts`]).
+    fn row_feature(&self, r: &Row, unread: &mut Vec<usize>) -> Option<(Feature, Option<Extent>, bool)> {
         let id = id_of(at(r, 0))?;
-        let super::Placed { geometry, lonlat } = self.reproject.read(wkb::decode(bytes_of(at(r, 1))?)?)?;
+        let (geometry, part) = wkb::decode_parts(bytes_of(at(r, 1))?)?;
+        let super::Placed { geometry, lonlat } = self.reproject.read(geometry)?;
         let attrs = self.info.fields.iter().enumerate().map(|(k, f)| attr_of(f.ty, at(r, k + 2), unread, k)).collect();
-        Some((Feature { id, geometry: Some(geometry), attrs }, lonlat))
+        Some((Feature { id, geometry: Some(geometry), attrs }, lonlat, part))
     }
 
     /// Reads what a request asks for, each statement timing out after `timeout` seconds (else the
@@ -1335,20 +1337,23 @@ impl SqlServerSource {
             (matched, query(&sql)?)
         };
         out.matched = matched;
+        let mut part_kept = 0usize;
         for r in &rows {
             // Dates that aren't ones are counted in the rows kept.
             let mut unread = Vec::new();
-            let Some((f, lonlat)) = self.row_feature(r, &mut unread) else {
+            let Some((f, lonlat, part)) = self.row_feature(r, &mut unread) else {
                 out.skipped += 1;
                 continue;
             };
             // Kept as the table holds it, placed in longitude/latitude to compare with the view.
             if Reproject::within(lonlat.as_ref(), req.extent.as_ref()) {
                 super::add_unread_dates(&mut out.unread_dates, &unread);
+                part_kept += usize::from(part);
                 out.features.push(f);
             }
         }
         out.complete = stride(matched, limit) <= 1 && rows.len() as u64 >= matched;
+        out.notes.extend(super::part_kept_note(part_kept));
         Ok(out)
     }
 
@@ -1385,15 +1390,17 @@ impl SqlServerSource {
         };
         let bound = self.bound();
         let bound: Vec<&str> = bound.iter().map(String::as_str).collect();
+        let mut part_kept = 0usize;
         self.conn.walk(&sql, &bound, idle, |r| {
             out.matched += 1;
             let mut unread = Vec::new();
             match self.row_feature(&r, &mut unread) {
                 None => out.skipped += 1,
                 // Kept as the table holds it, placed in longitude/latitude to compare with the box.
-                Some((f, lonlat)) => {
+                Some((f, lonlat, part)) => {
                     if Reproject::within(lonlat.as_ref(), req.extent.as_ref()) {
                         super::add_unread_dates(&mut out.unread_dates, &unread);
+                        part_kept += usize::from(part);
                         chunks.push(f)?;
                     }
                 }
@@ -1401,6 +1408,7 @@ impl SqlServerSource {
             crate::progress::step(1)
         })?;
         chunks.flush()?;
+        out.notes.extend(super::part_kept_note(part_kept));
         Ok(out)
     }
 }

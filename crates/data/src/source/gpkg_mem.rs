@@ -343,8 +343,8 @@ impl GpkgMemSource {
                     match env {
                         Some(x) => e = e.union(&x),
                         None => {
-                            if let Some(g) = wkb::decode(body) {
-                                e = e.union(&g.extent());
+                            if let Some(x) = wkb::stored_extent(body) {
+                                e = e.union(&x);
                             }
                         }
                     }
@@ -435,11 +435,8 @@ impl FeatureSource for GpkgMemSource {
                     // has no place to match an extent.
                     Some(Val::Null | Val::Blob(_)) | None => {
                         if req.extent.is_none() && sample.wants() {
-                            sample.keep(Feature {
-                                id: rowid as u64,
-                                geometry: None,
-                                attrs: self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8),
-                            });
+                            let attrs = self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8);
+                            sample.keep((Feature { id: rowid as u64, geometry: None, attrs }, false));
                         }
                         return ControlFlow::Continue(());
                     }
@@ -471,27 +468,27 @@ impl FeatureSource for GpkgMemSource {
                     return ControlFlow::Continue(());
                 }
                 let geometry = placed.geometry;
+                let part = wkb::drops_members(body, &geometry);
                 // Integer keys, negative ones too, map to distinct ids.
-                sample.keep(Feature {
-                    id: rowid as u64,
-                    geometry: Some(geometry),
-                    attrs: self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8),
-                });
+                let attrs = self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8);
+                sample.keep((Feature { id: rowid as u64, geometry: Some(geometry), attrs }, part));
                 ControlFlow::Continue(())
             })
             .map_err(err)?;
         if let Some(e) = failed {
             return Err(e);
         }
+        let (matched, complete) = (sample.seen(), sample.complete());
+        let (features, parts) = sample.features();
         Ok(Batch {
-            matched: sample.seen(),
-            complete: sample.complete(),
-            features: sample.items,
+            matched,
+            complete,
+            features,
             skipped,
             unread_dates,
             rounded_dates,
             null_text: Vec::new(),
-            notes: Default::default(),
+            notes: parts.into_iter().collect(),
             not_utf8,
         })
     }
@@ -538,6 +535,7 @@ impl GpkgMemSource {
         };
         let check_scan = workspace.map(|_| &check_scan as &dyn Fn(usize) -> std::result::Result<(), String>);
         let mut failed = None;
+        let mut part_kept = 0usize;
         crate::progress::begin(self.info.count.and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
         let scanned = self.db.rows_storage(&self.table, check_scan, |rowid, r, decoder| {
             if let Err(e) = crate::progress::step(1) {
@@ -568,6 +566,7 @@ impl GpkgMemSource {
                     if !placed.inside {
                         return ControlFlow::Continue(());
                     }
+                    part_kept += usize::from(wkb::drops_members(body, &placed.geometry));
                     Some(placed.geometry)
                 }
                 // Without geometry (NULL, or an empty one): kept unless an extent is asked for.
@@ -616,6 +615,7 @@ impl GpkgMemSource {
             return Err(e);
         }
         sink.finish()?;
+        out.notes.extend(super::part_kept_note(part_kept));
         Ok(out)
     }
 

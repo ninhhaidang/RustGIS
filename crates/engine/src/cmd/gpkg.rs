@@ -60,6 +60,10 @@ pub(super) fn file_places(path: &std::path::Path) -> Vec<std::path::PathBuf> {
     paths
 }
 
+/// What saving does with a row loaded with only some of its geometry's parts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const PARTS_KEPT: &str = "saving writes their edited attributes, but refuses an edited shape";
+
 fn gpkg_layer(s: &Session, p: &Value) -> Result<(u32, String, rustgis_map::source::GpkgEdit), String> {
     let (layer, edit) = selected_edit(&super::InputSource::input_context(s), p)?;
     Ok((layer.id, layer.name.clone(), edit.clone()))
@@ -147,6 +151,9 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
         }
         if let Some(note) = rustgis_data::source::not_utf8_note(&info.fields, &editable.not_utf8, rustgis_data::source::GEOPACKAGE_TEXT) {
             s.say(note.prefixed(&name));
+        }
+        if let Some(note) = rustgis_data::source::part_kept_note(editable.part_kept) {
+            s.say(note.map_text(|note| format!("{name}: {note}; {PARTS_KEPT}")));
         }
         if !editable.writable {
             s.notify(format!("{name}: the file is read-only, so edits can't be saved to it"), false);
@@ -308,6 +315,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let rounded_dates = saved_rows.rounded_dates;
         let not_utf8 = saved_rows.not_utf8;
         let unread_dates = saved_rows.unread_dates;
+        let part_kept = saved_rows.part_kept;
         let mut stored: std::collections::HashMap<_, _> = saved_rows.features.into_iter().map(|f| (f.as_row().id(), f)).collect();
         let versions = saved.versions.iter().copied().collect();
         if let Some(l) = s.map_mut().layer_mut(id) {
@@ -387,6 +395,9 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         if let Some(note) = rustgis_data::source::not_utf8_note(&fields, &not_utf8, rustgis_data::source::GEOPACKAGE_TEXT) {
             s.say(note.map_text(|note| format!("{}: {note}, when read back after the save", super::saved_target(&name, table))));
         }
+        if let Some(note) = rustgis_data::source::part_kept_note(part_kept) {
+            s.say(note.map_text(|note| format!("{}: {note}, when read back after the save", super::saved_target(&name, table))));
+        }
         if let Some(note) = rustgis_data::io::utc_dates_note(&fields, &utc_dates, &super::saved_target(&name, table)) {
             s.say(note);
         }
@@ -452,6 +463,9 @@ pub(super) fn read_candidate(name: &str, edit: &rustgis_map::source::GpkgEdit) -
     }
     if let Some(note) = rustgis_data::source::not_utf8_note(&info.fields, &editable.not_utf8, rustgis_data::source::GEOPACKAGE_TEXT) {
         notes.push(note);
+    }
+    if let Some(note) = rustgis_data::source::part_kept_note(editable.part_kept) {
+        notes.push(note.map_text(|note| format!("{note}; {PARTS_KEPT}")));
     }
     if !editable.writable {
         notes.push("the file is read-only, so edits can't be saved to it");

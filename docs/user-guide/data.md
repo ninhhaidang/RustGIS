@@ -654,8 +654,9 @@ Only what you changed is written: the columns whose values differ, and the geome
 (converted back to the table's coordinate system and single or multi type). RustGIS keeps x and y
 only, so where the table holds heights or measures (Z or M), in a column declared with them or in
 the row's own geometry, an edited or new geometry would lose them or be given made-up ones: the
-save is refused and nothing is written. Undo the shape edits to save the rest, or export the layer
-to a new table or file. A new row
+save is refused and nothing is written. So is an edited geometry of a row loaded with only some of
+its parts, such as a collection of a point and a polygon, which the save would reduce to the parts
+loaded. Undo the shape edits to save the rest, or export the layer to a new table or file. A new row
 takes the value of its key field, else the table's default key (`serial`, identity), else its
 feature id, and its feature takes the key it was saved with. A new row's empty fields take their
 column's default, NULL when it has none. Fields the table has no column for
@@ -736,7 +737,9 @@ the simplified layers a publication layout's globe locator map keeps: they can't
 Geometry is converted back to the table's coordinate system and must match its declared family.
 Single-part columns reject multipart features; collection, curve and surface columns cannot
 receive geometry writes. Geometry writes that would lose existing Z/M dimensions, or insert
-geometry into a table requiring them, are refused; attribute-only edits can still be saved.
+geometry into a table requiring them, are refused, as are those to a row loaded with only some of
+its geometry's parts (a collection of a point and a polygon loads with the parts of its first type,
+with a notice); attribute-only edits can still be saved.
 Read-only files cannot be saved. These editing commands are desktop-only; normal GeoPackage
 reading remains available in the browser.
 

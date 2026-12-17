@@ -1038,10 +1038,11 @@ impl MysqlSource {
     /// and the fields, in the order of the select, with the geometry's box in longitude/latitude
     /// (`None` for one with no place there, [`Reproject::read`]). `None` without an id or a
     /// geometry RustGIS reads. A value of a date field that isn't a date RustGIS holds is null, counted in `unread` ([`Batch::unread_dates`]).
-    fn row_feature(&self, r: &mysql::Row, unread: &mut Vec<usize>) -> Option<(Feature, Option<Extent>)> {
+    /// Last, whether the geometry kept only some of its parts ([`wkb::decode_parts`]).
+    fn row_feature(&self, r: &mysql::Row, unread: &mut Vec<usize>) -> Option<(Feature, Option<Extent>, bool)> {
         let id = id_of(at(r, 0))?;
-        let geometry = match at(r, 1) {
-            mysql::Value::Bytes(b) => wkb::decode(b),
+        let (geometry, part) = match at(r, 1) {
+            mysql::Value::Bytes(b) => wkb::decode_parts(b),
             _ => None,
         }?;
         let super::Placed { geometry, lonlat } = self.reproject.read(geometry)?;
@@ -1064,7 +1065,7 @@ impl MysqlSource {
             })
             .collect();
         // A negative key keeps its bits: still one id per row, and the same on every read.
-        Some((Feature { id, geometry: Some(geometry), attrs }, lonlat))
+        Some((Feature { id, geometry: Some(geometry), attrs }, lonlat, part))
     }
 }
 
@@ -1179,21 +1180,24 @@ impl MysqlSource {
         };
         let step = stride(matched, limit);
         out.matched = matched;
+        let mut part_kept = 0usize;
         for r in &rows {
-            if let Some(f) = self.kept(r, req, &mut out) {
+            if let Some(f) = self.kept(r, req, &mut out, &mut part_kept) {
                 out.features.push(f);
             }
         }
         out.complete = step <= 1 && (rows.len() as u64) >= out.matched;
+        out.notes.extend(super::part_kept_note(part_kept));
         Ok(out)
     }
 
     /// The feature row `r` gives, when it is within `req`: `None` for one outside it, and for one
     /// RustGIS can't read, which is counted in `out.skipped`. Its dates that aren't ones are
-    /// counted in `out` when it is kept.
-    fn kept(&self, r: &mysql::Row, req: &Request, out: &mut Batch) -> Option<Feature> {
+    /// counted in `out` when it is kept, and in `part_kept` whether its shape kept only some of its
+    /// parts.
+    fn kept(&self, r: &mysql::Row, req: &Request, out: &mut Batch, part_kept: &mut usize) -> Option<Feature> {
         let mut unread = Vec::new();
-        let Some((f, lonlat)) = self.row_feature(r, &mut unread) else {
+        let Some((f, lonlat, part)) = self.row_feature(r, &mut unread) else {
             out.skipped += 1;
             return None;
         };
@@ -1203,6 +1207,7 @@ impl MysqlSource {
             return None;
         }
         super::add_unread_dates(&mut out.unread_dates, &unread);
+        *part_kept += usize::from(part);
         Some(f)
     }
 
@@ -1305,6 +1310,7 @@ impl FeatureSource for MysqlSource {
         }
         let window = native_window(&req, self.info.extent, &self.reproject)?;
         let sql = self.walk_sql(&self.filter(window.as_deref()));
+        let mut part_kept = 0usize;
         self.conn.walk(|c| {
             let id = c.connection_id();
             let mut result = c.query_iter(sql.as_str()).map_err(err)?;
@@ -1315,7 +1321,7 @@ impl FeatureSource for MysqlSource {
                     // A row the server failed to send ended its statement.
                     let row = row.map_err(err)?;
                     out.matched += 1;
-                    let visited = match self.kept(&row, &req, &mut out) {
+                    let visited = match self.kept(&row, &req, &mut out, &mut part_kept) {
                         Some(f) => chunks.push(f),
                         None => Ok(()),
                     }
@@ -1328,6 +1334,7 @@ impl FeatureSource for MysqlSource {
             }
             chunks.flush()
         })?;
+        out.notes.extend(super::part_kept_note(part_kept));
         Ok(out)
     }
 }

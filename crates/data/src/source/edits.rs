@@ -40,6 +40,17 @@ impl std::fmt::Display for Conflict {
     }
 }
 
+/// Why a save refuses to write `what`'s edited shape: the stored one has parts RustGIS didn't read
+/// ([`crate::wkb::drops_members`]), which the edited one would replace.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn parts_refused(what: &str) -> String {
+    format!(
+        "{what} has an edited shape, but its stored one has parts RustGIS didn't keep (of another type, or unreadable), \
+         so saving it would lose them. Nothing was saved. Undo the shape edits to save the other changes, \
+         or export the layer to a new table or file"
+    )
+}
+
 /// What saving edits did.
 #[derive(Debug, Default)]
 pub struct Saved {
