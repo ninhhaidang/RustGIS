@@ -227,6 +227,47 @@ impl<'de> Visitor<'de> for ExpressionValue {
     }
 }
 
+/// A label class as written: an object, read as [`Class`], or a positional list, of which only
+/// its name (first) is read and which is counted as `listed`, its settings not checked (said with
+/// a count). The reader takes a list in `LabelClass`'s own field order (name, visible, where,
+/// field, size, ...), which isn't [`Class`]'s: read by [`Class`]'s it would say settings that
+/// aren't there, and read by its own the audit would follow every change to it. RustGIS writes
+/// classes as objects.
+#[derive(Default)]
+struct ClassEntry {
+    class: Class,
+    listed: bool,
+}
+
+impl std::ops::Deref for ClassEntry {
+    type Target = Class;
+    fn deref(&self) -> &Class {
+        &self.class
+    }
+}
+
+impl<'de> Deserialize<'de> for ClassEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> Visitor<'de> for Entry {
+            type Value = ClassEntry;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a label class")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                Class::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(|class| ClassEntry { class, listed: false })
+            }
+            /// Its name, the first entry; the rest consumed without being kept.
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let name = seq.next_element::<serde_json::Value>()?;
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(ClassEntry { class: Class { name, ..Class::default() }, listed: true })
+            }
+        }
+        d.deserialize_any(Entry)
+    }
+}
+
 #[derive(Default, Deserialize)]
 struct Class {
     /// The class's name as written (a missing one is "Default", as the reader takes it).
@@ -316,7 +357,7 @@ struct Labels {
     #[serde(default)]
     priority_reversed: Option<serde_json::Value>,
     #[serde(default)]
-    classes: Vec<Class>,
+    classes: Vec<ClassEntry>,
 }
 
 #[derive(Deserialize)]
@@ -481,8 +522,9 @@ struct ClassLosses {
 }
 
 impl ClassLosses {
-    /// Replays the reader's class rules on one layer's raw labels and adds what they drop or cut.
-    fn add(&mut self, labels: &Labels) {
+    /// Replays the reader's class rules on one layer's raw labels and adds what they drop or cut,
+    /// returning which kept classes were written as lists (empty when none were).
+    fn add(&mut self, labels: &Labels) -> Vec<bool> {
         use rustgis_map::symbology::{DEFAULT_LABEL_CLASS, MAX_LABEL_CLASS_NAME, MAX_LABEL_CLASSES, label_class_name};
         let raw_name = |n: &Option<serde_json::Value>| match n {
             None => DEFAULT_LABEL_CLASS.to_string(),
@@ -502,6 +544,7 @@ impl ClassLosses {
         self.expressions = self.expressions.saturating_add(labels.by.long + usize::from(long_priority(labels.priority.as_ref())));
         self.listed = self.listed.saturating_add(labels.by.listed);
         let mut kept: Vec<String> = Vec::new();
+        let mut listed = Vec::new();
         for class in &labels.classes {
             if kept.len() >= MAX_LABEL_CLASSES {
                 self.excess = self.excess.saturating_add(1);
@@ -517,8 +560,15 @@ impl ClassLosses {
                 self.expressions = self.expressions.saturating_add(class.by.long + usize::from(long_priority(class.priority.as_ref())));
                 self.listed = self.listed.saturating_add(class.by.listed);
                 kept.push(name);
+                if class.listed {
+                    listed.resize(kept.len(), false);
+                    if let Some(slot) = listed.last_mut() {
+                        *slot = true;
+                    }
+                }
             }
         }
+        listed
     }
 }
 
@@ -547,11 +597,42 @@ fn pairs_for_styles<'a>(raw: &'a [Layer], retained: &'a [rustgis_map::Layer]) ->
         .collect()
 }
 
+/// Match every raw layer in `raw` to its read layer in `retained` across three identity passes
+/// (id and name, id alone, name alone), so normalization reordering a group's layers keeps each
+/// raw layer with its own read labels and generated layers (such as converted COG rasters) stay
+/// unpaired without consuming another layer's raw entry.
+fn pair_all_layers<'a>(
+    raw: &'a [Layer],
+    retained: &'a [rustgis_map::Layer],
+) -> Vec<(&'a Layer, Option<&'a rustgis_map::symbology::Labeling>)> {
+    let mut matched: Vec<Option<usize>> = vec![None; raw.len()];
+    let mut used = vec![false; retained.len()];
+    let same_id = |r: &Layer, l: &rustgis_map::Layer| r.id.as_ref().and_then(serde_json::Value::as_u64) == Some(u64::from(l.id));
+    let mut assign = |pred: &dyn Fn(&Layer, &rustgis_map::Layer) -> bool| {
+        for (ri, r) in raw.iter().enumerate() {
+            if matched.get(ri).copied().flatten().is_some() {
+                continue;
+            }
+            if let Some(j) = (0..retained.len()).find(|&j| used.get(j) == Some(&false) && retained.get(j).is_some_and(|l| pred(r, l))) {
+                if let Some(m) = matched.get_mut(ri) {
+                    *m = Some(j);
+                }
+                if let Some(u) = used.get_mut(j) {
+                    *u = true;
+                }
+            }
+        }
+    };
+    assign(&|r, l| same_id(r, l) && r.name == l.name);
+    assign(&same_id);
+    assign(&|r, l| r.name == l.name);
+    raw.iter().enumerate().map(|(ri, r)| (r, matched.get(ri).copied().flatten().and_then(|j| retained.get(j)).map(|l| &l.labels))).collect()
+}
+
 /// Count what the raw layers hold against what the read labels kept; one notice per kind, each
 /// naming the item read (`name`) and what it was (`what`: "the project", "the map file", ...).
 fn count<'a>(
-    raw: impl Iterator<Item = &'a Layer>,
-    retained: impl Iterator<Item = &'a rustgis_map::symbology::Labeling>,
+    pairs: impl Iterator<Item = (&'a Layer, Option<&'a rustgis_map::symbology::Labeling>)>,
     name: &str,
     what: &'static str,
 ) -> Vec<(ReadPart, ReadNotice)> {
@@ -561,11 +642,15 @@ fn count<'a>(
     let (mut guides, mut weights, mut clearances, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
     let (mut obstacles, mut stacks, mut least, mut overruns, mut repels) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut callout_lines, mut priorities) = (0usize, 0usize);
+    // Kept classes written as lists, whose settings past the name aren't checked.
+    let mut listed = 0usize;
     let mut diagrams = rustgis_map::diagram::DiagramAudit::default();
-    for layer in raw {
+    let mut retained_moves = 0usize;
+    for (layer, kept_labels) in pairs {
         diagrams = diagrams.plus(layer.diagram);
         let labels = &layer.labels;
-        classes.add(labels);
+        let listed_classes = classes.add(labels);
+        listed = listed.saturating_add(listed_classes.iter().filter(|l| **l).count());
         moves = moves.saturating_add(labels.moved.0);
         callouts = callouts.saturating_add(usize::from(adjusted_callout(labels.callout.as_ref())));
         callout_lines = callout_lines.saturating_add(usize::from(dropped_callout_from(labels.callout_from.as_ref())));
@@ -602,9 +687,18 @@ fn count<'a>(
             guides = guides.saturating_add(usize::from(dropped_guide(class.guide.as_ref())));
             stretches = stretches.saturating_add(usize::from(adjusted_stretch(class.stretch.as_ref())));
         }
+        // Leave out list-form classes' retained moves too, since their raw moves aren't read:
+        // otherwise their kept entries would offset a real drop in an audited class.
+        if let Some(kept_labels) = kept_labels {
+            retained_moves = retained_moves.saturating_add(kept_labels.default.moved.len());
+            for (i, c) in kept_labels.classes.iter().take(rustgis_map::symbology::MAX_LABEL_CLASSES).enumerate() {
+                if !listed_classes.get(i).copied().unwrap_or(false) {
+                    retained_moves = retained_moves.saturating_add(c.moved.len());
+                }
+            }
+        }
     }
-    let retained = retained.flat_map(|labels| labels.in_order()).map(|c| c.moved.len()).fold(0usize, usize::saturating_add);
-    let dropped = moves.saturating_sub(retained);
+    let dropped = moves.saturating_sub(retained_moves);
     let mut messages = Vec::new();
     if dropped > 0 {
         messages.push(format!("{name}: {dropped} invalid, duplicate or excess moved-label entry/setting(s) ignored while opening {what}"));
@@ -651,6 +745,11 @@ fn count<'a>(
     }
     if guides > 0 {
         messages.push(format!("{name}: {guides} label guide setting(s) that didn't read dropped while opening {what}"));
+    }
+    if listed > 0 {
+        messages.push(format!(
+            "{name}: {listed} label class(es) written as a list, their settings past the name not checked for what reading them changed while opening {what}"
+        ));
     }
     if stretches > 0 {
         messages.push(format!("{name}: {stretches} label stretch setting(s) out of range or not a number adjusted while opening {what}"));
@@ -1040,9 +1139,7 @@ pub(super) fn notices_for_maps(
             .zip(project.maps.iter())
             .flat_map(|(raw_map, map)| pairs_for_styles(&raw_map.layers, &map.layers))
             .collect();
-        let raw = pairs.iter().map(|(raw, _)| *raw);
-        let retained = pairs.iter().map(|(_, l)| &l.labels);
-        let mut notices = count(raw, retained, &project.name, "the imported styles");
+        let mut notices = count(pairs.iter().map(|(raw, l)| (*raw, Some(&l.labels))), &project.name, "the imported styles");
         let labelled = project.maps.iter().flat_map(|m| {
             m.layers
                 .iter()
@@ -1053,23 +1150,26 @@ pub(super) fn notices_for_maps(
         return Ok(notices);
     }
     if maps_only {
-        let raw = file.maps.iter().take(project.maps.len()).flat_map(|m| &m.layers);
-        let retained = project.maps.iter().flat_map(|m| &m.layers).map(|l| &l.labels);
-        let mut notices = count(raw, retained, &project.name, "the imported maps");
+        let pairs = file
+            .maps
+            .iter()
+            .take(project.maps.len())
+            .zip(project.maps.iter())
+            .flat_map(|(raw_map, map)| pair_all_layers(&raw_map.layers, &map.layers));
+        let mut notices = count(pairs, &project.name, "the imported maps");
         notices.extend(as_notices(refused_reference_scales(file.maps.iter().take(project.maps.len()).flat_map(|m| &m.layers))));
         notices.extend(as_notices(hidden(project.maps.iter().flat_map(|m| &m.layers))));
         notices.extend(as_notices(unfollowed_guides(project.maps.iter())));
         return Ok(notices);
     }
-    let raw = file.maps.iter().chain(file.offline_areas.iter().map(|a| &a.data)).flat_map(|m| &m.layers).chain(file.styles.iter());
-    let retained = project
+    let pairs = file
         .maps
         .iter()
-        .chain(project.offline_areas.iter().map(|a| &a.data))
-        .flat_map(|m| &m.layers)
-        .map(|l| &l.labels)
-        .chain(project.styles.iter().map(|s| &s.labels));
-    let mut notices = count(raw, retained, &project.name, "the project");
+        .zip(project.maps.iter())
+        .chain(file.offline_areas.iter().map(|a| &a.data).zip(project.offline_areas.iter().map(|a| &a.data)))
+        .flat_map(|(raw_map, map)| pair_all_layers(&raw_map.layers, &map.layers))
+        .chain(file.styles.iter().enumerate().map(|(i, r)| (r, project.styles.get(i).map(|s| &s.labels))));
+    let mut notices = count(pairs, &project.name, "the project");
     notices.extend(as_notices(refused_reference_scales(
         file.maps.iter().chain(file.offline_areas.iter().map(|a| &a.data)).flat_map(|m| &m.layers),
     )));
@@ -1089,11 +1189,11 @@ pub(crate) fn map_notices(text: &str, map: &rustgis_map::Map, diagrams: bool, st
     };
     if styles_only {
         let pairs = pairs_for_styles(&raw.layers, &map.layers);
-        let mut notices = count(pairs.iter().map(|(raw, _)| *raw), pairs.iter().map(|(_, l)| &l.labels), &map.name, "the map file");
+        let mut notices = count(pairs.iter().map(|(raw, l)| (*raw, Some(&l.labels))), &map.name, "the map file");
         notices.extend(as_notices(unfollowed_guides_of(pairs.iter().map(|(_, l)| (map.layers.as_slice(), *l)))));
         return only(notices, false);
     }
-    let mut notices = count(raw.layers.iter(), map.layers.iter().map(|l| &l.labels), &map.name, "the map file");
+    let mut notices = count(pair_all_layers(&raw.layers, &map.layers).into_iter(), &map.name, "the map file");
     if diagrams {
         notices.extend(as_notices(refused_reference_scales(raw.layers.iter())));
     }
@@ -1183,11 +1283,11 @@ pub(crate) fn group_file_notices(
     };
     if styles_only {
         let pairs = pairs_for_styles(&raw.layers, layers);
-        let mut notices = count(pairs.iter().map(|(raw, _)| *raw), pairs.iter().map(|(_, l)| &l.labels), name, "the layer file");
+        let mut notices = count(pairs.iter().map(|(raw, l)| (*raw, Some(&l.labels))), name, "the layer file");
         notices.extend(as_notices(unfollowed_guides_of(pairs.iter().map(|(_, l)| (layers, *l)))));
         return only(notices, false);
     }
-    let mut notices = count(raw.layers.iter(), layers.iter().map(|l| &l.labels), name, "the layer file");
+    let mut notices = count(pair_all_layers(&raw.layers, layers).into_iter(), name, "the layer file");
     if diagrams {
         notices.extend(as_notices(refused_reference_scales(raw.layers.iter())));
     }
@@ -1204,12 +1304,95 @@ pub(crate) fn layer_notices(text: &str, layer: &rustgis_map::Layer, diagrams: bo
         if layer.is_raster() || layer.geometry_type() == rustgis_data::GeometryType::None {
             return Vec::new();
         }
-        return only(count(std::iter::once(&raw), std::iter::once(&layer.labels), &layer.name, "the layer file"), false);
+        return only(count(std::iter::once((&raw, Some(&layer.labels))), &layer.name, "the layer file"), false);
     }
-    let mut notices = count(std::iter::once(&raw), std::iter::once(&layer.labels), &layer.name, "the layer file");
+    let mut notices = count(std::iter::once((&raw, Some(&layer.labels))), &layer.name, "the layer file");
     if diagrams {
         notices.extend(as_notices(refused_reference_scales(std::iter::once(&raw))));
     }
     notices.extend(as_notices(hidden(std::iter::once(layer))));
     only(notices, diagrams)
+}
+
+/// The same audit for a style file (`style.add`), its styles a bare list or under `styles`, as
+/// a project's own `styles` are audited (#4706): only the styles `added` marks, in the file's
+/// order, as `styles` are; `name` names the notices. If the audit still can't read the file, it
+/// says the label settings couldn't be checked.
+pub(crate) fn style_file_notices(text: &str, styles: &[crate::project::StyleItem], added: &[bool], name: &str) -> Vec<ReadNotice> {
+    /// A style as the audit reads it: its labels alone, from a style written as an object. A style
+    /// holds no layer members, and the reader ignores any a file has, so the audit doesn't read
+    /// them either: an odd one can't stop it. A style written as a list (name, geometry, renderer,
+    /// labels, ...) is counted as `listed`, its label settings not checked (said with a count), as
+    /// a class written as a list is.
+    #[derive(Default)]
+    struct Style {
+        labels: Labels,
+        listed: bool,
+    }
+    impl<'de> Deserialize<'de> for Style {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            #[derive(Deserialize)]
+            struct Object {
+                #[serde(default)]
+                labels: Labels,
+            }
+            struct Entry;
+            impl<'de> Visitor<'de> for Entry {
+                type Value = Style;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a style")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Style, A::Error> {
+                    Object::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                        .map(|o| Style { labels: o.labels, listed: false })
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Style, A::Error> {
+                    while seq.next_element::<IgnoredAny>()?.is_some() {}
+                    Ok(Style { listed: true, ..Style::default() })
+                }
+            }
+            d.deserialize_any(Entry)
+        }
+    }
+    #[derive(Deserialize)]
+    struct StyleFile {
+        styles: Vec<Style>,
+    }
+    let raw = if text.trim_start().starts_with('[') {
+        serde_json::from_str::<Vec<Style>>(text)
+    } else {
+        serde_json::from_str::<StyleFile>(text).map(|file| file.styles)
+    };
+    let Ok(raw) = raw else {
+        // The styles were read, so this is the audit's limit, not the file's: said, not passed over.
+        return vec![ReadNotice::from(format!(
+            "{}: the label settings of the style file couldn't be checked for what reading them changed",
+            crate::project::short_name(name)
+        ))];
+    };
+    // The styles added and read as objects are audited; those added as lists are only counted.
+    let added_listed: Vec<bool> = raw.iter().map(|s| s.listed).collect();
+    let is_listed = |i: &usize| added_listed.get(*i).copied().unwrap_or(false);
+    let is_added = |i: &usize| added.get(*i).copied().unwrap_or(false);
+    let listed = (0..raw.len()).filter(|i| is_added(i) && is_listed(i)).count();
+    let audited = |i: &usize| is_added(i) && !is_listed(i);
+    let raw: Vec<Layer> = raw
+        .into_iter()
+        .map(|s| Layer {
+            id: None,
+            name: String::new(),
+            labels: s.labels,
+            reference_scale: None,
+            diagram: rustgis_map::diagram::DiagramAudit::default(),
+        })
+        .collect();
+    let pairs = raw.iter().enumerate().filter(|(i, _)| audited(i)).map(|(i, l)| (l, styles.get(i).map(|s| &s.labels)));
+    let mut notices = only(count(pairs, name, "the style file"), false);
+    if listed > 0 {
+        notices.push(ReadNotice::from(format!(
+            "{}: {listed} style(s) written as a list, their label settings not checked for what reading them changed while opening the style file",
+            crate::project::short_name(name)
+        )));
+    }
+    notices
 }

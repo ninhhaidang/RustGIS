@@ -23,6 +23,8 @@ mod parquet_columns;
 mod shared_raster_files;
 #[path = "tests/style_apply_notices.rs"]
 mod style_apply_notices;
+#[path = "tests/style_file_label_losses.rs"]
+mod style_file_label_losses;
 #[path = "tests/symbology_copy.rs"]
 mod symbology_copy;
 

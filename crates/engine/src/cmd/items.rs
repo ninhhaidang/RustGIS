@@ -125,6 +125,12 @@ pub fn commands() -> Vec<C> {
         C::new("style.add", "Add Style", "Style › Styles", |s, p| {
             let text = read_text(p)?;
             let items = crate::project::style_file_items(&text)?;
+            // What the label settings of the styles added lose as they are read, as a project's
+            // styles say (#4706); not of those left out or replaced.
+            let added = added_file_styles(&items);
+            for notice in crate::project::label_losses::style_file_notices(&text, &items, &added, "Add Style") {
+                s.say_read(notice);
+            }
             for notice in crate::project::picture_notices([], items.iter().map(|i| (i.name.as_str(), &i.renderer))) {
                 s.notify_text(notice, false);
             }
@@ -733,14 +739,33 @@ const MAX_STYLE_NAME: usize = 200;
 /// The most styles one file adds.
 const MAX_FILE_STYLES: usize = 1000;
 
+/// A style's name as it is kept, and whether it was cut to fit.
+fn kept_style_name(name: &str) -> (String, bool) {
+    let name = name.trim();
+    let cut = name.chars().nth(MAX_STYLE_NAME).is_some();
+    let kept: String = name.chars().take(MAX_STYLE_NAME).collect();
+    if kept.is_empty() { ("Style".into(), cut) } else { (kept, cut) }
+}
+
+/// Which of a file's styles [`add_file_styles`] adds: the first [`MAX_FILE_STYLES`], less those a
+/// later one of the same name replaces.
+fn added_file_styles(items: &[StyleItem]) -> Vec<bool> {
+    let mut seen = std::collections::HashSet::new();
+    let mut added = vec![false; items.len()];
+    for (i, item) in items.iter().enumerate().take(MAX_FILE_STYLES).rev() {
+        if seen.insert(kept_style_name(&item.name).0.to_ascii_lowercase())
+            && let Some(a) = added.get_mut(i)
+        {
+            *a = true;
+        }
+    }
+    added
+}
+
 /// Keeps a style, in place of any of its name: its name as kept, and whether it was cut to fit.
 fn add_style(s: &mut Session, mut item: StyleItem) -> (String, bool) {
-    let name = item.name.trim();
-    let cut = name.chars().nth(MAX_STYLE_NAME).is_some();
-    item.name = name.chars().take(MAX_STYLE_NAME).collect();
-    if item.name.is_empty() {
-        item.name = "Style".into();
-    }
+    let (name, cut) = kept_style_name(&item.name);
+    item.name = name;
     let kept = item.name.clone();
     s.project.styles.retain(|t| !t.name.eq_ignore_ascii_case(&item.name));
     s.project.styles.push(item);
