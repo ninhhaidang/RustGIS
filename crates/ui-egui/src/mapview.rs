@@ -2644,13 +2644,13 @@ fn callout_from(l: &PlacedLabel, at: Pos2, feature: Option<Pos2>) -> std::borrow
 }
 
 /// A label moved by `d` (points): its text there, its feature where it was, and its callout's line
-/// from the feature to the text when its class has callouts.
+/// from the feature to the text when its class has callouts, with its underline.
 fn moved_label(l: &PlacedLabel, d: egui::Vec2) -> PlacedLabel {
     let mut m = l.clone();
     m.x += d.x;
     m.y += d.y;
     m.collide.callout_anchor = l.collide.callout_anchor.map(|[ax, ay]| [ax - d.x, ay - d.y]);
-    m.collide.callout = rustgis_engine::render::callout_to(&m);
+    [m.collide.callout, m.collide.underline] = rustgis_engine::render::callout_to(&m);
     m
 }
 
@@ -2673,14 +2673,17 @@ fn draw_label(p: &egui::Painter, l: &PlacedLabel, at: Pos2) {
 }
 
 /// Paints a label's callout's line, from its feature to the text, with the dot it starts at on a
-/// polygon's (their halo under them, so they show over the map).
+/// polygon's and its name's underline (their halo under them, so they show over the map).
 fn draw_callout(p: &egui::Painter, l: &PlacedLabel, at: Pos2) {
     if let Some([x0, y0, x1, y1]) = l.collide.callout {
         let ends = [at + vec2(x0, y0), at + vec2(x1, y1)];
+        let under = l.collide.underline.map(|[x0, y0, x1, y1]| [at + vec2(x0, y0), at + vec2(x1, y1)]);
         let inks = l.halo.map(|h| (h, 1.0)).into_iter().chain([(l.color, 0.0)]);
         for (c, round) in inks {
             let c = crate::theme::c32(c);
-            p.line_segment(ends, Stroke::new(rustgis_engine::render::CALLOUT_WIDTH + 2.0 * round, c));
+            for line in std::iter::once(ends).chain(under) {
+                p.line_segment(line, Stroke::new(rustgis_engine::render::CALLOUT_WIDTH + 2.0 * round, c));
+            }
             if l.collide.callout_dot {
                 p.circle_filled(ends[0], rustgis_engine::render::CALLOUT_DOT + round, c);
             }
@@ -6788,7 +6791,7 @@ mod halo_tests {
     #[test]
     fn callout_lines_are_painted_under_every_label() {
         let mut lined = label(None);
-        lined.collide.callout = Some([-20.0, 0.0, -5.0, 0.0]);
+        (lined.collide.callout, lined.collide.underline) = (Some([-20.0, 0.0, -5.0, 0.0]), Some([-5.0, 0.0, 5.0, 0.0]));
         let labels = [lined.clone(), lined];
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx, &[], None);
@@ -6798,7 +6801,7 @@ mod halo_tests {
         let is_line = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { .. });
         let last_line = output.shapes.iter().rposition(|s| is_line(&s.shape)).expect("lines");
         let first_text = output.shapes.iter().position(|s| matches!(s.shape, egui::Shape::Text(_))).expect("texts");
-        assert_eq!(output.shapes.iter().filter(|s| is_line(&s.shape)).count(), 4, "two lines, each over its halo");
+        assert_eq!(output.shapes.iter().filter(|s| is_line(&s.shape)).count(), 8, "two lines and underlines, each over its halo");
         assert!(last_line < first_text, "{last_line} then {first_text}");
     }
 

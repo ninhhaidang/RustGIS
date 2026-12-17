@@ -3461,10 +3461,12 @@ impl From<LabelingFile> for Labeling {
     /// when it has none), and at most [`MAX_LABEL_CLASSES`] classes, each named, by a name no
     /// class before it nor Default has (ASCII case aside). The others are dropped, since commands
     /// and annotation classes (`"CLASS" = 'name'`) tell classes apart by name. An order left
-    /// without a priority that read (#4826) goes with it: it ranks nothing.
+    /// without a priority that read (#4826) goes with it: it ranks nothing. So does the dot of a
+    /// line whose fields didn't (#4825).
     fn from(mut f: LabelingFile) -> Self {
         for c in std::iter::once(&mut f.default).chain(&mut f.classes) {
             c.priority_reversed &= c.priority.is_some();
+            c.callout_dot &= c.callout_from.is_some();
         }
         f.default.name = label_class_name(&f.default.name);
         if f.default.name.is_empty() {
@@ -3666,6 +3668,15 @@ pub struct LabelClass {
     /// size and colour above alone).
     #[serde(default, skip_serializing_if = "crate::label_by::LabelBy::is_empty", deserialize_with = "crate::label_by::de_label_by")]
     pub by: crate::label_by::LabelBy,
+    // (New fields go last: a class written as a list is read in this order.)
+    /// The line from [`callout_from`](Self::callout_from) starts at a dot: the annotation was made
+    /// of a polygon's label, whose line has one where no marker is (#4825).
+    #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
+    pub callout_dot: bool,
+    /// How the line of a label moved off its feature, by a callout or a repel, meets its name
+    /// (#4825).
+    #[serde(default, deserialize_with = "de_callout_style", skip_serializing_if = "CalloutStyle::is_simple")]
+    pub line_style: CalloutStyle,
 }
 
 /// A label moved by hand: its feature's id, and where its text is centred, in the layer's
@@ -4429,6 +4440,28 @@ fn de_guide<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LabelGuide>
         .filter(|g| !g.layer.is_empty()))
 }
 
+/// How a label's callout line meets its name ([`LabelClass::line_style`], #4825).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CalloutStyle {
+    /// It ends by the name's letters.
+    #[default]
+    Simple,
+    /// The name is underlined and the line ends at the underline, as in a technical drawing's
+    /// callouts; a name under its feature, turned, curved or with a background takes the simple one.
+    Underline,
+}
+
+impl CalloutStyle {
+    pub fn is_simple(&self) -> bool {
+        *self == CalloutStyle::Simple
+    }
+}
+
+fn de_callout_style<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CalloutStyle, D::Error> {
+    Ok(lenient::<D, CalloutStyle>(d)?.unwrap_or_default())
+}
+
 /// How a label along a line fits the room the line gives ([`LabelClass::fit`], #2265).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -4684,6 +4717,8 @@ impl LabelClass {
             callout: None,
             repel: None,
             callout_from: None,
+            callout_dot: false,
+            line_style: CalloutStyle::Simple,
             square_to: None,
             guide: None,
             fit: LabelFit::Off,
@@ -4943,7 +4978,7 @@ impl Labeling {
         let mut dropped = Vec::new();
         for c in std::iter::once(&mut self.default).chain(self.classes.iter_mut()) {
             if c.callout_from.as_ref().is_some_and(&unread) {
-                c.callout_from = None;
+                (c.callout_from, c.callout_dot) = (None, false);
                 dropped.push(c.name.clone());
             }
         }

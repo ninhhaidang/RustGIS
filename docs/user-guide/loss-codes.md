@@ -509,7 +509,9 @@ A callout's line back to its feature was left out: Convert To Annotation could n
 point in longitude and latitude, a saved callout line setting of a label class did not read when a
 project was opened, the fields its lines start at were deleted or are missing from the layer a style
 was put on, or a layer no longer gives them as numbers (a service refreshed, a source replaced, a
-project opened or a layer file added). The label is drawn without that line.
+project opened or a layer file added). The label is drawn without that line. Or Convert To Annotation
+left out the dot a polygon's line starts at, as other lines of its label class have none: the line is
+drawn without it.
 
 **Where you see it:** converting a layer's labels (`labels.convert`) whose class has callouts or
 repels, for a label with a line; opening a project whose label class holds a callout line setting that is

@@ -1173,7 +1173,8 @@ fn priority(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
 /// class is shown (#3526).
 fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
     use rustgis_engine::map::symbology::{
-        CALLOUT_REACH, DEFAULT_LABEL_DUPLICATES, LABEL_CLEARANCE, LABEL_DUPLICATES, callout_reach, label_clearance, label_duplicates,
+        CALLOUT_REACH, CalloutStyle, DEFAULT_LABEL_DUPLICATES, LABEL_CLEARANCE, LABEL_DUPLICATES, callout_reach, label_clearance,
+        label_duplicates,
     };
     let id = l.id;
     grid(ui, "crowding", |ui| {
@@ -1310,6 +1311,31 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
                     run(app, "labels.placement", c.params(json!({"callout": x})));
                 },
             );
+        });
+        ui.end_row();
+        // How the line of a label either moves meets its name (#4825).
+        let input_label = ui.label(tl!("Callout line")).id;
+        let named = |s: CalloutStyle| match s {
+            CalloutStyle::Simple => tl!("Simple"),
+            CalloutStyle::Underline => tl!("Underline"),
+        };
+        ui.add_enabled_ui(c.it.callout.is_some() || c.it.repel.is_some(), |ui| {
+            egui::ComboBox::from_id_salt("label_pane_line_style")
+                .selected_text(named(c.it.line_style))
+                .width(110.0)
+                .show_ui(ui, |ui| {
+                    for s in [CalloutStyle::Simple, CalloutStyle::Underline] {
+                        if ui.selectable_label(s == c.it.line_style, named(s)).clicked() && s != c.it.line_style {
+                            run(app, "labels.placement", c.params(json!({"lineStyle": s})));
+                        }
+                    }
+                })
+                .response
+                .labelled_by(input_label)
+                .on_hover_text(tl!(
+                    "Simple: the line back to the feature ends by the name's letters. Underline: the name is underlined and the line ends at the underline; a name whose feature is above it keeps the simple line."
+                ))
+                .on_disabled_hover_text(tl!("Turn on Callouts or Move crowded labels apart first."));
         });
         ui.end_row();
     });
@@ -2738,6 +2764,36 @@ mod tests {
     /// The Default class's repel on the layer `name`.
     fn repel_of(h: &egui_kittest::Harness<'_, RustGisApp>, name: &str) -> Option<LabelRepel> {
         h.state().session.map().layer_by_name(name).unwrap().labels.default.repel
+    }
+
+    /// How the line of a moved label meets its name is chosen while Callouts or repel is on (#4825).
+    #[test]
+    fn the_callout_line_is_chosen_where_a_line_is_drawn() {
+        use egui::accesskit::Role;
+        use rustgis_engine::map::symbology::CalloutStyle;
+        let mut h = harness(with_cities());
+        h.run();
+        open_tab(&mut h, "Position");
+        let off = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            h.get_by_role_and_label(Role::ComboBox, "Callout line").accesskit_node().is_disabled()
+        };
+        let style =
+            |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.map().layer_by_name("Cities").unwrap().labels.default.line_style;
+        assert!(off(&h), "neither draws a line");
+        for on in ["Callouts", REPEL] {
+            h.get_by_role_and_label(Role::CheckBox, on).click();
+            h.run();
+            assert!(!off(&h), "{on}");
+            let steps = h.state().session.undo_depth();
+            for (name, want) in [("Underline", CalloutStyle::Underline), ("Simple", CalloutStyle::Simple)] {
+                pick(&mut h, "Callout line", name);
+                assert_eq!(style(&h), want, "{on}");
+            }
+            assert_eq!(h.state().session.undo_depth(), steps + 2, "a step each");
+            h.get_by_role_and_label(Role::CheckBox, on).click();
+            h.run();
+            assert!(off(&h), "{on} off again");
+        }
     }
 
     /// Repel is turned on and off in the pane, and each of its settings there changes only itself, in

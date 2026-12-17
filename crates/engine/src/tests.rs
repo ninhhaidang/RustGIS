@@ -109,6 +109,7 @@ mod inverted_polygons;
 mod keyframe_turn;
 mod label_convert_callout;
 mod label_convert_sites;
+mod label_line_style;
 #[path = "tests/label_obstacles.rs"]
 mod label_obstacles;
 mod label_priority;

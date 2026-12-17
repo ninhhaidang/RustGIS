@@ -6,9 +6,9 @@ use super::*;
 use crate::project::{ModelStep, StyleItem, layer_file_bytes, map_file_bytes, model_capabilities};
 use rustgis_map::{LabelGuide, Layer};
 
-/// The label keys of #3589, the guide line of #3763 stacking (#3779), a minimum size (#3898), an overrun (#4442), repel and its line breaks (#4528), a callout line from fields (#4558) and a priority (#4826): what a class is given and
+/// The label keys of #3589, the guide line of #3763 stacking (#3779), a minimum size (#3898), an overrun (#4442), repel and its line breaks (#4528), a callout line from fields (#4558), a priority (#4826) and an underlined line (#4825): what a class is given and
 /// the capability it needs.
-const LABEL_KEYS: [(&str, &str); 11] = [
+const LABEL_KEYS: [(&str, &str); 12] = [
     ("weight", "label-weight"),
     ("clearance", "label-clearance"),
     ("duplicates", "label-duplicates"),
@@ -20,6 +20,7 @@ const LABEL_KEYS: [(&str, &str); 11] = [
     ("repel_breaks", "label-repel-breaks"),
     ("callout_from", "label-callout-from"),
     ("priority", "label-priority"),
+    ("line_style", "label-callout-line"),
 ];
 
 /// A point layer whose default label class has `key` set away from what an older reader keeps, or
@@ -38,6 +39,7 @@ fn layer(key: Option<&str>) -> Layer {
         // (On one line too.)
         Some("repel_breaks") => class.repel = Some(rustgis_map::LabelRepel { breaks: 1, ..Default::default() }),
         Some("callout_from") => class.callout_from = Some(["FROM_X".into(), "FROM_Y".into()]),
+        Some("line_style") => class.line_style = rustgis_map::symbology::CalloutStyle::Underline,
         Some("priority") => class.priority = Some("pop_max".into()),
         Some("guide") => class.guide = Some(LabelGuide { layer: "Rivers".into(), field: None }),
         _ => {}

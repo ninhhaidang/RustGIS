@@ -1060,6 +1060,24 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
     they have, and a notice counts the crowded ones left out that could still break
     ([`approximated.label-repel`](loss-codes.md#approximated.label-repel)).
 
+- **Callout line** (Labeling pane › Position, with Callouts or **Move crowded labels apart** on): how
+  the line of a label either of them moved, or of one moved by hand in a class with callouts, meets
+  its name. **Simple**, the usual one, ends by the letters. **Underline** underlines the name, as a
+  technical drawing's callouts are, and the line ends at the underline: straight under the name
+  where the feature is below it, or at the nearer end where it is beside it. A name on several lines
+  is underlined under its last one. Only names with a line are underlined. The underline takes room
+  under the name, which the labels round it keep off, so in a very full map a few more may be left
+  out. Where the feature is above its name the line would cut through the letters, so that name
+  keeps the simple line. Callouts put a crowded name above or beside its feature before a place
+  below it that is as near; Repel pushes names to where there is room, on whichever side that is. A
+  name that is turned, curved or on a background keeps the simple line too, as does one
+  whose line or underline would cross another label, pass through its own letters, be longer than the
+  callouts' longest, or be too short to show past the dot
+  (`labels.placement={"layer": "Municipalities", "repel": true, "lineStyle": "underline"}`;
+  `"simple"` or `null` sets the usual one). A project with underlined lines requires the
+  `label-callout-line` capability: an older version refuses it instead of drawing and saving it
+  without them.
+
 - **Move Label** (Labeling tab › Label Placement): drag a label to where it should be, as with
   QGIS's Move Label tool. It stays there as the map moves (kept by its feature, in longitude and
   latitude, and saved with the project), is drawn whatever is under it, and the other labels keep
@@ -1078,8 +1096,8 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   reports invalid, duplicate or excess moved-label entries that were ignored, callout lengths that
   were adjusted, label weights and obstacle weights that were not a whole number from 0 to 10,
   label clearances that were not a number from 0 to 100 points, label duplicate distances that
-  were not a number from 1 to 2000 points, label priorities that did not read, and Show all labels
-  settings that were not true or false. A callout length given to `labels.placement` outside 5 to
+  were not a number from 1 to 2000 points, label priorities and callout line settings that did not
+  read, and Show all labels settings that were not true or false. A callout length given to `labels.placement` outside 5 to
   500 points is brought within range with a notice. Clean settings give no such notice.
 - **Font**: the labels' font family, any installed on the computer (Labeling pane › Symbol
   › **Font**; type part of a name to find it), or the label font the interface uses. Bold and
@@ -1285,7 +1303,9 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   and its classes draw the line from there to the text, with the length and style of the class's
   callouts at the conversion. The fields exist only when the map draws such a line, and are empty
   for the other labels. When you move an annotation point by hand, the line stays on the feature and
-  its text end follows the text (a polygon's line is kept without its dot), and turning **Callouts**
+  its text end follows the text. A polygon's line keeps its dot (not in a class whose
+  lines start at points too, as theirs have none), and an underlined name its
+  underline (the project then requires `label-callout-line` too). Turning **Callouts**
   off on the annotation hides the lines. The
   conversion says how many labels keep their feature's place, and how many lines it couldn't keep
   (a point with no longitude and latitude). A project with these lines requires the `label-callout-from`
@@ -1293,7 +1313,9 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   of labels moved apart by Repel are kept too: where their class has callouts off, the annotation's
   are turned on at their shortest length (5 points), which a kept line may be longer than. As in any
   class with callouts, a crowded label may then leave its point for a free spot, with a line of at
-  most that length back to its feature.
+  most that length back to its feature (to its box: the line to an underline may be a little longer).
+  A name moved by hand about as far as its class's callouts reach may lose its underline, as the
+  annotation's lines keep to that length.
 - **Label classes** label different features differently, such as large cities in larger text.
   Each class has a SQL clause choosing its features, and its own field, text symbol, placement
   and visibility range. Each class labels every feature its clause matches, the **Default**

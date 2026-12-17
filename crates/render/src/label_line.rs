@@ -16,6 +16,14 @@ pub(crate) fn dot_box([x, y]: [f32; 2], room: f32) -> [f32; 4] {
     [x - r, y - r, x + r, y + r]
 }
 
+/// Where a line from a feature meets the bottom of a name's box, its underline: right over the
+/// feature, or at the nearer end. None for a feature above the name, whose line would cross it:
+/// told by the box its line sees ([`crate::name_edges`]) where it is drawn and where its room is
+/// kept. (The steps of a repel go by one a little narrower: theirs is only where the line may go.)
+pub(crate) fn meets_underline(b: &[f32; 4], [x, y]: [f32; 2]) -> Option<[f32; 2]> {
+    (y > b[3] || x < b[0] || x > b[2]).then(|| [x.max(b[0]).min(b[2]), b[3]])
+}
+
 /// Boxes turned together about a point (radians, clockwise), from which they are offsets.
 struct Turned {
     at: [f32; 2],
@@ -52,6 +60,32 @@ impl Letters {
             Turned { at: [l.x + g.dx, l.y + g.dy], angle: g.angle, boxes: text::letter_boxes(&one) }
         });
         Letters { middle: [l.x + (a.dx + b.dx) / 2.0, l.y + (a.dy + b.dy) / 2.0], parts: parts.collect() }
+    }
+
+    /// The line from a label's feature to the underline of its name, and that underline: where the
+    /// feature isn't above the name, the line passes none of its letters and is no longer than
+    /// `most`, and both are known to be `clear` (told whether it starts at the feature). None too for
+    /// a line its dot would hide.
+    pub(crate) fn underlined(
+        &self,
+        l: &PlacedLabel,
+        from: [f32; 2],
+        most: Option<f32>,
+        mut clear: impl FnMut(&[f32; 4], bool) -> bool,
+    ) -> Option<[[f32; 4]; 2]> {
+        let [left, right, down] = text::underline(l).filter(|_| l.collide.callout_underline)?;
+        let (cx, y) = (l.center_x(), l.y + down);
+        let under = [cx + left, y, cx + right, y];
+        meets_underline(crate::name_edges(l).first()?, from)?;
+        let to = meets_underline(&under, from)?;
+        let line = [from[0], from[1], to[0], to[1]];
+        let long = (line[2] - line[0]).hypot(line[3] - line[1]);
+        let passes = |t: &Turned| {
+            let by = |b: &[f32; 4]| crate::repel::grown(&crate::repel::moved(b, t.at), LETTER_GAP / 4.0);
+            t.boxes.iter().any(|b| crate::repel::crosses(&line, &by(b)))
+        };
+        let drawn = long >= CALLOUT_DOT && most.is_none_or(|most| long <= most) && !self.parts.iter().any(passes);
+        (drawn && clear(&line, true) && clear(&under, false)).then_some([line, under])
     }
 
     /// The nearest place on the letters' boxes to a point, and how far it is.

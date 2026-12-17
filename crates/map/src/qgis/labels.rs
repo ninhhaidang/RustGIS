@@ -332,6 +332,8 @@ fn class(
         callout: None,
         repel: None,
         callout_from: None,
+        callout_dot: false,
+        line_style: Default::default(),
         square_to: None,
         guide: None,
         fit: Default::default(),

@@ -37,6 +37,9 @@ pub(crate) struct Mover {
     pub(crate) dot: bool,
     /// Its polygon on the screen: no line is drawn from a name mostly over it.
     pub(crate) ground: Option<std::sync::Arc<crate::label_line::Ground>>,
+    /// Its name is underlined where its line doesn't come from above (#4825): how much farther down
+    /// than its `edges` that underline reaches.
+    pub(crate) under: Option<f32>,
 }
 
 /// A label's text in one of its forms, at the place that form takes where the label starts.
@@ -93,14 +96,37 @@ impl Mover {
         }
     }
 
+    /// Where its line meets its name's underline with its `edges` there, if it has one to meet.
+    fn underline(&self, edges: &[f32; 4]) -> Option<[f32; 2]> {
+        let pad = rustgis_map::symbology::DEFAULT_LABEL_CLEARANCE;
+        crate::label_line::meets_underline(&[edges[0] + pad, edges[1], edges[2] - pad, edges[3] + self.under?], self.feature)
+    }
+
+    /// The room its box `b`, its `text` or its `edges`, takes once moved by `by`: down to its
+    /// underline too where its line is drawn (`lined`) to it.
+    pub(crate) fn taken(&self, b: &[f32; 4], by: [f32; 2], lined: bool) -> [f32; 4] {
+        let mut out = moved(b, by);
+        if let Some(under) = self.under.filter(|_| lined && self.underline(&moved(&self.edges, by)).is_some()) {
+            out[3] = out[3].max(self.edges[3] + by[1] + under);
+        }
+        out
+    }
+
+    /// Where its line goes first with its `edges` there: to its name's underline, else towards the
+    /// middle of its text.
+    fn first_line(&self, edges: &[f32; 4]) -> Line {
+        self.underline(edges)
+            .map_or_else(|| crate::label_line::to_box(edges, self.feature), |[x, y]| [self.feature[0], self.feature[1], x, y])
+    }
+
     /// Its line once moved by `by`, where one is drawn, from its feature towards the middle of its
-    /// text and, for where that crosses another's, to its text's nearest edge: not for a label where
+    /// text (or to its underline) and, for where that crosses another's, to its text's nearest edge: not for a label where
     /// it starts, nor one no farther than [`short`](Self::short) or mostly over its own polygon.
     pub(crate) fn lines(&self, by: [f32; 2]) -> Option<[Line; 2]> {
         let edges = moved(&self.edges, by);
         let near = self.near_line(by)?;
         let needed = !self.ground.as_ref().is_some_and(|g| g.holds_half(&[edges]));
-        needed.then(|| [crate::label_line::to_box(&edges, self.feature), near])
+        needed.then(|| [self.first_line(&edges), near])
     }
 
     /// The first of its [`lines`](Self::lines) for a step, how much of it is over its polygon taken
@@ -117,7 +143,7 @@ impl Mover {
             *seen = Some((by, g.holds_half(&[edges])));
         }
         let over = seen.is_some_and(|(_, over)| over);
-        (!over).then(|| crate::label_line::to_box(&edges, self.feature))
+        (!over).then(|| self.first_line(&edges))
     }
 
     /// The second of its [`lines`](Self::lines), over its own polygon or not.
@@ -362,8 +388,13 @@ pub(crate) fn crosses(line: &Line, b: &[f32; 4]) -> bool {
 /// Whether a line is drawn through a text it could keep off, past the room round its letters
 /// ([`LINE_TOLERANCE`]): a text over its own feature, where it starts, it always passes under.
 pub(crate) fn runs_through(line: &Line, text: &[f32; 4]) -> bool {
-    let letters = grown(text, -LINE_TOLERANCE);
-    !holds(&letters, line[0], line[1]) && crosses(line, &letters)
+    !holds(&grown(text, -LINE_TOLERANCE), line[0], line[1]) && runs_over(line, text)
+}
+
+/// [`runs_through`] for a line that starts at no feature, as an underline: also one that starts in
+/// the text.
+pub(crate) fn runs_over(line: &Line, text: &[f32; 4]) -> bool {
+    crosses(line, &grown(text, -LINE_TOLERANCE))
 }
 
 /// Whether the steps push a line off a text: one it runs through, or through whose room it passes
@@ -668,9 +699,14 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
         }
         let settling = step >= settle_from;
         for &i in &active {
+            let m = &movers[i];
+            lines[i] = m.step_line(at[i], &mut over_own[i], &mut outline_left);
+            // (Its underline's room where it has one now, the room round its box under that too.)
+            let down = m.taken(&m.text, at[i], lines[i].is_some())[3] - (m.text[3] + at[i][1]);
             boxes[i] = moved(&padded[i], at[i]);
-            reach[i] = moved(&rooms[i], at[i]);
-            lines[i] = movers[i].step_line(at[i], &mut over_own[i], &mut outline_left);
+            boxes[i][3] += down;
+            reach[i] = m.taken(&rooms[i], at[i], lines[i].is_some());
+            reach[i][3] = reach[i][3].max(boxes[i][3]);
             forces[i] = [0.0; 2];
             over[i] = false;
         }
@@ -719,7 +755,7 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
                         continue;
                     }
                     met[j] = i;
-                    let text = moved(&movers[j].edges, at[j]);
+                    let text = movers[j].taken(&movers[j].edges, at[j], lines[j].is_some());
                     if !pushes_line(line, &text) {
                         continue;
                     }
@@ -874,22 +910,22 @@ pub(crate) fn repel(movers: &[Mover], fixed: &Fixed<'_>, texts: &Texts<'_>, w: f
         }
         let m = &movers[i];
         let slack = m.repel.box_padding / 2.0 - TOLERANCE;
-        let b = moved(&grown(&m.text, slack), at[i]);
+        let mut lines = m.lines(at[i]);
+        let text = m.taken(&m.text, at[i], lines.is_some());
+        let b = grown(&text, slack);
         hits.clear();
         let looked = fixed(i, &b, (m.repel.point_padding - TOLERANCE).max(0.0), looks_left, &mut hits);
         if looked > looks_left {
             return (vec![None; n], Ended::Bound(dropped.iter().map(|d| !d).collect()));
         }
         looks_left -= looked;
-        let text = moved(&m.text, at[i]);
         let own = m.own.is_some_and(|own| overlaps(&grown(&text, -TOLERANCE), &own));
         let out_of_view = !overlaps(&text, &[0.0, 0.0, w, h]);
         if out_of_view || !hits.is_empty() || own || kept.iter().any(|(_, k)| overlaps(&b, k)) {
             out.push(None);
             continue;
         }
-        let edges = moved(&m.edges, at[i]);
-        let mut lines = m.lines(at[i]);
+        let edges = m.taken(&m.edges, at[i], lines.is_some());
         let dot = lines.filter(|_| m.dot).map(|_| m.feature);
         let mut through = kept_lines.iter().any(|(_, l)| l.iter().all(|l| runs_through(l, &edges)))
             || kept_dots.iter().any(|&d| overlaps(&b, &m.off_dot(d, TOLERANCE)))
@@ -958,6 +994,7 @@ mod tests {
             shapes: Vec::new(),
             dot: false,
             ground: None,
+            under: None,
         }
     }
 

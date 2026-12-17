@@ -310,6 +310,10 @@ struct Class {
     priority: Option<serde_json::Value>,
     #[serde(default)]
     priority_reversed: Option<serde_json::Value>,
+    #[serde(default)]
+    line_style: Option<serde_json::Value>,
+    #[serde(default)]
+    callout_dot: Option<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -356,6 +360,10 @@ struct Labels {
     priority: Option<serde_json::Value>,
     #[serde(default)]
     priority_reversed: Option<serde_json::Value>,
+    #[serde(default)]
+    line_style: Option<serde_json::Value>,
+    #[serde(default)]
+    callout_dot: Option<serde_json::Value>,
     #[serde(default)]
     classes: Vec<ClassEntry>,
 }
@@ -459,6 +467,16 @@ fn unread_repel(value: Option<&serde_json::Value>) -> usize {
         Some(serde_json::Value::Object(o)) => rustgis_map::LabelRepel::read(o).1,
         Some(_) => 1,
     }
+}
+
+/// How many of the settings of a class's callout lines (#4825) don't read: a style that isn't one
+/// (read as simple) and a dot that isn't true or false, or with no fields (`from`) for its line to
+/// start at (read as none; for fields that don't read it goes with the line, said as that).
+fn unread_line(style: Option<&serde_json::Value>, dot: Option<&serde_json::Value>, from: Option<&serde_json::Value>) -> usize {
+    let unknown =
+        |v: &serde_json::Value| !v.is_null() && serde_json::from_value::<rustgis_map::symbology::CalloutStyle>(v.clone()).is_err();
+    let alone = dot.and_then(serde_json::Value::as_bool) == Some(true) && from.is_none_or(serde_json::Value::is_null);
+    usize::from(style.is_some_and(unknown)) + usize::from(damaged_flag(dot) || alone)
 }
 
 /// How many of a class's priority settings (#4826) don't read: an expression that isn't text (read
@@ -641,7 +659,7 @@ fn count<'a>(
     let (mut moves, mut callouts, mut offsets, mut flags, mut squares, mut stretches) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut guides, mut weights, mut clearances, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
     let (mut obstacles, mut stacks, mut least, mut overruns, mut repels) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    let (mut callout_lines, mut priorities) = (0usize, 0usize);
+    let (mut callout_lines, mut priorities, mut line_styles) = (0usize, 0usize, 0usize);
     // Kept classes written as lists, whose settings past the name aren't checked.
     let mut listed = 0usize;
     let mut diagrams = rustgis_map::diagram::DiagramAudit::default();
@@ -661,6 +679,8 @@ fn count<'a>(
         least = least.saturating_add(usize::from(adjusted_min_size(labels.min_size.as_ref())));
         repels = repels.saturating_add(unread_repel(labels.repel.as_ref()));
         priorities = priorities.saturating_add(unread_priority(labels.priority.as_ref(), labels.priority_reversed.as_ref()));
+        line_styles =
+            line_styles.saturating_add(unread_line(labels.line_style.as_ref(), labels.callout_dot.as_ref(), labels.callout_from.as_ref()));
         weights = weights.saturating_add(usize::from(adjusted_weight(labels.weight.as_ref())));
         // An obstacle weight (#3526) is held to the same whole numbers.
         obstacles = obstacles.saturating_add(usize::from(adjusted_weight(labels.obstacle_weight.as_ref())));
@@ -680,6 +700,8 @@ fn count<'a>(
             least = least.saturating_add(usize::from(adjusted_min_size(class.min_size.as_ref())));
             repels = repels.saturating_add(unread_repel(class.repel.as_ref()));
             priorities = priorities.saturating_add(unread_priority(class.priority.as_ref(), class.priority_reversed.as_ref()));
+            line_styles =
+                line_styles.saturating_add(unread_line(class.line_style.as_ref(), class.callout_dot.as_ref(), class.callout_from.as_ref()));
             weights = weights.saturating_add(usize::from(adjusted_weight(class.weight.as_ref())));
             clearances = clearances.saturating_add(usize::from(adjusted_clearance(class.clearance.as_ref())));
             duplicates = duplicates.saturating_add(usize::from(adjusted_duplicates(class.remove_duplicates.as_ref())));
@@ -764,6 +786,18 @@ fn count<'a>(
                     "{name}: {repels} label repel setting(s) that didn't read turned off or left at their defaults while opening {what}"
                 )
                 .into(),
+            ),
+        ));
+    }
+    if line_styles > 0 {
+        coded.push((
+            ReadPart::Labels,
+            ReadNotice::loss(
+                LossCode::ChangedRepaired,
+                NoticeText::format(
+                    "{name}: {n} setting(s) of how a label's callout line is drawn that didn't read, or had no line to go with, set to the usual ones while opening {what}",
+                    [("name", name.clone().into()), ("n", line_styles.to_string().into()), ("what", NoticeText::term(what))],
+                ),
             ),
         ));
     }

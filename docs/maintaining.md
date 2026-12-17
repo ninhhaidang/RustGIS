@@ -293,6 +293,12 @@ A label class that ranks its own labels (`labels.placement` with a `priorityFiel
 `labels.placement` step: an older reader would place the labels in the rows' order and save the layer
 again without the setting, or run the step without it.
 
+A label class that underlines the names with a line back to their feature (`labels.placement` with
+`"lineStyle": "underline"`), or whose lines start at a dot (`callout_dot`, set by Convert To
+Annotation for polygons' labels), requires `label-callout-line`, in a layer, a saved style or
+a saved `labels.placement` step: an older reader would draw the lines to the letters, or without
+their dot, and save the layer again without the setting, or run the step without it.
+
 Projects and map files with a tile layer drawn nearest (`map.setTiles` with `"resampling":
 "nearest"`) require `tile-resampling`, so an older reader refuses them instead of drawing the layer
 blended and saving it again without the setting. So do projects with a saved `map.addTiles` or

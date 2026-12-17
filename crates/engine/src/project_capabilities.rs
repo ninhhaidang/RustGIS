@@ -224,6 +224,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (labels().any(|c| c.callout_from.is_some()), "label-callout-from"),
         // And a priority (#4826).
         (labels().any(ranks_labels), "label-priority"),
+        // And how a callout's line is drawn (#4825).
+        (labels().any(draws_callouts_anew), "label-callout-line"),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -591,6 +593,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-repel", command_repels_labels),
     ("label-repel-breaks", command_repels_labels),
     ("label-priority", command_ranks_labels),
+    ("label-callout-line", command_underlines_labels),
     ("layer-raster-mask", command_masks_by_raster),
     ("layer-shadow", command_casts_shadow),
     (super::FILL_LEVELS, command_sets_fill_levels),
@@ -1016,6 +1019,16 @@ fn command_repels_labels(id: &str, params: &Value) -> bool {
     match id {
         "labels.placement" => params.get("repel").is_some_and(|r| r.is_object() || r.as_bool() == Some(true)),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_repels_labels)),
+        _ => false,
+    }
+}
+
+/// A saved `labels.placement` that underlines the names with a line back to their feature (#4825): an
+/// older reader runs it without the key, and draws their lines to the letters.
+fn command_underlines_labels(id: &str, params: &Value) -> bool {
+    match id {
+        "labels.placement" => params.get("lineStyle").and_then(Value::as_str) == Some("underline"),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_underlines_labels)),
         _ => false,
     }
 }
@@ -3119,6 +3132,12 @@ fn repels_labels(layer: &Layer) -> bool {
     layer.labels.in_order().any(|c| c.repel.is_some())
 }
 
+/// Whether a label class underlines the names with a line back to their feature, or starts its
+/// annotations' lines at a dot (#4825): an older reader would draw and save them without.
+fn draws_callouts_anew(class: &rustgis_map::LabelClass) -> bool {
+    !class.line_style.is_simple() || class.callout_dot
+}
+
 /// Whether a label class ranks its own labels (#4826): an older reader would drop the setting, and
 /// place and save them in the rows' order.
 fn ranks_labels(class: &rustgis_map::LabelClass) -> bool {
@@ -3324,6 +3343,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (repels_labels(layer), "label-repel-breaks"),
         (callouts_from_fields(layer), "label-callout-from"),
         (layer.labels.in_order().any(ranks_labels), "label-priority"),
+        (layer.labels.in_order().any(draws_callouts_anew), "label-callout-line"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_crs_block(&layer.dataset), super::CRS_BLOCK),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
@@ -3371,6 +3391,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut repelling = false;
     let mut callouts_from = false;
     let mut ranked = false;
+    let mut callout_lines = false;
     let mut dbf_encoding = false;
     let mut crs_block = false;
     let mut lidar_crs = false;
@@ -3412,6 +3433,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         repelling |= map.layers.iter().any(repels_labels);
         callouts_from |= map.layers.iter().any(callouts_from_fields);
         ranked |= map.layers.iter().any(|l| l.labels.in_order().any(ranks_labels));
+        callout_lines |= map.layers.iter().any(|l| l.labels.in_order().any(draws_callouts_anew));
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
         lidar_crs |= map.layers.iter().any(has_lidar_crs_override);
         parquet_columns |= map.layers.iter().any(has_parquet_columns);
@@ -3541,6 +3563,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (repelling, "label-repel-breaks"),
         (callouts_from, "label-callout-from"),
         (ranked, "label-priority"),
+        (callout_lines, "label-callout-line"),
         (crisp, "tile-resampling"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
@@ -5262,6 +5285,9 @@ mod tests {
             (&["label-priority"], "labels.placement", json!({"priorityReversed": true})),
             (&[], "labels.placement", json!({"priorityField": null, "priorityReversed": false})),
             (&[], "labels.placement", json!({"priorityField": " "})),
+            (&["label-callout-line"], "labels.placement", json!({"lineStyle": "underline"})),
+            (&[], "labels.placement", json!({"lineStyle": "simple"})),
+            (&[], "labels.placement", json!({"lineStyle": null})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
             (&["raster-scaled"], "map.setTiles", json!({"index": 0, "scaled": true})),
             (&["raster-scaled"], "layer.addUrl", json!({"url": "https://x.org/b.tif", "cube": true, "scaled": true})),

@@ -99,6 +99,11 @@ pub struct Collide {
     pub callout: Option<[f32; 4]>,
     /// Its callout's line starts at a dot: its feature is a polygon, with no marker of its own there.
     pub callout_dot: bool,
+    /// Its name is underlined where it has a callout's line and its feature isn't above it.
+    pub callout_underline: bool,
+    /// That underline as placed, from its left end to its right, as offsets from `x`, `y`: the line
+    /// then ends at it.
+    pub underline: Option<[f32; 4]>,
     /// Locked after a callout moved it: how far (points) it stays moved from its place, its line
     /// drawn back to its feature.
     pub callout_offset: Option<[f32; 2]>,
@@ -128,6 +133,8 @@ impl Default for Collide {
             callout_anchor: None,
             callout: None,
             callout_dot: false,
+            callout_underline: false,
+            underline: None,
             callout_offset: None,
             callout_kept: false,
             pinned: false,

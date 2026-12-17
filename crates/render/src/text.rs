@@ -801,6 +801,45 @@ pub(crate) fn letter_boxes(l: &PlacedLabel) -> Vec<[f32; 4]> {
     out
 }
 
+/// The extent of [`outline_boxes`]; none for a line that draws nothing. Kept while the lines kept
+/// are few, as [`letters_of`] keeps its count: a label's is asked for several times as it is placed.
+fn ink_extent(line: &str, px: f32, face: Face, spacing: f32) -> Option<[f32; 4]> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Kept = HashMap<(String, Face, [u32; 3]), Option<[f32; 4]>>;
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Mutex::default);
+    let key = (line.to_string(), face, [px.to_bits(), spacing.to_bits(), crate::fonts::font_generation()]);
+    if let Some(b) = kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return *b;
+    }
+    let b = crate::boxes_extent(&outline_boxes(line, px, face, spacing).concat());
+    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.len() >= 4096 {
+        kept.clear();
+    }
+    kept.insert(key, b);
+    b
+}
+
+/// Where a label's name is underlined (#4825), in points from the label's centre: the left and
+/// right of its last line's letters (a line with none, as after a break at the end, left out), and how far down the line is drawn, as far under names that
+/// reach below the baseline as under those that don't, and clear of a halo. None for a label
+/// turned, curved or with a background, whose line is always the simple one.
+pub(crate) fn underline(l: &PlacedLabel) -> Option<[f32; 3]> {
+    if l.angle.is_some_and(|a| a.abs() > 1e-3) || !l.glyphs.is_empty() || background_box(l).is_some() {
+        return None;
+    }
+    let (px, face) = (l.size * 1.33, label_face(l));
+    let ink = |text: &str, spacing: f32| ink_extent(text, px, face, spacing);
+    let of = |(line, left, _, y)| Some((ink(line, l.spacing * 1.33)?, left, y));
+    let (b, left, y) = placed_lines(l, 1.0).into_iter().rev().find_map(of)?;
+    let low = ink("g", 0.0).map_or(b[3], |g| g[3].max(b[3]));
+    let off = (crate::label_line::LETTER_GAP / 2.0).max(drawn_halo_reach(l)) + CALLOUT_WIDTH / 2.0;
+    let (left, y) = (left - l.center_x(), y - l.y);
+    Some([left + b[0], left + b[2] + thickening(l, px), y + low + off])
+}
+
 /// Draws `text` from `left` (pixels), its line centred on `cy`, at `px` in `face` with `spacing`
 /// pixels between letters: italic in the family's italic face where it has one, else slanted.
 /// Plain (sans, no spacing, upright) it draws as [`text_at`] does from the left.
@@ -900,12 +939,16 @@ pub(crate) fn draw_label_text(pm: &mut Canvas, l: &PlacedLabel, ppp: f32) {
 }
 
 /// A label's callout line, from its feature to its text, under the text, with the dot it starts at
-/// on a polygon's (and its halo under them, so they show over the map).
+/// on a polygon's and its name's underline (and its halo under them, so they show over the map).
 pub(crate) fn draw_callout(pm: &mut Canvas, l: &PlacedLabel, ppp: f32) {
     let Some([x0, y0, x1, y1]) = l.collide.callout else { return };
     let mut pb = tiny_skia::PathBuilder::new();
     pb.move_to((l.x + x0) * ppp, (l.y + y0) * ppp);
     pb.line_to((l.x + x1) * ppp, (l.y + y1) * ppp);
+    if let Some([x0, y0, x1, y1]) = l.collide.underline {
+        pb.move_to((l.x + x0) * ppp, (l.y + y0) * ppp);
+        pb.line_to((l.x + x1) * ppp, (l.y + y1) * ppp);
+    }
     let Some(path) = pb.finish() else { return };
     let width = (CALLOUT_WIDTH * ppp).max(0.5);
     let inks = l.halo.map(|h| (h, width + 2.0 * ppp)).into_iter().chain([(l.color, width)]);
