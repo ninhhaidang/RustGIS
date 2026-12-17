@@ -210,6 +210,14 @@ A layer's mask was cleared because the destination map has no compatible mask la
 
 **What to do:** Copy or add the mask layer with the layer it masks.
 
+### `dropped.mask-coverage` { #dropped.mask-coverage }
+
+Part of a mask lies past the squares of a raster that have four valid cell centres (outside the raster's edge or on no-data), so the contours stop short of the mask's boundary there.
+
+**Where you see it:** Contour (`contour`), when a `mask` polygon layer reaches past the squares of four valid cell centres (past half a cell inside the raster's edge, or across no-data cells). The notice gives how much of the mask's area has no contour coverage.
+
+**What to do:** Use a raster that covers the whole mask (with at least a half-cell margin outside its boundary), fill its no-data cells first (Fill No Data), or shrink the mask to the valued area.
+
 ### `dropped.color-table` { #dropped.color-table }
 
 A raster's colour table was not kept: its colour indexes were resampled as grey values, so the result is drawn in greys, not in the table's colours.

@@ -3126,10 +3126,11 @@ A Shaded Relief layer can draw the same texture as one more light, with no raste
 
 ## Contour lines and polygons
 
-**Contour** (`contour`) draws the contour lines of a raster band, or the **contour polygons**: the
-areas between two levels, each with its lower and upper value. Lines and bands come from one
-marching squares on the cell centres, so the edges of a band are the contour lines, vertex for
-vertex.
+**Contour** (`contour`) draws the contour lines of a raster band, the **contour polygons** (the
+areas between two levels, each with its lower and upper value), or the **contour shells**
+(everything at or above each level up to the highest value). Lines, bands and shells come from one
+marching squares on the cell centres, so the edges of a band or shell are the contour lines, vertex
+for vertex.
 
 - `input` is the raster and `band` (default 1) the band. The levels are `interval` (more than 0)
   counted from `base` (default 0), so an interval of 10 and a base of 5 give 5, 15, 25…, or `levels`,
@@ -3138,41 +3139,53 @@ vertex.
   `zFactor` (default 1) multiplies the values first, to change their unit: levels,
   `ELEV`, `ELEV_MIN` and `ELEV_MAX` are in the values times it. At most 10,000 levels are made: an
   interval that would make more is refused, saying how many.
-- `outputType` is `Lines` (default) or `Polygons`. Lines are one feature per line, with the level in
-  `ELEV` (a Double); a closed line ends where it starts. Polygons are one multipolygon per band, with
-  `ELEV_MIN` and `ELEV_MAX` (Doubles, the names GDAL uses): a band holds what is at or above
-  `ELEV_MIN` and below `ELEV_MAX`, except the last band, which also holds its `ELEV_MAX`, the
-  highest value. The first band starts at the lowest value, and the last ends at the highest, which
-  the message says only when those bands are written. Bands with no area are not written. The bands
-  that are written add up to the area covered, with no overlap, and have holes where a higher band
-  lies inside and where cells have no value; a ring left out (one with no area, or too little to
-  tell from rounding, or one that could not be closed) is reported as a loss, so a band may have a
-  gap there.
+- `outputType` is `Lines` (default), `Polygons`, or `Shells`. Lines are one feature per line, with
+  the level in `ELEV` (a Double); a closed line ends where it starts. Polygons are one multipolygon
+  per band, with `ELEV_MIN` and `ELEV_MAX` (Doubles, the names GDAL uses): a band holds what is at
+  or above `ELEV_MIN` and below `ELEV_MAX`, except the last band, which also holds its `ELEV_MAX`,
+  the highest value. The first band starts at the lowest value, and the last ends at the highest,
+  which the message says only when those bands are written. Shells are one multipolygon per level in
+  range with everything at or above `ELEV_MIN` up to `ELEV_MAX` (the highest value in the band,
+  after `zFactor`); each shell's area equals the sum of the bands from its level up. Bands and
+  shells with no area are not written. The bands that are written add up to the area covered, with no overlap, and have holes
+  where a higher band lies inside and where cells have no value (shells have holes only around lower
+  pits/craters and cells with no value); a ring left out (one with no area, or too little to tell
+  from rounding, or one that could not be closed) is reported as a loss, so a band or shell may have
+  a gap there.
+- `mask` is an optional polygon layer (selected features are used when it has a selection). When
+  given, the mask is reprojected to the raster's coordinate system and the contour lines, bands or
+  shells are clipped to it, so bands and shells crossing the study area's edge are closed along the
+  mask's boundary. A mask that is not polygons, or that misses the raster's valued area entirely, is
+  refused. Where the mask reaches past the squares of four valid cell centres (outside the raster's
+  edge or on no-data), the contours stop short of the mask's boundary there and a
+  [`dropped.mask-coverage`](loss-codes.md#dropped.mask-coverage) loss reports how much of the mask's
+  area has no contour coverage; a mask fully inside the valued area emits no loss.
 - A cell exactly at a level is above it, so on a model of whole metres a level at a whole number
   usually runs through the cells at that value: a ridge one cell wide is one line. A single cell
   alone at a level has no line around it (the line collapses to a point): it is reported as left
   out, and if no line is left at all the tool says so. Where four values around a saddle are
   alternately above and below a level, the average of the four says which pair is joined, the same
-  for lines and bands.
+  for lines, bands and shells.
 - A square of four neighbouring cell centres with a cell with no value takes no part: nothing is
-  drawn through it, and the tool says how many squares there are. The polygons cover the squares of
-  four values, the area from the first cell centre to the last, half a cell inside the raster's edge,
-  and not the holes of no-data; the lines stop there too.
+  drawn through it, and the tool says how many squares there are. Without a mask, the polygons and
+  shells cover the squares of four values, the area from the first cell centre to the last, half a
+  cell inside the raster's edge, and not the holes of no-data; the lines stop there too.
 - The result is in the raster's own coordinate system, with the raster's coordinates, not converted
   to longitude and latitude. A raster read as an overview of its file is contoured as it is held, and
   the tool says so as an approximation. On the desktop it runs in the background with progress and
   Cancel. It keeps the lines' segments in memory, with the index that joins them into lines and, for
-  polygons, the pieces of the bands' boundaries: past a limit that the machine's memory sets (tens
-  of millions of segments) it is refused, with the way out of a larger interval or a clipped raster.
+  polygons and shells, the pieces of the boundaries and written output: past a limit that the
+  machine's memory sets (tens of millions of segments) it is refused, with the way out of a larger
+  interval or a clipped raster.
 
 ```json
 {"tool":"contour","params":{"input":"dem","interval":50,"output":"Contours 50 m"}}
 {"tool":"contour","params":{"input":"dem","interval":50,"outputType":"Polygons","output":"Bands 50 m"}}
+{"tool":"contour","params":{"input":"dem","interval":50,"outputType":"Shells","mask":"Study Area","output":"Shells 50 m"}}
 ```
 
-Style the bands with Unique Values or Graduated on `ELEV_MIN`, and label the lines with `ELEV`.
-Smoothing the lines, closing the bands against a study area's boundary, and a contour *shell*
-(everything above each level) are not part of this tool yet.
+Style the bands or shells with Unique Values or Graduated on `ELEV_MIN`, and label the lines with
+`ELEV`. Smoothing the lines is not part of this tool yet.
 
 ## Zonal statistics and polygon clipping
 

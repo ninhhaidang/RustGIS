@@ -233,6 +233,12 @@ loss_codes! {
         "A layer's mask was cleared because the destination map has no compatible mask layer by that name.",
         "Copy or add the mask layer with the layer it masks."
     ),
+    DroppedMaskCoverage => (
+        "dropped.mask-coverage",
+        Dropped,
+        "Part of a mask lies past the squares of a raster that have four valid cell centres (outside the raster's edge or on no-data), so the contours stop short of the mask's boundary there.",
+        "Use a raster that covers the whole mask (with at least a half-cell margin outside its boundary), fill its no-data cells first (Fill No Data), or shrink the mask to the valued area."
+    ),
     DroppedTransparencyMask => (
         "dropped.transparency-mask",
         Dropped,

@@ -216,6 +216,41 @@ pub fn intersection_fine(a: &MultiPolygon<f64>, b: &MultiPolygon<f64>) -> MultiP
     overlay_with(paths(&a.0), paths(&b.0), OverlayRule::Intersect, FillRule::EvenOdd, true)
 }
 
+/// Clips `lines` against `mask` on an `i64` grid (about `2^59` steps from the middle to either
+/// side), matching [`union_all_fine`] and [`intersection_fine`] so thin mask parts do not collapse
+/// when distant parts widen the extent. Falls back to the `i32` grid when the extent cannot fit
+/// the 64-bit coordinate budget.
+pub fn clip_fine(mask: &MultiPolygon<f64>, lines: &MultiLineString<f64>, invert: bool) -> MultiLineString<f64> {
+    let mut shape = paths(&mask.0);
+    let mut strings: Vec<Vec<Point>> = lines
+        .0
+        .iter()
+        .flat_map(|l| l.0.split(|c| !(c.x.is_finite() && c.y.is_finite())))
+        .filter(|run| run.len() > 1)
+        .map(|run| run.iter().map(|c| [c.x, c.y]).collect())
+        .collect();
+    let near = Near::of(points(&shape, &strings).copied());
+    near.bring(&mut shape);
+    near.bring(&mut strings);
+    let room = count(&shape).saturating_add(count(&strings));
+    let cut = if let Some(grid) = grid_step_bits(points(&shape, &strings).map(|&[x, y]| (x, y)), 59.0).and_then(|step| {
+        FloatPointAdapter::<Point, i64>::try_with_iter_and_scale_and_coordinate_bits(points(&shape, &strings), step.recip(), 60).ok()
+    }) {
+        FloatStringOverlay::with_adapter(grid, room)
+            .unsafe_add_shapes(&shape)
+            .unsafe_add_string_lines(&strings)
+            .clip_string_lines_with_solver(FillRule::EvenOdd, ClipRule { invert, boundary_included: true }, Default::default())
+    } else {
+        let grid = adapter(points(&shape, &strings));
+        FloatStringOverlay::with_adapter(grid, room)
+            .unsafe_add_shapes(&shape)
+            .unsafe_add_string_lines(&strings)
+            .clip_string_lines_with_solver(FillRule::EvenOdd, ClipRule { invert, boundary_included: true }, Default::default())
+    };
+    let line = |path: Vec<Point>| LineString::from(path.into_iter().map(|p| near.back(p)).collect::<Vec<_>>());
+    MultiLineString::new(cut.into_iter().map(line).collect())
+}
+
 /// Polygons the overlay operations take: one, or several.
 pub trait Overlay {
     /// The polygons.
@@ -873,5 +908,18 @@ mod tests {
         assert!(ordinary.0.iter().all(|p| p.interiors().is_empty()), "ordinary union should collapse thin exterior's hole");
         let fine = union_all_fine([&holed, &far]);
         assert!(fine.0.iter().any(|p| !p.interiors().is_empty()), "fine union must keep thin exterior's hole");
+    }
+
+    #[test]
+    fn clip_fine_keeps_line_inside_thin_part_despite_distant_polygon() {
+        // With a distant polygon at x = 9,000,000 m, the i32 grid step is ~7.8 mm, which collapses
+        // a 1 mm tall mask rectangle; `clip_fine` keeps the line piece inside both rectangles.
+        let big = geo::Rect::new((0.0, 0.0), (20.0, 1.0)).to_polygon();
+        let thin = geo::Rect::new((0.0, 5.0), (20.0, 5.001)).to_polygon();
+        let far = geo::Rect::new((9_000_000.0, 0.0), (9_000_010.0, 10.0)).to_polygon();
+        let mask = MultiPolygon::new(vec![big, thin, far]);
+        let lines = MultiLineString::new(vec![LineString::from(vec![(10.0, -1.0), (10.0, 10.0)])]);
+        let cut = clip_fine(&mask, &lines, false);
+        assert_eq!(cut.0.len(), 2, "clip_fine must keep both the 1 m and 1 mm pieces: {cut:?}");
     }
 }

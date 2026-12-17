@@ -647,6 +647,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("textureShading", json!({"input": dem})),
         ("contour", json!({"input": dem, "interval": 20})),
         ("contour", json!({"input": dem, "interval": 20, "outputType": "Polygons"})),
+        ("contour", json!({"input": dem, "interval": 20, "outputType": "Shells"})),
         ("tabulateIntersection", json!({"zones": "Countries", "classes": "Squares", "includeEmptyZones": true})),
         ("traceNetwork", json!({"network": "Rivers", "starts": "Cities", "direction": "connected", "snapDistance": 100000})),
         ("serviceArea", json!({"network": "Rivers", "facilities": "Cities", "breaks": "50", "snapDistance": 100000})),

@@ -27,8 +27,7 @@ Based on the RustGIS user guide, Analysis › Geoprocessing tools
    - joins: `spatialJoin` (by location), `joinField` (by a key field)
    - conversion: `exportFeatures`
    - density: `kernelDensity`
-   - terrain: `contour` (contour lines, or with `outputType` Polygons the bands between levels, of a raster band such
-     as a DEM; by `interval` or a list of `levels`)
+   - terrain: `contour` (contour lines, with `outputType` `Polygons` the bands between levels, or with `Shells` everything at or above each level, of a raster band such as a DEM; by `interval` or a list of `levels`; optionally clipped to a polygon `mask` layer)
 2. **Run it:** use `run_tool` with layers named in `params`. The output is usually one new layer,
    and the result names it: use that name as the next step's input. Give `output` a clear name
    when the chain is long. A tool with several outputs (`split`, one layer per split area) lists

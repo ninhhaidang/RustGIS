@@ -1434,7 +1434,7 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "contour",
         name: "Contour",
         toolbox: "Analysis › Terrain",
-        summary: "Writes the contour lines of a raster band, or contour polygons: the bands between two levels, with the lower and upper value of each. Lines and bands come from the same marching squares on the cell centres, so a band's edges are the lines. Squares with a cell with no value are left out.",
+        summary: "Writes the contour lines of a raster band, contour polygons (the bands between two levels), or contour shells (everything at or above each level), optionally clipped to a mask polygon layer. Lines, bands and shells come from the same marching squares on the cell centres, so a band's or shell's edges are the lines. Squares with a cell with no value are left out.",
         params: &[
             P {
                 name: "input",
@@ -1472,10 +1472,10 @@ pub static TOOLS: &[ToolSpec] = &[
             P {
                 name: "outputType",
                 label: "Output Type",
-                kind: K::Choice(&["Lines", "Polygons"]),
+                kind: K::Choice(&["Lines", "Polygons", "Shells"]),
                 required: false,
                 default: "\"Lines\"",
-                help: "Lines: one line per contour, with its level in ELEV. Polygons: one multipolygon per band between two levels, with the lower value in ELEV_MIN and the upper in ELEV_MAX (not part of the band, except the last band, which includes the highest value); the first band starts at the lowest value and the last ends at the highest.",
+                help: "Lines: one line per contour, with its level in ELEV. Polygons: one multipolygon per band between two levels, with the lower value in ELEV_MIN and the upper in ELEV_MAX (not part of the band, except the last band, which includes the highest value); the first band starts at the lowest value and the last ends at the highest. Shells: one multipolygon per level in range with everything at or above it up to the highest value, with the level in ELEV_MIN and the highest value in ELEV_MAX.",
             },
             P {
                 name: "zFactor",
@@ -1484,6 +1484,14 @@ pub static TOOLS: &[ToolSpec] = &[
                 required: false,
                 default: "1",
                 help: "The values are multiplied by this before the levels are applied, to change their unit (3.28084 from metres to feet); ELEV, ELEV_MIN and ELEV_MAX are in the result's unit.",
+            },
+            P {
+                name: "mask",
+                label: "Mask",
+                kind: K::PolygonLayer,
+                required: false,
+                default: "",
+                help: "Optional polygon layer to clip the contour lines, bands or shells to, closing bands and shells along the mask's boundary. Reprojected to the raster's coordinate system; selected features are used when the mask has a selection.",
             },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "Output layer name." },
         ],
