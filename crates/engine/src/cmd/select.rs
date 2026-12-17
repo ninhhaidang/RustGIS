@@ -768,12 +768,14 @@ fn identify_candidates(s: &mut Session, p: &Value) -> CmdResult {
     // active then, so none of theirs was found).
     let picked = if mode == PopupMode::SelectedInContents { s.selected_tile() } else { None };
     let web = matches!(mode, PopupMode::Topmost | PopupMode::Visible) || picked.is_some();
+    let mut tile_notices = Vec::new();
     if web {
         // Topmost reads only those drawn over the feature found, up to the first with any.
         let found = ranked.iter().map(|(at, _)| *at).min().unwrap_or(usize::MAX);
         let keep = |i: usize| !first_layer || place(rustgis_map::Drawn::Tile(i)) < found;
-        let tiles = tile_features(s, lon, lat, tol_px, MAX_IDENTIFIED, first_layer, picked, keep);
+        let (tiles, notices) = tile_features(s, lon, lat, tol_px, MAX_IDENTIFIED, first_layer, picked, keep);
         ranked.extend(tiles.into_iter().map(|(i, v)| (place(rustgis_map::Drawn::Tile(i)), v)));
+        tile_notices = notices;
     }
     ranked.sort_by_key(|(at, _)| *at);
     let top = ranked.first().map(|(at, _)| *at);
@@ -846,6 +848,11 @@ fn identify_candidates(s: &mut Session, p: &Value) -> CmdResult {
     for notice in raster_notices {
         s.notify(notice, false);
     }
+    // Identify is a read-only query; unreadable vector tiles use plain notices like WMS refusals
+    // and unknown-extent rasters above, and like map export's unreadable-tile notice (#4589).
+    for notice in tile_notices {
+        s.notify_text(notice, false);
+    }
     out
 }
 
@@ -864,7 +871,9 @@ fn lists_features(t: &rustgis_map::tiles::TileLayer, picked: bool) -> bool {
 /// The features of the vector tile layers drawn under a point, topmost layer first, each with
 /// its tile layer's index (only those `keep` takes; only the first layer with any when
 /// `first_layer`): those [`lists_features`] takes, or with `picked` (the tile layer picked in the
-/// Layers pane) only that one. The tiles looked at are those drawn there.
+/// Layers pane) only that one. The tiles looked at are those drawn there. Also returns one plain
+/// notice per eligible tile layer whose tiles near the point couldn't be read, even after `limit`
+/// features have been collected (without collecting more features).
 fn tile_features(
     s: &Session,
     lon: f64,
@@ -874,11 +883,12 @@ fn tile_features(
     first_layer: bool,
     picked: Option<usize>,
     keep: impl Fn(usize) -> bool,
-) -> Vec<(usize, Value)> {
+) -> (Vec<(usize, Value)>, Vec<NoticeText>) {
     use rustgis_render::rustgis_tiles::{draw, mvt};
     let map = s.map();
-    let Some((at, m_per_px)) = info::merc_at(s, lon, lat).filter(|_| limit > 0) else { return Vec::new() };
+    let Some((at, m_per_px)) = info::merc_at(s, lon, lat).filter(|_| limit > 0) else { return (Vec::new(), Vec::new()) };
     let mut out = Vec::new();
+    let mut notices = Vec::new();
     // Top first as drawn (#2488): topmost reads the one drawn on top of those with any.
     for (i, t) in map.tiles_in_draw_order().into_iter().filter_map(|i| Some((i, map.tiles.get(i)?))) {
         let data = picked.is_none_or(|p| p == i) && lists_features(t, picked.is_some());
@@ -886,9 +896,13 @@ fn tile_features(
             continue;
         }
         // Its tiles read under the open guard the layer kept, as when it is drawn (#4005).
-        let picked =
-            t.open_guard.with(|| draw::pick(&rustgis_render::tile_spec(t), at.x, at.y, m_per_px, tol_px as f32, limit - out.len()));
-        for p in &picked {
+        let picked = t
+            .open_guard
+            .with(|| draw::pick(&rustgis_render::tile_spec(t), at.x, at.y, m_per_px, tol_px as f32, limit.saturating_sub(out.len())));
+        if !picked.errors.is_empty() {
+            notices.push(tile_failure_notice(&t.name, &picked.errors));
+        }
+        for p in &picked.features {
             let attrs: serde_json::Map<String, Value> = p
                 .props
                 .iter()
@@ -904,11 +918,31 @@ fn tile_features(
                 .collect();
             out.push((i, json!({"layer": format!("{} › {}", t.name, p.source_layer), "tileLayer": t.name, "sourceLayer": p.source_layer, "attributes": attrs})));
         }
-        if out.len() >= limit || (first_layer && !picked.is_empty()) {
+        if first_layer && !picked.features.is_empty() {
             break;
         }
     }
-    out
+    (out, notices)
+}
+
+/// Plain notice for a vector tile layer whose tiles couldn't be read during identify.
+fn tile_failure_notice(layer: &str, errors: &[rustgis_render::rustgis_tiles::draw::TileFailure]) -> NoticeText {
+    let reason = errors.iter().map(|e| e.reason.as_str()).collect::<Vec<_>>().join("; ");
+    let total: usize = errors.iter().map(|e| e.count).sum();
+    match total {
+        0 => NoticeText::format(
+            "{layer}: this layer's tiles couldn't be read ({reason}), so its features aren't listed",
+            [("layer", layer.to_string().into()), ("reason", reason.into())],
+        ),
+        1 => NoticeText::format(
+            "{layer}: 1 tile near the point couldn't be read ({reason}), so features there may be missing",
+            [("layer", layer.to_string().into()), ("reason", reason.into())],
+        ),
+        count => NoticeText::format(
+            "{layer}: {count} tiles near the point couldn't be read ({reason}), so features there may be missing",
+            [("layer", layer.to_string().into()), ("count", count.to_string().into()), ("reason", reason.into())],
+        ),
+    }
 }
 
 fn popup_mode(s: &mut Session, p: &Value) -> CmdResult {
@@ -1394,5 +1428,25 @@ mod tests {
         for kind in [TileKind::Raster, TileKind::Cog] {
             assert!(!lists_features(&tile(kind, "", false), true), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn tile_failure_notice_reports_counts_and_archive_level_failures() {
+        use rustgis_render::rustgis_tiles::draw::TileFailure;
+        let archive = tile_failure_notice("bad", &[TileFailure { count: 0, reason: "missing file".into() }]);
+        assert_eq!(archive.english(), "bad: this layer's tiles couldn't be read (missing file), so its features aren't listed");
+        assert!(matches!(archive, NoticeText::Format { .. }));
+
+        let single = tile_failure_notice("bad", &[TileFailure { count: 1, reason: "malformed field key".into() }]);
+        assert_eq!(single.english(), "bad: 1 tile near the point couldn't be read (malformed field key), so features there may be missing");
+
+        let multi = tile_failure_notice(
+            "bad",
+            &[TileFailure { count: 2, reason: "malformed field key".into() }, TileFailure { count: 1, reason: "http status: 500".into() }],
+        );
+        assert_eq!(
+            multi.english(),
+            "bad: 3 tiles near the point couldn't be read (malformed field key; http status: 500), so features there may be missing"
+        );
     }
 }

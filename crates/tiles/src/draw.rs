@@ -78,6 +78,25 @@ pub(crate) struct Item {
     pub(crate) clip: Extent,
 }
 
+/// A read failure seen while picking vector tile features (failed tiles in a source, or the
+/// layer's archive or style failing to resolve).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileFailure {
+    /// How many tiles failed in that source (`0` when the archive or style itself couldn't resolve).
+    pub count: usize,
+    /// Why they couldn't be read.
+    pub reason: String,
+}
+
+/// Records `failure`, summing counts when the same reason was already recorded.
+fn add_failure(to: &mut Vec<TileFailure>, failure: TileFailure) {
+    if let Some(existing) = to.iter_mut().find(|e| e.reason == failure.reason) {
+        existing.count = existing.count.saturating_add(failure.count);
+    } else {
+        to.push(failure);
+    }
+}
+
 /// Selected tiles and whether their vector data leaves part of the view without a mesh.
 /// A visible style background needs ordinary drawing when mesh squares cannot cover it.
 pub(crate) struct TileSelection {
@@ -89,6 +108,8 @@ pub(crate) struct TileSelection {
     pub(crate) absent: Option<String>,
     /// Visible-tile fetch counts for non-blocking per-layer status (#4086).
     pub(crate) outcome: crate::status::FetchOutcome,
+    /// Structured tile read failures recorded alongside the string `error` summary.
+    pub(crate) failures: Vec<TileFailure>,
 }
 
 /// What of a resolved style was left out, as a drawing's error (the style still draws): what
@@ -586,34 +607,49 @@ pub struct Picked {
     pub props: Vec<(String, crate::mvt::Value)>,
 }
 
+/// What [`pick`] found under a point, together with any tile read failures seen while looking
+/// there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picks {
+    /// Features hit under the point, topmost style layer first, up to the requested limit.
+    pub features: Vec<Picked>,
+    /// Why tiles near the point (or the layer's archive or style) couldn't be read, deduplicated
+    /// by reason.
+    pub errors: Vec<TileFailure>,
+}
+
 /// The vector tile features drawn under the Web Mercator point (`x`, `y`), topmost first: those
 /// of the fill, line, circle and symbol layers shown at this scale whose shapes come within
 /// `tol_px` pixels of it (lines and circles counting their width). `m_per_px` is the map's metres
 /// per (logical) pixel, from which the tile zoom is chosen as drawing chooses it, so the tiles
 /// looked at are those the map draws there (one not fetched yet is asked for, and its features
 /// come once it arrives). At most `limit` are returned, each once however many style layers
-/// draw it.
-pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usize) -> Vec<Picked> {
-    let mut out: Vec<Picked> = Vec::new();
-    let Resolve::Ready(r) = resolve(spec) else { return out };
+/// draw it, together with any tile read failures across all eligible vector sources (even after
+/// `limit` is reached, without scanning more features).
+pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usize) -> Picks {
+    let mut out = Picks::default();
     if !(m_per_px.is_finite() && m_per_px > 0.0 && x.is_finite() && y.is_finite()) {
         return out;
     }
+    let r = match resolve(spec) {
+        Resolve::Ready(r) => r,
+        Resolve::Pending => return out,
+        Resolve::Failed(e) => {
+            add_failure(&mut out.errors, TileFailure { count: 0, reason: e });
+            return out;
+        }
+    };
     let tol_px = tol_px.clamp(0.0, 50.0);
     let tol = f64::from(tol_px) * m_per_px;
     let frame = Frame { left: x - tol, top: y + tol, m_per_px, ppp: 1.0 };
     let view = Extent::new(x - tol, y - tol, x + tol, y + tol);
     let zoom = template::style_zoom(m_per_px);
     let mut items: HashMap<String, Vec<Item>> = HashMap::new();
-    let mut pending = false;
     // A feature drawn by several style layers (a fill and its outline) is reported once: known by
     // its source, tile and place in the tile.
     let mut seen: std::collections::HashSet<(String, usize, String, usize)> = std::collections::HashSet::new();
     // The layer drawn last is on top.
     for layer in r.style.layers.iter().rev() {
-        if out.len() >= limit {
-            break;
-        }
         // The layers `draw` draws, and labels only where they are placed at points.
         let kind_ok = match layer.kind {
             LayerKind::Fill | LayerKind::FillExtrusion | LayerKind::Circle => true,
@@ -630,12 +666,16 @@ pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usiz
             if !matches!(src, Source::Vector { .. }) {
                 continue;
             }
-            items.insert(src_id.to_string(), tiles_for(src, &view, &frame, zoom, &mut pending, &mut None));
+            let list = tiles_for(src, &view, &frame, zoom, &mut out.errors);
+            items.insert(src_id.to_string(), if out.features.len() >= limit { Vec::new() } else { list });
+        }
+        if out.features.len() >= limit {
+            continue;
         }
         let Some(list) = items.get(src_id) else { continue };
         // Every tile within reach (a feature near a tile's edge may be in its neighbour), the real
         // ones (after the stand-ins) first.
-        for (ti, it) in list.iter().enumerate().rev().filter(|(_, it)| it.clip.intersects(&view)) {
+        'tiles: for (ti, it) in list.iter().enumerate().rev().filter(|(_, it)| it.clip.intersects(&view)) {
             let Payload::Vector(tile) = &*it.payload else { continue };
             let Some(l) = tile.layers.iter().find(|l| l.name == src_layer) else { continue };
             // The point and tolerance in the tile's units.
@@ -676,9 +716,9 @@ pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usiz
                 if !hits(f, layer.kind, p, reach * px) || !seen.insert((src_id.to_string(), ti, l.name.clone(), fi)) {
                     continue;
                 }
-                out.push(Picked { source_layer: l.name.clone(), id: f.id, kind: f.kind, props: f.props.clone() });
-                if out.len() >= limit {
-                    return out;
+                out.features.push(Picked { source_layer: l.name.clone(), id: f.id, kind: f.kind, props: f.props.clone() });
+                if out.features.len() >= limit {
+                    break 'tiles;
                 }
             }
         }
@@ -723,9 +763,16 @@ fn hits(f: &crate::mvt::Feature, kind: LayerKind, p: [f32; 2], reach: f32) -> bo
     }
 }
 
-/// The tiles of a source in view, with stand-ins for those not here yet.
-fn tiles_for(src: &Source, view: &Extent, frame: &Frame, zoom: f32, pending: &mut bool, error: &mut Option<String>) -> Vec<Item> {
-    tiles_in(src, view, None, frame, zoom, pending, error, None).items
+/// The tiles of a source in view, with stand-ins for those not here yet, recording any read
+/// failures into `errors`.
+fn tiles_for(src: &Source, view: &Extent, frame: &Frame, zoom: f32, errors: &mut Vec<TileFailure>) -> Vec<Item> {
+    let mut pending = false;
+    let mut error = None;
+    let selected = tiles_in_with(src, view, None, frame, zoom, &mut pending, &mut error, None, true);
+    for failure in selected.failures {
+        add_failure(errors, failure);
+    }
+    selected.items
 }
 
 /// The zoom of a raster source's `tile_size`-pixel tiles drawn at `frame` over `view`: by the
@@ -757,6 +804,21 @@ pub(crate) fn tiles_in(
     error: &mut Option<String>,
     status: Option<(&str, &Extent)>,
 ) -> TileSelection {
+    tiles_in_with(src, view, reach, frame, zoom, pending, error, status, false)
+}
+
+#[expect(clippy::too_many_arguments, reason = "tile selection carries fetch/cache extents, optional status viewport and point-edge mode")]
+fn tiles_in_with(
+    src: &Source,
+    view: &Extent,
+    reach: Option<&Extent>,
+    frame: &Frame,
+    zoom: f32,
+    pending: &mut bool,
+    error: &mut Option<String>,
+    status: Option<(&str, &Extent)>,
+    point_edges: bool,
+) -> TileSelection {
     // Only a source of pictures says it has no tile in view (see `none_on_the_server`).
     let pictures = matches!(src, Source::Raster { .. });
     let (tiles, from, min_z, max_z, want, z) = match src {
@@ -774,6 +836,7 @@ pub(crate) fn tiles_in(
                 retry: false,
                 absent: None,
                 outcome: crate::status::FetchOutcome::default(),
+                failures: Vec::new(),
             };
         }
     };
@@ -784,6 +847,7 @@ pub(crate) fn tiles_in(
             retry: false,
             absent: None,
             outcome: crate::status::FetchOutcome::default(),
+            failures: Vec::new(),
         };
     }
     // A mosaic over half the world wide (the globe's, a world projection's) takes the zoom whose
@@ -816,6 +880,7 @@ pub(crate) fn tiles_in(
     let mut mesh_gaps = ((view.width() / span).ceil() + 1.0) * ((view.height() / span).ceil() + 1.0) > template::MAX_TILES as f64;
     let mut omitted = 0;
     let mut first_error = None;
+    let mut failures = Vec::new();
     let mut retry = false;
     let mut partial = 0;
     let mut first_partial = None;
@@ -848,8 +913,19 @@ pub(crate) fn tiles_in(
     mesh_gaps |= placed.is_empty();
     for p in placed {
         let area = p.extent();
-        // A tile merely touching the view's edge has no visible pixels.
-        let visible = area.min_x < view.max_x && area.max_x > view.min_x && area.min_y < view.max_y && area.max_y > view.min_y;
+        // A tile merely touching a non-degenerate view's edge has no visible pixels; a degenerate
+        // point extent (zero-tolerance pick) still includes the tile containing its coordinate.
+        let x_hit = if point_edges && view.min_x == view.max_x {
+            area.min_x <= view.min_x && view.min_x <= area.max_x
+        } else {
+            area.min_x < view.max_x && area.max_x > view.min_x
+        };
+        let y_hit = if point_edges && view.min_y == view.max_y {
+            area.min_y <= view.min_y && view.min_y <= area.max_y
+        } else {
+            area.min_y < view.max_y && area.max_y > view.min_y
+        };
+        let visible = x_hit && y_hit;
         let in_status = status
             .filter(|(_, sv)| visible && area.min_x < sv.max_x && area.max_x > sv.min_x && area.min_y < sv.max_y && area.max_y > sv.min_y)
             .map(|(src_id, _)| src_id);
@@ -865,6 +941,7 @@ pub(crate) fn tiles_in(
                     if let Some(src_id) = in_status {
                         outcome.record_tile(src_id, p.id, crate::status::TileState::Failed, Some(&e));
                     }
+                    add_failure(&mut failures, TileFailure { count: 1, reason: e.clone() });
                     first_error.get_or_insert(e);
                 }
                 continue;
@@ -904,6 +981,7 @@ pub(crate) fn tiles_in(
                     if let Some(src_id) = in_status {
                         outcome.record_tile(src_id, p.id, crate::status::TileState::Failed, Some(&e));
                     }
+                    add_failure(&mut failures, TileFailure { count: 1, reason: e.clone() });
                     first_error.get_or_insert(e);
                 } else if e == cache::DROPPED && visible {
                     if let Some(src_id) = in_status {
@@ -938,7 +1016,7 @@ pub(crate) fn tiles_in(
         add_error(error, format!("{partial} tiles are partial (first: {reason})"));
     }
     let absent = first_status.filter(|_| pictures && not_there == asked).map(none_on_the_server);
-    TileSelection { items: stand_ins, mesh_gaps, retry, absent, outcome }
+    TileSelection { items: stand_ins, mesh_gaps, retry, absent, outcome, failures }
 }
 
 /// What says that source `id` has no tile in view: named in a style of several, as the others may
@@ -1837,8 +1915,9 @@ pub(crate) mod tests {
             // The archive and its tile arrive in the background.
             for _ in 0..500 {
                 let got = pick(&spec, x, y, m_per_px, 3.0, 10);
-                if !got.is_empty() {
-                    return got.iter().map(|p| format!("{}:{:?}", p.source_layer, p.props.first().map(|v| &v.1))).collect();
+                if !got.features.is_empty() {
+                    assert!(got.errors.is_empty(), "{got:?}");
+                    return got.features.iter().map(|p| format!("{}:{:?}", p.source_layer, p.props.first().map(|v| &v.1))).collect();
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: legacy polling for vector tile picks
             }
@@ -1852,9 +1931,11 @@ pub(crate) mod tests {
         // On the park's edge, from outside: within the tolerance. Farther: nothing (the tile is in).
         assert_eq!(names(at(1024.0 - 40.0, 2048.0)).len(), 1);
         let (x, y) = at(100.0, 3900.0);
-        assert!(pick(&spec, x, y, m_per_px, 3.0, 10).is_empty());
+        let empty = pick(&spec, x, y, m_per_px, 3.0, 10);
+        assert!(empty.features.is_empty() && empty.errors.is_empty(), "{empty:?}");
         let (x, y) = at(1024.0 - 80.0, 2048.0);
-        assert!(pick(&spec, x, y, m_per_px, 3.0, 10).is_empty());
+        let empty = pick(&spec, x, y, m_per_px, 3.0, 10);
+        assert!(empty.features.is_empty() && empty.errors.is_empty(), "{empty:?}");
         // What a style doesn't draw isn't picked: a label with no text, a line drawn with a pattern.
         let styled = Spec {
             style_layers: r#"[{"id": "l", "type": "symbol", "source": "x", "source-layer": "pois", "layout": {"text-field": "{missing}"}},
@@ -1867,7 +1948,7 @@ pub(crate) mod tests {
         let (x, y) = at(500.0, 2800.0);
         let mut got = Vec::new();
         for _ in 0..500 {
-            got = pick(&styled, x, y, m_per_px, 3.0, 10);
+            got = pick(&styled, x, y, m_per_px, 3.0, 10).features;
             if !got.is_empty() {
                 break;
             }
@@ -1877,7 +1958,7 @@ pub(crate) mod tests {
         for (u, v) in [(3510.0, 3495.0), (200.0, 505.0)] {
             let (x, y) = at(u, v);
             for _ in 0..50 {
-                assert!(pick(&styled, x, y, m_per_px, 3.0, 10).is_empty());
+                assert!(pick(&styled, x, y, m_per_px, 3.0, 10).features.is_empty());
                 std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: legacy delay while asserting hidden features stay unpickable
             }
         }
@@ -1896,7 +1977,7 @@ pub(crate) mod tests {
         let (x, y) = at(2048.0, 2048.0);
         let mut park = Vec::new();
         for _ in 0..500 {
-            park = pick(&without_roads, x, y, m_per_px, 3.0, 10);
+            park = pick(&without_roads, x, y, m_per_px, 3.0, 10).features;
             if !park.is_empty() {
                 break;
             }
@@ -1904,14 +1985,15 @@ pub(crate) mod tests {
         }
         assert_eq!(park.len(), 1, "the park is still there");
         let (x, y) = at(200.0, 505.0);
-        assert!(pick(&without_roads, x, y, m_per_px, 3.0, 10).is_empty(), "the road isn't");
+        assert!(pick(&without_roads, x, y, m_per_px, 3.0, 10).features.is_empty(), "the road isn't");
         // An own style's layers too.
         let (x, y) = at(500.0, 2800.0);
-        assert_eq!(pick(&Spec { hidden_layers: vec!["roads".into()], ..styled.clone() }, x, y, m_per_px, 3.0, 10).len(), 2);
-        assert!(pick(&Spec { hidden_layers: vec!["plots".into()], ..styled.clone() }, x, y, m_per_px, 3.0, 10).is_empty());
+        assert_eq!(pick(&Spec { hidden_layers: vec!["roads".into()], ..styled.clone() }, x, y, m_per_px, 3.0, 10).features.len(), 2);
+        assert!(pick(&Spec { hidden_layers: vec!["plots".into()], ..styled.clone() }, x, y, m_per_px, 3.0, 10).features.is_empty());
         // Hostile scales and points pick nothing.
         for (x, y, m) in [(f64::NAN, 0.0, m_per_px), (0.0, 0.0, 0.0), (0.0, 0.0, f64::INFINITY)] {
-            assert!(pick(&spec, x, y, m, 3.0, 10).is_empty());
+            let p = pick(&spec, x, y, m, 3.0, 10);
+            assert!(p.features.is_empty() && p.errors.is_empty(), "{p:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1954,7 +2036,7 @@ pub(crate) mod tests {
         let (x, y) = (m_per_px, half / 2.0);
         let mut got = Vec::new();
         for _ in 0..500 {
-            got = pick(&spec, x, y, m_per_px, 3.0, 10);
+            got = pick(&spec, x, y, m_per_px, 3.0, 10).features;
             if !got.is_empty() {
                 break;
             }
@@ -1962,6 +2044,251 @@ pub(crate) mod tests {
         }
         assert_eq!(got.iter().map(|p| p.source_layer.as_str()).collect::<Vec<_>>(), vec!["pois"]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pick_reports_unreadable_tiles() {
+        let _turn = crate::cache::turn();
+        let half = 20_037_508.342_789_244;
+        let m_per_px = 2.0 * half / 256.0;
+        let dir = std::env::temp_dir().join(format!("rustgis-pick-err-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.pmtiles");
+        let meta = r#"{"vector_layers":[{"id":"pts"}]}"#;
+        // 64 bytes that are not a valid protobuf vector tile: decodes as "malformed field key".
+        std::fs::write(&bad, crate::pmtiles::tests::archive(&[(0, 0, 0, vec![0u8; 64])], 1, false, meta)).unwrap();
+        let make_spec = |kind, url: String, layers: Vec<String>| Spec {
+            kind,
+            url,
+            subdomains: Vec::new(),
+            min_zoom: 0,
+            max_zoom: 14,
+            tile_size: 512,
+            tms: false,
+            attribution: String::new(),
+            layers,
+            style_layers: String::new(),
+            hidden_layers: Vec::new(),
+            nearest: false,
+        };
+        let bad_spec = make_spec(crate::source::Kind::PmTiles, bad.display().to_string(), Vec::new());
+        let mut got = Picks::default();
+        for _ in 0..500 {
+            got = pick(&bad_spec, 0.0, 0.0, m_per_px, 10.0, 10);
+            if !got.errors.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: archive and tile load on background threads
+        }
+        assert!(got.features.is_empty(), "{got:?}");
+        assert_eq!(got.errors, vec![TileFailure { count: 1, reason: "malformed field key".into() }]);
+
+        // An archive that fails to resolve reports the error instead of an empty list.
+        let missing_spec = make_spec(crate::source::Kind::PmTiles, dir.join("missing.pmtiles").display().to_string(), Vec::new());
+        let mut missing = Picks::default();
+        for _ in 0..500 {
+            missing = pick(&missing_spec, 0.0, 0.0, m_per_px, 10.0, 10);
+            if !missing.errors.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: archive header failure settles on background thread
+        }
+        assert!(missing.features.is_empty() && missing.errors.len() == 1 && missing.errors[0].count == 0, "{missing:?}");
+
+        // A pending vector tile reports no error.
+        let held: Arc<std::sync::Mutex<Vec<Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let held_cb = Arc::clone(&held);
+        crate::cache::set_fetcher(move |_, done| {
+            held_cb.lock().unwrap().push(done);
+        });
+        let pending_spec =
+            make_spec(crate::source::Kind::Vector, "https://pick-pending.example/{z}/{x}/{y}.pbf".into(), vec!["pts".into()]);
+        let pending = pick(&pending_spec, 0.0, 0.0, m_per_px, 10.0, 10);
+        assert!(pending.features.is_empty() && pending.errors.is_empty(), "{pending:?}");
+        for done in held.lock().unwrap().drain(..) {
+            done(Err("http status: 404".into()));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Once `pick` reaches `limit` on an upper source of a multi-source Style, it still checks the
+    /// remaining eligible vector sources for read errors without collecting more features, and
+    /// deduplicates failure reasons while summing their tile counts.
+    #[test]
+    fn pick_collects_errors_from_lower_sources_after_reaching_limit() {
+        let _turn = cache::turn();
+        cache::clear();
+        let limit = 10;
+        let upper_tile = crate::mvt::encode(&crate::mvt::Tile {
+            layers: vec![crate::mvt::Layer {
+                name: "pts".into(),
+                extent: 4096,
+                features: (0..limit)
+                    .map(|i| crate::mvt::Feature {
+                        id: Some(i as u64 + 1),
+                        kind: GeomKind::Point,
+                        geometry: vec![vec![[2048.0, 2048.0]]],
+                        props: vec![("n".into(), crate::mvt::Value::Number(i as f64))],
+                    })
+                    .collect(),
+            }],
+        });
+        let upper_bytes = Arc::new(upper_tile);
+        let upper_for_fetch = Arc::clone(&upper_bytes);
+        cache::set_fetcher(move |url, done| {
+            if url == "https://pick-limit-errors.example/style.json" {
+                done(Ok(serde_json::json!({
+                    "version": 8,
+                    "sources": {
+                        "lower": {"type": "vector", "tiles": ["https://pick-lower.example/{z}/{x}/{y}.pbf"], "maxzoom": 0},
+                        "upper": {"type": "vector", "tiles": ["https://pick-upper.example/{z}/{x}/{y}.pbf"], "maxzoom": 0}
+                    },
+                    "layers": [
+                        {"id": "low", "type": "circle", "source": "lower", "source-layer": "pts", "paint": {"circle-color": "#00f", "circle-radius": 5}},
+                        {"id": "up", "type": "circle", "source": "upper", "source-layer": "pts", "paint": {"circle-color": "#f00", "circle-radius": 5}}
+                    ]
+                })
+                .to_string()
+                .into_bytes()));
+            } else if url == "https://pick-dedup-errors.example/style.json" {
+                done(Ok(serde_json::json!({
+                    "version": 8,
+                    "sources": {
+                        "err500": {"type": "vector", "tiles": ["https://pick-err500.example/{z}/{x}/{y}.pbf"], "maxzoom": 0},
+                        "bad2": {"type": "vector", "tiles": ["https://pick-bad2.example/{z}/{x}/{y}.pbf"], "maxzoom": 0},
+                        "bad1": {"type": "vector", "tiles": ["https://pick-bad1.example/{z}/{x}/{y}.pbf"], "maxzoom": 0}
+                    },
+                    "layers": [
+                        {"id": "e", "type": "circle", "source": "err500", "source-layer": "pts", "paint": {"circle-color": "#00f", "circle-radius": 5}},
+                        {"id": "b2", "type": "circle", "source": "bad2", "source-layer": "pts", "paint": {"circle-color": "#0f0", "circle-radius": 5}},
+                        {"id": "b1", "type": "circle", "source": "bad1", "source-layer": "pts", "paint": {"circle-color": "#f00", "circle-radius": 5}}
+                    ]
+                })
+                .to_string()
+                .into_bytes()));
+            } else if url == "https://pick-upper.example/0/0/0.pbf" {
+                done(Ok((*upper_for_fetch).clone()));
+            } else if url == "https://pick-lower.example/0/0/0.pbf"
+                || url == "https://pick-bad1.example/0/0/0.pbf"
+                || url == "https://pick-bad2.example/0/0/0.pbf"
+            {
+                done(Ok(vec![0u8; 64]));
+            } else if url == "https://pick-err500.example/0/0/0.pbf" {
+                done(Err("http status: 500".into()));
+            } else {
+                done(Err("http status: 404".into()));
+            }
+        });
+        let half = crate::template::HALF_WORLD;
+        let m_per_px = 2.0 * half / 256.0;
+        let spec = test_spec(crate::source::Kind::Style, "https://pick-limit-errors.example/style.json");
+        let _ = pick(&spec, 0.0, 0.0, m_per_px, 10.0, limit);
+        cache::wait(std::time::Duration::from_secs(5));
+        let _ = pick(&spec, 0.0, 0.0, m_per_px, 10.0, limit);
+        cache::wait(std::time::Duration::from_secs(5));
+        let got = pick(&spec, 0.0, 0.0, m_per_px, 10.0, limit);
+        assert_eq!(got.features.len(), limit, "{got:?}");
+        assert_eq!(got.errors, vec![TileFailure { count: 1, reason: "malformed field key".into() }]);
+        // Strict cap when upper has more points than limit, and zero-limit error-only probe.
+        let capped = pick(&spec, 0.0, 0.0, m_per_px, 10.0, 5);
+        assert_eq!(capped.features.len(), 5, "{capped:?}");
+        assert_eq!(capped.errors, vec![TileFailure { count: 1, reason: "malformed field key".into() }]);
+        let zero = pick(&spec, 0.0, 0.0, m_per_px, 10.0, 0);
+        assert!(zero.features.is_empty(), "{zero:?}");
+        assert_eq!(zero.errors, vec![TileFailure { count: 1, reason: "malformed field key".into() }]);
+
+        // Multiple failing sources: identical reasons merge their counts, distinct reasons stay in order.
+        let dedup_spec = test_spec(crate::source::Kind::Style, "https://pick-dedup-errors.example/style.json");
+        let _ = pick(&dedup_spec, 0.0, 0.0, m_per_px, 10.0, limit);
+        cache::wait(std::time::Duration::from_secs(5));
+        let _ = pick(&dedup_spec, 0.0, 0.0, m_per_px, 10.0, limit);
+        cache::wait(std::time::Duration::from_secs(5));
+        let dedup = pick(&dedup_spec, 0.0, 0.0, m_per_px, 10.0, limit);
+        assert!(dedup.features.is_empty(), "{dedup:?}");
+        assert_eq!(
+            dedup.errors,
+            vec![
+                TileFailure { count: 2, reason: "malformed field key".into() },
+                TileFailure { count: 1, reason: "http status: 500".into() },
+            ]
+        );
+        cache::clear();
+    }
+
+    /// Zero-tolerance `pick` on a tile boundary still reads and reports the tile owning that
+    /// boundary coordinate, while rendering (`tiles_in`) keeps its strict edge exclusion.
+    #[test]
+    fn pick_zero_tolerance_on_tile_boundary_reports_unreadable_tile() {
+        let _turn = cache::turn();
+        cache::clear();
+        cache::set_fetcher(move |url, done| {
+            if url == "https://pick-edge.example/1/1/0.pbf" {
+                done(Ok(vec![0u8; 64]));
+            } else {
+                done(Err("http status: 404".into()));
+            }
+        });
+        let half = crate::template::HALF_WORLD;
+        let m_per_px = half / 512.0 * 0.9;
+        let spec = Spec {
+            kind: crate::source::Kind::Vector,
+            url: "https://pick-edge.example/{z}/{x}/{y}.pbf".into(),
+            subdomains: Vec::new(),
+            min_zoom: 1,
+            max_zoom: 1,
+            tile_size: 512,
+            tms: false,
+            attribution: String::new(),
+            layers: vec!["pts".into()],
+            style_layers: String::new(),
+            hidden_layers: Vec::new(),
+            nearest: false,
+        };
+        let y = half / 2.0;
+        let _ = pick(&spec, 0.0, y, m_per_px, 0.0, 10);
+        cache::wait(std::time::Duration::from_secs(5));
+        let got = pick(&spec, 0.0, y, m_per_px, 0.0, 10);
+        assert!(got.features.is_empty(), "{got:?}");
+        assert_eq!(got.errors, vec![TileFailure { count: 1, reason: "malformed field key".into() }]);
+
+        // Rendering (`tiles_in`) still excludes a tile that only touches the view edge.
+        let src = Source::Vector {
+            tiles: vec!["https://pick-edge.example/{z}/{x}/{y}.pbf".into()],
+            options: crate::style::SourceOptions::default(),
+            from: None,
+            url: None,
+            min_zoom: 1,
+            max_zoom: 1,
+            attribution: String::new(),
+        };
+        let frame = Frame { left: -half, top: half, m_per_px, ppp: 1.0 };
+        let west_only = Extent::new(-half, 0.0, 0.0, half);
+        let mut pending = false;
+        let mut err = None;
+        let sel = tiles_in(&src, &west_only, None, &frame, 1.0, &mut pending, &mut err, None);
+        assert!(sel.failures.is_empty(), "edge-touching east tile must stay excluded from rendering: {:?}", sel.failures);
+
+        // Two failing tiles with different reasons in one source keep their own per-reason counts
+        // instead of attributing both tiles to the first failure reason.
+        cache::clear();
+        cache::set_fetcher(move |url, done| {
+            if url == "https://pick-mixed.example/1/0/0.pbf" {
+                done(Ok(vec![0u8; 64]));
+            } else if url == "https://pick-mixed.example/1/1/0.pbf" {
+                done(Err("http status: 500".into()));
+            } else {
+                done(Err("http status: 404".into()));
+            }
+        });
+        let mixed_spec = Spec { url: "https://pick-mixed.example/{z}/{x}/{y}.pbf".into(), ..spec };
+        let _ = pick(&mixed_spec, 0.0, y, m_per_px, 10.0, 10);
+        cache::wait(std::time::Duration::from_secs(5));
+        let mixed = pick(&mixed_spec, 0.0, y, m_per_px, 10.0, 10);
+        assert!(mixed.features.is_empty(), "{mixed:?}");
+        assert_eq!(mixed.errors.len(), 2, "{mixed:?}");
+        assert!(mixed.errors.contains(&TileFailure { count: 1, reason: "malformed field key".into() }), "{mixed:?}");
+        assert!(mixed.errors.contains(&TileFailure { count: 1, reason: "http status: 500".into() }), "{mixed:?}");
+        cache::clear();
     }
 
     #[test]
