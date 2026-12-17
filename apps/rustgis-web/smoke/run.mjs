@@ -30,7 +30,8 @@
 
 import { startChrome } from "./chrome.mjs";
 import { createServer } from "node:http";
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, truncateSync, writeFileSync, existsSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, truncateSync, writeFileSync, existsSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, normalize, extname, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -678,8 +679,16 @@ try {
   }
   server.closeAllConnections();
   server.close();
-  if (!args.includes("--keep")) rmSync(work, { recursive: true, force: true });
-  else step(`kept ${work}`);
+  if (args.includes("--keep")) step(`kept ${work}`);
+  else {
+    // Chrome's helper processes can outlive it and still write here: the delete is tried again for
+    // about 5 s. Not with `rmSync`, which rounds each wait down to whole seconds.
+    try {
+      await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (e) {
+      failures.push(`couldn't delete ${work}: ${e.message}`);
+    }
+  }
 }
 
 if (external.size) step(`left offline: ${[...external].join(", ")}`);
