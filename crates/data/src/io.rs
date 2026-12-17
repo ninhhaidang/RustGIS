@@ -4410,6 +4410,13 @@ impl Serialize for Property<'_> {
     }
 }
 
+fn geojson_write_error(error: serde_json::Error) -> DataError {
+    match error.classify() {
+        serde_json::error::Category::Io => DataError::from(std::io::Error::from(error)),
+        _ => DataError::Format(error.to_string()),
+    }
+}
+
 /// Writes a GeoJSON FeatureCollection a run of features at a time, for exports that never hold
 /// the whole layer: the same collection as [`to_geojson`] for the same features, its members
 /// written in the order `type`, `name`, `features` (a serialized [`to_geojson`] sorts them).
@@ -4423,7 +4430,7 @@ impl<'a, W: std::io::Write> GeoJsonWriter<'a, W> {
     /// Starts the collection named `name`, its features' attributes named by `fields`.
     pub(crate) fn new(mut out: W, name: &str, fields: &'a [Field]) -> Result<Self> {
         out.write_all(br#"{"type":"FeatureCollection","name":"#)?;
-        serde_json::to_writer(&mut out, name).map_err(|e| DataError::Format(e.to_string()))?;
+        serde_json::to_writer(&mut out, name).map_err(geojson_write_error)?;
         out.write_all(br#","features":["#)?;
         Ok(GeoJsonWriter { out, names: geojson_names(fields), first: true })
     }
@@ -4440,7 +4447,7 @@ impl<'a, W: std::io::Write> GeoJsonWriter<'a, W> {
             self.out.write_all(b",")?;
         }
         let feature = GeoJsonFeature { names: &self.names, row };
-        serde_json::to_writer(&mut self.out, &feature).map_err(|e| DataError::Format(e.to_string()))
+        serde_json::to_writer(&mut self.out, &feature).map_err(geojson_write_error)
     }
 
     /// Closes the collection and gives the writer back.
@@ -12002,6 +12009,59 @@ mod tests {
         let back = read_geojson(&to_geojson(&ds).to_string(), "t").unwrap().0;
         assert_eq!(back.features.len(), 2);
         assert_eq!(back.value(1, 0), &Value::Text("B".into()));
+    }
+
+    #[test]
+    fn geojson_writer_keeps_io_causes_and_cancellation() {
+        #[derive(Debug)]
+        struct Refused;
+        impl std::fmt::Display for Refused {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("destination refused the write")
+            }
+        }
+        impl std::error::Error for Refused {}
+        struct FailsAfter {
+            left: usize,
+            cancelled: bool,
+        }
+        impl std::io::Write for FailsAfter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.left == 0 {
+                    return Err(if self.cancelled {
+                        std::io::Error::other(DataError::Cancelled)
+                    } else {
+                        std::io::Error::new(std::io::ErrorKind::StorageFull, Refused)
+                    });
+                }
+                let n = self.left.min(bytes.len());
+                self.left -= n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut ds = Dataset::new("Points", GeometryType::Point, vec![Field::new("n", FieldType::Double)]);
+        ds.push(Some(Geometry::Point(Coord::new(1.25, -2.5))), vec![Value::Float(14.3)]);
+        let mut header = Vec::new();
+        GeoJsonWriter::new(&mut header, &ds.name, &ds.fields).unwrap();
+        // Fail inside the serialized name, then inside the serialized feature, past the header.
+        for left in [br#"{"type":"FeatureCollection","name":"#.len() + 2, header.len() + 20] {
+            for cancelled in [false, true] {
+                let out = FailsAfter { left, cancelled };
+                let error = GeoJsonWriter::new(out, &ds.name, &ds.fields).and_then(|mut w| w.write(&ds.features)).unwrap_err();
+                if cancelled {
+                    assert!(matches!(error, DataError::Cancelled), "at {left}: {error:?}");
+                } else {
+                    assert_eq!(error.code(), Some(crate::error::ErrorCode::StorageFull), "at {left}: {error:?}");
+                    let DataError::Io(cause) = error else { panic!("the owned I/O cause was lost") };
+                    assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
+                    assert_eq!(cause.to_string(), "destination refused the write");
+                    assert!(cause.get_ref().unwrap().downcast_ref::<Refused>().is_some());
+                }
+            }
+        }
     }
 
     /// The text of every geometry shape and value type: properties in the fields' order (#4196),
