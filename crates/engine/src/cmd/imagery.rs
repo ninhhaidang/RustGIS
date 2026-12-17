@@ -427,7 +427,7 @@ pub(crate) fn crs_param(s: &mut Session, p: &Value, key: &str) -> Result<Option<
 
 /// [`crs_param`] without the session: the system, and the warning to give of a typed one
 /// ([`super::parse_crs`]'s).
-fn crs_param_read(p: &Value, key: &str) -> Result<(Option<Crs>, Option<rustgis_data::loss::Note>), String> {
+pub(crate) fn crs_param_read(p: &Value, key: &str) -> Result<(Option<Crs>, Option<rustgis_data::loss::Note>), String> {
     let bad = || format!("{key} is an EPSG code such as 32613 or \"EPSG:32613\"");
     match p.get(key) {
         None | Some(Value::Null) => Ok((None, None)),

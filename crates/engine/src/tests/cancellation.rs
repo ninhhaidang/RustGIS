@@ -137,6 +137,11 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
                     "nir": {"href": "https://example.org/nir.tif", "type": "image/tiff; application=geotiff; profile=cloud-optimized", "eo:bands": [{"common_name": "nir"}]}}},
                 "index": "ndvi", "bbox": [10.0, 45.0, 10.02, 45.02]}),
         ),
+        // Cancelled before a tile is asked for: nothing reaches the network.
+        (
+            "raster.elevationFromTiles",
+            json!({"bbox": [10.0, 45.0, 10.02, 45.02], "tiles": "https://example.org/{z}/{x}/{y}.png", "zoom": 12}),
+        ),
     ];
     // A mosaic's input read from a file, and a file where it writes its own: Cancel keeps both.
     {
@@ -161,7 +166,9 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     for (command, p) in &rasters {
         // Embeddings and STAC bands read from the network beyond their first check. Keep the
         // first-check coverage, but never run their boundary sweep or retry against the network.
-        if !boundaries || !(command.starts_with("embeddings.") || matches!(*command, "stac.addBands" | "stac.addIndex")) {
+        if !boundaries
+            || !(command.starts_with("embeddings.") || matches!(*command, "stac.addBands" | "stac.addIndex" | "raster.elevationFromTiles"))
+        {
             run_case(&s, command, p, Kind::Raster);
         }
     }

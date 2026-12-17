@@ -17,6 +17,7 @@ pub mod directions;
 pub mod earthdata;
 pub mod edit;
 pub mod effects;
+pub mod elevation_tiles;
 pub mod embeddings;
 pub mod exports;
 pub mod extensions;
@@ -125,6 +126,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(cube_catalog::commands());
     v.extend(select::commands());
     v.extend(edit::commands());
+    v.extend(elevation_tiles::commands());
     v.extend(clipboard::commands());
     v.extend(labels::commands());
     v.extend(graphics::commands());

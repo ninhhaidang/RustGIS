@@ -1485,6 +1485,22 @@ fn build_library() -> Vec<(&'static str, Source)> {
                 json!({"attribution": "© OpenStreetMap contributors", "maxZoom": "19"}),
             ),
         ),
+        // Heights encoded in the tiles' colours (Terrarium), so drawn as a layer they look like noise:
+        // they are for `map.terrain` and `raster.elevationFromTiles`. Credits are shortened from the
+        // tile set's own list, which the address at the end gives in full.
+        (
+            "Elevation",
+            s(
+                "tiles",
+                "Terrarium elevation tiles (AWS Open Data)",
+                "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
+                json!({
+                    "attribution": "Terrain Tiles (AWS Open Data, Mapzen): USGS 3DEP, SRTM and GMTED2010, NOAA ETOPO1, Copernicus EU-DEM, Geoscience Australia, Kartverket, INEGI, Environment Agency and other national sources. Full credits: https://github.com/tilezen/joerd/blob/master/docs/attribution.md",
+                    "maxZoom": "15",
+                    "encoding": "terrarium"
+                }),
+            ),
+        ),
         (
             "Imagery",
             s("service", "EOX Sentinel-2 cloudless", "https://tiles.maps.eox.at/wmts/1.0.0/WMTSCapabilities.xml", json!({"type": "wmts"})),

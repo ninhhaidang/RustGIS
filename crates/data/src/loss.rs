@@ -389,6 +389,12 @@ loss_codes! {
         "A raster's class names were not kept because resampling can mix the values they describe.",
         "Use nearest-neighbour or mode resampling to keep class names, or set the class names again on the resampled values.",
     ),
+    DroppedElevationTiles => (
+        "dropped.elevation-tiles",
+        Dropped,
+        "Elevation tiles that were asked for couldn't be read or were not heights, or held pixels that were not opaque, so their cells have no value in the elevation raster made from them.",
+        "Check the tiles address and that its server has tiles over the box, then make the raster again; a tile that failed is asked for again after the tile cache's retry delay (60 seconds, or the delay the server asked for). A smaller bbox or a lower zoom asks for fewer tiles."
+    ),
     ChangedRepaired => (
         "changed.repaired",
         Changed,
@@ -472,6 +478,12 @@ loss_codes! {
         Changed,
         "Positions were moved to fit the coordinate system they were written in, for example vertices beyond 85.05 degrees north or south in Web Mercator.",
         "Export in a coordinate system that holds the positions, such as WGS 84."
+    ),
+    ChangedElevationBox => (
+        "changed.elevation-box",
+        Changed,
+        "The box asked for reached past the area elevation tiles cover (longitudes within 180 degrees, latitudes within 85.05 degrees), so the elevation raster was made for the part of it inside that area.",
+        "Ask for a box inside the area the tiles cover; elevation tiles have none beyond it."
     ),
     ChangedLabelField => (
         "changed.label-field",
