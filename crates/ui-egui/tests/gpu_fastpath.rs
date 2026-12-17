@@ -2,7 +2,7 @@
 //! the scene's contents depend on the render-time camera (extent culling, the 0.35 px
 //! decimation, label placement). Regression test for the PR #309 review (coderabbit +
 //! github-actions, both flagging the missing settle render).
-//! Planetary tile scenes also reuse uploaded images and preview layer changes immediately.
+//! Planetary tile scenes also reuse uploaded images and show a layer change at once on the globe.
 
 use rustgis_ui_egui::RustGisApp;
 use serde_json::{Value, json};
@@ -202,7 +202,7 @@ fn zooming_a_planet_with_raster_tiles_reuses_the_gpu_frame() {
 }
 
 #[test]
-fn planet_layer_toggles_show_in_the_next_frame_and_stale_jobs_do_not_restore_them() {
+fn planet_layer_toggles_show_and_stale_jobs_do_not_restore_them() {
     use rustgis_ui_egui::rustgis_engine::{
         data::{GeometryType, io::read_geojson},
         map::{Renderer, Rgba, Symbol, TileKind, TileLayer},
@@ -228,14 +228,20 @@ fn planet_layer_toggles_show_in_the_next_frame_and_stale_jobs_do_not_restore_the
                 h.state_mut().run("layer.visibility", json!({"layer": id, "visible": visible})).expect("toggle");
                 h.step();
                 assert!(h.state().map.drawing(), "exact drawing runs off the UI thread");
+                // The globe previews the change in the next frame. A flat map keeps its last frame
+                // until the worker's exact one lands (#4801).
+                if projection == "mercator" {
+                    wait_for_frame(&mut h);
+                }
                 let image = h.render().expect("visibility preview");
                 let center = h.state().map.view_rect.expect("map").0.center();
                 let p = image.get_pixel(center.x.round() as u32, center.y.round() as u32);
-                assert_eq!(
-                    u16::from(p[1]) > u16::from(p[0]) * 2,
-                    visible,
-                    "{projection} GPU={gpu} visibility did not update immediately: {p:?}"
-                );
+                assert_eq!(u16::from(p[1]) > u16::from(p[0]) * 2, visible, "{projection} GPU={gpu} visibility did not update: {p:?}");
+            }
+            // Switched again while the worker draws: the frame of the first change isn't kept.
+            for visible in [true, false] {
+                h.state_mut().run("layer.visibility", json!({"layer": id, "visible": visible})).expect("toggle");
+                h.step();
             }
             wait_for_frame(&mut h);
             let image = h.render().expect("settled frame");

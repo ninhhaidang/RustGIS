@@ -4764,6 +4764,8 @@ mod tests {
         assert_eq!(h.state().dialogs.open, Some("calculateField"), "Escape took the list, not the dialog");
     }
 
+    // The long stand-in language is only built on Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn calculate_field_keeps_long_diagnostic_copy_reachable() {
         use egui_kittest::kittest::Queryable;
