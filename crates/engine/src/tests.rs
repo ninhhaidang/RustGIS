@@ -2478,6 +2478,30 @@ fn qgis_style_import_reads_its_files_ahead() {
 }
 
 #[test]
+fn malformed_number_codes_reach_command_results() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = world();
+    for literal in ["1.2.3", "."] {
+        let undo = s.undo_depth();
+        let before = s.project.saved_text(None).unwrap().0;
+        let error = s.run("select.byAttributes", &json!({"layer": "Cities", "where": format!("pop_max > {literal}")})).unwrap_err();
+        assert_eq!(
+            error,
+            ErrorCode::InvalidExpression.message(format!(
+                "A number in the expression is not written correctly. Use digits with at most one decimal point.\n\nbad number '{literal}'"
+            ))
+        );
+        assert_eq!(s.undo_depth(), undo);
+        assert_eq!(s.project.saved_text(None).unwrap().0, before);
+    }
+    let error = s.run("select.byAttributes", &json!({"layer": "Cities", "where": "pop_max > 9007199254740993.0"})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), None);
+    assert!(error.contains("would be rounded"), "{error}");
+    s.run("select.byAttributes", &json!({"layer": "Cities", "where": "name = 'Paris' AND pop_max > .5"})).unwrap();
+    assert_eq!(s.map().layer_by_name("Cities").unwrap().selection.len(), 1);
+}
+
+#[test]
 fn expression_syntax_codes_reach_command_results() {
     use rustgis_data::error::ErrorCode;
     let mut s = Session::new(sample::world_project());

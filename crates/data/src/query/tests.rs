@@ -63,6 +63,33 @@ fn grammar_failures_keep_plain_detail_and_specific_primary() {
 }
 
 #[test]
+fn malformed_number_literals_keep_plain_detail_and_specific_primary() {
+    let data = ds();
+    for literal in ["1.2.3", ".", "..1"] {
+        let input = format!("pop > {literal}");
+        let detail = format!("bad number '{literal}'");
+        let expected = crate::error::ErrorCode::InvalidExpression.message(format!(
+            "A number in the expression is not written correctly. Use digits with at most one decimal point.\n\n{detail}"
+        ));
+        assert_eq!(parse(&input, &data).unwrap_err(), detail);
+        assert_eq!(parse_fields(&input, &data).unwrap_err(), detail);
+        assert_eq!(parse_with_diagnostics(&input, &data).unwrap_err(), expected);
+        assert_eq!(parse_fields_with_diagnostics(&input, &data).unwrap_err(), expected);
+    }
+    for input in ["pop > .5", "pop > 1.", "pop > 1.2e+3", "pop > 9007199254740993"] {
+        assert!(parse_with_diagnostics(input, &data).is_ok(), "{input}");
+    }
+    for input in ["9223372036854775809", "9007199254740993.0", "2.99999999999999999", "1e999", "absent_field"] {
+        let plain = parse(input, &data).unwrap_err();
+        assert_eq!(crate::error::ErrorCode::from_message(&plain), None);
+        assert_eq!(parse_with_diagnostics(input, &data).unwrap_err(), plain);
+        assert_eq!(parse_fields_with_diagnostics(input, &data).unwrap_err(), plain);
+    }
+    let too_long = "1".repeat(MAX_LEN + 1);
+    assert_eq!(parse_with_diagnostics(&too_long, &data).unwrap_err(), "the expression is too long");
+}
+
+#[test]
 fn clauses() {
     let d = ds();
     assert_eq!(select("pop > 300000", &d).unwrap(), vec![0, 1]);

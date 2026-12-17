@@ -921,7 +921,7 @@ fn lex_first_detailed(s: &str, tolerant: bool, most: usize) -> Result<Lexed, Par
 /// `2.99999999999999999`); its fraction digits round as any do. One that merely has no exact
 /// binary form (`0.1`) or many fraction digits (`0.12345678901234567891`) is read as the nearest
 /// decimal, as every number written in decimal is.
-fn number_token(t: &str) -> Result<Tok, String> {
+fn number_token(t: &str) -> Result<Tok, ParseFailure> {
     if t.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(i) = t.parse::<i64>() {
             return Ok(Tok::Int(i));
@@ -929,16 +929,21 @@ fn number_token(t: &str) -> Result<Tok, String> {
         // Past `i64::MAX`, a whole number is a decimal when one holds it exactly (2^63 does), and
         // refused when it would be rounded.
         if Value::Text(t.to_string()).rounds_as_double() {
-            return Err(format!("the whole number {t} has more digits than a number holds exactly, so it would be rounded"));
+            return Err(format!("the whole number {t} has more digits than a number holds exactly, so it would be rounded").into());
         }
-        return t.parse().map(Tok::Num).map_err(|_| format!("bad number '{t}'"));
+        return t.parse().map(Tok::Num).map_err(|_| ParseFailure::Other(format!("bad number '{t}'")));
     }
-    let n: f64 = t.parse().map_err(|_| format!("bad number '{t}'"))?;
+    let n: f64 = t.parse().map_err(|_| ParseFailure::Syntax {
+        detail: format!("bad number '{t}'"),
+        summary: "A number in the expression is not written correctly. Use digits with at most one decimal point.",
+    })?;
     // Refused when the decimal read has other whole-number digits than written: a decimal can't
     // hold them, or the fraction rounds up into them (`2.99999999999999999` reads as 3). Its
     // fraction digits read as the nearest decimal, as any fraction does.
     if n.is_finite() && whole_digits_round(t) {
-        return Err(format!("the number {t} has more whole-number digits than a decimal number holds exactly, so it would be rounded"));
+        return Err(
+            format!("the number {t} has more whole-number digits than a decimal number holds exactly, so it would be rounded").into()
+        );
     }
     Ok(Tok::Num(n))
 }
@@ -1726,7 +1731,7 @@ pub fn parse(text: &str, ds: &Dataset) -> Result<Expr, String> {
 }
 
 /// Parse at an adopted diagnostic boundary, coding known syntax failures while leaving
-/// numeric, resource and geometry refusals in their own words. The plain APIs stay unchanged.
+/// numeric exactness, resource and geometry refusals in their own words. The plain APIs stay unchanged.
 pub fn parse_with_diagnostics(text: &str, ds: &Dataset) -> Result<Expr, String> {
     parse_expression(text, ds, true).map_err(ParseFailure::diagnostic)
 }
