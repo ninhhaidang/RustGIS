@@ -944,6 +944,8 @@ struct PutAside {
     raster_results: Vec<(u64, cmd::workflows::Made)>,
     raster_runs: Vec<(u64, policy::Continuation)>,
     edit_counts: std::collections::HashMap<u32, cmd::design::EditCounts>,
+    /// Deferred raster reads of the put-aside project: finalized only if the replacement commits.
+    abandoned_open_reads: Vec<project_log::LandedOpenInput>,
 }
 
 /// What the steps of one transaction did ([`Session::shared_step`]).
@@ -990,6 +992,11 @@ pub struct Session {
     /// What was run in this session (#797), whatever project was open: kept in memory only, so
     /// a saved or shared project carries none of it.
     pub log: project_log::SessionLog,
+    /// Rasters a project's open read after it showed, landed, waiting to be added to its log entry
+    /// ([`Session::apply_landed_open_inputs`]).
+    pub(crate) landed_open_inputs: Vec<project_log::LandedOpenInput>,
+    /// The reads of that kind still to land, by the open and the file ([`Session::note_open_reads`]).
+    pub(crate) open_reads: std::collections::BTreeMap<(u64, String), project_log::OpenRead>,
     /// Package this project was opened from, protected as an input without making it the save
     /// destination. Kept after Save As; cleared when a different project starts.
     opened_package: Option<PathBuf>,
@@ -1770,6 +1777,8 @@ impl Session {
             basemap_choices: 0,
             path: None,
             log: project_log::SessionLog::default(),
+            landed_open_inputs: Vec::new(),
+            open_reads: std::collections::BTreeMap::new(),
             opened_package: None,
             file_identity: 0,
             state: 0,
@@ -3300,6 +3309,8 @@ impl Session {
                     self.path = files.path;
                     self.opened_package = files.opened_package;
                 }
+                // What a project opened meanwhile left to land goes with it.
+                self.forget_open_reads_after(opened);
                 self.opened = opened;
                 self.constructions = construction_snapshot;
                 self.sync_policy_generation();
@@ -3397,6 +3408,7 @@ impl Session {
                 self.say_dropped_downloads(&replaced.file_outputs, "as another project replaced theirs first");
                 // Its summaries being read for plugin commands stop: their project won't come back.
                 replaced.url_waits.stop_every_summary();
+                self.finalize_abandoned_open_reads(replaced.opened, replaced.abandoned_open_reads);
             }
             self.published_syncs.clear();
             // Frame maintenance and some policy adapters run a guard without command dispatch.
@@ -3429,6 +3441,16 @@ impl Session {
             return;
         }
         self.put_aside = Some(Box::new(self.take_project_state()));
+    }
+
+    /// Defers finalizing the outgoing project's open reads while it sits in [`PutAside`] so a
+    /// rollback leaves them intact; finalizes them immediately when the replacement cannot roll back.
+    pub(crate) fn defer_abandoned_open_reads(&mut self, opened: u64, gone: Vec<project_log::LandedOpenInput>) {
+        if let Some(aside) = self.put_aside.as_mut().filter(|a| a.opened == opened) {
+            aside.abandoned_open_reads = gone;
+        } else {
+            self.finalize_abandoned_open_reads(opened, gone);
+        }
     }
 
     /// Takes out what the project holds beside itself ([`PutAside`]), leaving what a project
@@ -3493,6 +3515,7 @@ impl Session {
             raster_results: take(&mut self.raster_results),
             raster_runs: take(&mut self.raster_runs),
             edit_counts: take(&mut self.edit_counts),
+            abandoned_open_reads: Vec::new(),
         }
     }
 
@@ -3556,6 +3579,7 @@ impl Session {
             raster_results,
             raster_runs,
             edit_counts,
+            abandoned_open_reads: _,
         } = *a;
         self.constructions = constructions;
         (self.undo, self.redo, self.back, self.forward, self.last_camera) = (undo, redo, back, forward, last_camera);
@@ -3654,6 +3678,9 @@ impl Session {
         }
         cmd::terrain_blocks::landed(self);
         self.notice_landed_pixels();
+        // The frame that installed a raster a project's open read after it showed adds its files to
+        // that open's log entry.
+        self.apply_landed_open_inputs(true);
         cmd::raster::say_landed_reliefs(self);
         // From frames too: a system a frame first drew needs no command after it to be said.
         self.say_grid_notes_now_and_then();
@@ -3746,10 +3773,17 @@ impl Session {
         let mut whole_failed = false;
         // One that still draws its tiles has no Needs attention row, so its notice makes a toast.
         let mut still_draws = false;
+        // What the reads of a project's open observed as they landed, for its log entry.
+        let mut landed_inputs = Vec::new();
         for m in &mut self.project.maps {
             for l in &mut m.layers {
                 let Some(rl) = &mut l.raster else { continue };
                 rl.poll_preview_hold();
+                if let Some((read_id, landed)) = rl.take_landed_inputs()
+                    && let Some(path) = rl.path.clone()
+                {
+                    landed_inputs.push(project_log::LandedOpenInput::new(self.opened, read_id, path, landed));
+                }
                 if let Some(e) = rl.error_unsaid() {
                     whole_failed |= !rl.reads_in_place();
                     still_draws |= rl.drawing_grid().is_some();
@@ -3851,6 +3885,8 @@ impl Session {
                 false,
             );
         }
+        // Stashed, not added here: the open's own entry isn't written until its command ends.
+        self.landed_open_inputs.extend(landed_inputs);
         let how = if whole_failed { "" } else { " in place" };
         let said = match &failed[..] {
             [] => None,

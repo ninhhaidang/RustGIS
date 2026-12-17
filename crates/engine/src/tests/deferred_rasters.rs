@@ -423,21 +423,130 @@ fn a_script_open_counts_rasters_missing_in_both_phases_once() {
     assert_eq!(said[0].loss, Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer));
 }
 
+/// What `project.open`'s session log entry says of the project's raster: its input for `dem.tif`.
+fn logged_dem(s: &Session) -> Vec<rustgis_data::provenance::Fingerprint> {
+    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    // The log may shorten the folder (`Session::redacted`): the project's one raster is `dem.tif`.
+    open.inputs.iter().filter(|i| i.path.ends_with("dem.tif")).cloned().collect()
+}
+
 /// The session log's entry for an open whose rasters are read after the project shows names each
-/// raster file and says it isn't listed, rather than leaving it out (CodeRabbit on #4624).
+/// raster file and says it isn't listed while it is read (CodeRabbit on #4624), then lists it as
+/// any input, with the fingerprint a waiting open gives, once it lands (#4729).
 #[test]
-fn the_session_log_says_a_raster_read_after_the_open_is_not_listed() {
+fn the_session_log_lists_a_raster_read_after_the_open_when_it_lands() {
     let dir = dir("log");
     let (path, _) = saved_project(&dir);
     let mut s = window();
     assert!(s.log.on());
     let release = open_held(&mut s, &path);
+    let held = logged_dem(&s);
+    assert!(held.len() == 1 && held[0].incomplete.as_deref().is_some_and(|w| w.contains("not listed")), "{held:?}");
     release.send(()).unwrap();
     frames_until_landed(&mut s);
-    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
-    // The log may shorten the folder (`Session::redacted`): the project's one raster is `dem.tif`.
-    let named = open.inputs.iter().find(|i| i.path.ends_with("dem.tif"));
-    assert!(named.is_some_and(|i| i.incomplete.as_deref().is_some_and(|w| w.contains("not listed"))), "{:?}", open.inputs);
+    let landed = logged_dem(&s);
+    assert!(landed.len() == 1 && landed[0].incomplete.is_none() && landed[0].size.is_some(), "{landed:?}");
+    let mut waiting = Session::new(Project::default());
+    waiting.run("project.open", &json!({"path": path})).unwrap();
+    let after_waiting = logged_dem(&waiting);
+    let inputs = |s: &Session| s.log.entries().filter(|e| e.command == "project.open").last().unwrap().inputs.clone();
+    assert!(inputs(&s).iter().all(|i| i.incomplete.is_none()), "{:?}", inputs(&s));
+    assert_eq!(landed, after_waiting);
+    assert_eq!(inputs(&s), inputs(&waiting));
+}
+
+/// A read that is cancelled keeps the mark, with why (#4729).
+#[test]
+fn the_session_log_keeps_the_mark_with_the_reason_when_the_read_is_cancelled() {
+    let dir = dir("log-cancel");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    raster(&s).cancel_overview();
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    let named = logged_dem(&s);
+    assert_eq!(named.len(), 1, "{named:?}");
+    let mark = named[0].incomplete.as_deref().unwrap_or_default();
+    assert!(mark.starts_with("read after the project showed: not listed (") && mark.contains("cancelled"), "{mark}");
+    assert!(named[0].sha256.is_none() && named[0].size.is_none(), "{named:?}");
+}
+
+/// A read stopped by the next open keeps the mark, saying so; the next project's own file lists (#4729).
+#[test]
+fn the_session_log_keeps_the_mark_when_another_project_opens_first() {
+    let dir = dir("log-replaced");
+    let (path, _) = saved_project(&dir);
+    let other_dir = self::dir("log-replacing");
+    let (other_path, _) = saved_project(&other_dir);
+    let mut s = window();
+    let first = open_held(&mut s, &path);
+    s.run("project.open", &json!({"path": other_path})).unwrap();
+    let _ = first.send(());
+    frames_until_landed(&mut s);
+    let opens: Vec<_> = s.log.entries().filter(|e| e.command == "project.open").collect();
+    assert_eq!(opens.len(), 2);
+    let mark = |e: &crate::project_log::LogEntry| e.inputs.iter().filter_map(|i| i.incomplete.clone()).collect::<Vec<_>>();
+    assert_eq!(mark(opens[0]), ["read after the project showed: not listed (another project was opened first)"]);
+    assert!(mark(opens[1]).is_empty(), "{:?}", opens[1].inputs);
+    assert!(opens[1].inputs.iter().any(|i| i.path.ends_with("dem.tif") && i.size.is_some()), "{:?}", opens[1].inputs);
+}
+
+/// A log cleared before the raster lands has nothing to amend: it stays empty of the open (#4729).
+#[test]
+fn a_raster_landing_after_the_log_is_cleared_adds_nothing() {
+    let dir = dir("log-cleared");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    s.run("project.clearLog", &json!({})).unwrap();
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    s.notice_landed_rasters();
+    assert!(s.log.entries().all(|e| e.command == "project.clearLog" && e.inputs.is_empty()), "{:?}", s.log.entries().collect::<Vec<_>>());
+}
+
+/// With logging off at the open, no file is collected for the log, and none is queued (#4729).
+#[test]
+fn a_raster_read_after_an_open_with_logging_off_collects_nothing() {
+    let dir = dir("log-off");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    s.run("project.logCommands", &json!({"on": false})).unwrap();
+    let release = open_held(&mut s, &path);
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    s.run("project.logCommands", &json!({"on": true})).unwrap();
+    assert!(s.log.entries().all(|e| e.command != "project.open"));
+    assert!(s.landed_open_inputs.is_empty());
+}
+
+/// A file that reads at once may land inside the open command, before its entry is written (#4729).
+#[test]
+fn a_raster_landing_inside_the_open_is_listed_in_its_entry() {
+    let dir = dir("log-inside");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    s.run("project.open", &json!({"path": path})).unwrap();
+    frames_until_landed(&mut s);
+    let named = logged_dem(&s);
+    assert!(named.len() == 1 && named[0].incomplete.is_none(), "{named:?}");
+}
+
+/// A script's open reads its rasters as it opens (`in_steps`), so it never takes the deferred path
+/// and its entry lists them with no mark. A guard that this stays so, not a test of #4729: it
+/// passes without the change.
+#[test]
+fn a_script_that_opens_a_project_has_its_raster_listed_in_its_entry() {
+    let dir = dir("log-script");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    s.run("script.run", &json!({"script": format!("project.open {}", json!({"path": path}))})).unwrap();
+    frames_until_landed(&mut s);
+    s.notice_landed_rasters();
+    let entry = s.log.entries().find(|e| e.command == "script.run").unwrap();
+    let named: Vec<_> = entry.inputs.iter().filter(|i| i.path.ends_with("dem.tif")).collect();
+    assert!(named.iter().all(|i| i.incomplete.is_none()), "{named:?}");
 }
 
 /// An agent's calls (the Assistant's, an MCP client's) come one by one, with no frame between
@@ -715,4 +824,519 @@ fn a_raster_landing_after_its_project_shows_is_no_edit() {
     assert!(raster(&s).data.is_some(), "{:?}", raster(&s).error);
     assert!(!s.can_undo(), "the raster's landing was an edit to undo");
     assert!(!s.dirty(), "the raster's landing changed the project");
+}
+
+/// Amending an open's entry (#4729): the entry by its sequence number, the mark replaced once the
+/// file's reads have all landed, kept with why when one failed, the limit still holding, and a mark
+/// the limit cut counted out of `inputs_omitted` when its file lands.
+#[test]
+fn an_open_entry_is_amended_by_its_sequence_and_stays_within_the_limit() {
+    use crate::project_log::{LOG_LIST_ITEMS, Landing, LogEntry, OPEN_READ_MARK, SessionLog};
+    use rustgis_data::provenance::Fingerprint;
+    let print = |path: &str, mark: Option<&str>| Fingerprint {
+        path: path.into(),
+        size: mark.is_none().then_some(1),
+        modified_ns: None,
+        sha256: None,
+        hash_unavailable: None,
+        incomplete: mark.map(str::to_string),
+    };
+    let landing = |finished: bool, failed: bool, why: Option<&str>| Landing {
+        prints: vec![print("/d/dem.tif", None), print("/d/dem.tif.aux.xml", None), print("/d/dem.tfw", None)],
+        why: why.map(str::to_string),
+        finished,
+        failed,
+    };
+    let mut inputs: Vec<Fingerprint> = (0..LOG_LIST_ITEMS - 1).map(|i| print(&format!("/d/f{i:03}.tif"), None)).collect();
+    inputs.push(print("/d/dem.tif", Some(OPEN_READ_MARK)));
+    let open = |ok: bool, inputs: Vec<Fingerprint>| LogEntry { command: "project.open".into(), ok, inputs, ..Default::default() };
+    let mut log = SessionLog::default();
+    log.push(open(true, Vec::new()));
+    log.push(open(true, inputs.clone()));
+    log.push(open(true, Vec::new()));
+    let seq = log.entries().nth(1).unwrap().seq;
+    assert_eq!(log.entries().map(|e| e.inputs.len()).collect::<Vec<_>>(), [0, LOG_LIST_ITEMS, 0]);
+    // An entry that isn't there, and one that failed, take nothing.
+    assert!(!log.amend_open_inputs(99, "/d/dem.tif", landing(true, false, None)));
+    // A read of the file lands while another is still to: its files are listed, its mark stays.
+    assert!(log.amend_open_inputs(seq, "/d/dem.tif", landing(false, false, None)));
+    let entry = log.entries().nth(1).unwrap();
+    assert_eq!(entry.inputs.iter().filter(|i| i.incomplete.is_some()).count(), 1, "the mark stays while a read is to land");
+    assert_eq!(entry.inputs.len(), LOG_LIST_ITEMS);
+    // The last lands: the mark goes, its place not refilled with what was cut. The 3 listed again
+    // (one observation however many reads) add nothing: 99 others and 3 listed are 102, 99 kept.
+    assert!(log.amend_open_inputs(seq, "/d/dem.tif", landing(true, false, None)));
+    let entries: Vec<_> = log.entries().collect();
+    assert!(entries[0].inputs.is_empty() && entries[2].inputs.is_empty());
+    assert!(entries[1].inputs.iter().all(|i| i.incomplete.is_none()));
+    assert_eq!((entries[1].inputs.len(), entries[1].inputs_omitted), (LOG_LIST_ITEMS - 1, 3));
+    // A read that failed says why on the mark, which stays when the last read lands.
+    let mut log = SessionLog::default();
+    log.push(open(true, vec![print("/d/dem.tif", Some(OPEN_READ_MARK))]));
+    let seq = log.entries().next().unwrap().seq;
+    let failed = Landing { prints: Vec::new(), why: Some("you cancelled".into()), finished: false, failed: true };
+    assert!(log.amend_open_inputs(seq, "/d/dem.tif", failed));
+    assert!(log.amend_open_inputs(
+        seq,
+        "/d/dem.tif",
+        Landing { prints: vec![print("/d/dem.tif", None)], why: None, finished: true, failed: true }
+    ));
+    let kept = log.entries().next().unwrap();
+    let marks: Vec<_> = kept.inputs.iter().filter_map(|i| i.incomplete.as_deref()).collect();
+    assert_eq!(marks, ["read after the project showed: not listed (you cancelled)"]);
+    assert!(kept.inputs.iter().any(|i| i.size == Some(1)));
+    // A mark the limit cut was counted in `inputs_omitted`: its file landing takes it out of that
+    // count, and what it lists past the limit is counted in turn.
+    let mut cut = open(true, (0..LOG_LIST_ITEMS).map(|i| print(&format!("/d/f{i:03}.tif"), None)).collect());
+    cut.inputs_omitted = 1;
+    let mut log = SessionLog::default();
+    log.push(cut);
+    let seq = log.entries().next().unwrap().seq;
+    assert!(log.amend_open_inputs(
+        seq,
+        "/d/dem.tif",
+        Landing { prints: vec![print("/d/dem.tif", None)], why: None, finished: true, failed: false }
+    ));
+    assert_eq!(log.entries().next().unwrap().inputs_omitted, 1, "one file, one fingerprint: the mark's place");
+    // A cleared log has nothing to amend.
+    log.clear();
+    assert!(!log.amend_open_inputs(seq, "/d/dem.tif", landing(true, false, None)));
+}
+
+/// A project of `n` raster layers, each read from its own file with a PAM sidecar beside it (two
+/// files each for the session log), saved in `dir`.
+fn saved_project_of_many(dir: &Dir, n: usize) -> std::path::PathBuf {
+    let mut s = Session::new(Project::default());
+    for i in 0..n {
+        let tif = dir.0.join(format!("r{i:02}.tif"));
+        std::fs::write(&tif, geotiff::write(&dem(), 0).unwrap()).unwrap();
+        std::fs::write(dir.0.join(format!("r{i:02}.tif.aux.xml")), "<PAMDataset></PAMDataset>").unwrap();
+        s.run("layer.addData", &json!({"path": tif})).unwrap();
+    }
+    let path = dir.0.join("project.rgis");
+    s.run("project.save", &json!({"path": path})).unwrap();
+    path
+}
+
+/// Draws frames until none of the project's rasters is being read.
+fn frames_until_all_landed(s: &mut Session) {
+    let deadline = web_time::Instant::now() + std::time::Duration::from_secs(60);
+    let reading = |s: &Session| s.map().layers.iter().filter_map(|l| l.raster.as_ref()).any(|r| r.is_reading());
+    while reading(s) {
+        assert!(web_time::Instant::now() < deadline, "the rasters never landed");
+        s.notice_landed_rasters();
+        std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: a frame of the window, 10 ms on
+    }
+    s.notice_landed_rasters();
+}
+
+fn omission_notices(s: &Session) -> Vec<String> {
+    s.notices.iter().filter(|n| n.text.starts_with("Session log omitted ")).map(|n| n.text.to_string()).collect()
+}
+
+/// Opens the many-raster project held, so that its entry (61 inputs: the project and a mark each)
+/// is within the limit, and gives how many fingerprints a waiting open omits (all its files listed:
+/// the project, and each raster with its sidecar) with the window session, its open held.
+fn held_many(dir: &Dir) -> (Session, Sender<()>, u64) {
+    let path = saved_project_of_many(dir, 60);
+    let mut waiting = Session::new(Project::default());
+    waiting.run("project.open", &json!({"path": path})).unwrap();
+    let omitted = waiting.log.entries().filter(|e| e.command == "project.open").last().unwrap().inputs_omitted;
+    assert!(omitted > 0, "the premise: the project's files are more than the log keeps");
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    assert!(
+        open.inputs_omitted == 0 && open.inputs.len() < crate::project_log::LOG_LIST_ITEMS,
+        "the premise: the held open is within the limit"
+    );
+    assert!(omission_notices(&s).is_empty());
+    (s, release, omitted)
+}
+
+/// Rasters landing in the newest entry take its inputs past the limit: said once, with the total
+/// of what was left out, however many landings add to it (#4729).
+#[test]
+fn rasters_landing_past_the_limit_in_the_newest_entry_say_so_once() {
+    let dir = dir("log-limit-newest");
+    let (mut s, release, omitted) = held_many(&dir);
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    assert_eq!(open.inputs_omitted, omitted);
+    let expected = format!("Session log omitted {omitted} input fingerprints from this entry (limit 100)");
+    assert_eq!(omission_notices(&s), [expected.as_str()]);
+    assert!(
+        s.notices.iter().any(|n| n.text == expected && n.translated(|k, _| format!("<{k}>")).is_some()),
+        "omission notice should be localized"
+    );
+    let report = s.problem_report(&crate::problem_report::About::default());
+    assert!(report.contains(&expected), "problem report should reflect updated omission count:\n{report}");
+}
+
+/// The same once another command's entry is newest: the open's notice is updated, not another
+/// said for each landing (#4729).
+#[test]
+fn rasters_landing_past_the_limit_after_another_command_say_so_once() {
+    let dir = dir("log-limit-later");
+    let (mut s, release, omitted) = held_many(&dir);
+    // Always logged, and changes nothing the held reads could stop on.
+    s.run("project.logCommands", &json!({"on": true})).unwrap();
+    assert_eq!(s.log.entries().last().unwrap().command, "project.logCommands");
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    assert_eq!(open.inputs_omitted, omitted);
+    let expected = format!("Session log omitted {omitted} input fingerprints from an earlier entry (limit 100)");
+    assert_eq!(omission_notices(&s), [expected.as_str()]);
+    assert!(
+        s.notices.iter().any(|n| n.text == expected && n.translated(|k, _| format!("<{k}>")).is_some()),
+        "omission notice should be localized"
+    );
+    let report = s.problem_report(&crate::problem_report::About::default());
+    assert!(report.contains(&expected), "problem report should reflect updated omission count:\n{report}");
+}
+
+/// A landing that stays within the limit says nothing of omissions (#4729).
+#[test]
+fn a_raster_landing_within_the_limit_says_nothing_of_omissions() {
+    let dir = dir("log-limit-under");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    assert!(omission_notices(&s).is_empty(), "{:?}", omission_notices(&s));
+    assert_eq!(s.log.entries().filter(|e| e.command == "project.open").last().unwrap().inputs_omitted, 0);
+}
+
+/// A project of two layers that read the one file `dem.tif`, saved in `dir`.
+fn saved_project_of_one_file_twice(dir: &Dir) -> std::path::PathBuf {
+    let tif = dir.0.join("dem.tif");
+    std::fs::write(&tif, geotiff::write(&dem(), 0).unwrap()).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": tif})).unwrap();
+    s.run("layer.addData", &json!({"path": tif})).unwrap();
+    assert_eq!(s.map().layers.iter().filter(|l| l.raster.is_some()).count(), 2);
+    let path = dir.0.join("project.rgis");
+    s.run("project.save", &json!({"path": path})).unwrap();
+    path
+}
+
+/// A landing made up as the `nth` raster layer's read of `dem.tif` would give it: `size` bytes.
+fn synthetic_landing(s: &Session, nth: usize, size: u64) -> crate::project_log::LandedOpenInput {
+    let rl = s.map().layers.iter().filter_map(|l| l.raster.as_ref()).nth(nth).unwrap();
+    let path = rl.path.clone().unwrap();
+    let read_id = rl.read_inputs_id().unwrap();
+    let absolute = std::path::absolute(&path).unwrap().display().to_string();
+    let print = rustgis_data::provenance::Fingerprint {
+        path: absolute,
+        size: Some(size),
+        modified_ns: None,
+        sha256: None,
+        hash_unavailable: Some("streamed or random-access read; metadata only".into()),
+        incomplete: None,
+    };
+    crate::project_log::LandedOpenInput::new(s.opened, read_id, path, Ok(vec![print]))
+}
+
+/// Turning Log Commands off keeps what the log holds as it is: a raster landing after that leaves
+/// the open's entry with its mark, and nothing waits to be added later (#4729).
+#[test]
+fn a_raster_landing_after_logging_is_turned_off_leaves_the_entry_as_it_was() {
+    let dir = dir("log-turned-off");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    s.run("project.logCommands", &json!({"on": false})).unwrap();
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    s.notice_landed_rasters();
+    let named = logged_dem(&s);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].incomplete.as_deref(), Some("read after the project showed: not listed"), "{named:?}");
+    assert!(named[0].size.is_none() && named[0].sha256.is_none(), "{named:?}");
+    assert!(s.landed_open_inputs.is_empty());
+}
+
+/// More deferred files than the entry keeps: the marks the limit cut are still reads under way,
+/// and their landings count in `inputs_omitted` as the others' do (CodeRabbit on #4836).
+#[test]
+fn rasters_whose_marks_the_limit_cut_still_count_when_they_land() {
+    let dir = dir("log-limit-cut-marks");
+    let path = saved_project_of_many(&dir, 101);
+    let mut waiting = Session::new(Project::default());
+    waiting.run("project.open", &json!({"path": path})).unwrap();
+    let omitted = waiting.log.entries().filter(|e| e.command == "project.open").last().unwrap().inputs_omitted;
+    // The project, and each file with its sidecar: 203 fingerprints, 100 kept.
+    assert_eq!(omitted, 103);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let held = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    assert!(held.inputs_omitted > 0 && held.inputs.iter().all(|i| i.incomplete.is_some()), "the premise: marks were cut");
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    assert_eq!(open.inputs_omitted, omitted);
+    assert!(open.inputs.iter().all(|i| i.incomplete.is_none()), "{:?}", open.inputs.iter().filter(|i| i.incomplete.is_some()).count());
+    assert_eq!(omission_notices(&s), [format!("Session log omitted {omitted} input fingerprints from this entry (limit 100)")]);
+}
+
+/// Two layers reading one file: the file's mark goes only when both reads have landed, and what
+/// each saw is listed, the file having changed between them (CodeRabbit on #4836).
+#[test]
+fn two_layers_reading_one_file_list_what_each_read_saw() {
+    let dir = dir("log-same-file-twice");
+    let path = saved_project_of_one_file_twice(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let first = synthetic_landing(&s, 0, 111);
+    s.landed_open_inputs.push(first);
+    s.apply_landed_open_inputs(false);
+    let after_first = logged_dem(&s);
+    assert!(after_first.iter().any(|i| i.size == Some(111)), "{after_first:?}");
+    assert!(after_first.iter().any(|i| i.incomplete.is_some()), "the second read is still to land: {after_first:?}");
+    let second = synthetic_landing(&s, 1, 222);
+    s.landed_open_inputs.push(second);
+    s.apply_landed_open_inputs(false);
+    let both = logged_dem(&s);
+    assert!(both.iter().all(|i| i.incomplete.is_none()), "{both:?}");
+    assert_eq!(both.iter().filter_map(|i| i.size).collect::<Vec<_>>(), [111, 222], "{both:?}");
+    // The reads still held land as well: nothing more to say, nothing said twice.
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    assert_eq!(logged_dem(&s), both);
+}
+
+/// One read of the file fails and the other lands: the file is listed, and its mark stays, with why.
+#[test]
+fn two_layers_reading_one_file_one_failing_keep_the_mark_and_list_the_file() {
+    let dir = dir("log-same-file-failing");
+    let path = saved_project_of_one_file_twice(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let first = synthetic_landing(&s, 0, 111);
+    let second_id = s.map().layers.iter().filter_map(|l| l.raster.as_ref()).nth(1).unwrap().read_inputs_id().unwrap();
+    let failed = crate::project_log::LandedOpenInput::new(s.opened, second_id, first.path().to_string(), Err("it went wrong".into()));
+    s.landed_open_inputs.push(failed);
+    s.landed_open_inputs.push(first);
+    s.apply_landed_open_inputs(false);
+    let named = logged_dem(&s);
+    let marks: Vec<_> = named.iter().filter_map(|i| i.incomplete.as_deref()).collect();
+    assert_eq!(marks, ["read after the project showed: not listed (it went wrong)"], "{named:?}");
+    assert!(named.iter().any(|i| i.size == Some(111)), "{named:?}");
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+}
+
+/// An open whose command fails later is rolled back, the project and its number with it: what it
+/// left to land must not be found by the next open, which has the same number and file (#4729).
+#[test]
+fn an_open_rolled_back_leaves_no_reads_for_the_next_open_of_the_same_number() {
+    let dir = dir("log-rolled-back");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let before = s.opened;
+    // Captured as a command that is logged is, so the open's reads are noted.
+    let capture = rustgis_data::provenance::Capture::start();
+    let failed = s.guarded("test", true, |s| {
+        s.run("project.open", &json!({"path": path})).unwrap();
+        Err("a later step failed".to_string())
+    });
+    drop(capture);
+    assert!(failed.is_err());
+    assert_eq!(s.opened, before, "the project's number rolled back with it");
+    assert!(s.open_reads.is_empty() && s.landed_open_inputs.is_empty(), "nothing is left to land for a project that was rolled back");
+    let release = open_held(&mut s, &path);
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    let named = logged_dem(&s);
+    assert!(named.len() == 1 && named[0].incomplete.is_none() && named[0].size.is_some(), "{named:?}");
+}
+
+/// Rolling back a command that replaced project A with project B leaves A's pending open reads
+/// intact and adds no false stop reason to A's entry; when A's read lands, A's entry lists it.
+/// When the replacement commits instead, A's entry gets the replaced reason (#4729).
+#[test]
+fn rolling_back_a_project_replacement_keeps_the_restored_projects_open_reads() {
+    let dir_a = dir("log-rollback-a");
+    let (path_a, _) = saved_project(&dir_a);
+    let dir_b = dir("log-rollback-b");
+    let (path_b, _) = saved_project(&dir_b);
+    let mut s = window();
+    let release_a = open_held(&mut s, &path_a);
+    let failed = s.guarded("replace-and-fail", true, |s| {
+        s.run("project.open", &json!({"path": path_b})).unwrap();
+        Err("a later step failed".to_string())
+    });
+    assert!(failed.is_err());
+    // A's entry must still hold the plain mark, never "another project was opened first".
+    let before_land = s.log.entries().find(|e| e.command == "project.open").unwrap();
+    let marks: Vec<_> = before_land.inputs.iter().filter_map(|i| i.incomplete.as_deref()).collect();
+    assert_eq!(marks, [crate::project_log::OPEN_READ_MARK], "{:?}", before_land.inputs);
+    release_a.send(()).unwrap();
+    frames_until_landed(&mut s);
+    let after_land = s.log.entries().find(|e| e.command == "project.open").unwrap();
+    let dem: Vec<_> = after_land.inputs.iter().filter(|i| i.path.ends_with("dem.tif")).collect();
+    assert!(dem.len() == 1 && dem[0].incomplete.is_none() && dem[0].size.is_some(), "{dem:?}");
+
+    // Now replace A with B inside a guarded command that commits: A's held read gets the reason.
+    let release_a2 = open_held(&mut s, &path_a);
+    let committed = s.guarded("replace-and-commit", true, |s| s.run("project.open", &json!({"path": path_b})));
+    assert!(committed.is_ok());
+    let _ = release_a2.send(());
+    frames_until_landed(&mut s);
+    let opens: Vec<_> = s.log.entries().filter(|e| e.command == "project.open").collect();
+    // The nested `project.open` inside `guarded` writes no entry of its own; the last `project.open`
+    // entry is `release_a2`'s open of A, whose replacement committed.
+    let replaced_a = opens.last().unwrap();
+    let replaced_marks: Vec<_> = replaced_a.inputs.iter().filter_map(|i| i.incomplete.as_deref()).collect();
+    assert_eq!(replaced_marks, ["read after the project showed: not listed (another project was opened first)"]);
+}
+
+/// Reloading a raster while its open read is still in flight tells the open's log entry why that
+/// read never landed (#4729).
+#[test]
+fn reloading_a_raster_before_its_open_read_lands_records_why() {
+    let dir = dir("log-reloaded-first");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    s.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap().reload().unwrap();
+    let _ = release.send(());
+    frames_until_landed(&mut s);
+    let named = logged_dem(&s);
+    assert_eq!(named.len(), 1, "{named:?}");
+    let mark = named[0].incomplete.as_deref().unwrap_or_default();
+    assert!(mark.starts_with("read after the project showed: not listed (") && mark.contains("reloaded"), "{mark}");
+}
+
+/// A landing that reports success with no recorded files keeps its mark and says why (#4729).
+#[test]
+fn a_landing_with_no_recorded_files_keeps_its_mark_with_why() {
+    let dir = dir("log-empty-prints");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let rl = s.map().layers.iter().find_map(|l| l.raster.as_ref()).unwrap();
+    let empty = crate::project_log::LandedOpenInput::new(s.opened, rl.read_inputs_id().unwrap(), rl.path.clone().unwrap(), Ok(Vec::new()));
+    s.landed_open_inputs.push(empty);
+    s.apply_landed_open_inputs(false);
+    let named = logged_dem(&s);
+    assert_eq!(named.len(), 1, "{named:?}");
+    let mark = named[0].incomplete.as_deref().unwrap_or_default();
+    assert!(mark.starts_with("read after the project showed: not listed (") && mark.contains("no input file"), "{mark}");
+    let _ = release.send(());
+    frames_until_landed(&mut s);
+}
+
+/// Duplicating a map while two layers read the same file shares each read's id across the copies:
+/// both copies of read 1 landing consume only read 1's slot, so the mark stays until read 2 settles
+/// and read 2's failure is not discarded (#4729).
+#[test]
+fn a_duplicated_map_does_not_clear_the_mark_before_the_second_read_lands() {
+    let dir = dir("log-dup-map");
+    let path = saved_project_of_one_file_twice(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let first_copy = synthetic_landing(&s, 0, 111);
+    let first_orig = synthetic_landing(&s, 0, 111);
+    let second_id = s.map().layers.iter().filter_map(|l| l.raster.as_ref()).nth(1).unwrap().read_inputs_id().unwrap();
+    let second_path = first_copy.path().to_string();
+    // Both copies of read 1 land before read 2 settles.
+    s.landed_open_inputs.push(first_copy);
+    s.landed_open_inputs.push(first_orig);
+    s.apply_landed_open_inputs(false);
+    let after_first = logged_dem(&s);
+    assert!(after_first.iter().any(|i| i.incomplete.is_some()), "read 2 is still pending: {after_first:?}");
+    // Now read 2 fails: its failure must still be recorded on the mark.
+    s.landed_open_inputs.push(crate::project_log::LandedOpenInput::new(s.opened, second_id, second_path, Err("second read failed".into())));
+    s.apply_landed_open_inputs(false);
+    let named = logged_dem(&s);
+    let marks: Vec<_> = named.iter().filter_map(|i| i.incomplete.as_deref()).collect();
+    assert_eq!(marks, ["read after the project showed: not listed (second read failed)"], "{named:?}");
+    let _ = release.send(());
+    frames_until_all_landed(&mut s);
+}
+
+/// A still-loading layer copied from project A and pasted into project B (which defers the same
+/// file) carries A's read id, so its generation-mismatch failure cannot corrupt B's entry (#4729).
+#[test]
+fn a_copied_layer_from_an_earlier_project_does_not_affect_the_next_opens_entry() {
+    let dir_a = dir("log-clip-a");
+    let (path_a, _) = saved_project(&dir_a);
+    let mut s = window();
+    let release_a = open_held(&mut s, &path_a);
+    let copied = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap().clone();
+    // Re-open the same project (same deferred file path, new open generation and new read id).
+    let release_b = open_held(&mut s, &path_a);
+    s.map_mut().layers.push(copied);
+    // Let the pasted layer from A fail on generation mismatch while B's read is still held.
+    s.notice_landed_rasters();
+    let held_b = logged_dem(&s);
+    assert_eq!(
+        held_b.iter().filter_map(|i| i.incomplete.as_deref()).collect::<Vec<_>>(),
+        [crate::project_log::OPEN_READ_MARK],
+        "pasted layer from A must not mark B's entry failed: {held_b:?}"
+    );
+    let _ = release_a.send(());
+    release_b.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    let landed_b = logged_dem(&s);
+    assert!(landed_b.len() == 1 && landed_b[0].incomplete.is_none() && landed_b[0].size.is_some(), "{landed_b:?}");
+}
+
+/// Two layers reading one file when the 100-item input list is already full count the omitted
+/// fingerprint once, matching a waiting open (#4729).
+#[test]
+fn two_layers_reading_an_omitted_file_count_it_once() {
+    let dir = dir("log-limit-dup-file");
+    let mut builder = Session::new(Project::default());
+    for i in 0..100 {
+        let tif = dir.0.join(format!("r{i:03}.tif"));
+        std::fs::write(&tif, geotiff::write(&dem(), 0).unwrap()).unwrap();
+        builder.run("layer.addData", &json!({"path": tif})).unwrap();
+    }
+    let shared = dir.0.join("z_shared.tif");
+    std::fs::write(&shared, geotiff::write(&dem(), 0).unwrap()).unwrap();
+    builder.run("layer.addData", &json!({"path": shared})).unwrap();
+    builder.run("layer.addData", &json!({"path": shared})).unwrap();
+    let path = dir.0.join("project.rgis");
+    builder.run("project.save", &json!({"path": path})).unwrap();
+
+    let mut waiting = Session::new(Project::default());
+    waiting.run("project.open", &json!({"path": path})).unwrap();
+    let omitted = waiting.log.entries().filter(|e| e.command == "project.open").last().unwrap().inputs_omitted;
+
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    assert_eq!(open.inputs_omitted, omitted);
+    assert!(open.inputs.iter().all(|i| i.incomplete.is_none()));
+}
+
+/// A login-wrapped raster is downloaded rather than read as a plain local file, so opening a
+/// project with one must not leave it stuck with the deferred-open mark (#4729).
+#[test]
+fn a_login_wrapped_raster_does_not_get_the_deferred_open_mark() {
+    let bound =
+        rustgis_data::login_address::bind("0123456789abcdef", "https://example.invalid", "https://example.invalid/dem.tif").unwrap();
+    let mut rl = rustgis_map::raster::RasterLayer::from_path(dem(), bound.clone());
+    rl.data = None;
+    let mut project = Project::default();
+    project.maps[0].add_raster("Remote DEM", rl);
+    // Replace the saved plain URL with the bound login wrapper so openText exercises the wrapper path.
+    let mut raw: serde_json::Value = serde_json::to_value(&project).unwrap();
+    raw["maps"][0]["layers"][0]["raster"]["path"] = serde_json::Value::String(bound);
+    let mut s = window();
+    let res = s.run("project.openText", &json!({"text": serde_json::to_string(&raw).unwrap()}));
+    assert!(res.is_ok(), "{res:?}");
+    let open = s.log.entries().filter(|e| e.command == "project.openText").last().unwrap();
+    assert!(
+        open.inputs.iter().all(|i| i.incomplete.as_deref() != Some(crate::project_log::OPEN_READ_MARK)),
+        "login-wrapped raster should not carry the local deferred-open mark: {:?}",
+        open.inputs
+    );
 }

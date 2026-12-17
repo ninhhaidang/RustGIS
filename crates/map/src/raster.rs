@@ -136,6 +136,15 @@ pub struct RasterLayer {
     /// another read starts.
     #[serde(skip)]
     background: bool,
+    /// The files its read off the window is reading, as the session log lists them: filled by the
+    /// reader's thread, and only when the read began while the command that began it was
+    /// captured ([`rustgis_data::provenance::active`]).
+    #[serde(skip)]
+    read_inputs: Option<ReadInputs>,
+    /// What that read observed once it landed (with its unique read id), or why it didn't, until
+    /// the engine takes it ([`RasterLayer::take_landed_inputs`]).
+    #[serde(skip)]
+    landed_inputs: Option<(u64, Result<Vec<rustgis_data::provenance::Fingerprint>, String>)>,
     /// When reading its overview in place failed, for the read to be made again once its wait is
     /// over (see [`RasterLayer::read_failure`]).
     #[serde(skip)]
@@ -356,6 +365,26 @@ type OpenedRaster = (Arc<Raster>, bool);
 type OverviewSlot = Mutex<Option<Result<OpenedRaster, String>>>;
 type RasterRead = Arc<OverviewSlot>;
 
+/// Next unique id for a captured background read ([`ReadInputs::id`]).
+#[cfg(not(target_arch = "wasm32"))]
+static NEXT_READ_INPUTS_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The files a read off the window observed, with a unique id for that read so copies of the layer
+/// (a duplicated map, a clipboard copy pasted into another project) are told apart and each read is
+/// counted once ([`RasterLayer::take_landed_inputs`]).
+#[derive(Clone)]
+struct ReadInputs {
+    id: u64,
+    files: Arc<Mutex<Vec<rustgis_data::provenance::Fingerprint>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReadInputs {
+    fn new() -> Self {
+        Self { id: NEXT_READ_INPUTS_ID.fetch_add(1, Ordering::Relaxed), files: Arc::new(Mutex::new(Vec::new())) }
+    }
+}
+
 #[derive(Clone)]
 enum OverviewDisplay {
     Opening(Arc<Raster>),
@@ -414,6 +443,30 @@ impl RasterLayer {
     /// this computer ([`RasterLayer::tiled`]).
     pub fn reads_in_place(&self) -> bool {
         self.in_place || self.tiled
+    }
+
+    /// The files its read off the window observed (with its unique read id), or why it didn't land,
+    /// once, for the session log of the command that began it; `None` while it is under way, for a
+    /// read begun without capture, and after it was taken.
+    pub fn take_landed_inputs(&mut self) -> Option<(u64, Result<Vec<rustgis_data::provenance::Fingerprint>, String>)> {
+        self.landed_inputs.take()
+    }
+
+    /// Whether a read under way hands the files it reads to the session log when it lands
+    /// ([`RasterLayer::take_landed_inputs`]).
+    pub fn records_read_inputs(&self) -> bool {
+        self.read_inputs.is_some()
+    }
+
+    /// The unique id of the captured read currently under way, if any.
+    pub fn read_inputs_id(&self) -> Option<u64> {
+        self.read_inputs.as_ref().map(|r| r.id)
+    }
+
+    /// Lets go of what a read still under way would hand to the session log (its project is being
+    /// replaced), returning its unique read id if there was one.
+    pub fn abandon_read_inputs(&mut self) -> Option<u64> {
+        self.read_inputs.take().map(|r| r.id)
     }
 
     /// Whether its pixels come from a read that lands later, off the window: one in place
@@ -572,6 +625,8 @@ impl RasterLayer {
         self.pixels_said = false;
         self.error_said = false;
         self.background = false;
+        self.read_inputs = None;
+        self.landed_inputs = None;
         self.failed_at = None;
         self.failures = 0;
         self.lost_said = false;
@@ -660,6 +715,8 @@ impl RasterLayer {
             pixels_said: false,
             error_said: false,
             background: false,
+            read_inputs: None,
+            landed_inputs: None,
             failed_at: None,
             failures: 0,
             lost_said: false,
@@ -730,6 +787,8 @@ impl RasterLayer {
             pixels_said: false,
             error_said: false,
             background: false,
+            read_inputs: None,
+            landed_inputs: None,
             failed_at: None,
             failures: 0,
             lost_said: false,
@@ -800,6 +859,8 @@ impl RasterLayer {
             pixels_said: false,
             error_said: false,
             background: false,
+            read_inputs: None,
+            landed_inputs: None,
             failed_at: None,
             failures: 0,
             lost_said: false,
@@ -877,6 +938,8 @@ impl RasterLayer {
             pixels_said: false,
             error_said: false,
             background: false,
+            read_inputs: None,
+            landed_inputs: None,
             failed_at: None,
             failures: 0,
             lost_said: false,
@@ -938,7 +1001,11 @@ impl RasterLayer {
     /// connection its address needs), for [`RasterLayer::error_unsaid`] to say.
     pub fn fail(&mut self, why: impl Into<String>) {
         self.keep_preview_tiles();
-        self.error = Some(why.into());
+        let why = why.into();
+        if let Some(inputs) = self.read_inputs.take() {
+            self.landed_inputs.get_or_insert((inputs.id, Err(why.clone())));
+        }
+        self.error = Some(why);
         self.error_said = false;
         self.failed_at = None;
     }
@@ -1076,6 +1143,11 @@ impl RasterLayer {
         self.failed_at = None;
         self.failures = 0;
         self.background = false;
+        // A reload that discards an in-flight captured read reports why to the open's log entry,
+        // without clobbering an already-landed outcome waiting to be collected.
+        if let Some(inputs) = self.read_inputs.take() {
+            self.landed_inputs.get_or_insert((inputs.id, Err("reloaded before it landed".to_string())));
+        }
         // A large tiled GeoTIFF on this computer is read in place, as a web address's is (#2761):
         // asked each time it is read where the read is waited for (the probe reads the file's
         // header), as the file may have been written again since; a read that isn't waited for
@@ -1182,7 +1254,12 @@ impl RasterLayer {
             // Read with them, which says they are ignored; forgotten once the read lands
             // ([`RasterLayer::land`]), so one that fails keeps them, as a waited read does.
             let scaled = self.scaled;
-            self.start_overview(|done| read_whole_off_frame(path, subdataset, crs, placement, scaled, done), None);
+            // The files it reads are kept for the session log when the command that starts it is
+            // captured: the reader's thread isn't, so it keeps its own and the landing hands them on.
+            let inputs = rustgis_data::provenance::active().then(ReadInputs::new);
+            let sink = inputs.as_ref().map(|r| r.files.clone());
+            self.start_overview(|done| read_whole_off_frame(path, subdataset, crs, placement, scaled, sink, done), None);
+            self.read_inputs = inputs;
             return Ok(());
         }
         // A scan goes back where it was laid (a GeoTIFF opened `as` a scan is one again).
@@ -1426,6 +1503,16 @@ impl RasterLayer {
     /// Installs pixels read (or why they couldn't be): in the file's own look for a layer added
     /// before they arrived, else in its style, repaired for them.
     fn land(&mut self, result: Result<Arc<Raster>, String>) {
+        if let Some(inputs) = self.read_inputs.take() {
+            // Copied, not taken: a render copy of this layer lands the same read too.
+            self.landed_inputs = Some((
+                inputs.id,
+                match &result {
+                    Ok(_) => Ok(inputs.files.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+                    Err(e) => Err(e.clone()),
+                },
+            ));
+        }
         match result {
             Ok(raster) => {
                 self.pixels_said = false;
@@ -1543,6 +1630,8 @@ impl RasterLayer {
             pixels_said: _,
             error_said: _,
             background: _,
+            read_inputs: _,
+            landed_inputs: _,
             failed_at: _,
             failures: _,
             lost_said: _,
@@ -2299,6 +2388,7 @@ fn read_whole_off_frame(
     crs: Option<String>,
     placement: Option<[f64; 4]>,
     scaled: bool,
+    inputs: Option<Arc<Mutex<Vec<rustgis_data::provenance::Fingerprint>>>>,
     done: OverviewRead,
 ) {
     let (probe, still, guard) =
@@ -2313,7 +2403,7 @@ fn read_whole_off_frame(
         let mut reads = WholeReads::lock();
         reads.given += 1;
         let id = reads.given;
-        reads.queue.push_back(WholeRead { id, path, subdataset, crs, placement, scaled, probe, still, guard, done: Some(done) });
+        reads.queue.push_back(WholeRead { id, path, subdataset, crs, placement, scaled, inputs, probe, still, guard, done: Some(done) });
         let start = reads.readers < WHOLE_READERS;
         if start {
             reads.readers += 1;
@@ -2384,6 +2474,8 @@ struct WholeRead {
     /// Put in physical units as it is read ([`physical_units`]), inside its turn: the scaling
     /// spreads over the user's thread setting too, so it isn't left to run beside the next read.
     scaled: bool,
+    /// Where the files it reads are noted, for the session log, when its project's open was captured.
+    inputs: Option<Arc<Mutex<Vec<rustgis_data::provenance::Fingerprint>>>>,
     probe: Option<Arc<dyn rustgis_data::progress::Probe>>,
     still: Option<rustgis_data::source::remote::Still>,
     guard: Option<rustgis_data::open_guard::Guard>,
@@ -2425,8 +2517,14 @@ impl WholeRead {
             let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _turn = turn;
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;
-                let mut r = read_placed(&self.path, self.subdataset.as_deref(), self.crs.as_deref(), self.placement, true)
-                    .map_err(|e| e.to_string())?;
+                // Observed on this thread, which the command that began the read doesn't capture:
+                // kept whether the read succeeds or not, as what it opened is true either way.
+                let capture = self.inputs.is_some().then(rustgis_data::provenance::Capture::start);
+                let read = read_placed(&self.path, self.subdataset.as_deref(), self.crs.as_deref(), self.placement, true);
+                if let (Some(capture), Some(sink)) = (&capture, &self.inputs) {
+                    *sink.lock().unwrap_or_else(|e| e.into_inner()) = capture.inputs();
+                }
+                let mut r = read.map_err(|e| e.to_string())?;
                 // Scaled holding the turn; once is all it takes, so landing it doesn't scale it again.
                 physical_units(&mut r, self.scaled);
                 Ok((r, false))
@@ -5089,6 +5187,8 @@ impl RasterLayer {
             pixels_said: _,
             error_said: _,
             background: _,
+            read_inputs: _,
+            landed_inputs: _,
             failed_at: _,
             failures: _,
             lost_said: _,
@@ -5259,7 +5359,7 @@ mod tests {
                 ANSWERING.with(|a| a.set(false));
                 let _ = tx.send((result.is_ok(), seen));
             });
-            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, done);
+            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
         }
         // test-wait: the read on its reader's thread
         let answered = rx.recv_timeout(web_time::Duration::from_secs(30));
@@ -5283,7 +5383,7 @@ mod tests {
                 let _ = answered.send(());
                 panic!("an answer that panics");
             });
-            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, done);
+            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
         }
         for _ in 0..2 {
             // test-wait: each panicking answer given on its reader's thread
@@ -5293,7 +5393,7 @@ mod tests {
         let done: OverviewRead = Box::new(move |result| {
             let _ = tx.send(result.is_ok());
         });
-        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, done);
+        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
         // test-wait: the read queued after the panics, on a reader's thread
         let read = rx.recv_timeout(web_time::Duration::from_secs(30));
         let _ = std::fs::remove_file(&path);
@@ -5314,7 +5414,7 @@ mod tests {
             // test-wait: the test lets this reader go once the cancelled read is answered.
             let _ = released.recv_timeout(web_time::Duration::from_secs(30));
         });
-        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, done);
+        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
         // test-wait: the first read reaching its answer on a reader's thread
         is_busy.recv_timeout(web_time::Duration::from_secs(30)).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -5323,7 +5423,7 @@ mod tests {
             let done: OverviewRead = Box::new(move |result| {
                 let _ = tx.send(result.is_err());
             });
-            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, done);
+            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
         }
         // test-wait: the cancelled read answered by the other reader
         let answered = rx.recv_timeout(web_time::Duration::from_secs(10));
@@ -5373,7 +5473,7 @@ mod tests {
                 let _ = first.send(result.is_ok());
             });
             rustgis_data::source::remote::with_still(still, || {
-                read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, done);
+                read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
             });
         }
         // test-wait: the first read holding the turn, on a reader's thread
@@ -5383,7 +5483,7 @@ mod tests {
         let done: OverviewRead = Box::new(move |result| {
             let _ = second.send(result.is_ok());
         });
-        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, done);
+        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
         // test-wait: the next read, given the turn the replaced read gave up
         let read_next = next.recv_timeout(web_time::Duration::from_secs(10));
         let _ = release.send(());
@@ -5478,7 +5578,7 @@ mod tests {
         let done: OverviewRead = Box::new(move |result| {
             let _ = answer.send(result.map(|(r, _)| (r.pending_scales().iter().all(Option::is_none), r.bands[0].data[0])));
         });
-        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, true, done);
+        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, true, None, done);
         // test-wait: the read answering on a reader's thread
         let read = answered.recv_timeout(web_time::Duration::from_secs(30));
         let _ = std::fs::remove_file(&path);
@@ -5513,6 +5613,42 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rustgis-read-{name}-{}.tif", std::process::id()));
         std::fs::write(&path, rustgis_data::raster::geotiff::write(&r, 0).unwrap()).unwrap();
         path
+    }
+
+    /// A file read whole off the window, begun while its command is captured, hands what its
+    /// thread observed to the layer when it lands, for the session log (#4729); one begun without
+    /// a capture gives nothing, and a cancelled one gives why.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_read_whole_hands_the_files_it_read_to_its_landing() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let path = small_tif("inputs");
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 3.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("inputs", 3, 1, vec![vec![1.0, 2.0, 3.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let landed = |capture: bool, cancel: bool| {
+            let mut layer = RasterLayer::from_path(r.clone(), path.to_string_lossy());
+            let _capture = capture.then(rustgis_data::provenance::Capture::start);
+            layer.begin_reload().unwrap();
+            if cancel {
+                layer.cancel_overview();
+            }
+            let deadline = Instant::now() + web_time::Duration::from_secs(30);
+            while layer.is_reading() {
+                assert!(Instant::now() < deadline, "the read never landed");
+                layer.poll_preview_hold();
+                std::thread::sleep(web_time::Duration::from_millis(5)); // test-wait: a frame of the window
+            }
+            layer.take_landed_inputs()
+        };
+        let read = landed(true, false);
+        let full = std::path::absolute(&path).unwrap().display().to_string();
+        assert!(
+            read.as_ref().is_some_and(|(_, r)| r.as_ref().is_ok_and(|p| p.iter().any(|i| i.path == full && i.size.is_some()))),
+            "{read:?}"
+        );
+        assert_eq!(landed(false, false), None);
+        assert!(landed(true, true).is_some_and(|(_, r)| r.is_err()));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Many files read whole off the window (a project of hundreds of tiles) wait for their turn

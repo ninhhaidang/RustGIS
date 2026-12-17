@@ -297,6 +297,16 @@ impl History {
         state.generation = state.generation.wrapping_add(1);
     }
 
+    /// Replaces the message of the record kept as `id`, if it still is: used when an entry's
+    /// single omission notice updates its running total as later inputs land.
+    pub fn update_message(&self, id: u64, message: &Redacted) {
+        let mut state = lock(&self.0);
+        if let Some(record) = state.records.iter_mut().rev().find(|r| r.id == id) {
+            record.message = truncated(message.as_str(), MAX_MESSAGE_BYTES);
+            state.generation = state.generation.wrapping_add(1);
+        }
+    }
+
     /// Oldest first; both the count and every string in this independent snapshot are bounded.
     pub fn records(&self) -> Vec<Record> {
         lock(&self.0).records.iter().cloned().collect()
