@@ -5699,6 +5699,39 @@ impl RustGisApp {
         result
     }
 
+    /// A DuckDB file named by `key` in a recorded step, as the full path the layer keeps. A
+    /// connection string stays as given, so the secret check still sees it in the step; it is
+    /// told apart without `database_param`, which would remember a password it holds.
+    fn record_full_file_database(params: &mut Value, key: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rustgis_engine::data::source::duckdb::Database;
+            let Some(database) = params.get(key).and_then(Value::as_str).filter(|d| !d.trim().is_empty()) else { return };
+            if !matches!(Database::parse_secret(database).0, Database::File(_)) {
+                return;
+            }
+            let database_params = json!({"database": database});
+            if let Some(database) = rustgis_engine::cmd::layer::database_param(&database_params)
+                && let Some(o) = params.as_object_mut()
+            {
+                o.insert(key.into(), json!(database.label()));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (params, key);
+    }
+
+    /// Whether a recorded step names a DuckDB file in its `path` parameter.
+    fn path_is_duckdb(params: &Value) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return params.get("path").and_then(Value::as_str).is_some_and(rustgis_engine::data::source::duckdb::is_duckdb_name);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = params;
+            false
+        }
+    }
+
     /// Record Task: adds a command that changed the project or exported a table as a step. Not
     /// panes and dialogs (`ui.*`), tasks themselves, or what only moves the view. A colour, outline
     /// or transparency set again on the same layer (dragged in its picker) updates the step it just
@@ -5723,6 +5756,31 @@ impl RustGisApp {
             if let Some(o) = again.as_object_mut() {
                 o.remove("ran");
             }
+            finished = again;
+            (id, &finished)
+        } else if id == "layer.addSql" {
+            // The SQL pane's result is used up when its layer is added. A replay runs the query
+            // again from the SQL and database kept in the step.
+            let mut again = params.clone();
+            if let Some(o) = again.as_object_mut() {
+                o.remove("ran");
+            }
+            Self::record_full_file_database(&mut again, "database");
+            finished = again;
+            (id, &finished)
+        } else if id == "layer.addDatabase" {
+            // The layer keeps a file database as a full path; keep the same one in the step, so
+            // replaying from another working folder does not query another file. A connection
+            // string stays as given, so the secret check below still sees it in the step.
+            let mut again = params.clone();
+            Self::record_full_file_database(&mut again, "database");
+            finished = again;
+            (id, &finished)
+        } else if id == "layer.addData" && Self::path_is_duckdb(params) {
+            // A DuckDB file added as data goes through the same database-table reader and its
+            // layer keeps the full path. Other Add Data paths stay exactly as supplied.
+            let mut again = self.session.command_paths(id, params).into_owned();
+            Self::record_full_file_database(&mut again, "path");
             finished = again;
             (id, &finished)
         } else if matches!(id, "raster.reliefPreset" | "labels.placement") {
@@ -11714,6 +11772,111 @@ mod record_tests {
                 [(id, json!({"layer": "Cities"}))]
             );
         }
+    }
+
+    /// The SQL pane's result is kept only until it is added, so its task step reruns the query
+    /// from the SQL and database rather than referring to that transient result (#4567).
+    #[test]
+    fn sql_pane_add_is_recorded_without_its_result() {
+        let mut app = RustGisApp::with_sample();
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.addSql", &json!({"sql": "SELECT 1", "database": "places.duckdb", "name": "Places", "ran": 7}), None);
+        let database = std::path::absolute("places.duckdb").unwrap_or_else(|_| "places.duckdb".into()).display().to_string();
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.clone())).collect::<Vec<_>>(),
+            [("layer.addSql", json!({"sql": "SELECT 1", "database": database, "name": "Places"}))]
+        );
+
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.addSql", &json!({"sql": "SELECT 1", "database": "places.duckdb", "name": "Places"}), None);
+        let database = std::path::absolute("places.duckdb").unwrap_or_else(|_| "places.duckdb".into()).display().to_string();
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.clone())).collect::<Vec<_>>(),
+            [("layer.addSql", json!({"sql": "SELECT 1", "database": database, "name": "Places"}))]
+        );
+
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.addSql", &json!({"sql": "SELECT 2", "name": "Second", "ran": null}), None);
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.clone())).collect::<Vec<_>>(),
+            [("layer.addSql", json!({"sql": "SELECT 2", "name": "Second"}))]
+        );
+
+        app.ws.recording = Some(Vec::new());
+        app.record_step(
+            "layer.addSql",
+            &json!({"sql": "SELECT 3", "database": "postgres:host=x user=u password=y dbname=g", "name": "Third", "ran": 8}),
+            None,
+        );
+        assert!(app.ws.recording.as_deref().unwrap_or_default().is_empty());
+
+        app.ws.recording = Some(Vec::new());
+        app.record_step(
+            "layer.addSql",
+            &json!({"sql": "SELECT 4", "database": "postgres:host=x user=u dbname=g", "name": "Fourth", "ran": 9}),
+            None,
+        );
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.clone())).collect::<Vec<_>>(),
+            [("layer.addSql", json!({"sql": "SELECT 4", "database": "postgres:host=x user=u dbname=g", "name": "Fourth"}))]
+        );
+    }
+
+    /// Adding a DuckDB file records the same full path the layer keeps, so replay from another
+    /// working folder does not open another file.
+    #[test]
+    fn database_add_is_recorded_with_full_file_path() {
+        let mut app = RustGisApp::with_sample();
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.addDatabase", &json!({"database": "places.duckdb", "layer": "places"}), None);
+        let database = std::path::absolute("places.duckdb").unwrap_or_else(|_| "places.duckdb".into()).display().to_string();
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.clone())).collect::<Vec<_>>(),
+            [("layer.addDatabase", json!({"database": database, "layer": "places"}))]
+        );
+
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.addDatabase", &json!({"database": "postgres:host=x user=u password=y dbname=g", "layer": "places"}), None);
+        assert!(app.ws.recording.as_deref().unwrap_or_default().is_empty());
+    }
+
+    /// Add Data routes only DuckDB files through the database reader; those steps keep the same
+    /// full path as their layers, while other Add Data paths stay as supplied.
+    #[test]
+    fn add_data_duckdb_is_recorded_with_full_file_path() {
+        let mut app = RustGisApp::with_sample();
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.addData", &json!({"path": "places.duckdb"}), None);
+        let path = std::path::absolute("places.duckdb").unwrap_or_else(|_| "places.duckdb".into()).display().to_string();
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.clone())).collect::<Vec<_>>(),
+            [("layer.addData", json!({"path": path}))]
+        );
+
+        let project_folder = std::env::temp_dir().join("rustgis-recorded-add-data-project");
+        app.session.path = Some(project_folder.join("map.rgis"));
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.addData", &json!({"path": "project.ddb"}), None);
+        let path = project_folder.join("project.ddb").display().to_string();
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.clone())).collect::<Vec<_>>(),
+            [("layer.addData", json!({"path": path}))]
+        );
+
+        app.ws.recording = Some(Vec::new());
+        app.record_step("layer.addData", &json!({"path": "places.db"}), None);
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.clone())).collect::<Vec<_>>(),
+            [("layer.addData", json!({"path": "places.db"}))]
+        );
     }
 
     /// Saved relief presets this version passes over (past the limit of 50, not an object) are
