@@ -603,6 +603,12 @@ impl RasterLayer {
         self.opening.is_some()
     }
 
+    /// Which read its pixels are from: another each time they are read again, so it tells them apart
+    /// where their address, which can be used again, doesn't.
+    pub fn read_generation(&self) -> u64 {
+        self.read_generation
+    }
+
     /// Whether its style is a placeholder until its pixels land: how it draws, by classes or not,
     /// isn't known yet.
     pub fn awaits_style(&self) -> bool {

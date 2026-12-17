@@ -3353,6 +3353,10 @@ pub struct Map {
     /// Process-local identity, kept by undo snapshots but never stored in a project.
     #[serde(skip, default = "next_layer_instance")]
     instance_id: u64,
+    /// This copy draws what its layers hold: the map it was copied from reads for it
+    /// ([`Map::leave_reads`]).
+    #[serde(skip)]
+    reads_left: bool,
 }
 
 fn earth() -> String {
@@ -3455,6 +3459,7 @@ impl Map {
             body: _,
             next_layer_id: _,
             instance_id: _,
+            reads_left: _,
         } = self;
         layers.iter().any(Layer::needs_wkt)
     }
@@ -3504,6 +3509,7 @@ impl Map {
             body: earth(),
             next_layer_id: 1,
             instance_id: next_layer_instance(),
+            reads_left: false,
         }
     }
 
@@ -3525,6 +3531,14 @@ impl Map {
         for l in &mut self.layers {
             l.drawn = DrawnBy::default();
         }
+    }
+
+    /// Makes this copy leave its streamed layers' and rasters' reads to the map it was copied from,
+    /// which took in and started what the view needs before copying: syncing the copy does nothing.
+    /// The two share each read under way, so a copy that took one would lose it to the map, and one
+    /// it started nobody else would see. Unlike [`Map::detach_reads`], the render caches stay shared.
+    pub fn leave_reads(&mut self) {
+        self.reads_left = true;
     }
 
     /// Identifies this live map, whatever its name or place among the project's maps.
@@ -4583,6 +4597,9 @@ impl Map {
         block: bool,
         env: &rustgis_data::query::Env,
     ) -> bool {
+        if self.reads_left {
+            return false;
+        }
         let mut pending = false;
         let held = self.held_by_group(scale);
         // Hidden resident layers share the budget too; toggling visibility cannot multiply it.
@@ -5405,6 +5422,7 @@ impl Map {
             body: _,
             next_layer_id: _,
             instance_id: _,
+            reads_left: _,
         } = self;
         let mut out = Vec::new();
         for (group, g) in service_groups.iter().enumerate() {

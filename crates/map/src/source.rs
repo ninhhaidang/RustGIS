@@ -231,6 +231,10 @@ pub struct SourceLayer {
     pub byte_budget: usize,
     #[serde(skip)]
     estimated_row_bytes: usize,
+    /// The next read measures its rows again, within the budget: `estimated_row_bytes` was measured
+    /// on other rows (another definition query's), which may be far smaller.
+    #[serde(skip)]
+    remeasure: bool,
     /// Blocking render/export reads preserve the original row limit rather than the interaction budget.
     #[serde(skip)]
     pub(crate) full_read: bool,
@@ -1436,6 +1440,7 @@ impl SourceLayer {
             ready_cache: _,
             byte_budget: _,
             estimated_row_bytes: _,
+            remeasure: _,
             full_read: _,
             row_order: _,
             row_order_refused: _,
@@ -1683,9 +1688,18 @@ impl SourceLayer {
 
     /// A whole-source draw can succeed while the window still cannot number its rows.
     pub fn clear_whole_draw_error(&mut self) {
-        if !self.row_order_refused || self.error.as_deref() != Some(window::ROW_ORDER_REFUSAL) {
+        if !self.numbering_refused() {
             self.clear_error();
         }
+    }
+
+    /// Whether it has an error that [`SourceLayer::clear_whole_draw_error`] clears.
+    pub fn whole_draw_clears_error(&self) -> bool {
+        self.error.is_some() && !self.numbering_refused()
+    }
+
+    fn numbering_refused(&self) -> bool {
+        self.row_order_refused && self.error.as_deref() == Some(window::ROW_ORDER_REFUSAL)
     }
 
     /// Takes each persistent read failure once, so redraws do not repeat its notice. A successful
@@ -2914,6 +2928,7 @@ impl SourceLayer {
             ready_cache: _,
             byte_budget: _,
             estimated_row_bytes: _,
+            remeasure: _,
             full_read: _,
             saved_selection: _,
             grids: _,
@@ -3088,11 +3103,15 @@ impl SourceLayer {
         self.reset_window();
     }
 
-    /// Reads the view again, keeping the selection parked for the next read.
+    /// Reads the view again, keeping the selection parked for the next read. The size of a row
+    /// measured so far stays for [`SourceLayer::draw_limit`] until that read measures its own.
     pub(crate) fn reread(&mut self) {
         let selected = std::mem::take(&mut self.saved_selection);
+        let row_bytes = self.estimated_row_bytes;
         self.reset_window();
         self.saved_selection = selected;
+        self.estimated_row_bytes = row_bytes;
+        self.remeasure = true;
     }
 
     /// Applies the layer's definition query (`fields` are the layer's) as views are read; a
@@ -3140,6 +3159,7 @@ impl SourceLayer {
         self.pending = None;
         self.ready_cache = None;
         self.estimated_row_bytes = 0;
+        self.remeasure = false;
         self.saved_selection.clear();
     }
 
@@ -3223,7 +3243,7 @@ impl SourceLayer {
         let req = Request { extent: Some(extent), limit: self.view_limit(), own: own_box };
         let budget = self.budget();
         let projection = self.projection.clone().unwrap_or(crate::Projection::WebMercator);
-        let estimate = self.estimated_row_bytes;
+        let estimate = if self.remeasure { 0 } else { self.estimated_row_bytes };
         let full_read = self.full_read;
         let fields = self.window_fields;
         let query = self.query.clone();
@@ -3322,6 +3342,7 @@ impl SourceLayer {
                 Some(Ok((b, cache))) => {
                     self.pending = None;
                     self.estimated_row_bytes = cache.mean_bytes;
+                    self.remeasure = false;
                     let (extent, own) = (p.extent, p.own);
                     let (kept, filtered, narrowed, whole) = (b.features.len(), cache.filtered, cache.narrowed, cache.whole);
                     let w = Window { extent, complete: b.complete, whole, matched: b.matched, kept, filtered, narrowed, own };
@@ -3530,6 +3551,7 @@ impl SourceLayer {
             ready_cache: _,
             byte_budget: _,
             estimated_row_bytes: _,
+            remeasure: _,
             full_read: _,
             row_order: _,
             row_order_refused: _,
@@ -4133,8 +4155,10 @@ mod tests {
         }));
         assert!(matches!(source.poll(true), Polled::Failed(_)));
         assert_eq!(source.error_unsaid().as_deref(), Some("temporary source failure"));
+        assert!(source.whole_draw_clears_error());
         source.clear_whole_draw_error();
         assert_eq!(source.error_unsaid().as_deref(), Some(window::ROW_ORDER_REFUSAL));
+        assert!(!source.whole_draw_clears_error(), "the refusal stays, however often it is drawn");
         source.clear_whole_draw_error();
         assert_eq!(source.error_unsaid(), None, "a repeated draw must not repeat the refusal notice");
 

@@ -540,6 +540,14 @@ pub struct MapView {
     /// The frame `motion_frame` is drawing is no longer wanted (the map came to rest, or changed):
     /// it is dropped when it lands, even if it finished before it saw the stop.
     motion_dropped: bool,
+    /// The change (revision, camera and size) whose frame waits for streamed reads still on their
+    /// way, and since when ([`STREAM_WAIT_S`]).
+    stream_wait: Option<(StreamWait, f64)>,
+    /// The last frame waited so: there is a frame still to come ([`MapView::drawing`]).
+    stream_waiting: bool,
+    /// A change to what is drawn waits for the moving map to rest: its frame is still to come
+    /// ([`MapView::drawing`]).
+    change_waiting: bool,
     /// Draws a flat map's frames on the UI thread, as the browser does (diagnostics and tests).
     pub inline_frames: bool,
     /// The frame shown has tile pictures still to draw: drawn again.
@@ -653,6 +661,9 @@ impl Default for MapView {
             tilt_settle: Default::default(),
             motion_frame: Default::default(),
             motion_dropped: false,
+            stream_wait: None,
+            stream_waiting: false,
+            change_waiting: false,
             inline_frames: false,
             filling: false,
             drape_painted: false,
@@ -731,9 +742,15 @@ impl MapView {
     }
 
     /// Whether an exact frame is being composed off the UI thread, or the frame shown waits for
-    /// tile pictures or full-resolution popup values still to arrive.
+    /// streamed reads, tile pictures or full-resolution popup values still to arrive, or for the
+    /// map to rest before a change is drawn.
     pub fn drawing(&self) -> bool {
-        self.tilt_settle.busy() || self.motion_frame.busy() || self.filling || self.popup.as_ref().is_some_and(|p| p.pixel_read.is_some())
+        self.tilt_settle.busy()
+            || self.motion_frame.busy()
+            || self.stream_waiting
+            || self.change_waiting
+            || self.filling
+            || self.popup.as_ref().is_some_and(|p| p.pixel_read.is_some())
     }
 
     /// egui's wgpu render state from the host (`frame.wgpu_render_state()`), for the GPU map
@@ -793,6 +810,9 @@ impl MapView {
         self.key = None;
         self.preview_attempt = None;
         self.kept = None;
+        self.stream_wait = None;
+        self.stream_waiting = false;
+        self.change_waiting = false;
         self.gpu_frame = None;
         // The frame being drawn is out of date: stopped, so it uploads no scene nobody will show.
         self.tilt_settle.cancel();
@@ -1490,20 +1510,14 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         // drawn on the UI thread, as before: a refused thread costs smoothness, not the frame.
         && !app.map.tilt_settle.failed(key);
     let has_frame = app.map.texture.is_some() || app.map.gpu_frame.is_some();
-    // A change to what is drawn (a selection, a definition query, a layer shown, hidden or moved)
-    // or to the view's size is drawn off the UI thread too: drawn here, each stopped the window for
-    // as long as drawing the whole map took (11 s for a selection on 448k parcels). The last frame
+    // A change to what is drawn (a selection, a definition query, a layer shown, hidden or moved),
+    // a streamed layer's read arriving, or a new view size is drawn off the UI thread too: drawn
+    // here, each stopped the window for as long as drawing the whole map took. The last frame
     // stands in meanwhile, moved and scaled with the view as after a pan, and is swapped for the
-    // new one when it lands. Streamed layers' reads are taken in and started here first, as drawing
-    // would: one still on its way (a new definition query's) draws the map here as before, so the
-    // worker's copy of the map never takes a read the map itself waits for.
-    let contents_off = off_thread
-        && has_frame
-        && changes_off_frame(app.map.key, key)
-        && !rustgis_engine::render::sync_view(
-            app.session.map_mut(),
-            &View { width: w, height: h, pixels_per_point: ppp as f64, camera: cam, sky: true },
-        );
+    // new one when it lands. Only this thread takes in and starts streamed layers' reads
+    // (`render::sync_view`, before the map is copied for the worker); the worker's copy leaves them
+    // alone (`Map::leave_reads`), so no read is lost to it or made twice.
+    let contents_off = off_thread && has_frame && changes_off_frame(app.map.key, key);
     let flat_settle = off_thread
         && ((app.session.map().tiles.is_empty() && contents_off)
             || settles_off_frame(drawing_raster_tiles, app.session.map().tiles.is_empty() && has_frame, app.map.key, key));
@@ -1548,7 +1562,7 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         && !globe_view
         && (cam.bearing != 0.0 || cam.pitch != 0.0)
         && app.map.gpu_frame.as_ref().is_some_and(|f| !f.has_images && f.follows(&cam))
-        && app.map.key.is_some_and(|k| k.rev == key.rev && k.size == key.size && k.sources == key.sources && (k.cam != key.cam || k.draft))
+        && app.map.key.is_some_and(|k| k.rev == key.rev && k.size == key.size && (k.cam != key.cam || k.draft || k.sources != key.sources))
         && !app.map.tilt_settle.failed(key);
     let settling = (tilted || globe_view || tiled_flat || flat_settle || turned_off) && !moving && app.ws.playing.is_none() && !hold;
     let mut tilt_draped = tilt_draped;
@@ -1556,6 +1570,11 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     // the worker slot nor keeps screenshot/idle waiters waiting for a frame we will not show;
     // one still being drawn is stopped, so the worker is free once the map rests again.
     if !settling {
+        // A change whose frame is shown, its reads still on their way, has had its wait.
+        if app.map.stream_wait.is_some() && !awaits_rows(app.session.map()) {
+            app.map.stream_wait = None;
+        }
+        app.map.stream_waiting = false;
         if let Some((_, done)) = app.map.tilt_settle.take() {
             app.session.map_mut().adopt_caches(&done.map);
         } else if app.map.tilt_settle.busy() {
@@ -1593,9 +1612,11 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
             if same_view(k, key) && done.rendered.is_none() && !done.cancelled && done.archives.current([&done.map]) {
                 app.map.filling = false;
             }
-            // One drawn before tiles or data arrived still shows; the next follows. So does one
-            // of a change made since, for a view whose frame on screen is older still.
-            if (same_view(k, key) || ((tiled_flat || flat_settle) && shows_finished(k, key, app.map.key)))
+            // One drawn before tiles or data arrived still shows (at one revision, what is drawn
+            // differs only by reads that landed since); the next follows. So does one of a change
+            // made since, for a view whose frame on screen is older still.
+            if (same_view(if k.rev == key.rev { Key { shown: key.shown, ..k } } else { k }, key)
+                || ((tiled_flat || flat_settle) && shows_finished(k, key, app.map.key)))
                 && done.archives.current([&done.map])
                 && let Some(r) = done.rendered
             {
@@ -1633,20 +1654,48 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
                 }
             }
         }
+        let view = View { width: w, height: h, pixels_per_point: ppp as f64, camera: cam, sky: true };
+        if app.map.key != Some(key) {
+            // Takes in the reads that landed and starts those the view lacks; the key then says
+            // what the map holds now, which is what the worker draws.
+            rustgis_engine::render::sync_view(app.session.map_mut(), &view);
+            key.shown = shown_layers(&app.session);
+            // A read that changed nothing drawn needs no frame: a layer drawn from its whole file
+            // (`SourceLayer::chunk_source`) reads the view's rows only to select and identify. One
+            // that failed does: drawing the file is what clears its error.
+            if !whole_read_failed(app.session.map())
+                && let Some(k) = app.map.key.as_mut()
+                && (Key { sources: k.sources, ..key }) == *k
+            {
+                k.sources = key.sources;
+            }
+        }
+        let awaiting = awaits_rows(app.session.map());
+        let reading = app.map.key != Some(key) && awaiting;
         // A frame still being drawn of what the map showed before another change to it (a
-        // selection switched while the last one draws) is stopped: it hands back at its next
-        // check, and the next one starts then rather than after the whole frame.
-        if contents_off && app.map.tilt_settle.key().is_some_and(|k| (k.shown, k.size) != (key.shown, key.size)) {
+        // selection switched while the last one draws, the last read landing) is stopped: it hands
+        // back at its next check, and the next one starts then rather than after the whole frame.
+        if contents_off && app.map.tilt_settle.key().is_some_and(|k| superseded(k, key, reading)) {
             app.map.tilt_settle.cancel();
         }
-        if app.map.key != Some(key) && !app.map.tilt_settle.busy() {
-            let view = View { width: w, height: h, pixels_per_point: ppp as f64, camera: cam, sky: true };
-            if tilted {
-                rustgis_engine::render::sync_tilted_view(app.session.map_mut(), &view);
+        // Layers drawn from the rows read for the view (a database's) read side by side, and each
+        // read that lands is drawn: the first frame waits a moment for them, so that quick ones are
+        // drawn together. Not longer: the rest of the map has new ground to show too. The moment is
+        // over for the change's later reads, until none of them is on its way.
+        app.map.stream_waiting = false;
+        if !awaiting {
+            app.map.stream_wait = None;
+        } else if reading && off_thread && has_frame && !app.map.tilt_settle.busy() {
+            let change = (key.rev, key.cam, key.size);
+            let since = app.map.stream_wait.filter(|(of, _)| *of == change).map_or(time, |(_, at)| at);
+            app.map.stream_wait = Some((change, since));
+            let left = STREAM_WAIT_S - (time - since);
+            if left > 0.0 {
+                app.map.stream_waiting = true;
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left + 0.01));
             }
-            // The worker draws the reads just taken in: its frame's key says so, or the next frame
-            // would draw the same picture again.
-            let key = Key { shown: shown_layers(&app.session), ..key };
+        }
+        if app.map.key != Some(key) && !app.map.tilt_settle.busy() && !app.map.stream_waiting {
             let backend = if gpu_ok { rustgis_engine::render::Backend::GpuLive } else { rustgis_engine::render::Backend::Cpu };
             let upload = gpu_upload(app, gpu_ok);
             app.map.tilt_settle.start_prepared(ui.ctx(), key, app.session.map().clone(), view, backend, upload);
@@ -1675,14 +1724,14 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
                 tilt_draped = app.map.tilt_drape.prepare(ui.ctx(), app.session.map_mut(), drape_key, tiles, w, h, ppp, time);
             } else if app.map.preview_attempt != Some(key)
                 && !reprojects
-                // The last frame, shifted, stands in while the worker draws; if it couldn't, a preview.
-                && !((flat_settle || turned_off || contents_off) && app.map.tilt_settle.busy())
-                && !(keep_frame && app.map.tilt_settle.busy())
+                // The last frame, shifted, stands in while the worker draws or waits for a
+                // streamed read; if it couldn't, a preview.
+                && !((flat_settle || turned_off || contents_off) && (app.map.tilt_settle.busy() || app.map.stream_waiting))
+                && !(keep_frame && (app.map.tilt_settle.busy() || app.map.stream_waiting))
             {
                 // A kept frame waits for the exact one; if that couldn't be drawn, a preview.
-                // Where the worker can't draw a change (a streamed layer's read still on its way),
-                // a small preview shows it at once while the exact frame follows. Even a failed
-                // preview is attempted only once per key.
+                // Where the worker can't draw a change, a small preview shows it at once while the
+                // exact frame follows. Even a failed preview is attempted only once per key.
                 app.map.preview_attempt = Some(key);
                 let preview_ppp = f64::from(ppp.min(0.75)).min((524_288.0 / (w * h)).sqrt());
                 let view = View { width: w, height: h, pixels_per_point: preview_ppp, camera: cam, sky: true };
@@ -1720,9 +1769,9 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     if (flat_settle || turned_off) && interacting && !app.map.motion_dropped {
         if let Some((k, done)) = app.map.motion_frame.take() {
             app.session.map_mut().adopt_caches(&done.map);
-            if k.rev == key.rev
+            if k.map == key.map
+                && k.rev == key.rev
                 && k.size == key.size
-                && k.sources == key.sources
                 && done.archives.current([&done.map])
                 && let Some(r) = done.rendered
             {
@@ -1779,11 +1828,17 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     let texture_motion = !gpu_ok || gpu_picture || (tiled_flat && app.map.gpu_frame.is_none());
     let has_picture = app.map.texture.is_some() || gpu_picture;
     let cam_only = app.map.key.is_some_and(|k| (Key { cam: k.cam, ..key }) == k);
+    // Or only the camera and the streamed layers' rows: a read that landed as the map moves (at one
+    // revision nothing else changes) is drawn off the UI thread while the scene moves on.
+    let data_behind = (off_thread || turned_off)
+        && interacting
+        && !cam_only
+        && app.map.key.is_some_and(|k| (Key { cam: k.cam, sources: k.sources, shown: k.shown, ..key }) == k);
     let mut fast_engaged = false;
     if stale
         && gpu_ok
         && (interacting || app.ws.playing.is_some())
-        && cam_only
+        && (cam_only || data_behind)
         && scene_covers(app.map.tex_camera, cam, w, h)
         && let (Some(gf), Some(rs)) = (&app.map.gpu_frame, &app.map.render_state)
         && !gf.has_images
@@ -1855,7 +1910,7 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     let gpu_vector = gpu_ok && !texture_motion;
     let mut motion_off = false;
     if stale
-        && !fast_engaged
+        && (!fast_engaged || data_behind)
         && ((flat_settle && !turning) || turned_off)
         && interacting
         && !hold
@@ -1865,14 +1920,25 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         && !declined_now
         && (motion.is_some() || gpu_vector)
         // The scene on screen follows the camera while its successor is drawn.
-        && (!gpu_vector || (cam_only && app.map.gpu_frame.as_ref().is_some_and(|f| !f.has_images && f.follows(&cam))))
+        && (!gpu_vector
+            || ((cam_only || data_behind) && app.map.gpu_frame.as_ref().is_some_and(|f| !f.has_images && f.follows(&cam))))
     {
-        let job = Key { draft: motion.is_some(), ..key };
+        let mut job = Key { draft: motion.is_some(), ..key };
         if !app.map.motion_frame.busy() {
             let view = View { width: vw, height: vh, pixels_per_point: vppp as f64, camera: cam, sky: true };
-            let backend = if gpu_ok { rustgis_engine::render::Backend::GpuLive } else { rustgis_engine::render::Backend::Cpu };
-            let upload = gpu_upload(app, gpu_ok);
-            app.map.motion_frame.start_prepared(ui.ctx(), job, app.session.map().clone(), view, backend, upload);
+            // As at rest: the reads are this thread's to take in.
+            rustgis_engine::render::sync_view(app.session.map_mut(), &view);
+            job.shown = shown_layers(&app.session);
+            if fast_engaged && app.map.key.is_some_and(|k| k.shown == job.shown) && !whole_read_failed(app.session.map()) {
+                // What landed changed nothing drawn, and the scene still holds the view.
+                if let Some(k) = app.map.key.as_mut() {
+                    k.sources = key.sources;
+                }
+            } else {
+                let backend = if gpu_ok { rustgis_engine::render::Backend::GpuLive } else { rustgis_engine::render::Backend::Cpu };
+                let upload = gpu_upload(app, gpu_ok);
+                app.map.motion_frame.start_prepared(ui.ctx(), job, app.session.map().clone(), view, backend, upload);
+            }
         }
         motion_off = !app.map.motion_frame.failed(job);
         if motion_off
@@ -1882,16 +1948,20 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
             gf.set_camera(&rs.queue, &cam);
         }
     }
+    // A change the worker draws, made while the map still counts as moving (just after a wheel
+    // zoom), waits for it to rest rather than drawing the map here, where the frame on screen
+    // follows the camera meanwhile: shifted and scaled as a picture, or a scene that still holds
+    // the view (moved to the camera below). A scene that doesn't is drawn here as before.
+    let defer_moving =
+        contents_off && moving && motion.is_none() && !turning && if gpu_vector { scene_holds(app, cam, w, h) } else { has_picture };
+    app.map.change_waiting = stale && !fast_engaged && defer_moving;
     if stale
         && !fast_engaged
         && !motion_off
         && !declined_now
         && !settling
         && !hold
-        // A change the worker draws, made while the map still counts as moving but its camera
-        // holds (just after a wheel zoom), waits for it to rest rather than drawing the map here.
-        // A camera still changing draws here as before, so the scene on screen follows it.
-        && !(contents_off && moving && motion.is_none() && app.map.key.is_some_and(|k| k.cam == key.cam))
+        && !defer_moving
         && !draped
         && !tilt_draped
         && (motion.is_some()
@@ -2024,12 +2094,14 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     // (a zoom box, a bookmark) while the worker made the scene for it stayed at that camera when
     // the view came back to the one it was made for before that scene landed: then nothing above
     // is out of date, and nothing else moves it back.
-    if app.map.key == Some(key)
-        && !tilt_draped
+    // A flat one that stands in for a change still being drawn follows the camera too, where it
+    // holds the view.
+    let standing_in = cam.bearing == 0.0 && cam.pitch == 0.0 && scene_holds(app, cam, w, h);
+    if !tilt_draped
         && let (Some(gf), Some(rs)) = (&app.map.gpu_frame, &app.map.render_state)
         && !gf.has_images
-        && gf.follows(&cam)
         && gf.camera() != cam
+        && (standing_in || (app.map.key == Some(key) && gf.follows(&cam)))
     {
         gf.set_camera(&rs.queue, &cam);
     }
@@ -6165,6 +6237,43 @@ fn scene_covers(scene: Camera, cam: Camera, w: f64, h: f64) -> bool {
 const KEEP_FRAME_MS: u64 = 300;
 const KEEP_FRAME_S: f64 = KEEP_FRAME_MS as f64 / 1000.0;
 
+/// How long (s) the frame of a change waits for the streamed reads it started.
+const STREAM_WAIT_S: f64 = 0.3;
+
+/// What a frame waiting for streamed reads is of ([`MapView::stream_wait`]): the revision, camera
+/// and size of its [`Key`].
+type StreamWait = (u64, (i64, i64, i64, i64, i64), [usize; 2]);
+
+/// Whether a layer drawn from the rows read for the view still has a read on its way. One drawn
+/// from its whole file doesn't wait for its own ([`shown_layers`]).
+fn awaits_rows(map: &rustgis_engine::map::Map) -> bool {
+    let scale = map.ground_res_at(&map.camera) / rustgis_engine::geom::PIXEL_M;
+    map.layers
+        .iter()
+        .filter(|l| map.draws_at(l, scale))
+        .any(|l| l.source.as_ref().is_some_and(|s| s.is_pending() && s.chunk_source().is_none()))
+}
+
+/// Whether the view's read of a layer drawn from its whole file failed, for its next draw to clear
+/// the error or say the file's own.
+fn whole_read_failed(map: &rustgis_engine::map::Map) -> bool {
+    map.layers.iter().any(|l| l.visible && l.source.as_ref().is_some_and(|s| s.whole_draw_clears_error() && s.chunk_source().is_some()))
+}
+
+/// Whether the frame being drawn for `drawing` is stopped for the change since (`key`) to what is
+/// drawn or to the view's size. Not for a read that landed while others are on their way
+/// (`reading`): stopped by each in turn, no frame would be shown until the last.
+fn superseded(drawing: Key, key: Key, reading: bool) -> bool {
+    let only_reads = drawing.rev == key.rev && drawing.size == key.size;
+    (drawing.shown, drawing.size) != (key.shown, key.size) && !(reading && only_reads)
+}
+
+/// Whether the GPU scene on screen, re-projected, still holds a flat `w × h` view at `cam`.
+fn scene_holds(app: &RustGisApp, cam: Camera, w: f64, h: f64) -> bool {
+    app.map.gpu_frame.as_ref().is_some_and(|f| !f.has_images && f.size == [w, h] && f.fits(&cam))
+        && scene_covers(app.map.tex_camera, cam, w, h)
+}
+
 /// Which project and map are open, the map's backdrop, and which of its layers, groups and tile
 /// layers are drawn, in order: a frame of other layers (one hidden, added, removed or moved since,
 /// another basemap, map or project) shows a preview of the change instead of staying on screen.
@@ -6183,24 +6292,34 @@ fn shown_layers(session: &rustgis_engine::Session) -> u64 {
         map.graticule,
         map.graticule_type,
         &map.graticule_crs,
+        rustgis_engine::data::raster::crs::grid_generation(),
     )
         .hash(&mut h);
     (map.graticule_on_top, map.graticule_color).hash(&mut h);
     map.swipe.map(|(id, x)| (id, x.to_bits())).hash(&mut h);
     for l in &map.layers {
+        // A layer drawn from its whole file (`SourceLayer::chunk_source`) isn't drawn from the rows
+        // read for the view, unless they are selected: rows that land change nothing on screen.
+        let whole = l.source.as_ref().is_some_and(|s| s.chunk_source().is_some());
+        let geometry = (!whole || !l.selection.is_empty()).then_some(l.geometry_rev);
         (
             l.id,
             l.visible,
             l.priority,
             l.min_scale.map(f64::to_bits),
             l.max_scale.map(f64::to_bits),
-            l.geometry_rev,
+            geometry,
             l.replacement_revision(),
             &l.definition_query,
             &l.mask,
             &l.selection,
         )
             .hash(&mut h);
+        if let Some(s) = &l.source {
+            // How many features a frame samples, roughly: it follows the size of the rows read
+            // last, and a few more or fewer aren't worth another frame.
+            (whole, l.dataset.fields.len(), s.draw_limit().checked_ilog2()).hash(&mut h);
+        }
         l.aggregation
             .as_ref()
             .map(|a| (a.hexagons, a.size.to_bits(), a.heat.is_some(), a.cluster.is_some(), a.displacement.is_some()))
@@ -6216,7 +6335,18 @@ fn shown_layers(session: &rustgis_engine::Session) -> u64 {
         l.time.as_ref().map(|t| (&t.field, t.window.map(|(a, b)| (a.to_bits(), b.to_bits())))).hash(&mut h);
         if let Some(r) = &l.raster {
             let m = &r.style.mask;
-            (m.values.len(), m.min.map(f64::to_bits), m.max.map(f64::to_bits), m.inside).hash(&mut h);
+            (
+                // Pixels that landed, or a time step's.
+                r.is_reading(),
+                r.read_generation(),
+                r.data.as_ref().map(std::sync::Arc::as_ptr),
+                r.time_zarr.as_ref().map(|z| z.shown),
+                m.values.len(),
+                m.min.map(f64::to_bits),
+                m.max.map(f64::to_bits),
+                m.inside,
+            )
+                .hash(&mut h);
             for v in &m.values {
                 v.to_bits().hash(&mut h);
             }
@@ -6239,26 +6369,26 @@ fn later(a: u64, b: u64) -> bool {
 }
 
 /// Whether a flat map's next exact frame is drawn off the UI thread ([`paint_map`]): a move of the
-/// view over a frame it can stand in for, tiles of a raster read in place arriving, or a same-view
-/// style/appearance change that leaves what is drawn unchanged. A change to what is drawn goes by
-/// [`changes_off_frame`]; streamed reads arriving are drawn at once.
+/// view over a frame it can stand in for, tiles of a raster read in place arriving, streamed reads
+/// arriving, or a same-view style/appearance change that leaves what is drawn unchanged. A change
+/// to what is drawn goes by [`changes_off_frame`].
 fn settles_off_frame(drawing_raster_tiles: bool, frame_to_move: bool, shown: Option<Key>, key: Key) -> bool {
     shown.is_some_and(|k| {
-        k.size == key.size
-            && k.sources == key.sources
-            && ((k.rev == key.rev && (drawing_raster_tiles || (frame_to_move && (k.cam != key.cam || k.draft))))
+        k.map == key.map
+            && k.size == key.size
+            && ((k.rev == key.rev
+                && (drawing_raster_tiles || (frame_to_move && (k.cam != key.cam || k.draft || k.sources != key.sources))))
                 || (frame_to_move && k.shown == key.shown && later(key.rev, k.rev)))
     })
 }
 
 /// Whether the frame on screen (`shown`) stands in while the exact frame for `key` is drawn off the
 /// UI thread, after a change to what is drawn (visibility, order, priority, scale range, filters,
-/// masks, selection, geometry) or to the view's size: a frame of the same map, drawn before the
-/// change and with the streamed layers' reads as they are. A read that arrived since, or another
-/// map, draws the map at once.
+/// masks, selection, geometry), a streamed read arriving, or a change to the view's size: a frame
+/// of the same map, drawn before the change. Switching to another map draws at once.
 fn changes_off_frame(shown: Option<Key>, key: Key) -> bool {
     shown.is_some_and(|k| {
-        k.map == key.map && k.sources == key.sources && (later(key.rev, k.rev) || (k.rev == key.rev && k.size != key.size))
+        k.map == key.map && (later(key.rev, k.rev) || (k.rev == key.rev && (k.size != key.size || k.sources != key.sources)))
     })
 }
 
@@ -6302,7 +6432,7 @@ fn held_tiles(key: Key, drawing: Option<Key>, shown: Option<Key>, since_render: 
 
 #[cfg(test)]
 mod tile_redraw_tests {
-    use super::{KEEP_FRAME_MS, Key, changes_off_frame, held_tiles, keeps_frame, settles_off_frame, shows_finished};
+    use super::{KEEP_FRAME_MS, Key, changes_off_frame, held_tiles, keeps_frame, settles_off_frame, shows_finished, superseded};
 
     fn key(tiles: u64) -> Key {
         Key { rev: 4, cam: (1, 2, 3, 0, 0), size: [800, 600], draft: false, tiles, sources: 0, shown: 0, map: 0 }
@@ -6466,16 +6596,30 @@ mod tile_redraw_tests {
         assert_eq!(shown, Some(key(28)));
     }
 
+    /// Layers whose reads land one after another, each before the last frame is done, show as they
+    /// come; only the last read, or another change, stops the frame being drawn.
     #[test]
-    fn a_change_to_what_is_drawn_stands_the_frame_in_unless_a_read_arrived_or_the_map_changed() {
+    fn reads_still_on_their_way_dont_stop_a_frame() {
+        let landed = Key { sources: 1, shown: 1, ..key(0) };
+        assert!(!superseded(key(0), landed, true), "more to come: it finishes");
+        assert!(superseded(key(0), landed, false), "the last: the next frame shows it all");
+        assert!(superseded(key(0), Key { rev: 5, ..landed }, true), "a change of the user's");
+        assert!(superseded(key(0), Key { size: [400, 300], ..landed }, true), "another size");
+        assert!(!superseded(key(0), Key { sources: 1, ..key(0) }, false), "nothing drawn changed");
+    }
+
+    #[test]
+    fn a_change_to_what_is_drawn_or_a_landed_read_stands_the_frame_in() {
         let shown = Some(key(0));
-        // A later change to what is drawn, at the same size or another, or a resize alone.
+        // A later change to what is drawn, at the same size or another, a resize alone, or a
+        // streamed read arriving on the same map.
         assert!(changes_off_frame(shown, Key { rev: 5, shown: 1, ..key(0) }));
         assert!(changes_off_frame(shown, Key { rev: 5, shown: 1, size: [400, 300], ..key(0) }));
         assert!(changes_off_frame(shown, Key { size: [400, 300], ..key(0) }));
-        // Nothing changed, a read arrived, another map, or no frame: not this way.
+        assert!(changes_off_frame(shown, Key { sources: 1, ..key(0) }));
+        assert!(changes_off_frame(shown, Key { rev: 5, sources: 1, ..key(0) }));
+        // Nothing changed, another map, or no frame: not this way.
         assert!(!changes_off_frame(shown, key(0)));
-        assert!(!changes_off_frame(shown, Key { rev: 5, sources: 1, ..key(0) }));
         assert!(!changes_off_frame(shown, Key { rev: 5, map: 1, ..key(0) }));
         assert!(!changes_off_frame(None, Key { rev: 5, ..key(0) }));
         // A frame of a later revision than the change (revisions wrap) isn't stood in for.
@@ -6488,15 +6632,18 @@ mod tile_redraw_tests {
         let moved = Key { cam: (9, 9, 9, 0, 0), ..key(3) };
         assert!(settles_off_frame(true, false, Some(key(3)), key(4)));
         assert!(settles_off_frame(true, false, Some(key(3)), moved));
-        // A same-view content restyle with a frame on screen settles off the UI thread too.
+        // A same-view content restyle or landed streamed read with a frame on screen settles off
+        // the UI thread too.
         assert!(settles_off_frame(true, true, Some(key(3)), Key { rev: 5, ..key(3) }));
         assert!(settles_off_frame(false, true, Some(key(3)), Key { rev: 5, ..key(3) }));
-        // A layer shown or hidden, a resize, or no frame on screen: not here (a dropped preview's
-        // tiles are still drawn from the file, so this holds for the rest of the session), but by
-        // `changes_off_frame`.
+        assert!(settles_off_frame(false, true, Some(key(3)), Key { sources: 1, ..key(3) }));
+        // A layer shown or hidden, a resize, another map, or no frame on screen: not here (a
+        // dropped preview's tiles are still drawn from the file, so this holds for the rest of the
+        // session), but by `changes_off_frame`.
         assert!(!settles_off_frame(true, true, Some(key(3)), Key { rev: 5, shown: 1, ..key(3) }));
         assert!(!settles_off_frame(true, false, Some(key(3)), Key { rev: 5, ..key(3) }));
         assert!(!settles_off_frame(true, true, Some(key(3)), Key { size: [400, 300], ..key(3) }));
+        assert!(!settles_off_frame(true, true, Some(key(3)), Key { map: 1, ..moved }));
         assert!(!settles_off_frame(true, true, None, key(3)));
         // Without raster tiles, a move with a frame to move settles; the same view doesn't.
         assert!(settles_off_frame(false, true, Some(key(3)), moved));
@@ -8959,6 +9106,15 @@ mod tests {
         assert_eq!(shown_layers(&app.session), before, "back as they were");
         app.run("layer.visibility", json!({"layer": "Countries", "visible": false})).expect("hide");
         assert_ne!(shown_layers(&app.session), before, "a layer hidden");
+
+        // Pixels read again, though the new ones lie where the old ones did.
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let image = Raster::new("image", 1, 1, vec![vec![1.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Byte").unwrap();
+        let id = app.session.map_mut().add_raster("image", rustgis_engine::map::RasterLayer::from_path(image, "image.tif"));
+        let before = shown_layers(&app.session);
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().reset_replacement_read();
+        assert_ne!(shown_layers(&app.session), before, "a raster read again");
     }
 
     /// A flat map's exact frame after a pan or zoom is drawn off the UI thread (#1750): its last
@@ -9347,6 +9503,394 @@ mod tests {
         // Drawn here once the size holds.
         let drawn = (0..2).find_map(|_| frame(&mut here, 400.0)).expect("the resized frame drawn here");
         assert!(landed == drawn, "the worker's resized frame differs from the one drawn here");
+    }
+
+    /// Frames of a map on the CPU, one at a time.
+    struct Stepper {
+        ctx: egui::Context,
+        time: f64,
+    }
+
+    impl Stepper {
+        fn new() -> Stepper {
+            Stepper { ctx: Default::default(), time: 10.0 }
+        }
+
+        /// One frame, `dt` seconds later: the picture it put on the map, if it did.
+        fn step(&mut self, app: &mut RustGisApp, dt: f64) -> Option<Vec<egui::Color32>> {
+            self.time += dt;
+            let input = egui::RawInput { time: Some(self.time), ..Default::default() };
+            let before = app.map.last_render;
+            let mut output = self.ctx.run_ui(input, |ui| {
+                ui.set_max_size(vec2(300.0, 200.0));
+                main_view(app, ui, &Tokens::light());
+            });
+            let id = app.map.texture.as_ref().map(|t| t.id());
+            let image = id.and_then(|id| output.textures_delta.set.get(&id)).and_then(|deltas| {
+                let egui::ImageData::Color(image) = &deltas.last()?.image;
+                Some(image.pixels().to_vec())
+            });
+            output.textures_delta.clear();
+            (app.map.last_render != before).then_some(image).flatten()
+        }
+
+        /// The worker's frame, put on the map. No frame before it is drawn on this thread.
+        fn worker_frame(&mut self, app: &mut RustGisApp) -> Vec<egui::Color32> {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !app.map.tilt_settle.busy() {
+                assert!(std::time::Instant::now() < end, "no frame was started");
+                assert_eq!(self.step(app, 0.0001), None, "drawn on the UI thread");
+                std::thread::yield_now();
+            }
+            app.map.tilt_settle.wait_for_result().expect("the worker's frame");
+            self.step(app, 0.01).expect("the worker's frame is shown")
+        }
+
+        /// The last picture drawn, if any was, once the streamed layers' reads are in and nothing is
+        /// left to draw.
+        fn settled(&mut self, app: &mut RustGisApp) -> Option<Vec<egui::Color32>> {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let (mut last, mut quiet) = (None, 0);
+            while quiet < 3 {
+                assert!(std::time::Instant::now() < end, "the map never settled");
+                let drawn = self.step(app, 0.5);
+                quiet = if drawn.is_some() || app.map.drawing() || reading(app) { 0 } else { quiet + 1 };
+                last = drawn.or(last);
+                std::thread::yield_now();
+            }
+            last
+        }
+    }
+
+    fn reading(app: &RustGisApp) -> bool {
+        app.session.map().layers.iter().any(|l| l.source.as_ref().is_some_and(|s| s.is_pending()))
+    }
+
+    /// A streamed source of two points (`k` = 1 and 2) whose reads wait while `held`.
+    struct Held {
+        info: rustgis_engine::data::source::SourceInfo,
+        rows: Vec<rustgis_engine::data::Feature>,
+        state: std::sync::Arc<HeldState>,
+        /// Whether the map draws it from its whole file, as a Shapefile, not from the view's rows.
+        whole: bool,
+    }
+
+    #[derive(Default)]
+    struct HeldState {
+        held: std::sync::Mutex<bool>,
+        freed: std::sync::Condvar,
+        fails: std::sync::atomic::AtomicBool,
+        /// The reads of a view started, and the times the whole file was drawn.
+        reads: std::sync::atomic::AtomicUsize,
+        drawn: std::sync::atomic::AtomicUsize,
+    }
+
+    impl HeldState {
+        fn hold(&self, held: bool) {
+            *self.held.lock().unwrap() = held;
+            self.freed.notify_all();
+        }
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn drawn(&self) -> usize {
+            self.drawn.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Held {
+        fn batch(&self, features: Vec<rustgis_engine::data::Feature>) -> rustgis_engine::data::source::Batch {
+            rustgis_engine::data::source::Batch {
+                matched: self.rows.len() as u64,
+                features,
+                complete: true,
+                skipped: 0,
+                unread_dates: Vec::new(),
+                rounded_dates: Vec::new(),
+                null_text: Vec::new(),
+                notes: Default::default(),
+                not_utf8: Vec::new(),
+            }
+        }
+    }
+
+    impl rustgis_engine::data::source::FeatureSource for Held {
+        fn info(&self) -> &rustgis_engine::data::source::SourceInfo {
+            &self.info
+        }
+        fn walks_views(&self) -> bool {
+            true
+        }
+        fn read(&self, _: &rustgis_engine::data::source::Request) -> rustgis_engine::data::Result<rustgis_engine::data::source::Batch> {
+            self.state.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let held = self.state.held.lock().unwrap();
+            drop(self.state.freed.wait_while(held, |held| *held).unwrap());
+            if self.state.fails.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(rustgis_engine::data::DataError::Format("the server went away".into()));
+            }
+            Ok(self.batch(self.rows.clone()))
+        }
+        fn streams_chunks(&self) -> bool {
+            self.whole
+        }
+        fn visit_chunks(
+            &self,
+            _: Option<Extent>,
+            _: usize,
+            visit: &mut dyn FnMut(Vec<rustgis_engine::data::Feature>) -> rustgis_engine::data::Result<()>,
+        ) -> rustgis_engine::data::Result<rustgis_engine::data::source::Batch> {
+            self.state.drawn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            visit(self.rows.clone())?;
+            Ok(self.batch(Vec::new()))
+        }
+    }
+
+    /// A [`Held`] layer, and the state its reads wait on.
+    fn held_layer(whole: bool) -> (rustgis_engine::map::source::SourceLayer, std::sync::Arc<HeldState>) {
+        use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+        let mut ds = Dataset::new("Sites", GeometryType::Point, vec![Field::new("k", FieldType::Integer)]);
+        for (k, x) in [(1, -20.0), (2, 20.0)] {
+            ds.push(Some(Geometry::Point(Coord::new(x, 0.0))), vec![Value::Int(k)]);
+        }
+        let info = rustgis_engine::data::source::SourceInfo {
+            name: "Sites".into(),
+            geometry_type: GeometryType::Point,
+            fields: ds.fields.clone(),
+            crs: "EPSG:4326".into(),
+            extent: Extent::new(-30.0, -10.0, 30.0, 10.0),
+            count: Some(2),
+            format: "Held",
+            indexed: false,
+            notes: Default::default(),
+            zm_dropped: false,
+        };
+        let state = std::sync::Arc::new(HeldState::default());
+        let source = Held { info, rows: ds.features.to_vec(), state: state.clone(), whole };
+        (rustgis_engine::map::source::SourceLayer::from_path("sites.gpkg", None, Box::new(source)), state)
+    }
+
+    /// A blank map of a [`Held`] layer, "Sites", and the state its reads wait on.
+    fn held_map(whole: bool) -> (RustGisApp, std::sync::Arc<HeldState>) {
+        let (source, state) = held_layer(whole);
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.map.hide_overlays = true;
+        app.map.gpu_enabled = false;
+        let map = app.session.map_mut();
+        map.basemap = rustgis_engine::map::Basemap::Blank;
+        map.add_streamed("Sites", source);
+        app.session.view_size = (300.0, 200.0);
+        assert!(app.session.zoom_to(&Extent::new(-35.0, -15.0, 35.0, 15.0)));
+        (app, state)
+    }
+
+    /// What the map of a [`Held`] layer shows after `change`, drawn on the UI thread.
+    fn drawn_inline(change: impl Fn(&mut RustGisApp, &HeldState)) -> Vec<egui::Color32> {
+        let (mut app, state) = held_map(false);
+        app.map.inline_frames = true;
+        let mut stepper = Stepper::new();
+        let before = stepper.settled(&mut app);
+        change(&mut app, &state);
+        stepper.settled(&mut app).or(before).expect("a picture")
+    }
+
+    fn only(app: &mut RustGisApp, query: &str) {
+        app.run("layer.definitionQuery", json!({"layer": "Sites", "where": query})).expect("the query");
+    }
+
+    /// A change made just after a small wheel zoom, while the map still counts as moving, waits for
+    /// it to rest on the CPU too: the last frame follows the camera, and the worker draws both.
+    #[test]
+    fn a_selection_just_after_a_wheel_zoom_is_drawn_by_the_worker() {
+        let pictures = [false, true].map(|inline| {
+            let mut app = RustGisApp::with_sample();
+            app.map.hide_overlays = true;
+            app.map.gpu_enabled = false;
+            app.map.inline_frames = inline;
+            let mut stepper = Stepper::new();
+            stepper.settled(&mut app);
+            let (key, place) = (app.map.key, app.map.tex_rect);
+            app.session.map_mut().camera.res *= 0.96;
+            app.map.last_interaction = stepper.time;
+            app.run("select.rows", json!({"layer": "Cities", "rows": [0]})).expect("select");
+            if inline {
+                return stepper.settled(&mut app).expect("a picture");
+            }
+            assert_eq!(stepper.step(&mut app, 0.05), None, "drawn on the UI thread");
+            assert_eq!(app.map.key, key, "the last frame stands in");
+            assert_ne!(app.map.tex_rect, place, "where the camera went");
+            assert!(!app.map.tilt_settle.busy(), "until the map rests");
+            assert!(app.map.drawing(), "a snapshot waits for the change's frame");
+            stepper.step(&mut app, 0.3);
+            let frame = stepper.worker_frame(&mut app);
+            assert!(!app.map.change_waiting, "the change is drawn");
+            frame
+        });
+        assert!(pictures[0] == pictures[1], "the worker's frame differs from the one drawn here");
+    }
+
+    /// A streamed read on its way holds the frame a moment, then the worker draws without it and
+    /// leaves it to the map: neither lost to the worker's copy nor made again. Once it lands, the
+    /// worker draws it. Nothing is drawn on the UI thread.
+    #[test]
+    fn a_streamed_read_is_the_maps_to_take_and_the_workers_to_draw() {
+        let _turn = crate::fetching::turn();
+        let (mut app, state) = held_map(false);
+        let mut stepper = Stepper::new();
+        let full = stepper.settled(&mut app).expect("a picture");
+        let (key, reads) = (app.map.key, state.reads());
+
+        state.hold(true);
+        only(&mut app, "k = 1");
+        assert_eq!(stepper.step(&mut app, 0.05), None, "drawn on the UI thread");
+        assert!(!app.map.tilt_settle.busy(), "waits a moment for the read");
+        assert!(app.map.drawing(), "a frame is still to come");
+        assert_eq!(app.map.key, key, "the last frame stands in");
+        assert_eq!(stepper.step(&mut app, STREAM_WAIT_S + 0.1), None);
+        assert!(app.map.tilt_settle.busy(), "then draws what there is");
+        app.map.tilt_settle.wait_for_result().expect("the worker's frame");
+        assert!(reading(&app), "the read is still the map's");
+
+        // Taken in before that frame is shown: it still shows, and the next draws the read.
+        state.hold(false);
+        let view = View { width: 300.0, height: 200.0, pixels_per_point: 1.0, camera: app.session.map().camera, sky: true };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while rustgis_engine::render::sync_view(app.session.map_mut(), &view) {
+            assert!(std::time::Instant::now() < end, "the read never landed");
+            std::thread::yield_now();
+        }
+        assert!(stepper.step(&mut app, 0.01).is_some(), "the frame drawn without the read shows");
+        let landed = stepper.worker_frame(&mut app);
+        assert!(!reading(&app));
+        assert_eq!(state.reads(), reads + 1, "read once");
+        assert!(landed != full, "the query's features alone");
+        assert!(landed == drawn_inline(|app, _| only(app, "k = 1")), "the worker's frame differs from the one drawn here");
+
+        // One that lands in time is drawn once.
+        state.hold(true);
+        only(&mut app, "");
+        assert_eq!(stepper.step(&mut app, 0.05), None);
+        state.hold(false);
+        let landed = stepper.worker_frame(&mut app);
+        assert!(landed == full, "every feature again");
+        assert_eq!(stepper.step(&mut app, 0.5), None, "drawn again");
+        assert!(!app.map.drawing());
+    }
+
+    /// Once the moment a change's frame waits for its reads is over, each read that lands is drawn at
+    /// once, though others are still on their way.
+    #[test]
+    fn a_read_landing_after_the_wait_is_drawn_without_another() {
+        let _turn = crate::fetching::turn();
+        let (mut app, first) = held_map(false);
+        let (source, second) = held_layer(false);
+        app.session.map_mut().add_streamed("Others", source);
+        let mut stepper = Stepper::new();
+        stepper.settled(&mut app);
+        first.hold(true);
+        second.hold(true);
+        for layer in ["Sites", "Others"] {
+            app.run("layer.definitionQuery", json!({"layer": layer, "where": "k = 1"})).expect("the query");
+        }
+        assert_eq!(stepper.step(&mut app, 0.05), None);
+        assert!(app.map.stream_waiting, "waits for both");
+        stepper.step(&mut app, STREAM_WAIT_S + 0.1);
+        stepper.worker_frame(&mut app);
+        stepper.step(&mut app, 0.01);
+        assert!(reading(&app) && !app.map.drawing(), "drawn without either");
+        first.hold(false);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !app.map.tilt_settle.busy() {
+            assert!(std::time::Instant::now() < end, "the read that landed was never drawn");
+            stepper.step(&mut app, 0.0001);
+            assert!(!app.map.stream_waiting, "waits again");
+            std::thread::yield_now();
+        }
+        assert!(reading(&app), "the other is still on its way");
+        second.hold(false);
+        stepper.settled(&mut app);
+    }
+
+    /// However a read the frame waits for ends, its frame is drawn: the one standing in doesn't
+    /// stay.
+    #[test]
+    fn a_frame_waiting_for_a_read_is_drawn_when_the_read_fails_or_its_layer_goes() {
+        let _turn = crate::fetching::turn();
+        let fail = |_: &mut RustGisApp, state: &HeldState| {
+            state.fails.store(true, std::sync::atomic::Ordering::SeqCst);
+            state.hold(false);
+        };
+        let remove = |app: &mut RustGisApp, _: &HeldState| {
+            app.run("layer.remove", json!({"layer": "Sites"})).expect("remove");
+        };
+        let hide = |app: &mut RustGisApp, _: &HeldState| {
+            app.run("layer.visibility", json!({"layer": "Sites", "visible": false})).expect("hide");
+        };
+        let ends: [(&str, &dyn Fn(&mut RustGisApp, &HeldState)); 3] = [("fails", &fail), ("removed", &remove), ("hidden", &hide)];
+        for (end, ends) in ends {
+            let (mut app, state) = held_map(false);
+            let mut stepper = Stepper::new();
+            let full = stepper.settled(&mut app).expect("a picture");
+            state.hold(true);
+            only(&mut app, "k = 1");
+            assert_eq!(stepper.step(&mut app, 0.05), None);
+            assert!(app.map.stream_waiting, "{end}");
+            ends(&mut app, &state);
+            let shown = stepper.worker_frame(&mut app);
+            assert!(!app.map.stream_waiting, "{end}");
+            assert!(shown != full, "{end}: the frame from before stays");
+            assert!(shown == drawn_inline(|app, _| remove(app, &HeldState::default())), "{end}: not the empty map");
+            state.hold(false);
+        }
+    }
+
+    /// Setting or clearing the definition query of a layer drawn from its whole file draws it once:
+    /// the view's rows, read for selecting and identifying, change nothing on screen when they land.
+    #[test]
+    fn a_layer_drawn_from_its_file_is_drawn_once_for_a_definition_query() {
+        let _turn = crate::fetching::turn();
+        let (mut app, state) = held_map(true);
+        let mut stepper = Stepper::new();
+        stepper.settled(&mut app);
+        for query in ["k = 1", ""] {
+            let (drawn, reads) = (state.drawn(), state.reads());
+            state.hold(true);
+            only(&mut app, query);
+            assert_eq!(stepper.step(&mut app, 0.01), None, "{query}: drawn on the UI thread");
+            assert!(app.map.tilt_settle.busy(), "{query}: doesn't wait for the rows");
+            stepper.worker_frame(&mut app);
+            assert!(reading(&app), "{query}");
+            state.hold(false);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while reading(&app) {
+                assert!(std::time::Instant::now() < end, "{query}: the rows never landed");
+                assert_eq!(stepper.step(&mut app, 0.01), None, "{query}");
+                std::thread::yield_now();
+            }
+            for _ in 0..3 {
+                assert_eq!(stepper.step(&mut app, 0.5), None, "{query}: drawn again");
+                assert!(!app.map.drawing(), "{query}: drawn again");
+            }
+            assert_eq!((state.drawn() - drawn, state.reads() - reads), (1, 1), "{query}");
+        }
+    }
+
+    /// The view's rows of such a layer failing to read draws the file again, which clears the error:
+    /// it doesn't stay under Needs attention while the map draws the layer.
+    #[test]
+    fn a_failed_read_of_a_layer_drawn_from_its_file_is_recovered_by_drawing_it() {
+        let _turn = crate::fetching::turn();
+        let (mut app, state) = held_map(true);
+        let mut stepper = Stepper::new();
+        stepper.settled(&mut app);
+        let drawn = state.drawn();
+        state.hold(true);
+        only(&mut app, "k = 1");
+        stepper.worker_frame(&mut app);
+        state.fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        state.hold(false);
+        stepper.settled(&mut app);
+        assert_eq!(state.drawn() - drawn, 2, "once for the query, once for the failure");
+        assert_eq!(app.session.map().layers[0].source.as_ref().unwrap().error, None);
     }
 
     /// Over terrain the settled frame's mesh is finer than the moving drape's (#1523): the

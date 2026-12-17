@@ -4104,8 +4104,7 @@ fn gpu_turned(
     let (sky, fog) = tilt_sky(map);
     let tilt = Some(SceneTilt { camera: view.camera, sky: mesh::premul(sky), fog: mesh::premul(fog) });
     if view.camera.pitch == 0.0 {
-        let (bw, bh) = view.camera.rotated_size(view.width, view.height);
-        let north = View { width: bw.ceil() + 2.0, height: bh.ceil() + 2.0, camera: Camera { bearing: 0.0, ..view.camera }, ..*view };
+        let north = turned_north(view);
         let Some(RenderOutput::Gpu(scene)) =
             render_frame(map, &north, full_res_rasters, Backend::Gpu, Labels::Turned(view), false, failed_source, env)
         else {
@@ -5439,12 +5438,30 @@ pub fn sync_tilted_view(map: &mut Map, view: &View) -> bool {
     sync_tilted(map, view, &bands, false, &Env::default())
 }
 
-/// Reads what a flat `view` shows of the map's streamed layers, without waiting, as drawing it
-/// does: takes in the reads that finished and starts those the view lacks. A copy of the map drawn
-/// off the UI thread then has nothing of its own to read. True while reads are still on their way.
+/// Reads what `view` shows of the map's streamed layers, without waiting, as drawing it does (flat,
+/// turned, tilted or on the globe): takes in the reads that finished and starts those the view
+/// lacks. A copy of the map drawn off the UI thread then has nothing of its own to read
+/// ([`Map::leave_reads`]). True while reads are still on their way.
 pub fn sync_view(map: &mut Map, view: &View) -> bool {
+    let mut view = *view;
+    view.camera.bearing = rustgis_map::camera::normalize_bearing(view.camera.bearing);
+    view.camera.pitch = rustgis_map::camera::normalize_pitch(view.camera.pitch);
+    if !map.projection.is_globe() {
+        if view.camera.pitch != 0.0 {
+            return sync_tilted_view(map, &view);
+        }
+        if view.camera.bearing != 0.0 {
+            view = turned_north(&view);
+        }
+    }
     let scale = map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M;
-    map.sync_sources_in(&view_lonlat(map, view), view_own(map, view).as_ref(), scale, false, &Env::default())
+    map.sync_sources_in(&view_lonlat(map, &view), view_own(map, &view).as_ref(), scale, false, &Env::default())
+}
+
+/// The north-up view a turned flat `view` is drawn from: large enough to hold it.
+fn turned_north(view: &View) -> View {
+    let (bw, bh) = view.camera.rotated_size(view.width, view.height);
+    View { width: bw.ceil() + 2.0, height: bh.ceil() + 2.0, camera: Camera { bearing: 0.0, ..view.camera }, ..*view }
 }
 
 /// Reads the streamed layers once for a tilted `view`: every layer drawn in one of its `bands`
@@ -5626,8 +5643,7 @@ fn render_turned(
     failed_source: &mut Option<u64>,
     env: &Env,
 ) -> Option<Rendered> {
-    let (bw, bh) = view.camera.rotated_size(view.width, view.height);
-    let north = View { width: bw.ceil() + 2.0, height: bh.ceil() + 2.0, camera: Camera { bearing: 0.0, ..view.camera }, ..*view };
+    let north = turned_north(view);
     let Some(RenderOutput::Cpu(mut r)) =
         render_frame(map, &north, full_res_rasters, Backend::Cpu, Labels::Turned(view), record, failed_source, env)
     else {

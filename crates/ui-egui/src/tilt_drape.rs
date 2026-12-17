@@ -167,6 +167,8 @@ impl TiltDrape {
     /// is done. False when no thread could be started.
     #[cfg(not(target_arch = "wasm32"))]
     fn start(&mut self, ctx: &egui::Context, mut map: Map, view: View, max_side: u32, key: DrapeKey, tiles: u64, time: f64) -> bool {
+        // Its caller has read what the view shows into the map itself.
+        map.leave_reads();
         // What the drape approximates goes to the relay of the project it is started for.
         let relay = self.relay.clone();
         self.start_with(ctx, key, move || {
@@ -332,8 +334,11 @@ impl TiltDrape {
             if self.broken == Some(key) {
                 return self.drape.is_some();
             }
-            // On a copy, the panic caught: one from the map's own data comes again here.
+            // On a copy, the panic caught: one from the map's own data comes again here. As for the
+            // worker's, the reads are the map's to take in.
+            render::sync_tilted_view(map, &view);
             let mut copy = map.clone();
+            copy.leave_reads();
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(&mut copy, &view, max_side, key, tiles, time, &self.relay)))
             {
                 Ok(drawn) => {
@@ -1089,6 +1094,19 @@ mod tests {
         assert!(d.prepare(&ctx, &mut m, key, 0, 800.0, 600.0, 1.0, 0.2));
         assert!(!d.busy());
         assert!(covers(&m.camera, 800.0, 600.0, d.drape.as_ref().map(|d| &d.bands[..]).unwrap_or_default()));
+    }
+
+    /// A drape drawn here, on a copy, after its worker failed leaves a streamed read that landed to
+    /// the map.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_drape_drawn_after_its_worker_failed_leaves_the_reads_to_the_map() {
+        let key = DrapeKey::new(0, 0);
+        let mut m = crate::tilt_settle::tests::with_a_landed_read(tilted(60.0));
+        let mut d = TiltDrape { failed: Some(key), ..Default::default() };
+        assert!(d.prepare(&egui::Context::default(), &mut m, key, 0, 800.0, 600.0, 1.0, 0.0));
+        assert!(!m.layers[0].source.as_ref().unwrap().is_pending(), "lost to the copy");
+        assert_eq!(m.layers[0].dataset.features.len(), 1);
     }
 
     /// The frame a worker's panic wakes finds the job over (its map change marked failed): the

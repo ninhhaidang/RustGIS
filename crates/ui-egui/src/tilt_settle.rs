@@ -67,11 +67,12 @@ impl<K> Default for TiltSettle<K> {
 type Stop = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 /// Draws `map` for `view`; what it approximated is handed over to `relay`, the one of the project
-/// it was started for.
+/// it was started for. The copy reads nothing: its owner has ([`Map::leave_reads`]).
 fn draw(mut map: Map, view: View, backend: Backend, stop: Stop, relay: &render::ApproximationRelay) -> Done {
     let t0 = web_time::Instant::now();
     let _stop = render::cancel::install(stop.clone());
     let archives = render::archive_revisions([&map]);
+    map.leave_reads();
     // On the UI thread in the browser, a frame's worth of tile pictures at a time; on a worker
     // natively, all of them.
     #[cfg(target_arch = "wasm32")]
@@ -248,9 +249,41 @@ impl<K: Copy + PartialEq> TiltSettle<K> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustgis_engine::map::Camera;
+
+    /// `map` with a streamed layer of one point whose read has landed but isn't taken in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_a_landed_read(mut map: Map) -> Map {
+        use rustgis_engine::data::{Dataset, Geometry, GeometryType, io, source};
+        use rustgis_engine::geom::{Coord, Extent};
+        let mut d = Dataset::new("Landed", GeometryType::Point, vec![]);
+        d.push(Some(Geometry::Point(Coord::new(10.0, 48.0))), vec![]);
+        let (bytes, _) = io::write_bytes(&d, "fgb").unwrap();
+        let source = source::open_bytes("landed.fgb", bytes, None).unwrap();
+        let id = map.add_streamed("Landed", rustgis_engine::map::source::SourceLayer::from_path("landed.fgb", None, source));
+        let source = map.layer_mut(id).and_then(|l| l.source.as_mut()).unwrap();
+        source.start(Extent::WORLD_LONLAT, true);
+        assert!(source.is_pending());
+        map
+    }
+
+    /// The worker's copy shares a streamed layer's read with the map: one that landed before the
+    /// worker draws is still the map's to take in.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_worker_leaves_a_landed_read_to_the_map() {
+        let mut map = with_a_landed_read(Map::new("m"));
+        let view = View { width: 64.0, height: 48.0, pixels_per_point: 1.0, camera: map.camera, sky: true };
+        let mut s = TiltSettle::default();
+        s.start(&egui::Context::default(), 1u8, map.clone(), view);
+        s.wait_for_result().unwrap();
+        assert!(s.take().unwrap().1.rendered.is_some());
+        assert_eq!(map.layers[0].dataset.features.len(), 0);
+        assert!(!render::sync_view(&mut map, &view), "lost to the worker's copy");
+        assert_eq!(map.layers[0].dataset.features.len(), 1);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

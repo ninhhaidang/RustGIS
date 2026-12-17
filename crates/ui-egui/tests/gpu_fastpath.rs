@@ -494,3 +494,134 @@ fn a_tilted_scene_follows_a_camera_that_jumps_away_and_back() {
     wait_for_frame(&mut h);
     assert_eq!(h.state().map.scene_camera(), Some(a));
 }
+
+/// One turn of the mouse wheel over the map, a fraction of a zoom step.
+fn nudge(h: &mut egui_kittest::Harness<'_, RustGisApp>) -> rustgis_ui_egui::rustgis_engine::map::Camera {
+    wheel(h, 2.0)
+}
+
+/// Turns the wheel by `points` over the map's centre for a frame: the camera then.
+fn wheel(h: &mut egui_kittest::Harness<'_, RustGisApp>, points: f32) -> rustgis_ui_egui::rustgis_engine::map::Camera {
+    let center = h.state().map.view_rect.expect("map rectangle").0.center();
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(center),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, points),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    h.step();
+    h.state().session.map().camera
+}
+
+/// A selection made just after a wheel zoom waits for the map to rest, and the scene on screen
+/// follows the camera meanwhile: on, and back to where the scene was made.
+#[test]
+fn a_scene_follows_the_wheel_while_a_selection_waits() {
+    let _serial = one_at_a_time();
+    let Some(mut h) = harness() else { return };
+    wait_for_frame(&mut h);
+    assert!(h.state().map.moves_on_gpu());
+    let a = h.state().session.map().camera;
+    let b = nudge(&mut h);
+    assert_ne!(a, b);
+    h.state_mut().run("select.rows", json!({"layer": "Cities", "rows": [0]})).expect("select");
+    for i in 0..2 {
+        let c = nudge(&mut h);
+        assert_eq!(h.state().map.scene_camera(), Some(c), "{i}");
+        assert_eq!(h.state().map.full_frame_camera(), a, "{i}: drawn on the UI thread");
+    }
+    // Back, in the frame of another change.
+    h.state_mut().session.map_mut().camera = a;
+    h.state_mut().run("select.rows", json!({"layer": "Cities", "rows": [1]})).expect("select");
+    h.step();
+    let camera = h.state().session.map().camera;
+    assert_eq!(h.state().map.scene_camera(), Some(camera), "left where the wheel took it");
+    wait_for_frame(&mut h);
+    let camera = h.state().session.map().camera;
+    assert_eq!((h.state().map.scene_camera(), h.state().map.full_frame_camera()), (Some(camera), camera));
+}
+
+/// A streamed read that lands while the map moves is drawn by the worker, and shown while it
+/// still moves; the scene follows the camera in every frame.
+#[test]
+fn a_read_landing_mid_zoom_is_drawn_off_the_ui_thread() {
+    use rustgis_ui_egui::rustgis_engine::{
+        data::{
+            Dataset, Feature, Geometry, GeometryType, Result,
+            source::{Batch, FeatureSource, Request, SourceInfo},
+        },
+        geom::{Coord, Extent},
+        map::source::SourceLayer,
+    };
+    /// One point, read when the test lets it.
+    struct Late(SourceInfo, Vec<Feature>, std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl FeatureSource for Late {
+        fn info(&self) -> &SourceInfo {
+            &self.0
+        }
+        fn read(&self, _: &Request) -> Result<Batch> {
+            let _ = self.2.lock().unwrap().recv();
+            Ok(Batch {
+                features: self.1.clone(),
+                matched: 1,
+                complete: true,
+                skipped: 0,
+                unread_dates: Vec::new(),
+                rounded_dates: Vec::new(),
+                null_text: Vec::new(),
+                notes: Default::default(),
+                not_utf8: Vec::new(),
+            })
+        }
+    }
+    let _serial = one_at_a_time();
+    let Some(mut h) = harness() else { return };
+    let mut ds = Dataset::new("Late", GeometryType::Point, Vec::new());
+    ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), Vec::new());
+    let info = SourceInfo {
+        name: "Late".into(),
+        geometry_type: GeometryType::Point,
+        fields: Vec::new(),
+        crs: "EPSG:4326".into(),
+        extent: Extent::new(-1.0, -1.0, 1.0, 1.0),
+        count: Some(1),
+        format: "Late",
+        indexed: false,
+        notes: Default::default(),
+        zm_dropped: false,
+    };
+    let (land, landing) = std::sync::mpsc::channel();
+    let source = Late(info, ds.features.to_vec(), std::sync::Mutex::new(landing));
+    h.state_mut().session.map_mut().add_streamed("Late", SourceLayer::from_path("late.gpkg", None, Box::new(source)));
+    h.state_mut().map.invalidate();
+    wait_for_frame(&mut h);
+    assert!(h.state().map.moves_on_gpu());
+    let rested = h.state().map.full_frame_camera();
+
+    let mut last = nudge(&mut h);
+    assert_eq!(h.state().map.full_frame_camera(), rested, "the scene moves on");
+    land.send(()).expect("the read is waiting");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let read =
+        |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.map().layer_by_name("Late").expect("Late").dataset.features.len();
+    // Out and in by turns, and a hair to the side: a new camera each frame, which a slow worker
+    // can't push out of the zoom's range or off the scene.
+    let mut points = -2.0;
+    while h.state().map.full_frame_camera() == rested {
+        assert!(std::time::Instant::now() < end, "not shown while the map moves");
+        std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the worker draws meanwhile
+        h.state_mut().session.map_mut().camera.pan_px(0.01, 0.0);
+        let camera = wheel(&mut h, points);
+        points = -points;
+        assert_ne!(camera, last, "the map moves");
+        assert_eq!(h.state().map.scene_camera(), Some(camera), "the scene follows");
+        // A frame drawn here is for this camera, the worker's for an earlier one.
+        assert_ne!(h.state().map.full_frame_camera(), camera, "drawn on the UI thread");
+        last = camera;
+    }
+    assert_eq!(read(&h), 1);
+}

@@ -480,6 +480,7 @@ impl MapLook {
             body,
             next_layer_id,
             instance_id,
+            reads_left: _,
         } = map;
         MapLook {
             map: Map {
@@ -512,6 +513,7 @@ impl MapLook {
                 body: body.clone(),
                 next_layer_id: *next_layer_id,
                 instance_id: *instance_id,
+                reads_left: false,
             },
         }
     }
@@ -553,6 +555,7 @@ impl MapLook {
             body,
             next_layer_id: _,
             instance_id,
+            reads_left: _,
         } = &self.map;
         *name == map.name
             && groups.len() == map.groups.len()
