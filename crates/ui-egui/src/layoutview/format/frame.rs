@@ -1,6 +1,5 @@
 //! A map frame's Format rows, its grid, extent indicator and border.
 
-use super::GRID_CRS;
 use super::*;
 use crate::RustGisApp;
 use crate::points::Unit;
@@ -11,36 +10,6 @@ use rustgis_engine::map::layout::{
     MAX_FRAME_SHAPE_BUFFER, MAX_GRID_WIDTH, MAX_GRIDS, MAX_SECTIONS, MAX_TICK_MM, MIN_FRAME_SCALE, Orientation, Section, SectionLine,
 };
 use serde_json::{Value, json};
-
-/// Each section line's name box in [`LayoutView`]'s typing, by its place among the frame's.
-pub(super) const SECTION_NAMES: [&str; MAX_SECTIONS] = [
-    "section A",
-    "section B",
-    "section C",
-    "section D",
-    "section E",
-    "section F",
-    "section G",
-    "section H",
-    "section I",
-    "section J",
-    "section K",
-    "section L",
-    "section M",
-    "section N",
-    "section O",
-    "section P",
-    "section Q",
-    "section R",
-    "section S",
-    "section T",
-    "section U",
-    "section V",
-    "section W",
-    "section X",
-    "section Y",
-    "section Z",
-];
 
 /// A map frame's section lines (#2863), each with its name, direction, place and look, why it isn't
 /// drawn when it isn't, and Remove; below them, the buttons that add one, whose direction is given
@@ -55,18 +24,20 @@ fn section_rows(
     update: &dyn Fn(&mut RustGisApp, Value),
 ) -> Option<&'static str> {
     let gaps = rustgis_engine::render::layout::sections_not_drawn(layout, &app.session.project.maps);
-    for (i, s) in sections.iter().enumerate() {
+    for s in sections {
         let set = |app: &mut RustGisApp, mut p: Value| {
             p["section"]["name"] = json!(s.name);
             update(app, p);
         };
-        ui.push_id(("section", id, i), |ui| {
+        ui.push_id(("section", id, s.instance.id()), |ui| {
             egui::Grid::new("section_place").num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
                 let label = ui.label(tl!("Name"));
-                // Sections are capped at MAX_SECTIONS on load and on add: the clamp only guards the index.
-                let key = (li, id, Field::Own(SECTION_NAMES[i.min(MAX_SECTIONS - 1)]));
+                let key = (li, id, Field::Section(s.instance.id(), s.name.as_str().into()));
                 let mut name = draft(app, &key, &s.name);
-                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(60.0)).labelled_by(label.id);
+                // The box's own id, so the keys stay in this line's when an earlier one goes.
+                let boxed =
+                    egui::TextEdit::singleline(&mut name).id(egui::Id::unique(("section_name", layout.instance_id(), id, s.instance.id())));
+                let r = ui.add(boxed.desired_width(60.0)).labelled_by(label.id);
                 if r.lost_focus() {
                     if let Some(name) = send(app, &key, &s.name, name) {
                         set(app, json!({"section": {"newName": name}}));
@@ -90,7 +61,7 @@ fn section_rows(
                 for (text, axis, current, most) in [("Longitude", 0, at.x, 180.0), ("Latitude", 1, at.y, 90.0)] {
                     let label = ui.label(tl!(text));
                     let mut v = current;
-                    let drag = Dragged::lend(ui, egui::Id::unique(("section_drag", id, i, text)), &mut v);
+                    let drag = Dragged::lend(ui, egui::Id::unique(("section_drag", id, s.instance.id(), text)), &mut v);
                     let field = egui::DragValue::new(&mut v).update_while_editing(false).range(-most..=most).speed(0.01).max_decimals(5);
                     let r = ui.add(field.suffix("°")).labelled_by(label.id);
                     if drag.settled(ui, &r, &mut v) && (v - current).abs() > 1e-9 {
@@ -109,7 +80,7 @@ fn section_rows(
             let (least, most) = rustgis_engine::map::layout::SECTION_WIDTHS;
             let line = Outline {
                 key: "section",
-                drag: egui::Id::unique(("section_drag", id, i, "width")),
+                drag: egui::Id::unique(("section_drag", id, s.instance.id(), "width")),
                 color: s.color,
                 width: s.width,
                 range: least..=most,
@@ -139,28 +110,42 @@ fn section_rows(
     add
 }
 
-/// The options of a map frame's grid at `n` (from 0); `set` sends the changed ones. A frame with one
+/// The options of a map frame's grid; `set` sends the changed ones. A frame with one
 /// grid or none (`alone`) turns it on and off here (`set` of `false` removes it).
 fn grid_properties(
     app: &mut RustGisApp,
     ui: &mut Ui,
     grid: Option<&Grid>,
-    (li, id): (usize, u32),
-    (n, alone): (usize, bool),
+    (li, id, layout_id): (usize, u32, u64),
+    alone: bool,
     set: &dyn Fn(&mut RustGisApp, Value),
 ) {
     let mut on = grid.is_some();
     if alone && ui.checkbox(&mut on, tl!("Show grid")).changed() {
+        // What is being typed goes to the grid before it goes, as Remove Grid does.
+        if let (false, Some(g)) = (on, grid) {
+            crate::layoutview::save_fields(app, vec![(li, id, Field::Grid(g.instance.id()))]);
+        }
         set(app, json!(on));
     }
     let Some(g) = grid else { return };
+    // The grid's widgets are its own, not its place's (#4353).
+    let uid = g.instance.id();
+    // Nor its header's, which goes when one grid is left: a number being typed stays.
+    let own = egui::UiBuilder::new().scope_id(egui::Id::unique(("grid_scope", layout_id, id, uid)));
+    ui.scope_builder(own, |ui| grid_fields(app, ui, g, (li, id, layout_id), set));
+}
+
+/// The controls of a grid that is on, inside its own scope.
+fn grid_fields(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, (li, id, layout_id): (usize, u32, u64), set: &dyn Fn(&mut RustGisApp, Value)) {
+    let uid = g.instance.id();
     // Each number kept across a drag until it is let go (#607).
-    let key = |field: &str| egui::Id::unique(("grid_drag", id, n, field));
+    let key = |field: &str| egui::Id::unique(("grid_drag", id, uid, field));
     let measured = g.kind == GridKind::Measured;
-    egui::Grid::new(("grid_props", id, n)).num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
+    egui::Grid::new(("grid_props", id, uid)).num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
         // Latitudes and longitudes, or eastings and northings (ArcGIS Pro's measured grid).
         let input_label = ui.label(tl!("Type"));
-        egui::ComboBox::from_id_salt(("grid_kind", id, n))
+        egui::ComboBox::from_id_salt(("grid_kind", id, uid))
             .selected_text(tl!(g.kind.label()))
             .show_ui(ui, |ui| {
                 for v in GridKind::ALL {
@@ -173,7 +158,7 @@ fn grid_properties(
             .labelled_by(input_label.id);
         ui.end_row();
         if measured {
-            crs_row(app, ui, g, (li, id, n), set);
+            crs_row(app, ui, g, (li, id, layout_id), set);
         }
         // The step between the lines up (longitudes, eastings), then the one across, which an MGRS
         // grid hasn't: 0 there takes the first's.
@@ -216,7 +201,7 @@ fn grid_properties(
             ui.end_row();
         }
         let input_label = ui.label(tl!("Style"));
-        egui::ComboBox::from_id_salt(("grid_style", id, n))
+        egui::ComboBox::from_id_salt(("grid_style", id, uid))
             .selected_text(tl!(g.style.label()))
             .show_ui(ui, |ui| {
                 for v in GridStyle::ALL {
@@ -385,10 +370,9 @@ fn grid_properties(
 
 /// A measured grid's coordinate system, typed (EPSG:25832, WKT or a PROJ string) and set when the
 /// field is left; empty is the map's when projected, else the UTM zone at the frame's centre.
-fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, (li, id, n): (usize, u32, usize), set: &dyn Fn(&mut RustGisApp, Value)) {
+fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, (li, id, layout_id): (usize, u32, u64), set: &dyn Fn(&mut RustGisApp, Value)) {
     let input_label = ui.label(tl!("Coordinate system"));
-    // `n` is below MAX_GRIDS (the pane lists that many); the bound is explicit, not a panic.
-    let key = (li, id, Field::Own(GRID_CRS[n.min(GRID_CRS.len() - 1)]));
+    let key = (li, id, Field::Grid(g.instance.id()));
     let current = g.crs.clone().unwrap_or_default();
     let mut buf = draft(app, &key, &current);
     let (hint, help) = if g.mgrs {
@@ -404,8 +388,9 @@ fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, (li, id, n): (usize, u32
             tl!("EPSG:25832, WKT or a PROJ string; empty: the map's when projected, else the UTM zone at the frame's centre."),
         )
     };
-    let r =
-        ui.add(egui::TextEdit::singleline(&mut buf).hint_text(hint).desired_width(150.0)).labelled_by(input_label.id).on_hover_text(help);
+    // The box's own id, so the keys stay in this grid's when an earlier one goes.
+    let boxed = egui::TextEdit::singleline(&mut buf).id(egui::Id::unique(("grid_crs", layout_id, id, g.instance.id())));
+    let r = ui.add(boxed.hint_text(hint).desired_width(150.0)).labelled_by(input_label.id).on_hover_text(help);
     if r.lost_focus() {
         if let Some(crs) = send(app, &key, &current, buf.trim().to_string()) {
             set(app, json!({"crs": crs}));
@@ -593,7 +578,7 @@ pub(super) fn frame_sections(
                 update(app, json!({"grid": g}));
             };
             if grids.len() < 2 {
-                grid_properties(app, ui, grids.first(), (li, id), (0, true), &|app, g| set(app, 0, g));
+                grid_properties(app, ui, grids.first(), (li, id, layout.instance_id()), true, &|app, g| set(app, 0, g));
             } else {
                 let mut removed = false;
                 for (n, g) in grids.iter().enumerate() {
@@ -601,23 +586,18 @@ pub(super) fn frame_sections(
                         break;
                     }
                     let title = crate::i18n::fmt("Grid {n}", &[("n", &(n + 1).to_string())]);
-                    egui::CollapsingHeader::new(title).id_salt(("frame_grid_n", id, n)).default_open(true).show(ui, |ui| {
+                    egui::CollapsingHeader::new(title).id_salt(("frame_grid_n", id, g.instance.id())).default_open(true).show(ui, |ui| {
                         if ui.button(crate::i18n::fmt("Remove Grid {n}", &[("n", &(n + 1).to_string())])).clicked() {
-                            // What is being typed goes to its own grid first, while the grids
-                            // still sit where it was typed.
-                            let keys = GRID_CRS.map(|f| (li, id, Field::Own(f)));
-                            crate::layoutview::save_fields(app, keys.to_vec());
+                            // What is being typed goes to its grid first, while it is there.
+                            let keys: Vec<_> = grids.iter().map(|g| (li, id, Field::Grid(g.instance.id()))).collect();
+                            crate::layoutview::save_fields(app, keys.clone());
                             let off = json!({"layout": li, "kind": "grid", "frame": id, "index": n, "off": true});
-                            // Only a removal that happened moves the texts: the removed grid's
-                            // refused text goes with it, a later grid's moves up with that grid, to
-                            // be corrected where it now is. A refused one (a locked frame) moves none.
+                            // A later grid's refused text stays with it, to be corrected: its row
+                            // isn't drawn again this frame, so it is kept by `save_drafts` all the same.
                             if app.run("layout.addElement", off).is_ok() {
-                                for (k, this) in keys.iter().enumerate().skip(n) {
-                                    app.layout.sent.remove(this);
-                                    if let Some(mut sent) = keys.get(k + 1).and_then(|next| app.layout.sent.remove(next)) {
-                                        // Its row isn't drawn again this frame: kept by `save_drafts` all the same.
+                                for key in &keys {
+                                    if let Some(sent) = app.layout.sent.get_mut(key) {
                                         sent.drawn = true;
-                                        app.layout.sent.insert(this.clone(), sent);
                                     }
                                 }
                             }
@@ -627,7 +607,7 @@ pub(super) fn frame_sections(
                         if removed {
                             return;
                         }
-                        grid_properties(app, ui, Some(g), (li, id), (n, false), &|app, g| set(app, n, g));
+                        grid_properties(app, ui, Some(g), (li, id, layout.instance_id()), false, &|app, g| set(app, n, g));
                     });
                 }
             }

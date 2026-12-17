@@ -61,6 +61,11 @@ pub(super) enum Field {
     Own(&'static str),
     /// A legend's own text for a layer, or for one of that layer's classes (#3436).
     Label { layer: Arc<str>, class: Option<Arc<str>> },
+    /// A map frame's grid's coordinate system, by the grid's instance, not its place (#4353).
+    Grid(u64),
+    /// A section line's name box, by the line's instance and the name it has: a line renamed
+    /// from outside drops the text, as one removed does.
+    Section(u64, Arc<str>),
 }
 
 impl From<&'static str> for Field {
@@ -84,37 +89,29 @@ pub(super) fn legend_text(kind: &ElementKind, layer: &str, class: Option<&str>) 
     text.cloned().unwrap_or_default()
 }
 
-/// A section line's place among its frame's, for the name box `field` is.
-pub(super) fn section_place(field: &Field) -> Option<usize> {
-    match field {
-        Field::Own(f) => SECTION_NAMES.iter().position(|n| n == f),
-        Field::Label { .. } => None,
-    }
-}
-
 /// The Filter box of a map frame shaped by a layer's polygons (#3457): it is sent inside the
 /// frame's `shape`, with its layer.
 pub(super) const SHAPE_FILTER: &str = "shape filter";
 
-/// The coordinate system boxes of a frame's grids, by the grid's place (#4019).
-pub(super) const GRID_CRS: [&str; rustgis_engine::map::layout::MAX_GRIDS] = ["crs", "crs1", "crs2", "crs3"];
+/// A frame's grid with that instance, and its place.
+pub(super) fn grid_at(kind: &ElementKind, instance: u64) -> Option<(usize, &rustgis_engine::map::layout::Grid)> {
+    kind.grid_list().enumerate().find(|(_, g)| g.instance.id() == instance)
+}
 
-/// A grid's place among its frame's, for the coordinate system box `field` is.
-pub(super) fn grid_place(field: &Field) -> Option<usize> {
-    match field {
-        Field::Own(f) => GRID_CRS.iter().position(|n| n == f),
-        Field::Label { .. } => None,
-    }
+/// A frame's section line with that instance, while it has that name.
+pub(super) fn section_of<'a>(kind: &'a ElementKind, instance: u64, name: &str) -> Option<&'a rustgis_engine::map::layout::Section> {
+    let ElementKind::MapFrame { sections, .. } = kind else { return None };
+    sections.iter().find(|s| s.instance.id() == instance && s.name == name)
 }
 
 /// The `layout.update` parameters giving `field`, whose value is `current`, the text `text`.
-pub(super) fn field_change(field: &Field, current: &str, text: String) -> Value {
-    let grid = grid_place(field);
+/// `place` is a grid's among its frame's, as it is now; `None` for any other field.
+pub(super) fn field_change(field: &Field, current: &str, text: String, place: Option<usize>) -> Value {
     match field {
-        // A section line is told by its name; a grid's coordinate system is as the box sends it.
-        Field::Own(_) if section_place(field).is_some() => json!({"section": {"name": current, "newName": text}}),
+        // A section line is told by its name.
+        Field::Section(..) => json!({"section": {"name": current, "newName": text}}),
         // Trimmed again: the command reads the text as given, and `save_fields` already trimmed it.
-        Field::Own(_) if grid.is_some() => match grid {
+        Field::Grid(_) => match place {
             Some(n @ 1..) => json!({"grid": {"crs": text.trim(), "index": n}}),
             _ => json!({"grid": {"crs": text.trim()}}),
         },
@@ -160,7 +157,8 @@ pub(super) fn send(app: &mut RustGisApp, key: &DraftKey, current: &str, text: St
     // A blank label where the legend has none of its own changes nothing either.
     let unchanged = match &key.2 {
         Field::Own("name") => text.trim() == current || text.trim().is_empty(),
-        Field::Own(f) => SECTION_NAMES.contains(f) && text.trim() == current,
+        Field::Section(..) => text.trim() == current,
+        Field::Own(_) | Field::Grid(_) => false,
         Field::Label { .. } => current.is_empty() && text.trim().is_empty(),
     };
     if text == current || unchanged {
