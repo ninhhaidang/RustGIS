@@ -631,9 +631,19 @@ fn warp_to_fit(s: &mut Session, p: &Value, layer: &str, r: &Arc<Raster>) -> CmdR
         }
     }
     if let Some((fw, fh)) = r.overview {
-        let note =
-            format!("{}: warped at reduced resolution, from its {} × {} overview of the {fw} × {fh} raster", r.name, r.width, r.height);
-        s.notify(note, false);
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ApproximatedOverview,
+            crate::notice_text::NoticeText::format(
+                "{name}: warped at reduced resolution, from its {width} × {height} overview of the {full_width} × {full_height} raster",
+                [
+                    ("name", r.name.clone().into()),
+                    ("width", r.width.to_string().into()),
+                    ("height", r.height.to_string().into()),
+                    ("full_width", fw.to_string().into()),
+                    ("full_height", fh.to_string().into()),
+                ],
+            ),
+        );
         info["warpedFromOverview"] = json!({"width": r.width, "height": r.height, "of": [fw, fh]});
     }
     // A file written is the layer's source; without one the pixels are kept in the project.
@@ -686,9 +696,19 @@ fn project_raster(s: &mut Session, p: &Value) -> CmdResult {
         "cellSize": [grid.cell_x, grid.cell_y], "corner": [grid.min_x, grid.max_y],
     });
     if let Some((fw, fh)) = r.overview {
-        let note =
-            format!("{}: projected at reduced resolution, from its {} × {} overview of the {fw} × {fh} raster", r.name, r.width, r.height);
-        s.notify(note, false);
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ApproximatedOverview,
+            crate::notice_text::NoticeText::format(
+                "{name}: projected at reduced resolution, from its {width} × {height} overview of the {full_width} × {full_height} raster",
+                [
+                    ("name", r.name.clone().into()),
+                    ("width", r.width.to_string().into()),
+                    ("height", r.height.to_string().into()),
+                    ("full_width", fw.to_string().into()),
+                    ("full_height", fh.to_string().into()),
+                ],
+            ),
+        );
         info["projectedFromOverview"] = json!({"width": r.width, "height": r.height, "of": [fw, fh]});
     }
     add_output(s, out, path, false, info)
@@ -707,14 +727,27 @@ fn report_resampled_classes(s: &mut Session, source: &Raster, out: &Raster, meth
         }
     }
     if count > 0 {
-        let more = if count > bands.len() { format!(", … ({} more)", count - bands.len()) } else { String::new() };
-        s.notify(
-            format!(
-                "{}: class names of {count} band(s) ({}{more}) not kept under {method}: resampling can mix their values",
-                source.name,
-                bands.join(", ")
+        let named = bands.len();
+        let bands = crate::notice_text::NoticeText::list(bands.into_iter().map(Into::into));
+        let bands = if count > named {
+            crate::notice_text::NoticeText::format(
+                "{bands}, … ({count} more)",
+                [("bands", bands), ("count", (count - named).to_string().into())],
+            )
+        } else {
+            bands
+        };
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedClassNames,
+            crate::notice_text::NoticeText::format(
+                "{name}: class names of {count} band(s) ({bands}) not kept under {method}: resampling can mix their values",
+                [
+                    ("name", source.name.clone().into()),
+                    ("count", count.to_string().into()),
+                    ("bands", bands),
+                    ("method", method.to_string().into()),
+                ],
             ),
-            false,
         );
     }
 }

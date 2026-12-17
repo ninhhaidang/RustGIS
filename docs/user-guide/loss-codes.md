@@ -211,6 +211,14 @@ raster with a colour table, held or read in place from its file.
 
 **What to do:** Draw the result with a colour ramp or classes; where the table's colours must be kept at a coarser size, export the map at a lower resolution instead of resampling the raster.
 
+### `dropped.class-names` { #dropped.class-names }
+
+A raster's class names were not kept because resampling can mix the values they describe.
+
+**Where you see it:** georeferencing or projecting a raster with bilinear, cubic or average resampling.
+
+**What to do:** Use nearest-neighbour or mode resampling to keep class names, or set the class names again on the resampled values.
+
 ### `dropped.transparency-mask` { #dropped.transparency-mask }
 
 A TIFF's internal transparency mask was left out, so masked pixels show their stored values.
@@ -737,11 +745,11 @@ A multipatch was drawn flat instead of as its 3D faces: as its footprint, with i
 
 ### `approximated.overview` { #approximated.overview }
 
-A raster's overview values were used instead of full-resolution samples.
+A raster's overview values were used instead of full-resolution samples, including for a georeference or projection warp.
 
-**Where you see it:** reading spectral zones or surface elevations from a reduced raster, or spectral points from a held overview; an elevation profile (`profile.*`) of a raster read in place, read in the app's window from the overview the layer holds; a line of sight (`analysis.lineOfSight`) of a raster read in place, where the app couldn't read its file first (a desktop script's line, the Assistant, or an agent attached to the app); either one where the raster's file isn't there now, or where the line crosses 180° or lies at or past a world raster's edge, read from the overview the layer holds, or read from a coarser level of the file when the part under the line is more than a run holds. Standalone in-place spectral point and zone reads, and feature creation with an in-place elevation surface, use full-resolution values. Synchronous browser scripts and desktop script lines beyond the prepared prefix can still sample a held overview and report this loss.
+**Where you see it:** georeferencing or projecting a raster from a held overview; reading spectral zones or surface elevations from a reduced raster, or spectral points from a held overview; an elevation profile (`profile.*`) of a raster read in place, read in the app's window from the overview the layer holds; a line of sight (`analysis.lineOfSight`) of a raster read in place, where the app couldn't read its file first (a desktop script's line, the Assistant, or an agent attached to the app); either one where the raster's file isn't there now, or where the line crosses 180° or lies at or past a world raster's edge, read from the overview the layer holds, or read from a coarser level of the file when the part under the line is more than a run holds. Standalone in-place spectral point and zone reads, and feature creation with an in-place elevation surface, use full-resolution values. Synchronous browser scripts and desktop script lines beyond the prepared prefix can still sample a held overview and report this loss.
 
-**What to do:** Run Spectral Analysis directly in the app, through the Assistant or MCP, for full-resolution in-place points or zones. For a script overview fallback, undo the script when appropriate or remove the affected features before recreating them with the feature-creation command separately in the app. Move that command out of the script before future runs to read original elevation pixels before the edit lands. For a reduced raster that cannot be read in place, load the whole raster before assigning heights when full-resolution values matter. To read the raster's file, run a profile through `rustgis-cli mcp` (not attached to the app) or a script outside the app, and a line of sight there or from the Workflows pane. A profile over a part too large can be read as shorter lines. A line of sight can't be split, which moves its observer or target; a viewshed from the same observer (`analysis.viewshed`) can check a target on the ground, but it can read a coarser level of a large file too, where it can miss ground narrower than a cell of that level, and it doesn't cross the east–west edge of a raster round the whole Earth.
+**What to do:** Run Spectral Analysis directly in the app, through the Assistant or MCP, for full-resolution in-place points or zones. For a script overview fallback, undo the script when appropriate or remove the affected features before recreating them with the feature-creation command separately in the app. Move that command out of the script before future runs to read original elevation pixels before the edit lands. For a reduced raster that cannot be read in place, load the whole raster before assigning heights when full-resolution values matter. Before georeferencing or projecting, load the full-resolution raster when full-resolution values matter. To read the raster's file, run a profile through `rustgis-cli mcp` (not attached to the app) or a script outside the app, and a line of sight there or from the Workflows pane. A profile over a part too large can be read as shorter lines. A line of sight can't be split, which moves its observer or target; a viewshed from the same observer (`analysis.viewshed`) can check a target on the ground, but it can read a coarser level of a large file too, where it can miss ground narrower than a cell of that level, and it doesn't cross the east–west edge of a raster round the whole Earth.
 
 ### `approximated.feature-sample` { #approximated.feature-sample }
 

@@ -21841,7 +21841,7 @@ fn raster_resampling_class_names_follow_the_values_and_report_losses() {
             json!({"layer":layer, "crs":4326, "extent":[10,40,12,42], "cellSize":2})
         }
     };
-    let lost = |n: &&crate::Notice| n.text.contains("class names of") && n.text.contains("not kept under");
+    let lost = |n: &&crate::Notice| n.loss() == Some(rustgis_data::loss::LossCode::DroppedClassNames);
     for (cmd, requested, method, keep) in [
         ("raster.georeference", None, "bilinear", false),
         ("raster.georeference", Some("nearest"), "nearest", true),
@@ -21874,6 +21874,7 @@ fn raster_resampling_class_names_follow_the_values_and_report_losses() {
             let notes: Vec<_> = s.notices_since(mark).iter().filter(lost).collect();
             assert_eq!(notes.len(), usize::from(!keep), "{cmd}/{method}: {:?}", s.notices_since(mark));
             if !keep {
+                assert_eq!(notes[0].loss(), Some(rustgis_data::loss::LossCode::DroppedClassNames));
                 assert!(notes[0].text.contains("1 band(s) (1)") && notes[0].text.contains(method), "{:?}", notes[0]);
             }
             if file {
@@ -21901,6 +21902,40 @@ fn raster_resampling_class_names_follow_the_values_and_report_losses() {
         assert!(!s.notices_since(mark).iter().any(|n| lost(&n)));
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Warping a held overview reports its reduced resolution as a coded loss; warping a full raster
+/// does not.
+#[test]
+fn raster_warps_code_reduced_resolution_only_for_overviews() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let mut s = Session::new(Project::default());
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 42.0, pixel_width: 1.0, pixel_height: -1.0 };
+    for (name, overview) in [("Reduced", Some((8, 8))), ("Full", None)] {
+        let mut r = Raster::new(name, 2, 2, vec![vec![1.0, 2.0, 3.0, 4.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        r.overview = overview;
+        let bytes = geotiff::write(&r, 0).unwrap();
+        crate::cmd::raster::add_raster(&mut s, name, rustgis_map::RasterLayer::from_bytes(r, format!("{name}.tif"), bytes)).unwrap();
+    }
+    let points = [[0, 0, 10, 42], [2, 0, 12, 42], [0, 2, 10, 40]];
+    for (cmd, verb) in [("raster.georeference", "warped"), ("raster.project", "projected")] {
+        for (layer, lossy) in [("Reduced", true), ("Full", false)] {
+            let name = format!("{cmd}-{layer}");
+            let p = if cmd == "raster.georeference" {
+                json!({"layer": layer, "transform": "affine", "points": points, "name": name})
+            } else {
+                json!({"layer": layer, "crs": 4326, "cellSize": 1, "name": name})
+            };
+            let mark = s.notice_mark();
+            s.run(cmd, &p).unwrap();
+            let losses: Vec<_> =
+                s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedOverview)).collect();
+            assert_eq!(losses.len(), usize::from(lossy), "{cmd}/{layer}: {:?}", s.notices_since(mark));
+            if lossy {
+                assert!(losses[0].text.contains(&format!("{verb} at reduced resolution")), "{:?}", losses[0]);
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

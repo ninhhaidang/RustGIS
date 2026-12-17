@@ -377,6 +377,12 @@ loss_codes! {
         "A raster's colour table was not kept: its colour indexes were resampled as grey values, so the result is drawn in greys, not in the table's colours.",
         "Draw the result with a colour ramp or classes; where the table's colours must be kept at a coarser size, export the map at a lower resolution instead of resampling the raster.",
     ),
+    DroppedClassNames => (
+        "dropped.class-names",
+        Dropped,
+        "A raster's class names were not kept because resampling can mix the values they describe.",
+        "Use nearest-neighbour or mode resampling to keep class names, or set the class names again on the resampled values.",
+    ),
     ChangedRepaired => (
         "changed.repaired",
         Changed,
@@ -512,8 +518,8 @@ loss_codes! {
     ApproximatedOverview => (
         "approximated.overview",
         Approximated,
-        "A raster's overview values were used instead of full-resolution samples.",
-        "Run Spectral Analysis directly in the app, through the Assistant or MCP, for full-resolution in-place points or zones. For a script overview fallback, undo the script when appropriate or remove the affected features before recreating them with the feature-creation command separately in the app. Move that command out of the script before future runs to read original elevation pixels before the edit lands. For a reduced raster that cannot be read in place, load the whole raster before assigning heights when full-resolution values matter."
+        "A raster's overview values were used instead of full-resolution samples, including for a georeference or projection warp.",
+        "Run Spectral Analysis directly in the app, through the Assistant or MCP, for full-resolution in-place points or zones. For a script overview fallback, undo the script when appropriate or remove the affected features before recreating them with the feature-creation command separately in the app. Move that command out of the script before future runs to read original elevation pixels before the edit lands. For a reduced raster that cannot be read in place, load the whole raster before assigning heights when full-resolution values matter. Before georeferencing or projecting, load the full-resolution raster when full-resolution values matter."
     ),
     ApproximatedFeatureSample => (
         "approximated.feature-sample",
