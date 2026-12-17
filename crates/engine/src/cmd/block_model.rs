@@ -157,7 +157,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             });
             let bytes = gltf([&ground_mesh, &base], &walls, &png, &sides, block.walls, glb, extras)?;
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
+            rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
             let warn = rustgis_data::diagnostics::Severity::Warning;
             for (part, gaps) in [("the texture", placed.gaps), ("the walls' texture", flat.gaps)] {
                 let target = format!("{path}: {part}");

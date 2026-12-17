@@ -416,12 +416,12 @@ fn stem(name: &str) -> String {
 /// than finding it there.
 fn make_folder(folder: &Path) -> Result<bool, String> {
     if let Some(parent) = folder.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| super::exports::io_error(&e, parent.display()))?;
     }
     match std::fs::create_dir(folder) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(format!("{}: {e}", folder.display())),
+        Err(e) => Err(super::exports::io_error(&e, folder.display())),
     }
 }
 
@@ -652,7 +652,7 @@ pub(crate) fn write_new<T>(
                 }
                 return Err(match e {
                     rustgis_data::DataError::Cancelled => e.to_string(),
-                    e => format!("{}: {e}", dest.display()),
+                    e => super::exports::data_error(&e, dest.display()),
                 });
             }
             Ok((staged, value)) => return Ok((dest, staged, value)),

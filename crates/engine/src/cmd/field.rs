@@ -642,7 +642,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
         let before = (copy.project.origin_id.clone(), area_ids(&copy.project));
         let staged = package_output(&mut copy, &p).and_then(|(area, bytes, notes)| {
             let answer = packaged(&path, &area, bytes.len());
-            let file = rustgis_data::io::stage_atomic(Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
+            let file = rustgis_data::io::stage_atomic(Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
             // A concurrent sync can advance a home area's generation. A return from the
             // field owns its snapshot without any home update.
             let outbound = copy.project.offline_areas.iter().any(|saved| saved.name.eq_ignore_ascii_case(&area));
@@ -667,7 +667,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             {
                 let _probe = rustgis_analysis::control::install_progress(control);
                 not_the_project(s, file.destination())?;
-                file.commit().map_err(|e| format!("{path}: {e}"))?;
+                file.commit().map_err(|e| super::exports::io_error(&e, &path))?;
             }
             if let Some((origin, areas)) = change {
                 field_edit(s, "Prepare home project for field package", |s| {

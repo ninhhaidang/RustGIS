@@ -4160,7 +4160,7 @@ fn mesh(s: &mut Session, p: &Value) -> CmdResult {
         Some(path) => {
             let mut obj = Vec::new();
             let (v, faces) = write_surface(&mut obj, &r, step)?;
-            rustgis_data::io::write_atomic(std::path::Path::new(path), &obj).map_err(|e| format!("{path}: {e}"))?;
+            rustgis_data::io::write_atomic(std::path::Path::new(path), &obj).map_err(|e| super::exports::io_error(&e, path))?;
             s.retain_written_notices(written);
             Ok(json!({"path": path, "vertices": v, "faces": faces}))
         }

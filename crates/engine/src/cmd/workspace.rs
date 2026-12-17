@@ -278,7 +278,7 @@ pub fn commands() -> Vec<C> {
                 let (area, bytes, notes) = super::field::package_output(s, p)?;
                 if let Err(e) = rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes) {
                     super::field::forget_new_areas(s, had);
-                    return Err(format!("{path}: {e}"));
+                    return Err(super::exports::io_error(&e, &path));
                 }
                 for note in notes { s.say(note); }
                 // A return written spends its package (only a field project's own identity).
@@ -745,7 +745,7 @@ fn animation_work(s: &Session, p: &Value) -> Result<super::exports::Work, String
             // What the frames said of their cast shadows and credits, once for the export.
             shadows = super::share::shadow_warnings("The animation", said);
             shadows.extend(middle);
-            rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
+            rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
             Ok(json!({"path": path, "bytes": bytes.len()}))
         })();
         let mut wrote = super::exports::drawn_with_notes(std::slice::from_ref(&map), Vec::new(), shadows, written, path)?;

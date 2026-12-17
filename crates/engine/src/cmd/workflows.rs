@@ -761,16 +761,20 @@ pub(crate) fn add_made(s: &mut Session, m: Made) -> CmdResult {
             // Check again at installation because a companion can appear after staging.
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let revision = pam::Revision::of(&dest)
-                    .map_err(|e| format!("{path}: could not check for an .aux.xml sidecar ({e}). Choose another output name and retry"))?;
+                let revision = pam::Revision::of(&dest).map_err(|e| {
+                    let error = super::exports::io_error(&e, &path);
+                    format!("{error}; could not check for an .aux.xml sidecar. Choose another output name and retry")
+                })?;
                 if revision != pam::Revision::embedded_only() {
                     return Err(format!(
                         "{path}: an .aux.xml sidecar appeared during writing. Move it aside or choose another output name and retry"
                     ));
                 }
             }
-            file.commit()
-                .map_err(|e| if said.is_empty() { format!("{path}: {e}") } else { format!("{path}: {e} ({})", said.join("; ")) })?;
+            file.commit().map_err(|e| {
+                let error = super::exports::io_error(&e, &path);
+                if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) }
+            })?;
             #[cfg(not(target_arch = "wasm32"))]
             let layer = installed(layer, &dest);
             layer

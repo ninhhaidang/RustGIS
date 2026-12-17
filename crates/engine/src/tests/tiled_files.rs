@@ -1839,3 +1839,36 @@ fn a_line_read_from_a_coarser_level_reads_between_cells_at_its_parts_edge() {
     }
     crate::cmd::gp::PART_SAMPLES.with(|c| c.set(None));
 }
+
+#[cfg(unix)]
+#[test]
+fn streamed_output_permission_failure_keeps_code_and_allows_retry() {
+    use rustgis_data::error::ErrorCode;
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("output-permission-code");
+    let path = checkerboard(&d);
+    let (_held, _blocks) = (HeldWhole::at(1_000_000), BlocksPast::at(300_000));
+    let mut s = Session::new(Project::default());
+    s.path = Some(d.join("Survey.rgis"));
+    s.run("layer.addData", &json!({"path":path})).unwrap();
+    let folder = d.join("Survey.rgis.data");
+    std::fs::create_dir(&folder).unwrap();
+    let params = json!({"layer":"checks", "operation":"resample", "factor":2,"name":"output"});
+    let before = serde_json::to_value(&s.project).unwrap();
+    let undo = s.history_position();
+    let permissions = std::fs::metadata(&folder).unwrap().permissions();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = s.run("raster.process", &params);
+    std::fs::set_permissions(&folder, permissions).unwrap();
+    let error = failed.unwrap_err();
+    assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::PermissionDenied), "{error}");
+    assert!(error.split_once("\n\n").unwrap().0.contains("permission"), "{error}");
+    assert_eq!(error.matches(folder.join("output.tif").to_str().unwrap()).count(), 1, "{error}");
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    assert_eq!(s.history_position(), undo);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    s.run("raster.process", &params).unwrap();
+    assert!(folder.join("output.tif").is_file());
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.map().layer_by_name("output").is_none());
+}

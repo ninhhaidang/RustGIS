@@ -392,7 +392,7 @@ fn export(s: &mut Session, p: &Value) -> CmdResult {
     // The step it is back at, read here: a command after the export may read the layer.
     super::zarr::follow_time_now(s);
     let bytes = made.map_err(|payload| crate::bug("Exporting the time steps", payload.as_ref()))??;
-    rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
+    rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
     // Said of a file written.
     if let Some(note) = middle {
         s.say(note);

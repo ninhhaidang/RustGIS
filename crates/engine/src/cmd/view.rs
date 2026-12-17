@@ -298,7 +298,7 @@ pub(crate) fn orbit_work(s: &Session, p: &Value) -> Result<super::exports::Work,
             // What the frames said of their cast shadows, once for the export.
             shadows = super::share::shadow_warnings("The orbit", said);
             shadows.extend(middle);
-            rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
+            rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
             Ok(json!({"path": path, "frames": n, "turn": turn, "bytes": bytes.len()}))
         })();
         super::exports::drawn_with_notes(std::slice::from_ref(&map), Vec::new(), shadows, written, path)
