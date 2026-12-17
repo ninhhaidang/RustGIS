@@ -34049,6 +34049,86 @@ fn scans_have_no_coordinates_to_give_away() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pmtiles_scan_refusal_preserves_missing_georeferencing() {
+    use crate::cmd::gp::{tool_complete, tool_start};
+    use rustgis_data::error::ErrorCode;
+    let dir = write_notices::Files::new();
+    let path = dir.path().join("scan.pmtiles");
+    for (browser, background) in [(false, false), (true, false), (false, true)] {
+        let mut s = Session::new(Project::default());
+        s.run("layer.addDataBytes", &json!({"fileName": "scan.tif", "data": utm_tiff_b64(), "as": "scan"})).unwrap();
+        s.queue_gp_files = browser;
+        let undo = s.undo_label();
+        let redo = s.redo_label();
+        let before = serde_json::to_value(s.map()).unwrap();
+        let output = if browser { json!("scan.pmtiles") } else { json!(&path) };
+        let mut params = json!({"input": "scan", "minZoom": 0, "maxZoom": 0, "output": output});
+        let error = if background {
+            let run = tool_start(&mut s, "rasterToPmtiles", &params).unwrap();
+            let id = run.id;
+            tool_complete(&mut s, id, run.run(&rustgis_analysis::control::Control::new())).unwrap();
+            s.run("gp.finish", &json!({"id": id})).unwrap_err()
+        } else {
+            s.run("gp.run", &json!({"tool": "rasterToPmtiles", "params": params})).unwrap_err()
+        };
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::MissingGeoreferencing), "{error}");
+        assert!(error.contains("The raster 'scan' has no map location."), "{error}");
+        assert!(error.contains("raster.georeference"), "{error}");
+        assert!(!path.exists());
+        assert!(s.take_gp_files().is_empty());
+        assert_eq!((s.undo_label(), s.redo_label()), (undo, redo));
+        // Failed tools add history; the map and its pixels stay as they were.
+        assert_eq!(serde_json::to_value(s.map()).unwrap(), before);
+        s.run("raster.georeference", &json!({"layer": "scan", "extent": [10.0, 40.0, 12.0, 41.0]})).unwrap();
+        s.queue_gp_files = true;
+        params["output"] = json!("scan.pmtiles");
+        let result = s.run("gp.run", &json!({"tool": "rasterToPmtiles", "params": params})).unwrap();
+        assert_eq!(result["pending"], true);
+        let files = s.take_gp_files();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].2.starts_with(b"PMTiles\x03"));
+    }
+}
+
+#[cfg(all(feature = "geolibre", not(target_arch = "wasm32")))]
+#[test]
+fn external_scan_refusal_preserves_missing_georeferencing() {
+    if isolate_process_test("tests::external_scan_refusal_preserves_missing_georeferencing") {
+        return;
+    }
+    use crate::cmd::gp::{external_load_manifests, external_start};
+    use rustgis_data::error::ErrorCode;
+    external_load_manifests(
+        &json!([{
+            "id": "slope", "display_name": "Slope", "params": [
+                {"name": "input", "data_kind": "raster", "io_role": "input", "required": true},
+                {"name": "output", "data_kind": "raster", "io_role": "output"}
+            ]
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataBytes", &json!({"fileName": "scan.tif", "data": utm_tiff_b64(), "as": "scan"})).unwrap();
+    let before = serde_json::to_value(&s.project).unwrap();
+    let undo = s.undo_label();
+    let redo = s.redo_label();
+    let e = external_start(&mut s, "geolibre:slope", &json!({"input": "scan"})).err().unwrap();
+    assert_eq!(ErrorCode::from_message(&e), Some(ErrorCode::MissingGeoreferencing), "{e}");
+    assert!(e.contains("The raster 'scan' has no map location."), "{e}");
+    assert!(e.contains("scan: scan has no coordinates"), "{e}");
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    assert_eq!((s.undo_label(), s.redo_label()), (undo, redo));
+    assert!(s.started.is_empty());
+    assert!(s.take_gp_files().is_empty());
+    s.run("raster.georeference", &json!({"layer": "scan", "extent": [10.0, 40.0, 12.0, 41.0]})).unwrap();
+    let run = external_start(&mut s, "geolibre:slope", &json!({"input": "scan"})).unwrap();
+    assert_eq!(run.files.len(), 1);
+    assert_eq!(run.tool, "slope");
+}
+
 /// A layer loaded from PostGIS knows what changed in it, and saving refuses what it can't do
 /// before it reaches a database: no edits, a user who can't write, a layer not from PostGIS.
 #[cfg(not(target_arch = "wasm32"))]

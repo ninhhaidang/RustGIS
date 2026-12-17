@@ -1053,6 +1053,9 @@ fn prepare_and_finish_without_a_runner() {
     // A scan has no coordinates to hand a tool: refused before anything is staged.
     let scan = rustgis_analysis::resolve_params(&spec, &json!({"input": "pts", "others": "scan", "distance": "250"})).unwrap();
     let e = prepare_with(&spec, &meta, &f, &scan).unwrap_err();
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MissingGeoreferencing));
+    assert!(e.contains("The raster 'dem' has no map location."), "{e}");
+    assert!(e.contains("scan: dem has no coordinates"), "{e}");
     assert!(e.contains("no coordinates"), "{e}");
 
     // Finish from what a runner returns: the output in UTM, and a JSON results line.

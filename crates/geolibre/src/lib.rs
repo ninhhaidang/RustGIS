@@ -887,7 +887,7 @@ fn stage(
     }
     if let Some(r) = inputs.raster(value) {
         // Every tool places what it makes on the ground; a scan's place is only where it was laid.
-        r.raster.require_coordinates().map_err(|e| format!("{value}: {e}"))?;
+        r.raster.require_coordinates_coded().map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, value))?;
         if let Some(p) = r.path.filter(|p| on_disk(p)) {
             return Ok(FileRef::Path(p.to_string()));
         }

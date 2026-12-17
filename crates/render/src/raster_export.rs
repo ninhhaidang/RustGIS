@@ -55,7 +55,7 @@ pub fn export_within(
         layer
     };
     let r = layer.data.as_deref().ok_or("the raster's pixels are not loaded")?;
-    r.require_coordinates()?;
+    r.require_coordinates_coded()?;
     if layer.style.dra || layer.style.rotation.rem_euclid(360.0) != 0.0 {
         return Err("turn off dynamic range adjustment and raster rotation before exporting tiles".into());
     }
