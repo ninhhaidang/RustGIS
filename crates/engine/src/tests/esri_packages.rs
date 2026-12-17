@@ -332,6 +332,69 @@ fn a_layer_is_picked_by_the_name_its_dataset_lists() {
     assert_eq!(s.map().layers.len(), 1);
 }
 
+const CITY_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" xmlns:bldg="http://www.opengis.net/citygml/building/2.0" xmlns:gml="http://www.opengis.net/gml">
+<gml:boundedBy><gml:Envelope srsName="EPSG:4326" srsDimension="3"><gml:lowerCorner>0 0 0</gml:lowerCorner><gml:upperCorner>1 1 5</gml:upperCorner></gml:Envelope></gml:boundedBy>
+<core:cityObjectMember><bldg:Building gml:id="b1"><bldg:boundedBy><bldg:GroundSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember><gml:Polygon gml:id="p1"><gml:exterior><gml:LinearRing><gml:posList>0 0 0 1 0 0 1 1 0 0 1 0 0 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:GroundSurface></bldg:boundedBy></bldg:Building></core:cityObjectMember>
+</core:CityModel>"#;
+
+#[test]
+fn a_citygml_xml_in_a_package_is_listed_found_by_layer_and_added() {
+    let dir = dir("package-citygml-xml");
+    let path = dir.0.join("City.mpkx");
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Map Package")),
+            ("p30/city.xml", CITY_XML),
+            ("p30/notes.xml", "<notes/>"),
+            ("p30/towns.geojson", &point("A", 1.0, 2.0)),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    // The other XML is counted and said (by the listing, once a session), the model isn't.
+    let mark = s.notice_mark();
+    let listed = s.run("info.fileLayers", &json!({"path": path.display().to_string()})).unwrap();
+    let layers: Vec<&str> = listed["layers"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(layers, ["p30/city.xml", "p30/towns.geojson"]);
+    assert!(listed.get("unlistedSaid").is_none(), "the model's layers were listed: {listed}");
+    let notices = s.notices_since(mark);
+    let said = notices.iter().find(|n| n.loss() == Some(LossCode::DroppedPackageData)).map(|n| n.text.clone()).unwrap_or_default();
+    assert!(said.contains("1 file no reader of RustGIS opens"), "{notices:?}");
+    // Added with the rest, or by its name.
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(names(&s).len(), 2, "the model's layer and the towns: {:?}", names(&s));
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/city.xml"})).unwrap();
+    assert_eq!(s.map().layers.len(), 3, "{:?}", names(&s));
+    let error = s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "p30/city.xml/Nothing"})).unwrap_err();
+    assert!(error.contains("no layer 'p30/city.xml/Nothing' in the package (it holds:"), "{error}");
+}
+
+#[test]
+fn a_package_of_metadata_and_other_xml_lists_no_model() {
+    let dir = dir("package-other-xml");
+    let path = dir.0.join("Other.lpkx");
+    std::fs::write(
+        &path,
+        package(&[
+            ("esriinfo/item.pkinfo", &PKINFO.replace("Project Package", "Layer Package")),
+            ("p30/notes.xml", "<notes/>"),
+            ("p30/towns.geojson", &point("A", 1.0, 2.0)),
+            ("p30/towns.geojson.xml", "<metadata/>"),
+        ]),
+    )
+    .unwrap();
+    let mut s = session(&dir);
+    let mark = s.notice_mark();
+    let listed = s.run("info.fileLayers", &json!({"path": path.display().to_string()})).unwrap();
+    let layers: Vec<&str> = listed["layers"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(layers, ["p30/towns.geojson"]);
+    let notices = s.notices_since(mark);
+    let said = notices.iter().find(|n| n.loss() == Some(LossCode::DroppedPackageData)).map(|n| n.text.clone()).unwrap_or_default();
+    assert!(said.contains("1 file no reader of RustGIS opens"), "{notices:?}");
+}
+
 #[test]
 fn a_text_file_in_a_package_is_counted_and_added_by_itself() {
     let dir = dir("package-text");

@@ -963,11 +963,64 @@ fn a_text_file_or_an_xml_that_isn_t_metadata_is_counted_not_guessed() {
     write("a.geojson.xml", "<metadata/>");
     let found = contents(dir.path()).unwrap();
     let names: Vec<String> = found.items.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
-    // Neither text file, nor the CityGML model, nor what the hidden folder holds is added; the
+    // Neither text file, nor the `.xml` (no CityGML namespace), nor what the hidden folder holds is added; the
     // datasets' metadata is passed over.
     assert_eq!(names, ["p30/a.geojson", "p30/dem.tif", "p30/roads.shp"]);
     // The hidden folder holding a dataset is counted, the empty one isn't.
     assert_eq!(found.left_out, [(LeftOut::Unrecognised, 2), (LeftOut::Text, 3)]);
+}
+
+/// A CityGML 2.0 city model's root, empty.
+const CITY_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" xmlns:gml="http://www.opengis.net/gml"/>"#;
+
+#[test]
+fn a_citygml_xml_is_a_dataset_and_other_xml_stays_counted() {
+    let dir = folder_of(&["p30/a.geojson", "p30/roads.shp", "p30/roads.dbf", "p30/dem.tif"]);
+    let write = |name: &str, text: &[u8]| fs::write(dir.path().join("p30").join(name), text).unwrap();
+    write("city.xml", CITY_MODEL.as_bytes());
+    write("CITY2.XML", CITY_MODEL.as_bytes());
+    write("bom.xml", &[b"\xEF\xBB\xBF".as_slice(), CITY_MODEL.as_bytes()].concat());
+    // Metadata beside its dataset, even when it would read as a model, is passed over.
+    write("roads.shp.xml", b"<metadata/>");
+    write("dem.tif.aux.xml", b"<PAMDataset/>");
+    write("a.geojson.xml", CITY_MODEL.as_bytes());
+    // Other XML, an empty file and GML that only mentions CityGML's namespace are counted.
+    write("notes.xml", b"<notes/>");
+    write("empty.xml", b"");
+    write("wfs.xml", br#"<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs" xmlns:c="http://www.opengis.net/citygml/2.0"/>"#);
+    write("wrapped.xml", format!("<wrap>{CITY_MODEL}</wrap>").as_bytes());
+    let found = contents(dir.path()).unwrap();
+    let names: Vec<String> = found.items.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+    assert_eq!(names, ["p30/CITY2.XML", "p30/a.geojson", "p30/bom.xml", "p30/city.xml", "p30/dem.tif", "p30/roads.shp"]);
+    assert_eq!(found.left_out, [(LeftOut::Unrecognised, 4)]);
+
+    // Only models and metadata: nothing is said to be left out.
+    let clean = folder_of(&["p30/a.geojson", "p30/a.geojson.xml"]);
+    fs::write(clean.path().join("p30/city.xml"), CITY_MODEL).unwrap();
+    let found = contents(clean.path()).unwrap();
+    assert_eq!(found.items, [PathBuf::from("p30/a.geojson"), PathBuf::from("p30/city.xml")]);
+    assert!(found.left_out.is_empty(), "{:?}", found.left_out);
+}
+
+#[test]
+fn a_citygml_xml_is_looked_at_only_at_its_start() {
+    let dir = folder_of(&["p30/a.geojson"]);
+    // The root comes after the bytes looked at: counted, whatever follows.
+    let late = format!("<!--{}-->{CITY_MODEL}", " ".repeat(crate::citygml::HEAD_BYTES));
+    fs::write(dir.path().join("p30/late.xml"), late).unwrap();
+    let found = contents(dir.path()).unwrap();
+    assert_eq!(found.items, [PathBuf::from("p30/a.geojson")]);
+    assert_eq!(found.left_out, [(LeftOut::Unrecognised, 1)]);
+}
+
+#[test]
+fn a_citygml_xml_only_an_older_version_folder_holds_is_counted_as_outside() {
+    let dir = folder_of(&["p30/a.geojson", "p20/a.geojson"]);
+    fs::write(dir.path().join("p20/old.xml"), CITY_MODEL).unwrap();
+    let found = contents(dir.path()).unwrap();
+    assert_eq!(found.items, [PathBuf::from("p30/a.geojson")]);
+    assert_eq!(found.left_out, [(LeftOut::Outside, 1)]);
 }
 
 #[test]
