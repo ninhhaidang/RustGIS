@@ -86,6 +86,21 @@ fn window(g: Grid, radius: f64, (col, row): (f64, f64)) -> (std::ops::Range<usiz
     (range(col, g.cell_x, g.width), range(row, g.cell_y, g.height))
 }
 
+fn grid_len(width: usize, height: usize, limit: usize) -> Result<usize, String> {
+    let len = width.checked_mul(height).ok_or(
+        "The requested grid has too many cells to count. Use a larger cell size or a smaller extent.
+
+Grid cell count overflow.",
+    )?;
+    if len == 0 {
+        return Err("The grid is empty. Choose a reference raster with at least one row and column.".into());
+    }
+    if len > limit {
+        return Err(crate::rasterops::grid_budget_error(width, height, limit));
+    }
+    Ok(len)
+}
+
 pub(super) fn grid(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
     let crs = ds.crs.filter(|c| crate::works_in(*c)).ok_or("Use points with a known local projected CRS")?;
@@ -153,11 +168,7 @@ pub(super) fn grid(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         Grid::of(r)
     };
     let limit = rustgis_data::memory::planned(100_000, 32_000_000, 80);
-    let len = g
-        .width
-        .checked_mul(g.height)
-        .filter(|v| *v > 0 && *v <= limit)
-        .ok_or_else(|| format!("Use a coarser grid or smaller extent (limit {limit} cells)"))?;
+    let len = grid_len(g.width, g.height, limit)?;
     let t = g.transform();
     if !t.is_valid() || g.min_x + g.cell_x == g.min_x || g.max_y - g.cell_y == g.max_y {
         return Err("Grid spacing is too small or invalid".into());
@@ -331,6 +342,22 @@ mod tests {
             })
             .collect();
         (grids, result.messages)
+    }
+
+    #[test]
+    fn grid_budget_distinguishes_the_boundary_from_invalid_dimensions() {
+        use rustgis_data::error::ErrorCode;
+
+        assert_eq!(grid_len(3, 2, 6).unwrap(), 6);
+        let error = grid_len(3, 2, 5).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::MemoryBudgetExceeded));
+        assert!(error.contains("3 × 2 cells") && error.contains("5 cells"), "{error}");
+        assert!(error.contains("larger cell size") && error.contains("smaller extent"), "{error}");
+        for (width, height, detail) in [(0, 2, "empty"), (2, 0, "empty"), (usize::MAX, 2, "overflow")] {
+            let error = grid_len(width, height, 5).unwrap_err();
+            assert_eq!(ErrorCode::from_message(&error), None, "{error}");
+            assert!(error.contains(detail), "{error}");
+        }
     }
 
     #[test]

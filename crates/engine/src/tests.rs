@@ -26244,6 +26244,44 @@ fn las_bytes(points: &[(f64, f64, f64, u8)]) -> Vec<u8> {
     b
 }
 
+#[test]
+fn lidar_grid_budget_reaches_public_commands_without_outputs() {
+    use rustgis_data::error::ErrorCode;
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell, raster::Crs};
+
+    let mut s = Session::new(Project::default());
+    let mut points = Dataset::new(
+        "Cloud",
+        GeometryType::Point,
+        vec![Field::new("z", FieldType::Double), Field::new("classification", FieldType::Integer)],
+    );
+    points.held_in = Crs::Epsg(32618);
+    points.crs = Some(points.held_in);
+    for offset in [0., 6000.] {
+        points.push(Some(Geometry::Point(Coord::new(500000. + offset, 4500000. + offset))), vec![Cell::Float(8.), Cell::Int(2)]);
+    }
+    s.map_mut().add_dataset(points);
+    let before = s.project.saved_text(None).unwrap().0;
+    let undo = s.undo_depth();
+    for command in ["gp.run", "lidar.grid"] {
+        let params = json!({"input":"Cloud", "cellSize":1, "radius":1});
+        let params = if command == "gp.run" { json!({"tool":"lidarGrid", "params":params}) } else { params };
+        let error = s.run(command, &params).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::MemoryBudgetExceeded), "{command}: {error}");
+        assert!(error.contains("6,001 × 6,001 cells") && error.contains("Allowed cell count:"), "{error}");
+        assert_eq!(s.undo_depth(), undo);
+        assert_eq!(s.map().layers.len(), 1);
+        assert_eq!(s.project.saved_text(None).unwrap().0, before);
+    }
+    // The suggested larger cells allow a tiny grid, with the same points and no reference raster.
+    let result = s.run("gp.run", &json!({"tool":"lidarGrid", "params":{"input":"Cloud", "cellSize":6000, "radius":1}})).unwrap();
+    assert_eq!(result["layers"].as_array().unwrap().len(), 2);
+    assert_eq!(s.map().layers.len(), 3);
+    assert_eq!(s.undo_depth(), undo + 1);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.map().layers.len(), 1);
+}
+
 /// LiDAR point clouds: read in place (a project keeps the file's path, not its points), coloured
 /// by ASPRS class, from a path and from an upload.
 #[test]
