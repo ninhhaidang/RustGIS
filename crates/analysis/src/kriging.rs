@@ -327,6 +327,10 @@ pub fn kriging(
     kriging_on(None, points, extent, cell, params, neighbours, name, crs)
 }
 
+/// The most nearest points [`kriging`] uses for a cell: solving the `(k + 1) × (k + 1)` kriging
+/// system grows as `k³`.
+pub const MAX_NEIGHBOURS: usize = 32;
+
 /// [`kriging`] on `threads` threads, or as many as its work calls for.
 fn kriging_on(
     threads: Option<usize>,
@@ -355,7 +359,7 @@ fn kriging_on(
         return Err(crate::rasterops::grid_budget_error(w, h, max_pixels() / 4));
     }
     let geographic = crs.is_geographic();
-    let k = if neighbours == 0 { 12.min(points.len()) } else { neighbours.clamp(2, points.len().min(32)) };
+    let k = if neighbours == 0 { 12.min(points.len()) } else { neighbours.clamp(2, points.len().min(MAX_NEIGHBOURS)) };
     let k3 = (k * k * k) / 3;
     let work_per_cell = crate::knn::query_work(points.len(), k).saturating_add(k3);
     // The cells' work: the index build is the same at any cell size, so the cap (and the larger
@@ -660,7 +664,7 @@ mod tests {
         crs: Crs,
     ) -> (Vec<f32>, Vec<f32>) {
         let (w, h) = ((extent.width() / cell).ceil().max(1.0) as usize, (extent.height() / cell).ceil().max(1.0) as usize);
-        let k = if neighbours == 0 { 12.min(points.len()) } else { neighbours.clamp(2, points.len().min(32)) };
+        let k = if neighbours == 0 { 12.min(points.len()) } else { neighbours.clamp(2, points.len().min(MAX_NEIGHBOURS)) };
         let geographic = crs.is_geographic();
         let (mut pred, mut var) = (vec![NODATA; w * h], vec![NODATA; w * h]);
         let mut buffers = KrigingBuffers::new();

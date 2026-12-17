@@ -22,6 +22,8 @@ pub const MAX_NODES: usize = 2000;
 pub const MAX_EDGES: usize = 4000;
 /// Identifier length and canvas coordinate limits used by graph commands and file checks.
 pub(crate) const MAX_NODE_ID: usize = 100;
+/// The most characters an output layer's name takes (matching `layer.rename`).
+const MAX_OUTPUT_NAME: usize = crate::cmd::MAX_NAME;
 const MAX_NODE_POSITION: f32 = 1e6;
 /// The output port of input and tool nodes.
 pub const OUT: &str = "out";
@@ -152,6 +154,21 @@ fn is_set(v: Option<&Value>) -> bool {
     }
 }
 
+/// The name an output node asks for, trimmed, or the default when blank.
+fn output_name(node: &ModelNode) -> &str {
+    node.name.as_deref().map(str::trim).filter(|x| !x.is_empty()).unwrap_or("Model output")
+}
+
+/// Refuses a result name over [`MAX_OUTPUT_NAME`] characters, naming `who` (an output node or
+/// tool) and the length. Shared by [`validate`], [`run_into`] and [`script`].
+fn check_output_name(who: &str, name: &str) -> Result<(), String> {
+    let len = name.chars().count();
+    if len > MAX_OUTPUT_NAME {
+        return Err(format!("{who}: the name of its result is {len} characters, over {MAX_OUTPUT_NAME} characters"));
+    }
+    Ok(())
+}
+
 /// The problems that keep a graph from running; empty when it can run.
 pub fn validate(s: &Session, g: &ModelGraph) -> Vec<Problem> {
     let mut out = Vec::new();
@@ -219,6 +236,9 @@ pub fn validate(s: &Session, g: &ModelGraph) -> Vec<Problem> {
             ModelNodeKind::Output => {
                 if !wired(IN) {
                     out.push(problem("missing-input", Some(&n.id), "Connect a result to this output."));
+                }
+                if let Err(msg) = check_output_name(&format!("Output '{}'", n.id), output_name(n)) {
+                    out.push(problem("name-too-long", Some(&n.id), msg));
                 }
             }
             ModelNodeKind::Tool => {
@@ -804,13 +824,16 @@ fn run_into(s: &mut Session, g: &ModelGraph, report: &mut RunReport) -> Result<V
                     report.nodes.push(NodeRun { node: n.id.clone(), status: "error", message: e.clone(), layer: None });
                     return Err(e);
                 };
-                let wanted = n.name.as_deref().map(str::trim).filter(|x| !x.is_empty()).unwrap_or("Model output");
-                let wanted: String = wanted.chars().take(200).collect();
+                let wanted = output_name(n);
+                if let Err(e) = check_output_name(&format!("Output '{}'", n.id), wanted) {
+                    report.nodes.push(NodeRun { node: n.id.clone(), status: "error", message: e.clone(), layer: None });
+                    return Err(e);
+                }
                 // A tool's own layer is renamed; an input passed straight through (or a tool's
                 // table) stays as it is.
                 let source = g.edges.iter().find(|e| e.to == n.id && e.to_port == IN).and_then(|e| handed.get(e.from.as_str()).copied());
                 let kept = match source {
-                    Some(id) => rename(s, id, &wanted).unwrap_or(layer),
+                    Some(id) => rename(s, id, wanted).unwrap_or(layer),
                     None => layer,
                 };
                 // Tools after the renamed one read it by its new name.
@@ -985,7 +1008,7 @@ pub(crate) fn script(s: &Session, g: &ModelGraph) -> Result<Script, String> {
             && let Some(from) = g.edges.iter().find(|e| e.to == n.id).and_then(|e| steps().find(|m| m.id == e.from))
             && named(from).is_some()
         {
-            let wanted = n.name.as_deref().map(str::trim).filter(|x| !x.is_empty()).unwrap_or("Model output");
+            let wanted = output_name(n);
             let name = free(wanted, false, names.get(from.id.as_str()).map(|(held, _)| held));
             names.insert(from.id.as_str(), name);
         }
@@ -994,9 +1017,7 @@ pub(crate) fn script(s: &Session, g: &ModelGraph) -> Result<Script, String> {
         if let Some(tool) = named(n) {
             let (name, _) = names.entry(n.id.as_str()).or_insert_with(|| free(tool.name, false, None));
             // Checked as numbered: a tool that cuts a name would cut the number off.
-            if name.chars().count() > 200 {
-                return Err(format!("{}: the name of its result is over 200 characters", tool.name));
-            }
+            check_output_name(tool.name, name)?;
         }
     }
     let numbered = names.values().filter(|(_, numbered)| *numbered).count();

@@ -51,7 +51,7 @@ pub use parameters::StatisticList;
 pub use tools::{
     DEGREES_HOLD, PLAUSIBLE_ELEVATION, SimplifyNotes, TOOLS, area_reads, beyond_degrees, fields_read, find_field_case_insensitive,
     holds_coordinates, in_its_units, layer_raster_crs, max_buffer_bytes, mercator_cut, min_pad, padded_around, param_applies, past_pole,
-    points_from, points_held_in_degrees, points_in, projected_crs, raster_crs, raster_crs_in, simplify_geometry, zonal_bands,
+    points_from, points_held_in_degrees, points_in, projected_crs, raster_crs, raster_crs_in, simplify_geometry, whole_u64, zonal_bands,
 };
 
 use rustgis_data::Dataset;

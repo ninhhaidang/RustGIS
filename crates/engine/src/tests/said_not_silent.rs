@@ -489,3 +489,293 @@ fn stroke_repair_counts_ignore_a_replaced_class_stack() {
     read.unwrap();
     assert_eq!(repairs, rustgis_map::symbology::StrokeRepairs::default());
 }
+
+#[test]
+fn kriging_gp_run_neighbours_limits() {
+    let mut s = world();
+    // Above 32 caps at 32 with one notice naming both values (#4594).
+    let mark = s.notice_mark();
+    s.run(
+        "gp.run",
+        &json!({"tool": "kriging", "params": {"input": "Cities", "field": "pop_max", "extent": "-10,35,20,55", "pixelSize": 5, "neighbours": 50, "output": "k50"}}),
+    )
+    .unwrap();
+    let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("neighbours")).collect();
+    assert_eq!(notices.len(), 1, "{:?}", said(&s, mark));
+    assert!(notices[0].text.contains("50") && notices[0].text.contains("using at most 32"), "{}", notices[0].text);
+
+    // Non-whole and below-2 values are refused naming the accepted range, with no clamp notice.
+    for bad in [json!(2.9), json!(1), json!(0), json!(-3), json!("abc")] {
+        let mark = s.notice_mark();
+        let err = s
+            .run(
+                "gp.run",
+                &json!({"tool": "kriging", "params": {"input": "Cities", "field": "pop_max", "extent": "-10,35,20,55", "pixelSize": 5, "neighbours": bad}}),
+            )
+            .unwrap_err();
+        assert!(err.contains("whole number") && err.contains("2 to 32"), "bad={bad}: {err}");
+        assert!(s.notices_since(mark).iter().all(|n| n.error), "bad={bad}: {:?}", said(&s, mark));
+    }
+
+    // Values within 2..=32 (and default) give no neighbours notice.
+    for clean in [json!(2), json!(12), json!(32), json!(null)] {
+        let mark = s.notice_mark();
+        s.run(
+            "gp.run",
+            &json!({"tool": "kriging", "params": {"input": "Cities", "field": "pop_max", "extent": "-10,35,20,55", "pixelSize": 5, "neighbours": clean}}),
+        )
+        .unwrap();
+        assert!(!says(&s, mark, "neighbours"), "clean={clean}: {:?}", said(&s, mark));
+    }
+}
+
+#[test]
+fn analysis_interpolate_power_and_neighbors_limits() {
+    let mut s = world();
+    // Power above 10 clamps to 10 with one translatable notice naming both values (#4594).
+    let mark = s.notice_mark();
+    s.run("analysis.interpolate", &json!({"layer": "Cities", "field": "pop_max", "cellSize": 10, "power": 20, "name": "p20"})).unwrap();
+    let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("power")).collect();
+    assert_eq!(notices.len(), 1, "{:?}", said(&s, mark));
+    assert!(
+        notices[0].text.contains("20") && notices[0].text.contains("0.5 to 10") && notices[0].text.contains("using 10"),
+        "{}",
+        notices[0].text
+    );
+    let translated = notices[0].translated(|key, args| {
+        assert!(key.contains("{asked}") && key.contains("{min}") && key.contains("{max}") && key.contains("{used}"), "{key}");
+        args.iter().fold(key.to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
+    });
+    assert_eq!(translated.as_deref(), Some(notices[0].text.as_str()));
+
+    // Power below 0.5 clamps to 0.5 with one notice naming both values.
+    let mark = s.notice_mark();
+    s.run("analysis.interpolate", &json!({"layer": "Cities", "field": "pop_max", "cellSize": 10, "power": 0.1, "name": "p01"})).unwrap();
+    let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("power")).collect();
+    assert_eq!(notices.len(), 1, "{:?}", said(&s, mark));
+    assert!(
+        notices[0].text.contains("0.1") && notices[0].text.contains("0.5 to 10") && notices[0].text.contains("using 0.5"),
+        "{}",
+        notices[0].text
+    );
+
+    // Non-numeric power is refused.
+    let mark = s.notice_mark();
+    let err = s.run("analysis.interpolate", &json!({"layer": "Cities", "field": "pop_max", "cellSize": 10, "power": "steep"})).unwrap_err();
+    assert!(err.contains("power") && err.contains("0.5 to 10"), "{err}");
+    assert!(s.notices_since(mark).iter().all(|n| n.error), "{:?}", said(&s, mark));
+
+    // Neighbors above 32 caps at 32 with one notice naming both values.
+    let mark = s.notice_mark();
+    s.run("analysis.interpolate", &json!({"layer": "Cities", "field": "pop_max", "cellSize": 10, "neighbors": 50, "name": "n50"})).unwrap();
+    let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("neighbors")).collect();
+    assert_eq!(notices.len(), 1, "{:?}", said(&s, mark));
+    assert!(
+        notices[0].text.contains("50") && notices[0].text.contains("1 to 32") && notices[0].text.contains("using at most 32"),
+        "{}",
+        notices[0].text
+    );
+
+    // With fewer than 32 points, the cap notice still reports the cap ("using at most 32"), not a false count.
+    let mut few = rustgis_data::Dataset::new(
+        "FewPts",
+        rustgis_data::GeometryType::Point,
+        vec![rustgis_data::Field::new("v", rustgis_data::FieldType::Double)],
+    );
+    for (x, y, v) in [(0.0, 0.0, 1.0), (1.0, 0.0, 2.0), (0.5, 1.0, 3.0)] {
+        few.push(Some(rustgis_data::Geometry::Point(rustgis_data::Coord::new(x, y))), vec![rustgis_data::Value::Float(v)]);
+    }
+    s.map_mut().add_dataset(few);
+    let mark = s.notice_mark();
+    s.run("analysis.interpolate", &json!({"layer": "FewPts", "field": "v", "cellSize": 0.5, "neighbors": 50, "name": "few50"})).unwrap();
+    let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("neighbors")).collect();
+    assert_eq!(notices.len(), 1, "{:?}", said(&s, mark));
+    assert!(notices[0].text.contains("50") && notices[0].text.contains("using at most 32"), "{}", notices[0].text);
+
+    // Non-whole or below-1 neighbors are refused naming the accepted range.
+    for bad in [json!(2.9), json!("2.9"), json!("2.0000000000000001"), json!(0), json!(-1), json!("abc"), json!(true)] {
+        let mark = s.notice_mark();
+        let err =
+            s.run("analysis.interpolate", &json!({"layer": "Cities", "field": "pop_max", "cellSize": 10, "neighbors": bad})).unwrap_err();
+        assert!(err.contains("whole number") && err.contains("1 to 32"), "bad={bad}: {err}");
+        assert!(s.notices_since(mark).iter().all(|n| n.error), "bad={bad}: {:?}", said(&s, mark));
+    }
+
+    // Values inside the accepted ranges (including bounds, null and blank text) give no power/neighbors notice.
+    for (power, neighbors) in [
+        (json!(0.5), json!(1)),
+        (json!(2), json!(12)),
+        (json!(10), json!(32)),
+        (json!(null), json!(null)),
+        (json!(""), json!("")),
+        (json!("  "), json!("2.000")),
+        (json!("2"), json!("1e1")),
+    ] {
+        let mark = s.notice_mark();
+        s.run(
+            "analysis.interpolate",
+            &json!({"layer": "Cities", "field": "pop_max", "cellSize": 10, "power": power, "neighbors": neighbors}),
+        )
+        .unwrap();
+        assert!(!says(&s, mark, "power") && !says(&s, mark, "neighbors"), "power={power} neighbors={neighbors}: {:?}", said(&s, mark));
+    }
+
+    // A refused call emits no clamp notice.
+    let mark = s.notice_mark();
+    assert!(s.run("analysis.interpolate", &json!({"layer": "Nowhere", "field": "pop_max", "power": 20, "neighbors": 50})).is_err());
+    assert!(s.notices_since(mark).iter().all(|n| n.error), "{:?}", said(&s, mark));
+}
+
+#[test]
+fn profile_samples_limits() {
+    let mut s = world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().name.clone();
+    let line = json!([[10.0015, 45.0195], [10.0385, 45.0195]]);
+
+    // Above 10000 caps at 10000 with one notice naming both values (#4594).
+    let mark = s.notice_mark();
+    let p = s.run("profile.create", &json!({"layer": dem, "points": line, "samples": 20_000})).unwrap();
+    assert_eq!(p["samples"].as_array().unwrap().len(), 10_000);
+    let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("samples")).collect();
+    assert_eq!(notices.len(), 1, "{:?}", said(&s, mark));
+    assert!(
+        notices[0].text.contains("20000") && notices[0].text.contains("2 to 10000") && notices[0].text.contains("using 10000"),
+        "{}",
+        notices[0].text
+    );
+
+    // Below 2 or non-whole values are refused naming both ends (2 and 10000), with no notice.
+    for bad in [json!(1), json!(0), json!(-5), json!(2.5), json!("2.5"), json!("2.0000000000000001"), json!("abc"), json!(true)] {
+        let mark = s.notice_mark();
+        let err = s.run("profile.create", &json!({"layer": dem, "points": line, "samples": bad})).unwrap_err();
+        assert!(err.contains("whole number") && err.contains("2 to 10000"), "bad={bad}: {err}");
+        assert!(s.notices_since(mark).iter().all(|n| n.error), "bad={bad}: {:?}", said(&s, mark));
+    }
+
+    // Values inside 2..=10000 (and omitted/null/blank) give no notice.
+    for (clean, want) in [
+        (json!(2), 2),
+        (json!(500), 500),
+        (json!(10_000), 10_000),
+        (json!("2.000"), 2),
+        (json!("1e1"), 10),
+        (json!(null), 200),
+        (json!(""), 200),
+    ] {
+        let mark = s.notice_mark();
+        let p = s.run("profile.create", &json!({"layer": dem, "points": line, "samples": clean})).unwrap();
+        assert_eq!(p["samples"].as_array().unwrap().len(), want);
+        assert!(said(&s, mark).is_empty(), "clean={clean}: {:?}", said(&s, mark));
+    }
+
+    // A refused call (line off the raster) emits no samples clamp notice.
+    let mark = s.notice_mark();
+    assert!(s.run("profile.create", &json!({"layer": dem, "points": [[0.0, 0.0], [1.0, 0.0]], "samples": 20_000})).is_err());
+    assert!(s.notices_since(mark).iter().all(|n| n.error), "{:?}", said(&s, mark));
+
+    // The other four profile.* commands share the same validation, notice and help.
+    let mut trails = rustgis_data::Dataset::new("Trails", rustgis_data::GeometryType::Polyline, vec![]);
+    for lat in [45.015, 45.025] {
+        trails.push(
+            Some(rustgis_data::Geometry::Line(vec![vec![rustgis_data::Coord::new(10.005, lat), rustgis_data::Coord::new(10.035, lat)]])),
+            vec![],
+        );
+    }
+    let trails_id = s.map_mut().add_dataset(trails);
+    s.map_mut().layer_mut(trails_id).unwrap().selection = vec![0, 1];
+
+    let other_cases: [(&str, Value); 4] = [
+        ("profile.autoComplete", json!({"layer": dem, "points": [[10.005, 45.0195], [10.015, 45.0195]]})),
+        ("profile.crossSection", json!({"layer": dem, "points": [[10.02, 45.01], [10.02, 45.03]], "width": 500})),
+        ("profile.alongLine", json!({"layer": dem, "lines": "Trails"})),
+        ("profile.alongSelected", json!({"layer": dem, "lines": "Trails"})),
+    ];
+    for (cmd, base) in other_cases {
+        for bad in [json!(1), json!(2.5)] {
+            let mut p = base.clone();
+            p["samples"] = bad.clone();
+            let err = s.run(cmd, &p).unwrap_err();
+            assert!(err.contains("whole number") && err.contains("2 to 10000"), "{cmd} bad={bad}: {err}");
+        }
+        let mut p = base.clone();
+        p["samples"] = json!(20_000);
+        let mark = s.notice_mark();
+        let out = s.run(cmd, &p).unwrap();
+        let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("samples")).collect();
+        assert_eq!(notices.len(), 1, "{cmd}: {:?}", said(&s, mark));
+        assert!(notices[0].text.contains("20000") && notices[0].text.contains("10000"), "{cmd}: {}", notices[0].text);
+        if cmd == "profile.alongSelected" {
+            let arr = out.as_array().unwrap();
+            assert_eq!(arr.len(), 2);
+            assert!(arr.iter().all(|item| item["samples"].as_array().unwrap().len() == 10_000));
+        } else {
+            assert_eq!(out["samples"].as_array().unwrap().len(), 10_000, "{cmd}");
+        }
+        let mut p = base;
+        p["samples"] = json!(10);
+        let mark = s.notice_mark();
+        s.run(cmd, &p).unwrap();
+        assert!(said(&s, mark).is_empty(), "{cmd}: {:?}", said(&s, mark));
+    }
+
+    // All five profile.* commands document both ends (2 and 10000) in their parameter help.
+    for cmd in ["profile.create", "profile.autoComplete", "profile.crossSection", "profile.alongLine", "profile.alongSelected"] {
+        let help = s.registry.get(cmd).map(|c| c.params).unwrap_or_default();
+        assert!(help.contains("2 to 10000"), "{cmd}: {help}");
+    }
+}
+
+#[test]
+fn model_run_and_validate_refuse_output_name_over_200_chars() {
+    let mut s = world();
+    let graph_with = |name: &str| {
+        json!({
+            "nodes": [
+                {"id": "a", "kind": "input", "layer": "Cities"},
+                {"id": "b", "kind": "tool", "tool": "buffer", "params": {"distance": 1000, "units": "Meters"}},
+                {"id": "c", "kind": "output", "name": name}
+            ],
+            "edges": [
+                {"from": "a", "fromPort": "out", "to": "b", "toPort": "input"},
+                {"from": "b", "fromPort": "out", "to": "c", "toPort": "in"}
+            ]
+        })
+    };
+
+    // 242-character output name (#4594): refused by model.validate, model.run (before any tool runs) and model.script.
+    let long = format!("Soil_carbon_{}_END", "x".repeat(226));
+    assert_eq!(long.chars().count(), 242);
+    let g = graph_with(&long);
+
+    let validated = s.run("model.validate", &json!({"graph": g})).unwrap();
+    assert_eq!(validated["ok"], false, "{validated}");
+    let problems = validated["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|p| p["code"] == "name-too-long"
+            && p["node"] == "c"
+            && p["message"].as_str().is_some_and(|m| m.contains('c') && m.contains("242") && m.contains("over 200"))),
+        "{validated}"
+    );
+
+    let layers_before = s.map().layers.len();
+    let history_before = s.project.gp_history.len();
+    let err = s.run("model.run", &json!({"graph": g})).unwrap_err();
+    assert!(err.contains("'c'") && err.contains("242") && err.contains("over 200"), "{err}");
+    assert_eq!(s.map().layers.len(), layers_before, "no layer added before validation refusal");
+    assert_eq!(s.project.gp_history.len(), history_before, "no tool ran before validation refusal");
+    assert!(s.model_run.as_ref().is_some_and(|r| !r.ok && r.nodes.is_empty()), "{:?}", s.model_run);
+
+    let script_err = s.run("model.script", &json!({"graph": g})).unwrap_err();
+    assert!(script_err.contains("'c'") && script_err.contains("242") && script_err.contains("over 200"), "{script_err}");
+
+    // Exactly 200 characters is accepted cleanly by validate and run, keeping the full name with no notice.
+    let at_limit = "a".repeat(200);
+    let ok_graph = graph_with(&at_limit);
+    let validated = s.run("model.validate", &json!({"graph": ok_graph})).unwrap();
+    assert_eq!(validated["ok"], true, "{validated}");
+    let mark = s.notice_mark();
+    let ran = s.run("model.run", &json!({"graph": ok_graph})).unwrap();
+    assert_eq!(ran["outputs"], json!([at_limit]));
+    assert!(!says(&s, mark, "200"), "{:?}", said(&s, mark));
+}

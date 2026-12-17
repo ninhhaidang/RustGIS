@@ -110,7 +110,7 @@ pub fn commands() -> Vec<C> {
         C::new("analysis.interpolate", "Geostatistical Wizard", "Analyze › Workflows", interpolate).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Interpolate (IDW)", interpolate_work)
             .params(
-            r#"{"layer": points, "field": numeric field, "crs"?: projected coordinate system ("EPSG:32616") to make it in (default the environment's, else the layer's projected system, else degrees; "EPSG:4326" for degrees), "cellSize"?: in degrees, or in the units of the crs, "power"?: 2, "neighbors"?: 12, "name"?: output, "ran"?: (internal: a surface the app has worked out)}"#,
+            r#"{"layer": points, "field": numeric field, "crs"?: projected coordinate system ("EPSG:32616") to make it in (default the environment's, else the layer's projected system, else degrees; "EPSG:4326" for degrees), "cellSize"?: in degrees, or in the units of the crs, "power"?: 0.5 to 10 (default 2: a value outside is set to the nearer end, with a notice), "neighbors"?: whole number 1 to 32 (default 12: above 32 is capped at 32, with a notice), "name"?: output, "ran"?: (internal: a surface the app has worked out)}"#,
         ),
         C::new("analysis.route", "Network Analysis", "Analyze › Workflows", route).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layer": line network, "from": [lon, lat], "to": [lon, lat], "costField"?: field, "snapDistance"?: metres, "name"?: output}"#,
@@ -3127,8 +3127,28 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             if crs == Crs::LonLat { "degrees".to_string() } else { format!("{}'s units", crs.label()) }
         )
     });
-    let power = f(p, "power").unwrap_or(2.0).clamp(0.5, 10.0);
-    let neighbors = p.get("neighbors").and_then(Value::as_u64).unwrap_or(12).max(1) as usize;
+    const MIN_POWER: f64 = 0.5;
+    const MAX_POWER: f64 = 10.0;
+    const MAX_NEIGHBORS: usize = 32;
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()));
+    let (power, clamped_power) = match given("power") {
+        Some(_) => {
+            let given = f(p, "power").ok_or("power must be a number (0.5 to 10)")?;
+            let given = if given == 0.0 { 0.0 } else { given };
+            let kept = given.clamp(MIN_POWER, MAX_POWER);
+            (kept, (kept != given).then_some((given, kept)))
+        }
+        None => (2.0, None),
+    };
+    let (neighbors, clamped_neighbors) = match given("neighbors") {
+        Some(v) => {
+            let asked = super::whole_u64(v)
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| format!("neighbors must be a whole number from 1 to {MAX_NEIGHBORS}"))?;
+            if asked > MAX_NEIGHBORS as u64 { (MAX_NEIGHBORS, Some(asked)) } else { (asked as usize, None) }
+        }
+        None => (12, None),
+    };
     Ok(Box::new(move || {
         // Off the window's thread: the points, and the grid they set, in the system.
         let (pts, beyond_note) = rustgis_analysis::points_from(work, crs, pts)?;
@@ -3179,7 +3199,14 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
         let mut r = rasterops::idw(&pts, &e, cell, power, neighbors, &name, crs).map_err(left_out)?;
         r.lost.extend(cut.map(|n| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedCells, n)));
         let m = made(r, None)?;
-        if no_point == 0 && no_value == 0 && beyond_note.is_none() && crs_note.is_none() && cell_note.is_none() {
+        if no_point == 0
+            && no_value == 0
+            && beyond_note.is_none()
+            && crs_note.is_none()
+            && cell_note.is_none()
+            && clamped_power.is_none()
+            && clamped_neighbors.is_none()
+        {
             return Ok(m);
         }
         let then: Then = Box::new(move |s: &mut Session, v: &mut Value| {
@@ -3208,6 +3235,34 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             }
             if let Some(note) = cell_note {
                 s.notify(note, false);
+            }
+            if let Some((asked, used)) = clamped_power {
+                let key = if asked > MAX_POWER {
+                    "Geostatistical Wizard: power {asked} is above the most it takes ({min} to {max}): using {used}"
+                } else {
+                    "Geostatistical Wizard: power {asked} is below the least it takes ({min} to {max}): using {used}"
+                };
+                s.notify_text(
+                    crate::notice_text::NoticeText::format(
+                        key,
+                        [
+                            ("asked", asked.to_string().into()),
+                            ("min", MIN_POWER.to_string().into()),
+                            ("max", MAX_POWER.to_string().into()),
+                            ("used", used.to_string().into()),
+                        ],
+                    ),
+                    false,
+                );
+            }
+            if let Some(asked) = clamped_neighbors {
+                s.notify_text(
+                    crate::notice_text::NoticeText::format(
+                        "Geostatistical Wizard: neighbors {asked} is above the most it takes (1 to {max}): using at most {max}",
+                        [("asked", asked.to_string().into()), ("max", MAX_NEIGHBORS.to_string().into())],
+                    ),
+                    false,
+                );
             }
         });
         Ok(Made { then: Some(then), ..m })

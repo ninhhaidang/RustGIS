@@ -1258,7 +1258,7 @@ pub static TOOLS: &[ToolSpec] = &[
                 kind: K::Number,
                 required: false,
                 default: "12",
-                help: "Number of nearest points to solve with (default 12, max 32).",
+                help: "Whole number of nearest points to solve with, 2 to 32 (default 12; above 32 is capped at 32 with a notice).",
             },
             P {
                 name: "nugget",
@@ -1850,6 +1850,38 @@ fn s<'a>(p: &'a Json, k: &str) -> &'a str {
 
 fn num(p: &Json, k: &str) -> Option<f64> {
     p.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).filter(|f: &f64| f.is_finite())
+}
+
+/// A non-negative whole number from a JSON integer, an integral finite float (up to 2^53, where
+/// every integer is exact), or a string holding one; `None` for negative, fractional, non-finite
+/// or non-numeric values.
+pub fn whole_u64(v: &Json) -> Option<u64> {
+    const MAX_EXACT_F64: f64 = 9_007_199_254_740_992.0;
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    if let Some(f) = v.as_f64() {
+        return (f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= MAX_EXACT_F64).then_some(f as u64);
+    }
+    if let Some(t) = v.as_str() {
+        let t = t.trim();
+        if rustgis_data::Value::text_has_fraction(t) {
+            return None;
+        }
+        if let Ok(n) = t.parse::<u64>() {
+            return Some(n);
+        }
+        if let Ok(f) = t.parse::<f64>()
+            && f.is_finite()
+            && f >= 0.0
+            && f.fract() == 0.0
+            && f <= MAX_EXACT_F64
+            && !rustgis_data::Value::Text(t.to_string()).rounds_as_double()
+        {
+            return Some(f as u64);
+        }
+    }
+    None
 }
 
 fn input<'a>(inp: &'a dyn Inputs, p: &Json, k: &str) -> Result<&'a Dataset, String> {
@@ -7124,11 +7156,25 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()));
     let keys: &[&str] = if named { &["pixelSize", "range"] } else { &["extent", "pixelSize", "range"] };
     let crs_note = in_its_units(p, crs, crs_note, &extent, &pts, keys);
-    let neighbours = match num(p, "neighbours") {
-        Some(n) if n >= 2.0 => (n as usize).min(32),
-        Some(_) => return Err("neighbours must be at least 2".into()),
-        None if given("neighbours") => return Err("neighbours must be a number".into()),
-        None => 12,
+    let max_neighbours = crate::kriging::MAX_NEIGHBOURS;
+    let (neighbours, neighbours_note) = if given("neighbours") {
+        let asked = p
+            .get("neighbours")
+            .and_then(whole_u64)
+            .filter(|&n| n >= 2)
+            .ok_or_else(|| format!("neighbours must be a whole number from 2 to {max_neighbours}"))?;
+        if asked > max_neighbours as u64 {
+            (
+                max_neighbours,
+                Some(format!(
+                    "Ordinary Kriging: neighbours {asked} is above the most it takes (2 to {max_neighbours}): using at most {max_neighbours}"
+                )),
+            )
+        } else {
+            (asked as usize, None)
+        }
+    } else {
+        (12, None)
     };
     let cell = match num(p, "pixelSize") {
         Some(c) if c > 0.0 => c,
@@ -7179,7 +7225,7 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
             OutputLayer::Raster { file_name: format!("{name}.tif"), name, bytes: pred_bytes },
             OutputLayer::Raster { file_name: format!("{var_name}.tif"), name: var_name, bytes: var_bytes },
         ]),
-        messages: std::iter::once(msg).chain(note_message(crs_note)).collect(),
+        messages: std::iter::once(msg).chain(neighbours_note).chain(note_message(crs_note)).collect(),
     })
 }
 
@@ -17020,6 +17066,49 @@ mod tests {
         assert!(crate::run("kriging", &m, &serde_json::json!({"input": "pts", "field": "v", "sill": "xyz"})).is_err());
         assert!(crate::run("kriging", &m, &serde_json::json!({"input": "pts", "field": "v", "range": -5})).is_err());
         assert!(crate::run("kriging", &m, &serde_json::json!({"input": "pts", "field": "v", "range": "none"})).is_err());
+
+        // Non-whole or below-2 neighbours are refused naming the range; above 32 is capped with a notice.
+        for bad in [
+            serde_json::json!(2.9),
+            serde_json::json!("2.9"),
+            serde_json::json!("2.0000000000000001"),
+            serde_json::json!(1),
+            serde_json::json!(0),
+            serde_json::json!(-2),
+            serde_json::json!("abc"),
+            serde_json::json!(true),
+        ] {
+            let err = crate::run("kriging", &m, &serde_json::json!({"input": "pts", "field": "v", "neighbours": bad})).unwrap_err();
+            assert!(err.contains("whole number") && err.contains("2 to 32"), "bad={bad}: {err}");
+        }
+        let capped = crate::run(
+            "kriging",
+            &m,
+            &serde_json::json!({"input": "pts", "field": "v", "extent": "0,0,2,2", "pixelSize": 0.5, "neighbours": 50}),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let notices: Vec<_> = capped.messages.iter().filter(|msg| msg.contains("neighbours")).collect();
+        assert_eq!(notices.len(), 1, "{:?}", capped.messages);
+        assert!(notices[0].contains("50") && notices[0].contains("using at most 32"), "{}", notices[0]);
+        for clean in [
+            serde_json::json!(2),
+            serde_json::json!(12),
+            serde_json::json!(32),
+            serde_json::json!(12.0),
+            serde_json::json!("12"),
+            serde_json::json!("2.000"),
+            serde_json::json!("1e1"),
+            serde_json::json!(null),
+            serde_json::json!(""),
+        ] {
+            let ok = crate::run(
+                "kriging",
+                &m,
+                &serde_json::json!({"input": "pts", "field": "v", "extent": "0,0,2,2", "pixelSize": 0.5, "neighbours": clean}),
+            )
+            .unwrap_or_else(|e| panic!("clean={clean}: {e}"));
+            assert!(!ok.messages.iter().any(|msg| msg.contains("neighbours")), "clean={clean}: {:?}", ok.messages);
+        }
 
         // A layer read in a projected system is made in degrees when EPSG:4326 asks, as before
         // `crs` was there: the same rasters. Left empty it takes the layer's system, and says so.
