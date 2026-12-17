@@ -6230,7 +6230,7 @@ fn add_geodatabase_table(
     item: &rustgis_data::source::geodatabase::Item,
     label: &str,
 ) -> CmdResult {
-    let read = rustgis_data::source::sqlserver::read_table(conn, item, table_rows()).map_err(|e| format!("{label}: {e}"))?;
+    let read = rustgis_data::source::sqlserver::read_table(conn, item, table_rows()).map_err(|e| e.with_context(label))?;
     let rows = read.0.features.len();
     let added = add_read(s, p, read, None)?;
     Ok(table_result(&added["id"], rows))
