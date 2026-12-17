@@ -3408,6 +3408,10 @@ mod tests {
         h.get_by_label("+ New expression").click();
         h.run();
         type_clause(&mut h, "name = 'broken");
+        h.get_by_label("Invalid: The expression is missing a closing quote.");
+        assert!(h.query_by_label_contains("error.invalid-expression").is_none(), "details start collapsed");
+        h.get_by_label("Technical details").click();
+        h.run();
         assert!(h.query_by_label_contains("error.invalid-expression").is_some());
         h.get_by_label("Check").click();
         h.run();

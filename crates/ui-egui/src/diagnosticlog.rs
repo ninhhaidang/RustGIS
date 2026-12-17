@@ -304,6 +304,29 @@ fn time(timestamp_ms: u64) -> String {
     format!("{date} {minute}:{:02} UTC", seconds % 60)
 }
 
+/// Live validation keeps the specific primary readable and the original available for reporting.
+pub(crate) fn invalid_expression(ui: &mut Ui, original: &str, t: &Tokens) {
+    let message = display_message(Severity::Error, false, original);
+    ui.label(RichText::new(crate::i18n::fmt("Invalid: {error}", &[("error", message.primary)])).small().color(t.red));
+    expression_details(ui, original);
+}
+
+pub(crate) fn expression_details(ui: &mut Ui, original: &str) {
+    if display_message(Severity::Error, false, original).code.is_some() {
+        egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
+            if ui.button(tl!("Copy diagnostics")).clicked() {
+                ui.ctx().copy_text(original.to_string());
+            }
+            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() * 0.2).min(160.0)).auto_shrink([false, true]).show(
+                ui,
+                |ui| {
+                    ui.add(egui::Label::new(crate::i18n::shaped(original)).wrap().selectable(true));
+                },
+            );
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

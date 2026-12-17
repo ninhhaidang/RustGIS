@@ -2597,7 +2597,6 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
     if app.map.toasts.is_empty() {
         return;
     }
-    ctx.request_repaint_after(std::time::Duration::from_millis(250));
     let screen = ctx.content_rect();
     // A shell with its own interface has its bars below the map, the work strip's Cancel among
     // them: the toasts stand at the map's foot, clear of them, each on the one before by its own
@@ -2677,16 +2676,20 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
                             });
                     });
             });
-        toast.details_open = details_open;
-        if details_open || shown.response.contains_pointer() {
+        // Closing starts a fresh lifetime, independently of hovering and animation.
+        if toast.details_open || details_open || shown.response.contains_pointer() {
             toast.at = now;
         }
+        toast.details_open = details_open;
         y = shown.response.rect.min.y - 8.0;
     }
     // A fourth expansion releases the oldest owner, including its retained original text.
     // Ordinary transient notices do not withdraw an expanded message.
     if let Some(oldest) = app.map.toasts.iter().rev().filter(|toast| toast.details_open).nth(KEPT_OPEN - 1).map(|toast| toast.id) {
         app.map.toasts.retain(|toast| !toast.details_open || toast.id >= oldest);
+    }
+    if app.map.toasts.iter().any(|toast| !toast.details_open) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     if open_messages {
         app.ui.backstage = false;
@@ -3010,6 +3013,54 @@ mod tests {
         crate::i18n::set_current(crate::i18n::Lang::EN);
         assert_eq!(stored, text);
         assert_eq!(painted, shown);
+    }
+
+    #[test]
+    fn expanded_toasts_poll_only_when_expiry_is_needed() {
+        use egui_kittest::kittest::Queryable;
+        use std::time::Duration;
+        let mut app = RustGisApp::with_sample();
+        app.session.notify("[error.invalid-expression] Missing a closing parenthesis.\n\nOriginal expression: (1", true);
+        // A collapse frame longer than the disclosure animation still starts a fresh lifetime.
+        let mut h = egui_kittest::Harness::builder()
+            .with_step_dt(0.25)
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| super::notices(app, ui.ctx()), app);
+        h.run();
+        h.get_by_label("Technical details").click();
+        h.run();
+        h.remove_cursor();
+        h.run_steps(5);
+        let delay = |h: &egui_kittest::Harness<'_, RustGisApp>| h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert_eq!(delay(&h), Duration::MAX, "expanded details need no expiry polling");
+        h.state_mut().session.notify("A timed notice", false);
+        h.run_steps(5);
+        assert!(delay(&h) <= Duration::from_millis(250), "ordinary toast still expires");
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + 10.0);
+        h.run_steps(5);
+        assert_eq!(delay(&h), Duration::MAX, "only the expanded toast remains");
+        h.get_by_label("Technical details").focus();
+        h.run();
+        h.remove_cursor();
+        h.run_steps(5);
+        assert!(h.ctx.input(|i| i.pointer.hover_pos()).is_none());
+        let idle = h.ctx.input(|i| i.time) + 10.0;
+        h.input_mut().time = Some(idle);
+        h.key_press(egui::Key::Space);
+        h.run();
+        assert_eq!(h.state().map.toasts.len(), 1, "keyboard collapse retains the toast");
+        let toast = &h.state().map.toasts[0];
+        assert!(!toast.details_open, "Space really collapsed the focused disclosure");
+        assert!(toast.at >= idle, "leaving the expanded state starts a fresh timed lifetime");
+        assert!(h.ctx.input(|i| i.pointer.hover_pos()).is_none());
+        assert!(delay(&h) <= Duration::from_millis(250), "collapse restarts expiry polling");
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + 1.0);
+        h.run_steps(5);
+        assert_eq!(h.state().map.toasts.len(), 1, "keyboard-collapsed error survives well past 250 ms");
+        h.remove_cursor();
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + 10.0);
+        h.run_steps(5);
+        assert!(h.state().map.toasts.is_empty(), "collapsed details expire normally");
     }
 
     #[test]

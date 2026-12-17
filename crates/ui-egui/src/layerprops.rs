@@ -647,7 +647,7 @@ fn query(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                 );
             }
             Some(Shown::Invalid(e)) => {
-                ui.label(RichText::new(crate::i18n::fmt("Invalid: {error}", &[("error", e)])).small().color(t.red));
+                crate::diagnosticlog::invalid_expression(ui, e, t);
             }
             Some(Shown::Failed(e)) => {
                 ui.label(RichText::new(e).small().color(t.red));
@@ -1185,6 +1185,12 @@ mod tests {
         let mut h = harness(app);
         finish_query_count(&mut h);
         open_tab(&mut h, "Query");
+        type_query(&mut h, "(1");
+        h.get_by_label("Invalid: The expression is missing a closing parenthesis.");
+        assert!(h.get_by_role_and_label(Role::Button, "Apply").accesskit_node().is_disabled());
+        h.get_by_role_and_label(Role::MultilineTextInput, "Where").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.key_press(egui::Key::Backspace);
         type_query(&mut h, "no_such_field > 1");
         assert!(h.query_by_label_contains("Invalid:").is_some(), "the error is shown");
         h.get_by_role_and_label(Role::Button, "Apply").click();

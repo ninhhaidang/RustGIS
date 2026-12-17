@@ -153,19 +153,21 @@ fn editor(
     match (&reads, &d.check) {
         (Err(_), _) if offering => {}
         (Err(e), _) => {
+            let primary = crate::diagnosticlog::display_message(rustgis_engine::data::diagnostics::Severity::Error, false, e).primary;
             let said = if stored == Some(text.as_str()) {
-                crate::i18n::fmt("This clause no longer reads, so no feature is labelled: {error}", &[("error", e)])
+                crate::i18n::fmt("This clause no longer reads, so no feature is labelled: {error}", &[("error", primary)])
             } else {
-                crate::i18n::fmt("Invalid: {error}", &[("error", e)])
+                crate::i18n::fmt("Invalid: {error}", &[("error", primary)])
             };
             ui.label(RichText::new(said).small().color(t.red));
+            crate::diagnosticlog::expression_details(ui, e);
         }
         (Ok(()), Some((checked, at, Ok((n, of))))) if *checked == text && *at == version => {
             let said = crate::i18n::fmt("Valid: {n} of {of} features match", &[("n", &n.to_string()), ("of", &of.to_string())]);
             ui.label(RichText::new(said).small().color(t.green));
         }
         (Ok(()), Some((checked, at, Err(e)))) if *checked == text && *at == version && !offering => {
-            ui.label(RichText::new(crate::i18n::fmt("Invalid: {error}", &[("error", e)])).small().color(t.red));
+            crate::diagnosticlog::invalid_expression(ui, e, t);
         }
         _ => {}
     }

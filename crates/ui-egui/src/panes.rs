@@ -8390,7 +8390,9 @@ pub(crate) fn expression_box(
         .inner;
     // Check syntax and fields while typing; the applying command validates area values once.
     let text = buf.trim();
-    let error = (text != cur.trim() && !text.is_empty()).then(|| rustgis_engine::data::query::parse_fields(text, ds).err()).flatten();
+    let error = (text != cur.trim() && !text.is_empty())
+        .then(|| rustgis_engine::data::query::parse_fields_with_diagnostics(text, ds).err())
+        .flatten();
     let mut apply = None;
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<(String, String)>(typing));
@@ -8410,7 +8412,7 @@ pub(crate) fn expression_box(
     // Not while a word is still being chosen from the list (`pop_`, with `pop_est` offered).
     let shown = (focused || r.lost_focus() || kept.is_some()) && !crate::exprcomplete::offering(ui, id);
     if let Some(e) = error.filter(|_| shown) {
-        ui.label(egui::RichText::new(crate::i18n::fmt("Invalid: {error}", &[("error", &e)])).small().color(t.red));
+        ui.push_id(id.with("diagnostic"), |ui| crate::diagnosticlog::invalid_expression(ui, &e, t));
     }
     apply
 }
@@ -13012,6 +13014,24 @@ pub(crate) mod tests {
             h.run_steps(3);
         };
         let renderer = |h: &egui_kittest::Harness<'static, RustGisApp>| h.state().session.map().layer(id).unwrap().renderer.clone();
+        enter(&mut h, "(c_valid > 1");
+        h.get_by_label("Invalid: The expression is missing a closing parenthesis.");
+        assert_eq!((renderer(&h).expression(), h.state().session.undo_depth()), (None, steps));
+        h.get_by_label("Technical details").click();
+        h.run();
+        h.get_by_label("Copy diagnostics").click();
+        let original =
+            rustgis_engine::data::query::parse_fields_with_diagnostics("(c_valid > 1", &h.state().session.map().layer(id).unwrap().dataset)
+                .unwrap_err();
+        let copied = (0..8).any(|_| {
+            h.step();
+            h.output()
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == &original))
+        });
+        assert!(copied, "Copy diagnostics retains the complete parser result");
         enter(&mut h, "nosuch + 1");
         assert!(h.query_by_label_contains("Invalid:").is_some(), "says why");
         assert_eq!((renderer(&h).expression(), h.state().session.undo_depth()), (None, steps), "not applied");
