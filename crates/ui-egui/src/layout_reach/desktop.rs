@@ -148,6 +148,11 @@ fn surfaces() -> Vec<Surface> {
         let commands = pane_command(pane).map(|id| vec![cities.clone(), (id, Value::Null)]).unwrap_or_default();
         all.push(Surface::new(format!("pane {pane:?}"), commands, move |a, _| a.ui.right == Some(pane)));
     }
+    all.push(Surface::new("error toast", vec![], |a, _| !a.map.toasts.is_empty()).then(|app, _| {
+        // Longer than History keeps, for its Copy whole message.
+        let context = "original workspace details ".repeat(100);
+        app.session.notify(format!("[error.memory-budget-exceeded] {TOAST}\n\n{context}"), true);
+    }));
     all.push(
         Surface::new("Messages, History tab", vec![("ui.pane.diagnosticLog", Value::Null)], |a, _| {
             a.ui.right == Some(RightPane::DiagnosticLog) && a.ui.messages_tab == Some(crate::diagnosticlog::Tab::History)
@@ -393,11 +398,17 @@ impl Window for Harness<'_> {
     }
 }
 
+/// The error the toast surface shows; its toast is kept while the check probes it.
+const TOAST: &str = "The output grid is too large.";
+
 /// The app's window, keeping what the check reads of each frame.
 fn harness() -> Harness<'static> {
     let mut h: Harness = egui_kittest::Harness::builder().with_size(SIZES[0]).with_step_dt(0.25).build_ui_state(
         |ui, app: &mut RustGisApp| {
             let ctx = ui.ctx().clone();
+            for toast in app.map.toasts.iter_mut().filter(|toast| toast.text == TOAST) {
+                toast.at = ctx.input(|i| i.time);
+            }
             app.logic(&ctx);
             app.ui(ui);
             if let Some(review) = ctx.data(|d| d.get_temp::<rustgis_engine::policy::Review>(Id::unique("connected_agent_approval_fixture")))

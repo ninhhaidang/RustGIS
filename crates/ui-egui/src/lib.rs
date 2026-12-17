@@ -1417,6 +1417,8 @@ pub struct UiState {
     /// The Messages tab in view; `None` until the pane is first shown, which picks one.
     messages_tab: Option<diagnosticlog::Tab>,
     resolved_attention: diagnosticlog::Resolved,
+    /// The History entry a toast's Show in Messages opens, until it is scrolled to.
+    history_focus: Option<u64>,
     diagnostic_snapshot: Option<(u64, Vec<rustgis_engine::data::diagnostics::Record>)>,
     /// The Web Data service the Web Data pane shows (a `ui.dialog` name, see
     /// `panes::web_data_name`).
@@ -1811,6 +1813,7 @@ impl Default for UiState {
             diagnostic_filter: rustgis_engine::data::diagnostics::Filter::All,
             messages_tab: None,
             resolved_attention: Default::default(),
+            history_focus: None,
             diagnostic_snapshot: None,
             web_data: "opendata",
             layer_properties_tab: layerprops::Topic::General,

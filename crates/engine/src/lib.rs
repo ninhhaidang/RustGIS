@@ -746,12 +746,27 @@ pub struct Notice {
     /// The Shaded Reliefs whose landing it says (`Session::reliefs_landing` entries): a command
     /// that withdraws it records them again, to be said at the next look (#3837).
     reliefs: Vec<(u64, u32)>,
+    /// The troubleshooting history's record of it, once it is said (not while it is held).
+    record: Option<u64>,
+    /// The top-level command whose run said it, as the history's record names it.
+    command: Option<String>,
 }
 
 impl Notice {
     /// The cause when this notice describes a classified data loss.
     pub fn loss(&self) -> Option<rustgis_data::loss::LossCode> {
         self.loss
+    }
+
+    /// Its entry in the troubleshooting history ([`rustgis_data::diagnostics::Record::id`]), where
+    /// the whole message stays: a short notification can lead there.
+    pub fn record(&self) -> Option<u64> {
+        self.record
+    }
+
+    /// The id of the top-level command whose run said it, if a command did.
+    pub fn command(&self) -> Option<&str> {
+        self.command.as_deref()
     }
 
     /// This read failure has its own cue in the Needs attention badge. Keep the notice for History
@@ -4685,7 +4700,17 @@ impl Session {
         let error = severity == rustgis_data::diagnostics::Severity::Error;
         if let Some(held) = &mut self.held_notices {
             // Every one: the queue cuts what it keeps when they are relayed, after it has counted them.
-            held.push(Notice { text: text.into_string(), error, localized, severity, written, loss, reliefs: Vec::new() });
+            held.push(Notice {
+                text: text.into_string(),
+                error,
+                localized,
+                severity,
+                written,
+                loss,
+                reliefs: Vec::new(),
+                record: None,
+                command: None,
+            });
             return;
         }
         let record = self.diagnostics.push_redacted(severity, source.unwrap_or("Application"), &text, loss, self.run.clone());
@@ -4694,7 +4719,18 @@ impl Session {
         if error && let Some(incident) = rustgis_data::incident::named(text.as_str()) {
             self.diagnostics.detail(record, Self::redacted(&incident.details()).as_str());
         }
-        self.notices.push(Notice { text: text.into_string(), error, localized, severity, written, loss, reliefs: Vec::new() });
+        let command = self.run.as_ref().map(|run| run.command.clone());
+        self.notices.push(Notice {
+            text: text.into_string(),
+            error,
+            localized,
+            severity,
+            written,
+            loss,
+            reliefs: Vec::new(),
+            record: Some(record),
+            command,
+        });
         self.notices_given += 1;
         if let Some(code) = loss {
             match self.losses_given.iter_mut().find(|(c, _)| *c == code) {

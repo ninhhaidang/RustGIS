@@ -6048,7 +6048,8 @@ mod tests {
         );
         h.state_mut().run("tool.set", json!({"tool":"measure"})).unwrap();
         h.run_steps(3);
-        let at = h.state().map.view_rect.unwrap().0.right_bottom() - vec2(80.0, 80.0);
+        // Above the toasts in the map's corner.
+        let at = h.state().map.view_rect.unwrap().0.right_center() - vec2(80.0, 0.0);
         h.event(egui::Event::PointerMoved(at));
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });

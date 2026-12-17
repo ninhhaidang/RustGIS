@@ -220,7 +220,17 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize) 
     }
 }
 
-/// The History tab: its filters, Copy diagnostics and Clear, then the entries, newest first.
+/// Opens Messages › History at the record `id`, as a toast's **Show in Messages** does: its entry
+/// is expanded and scrolled into view, under a filter that shows it.
+pub(crate) fn show_record(app: &mut RustGisApp, id: u64) {
+    app.ui.backstage = false;
+    app.ui.messages_tab = Some(Tab::History);
+    app.ui.history_focus = Some(id);
+    app.ui.open_right(crate::RightPane::DiagnosticLog);
+}
+
+/// The History tab: the filter and a menu with Copy diagnostics, Report a Problem and Clear on one
+/// row, then the entries, newest first, one line each.
 fn history(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     // Background requests may finish without another UI action (including HEAD probes).
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
@@ -229,63 +239,82 @@ fn history(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         Some((at, records)) if at == generation => records,
         _ => app.session.diagnostics.records(),
     };
-    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-        ui.label(
-            RichText::new(tl!("Messages and failed requests from this session. Oldest entries are discarded when the history is full."))
-                .small()
-                .color(t.text_dim),
-        );
+    // An entry a toast leads to is shown, whatever the filter hid.
+    if let Some(focus) = app.ui.history_focus {
+        match records.iter().find(|r| r.id == focus) {
+            Some(record) if !app.ui.diagnostic_filter.matches(record) => app.ui.diagnostic_filter = Filter::All,
+            Some(_) => {}
+            // Cleared, or past the entries kept.
+            None => app.ui.history_focus = None,
+        }
+    }
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             // Literal labels, so each is found and translated with the interface's other strings.
-            for (filter, label) in [
+            let filters = [
                 (Filter::All, tl_raw!("All")),
                 (Filter::Errors, tl_raw!("Errors")),
                 (Filter::Warnings, tl_raw!("Warnings")),
                 (Filter::Info, tl_raw!("Info")),
                 (Filter::Network, tl_raw!("Network failures")),
                 (Filter::Losses, tl_raw!("Data losses")),
-            ] {
+            ];
+            let label = |filter: Filter, name: &str| {
                 let count = records.iter().filter(|r| filter.matches(r)).count();
-                let text = crate::i18n::fmt("{label} ({count})", &[("label", label), ("count", &count.to_string())]);
-                ui.selectable_value(&mut app.ui.diagnostic_filter, filter, text);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
+                crate::i18n::fmt("{label} ({count})", &[("label", name), ("count", &count.to_string())])
+            };
+            let current = filters.iter().find(|(f, _)| *f == app.ui.diagnostic_filter).map_or_else(String::new, |(f, n)| label(*f, n));
+            let show = ui.label(tl!("Show"));
+            egui::ComboBox::from_id_salt("history_filter")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (filter, name) in filters {
+                        ui.selectable_value(&mut app.ui.diagnostic_filter, filter, label(filter, name));
+                    }
+                })
+                .response
+                .labelled_by(show.id)
+                .on_hover_text(tl!("Show only some of the messages"));
             let any = records.iter().any(|r| app.ui.diagnostic_filter.matches(r));
-            if ui
-                .add_enabled(any, egui::Button::new(tl!("Copy diagnostics")))
-                .on_hover_text(tl!("Copy the filtered history, including technical details"))
-                .clicked()
-            {
-                ui.ctx().copy_text(app.session.diagnostics.report(app.ui.diagnostic_filter));
-            }
-            if ui
-                .button(tl!("Report a Problem"))
-                .on_hover_text(tl!("See the diagnostics a bug report needs, then copy them or open a bug report on GitHub"))
-                .clicked()
-            {
-                app.open_problem_report();
-            }
-            if ui
-                .add_enabled(!records.is_empty(), egui::Button::new(tl!("Clear")))
-                .on_hover_text(tl!("Clear all diagnostic history for this session"))
-                .clicked()
-            {
-                app.session.diagnostics.clear();
-                app.ui.diagnostic_filter = Filter::All;
-                records.clear();
-            }
+            ui.menu_button(tl!("More"), |ui| {
+                if ui
+                    .add_enabled(any, egui::Button::new(tl!("Copy diagnostics")))
+                    .on_hover_text(tl!("Copy the filtered history, including technical details"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(app.session.diagnostics.report(app.ui.diagnostic_filter));
+                    ui.close();
+                }
+                if ui
+                    .button(tl!("Report a Problem…"))
+                    .on_hover_text(tl!("See the diagnostics a bug report needs, then copy them or open a bug report on GitHub"))
+                    .clicked()
+                {
+                    app.open_problem_report();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(!records.is_empty(), egui::Button::new(tl!("Clear history")))
+                    .on_hover_text(tl!("Clear all diagnostic history for this session"))
+                    .clicked()
+                {
+                    app.session.diagnostics.clear();
+                    app.ui.diagnostic_filter = Filter::All;
+                    records.clear();
+                    ui.close();
+                }
+            });
         });
     });
     ui.separator();
     egui::ScrollArea::vertical().id_salt("diagnostic_log_entries").auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
             let filter = app.ui.diagnostic_filter;
             let shown: Vec<&Record> = records.iter().rev().filter(|r| filter.matches(r)).collect();
             // The messages of one command run, newest first, under that run's heading, wherever a
             // message no run said (a network failure) falls among them.
             let mut groups: Vec<Vec<&Record>> = Vec::new();
-            let mut at: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+            let mut at: HashMap<u64, usize> = HashMap::new();
             for &record in &shown {
                 match record.run.as_ref().and_then(|run| at.get(&run.id).copied()) {
                     Some(i) => {
@@ -308,36 +337,35 @@ fn history(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         run_heading(ui, app, first, t);
                     }
                     for record in group {
-                        ui.push_id(record.id, |ui| entry(ui, record, t, first.run.is_none(), &mut app.ui.open_url));
+                        ui.push_id(record.id, |ui| {
+                            entry(ui, record, t, first.run.is_none(), &mut app.ui.open_url, &mut app.ui.history_focus);
+                        });
                     }
                 });
-                ui.separator();
+                ui.add_space(4.0);
             }
-            let shown = !shown.is_empty();
-            if !shown {
-                ui.label(tl!("No diagnostic entries match this filter."));
+            if shown.is_empty() {
+                ui.label(RichText::new(tl!("No diagnostic entries match this filter.")).color(t.text_dim));
             }
         });
     });
     app.ui.diagnostic_snapshot = Some((generation, records));
 }
 
-/// A command run's heading over the messages it said: the command by name, what it worked on and
-/// when, with Undo to before it while the history still reaches that state.
+/// A command run's heading over the messages it said, on one line: when, the command by name and
+/// what it worked on, with Undo to before it while the history still reaches that state.
 fn run_heading(ui: &mut Ui, app: &mut RustGisApp, record: &Record, t: &Tokens) {
     let Some(run) = &record.run else { return };
     // The command that started the run, whichever step said the message.
     let name = app.session.registry.get(run.command.as_str()).map_or(run.command.as_str(), |spec| crate::i18n::t(spec.label));
+    // Only a run that changed the project, whose change is still a step of its own in the history.
+    let steps = run.after.filter(|after| *after != run.before).and_then(|after| app.session.undo_steps_back_past(run.before, after));
     ui.horizontal_wrapped(|ui| {
+        clock_label(ui, record.timestamp_ms, t);
         ui.label(RichText::new(name).strong());
         if let Some(target) = &run.target {
             ui.label(RichText::new(crate::i18n::fmt("on {target}", &[("target", target.as_str())])).color(t.text_dim));
         }
-    });
-    // Only a run that changed the project, whose change is still a step of its own in the history.
-    let steps = run.after.filter(|after| *after != run.before).and_then(|after| app.session.undo_steps_back_past(run.before, after));
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(time(record.timestamp_ms)).small().monospace().color(t.text_dim));
         if let Some(steps) = steps {
             let hover = match steps {
                 1 => tl!("Takes back this command's changes").to_string(),
@@ -357,156 +385,213 @@ fn run_heading(ui: &mut Ui, app: &mut RustGisApp, record: &Record, t: &Tokens) {
     });
 }
 
-/// One history entry: severity and code, a readable message and recovery, with the original
-/// diagnostic available in Technical details. A message no command said
-/// shows its time and source itself (`standalone`).
-fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &mut Option<String>) {
+/// The time of day in the entry's line, with its UTC date and time on hover.
+fn clock_label(ui: &mut Ui, timestamp_ms: u64, t: &Tokens) {
+    ui.label(RichText::new(clock(timestamp_ms)).small().monospace().color(t.text_dim)).on_hover_text(time(timestamp_ms));
+}
+
+/// The severity as a shape as well as a colour (a red disc, an amber triangle, a blue ring), named
+/// on hover and to screen readers.
+fn severity_mark(ui: &mut Ui, severity: Severity, t: &Tokens) {
     // Literal labels, so each is found and translated with the interface's other strings.
-    let (severity, color) = match record.severity {
+    let (name, color) = match severity {
         Severity::Error => (tl!("Error"), t.red),
         Severity::Warning => (tl!("Warning"), t.amber),
         Severity::Info => (tl!("Info"), t.accent_text),
     };
-    let DisplayMessage { code: error_code, primary: message, context } =
-        display_message(record.severity, record.loss.is_some(), &record.message);
-    ui.horizontal_wrapped(|ui| {
+    let height = ui.text_style_height(&egui::TextStyle::Body);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(12.0, height), egui::Sense::hover());
+    let c = rect.center();
+    let painter = ui.painter();
+    match severity {
+        Severity::Error => painter.circle_filled(c, 4.5, color),
+        Severity::Warning => painter.add(egui::Shape::convex_polygon(
+            vec![c + egui::vec2(0.0, -5.0), c + egui::vec2(5.0, 4.0), c + egui::vec2(-5.0, 4.0)],
+            color,
+            egui::Stroke::NONE,
+        )),
+        Severity::Info => painter.circle_stroke(c, 4.0, egui::Stroke::new(1.5, color)),
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+    response.on_hover_text(name);
+}
+
+/// One history entry, on one line: its severity and the message's cause in plain words. The line
+/// opens to what its code means and what to do, the codes, and the message exactly as it was said
+/// with its technical details. A message no command said shows its own time (`standalone`).
+fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &mut Option<String>, focus: &mut Option<u64>) {
+    let error_code = ErrorCode::from_message(&record.message);
+    let summary = plain_cause(&record.message).map_or_else(
+        || crate::i18n::shaped(record.message.split_once("\n\n").map_or(record.message.as_str(), |(first, _)| first).trim()),
+        |cause| crate::i18n::display(&cause),
+    );
+    let id = ui.make_persistent_id(("history_entry", record.id));
+    let focused = *focus == Some(record.id);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    if focused {
+        state.set_open(true);
+    }
+    let mut clicked = false;
+    let mut line = None;
+    let mut header = state.show_header(ui, |ui| {
         if standalone {
-            ui.label(RichText::new(time(record.timestamp_ms)).small().monospace().color(t.text_dim));
+            clock_label(ui, record.timestamp_ms, t);
         }
-        ui.label(RichText::new(severity).small().strong().color(color));
-        if let Some(code) = record.loss {
-            // The code is an identifier, never translated: scripts and the guide match on it.
-            ui.label(RichText::new(format!("[{}]", code.spec().id)).small().monospace().color(color));
-            let kind = match code.spec().kind {
-                LossKind::Dropped => tl!("data left out"),
-                LossKind::Changed => tl!("data changed"),
-                LossKind::Approximated => tl!("data approximated"),
-                LossKind::Assumed => tl!("something assumed"),
-            };
-            ui.label(RichText::new(kind).small().color(t.text_dim));
-        }
-        if let Some(code) = error_code {
-            ui.label(RichText::new(format!("[{}]", code.spec().id)).small().monospace().color(color));
-        }
-        if standalone {
-            // A source is a command id (kept as written) or one of the history's own words.
-            let source = match record.source.as_str() {
-                "Application" => tl!("Application"),
-                "Network" => tl!("Network"),
-                "Plugin" => tl!("Plugin"),
-                command => command,
-            };
-            ui.label(RichText::new(source).small().color(t.text_dim));
-        }
+        severity_mark(ui, record.severity, t);
+        let said = ui.add(egui::Label::new(summary.as_str()).truncate().sense(egui::Sense::click())).on_hover_text(summary.as_str());
+        clicked = said.clicked();
+        line = Some(said);
     });
-    let summary_is_message = error_code.is_some_and(shows_catalog_summary);
-    let message = if summary_is_message { crate::i18n::t(message) } else { message };
-    ui.add(egui::Label::new(crate::i18n::shaped(message)).wrap().selectable(true));
-    let explanation = record
-        .loss
-        .map(|code| {
-            let spec = code.spec();
-            (spec.meaning, spec.action, code.doc_url())
-        })
-        .or_else(|| {
-            (record.severity == Severity::Error)
-                .then(|| rustgis_engine::data::error::ErrorCode::from_message(&record.message))
-                .flatten()
-                .map(|code| {
+    if clicked {
+        header.toggle();
+    }
+    header.body(|ui| {
+        let explanation = record
+            .loss
+            .map(|code| {
+                let spec = code.spec();
+                (spec.meaning, spec.action, code.doc_url())
+            })
+            .or_else(|| {
+                (record.severity == Severity::Error).then_some(error_code).flatten().map(|code| {
                     let spec = code.spec();
                     (spec.meaning, spec.action, code.doc_url())
                 })
-        });
-    if let Some((meaning, action, url)) = explanation {
-        // What the code means and what to do, in a quiet inset under the message.
-        egui::Frame::NONE
-            .fill(t.pane_header)
-            .stroke(egui::Stroke::new(1.0, t.border))
-            .corner_radius(egui::CornerRadius::same(4))
-            .inner_margin(egui::Margin::symmetric(8, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for (show, heading, text) in [
-                    (!summary_is_message, tl!("What happened"), crate::i18n::t(meaning)),
-                    (true, tl!("What to do"), crate::i18n::t(action)),
-                ] {
-                    if !show {
-                        continue;
-                    }
+            });
+        if let Some((meaning, action, url)) = explanation {
+            // A catalog meaning that is the line itself isn't said twice.
+            let said = error_code.is_some_and(shows_catalog_summary) && record.loss.is_none();
+            for (show, heading, text) in
+                [(!said, tl!("What happened"), crate::i18n::t(meaning)), (true, tl!("What to do"), crate::i18n::t(action))]
+            {
+                if show {
                     ui.label(RichText::new(heading).small().strong().color(t.text_dim));
                     ui.add(egui::Label::new(RichText::new(text).small()).wrap());
-                    ui.add_space(4.0);
                 }
-                if ui.link(RichText::new(tl!("More in the guide")).small()).on_hover_text(&url).clicked() {
-                    *open_url = Some(url);
+            }
+            if ui.link(RichText::new(tl!("Learn more")).small()).on_hover_text(&url).clicked() {
+                *open_url = Some(url);
+            }
+            ui.add_space(4.0);
+        }
+        // A loss code and what it did to the data, and where the message came from. The codes are
+        // identifiers, never translated: scripts and the guide match on them. An error's code leads
+        // the exact message below.
+        if record.loss.is_some() || standalone {
+            ui.horizontal_wrapped(|ui| {
+                let color = match record.severity {
+                    Severity::Error => t.red,
+                    Severity::Warning => t.amber,
+                    Severity::Info => t.accent_text,
+                };
+                if let Some(code) = record.loss {
+                    ui.label(RichText::new(code.spec().id).small().monospace().color(color));
+                    let kind = match code.spec().kind {
+                        LossKind::Dropped => tl!("data left out"),
+                        LossKind::Changed => tl!("data changed"),
+                        LossKind::Approximated => tl!("data approximated"),
+                        LossKind::Assumed => tl!("something assumed"),
+                    };
+                    ui.label(RichText::new(kind).small().color(t.text_dim));
+                }
+                if standalone {
+                    // A source is a command id (kept as written) or one of the history's own words.
+                    let source = match record.source.as_str() {
+                        "Application" => tl!("Application"),
+                        "Network" => tl!("Network"),
+                        "Plugin" => tl!("Plugin"),
+                        command => command,
+                    };
+                    ui.label(RichText::new(source).small().color(t.text_dim));
                 }
             });
-    }
-    if context.is_some() || !record.details.is_empty() || record.network.is_some() {
-        egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
-            if let Some(context) = context {
-                ui.add(egui::Label::new(crate::i18n::shaped(context)).wrap().selectable(true));
+        }
+        // The message exactly as it was said, paths and the system's words included.
+        ui.add(egui::Label::new(RichText::new(crate::i18n::shaped(&record.message)).small().monospace()).wrap().selectable(true));
+        if let Some(network) = &record.network {
+            let kind = match network.kind {
+                NetworkKind::Http => tl!("HTTP failure"),
+                NetworkKind::Connection => tl!("Connection failure"),
+                NetworkKind::Timeout => tl!("Timeout"),
+                NetworkKind::Other => tl!("Request failure"),
+            };
+            ui.label(RichText::new(kind).small());
+            ui.add(
+                egui::Label::new(RichText::new(format!("{} {}", network.method, network.url)).monospace().small()).wrap().selectable(true),
+            );
+            if let Some(status) = network.status {
+                ui.label(RichText::new(crate::i18n::fmt("HTTP status: {status}", &[("status", &status.to_string())])).small());
             }
-            if let Some(network) = &record.network {
-                let kind = match network.kind {
-                    NetworkKind::Http => tl!("HTTP failure"),
-                    NetworkKind::Connection => tl!("Connection failure"),
-                    NetworkKind::Timeout => tl!("Timeout"),
-                    NetworkKind::Other => tl!("Request failure"),
-                };
-                ui.label(kind);
-                ui.add(
-                    egui::Label::new(RichText::new(format!("{} {}", network.method, network.url)).monospace().small())
-                        .wrap()
-                        .selectable(true),
-                );
-                if let Some(status) = network.status {
-                    ui.label(crate::i18n::fmt("HTTP status: {status}", &[("status", &status.to_string())]));
-                }
-                if let Some(duration) = network.duration_ms {
-                    ui.label(crate::i18n::fmt("Duration: {duration} ms", &[("duration", &duration.to_string())]));
-                }
+            if let Some(duration) = network.duration_ms {
+                ui.label(RichText::new(crate::i18n::fmt("Duration: {duration} ms", &[("duration", &duration.to_string())])).small());
             }
-            if !record.details.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&record.details).monospace().small()).wrap().selectable(true));
-            }
-        });
+        }
+        if !record.details.is_empty() {
+            ui.add(egui::Label::new(RichText::new(&record.details).monospace().small()).wrap().selectable(true));
+        }
+        ui.add_space(4.0);
+    });
+    if focused && let Some(line) = line {
+        // With the run's heading above it in view.
+        ui.scroll_to_rect(line.rect.expand2(egui::vec2(0.0, 28.0)), Some(egui::Align::TOP));
+        *focus = None;
     }
 }
 
-/// The primary text and optional retained diagnostic shown for one message.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct DisplayMessage<'a> {
-    pub(crate) code: Option<ErrorCode>,
-    pub(crate) primary: &'a str,
-    pub(crate) context: Option<&'a str>,
-}
-
-/// Only a recognized leading ordinary-error code defines the display boundary. Keep the
-/// original record intact for Copy diagnostics and callers outside this pane.
-pub(crate) fn display_message(severity: Severity, loss: bool, message: &str) -> DisplayMessage<'_> {
-    let original = DisplayMessage { code: None, primary: message, context: None };
-    if severity != Severity::Error || loss {
-        return original;
-    }
-    let Some(code) = ErrorCode::from_message(message) else {
-        return original;
-    };
-    let Some((_, body)) = message.split_once("] ") else {
-        return original;
-    };
+/// A message's cause in plain words, as a toast, the status bar and a History line say it: the
+/// first paragraph without its leading error code. Where that paragraph is the operating system's
+/// (`path: i/o: … (os error N)`) and the code already says it ([`ErrorCode::says_system_message`]),
+/// the code's own words and the file's name, or a context that names no file (a layer, a step)
+/// as it was said. `None` for a message without a leading code or with nothing after it, which is
+/// shown as it is. History, its Copy diagnostics and Report a Problem keep the whole message.
+/// In logical order: the caller puts it, or the message around it, in display form once.
+pub(crate) fn plain_cause(message: &str) -> Option<String> {
+    let code = ErrorCode::from_message(message)?;
+    let (_, body) = message.split_once("] ")?;
     if shows_catalog_summary(code) {
-        // These state refusals have a complete, specific cause in the catalog. Their script
-        // line and command context remain available verbatim, rather than leading the message.
-        return DisplayMessage { code: Some(code), primary: code.spec().meaning, context: Some(message) };
+        return Some(crate::i18n::t_raw(code.spec().meaning).to_string());
     }
-    // Other diagnostics keep their specific input, target, dimensions and recovery text.
-    // Producers can put secondary context after a blank paragraph without changing the log.
-    let (primary, context) = body.split_once("\n\n").map_or((body, None), |(primary, _)| (primary, Some(message)));
-    DisplayMessage { code: Some(code), primary, context }
+    let paragraph = body.split_once("\n\n").map_or(body, |(first, _)| first).trim();
+    if paragraph.is_empty() {
+        return None;
+    }
+    let system = paragraph.find(": i/o: ").or_else(|| paragraph.starts_with("i/o: ").then_some(0));
+    let Some(at) = system.filter(|_| code.says_system_message()) else {
+        return Some(paragraph.to_string());
+    };
+    // What the system's words are about: the last path before them, by its file name.
+    let context = paragraph.get(..at).map(str::trim).filter(|context| !context.is_empty());
+    let file = context.and_then(file_name);
+    let meaning = crate::i18n::t_raw(code.spec().meaning);
+    Some(match (code.file_cause().zip(file), context) {
+        (Some((template, file)), _) => crate::i18n::fmt_raw(template, &[("file", file)]),
+        (None, Some(context)) => format!("{context}: {meaning}"),
+        (None, None) => meaning.to_string(),
+    })
 }
 
-pub(crate) fn shows_catalog_summary(code: ErrorCode) -> bool {
+/// The name of the file that ends `context`, the text before a system message, if it surely names
+/// one: an absolute path, or a name with an extension that has a letter (`v1.5` is no file). Other
+/// text names a layer, a connection or a step, and a `: ` after the last separator may be in the
+/// file's name or before it.
+fn file_name(context: &str) -> Option<&str> {
+    const SEPARATORS: [char; 2] = ['/', '\\'];
+    let context = context.trim().trim_end_matches(SEPARATORS);
+    let (name, absolute) = match context.rfind(SEPARATORS) {
+        Some(at) => {
+            let folder = context.get(..at)?.rsplit(": ").next()?;
+            let drive = folder.as_bytes().get(1) == Some(&b':');
+            (context.get(at + 1..)?, folder.is_empty() || folder.starts_with(SEPARATORS) || drive)
+        }
+        None => (context, false),
+    };
+    let extension = name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic()));
+    (!name.is_empty() && !name.contains(": ") && (absolute || extension)).then_some(name)
+}
+
+fn shows_catalog_summary(code: ErrorCode) -> bool {
     matches!(code, ErrorCode::EditingDisabled | ErrorCode::DatabaseNotConnected | ErrorCode::ProjectPathRequired)
 }
 
@@ -519,13 +604,18 @@ fn time(timestamp_ms: u64) -> String {
 
 /// Live validation keeps the specific primary readable and the original available for reporting.
 pub(crate) fn invalid_expression(ui: &mut Ui, original: &str, t: &Tokens) {
-    let message = display_message(Severity::Error, false, original);
-    ui.label(RichText::new(crate::i18n::fmt("Invalid: {error}", &[("error", message.primary)])).small().color(t.red));
+    let said = crate::i18n::fmt("Invalid: {error}", &[("error", &expression_cause(original))]);
+    ui.label(RichText::new(said).small().color(t.red));
     expression_details(ui, original);
 }
 
+/// The cause of an expression's error without its code, in logical order.
+pub(crate) fn expression_cause(original: &str) -> String {
+    plain_cause(original).unwrap_or_else(|| original.to_string())
+}
+
 pub(crate) fn expression_details(ui: &mut Ui, original: &str) {
-    if display_message(Severity::Error, false, original).code.is_some() {
+    if ErrorCode::from_message(original).is_some() {
         egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
             if ui.button(tl!("Copy diagnostics")).clicked() {
                 ui.ctx().copy_text(original.to_string());
@@ -540,35 +630,15 @@ pub(crate) fn expression_details(ui: &mut Ui, original: &str) {
     }
 }
 
+/// The entry's time of day (UTC) for its line; [`time`] gives the date with it, on hover.
+fn clock(timestamp_ms: u64) -> String {
+    let seconds = timestamp_ms / 1000;
+    let (_, hour_minute) = rustgis_engine::map::graphics::civil(seconds);
+    format!("{hour_minute}:{:02}", seconds % 60)
+}
+
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn ordinary_error_display_keeps_known_prefix_and_specific_message() {
-        use super::{DisplayMessage, ErrorCode, Severity, display_message};
-        let raw = "[error.invalid-parameter] Cell size must be positive.\n\nOriginal input: -1";
-        assert_eq!(
-            display_message(Severity::Error, false, raw),
-            DisplayMessage { code: Some(ErrorCode::InvalidParameter), primary: "Cell size must be positive.", context: Some(raw) }
-        );
-        let scripted = ErrorCode::with_context(raw, "line 2: raster.resample");
-        assert_eq!(
-            display_message(Severity::Error, false, &scripted),
-            DisplayMessage {
-                code: Some(ErrorCode::InvalidParameter),
-                primary: "Cell size must be positive.",
-                context: Some(scripted.as_str())
-            }
-        );
-        for (severity, loss, message) in [
-            (Severity::Warning, false, raw),
-            (Severity::Error, true, raw),
-            (Severity::Error, false, "[unknown] failure"),
-            (Severity::Error, false, "file: [error.invalid-parameter] failure"),
-        ] {
-            assert_eq!(display_message(severity, loss, message), DisplayMessage { code: None, primary: message, context: None });
-        }
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn scripted_state_failures_show_plain_primary_and_keep_original_details() {
@@ -589,17 +659,45 @@ edit.addPoint {"x":7.44,"y":46.95}"#,
             assert_eq!(super::ErrorCode::from_message(&error), Some(code), "{error}");
             let record = session.diagnostics.records().into_iter().find(|r| r.message == error).unwrap();
             let mut h = egui_kittest::Harness::new_ui(move |ui| {
-                super::entry(ui, &record, &crate::theme::Tokens::light(), false, &mut None);
+                super::entry(ui, &record, &crate::theme::Tokens::light(), false, &mut None, &mut None);
             });
             h.run();
             assert!(h.query_by_label(code.spec().meaning).is_some());
             assert!(h.query_by_label_contains("line 1:").is_none());
             assert!(h.query_by_label_contains("line 2:").is_none());
             assert!(h.query_by_label_contains(command).is_none());
-            assert!(h.query_by_label("What happened").is_none());
-            h.get_by_label("Technical details").click();
+            h.get_by_label(code.spec().meaning).click();
             h.run();
+            assert!(h.query_by_label("What happened").is_none());
             assert!(h.query_by_label_contains(command).is_some());
+        }
+    }
+
+    #[test]
+    fn plain_causes_name_the_file_and_nothing_else_as_one() {
+        use super::{ErrorCode, plain_cause};
+        let system = "i/o: No such file or directory (os error 2)";
+        let meaning = ErrorCode::FileNotFound.spec().meaning;
+        for (detail, cause) in [
+            (format!("/data/a b/roads.geojson: {system}"), "Couldn't find roads.geojson.".to_string()),
+            (format!("C:\\\\data\\\\roads.shp: {system}"), "Couldn't find roads.shp.".to_string()),
+            (format!("line 2: layer.addData: /data/roads: {system}"), "Couldn't find roads.".to_string()),
+            // A context that names a layer or a step isn't the missing file.
+            (format!("Roads: {system}"), format!("Roads: {meaning}")),
+            (format!("Roads v1.5: {system}"), format!("Roads v1.5: {meaning}")),
+            (format!("step 1 (Clip/Erase): {system}"), format!("step 1 (Clip/Erase): {meaning}")),
+            // Nor is the end of a name that may hold a colon.
+            (format!("/tmp/roads: v2.zip: {system}"), format!("/tmp/roads: v2.zip: {meaning}")),
+            (system.to_string(), meaning.to_string()),
+            ("No layer file was given.\n\nline 2: script".to_string(), "No layer file was given.".to_string()),
+        ] {
+            assert_eq!(plain_cause(&ErrorCode::FileNotFound.message(&detail)), Some(cause), "{detail}");
+        }
+        // Only a code that says the system's words leaves them out.
+        assert_eq!(plain_cause("[error.invalid-parameter] a.tif: i/o: odd"), Some("a.tif: i/o: odd".into()));
+        assert_eq!(plain_cause("[error.editing-disabled] line 1"), Some(ErrorCode::EditingDisabled.spec().meaning.into()));
+        for plain in ["no code", "[unknown] failure", "a: [error.file-not-found] b", "[error.file-not-found]  "] {
+            assert_eq!(plain_cause(plain), None, "{plain}");
         }
     }
 
@@ -610,5 +708,6 @@ edit.addPoint {"x":7.44,"y":46.95}"#,
         assert_eq!(super::time(951_782_400_000), "2000-02-29 00:00:00 UTC");
         assert_eq!(super::time(951_868_799_999), "2000-02-29 23:59:59 UTC");
         assert_eq!(super::time(4_107_542_400_000), "2100-03-01 00:00:00 UTC");
+        assert_eq!(super::clock(951_868_799_999), "23:59:59");
     }
 }

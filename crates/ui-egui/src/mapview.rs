@@ -359,12 +359,19 @@ fn with_answers(map: &rustgis_engine::map::Map, info: &Value, found: Vec<Value>)
 
 /// A notice shown as a toast.
 pub struct Toast {
+    /// What it says: for an error with a leading code, the cause in plain words
+    /// ([`crate::diagnosticlog::plain_cause`]); otherwise the whole notice.
     pub text: String,
+    /// The command that said it, by name, over the text of an error.
+    pub title: Option<String>,
+    /// The error's code, if it leads the notice.
     pub code: Option<rustgis_engine::data::error::ErrorCode>,
-    /// Original diagnostic for the selectable disclosure.
+    /// The whole notice, when `text` is its short form.
     pub details: Option<String>,
-    /// Open details survive a pause in UI frames.
+    /// Open details (the phone's) survive a pause in UI frames.
     pub details_open: bool,
+    /// Its entry in Messages › History, which **Show in Messages** opens.
+    pub record: Option<u64>,
     pub error: bool,
     /// When it came, or was last hovered (it stays while the pointer is on it).
     pub at: f64,

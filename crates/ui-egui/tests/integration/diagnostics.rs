@@ -30,9 +30,15 @@ fn diagnostics_preserves_closed_history_filters_copies_and_clears() {
     h.run_steps(3);
     assert_eq!(h.state().ui.right, Some(RightPane::DiagnosticLog));
     h.get_by_label("Finished loading the local sample");
+    // The filter is a drop-down showing the one in use.
+    let filter = |h: &egui_kittest::Harness<'_, RustGisApp>| h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Show").click();
+    filter(&h);
+    h.run_steps(2);
     h.get_by_label("Errors (3)").click();
     h.run_steps(3);
     assert!(h.query_by_label("Finished loading the local sample").is_none());
+    h.get_by_label("More").click();
+    h.run_steps(2);
     h.get_by_label("Copy diagnostics").click();
     h.step();
     let copied = h
@@ -52,9 +58,13 @@ fn diagnostics_preserves_closed_history_filters_copies_and_clears() {
     h.state_mut().session.notify("New message while closed https://user:secret@example.org/?token=private", false);
     h.state_mut().run("ui.pane.diagnosticLog", json!({})).unwrap();
     h.run_steps(3);
+    filter(&h);
+    h.run_steps(2);
     h.get_by_label("Info (2)").click();
     h.run_steps(3);
     h.get_by_label("Finished loading the local sample");
+    h.get_by_label("More").click();
+    h.run_steps(2);
     h.get_by_label("Copy diagnostics").click();
     h.step();
     let copied = h
@@ -69,11 +79,15 @@ fn diagnostics_preserves_closed_history_filters_copies_and_clears() {
         .unwrap();
     assert!(copied.contains("New message while closed") && copied.contains("example.org"), "{copied}");
     assert!(!copied.contains("secret") && !copied.contains("private"), "{copied}");
+    filter(&h);
+    h.run_steps(2);
     h.get_by_label("Warnings (1)").click();
     h.run_steps(3);
     h.get_by_label("Skipped an unsupported symbol");
     assert!(h.query_by_label("Finished loading the local sample").is_none());
-    h.get_by_label("Clear").click();
+    h.get_by_label("More").click();
+    h.run_steps(2);
+    h.get_by_label("Clear history").click();
     h.run_steps(3);
     assert!(h.state().session.diagnostics.records().is_empty());
     h.get_by_label("No diagnostic entries match this filter.");

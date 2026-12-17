@@ -171,30 +171,39 @@ In the browser, which can't reach a file by its path, add the file again with **
 
 #### History
 
-Messages are collected even while the pane is closed. The newest entries appear first. A
-command's messages sit under its name, what it worked on (a layer or table) and the UTC time of its
-latest message; a message no command said shows its own time and source (such as Network).
+Messages are collected even while the pane is closed. The newest entries appear first, one line
+each: a mark for its severity (a red disc for an error, an amber triangle for a warning, a blue
+ring for information) and what happened in plain words. A command's messages sit under a line
+with the UTC time, the command's name and what it worked on (a layer or table); a message no
+command said shows its own time. Hover over a time for its date.
 
-A message that reports lost data is laid out like a compiler's: its severity and [loss
-code](loss-codes.md) (`Warning [changed.truncated] data changed`), the message, then **What
-happened** and **What to do** for that code. Both are built into RustGIS, so they read offline;
-**More in the guide** opens the code's entry. **Undo to before this** takes the project back to
-before that command, and the changes after it, while Undo still reaches it. Expand **Technical
-details** for failed requests: their address, method, observed HTTP status and duration when
-available. Native connection failures and timeouts are identified when the transport knows them; an
-opaque browser failure does not claim a status or a specific DNS, CORS, or connection cause.
+Click a line to open it. An entry that has a code shows **What happened** and **What to do** for
+that code (built into RustGIS, so they read offline) and **Learn more**, which opens the code's
+entry in the guide; then the [loss code](loss-codes.md) and what it did to the data (`changed.truncated`
+data changed), where the message came from, and the message exactly as it was said, with its
+error code, paths and the system's words. Failed requests also show their address, method,
+observed HTTP status and duration when available. Native connection failures and timeouts are
+identified when the transport knows them; an opaque browser failure does not claim a status or a
+specific DNS, CORS, or connection cause. **Undo to before this** takes the project back to before
+that command, and the changes after it, while Undo still reaches it.
 
-Use **All**, **Errors**, **Warnings**, **Info**, **Network failures** or **Data losses** to filter the history
-(**Network failures** also lists the notes below about omitted absences). **Copy diagnostics**
-copies the filtered entries and their technical details, including folded details, as plain
-text: oldest entry first, with UTC Unix-millisecond timestamps, where the pane shows the newest
-first and a UTC date and time. **Clear** clears all entries, not just the selected filter. Closing
-or reopening the pane does not clear it.
+An error also shows briefly in the map's corner: the command it came from and the cause in a
+line or two. **Show in Messages** opens its entry here, and the status bar keeps the same short
+form until the next message. A message over 2 KB is cut here; **Copy whole message** beside **Show
+in Messages** copies all of it.
+
+Use **Show** at the top for **All**, **Errors**, **Warnings**, **Info**, **Network failures** or
+**Data losses** (**Network failures** also lists the notes below about omitted absences).
+**More › Copy diagnostics** copies the shown entries and their technical details, including
+folded details, as plain text: oldest entry first, with UTC Unix-millisecond timestamps, where
+the pane shows the newest first. **More › Report a Problem…** opens Report a Problem, and
+**More › Clear history** clears all entries, not just the ones shown. Closing or reopening the pane does not
+clear it.
 
 A map tile a server doesn't have (HTTP 404, or 410 where it is gone) is routine, as is a Zarr
 store's absent chunk, so each isn't listed. One **Network** note per server says that such
 absences are omitted, naming the first address. Past 64 servers one more note says that further
-servers aren't listed. A note that has left the 500 entries, or a **Clear**, lets its server be
+servers aren't listed. A note that has left the 500 entries, or **Clear history**, lets its server be
 noted again.
 
 The last 500 entries are kept in memory for this session, including across project changes;

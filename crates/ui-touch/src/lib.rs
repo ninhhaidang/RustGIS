@@ -2759,22 +2759,24 @@ mod tests {
             h.run();
             h.get_by_label("The output grid is too large.");
             assert!(h.query_by_label_contains("original input and workspace details").is_none());
-            if touch_shell {
-                assert!(h.get_by_label("Technical details").rect().height() >= TARGET);
+            if !touch_shell {
+                // The desktop leads to Messages, which cuts a message this long.
+                h.get_by_label("Show in Messages");
+                assert!(h.query_by_label("Technical details").is_none());
+                h.get_by_label("Copy whole message").click();
+                h.run();
+                assert!(copied.borrow().iter().any(|text| text == &original), "copy keeps the complete original diagnostic");
+                continue;
             }
+            assert!(h.query_by_label("Show in Messages").is_none());
+            assert!(h.get_by_label("Technical details").rect().height() >= TARGET);
             h.get_by_label("Technical details").click();
             h.run();
             h.get_by_label(original.as_str());
             let copy = h.get_by_label("Copy diagnostics").rect();
-            if touch_shell {
-                assert!(copy.height() >= TARGET);
-            }
+            assert!(copy.height() >= TARGET);
             let map = h.state().map.view_rect.unwrap().0;
-            if touch_shell {
-                assert!(map.contains_rect(copy), "copy control {copy:?} must stay over the map {map:?}");
-            } else {
-                assert!(h.ctx.content_rect().contains_rect(copy));
-            }
+            assert!(map.contains_rect(copy), "copy control {copy:?} must stay over the map {map:?}");
             h.get_by_label("Copy diagnostics").click();
             h.run();
             assert!(copied.borrow().iter().any(|text| text == &original), "copy keeps the complete original diagnostic");
@@ -2782,7 +2784,6 @@ mod tests {
             h.remove_cursor();
             h.run_steps(30);
             h.get_by_label(original.as_str());
-            assert_eq!(h.query_by_label("Open Messages").is_some(), !touch_shell);
         }
     }
 

@@ -153,11 +153,11 @@ fn editor(
     match (&reads, &d.check) {
         (Err(_), _) if offering => {}
         (Err(e), _) => {
-            let primary = crate::diagnosticlog::display_message(rustgis_engine::data::diagnostics::Severity::Error, false, e).primary;
+            let primary = crate::diagnosticlog::expression_cause(e);
             let said = if stored == Some(text.as_str()) {
-                crate::i18n::fmt("This clause no longer reads, so no feature is labelled: {error}", &[("error", primary)])
+                crate::i18n::fmt("This clause no longer reads, so no feature is labelled: {error}", &[("error", &primary)])
             } else {
-                crate::i18n::fmt("Invalid: {error}", &[("error", primary)])
+                crate::i18n::fmt("Invalid: {error}", &[("error", &primary)])
             };
             ui.label(RichText::new(said).small().color(t.red));
             crate::diagnosticlog::expression_details(ui, e);
