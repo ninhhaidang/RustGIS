@@ -163,6 +163,45 @@ fn a_geoparquets_box_is_read_with_its_columns() {
     }
 }
 
+/// A whole struct or list column read with a box and a `where` is the same JSON text as without the
+/// `where` (#4632): the filtered decode doesn't stop at the column's first leaf.
+#[test]
+fn a_whole_nested_column_with_a_box_and_where_is_read_as_json() {
+    let (ranged, _) = crate::tests::serve_ranges(nested_geoparquet());
+    let (plain, _) = crate::tests::serve_file(nested_geoparquet(), false);
+    for base in [ranged, plain] {
+        let url = format!("{base}/addresses.parquet");
+        let mut s = Session::new(Project::default());
+        for columns in [vec!["names"], vec!["address_levels"], vec!["names", "address_levels"]] {
+            let read = |s: &mut Session, filter: Option<&str>| -> Vec<Vec<Cell>> {
+                let mut p = json!({"url": url, "bbox": [0, 0, 5, 5], "columns": columns, "name": "read"});
+                if let Some(f) = filter {
+                    p["where"] = json!(f);
+                }
+                s.run("layer.addUrl", &p).unwrap();
+                let ds = &s.map().layer_by_name("read").unwrap().dataset;
+                let fields: Vec<&str> = ds.fields.iter().map(|f| f.name.as_str()).collect();
+                assert_eq!(fields[1..], columns[..]);
+                let rows = ds.features.iter().map(|f| f.attrs.clone()).collect();
+                s.run("layer.remove", &json!({"layer": "read"})).unwrap();
+                rows
+            };
+            let all = read(&mut s, None);
+            assert_eq!(all.len(), 2);
+            // The first row's struct and list as JSON, whatever the `where` keeps.
+            let at = |name: &str| columns.iter().position(|c| *c == name).map(|i| all[0][i + 1].clone());
+            if let Some(v) = at("names") {
+                assert_eq!(v, Cell::Text(r#"{"primary":"Rua A"}"#.into()));
+            }
+            if let Some(v) = at("address_levels") {
+                assert_eq!(v, Cell::Text(r#"[{"value":"MG"},{"value":"Viçosa"}]"#.into()));
+            }
+            assert_eq!(read(&mut s, Some("\"n\" > 0")), all, "{columns:?}");
+            assert_eq!(read(&mut s, Some("\"n\" = 7")), all[..1], "{columns:?}");
+        }
+    }
+}
+
 /// Overture's files are read with the columns `overture.add` passes them (its type's own unless
 /// `"columns"` says otherwise).
 #[test]

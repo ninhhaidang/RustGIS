@@ -1218,12 +1218,8 @@ impl ParquetSource {
                         .saturating_mul(std::mem::size_of::<Value>() + 1)
                         .saturating_add(self.field_cols.len().saturating_mul(std::mem::size_of::<ColumnValues>()));
                     budget.charge(slots, "query attribute storage")?;
-                    let cols = self
-                        .field_cols
-                        .iter()
-                        .map(|&c| read_values(rg.as_ref(), c, take, &budget))
-                        .collect::<Result<Vec<_>>>()
-                        .map_err(|e| budget.page_refusal(e))?;
+                    // Each field as a read without a query decodes it: a nested column whole, as JSON text.
+                    let cols = self.fields_values(rg.as_ref(), take, &budget).map_err(|e| budget.page_refusal(e))?;
                     if cols.iter().any(|c| c.values.len() != wanted) {
                         return Err(DataError::Format(format!("GeoParquet: row group {g} has columns shorter than its rows")));
                     }
