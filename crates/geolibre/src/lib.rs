@@ -14,8 +14,10 @@
 //! by path; every other input is staged in a working folder (a temporary folder natively, an
 //! in-memory `/work` folder in the browser): raster layers as their own file (or the embedded
 //! copy), vector layers as GeoJSON. Vector data goes in a metric coordinate system (the first
-//! raster input's, or the UTM zone of the data), so distances and areas are in metres; outputs
-//! come back as new layers in longitude/latitude.
+//! raster input's, or the UTM zone of the data), so distances and areas are in metres. Vector
+//! outputs come back as new layers: in longitude/latitude, as GeoJSON, where the data went in a
+//! WGS 84 system RustGIS stages in, else in the input's own system, as GeoParquet; Reproject
+//! Vector's is always GeoJSON ([`output_ext`]).
 //!
 //! Like Add Data, a tool reads any file named in its parameters (a layer name that isn't a
 //! layer is taken as a path, and LiDAR inputs are paths), with the user's permissions. The
@@ -32,6 +34,7 @@ mod native;
 pub mod runner;
 
 use std::collections::HashMap;
+use std::io::BufRead;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -39,6 +42,7 @@ use rustgis_analysis::{Inputs, Output, OutputLayer, ParamKind, ParamSpec, ToolRe
 use rustgis_data::loss::{LossCode, LossMessage, Note};
 use rustgis_data::raster::{Crs, Transformer};
 use rustgis_data::{Coord, Dataset, Extent, Geometry};
+use rustgis_geom::wgs84_distance_m;
 use serde_json::{Value, json};
 
 /// Tool ids get this prefix, so they never clash with the built-in tools.
@@ -521,6 +525,133 @@ fn working_crs(rasters: &[Crs], vectors: &[Extent]) -> Crs {
     Crs::from_epsg(if c.y >= 0.0 { 32600 + zone } else { 32700 + zone }).unwrap_or(Crs::LonLat)
 }
 
+/// Whether the runner's GeoJSON holds places of `crs` where they are: longitude/latitude and the
+/// WGS 84 UTM zones, the systems [`working_crs`] stages layers in. It writes GeoJSON in
+/// longitude/latitude, and leaves the datum shift out for many systems, so ED50, SAD69 or Córrego
+/// Alegre data come back tens of metres away, and a few projections are off by hundreds of metres or
+/// more (#4504). Which ones depends on the runner's version, so no other system is taken as right.
+fn exact_in_geojson(crs: Crs) -> bool {
+    crs == Crs::LonLat || matches!(crs.epsg(), 32601..=32660 | 32701..=32760)
+}
+
+/// The system the file at `path` holds its places in, as RustGIS reads it from the file's header
+/// or `.prj`, without its features. `None` for a file that doesn't say one RustGIS reads, or of a
+/// format RustGIS doesn't look into here. A GeoJSON is in longitude/latitude unless it has a `crs`.
+fn path_crs(path: &str) -> Option<Crs> {
+    use rustgis_data::raster;
+    let path = Path::new(path);
+    // Nor is a pipe opened, which would wait for its writer.
+    if !path.is_file() {
+        return None;
+    }
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "shp" => raster::wkt::crs_from_wkt(&raster::read_prj(path).ok()??).ok(),
+        "tif" | "tiff" => {
+            let file = || rustgis_data::provenance::open(path).ok().map(std::io::BufReader::new);
+            // The exact reading refuses keys it has no use for (a TOWGS84 of three values), which the
+            // one that is given a system passes over: that one is only taken as "none of its own".
+            let lenient = || raster::geotiff::read_image_grid_given(file()?, Some(Crs::LonLat)).ok().map(|g| g.crs());
+            let exact = raster::geotiff::read_image_grid(file()?).ok().map(|g| g.crs());
+            exact.or_else(|| lenient().filter(|c| *c != Crs::LonLat))
+        }
+        "gpkg" | "fgb" | "parquet" | "geoparquet" => {
+            let source = rustgis_data::source::open_path(path, None).ok()?;
+            let info = source.info();
+            let assumed = info.notes.iter().any(|n| n.loss == Some(LossCode::AssumedCrs));
+            if assumed { None } else { Crs::parse(&info.crs).ok() }
+        }
+        // Always in WGS 84 longitude/latitude.
+        "kml" | "kmz" | "gpx" => Some(Crs::LonLat),
+        "geojson" | "json" => (!names_a_crs(path)?).then_some(Crs::LonLat),
+        _ => None,
+    }
+}
+
+/// Whether the text `"crs"` is anywhere in the GeoJSON at `path`, which may have its `crs` after its
+/// features: so it is also for an attribute of that name. `None` when it can't be read, or is
+/// cancelled, which is checked between blocks.
+fn names_a_crs(path: &Path) -> Option<bool> {
+    const KEY: &[u8] = br#""crs""#;
+    let mut file = std::io::BufReader::with_capacity(1 << 20, rustgis_data::provenance::open(path).ok()?);
+    // How much of the key the bytes so far end with, also across two blocks.
+    let mut matched = 0;
+    loop {
+        rustgis_data::progress::check().ok()?;
+        let block = file.fill_buf().ok()?;
+        if block.is_empty() {
+            return Some(false);
+        }
+        for &byte in block {
+            matched = if KEY.get(matched) == Some(&byte) { matched + 1 } else { usize::from(byte == b'"') };
+            if matched == KEY.len() {
+                return Some(true);
+            }
+        }
+        let read = block.len();
+        file.consume(read);
+    }
+}
+
+/// Whether the file at `path` is, by its name, vector or raster data, or LiDAR.
+fn holds_places(path: &str) -> bool {
+    const PLACES: [&str; 15] =
+        ["shp", "gpkg", "fgb", "parquet", "geojson", "gml", "mif", "kml", "kmz", "gpx", "tif", "tiff", "img", "las", "laz"];
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| PLACES.iter().any(|p| p.eq_ignore_ascii_case(e)))
+}
+
+/// The box, in longitude/latitude, of the first feature with a geometry in the file at `path`, which
+/// RustGIS converts with the datum shift: `None` for a file without one, which has nothing to move. An
+/// error is of a file it can't open or read in place, or that doesn't say its system, or whose
+/// first place longitude/latitude can't give.
+fn first_place(path: &str) -> rustgis_data::Result<Option<Extent>> {
+    // Nor is a pipe opened, as in [`path_crs`].
+    if !Path::new(path).is_file() {
+        return Err(rustgis_data::DataError::Unsupported("a path that isn't a file".into()));
+    }
+    let source = rustgis_data::source::open_path(Path::new(path), None)?;
+    let mut first = None;
+    // Stopped by its own error at the first one.
+    let read = source.visit_chunks(None, 1, &mut |rows| match rows.into_iter().find_map(|f| f.into_parts().1) {
+        Some(g) => {
+            first = Some(g);
+            Err(rustgis_data::DataError::Cancelled)
+        }
+        None => Ok(()),
+    });
+    let assumed = source.info().notes.iter().any(|n| n.loss == Some(LossCode::AssumedCrs));
+    let shapefile = Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("shp"));
+    match first {
+        // A shapefile without a `.prj` is taken for longitude/latitude without a word.
+        Some(_) if assumed || shapefile && path_crs(path).is_none() => {
+            Err(rustgis_data::DataError::Unsupported("a file that doesn't say its coordinate system".into()))
+        }
+        Some(g) => match lonlat_box(&g, source.coord_crs()) {
+            None => Err(rustgis_data::DataError::Unsupported("a first place outside longitude/latitude".into())),
+            first => Ok(first),
+        },
+        None => read.map(|_| None),
+    }
+}
+
+/// The box of `geometry`, held in `crs`, in longitude/latitude.
+fn lonlat_box(geometry: &Geometry, crs: Crs) -> Option<Extent> {
+    let to = crs.transformer().ok()?;
+    let mut e = Extent::EMPTY;
+    geometry.for_each_coord(|c| {
+        if let Some(c) = to.to_lonlat(c) {
+            e.expand(c);
+        }
+    });
+    (!e.is_empty()).then_some(e)
+}
+
+/// The system tool `id` is told its output's coordinates are in, by its `epsg`: the one it gives the
+/// points of a table or a grid of a box, or, for Assign Projection Vector, in place of the input's.
+fn told_crs(id: &str, epsg: Option<&Value>) -> Option<Option<Crs>> {
+    let takes = matches!(id, "assign_projection_vector" | "csv_points_to_vector" | "grid_index_features");
+    epsg.filter(|_| takes).map(|v| Crs::parse(arg_text(v).trim()).ok())
+}
+
 /// What a run says of the system the map's vector layers were staged in by [`working_crs`] with no
 /// raster input, `crs` (converted to by `tf`), or why it is refused (#4195); `e` is the extent of
 /// what is staged (longitude/latitude). A tool measuring on the plane measures in the zone, so a
@@ -659,6 +790,12 @@ pub struct Job {
     /// (file name, layer name) for each declared output.
     outputs: Vec<(String, String)>,
     crs: Crs,
+    /// The one system every input is in: the map's layers as staged, a file as its header says
+    /// ([`path_crs`]). `None` when they differ or one isn't known.
+    own: Option<Crs>,
+    /// Where the first feature of the file Reproject Vector was given by its path is
+    /// ([`first_place`]), to tell how far the runner moved it ([`unshifted_note`]).
+    first: Option<Extent>,
     /// Problems found while staging that don't stop the run; a loss keeps its code to [`finish`].
     notes: Vec<Note>,
     /// The system the map's vector layers were staged in ([`staging_note`]), said first. It says
@@ -926,12 +1063,19 @@ fn file_as_csv(id: &str, name: &str) -> bool {
     )
 }
 
-/// The extension an output of tool `id` is written with.
-fn output_ext(id: &str, p: &MetaParam, meta: &Meta) -> &'static str {
+/// The extension an output of tool `id` is written with. The runner picks a vector output's format
+/// by it. GeoJSON, unless `geojson` is false (an input is in a system whose places the runner's
+/// GeoJSON moves, [`exact_in_geojson`], or in one not known): then GeoParquet, which holds the
+/// numbers as they are, with their system (#4504). Not FlatGeobuf, which the runner writes with one
+/// geometry type for features of two, nor GeoPackage, where a field called `fid` is lost.
+/// Reproject Vector keeps GeoJSON: it converts to the system asked for without the datum shift and
+/// back for the GeoJSON, which cancel out, where its GeoParquet would keep the first.
+fn output_ext(id: &str, p: &MetaParam, meta: &Meta, geojson: bool) -> &'static str {
     let has_raster_input = meta.params.iter().any(|q| q.role == Role::Input && q.data == Data::Raster);
     match p.data {
         Data::Raster => "tif",
-        Data::Vector => "geojson",
+        Data::Vector if geojson || id == REPROJECT_VECTOR => "geojson",
+        Data::Vector => "parquet",
         Data::Table if table_as_geojson(id, &p.name) => "geojson",
         Data::Table => "csv",
         Data::Lidar => "las",
@@ -1082,10 +1226,14 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
     // What is staged of each: its selection, else the whole layer. The zone is chosen around whole
     // layers, as before; how far the data reach from its meridian is measured over what is staged.
     let mut staged_extents = Vec::new();
+    // The system each input that holds places is in: a layer staged as features is in the working
+    // one, chosen below.
+    let mut systems = Vec::new();
     for p in meta.params.iter().filter(|p| p.role == Role::Input) {
         for n in value_of(&p.name).map(names).transpose()?.unwrap_or_default() {
             if let Some(r) = inputs.raster(n) {
                 raster_crs.push(r.raster.crs);
+                systems.push(Some(r.raster.crs));
             } else if let Some(ds) = inputs.dataset(n).filter(|ds| !as_table(ds, p.data)) {
                 let whole = ds.lonlat_extent();
                 let rows = inputs.selection(n);
@@ -1103,10 +1251,30 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
                     e
                 });
                 vector_extents.push(whole);
+            } else if inputs.dataset(n).is_none() && !matches!(p.data, Data::Table | Data::Text | Data::Json) && on_disk(n) {
+                systems.push(path_crs(n));
             }
         }
     }
     let crs = working_crs(&raster_crs, &vector_extents);
+    if !vector_extents.is_empty() {
+        systems.push(Some(crs));
+    }
+    // Files given by a parameter that isn't declared as an input: one (Route Recalibrate's routes), or
+    // a list of them (Build Seamlines' rasters).
+    for p in meta.params.iter().filter(|p| p.role == Role::Option) {
+        let Some(Value::String(given)) = value_of(&p.name) else { continue };
+        let paths = if on_disk(given) { vec![given.as_str()] } else { given.split([';', ',']).map(str::trim).collect() };
+        systems.extend(paths.into_iter().filter(|n| holds_places(n) && on_disk(n)).map(path_crs));
+    }
+    if let Some(told) = told_crs(id, value_of("epsg")) {
+        if id == "assign_projection_vector" {
+            systems.clear();
+        }
+        systems.push(told);
+    }
+    let own = systems.first().copied().flatten().filter(|c| systems.iter().all(|s| *s == Some(*c)));
+    let geojson = systems.iter().all(|s| s.is_some_and(exact_in_geojson));
     let tf = crs.transformer()?;
     // Refused here, before anything is staged or run, on every path: `gp.run` natively and the
     // browser's `external_start` both prepare through this. Reproject Vector converts rather than
@@ -1124,9 +1292,28 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
         args: Vec::new(),
         outputs: Vec::new(),
         crs,
+        own,
+        first: None,
         notes: Vec::new(),
         staging,
     };
+    // It keeps GeoJSON ([`output_ext`]), and its input is looked at when it is a file whose places the
+    // runner may move.
+    if id == REPROJECT_VECTOR
+        && !geojson
+        && let Some(path) = value_of("input").and_then(Value::as_str).filter(|n| inputs.dataset(n).is_none() && on_disk(n))
+    {
+        match first_place(path) {
+            Ok(first) => job.first = first,
+            Err(_) => job.notes.push(Note::loss(
+                LossCode::ApproximatedDatum,
+                format!(
+                    "{}: RustGIS can't tell whether the runner converts this file with its datum shift, so places may be tens of metres off: {REPROJECT_A_LAYER}",
+                    spec.name
+                ),
+            )),
+        }
+    }
 
     let n_outputs = meta.params.iter().filter(|p| p.role == Role::Output).count();
     let given = if meta.names_outputs { output_name(spec, params, &mut job.notes)? } else { None };
@@ -1153,7 +1340,7 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
                 }
             }
             Role::Output => {
-                let file = format!("{}.{}", safe(&p.name), output_ext(id, p, meta));
+                let file = format!("{}.{}", safe(&p.name), output_ext(id, p, meta, geojson));
                 job.args.push((p.name.clone(), Arg::Files(vec![FileRef::Work(file.clone())])));
                 // Each output's own name after the one given, kept whole within the limit.
                 let suffix = if n_outputs > 1 { format!(" {}", label_of(&p.name).to_lowercase()) } else { String::new() };
@@ -1558,6 +1745,98 @@ fn hold_as_asked(ds: &mut Dataset, layer_name: &str, job: &Job, losses: &mut Vec
     });
 }
 
+/// The coordinate system a GeoParquet's metadata gives, as written. The runner writes one for a layer
+/// that has it: a tool that drops its input's system (Non-Maximum Suppression) leaves none, which the
+/// format reads as longitude/latitude.
+fn parquet_said_crs(bytes: &[u8]) -> Option<Value> {
+    const KEY: &[u8] = b"geo";
+    // The file ends with its metadata, the metadata's length in 4 bytes, and `PAR1`.
+    let end = bytes.len().checked_sub(8)?;
+    let length = bytes.get(end..end + 4)?.iter().rev().fold(0usize, |n, &b| (n << 8) | usize::from(b));
+    let metadata = bytes.get(end.saturating_sub(length)..end)?;
+    // The `geo` entry: its key, then its value after the value's length, in a few bytes.
+    let mut geo = metadata.windows(KEY.len()).enumerate().filter(|(_, w)| *w == KEY).filter_map(|(at, _)| {
+        let value = metadata.get(at + KEY.len()..)?;
+        let start = value.iter().take(8).position(|&b| b == b'{')?;
+        serde_json::Deserializer::from_slice(value.get(start..)?).into_iter::<Value>().next()?.ok()
+    });
+    geo.find_map(|geo| geo.get("columns")?.get(geo.get("primary_column")?.as_str()?)?.get("crs").cloned())
+}
+
+/// The system a GeoParquet output's numbers are in, where it isn't the one `ds` was read in. The
+/// runner writes a system by its EPSG code, and one without a code by its WKT, which the reader
+/// doesn't take (`assumed`): then it is the inputs' own, or the WKT's where that isn't known; so it
+/// is where the file gives none (`said`) and its numbers can be in it. It also takes some `.prj`
+/// files for a system of the same projection on another datum (ED50 / UTM zone 32N for EPSG:2077):
+/// so it is when the same numbers lie near in both, but not at the same place, unless the run was
+/// given that code (Assign Projection Vector). With the loss to say, where the file doesn't confirm
+/// the system.
+fn parquet_crs(ds: &Dataset, assumed: bool, said: Option<&Value>, job: &Job) -> Option<(Crs, Option<(LossCode, String)>)> {
+    /// Apart by less, the two are one system; by more, the tool did convert the numbers.
+    const DATUMS_APART: std::ops::Range<f64> = 0.01..2000.0;
+    /// The WKT the runner writes of the inputs' system, without its shift and perhaps with another
+    /// ellipsoid for its sphere, places the same numbers within this.
+    const SAME_PROJECTION: f64 = 25_000.0;
+    let at = ds.extent().center();
+    let place = |crs: Crs| crs.transformer().ok()?.to_lonlat(at);
+    let written = || rustgis_data::raster::wkt::crs_from_wkt(said?.get("wkt")?.as_str()?).ok();
+    if assumed && job.own.is_none() {
+        return Some((
+            written()?,
+            Some((
+                LossCode::ApproximatedDatum,
+                "its coordinate system has no EPSG code and is read as the runner wrote it, which may leave out its datum, so places may be tens of metres off or more: run the tool on the file's map layer instead"
+                    .to_string(),
+            )),
+        ));
+    }
+    let own = job.own.filter(|c| *c != ds.coord_crs())?;
+    if assumed || said.is_none() {
+        let near = |c: Crs| Some(wgs84_distance_m(place(own)?, place(c)?) < SAME_PROJECTION);
+        let confirmed = ds.features.is_empty() || written().and_then(near) == Some(true);
+        let loss = (
+            LossCode::AssumedCrs,
+            "the tool's output doesn't give a coordinate system RustGIS can read, so it is taken to be in its input's: check that it lies where it should"
+                .to_string(),
+        );
+        return (assumed || own.is_geographic() || looks_projected(ds)).then_some((own, (!confirmed).then_some(loss)));
+    }
+    let code = ds.coord_crs().epsg();
+    let asked = |v: &Value| arg_text(v).split(|c: char| !c.is_ascii_digit()).any(|n| n.parse() == Ok(code));
+    let names_a_system = |n: &str| ["epsg", "crs"].iter().any(|s| n.contains(s));
+    if ds.coord_crs() == Crs::LonLat || job.args.iter().any(|(n, a)| names_a_system(n) && matches!(a, Arg::Value(v) if asked(v))) {
+        return None;
+    }
+    DATUMS_APART.contains(&wgs84_distance_m(place(own)?, place(ds.coord_crs())?)).then(|| {
+        let text = format!(
+            "the tool gave its output as EPSG:{code}, a system that differs from its input's only in its datum, so it is taken to be in its input's: check that it lies where it should"
+        );
+        (own, Some((LossCode::AssumedCrs, text)))
+    })
+}
+
+/// The way out of a run of Reproject Vector on a file whose datum shift the runner may leave out.
+const REPROJECT_A_LAYER: &str = "add the file to the map and run the tool on that layer instead, which RustGIS stages in WGS 84";
+
+/// Says how far Reproject Vector moved the file it was given by its path: its output, in
+/// longitude/latitude, has the features in the file's order, so the first one tells
+/// ([`Job::first`]). The runner converts some datums and leaves the shift of others out, which is tens
+/// of metres. Less than [`SURE`] is nothing to say: two published shifts of one datum differ by that.
+fn unshifted_note(ds: &Dataset, layer_name: &str, job: &Job) -> Option<LossMessage> {
+    /// Metres.
+    const SURE: f64 = 10.0;
+    let there = job.first.filter(|_| ds.coord_crs() == Crs::LonLat)?;
+    let here = lonlat_box(ds.features.rows().find_map(|f| f.geometry())?, Crs::LonLat)?;
+    let corner = |e: Extent| Coord::new(e.min_x, e.min_y);
+    let off = wgs84_distance_m(corner(there), corner(here));
+    (off >= SURE).then(|| LossMessage {
+        code: LossCode::ApproximatedDatum,
+        text: format!(
+            "{layer_name}: the runner converted the file without its datum shift, or only roughly, and places are about {off:.0} m off: {REPROJECT_A_LAYER}"
+        ),
+    })
+}
+
 /// Reads one output file back as a layer, table or message. `dir` is the native working folder,
 /// for formats read with their sidecar files (shapefiles). GeoJSON with values JSON can't hold is
 /// rewritten in place ([`non_finite_as_null`]).
@@ -1577,14 +1856,16 @@ fn load(
     // document (a report) as text. A JSON object is taken without its byte-order mark, which the
     // JSON reader refuses; whether it is a layer ([`is_geojson`]) is worked out once, in a pass
     // over its members up to its `type`, and only where it decides something (not for a `.geojson`).
-    let object = if matches!(ext.as_str(), "tif" | "tiff" | "json" | "geojson") { json_not_tiff(bytes) } else { None };
-    let layer = matches!(ext.as_str(), "tif" | "tiff" | "json") && object.is_some_and(is_geojson);
+    // So is a `.parquet` a tool wrote its GeoJSON text into (Delineate Depressions' polygons), in
+    // the raster's own coordinates.
+    let object = if matches!(ext.as_str(), "tif" | "tiff" | "json" | "geojson" | "parquet") { json_not_tiff(bytes) } else { None };
+    let layer = matches!(ext.as_str(), "tif" | "tiff" | "json" | "parquet") && object.is_some_and(is_geojson);
     let renamed;
     // The name the tool wrote: the reader's errors and notes say it, not the renamed one the user
     // never sees (which only picks the reader's format).
     let original = file_name;
     let (file_name, bytes) = match object {
-        Some(json) if matches!(ext.as_str(), "tif" | "tiff") => {
+        Some(json) if matches!(ext.as_str(), "tif" | "tiff" | "parquet") => {
             ext = if layer { "json" } else { "txt" }.into();
             renamed = Path::new(file_name).with_extension(&ext).display().to_string();
             (renamed.as_str(), json)
@@ -1612,7 +1893,7 @@ fn load(
                 None
             }
         },
-        "geojson" | "json" | "shp" | "csv" => {
+        "geojson" | "json" | "shp" | "csv" | "parquet" => {
             // Only the name a message starts with, as the readers name the file: the same text
             // elsewhere in it (a `crs` name, a value) is the file's own and kept.
             let as_written = |text: String| match text.strip_prefix(file_name) {
@@ -1654,12 +1935,37 @@ fn load(
                     ds.name = layer_name.to_string();
                     // What the reader left out or assumed (features without a geometry it reads, Z
                     // values, a `crs` it doesn't know) is said, as when the file is added.
+                    let assumed = ext == "parquet" && report.messages.iter().any(|n| n.loss == Some(LossCode::AssumedCrs));
+                    let own = if ext == "parquet" { parquet_crs(&ds, assumed, parquet_said_crs(file).as_ref(), job) } else { None };
+                    if let Some((code, text)) = own.as_ref().and_then(|(_, loss)| loss.as_ref()) {
+                        losses.push(LossMessage { code: *code, text: format!("{layer_name}: {text}") });
+                    }
+                    let own = own.map(|(crs, _)| crs);
                     for note in report.messages {
+                        // Not that its system is taken for longitude/latitude, nor to give it one:
+                        // it is held in the inputs' own below.
+                        let unplaced =
+                            note.loss == Some(LossCode::AssumedCrs) || note.as_str().contains("give its system with Define Projection");
+                        if own.is_some() && unplaced {
+                            continue;
+                        }
                         let note = note.map_text(as_written).prefixed(layer_name);
                         match note.loss {
                             Some(code) => losses.push(LossMessage { code, text: note.text }),
                             None => messages.push(note.text),
                         }
+                    }
+                    // A GeoParquet's reader counts them and says nothing: the GeoJSON one keeps a line of
+                    // one vertex (a route to where it starts), which it doesn't.
+                    if ext == "parquet" && report.skipped > 0 {
+                        let (what, were) = if report.skipped == 1 { ("feature", "was") } else { ("features", "were") };
+                        losses.push(LossMessage {
+                            code: LossCode::DroppedFeature,
+                            text: format!(
+                                "{layer_name}: {} {what} had a geometry that can't be read (such as a line of one vertex) and {were} left out",
+                                report.skipped
+                            ),
+                        });
                     }
                     if non_finite > 0 {
                         let what = if non_finite == 1 { "value" } else { "values" };
@@ -1681,11 +1987,13 @@ fn load(
                     }
                     // An output that says its system (a .prj, a GeoJSON `crs`) is held in it as
                     // read; one in the working system that doesn't is relabelled to it.
-                    if job.crs != Crs::LonLat && ds.coord_crs() == Crs::LonLat && looks_projected(&ds) {
-                        match job.crs.to(Crs::LonLat) {
+                    let working = job.own.unwrap_or(job.crs);
+                    let unsaid = working != Crs::LonLat && ds.coord_crs() == Crs::LonLat && looks_projected(&ds);
+                    if let Some(crs) = own.or(unsaid.then_some(working)) {
+                        match crs.to(Crs::LonLat) {
                             Ok(to) => {
-                                ds.held_in = job.crs;
-                                ds.crs = Some(job.crs);
+                                ds.held_in = crs;
+                                ds.crs = Some(crs);
                                 // A feature with a place that can't be given in longitude/latitude
                                 // is kept as read, and counted: it doesn't draw (#2032 C2f-4b). Each
                                 // place is converted to be checked; the layer keeps its own.
@@ -1703,12 +2011,12 @@ fn load(
                                     let have = if beyond == 1 { "feature has" } else { "features have" };
                                     messages.push(format!(
                                         "{layer_name}: {beyond} {have} coordinates that come out beyond longitude/latitude once converted from {}: it may not be their coordinate system, and they may draw out of place",
-                                        job.crs.label()
+                                        crs.label()
                                     ));
                                 }
                                 // In the words every reader uses, with Define Projection's
                                 // advice when none of them has a place.
-                                if let Some(note) = rustgis_data::io::kept_unplaced_note("features", lost, placed == 0, job.crs) {
+                                if let Some(note) = rustgis_data::io::kept_unplaced_note("features", lost, placed == 0, crs) {
                                     let note = note.prefixed(layer_name);
                                     match note.loss {
                                         Some(code) => losses.push(LossMessage { code, text: note.text }),
@@ -1720,9 +2028,12 @@ fn load(
                             Err(e) => messages.push(format!(
                                 "{layer_name}: its {} features are in {}, which can't be converted to longitude/latitude ({e}); they are kept as read and draw off the map",
                                 ds.features.len(),
-                                job.crs.label()
+                                crs.label()
                             )),
                         }
+                    }
+                    if matches!(ext.as_str(), "geojson" | "json") {
+                        losses.extend(unshifted_note(&ds, layer_name, job));
                     }
                     hold_as_asked(&mut ds, layer_name, job, losses);
                     Some(if ds.features.rows().all(|f| f.geometry().is_none()) { OutputLayer::Table(ds) } else { OutputLayer::Vector(ds) })

@@ -4478,6 +4478,71 @@ fn declared_z_and_m_are_said_and_counted() {
     assert!(info.zm_dropped && info.notes.says(&crate::zm_note(None)), "{:?}", info.notes);
 }
 
+/// A GeoParquet whose types declare no Z over rows that have it (GeoLibre's runner writes "Point"
+/// for a Point Z, #4504) says it is lost, without a count; by its address nothing is fetched to look,
+/// and one without Z says nothing.
+#[test]
+fn undeclared_z_in_a_local_geoparquet_is_said() {
+    let geo = r#"{"version":"1.1.0","primary_column":"geometry","columns":{"geometry":{"encoding":"WKB","geometry_types":["Point"]}}}"#;
+    let with_z = |b: &mut Vec<u8>| {
+        b[1..5].copy_from_slice(&1001u32.to_le_bytes());
+        b.extend(5f64.to_le_bytes());
+    };
+    let high = write_index_and_vectors_with(geo, None, with_z);
+    let flat = write_index_and_vectors_with(geo, None, |_| {});
+    let info = open_bytes("z.parquet", high, None).unwrap().info().clone();
+    assert!(info.zm_dropped && info.notes.says(&crate::zm_note(None)), "{:?}", info.notes);
+    let info = open_bytes("flat.parquet", flat, None).unwrap().info().clone();
+    assert!(!info.zm_dropped && !info.notes.iter().any(|n| n.contains("Z or M")), "{:?}", info.notes);
+}
+
+/// A collection of a point and a polygon in one feature keeps its point alone, which a read of a
+/// GeoParquet, whole, of a view or of an area, says with the count (#4504); so is a member that can't
+/// be read, a line of one vertex. One of two points keeps both, and nothing is said.
+#[test]
+fn a_geoparquet_collection_of_several_kinds_says_what_it_loses() {
+    let geo = r#"{"version":"1.1.0","primary_column":"geometry","columns":{"geometry":{"encoding":"WKB","geometry_types":[]}}}"#;
+    let ring = vec![Coord::new(0.0, 0.0), Coord::new(1.0, 0.0), Coord::new(1.0, 1.0), Coord::new(0.0, 0.0)];
+    let (point, polygon) = (Geometry::Point(Coord::new(2.0, 2.0)), Geometry::Polygon(vec![vec![ring]]));
+    let said_raw = |root: u8, members: &[Vec<u8>]| {
+        let collection = |b: &mut Vec<u8>| {
+            *b = vec![1, root, 0, 0, 0];
+            b.extend(u32::try_from(members.len()).unwrap().to_le_bytes());
+            b.extend(members.concat());
+        };
+        let file = write_index_and_vectors_with(geo, None, collection);
+        let source = open_bytes("c.parquet", file, None).unwrap();
+        let (ds, report) = materialize(source.as_ref()).unwrap();
+        assert!(ds.features[0].geometry.is_some());
+        let of = |notes: &crate::loss::Notes| {
+            let lost = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedGeometry));
+            lost.map(|n| n.as_str().trim_start_matches("c: ").to_string()).collect::<Vec<_>>()
+        };
+        let whole = of(&report.messages);
+        let area = Request { extent: Some(Extent::new(-180.0, -90.0, 180.0, 90.0)), limit: 1000, own: None };
+        assert_eq!(of(&source.read(&Request { extent: None, ..area }).unwrap().notes), whole);
+        assert_eq!(of(&source.read(&area).unwrap().notes), whole);
+        assert_eq!(of(&source.read_complete_extent(&area).unwrap().notes), whole);
+        whole
+    };
+    let said = |members: &[&Geometry]| said_raw(7, &members.iter().map(|g| wkb::encode(g)).collect::<Vec<_>>());
+    let notes = said(&[&point, &polygon]);
+    assert!(matches!(notes.as_slice(), [n] if n.contains("1 feature has several parts, of which only some are kept")), "{notes:?}");
+    assert!(said(&[&point, &point]).is_empty());
+    let line = |n: usize| Geometry::Line(vec![vec![Coord::new(0.0, 0.0); n]]);
+    for with in [&[&point, &line(1)][..], &[&line(2), &line(1)], &[&point, &line(2)]] {
+        assert_eq!(said(with), notes, "{with:?}");
+    }
+    // Also of a multipart line.
+    let line = |n: usize| {
+        let mut bytes = vec![1, 2, 0, 0, 0, n as u8, 0, 0, 0];
+        bytes.extend((0..2 * n).flat_map(|v| (v as f64).to_le_bytes()));
+        bytes
+    };
+    assert_eq!(said_raw(5, &[line(2), line(1)]), notes);
+    assert!(said_raw(5, &[line(2), line(2)]).is_empty());
+}
+
 /// A GeoParquet whose columns RustGIS has no field type for (a decimal too wide for a 64-bit
 /// integer, binary, a list, a struct, a leaf beside the bbox covering's box) are said and left
 /// out, while dates and timestamps become native values; the box's

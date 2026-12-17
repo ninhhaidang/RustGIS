@@ -1907,13 +1907,21 @@ needs different list syntax, and check the tool's own help for what a weight fie
   projected system that suits the whole area, such as an equal-area one for areas
   (`share.exportLayer` with a `crs`), and run the tool on the exported files by their paths: a
   file named by its path is passed as it is, in its own system.
-- The runner writes vector outputs as GeoJSON, usually in WGS 84 longitude/latitude.
-  **Reproject Vector**'s output is then held in the system you asked for (its EPSG code, or an ESRI
-  code EPSG lacks, as the coordinate system boxes read a number), so it exports in that system by
+- A vector output is a layer in WGS 84 longitude/latitude when the inputs went in longitude/latitude
+  or in a WGS 84 UTM zone, as layers do with no raster input. With inputs in any other system (a
+  raster in SAD69, ED50, SIRGAS 2000 or a national grid, or a file named by its path), it is in the
+  system the tool worked in, usually the inputs' own, with its coordinates as the tool wrote them:
+  for many older datums the runner writes its longitude/latitude without the datum shift, tens of
+  metres away.
+- **Reproject Vector**'s output is held in the system you asked for (its EPSG code, or an ESRI code
+  EPSG lacks, as the coordinate system boxes read a number), so it exports in that system by
   default, with a `.prj` that says it. Where RustGIS doesn't know the code, or a place can't be
   held in it (Web Mercator past 85.05°), the layer stays in longitude/latitude, and a
   [`dropped.crs-name`](loss-codes.md#dropped.crs-name) notice says so; export it with a `crs` to
-  write it in another system.
+  write it in another system. Run it on a map layer rather than on a file's path when the file is on
+  another datum than WGS 84: for many of them the runner leaves the datum shift out of a file it
+  reads itself, and then an [`approximated.datum`](loss-codes.md#approximated.datum) notice says
+  about how far off that is.
 - **Assign Projection Vector** is refused on a map layer: the layer reaches it in the working
   system above, not in its own coordinates, so it would label the wrong numbers and move the
   layer. Use [Define Projection](data-formats.md#define-projection) (`layer.defineProjection`),

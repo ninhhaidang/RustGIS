@@ -132,6 +132,24 @@ pub fn has_zm(bytes: &[u8]) -> bool {
     ty & 0xC000_0000 != 0 || (ty & 0x0FFF_FFFF) / 1000 > 0
 }
 
+/// Whether [`decode`] kept in `kept` only some members of a multipart geometry or a collection: it
+/// keeps those of the first usable one's kind (points, lines or polygons), and none that is unusable
+/// (a line of one vertex).
+pub(crate) fn drops_members(bytes: &[u8], kept: &Geometry) -> bool {
+    let parts = match kept {
+        Geometry::Point(_) => 1,
+        Geometry::MultiPoint(v) => v.len(),
+        Geometry::Line(v) => v.len(),
+        Geometry::Polygon(v) => v.len(),
+    };
+    let read = || Reader { b: bytes, pos: 0 };
+    let mut root = read();
+    let Some(h) = root.head() else { return false };
+    // A multipart geometry that kept them all, as nearly every one does, isn't read again.
+    let some = h.ty == 7 || matches!(h.ty, 4..=6) && root.count(h, 5) != Some(parts);
+    some && read().kinds(0).is_some_and(|kinds| kinds.count_ones() > 1 || kinds & UNUSABLE != 0)
+}
+
 /// Encoded width: 16 bytes per coordinate, 4 per count and 5 per geometry head.
 pub(crate) fn wkb_size(g: &Geometry) -> usize {
     let ring = |r: &[Coord]| 4 + 16 * r.len();
@@ -149,6 +167,9 @@ fn f64_at(ch: &[u8], off: usize, little: bool) -> Option<f64> {
     let a: [u8; 8] = ch.get(off..off + 8)?.try_into().ok()?;
     Some(if little { f64::from_le_bytes(a) } else { f64::from_be_bytes(a) })
 }
+
+/// The bit [`Reader::kinds`] gives for a member that holds coordinates and is left out.
+const UNUSABLE: u8 = 8;
 
 struct Reader<'a> {
     b: &'a [u8],
@@ -347,6 +368,32 @@ impl Reader<'_> {
             }
             _ => None,
         }
+    }
+
+    /// The kinds of the next geometry's members, a bit each (points, lines, polygons, [`UNUSABLE`]),
+    /// leaving out the empty ones. `None` when malformed.
+    fn kinds(&mut self, depth: usize) -> Option<u8> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let start = self.pos;
+        let h = self.head()?;
+        if matches!(h.ty, 1..=3) {
+            self.pos = start;
+            if self.empty(depth)? {
+                return Some(0);
+            }
+            self.pos = start;
+            return Some(self.geometry(depth)?.map_or(UNUSABLE, |_| 1 << (h.ty - 1)));
+        }
+        if !matches!(h.ty, 4..=7) {
+            return None;
+        }
+        let mut kinds = 0;
+        for _ in 0..self.count(h, 5)? {
+            kinds |= self.kinds(depth + 1)?;
+        }
+        Some(kinds)
     }
 
     /// Passes over a coordinate sequence, giving how many coordinates it held.
