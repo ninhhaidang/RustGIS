@@ -1,5 +1,6 @@
 //! The project's coordinate system (#2032 C3a): saved only when set, with `project-crs`; new maps
-//! drawn in it and new empty layers held in it; taken from the first layer added when asked.
+//! drawn in it and new empty layers held in it; taken from the first layer added, as a new project
+//! does, with the map it went into when that was empty.
 
 use rustgis_data::raster::Crs;
 use serde_json::{Value, json};
@@ -20,38 +21,63 @@ fn requires(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A new project takes its system from the first layer added; until it has, it needs no capability,
+/// so an older release still opens it.
 #[test]
-fn a_project_without_a_coordinate_system_saves_as_before() {
+fn a_new_project_waits_for_its_first_layer_without_requiring_project_crs() {
     let s = Session::new(Project::default());
     let v = saved(&s);
-    assert!(v.get("coordinate_system").is_none() && v.get("crs_from_first_layer").is_none(), "{v}");
-    assert!(!requires(&v).contains(&"project-crs".to_string()));
-    let info = Session::new(Project::default()).run("info.project", &json!({})).unwrap();
-    assert_eq!(info["coordinateSystem"], json!({"crs": null, "label": null, "mapsCanUse": null, "fromFirstLayer": false}));
+    assert!(v.get("coordinate_system").is_none() && v["crs_from_first_layer"] == json!(true), "{v}");
+    assert!(requires(&v).is_empty(), "{v}");
+    let mut s = Session::new(Project::default());
+    let info = s.run("info.project", &json!({})).unwrap();
+    assert_eq!(info["coordinateSystem"], json!({"crs": null, "label": null, "mapsCanUse": null, "fromFirstLayer": true}));
+    s.run("project.new", &json!({})).unwrap();
+    assert!(s.project.crs_from_first_layer, "project.new starts with it on");
+    // The sample is a finished atlas, not a new project.
+    assert!(!crate::sample::world_project().crs_from_first_layer);
+}
+
+/// A project saved without the option, as every project before it was on, keeps it off.
+#[test]
+fn a_project_saved_without_the_option_keeps_it_off() {
+    let mut old = saved(&Session::new(Project::default()));
+    old.as_object_mut().unwrap().remove("crs_from_first_layer");
+    let mut s = Session::new(Project::default());
+    s.run("project.openText", &json!({"text": old.to_string()})).unwrap();
+    assert!(!s.project.crs_from_first_layer);
+    let (dir, path) = lv95_file("old");
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (None, "mercator".to_string()));
+    assert!(saved(&s).get("crs_from_first_layer").is_none());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn the_coordinate_system_is_set_saved_reopened_and_undone() {
     let mut s = Session::new(Project::default());
     let out = s.run("project.coordinateSystem", &json!({"crs": "2056"})).unwrap();
-    assert_eq!(out, json!({"crs": "EPSG:2056", "label": "EPSG:2056", "mapsCanUse": true, "fromFirstLayer": false}));
+    assert_eq!(out, json!({"crs": "EPSG:2056", "label": "EPSG:2056", "mapsCanUse": true, "fromFirstLayer": true}));
     let v = saved(&s);
     assert_eq!(requires(&v), ["project-crs"]);
-    assert!(v.get("crs_from_first_layer").is_none());
     let mut t = Session::new(Project::default());
     t.run("project.openText", &json!({"text": v.to_string()})).unwrap();
     assert_eq!(t.project.coordinate_system, Some(LV95));
-    // The option alone needs the capability too: an older reader would save the project without it.
-    s.run("project.coordinateSystem", &json!({"crs": null, "fromFirstLayer": true})).unwrap();
-    assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (None, true));
-    assert_eq!(requires(&saved(&s)), ["project-crs"]);
+    // The option alone doesn't need it: it changes nothing an older reader draws, holds or saves.
+    s.run("project.coordinateSystem", &json!({"crs": null, "fromFirstLayer": false})).unwrap();
+    assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (None, false));
+    assert!(requires(&saved(&s)).is_empty());
+    s.run("project.coordinateSystem", &json!({"fromFirstLayer": true})).unwrap();
+    assert!(requires(&saved(&s)).is_empty());
     // Omitted keys are kept; Undo takes each step back.
     s.run("project.coordinateSystem", &json!({"crs": "EPSG:32632"})).unwrap();
     assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (Some(Crs::Epsg(32632)), true));
     s.run("edit.undo", &Value::Null).unwrap();
     assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (None, true));
     s.run("edit.undo", &Value::Null).unwrap();
-    assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (Some(LV95), false));
+    assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (None, false));
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (Some(LV95), true));
 }
 
 #[test]
@@ -62,7 +88,7 @@ fn the_command_refuses_what_it_cant_read() {
     {
         assert!(s.run("project.coordinateSystem", &p).is_err(), "{p}");
     }
-    assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (None, false));
+    assert_eq!((s.project.coordinate_system, s.project.crs_from_first_layer), (None, true));
     // An empty code clears it, as null does.
     s.run("project.coordinateSystem", &json!({"crs": "2056"})).unwrap();
     s.run("project.coordinateSystem", &json!({"crs": " "})).unwrap();
@@ -136,8 +162,9 @@ fn lv95_file(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
 #[test]
 fn the_first_layer_added_gives_its_system_when_asked() {
     let (dir, path) = lv95_file("first");
-    // Off (the default): nothing is taken.
+    // Off: nothing is taken.
     let mut s = Session::new(Project::default());
+    s.run("project.coordinateSystem", &json!({"fromFirstLayer": false})).unwrap();
     s.run("layer.addData", &json!({"path": path, "name": "Off"})).unwrap();
     assert_eq!(s.project.coordinate_system, None);
     // On: the next layer added with a system of its own gives it, said, and Undo takes both back.
@@ -156,6 +183,42 @@ fn the_first_layer_added_gives_its_system_when_asked() {
     s.run("project.coordinateSystem", &json!({"crs": "EPSG:32632"})).unwrap();
     s.run("layer.addData", &json!({"path": path, "name": "Later"})).unwrap();
     assert_eq!(s.project.coordinate_system, Some(Crs::Epsg(32632)));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The map of a new project, empty and in Web Mercator, is drawn in the system its first layer
+/// gives, so the layer is drawn as it is stored; Undo takes both back, and Redo brings them again.
+#[test]
+fn the_open_empty_map_is_drawn_in_the_system_the_first_layer_gives() {
+    let (dir, path) = lv95_file("open-map");
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path, "name": "Bern"})).unwrap();
+    assert_eq!(s.project.coordinate_system, Some(LV95));
+    assert_eq!(s.map().projection.code(), "EPSG:2056");
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(said.iter().any(|n| n.contains("EPSG:2056") && n.contains("map 'Map' is now drawn in it")), "{said:?}");
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (None, "mercator".to_string()));
+    s.run("edit.redo", &Value::Null).unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "EPSG:2056".to_string()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A map whose projection was chosen keeps it, and one already holding a layer in
+/// longitude/latitude stays in Web Mercator; the project takes the system all the same.
+#[test]
+fn a_map_with_a_projection_chosen_or_a_layer_already_keeps_its_projection() {
+    let (dir, path) = lv95_file("kept");
+    let mut s = Session::new(Project::default());
+    s.run("map.projection", &json!({"type": "robinson"})).unwrap();
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    assert_eq!(s.project.coordinate_system, Some(LV95));
+    assert_eq!(s.map().projection.code(), "robinson");
+    let mut s = Session::new(Project::default());
+    s.run("layer.template", &json!({"template": "lines"})).unwrap();
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -182,12 +245,15 @@ fn a_feature_layer_in_wgs84_gives_none_and_a_later_projected_one_gives_its_syste
     w.run("share.exportLayer", &json!({"layer": "Places", "path": shp})).unwrap();
     let prj = std::fs::read_to_string(dir.join("places.prj")).unwrap();
     assert!(prj.contains("WGS"), "the .prj names WGS 84: {prj}");
+    // A new project: the layer in degrees gives no system and says nothing, and the map stays in
+    // Web Mercator, which the projected layer added next doesn't change, as it holds one already.
     let mut s = Session::new(Project::default());
-    s.run("project.coordinateSystem", &json!({"fromFirstLayer": true})).unwrap();
+    let mark = s.notice_mark();
     s.run("layer.addData", &json!({"path": shp})).unwrap();
     assert_eq!(s.project.coordinate_system, None);
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("coordinate system")), "{:?}", s.notices);
     s.run("layer.addData", &json!({"path": lv95, "name": "Bern"})).unwrap();
-    assert_eq!(s.project.coordinate_system, Some(LV95));
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -202,7 +268,7 @@ fn grid(dir: &std::path::Path, name: &str, x: f64, y: f64, prj: Option<String>) 
 }
 
 #[test]
-fn a_raster_read_as_wgs84_by_assumption_gives_none_and_one_that_names_its_system_gives_it() {
+fn a_raster_in_wgs84_gives_none_and_one_that_names_its_system_gives_it() {
     let dir = std::env::temp_dir().join(format!("rustgis-project-crs-{}-grids", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -214,6 +280,27 @@ fn a_raster_read_as_wgs84_by_assumption_gives_none_and_one_that_names_its_system
     let l = s.map().layers.last().unwrap();
     assert!(l.raster.as_ref().unwrap().data.as_ref().unwrap().crs_assumed);
     assert_eq!(s.project.coordinate_system, None);
+    // Naming WGS 84 gives none either, and says nothing: the ordinary first layer of a new project.
+    let mark = s.notice_mark();
+    let gt = rustgis_data::raster::GeoTransform { origin_x: 8.0, origin_y: 46.0, pixel_width: 0.5, pixel_height: -0.5 };
+    let r = rustgis_data::raster::Raster::new(
+        "wgs84",
+        2,
+        2,
+        vec![vec![1.0, 2.0, 3.0, 4.0]],
+        gt,
+        Crs::LonLat,
+        None,
+        rustgis_data::raster::ColorHint::Gray,
+        "Float32",
+    )
+    .unwrap();
+    let wgs84 = dir.join("wgs84.tif");
+    std::fs::write(&wgs84, rustgis_data::raster::geotiff::write(&r, 0).unwrap()).unwrap();
+    s.run("layer.addData", &json!({"path": wgs84})).unwrap();
+    assert!(!s.map().layer_by_name("wgs84").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().crs_assumed);
+    assert_eq!(s.project.coordinate_system, None);
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("coordinate system")), "{:?}", s.notices);
     // With its .prj: LV95.
     let named = grid(&dir, "named", 2_600_000.0, 1_200_000.0, rustgis_data::raster::wkt::to_wkt(LV95));
     s.run("layer.addData", &json!({"path": named})).unwrap();
@@ -784,7 +871,9 @@ fn a_raster_drawn_from_its_header_gives_its_system_before_the_layer_added_next()
         s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.starts_with("The project's coordinate system")).collect();
     assert_eq!(
         said,
-        ["The project's coordinate system is now EPSG:32632, from layer 'scene': new maps are drawn in it and new layers held in it"]
+        [
+            "The project's coordinate system is now EPSG:32632, from layer 'scene': map 'Map' is now drawn in it, new maps are drawn in it and new layers held in it"
+        ]
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -838,4 +927,49 @@ fn a_rotation_set_on_a_raster_drawn_from_its_header_is_kept_when_its_pixels_land
     s.run("edit.undo", &Value::Null).unwrap();
     s.notice_landed_rasters();
     assert_eq!(rotation(&s), 0.0);
+}
+
+/// An explicit `map.projection` to Web Mercator is not overwritten when a pending raster lands
+/// during that step, whether switching back from another projection or setting Web Mercator
+/// directly; the project still takes the raster's coordinate system.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_explicit_projection_change_is_kept_when_a_pending_raster_lands() {
+    let assumed = || {
+        let mut r = utm_raster();
+        (r.crs, r.crs_assumed) = (Crs::LonLat, true);
+        r
+    };
+    for start_robinson in [true, false] {
+        let mut s = Session::new(Project::default());
+        let finish = add_preview(&mut s, assumed());
+        if start_robinson {
+            s.run("map.projection", &json!({"type": "robinson"})).unwrap();
+        }
+        finish(Ok((utm_raster(), false)));
+        s.notice_landed_rasters();
+        let out = s.run("map.projection", &json!({"type": "mercator"})).unwrap();
+        assert_eq!(out["projection"], json!("mercator"), "start_robinson={start_robinson}");
+        assert_eq!(s.map().projection.code(), "mercator", "start_robinson={start_robinson}");
+        assert_eq!(s.project.coordinate_system, Some(Crs::Epsg(32632)), "start_robinson={start_robinson}");
+    }
+}
+
+/// When an engineering drawing added to a separate map supplies the project's coordinate system,
+/// an earlier Web Mercator map holding a pending geographic raster is not switched to the
+/// engineering projection (#1971).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_pending_geographic_raster_map_stays_in_web_mercator_when_an_engineering_drawing_sets_the_project_system() {
+    let mut assumed = utm_raster();
+    (assumed.crs, assumed.crs_assumed) = (Crs::LonLat, true);
+    let mut s = Session::new(Project::default());
+    let _finish = add_preview(&mut s, assumed);
+    let geo_map = s.project.active_map;
+    let drawing = r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[{"type":"Feature","properties":{"id":1},"geometry":{"type":"Point","coordinates":[10.0,20.0]}}]}"#;
+    s.run("layer.addDataText", &json!({"fileName": "Section.geojson", "text": drawing})).unwrap();
+    assert_eq!(s.project.coordinate_system, Some(Crs::Engineering));
+    assert_ne!(s.project.active_map, geo_map);
+    assert_eq!(s.map().projection, rustgis_map::Projection::Engineering);
+    assert_eq!(s.project.maps[geo_map].projection, rustgis_map::Projection::WebMercator);
 }

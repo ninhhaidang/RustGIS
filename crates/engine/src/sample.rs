@@ -281,6 +281,9 @@ pub fn world_project() -> Project {
 
 fn build_world_project(countries_text: &str) -> Project {
     let mut p = Project::new("World Atlas");
+    // A finished atlas drawn in Web Mercator, not a new project: a layer added to it doesn't give
+    // it a system.
+    p.crs_from_first_layer = false;
     let map = p.map_mut();
     map.name = "World".into();
     map.basemap = rustgis_map::Basemap::Ocean;

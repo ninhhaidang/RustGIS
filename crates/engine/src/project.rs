@@ -267,9 +267,9 @@ pub(crate) const CRS_BLOCK: &str = "crs-block";
 /// A local engineering system (`Crs::Engineering`, `Projection::Engineering`, #1971): an older
 /// reader can't read it.
 pub(crate) const ENGINEERING_CRS: &str = "engineering-crs";
-/// A project with a coordinate system of its own, or taking one from its first layer
-/// (`Project::coordinate_system`, `Project::crs_from_first_layer`, #2032 C3a): an older reader
-/// would save it again without them.
+/// A project with a coordinate system of its own (`Project::coordinate_system`, #2032 C3a): an
+/// older reader would save it again without it. One still waiting to take a system from its first
+/// layer (`Project::crs_from_first_layer`, on for every new project) doesn't need it.
 pub(crate) const PROJECT_CRS: &str = "project-crs";
 /// A project saved with a layout open (`Project::open_layout`, #3446): an older reader would
 /// save it again without it.
@@ -725,7 +725,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinate_system: Option<rustgis_data::raster::Crs>,
     /// While the project has no coordinate system, the first layer added with one of its own
-    /// gives it its system ([`Project::coordinate_system`]). Off by default.
+    /// gives it its system ([`Project::coordinate_system`]), and an empty map still in Web
+    /// Mercator is drawn in it. On for a new project ([`Project::new`]); off for one saved
+    /// without it, which keeps what it saved. Saved with [`PROJECT_CRS`] only once the project
+    /// has a system: until then, it changes nothing an older reader draws, holds or saves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crs_from_first_layer: bool,
 }
@@ -1635,7 +1638,9 @@ impl Project {
             shared: Vec::new(),
             data_stores: Vec::new(),
             coordinate_system: None,
-            crs_from_first_layer: false,
+            // A new project takes its system from the first layer added, so a layer stored in a
+            // projected system is drawn as it is stored, without a Web Mercator copy.
+            crs_from_first_layer: true,
         }
     }
 

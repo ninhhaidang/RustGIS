@@ -873,7 +873,9 @@ project switches its countries when the new borders arrive; others keep the laye
 
 ## Projections
 
-The flat map is drawn in Web Mercator by default. **View › Projection** switches it to another
+The flat map is drawn in Web Mercator by default; in a new project, the first layer added in a
+projected system of its own draws it in that system instead (see
+[The project's coordinate system](#the-projects-coordinate-system)). **View › Projection** switches it to another
 projection. The coordinate system button in the status bar opens the **Coordinate Systems**
 window (see [Finding a coordinate system](#finding-a-coordinate-system)), as does **Coordinate
 System…** on the right-click menu of the map's entry at the top of
@@ -1078,19 +1080,24 @@ its own (one drawn in longitude/latitude, say) is written in the project's syste
 can hold one (GeoPackage, Shapefile, FlatGeobuf, GeoParquet), and says so. A geocentric project system holds no map
 coordinates, so outputs and exports stay in longitude/latitude in it.
 
-**While it has none, take it from the first layer added** gives the project the system of the next
+**While it has none, take it from the first layer added**, on in a new project (**New Project**,
+the command line, Python, the browser and the phone start with it; the sample World Atlas and
+projects saved without it don't), gives the project the system of the next
 layer added from data (**Home › Add**: a file, a URL, a service, a database; or a map imported, an
 offline map opened, layers pasted) that says what system
 it is in (a raster's, or a file's such as a GeoPackage's or a Shapefile's `.prj`), and says so; Undo
 takes it back with the layer. A tool's output gives none. A feature layer in WGS 84 gives none,
 whether its file names it or names no system and it is taken for longitude/latitude, so a later
-layer in a projected system gives its own; nor does a raster read as WGS 84 because its coordinates
-look like degrees. A raster that names WGS 84 or another system in degrees gives that, and new maps
-then stay in Web Mercator. A large GeoTIFF file the app draws while its overview loads gives the
+layer in a projected system gives its own; nor does a raster in WGS 84, whether it names it or is
+read so because its coordinates look like degrees. A raster that names another system in degrees
+gives that, and maps then stay in Web Mercator. The map the layer went into is drawn in the system too, when it was
+empty and still in Web Mercator (the map of a new project), so a layer in a projected system is drawn
+as it is stored, without a Web Mercator copy of it; a map whose projection was changed keeps it, as
+does one that already held a layer in longitude/latitude. A large GeoTIFF file the app draws while its overview loads gives the
 system its header names as it is added; another raster read in place gives its system once its
 pixels have arrived, at the next change to the project. The setting and the option are saved with
-the project; an older RustGIS refuses a project that has them (it needs `project-crs`) rather than
-saving it again without them.
+the project; an older RustGIS refuses a project that has a system (it needs `project-crs`) rather
+than saving it again without it. A project still waiting for its first layer doesn't need it.
 
 In the **Coordinate Systems** window, **Use the project's** and **Use the first layer's** pick the
 project's system or that of the map's first layer with one, and Apply draws the map in it.

@@ -36076,6 +36076,9 @@ fn raster_tools_read_projected_zone_files_without_reprojecting_twice() {
     let dir = std::env::temp_dir().join(format!("rustgis-zonal-crs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::new(Project::default());
+    // Outputs compared in longitude/latitude bit for bit: not held in a project system taken from
+    // the first zones added.
+    s.project.crs_from_first_layer = false;
     let gt = GeoTransform { origin_x: 622_000.0, origin_y: 5_164_000.0, pixel_width: 100.0, pixel_height: -100.0 };
     let tr = Crs::Epsg(25832).transformer().unwrap();
     let mut zones = Dataset::new("zones", GeometryType::Polygon, vec![]);

@@ -69,7 +69,7 @@ impl Project {
         if !required.contains(&super::DBF_ENCODING) && self.tables.iter().any(|t| t.dataset.dbf_encoding.is_some()) {
             required.push(super::DBF_ENCODING);
         }
-        if self.coordinate_system.is_some() || self.crs_from_first_layer {
+        if self.coordinate_system.is_some() {
             required.push(super::PROJECT_CRS);
         }
         if self.saved_open_layout().is_some() {
@@ -8021,9 +8021,10 @@ mod tests {
         assert!(Project::from_json(&unknown.to_string()).unwrap_err().contains("future-zarr"));
     }
 
-    /// A project's coordinate system and its first-layer option (#2032 C3a) are required by name:
-    /// an older reader would save the project again without them. A project with neither needs
-    /// nothing, and one listing a capability this release lacks is still refused by name.
+    /// A project's coordinate system (#2032 C3a) is required by name: an older reader would save
+    /// the project again without it. A project without one needs nothing, even while it waits to
+    /// take one from its first layer (as every new project does), and one listing a capability this
+    /// release lacks is still refused by name.
     #[test]
     fn a_project_coordinate_system_is_required_where_it_is_saved() {
         let text = include_str!("../../../schema/fixtures/project_crs.rgis");
@@ -8034,6 +8035,8 @@ mod tests {
         assert_eq!(saved["requires"], json!(["project-crs"]));
         assert_eq!(saved["coordinate_system"], json!({"Epsg": 2056}));
         p.coordinate_system = None;
+        let waiting = serde_json::to_value(&p).unwrap();
+        assert!(waiting.get("requires").is_none() && waiting["crs_from_first_layer"] == json!(true));
         p.crs_from_first_layer = false;
         let clean = serde_json::to_value(&p).unwrap();
         assert!(clean.get("requires").is_none() && clean.get("coordinate_system").is_none() && clean.get("crs_from_first_layer").is_none());

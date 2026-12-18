@@ -43,6 +43,8 @@ fn a_wfs_type_is_asked_for_in_its_own_system() {
     };
     let lv95 = Crs::from_epsg(2056).unwrap();
     let mut s = Session::new(Project::default());
+    // Only what reading the services says: the project doesn't take a system from them.
+    s.project.crs_from_first_layer = false;
     for (path, name) in [("/plain", "Plain"), ("/turned", "Turned")] {
         let text = caps(path, "urn:ogc:def:crs:EPSG::2056");
         s.run("service.add", &json!({"url": format!("{}{path}", server.base), "layer": "towns", "text": text, "name": name})).unwrap();
@@ -144,6 +146,8 @@ fn an_arcgis_layer_is_asked_for_in_its_services_system() {
         )
     };
     let mut s = Session::new(Project::default());
+    // Only what reading the services says: the project doesn't take a system from them.
+    s.project.crs_from_first_layer = false;
     for (folder, sr, crs, x, y, d) in [
         ("LV", r#"{"wkid": 2056, "latestWkid": 2056}"#, Crs::from_epsg(2056).unwrap(), 2_600_000.0, 1_200_000.0, 50_000.0),
         ("WM", r#"{"wkid": 102100, "latestWkid": 3857}"#, Crs::WebMercator, 828_000.0, 5_934_000.0, 50_000.0),

@@ -221,7 +221,8 @@ fn a_georeferenced_raster_layer_file_stays_off_an_engineering_drawing() {
     let drawing = s.project.active_map;
     s.run("layer.addLayerFile", &json!({"path": file})).unwrap();
     assert_ne!(s.project.active_map, drawing);
-    assert_eq!(s.map().projection, Projection::WebMercator);
+    // In the project's system, from the first layer added.
+    assert_eq!(s.map().projection.code(), "EPSG:32633");
     assert_eq!(s.project.maps[drawing].layers.len(), 1);
 }
 

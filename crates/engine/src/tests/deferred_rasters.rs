@@ -628,6 +628,8 @@ fn saved_terrain_project(dir: &Dir, image: bool) -> std::path::PathBuf {
     let tif = dir.0.join("dem.tif");
     std::fs::write(&tif, geotiff::write(&dem(), 0).unwrap()).unwrap();
     let mut s = Session::new(Project::default());
+    // Relief is drawn on a Web Mercator map: the map stays in it, not the DEM's system.
+    s.project.crs_from_first_layer = false;
     s.run("layer.addData", &json!({"path": tif})).unwrap();
     s.run("map.terrain", &json!({"layer": "dem"})).unwrap();
     s.run("layer.visibility", &json!({"layer": "dem", "visible": false})).unwrap();

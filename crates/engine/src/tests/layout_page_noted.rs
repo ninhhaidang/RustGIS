@@ -380,6 +380,8 @@ fn utm(dir: &Dir, places: &[&str]) -> Session {
     );
     std::fs::write(&path, text).unwrap();
     let mut s = Session::new(Project::default());
+    // A Web Mercator map, which draws the points through longitude/latitude.
+    s.project.crs_from_first_layer = false;
     s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
     s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
     s
