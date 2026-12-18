@@ -17,6 +17,8 @@ mod layout_removed_layer;
 
 #[path = "tests/drop_shadow.rs"]
 mod drop_shadow;
+#[path = "tests/empty_group_order.rs"]
+mod empty_group_order;
 #[path = "tests/parquet_columns.rs"]
 mod parquet_columns;
 #[path = "tests/shared_raster_files.rs"]

@@ -11175,9 +11175,8 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
 pub(crate) fn drop_layers(s: &mut Session, ids: &[u32]) {
     let m = s.map_mut();
     let names: Vec<String> = m.layers.iter().filter(|l| ids.contains(&l.id)).map(|l| l.name.clone()).collect();
-    // The tile layers drawn over them keep their place.
-    m.release_tiles(ids);
-    m.layers.retain(|l| !ids.contains(&l.id));
+    // The tile layers drawn over them and any empty-group outline anchors keep their place.
+    m.remove_layers(ids);
     follow_removal(s, &names);
 }
 
@@ -11434,15 +11433,9 @@ fn remove(s: &mut Session, p: &Value) -> CmdResult {
     let m = s.map_mut();
     // The layer that takes the place of the topmost one removed becomes the active layer.
     let at = ids.iter().filter_map(|id| m.layer_index(*id)).min().ok_or("no such layer")?;
-    // The tile layers drawn over them keep their place.
-    m.release_tiles(&ids);
-    let mut names = Vec::new();
-    for id in ids {
-        if let Some(i) = m.layer_index(id) {
-            names.push(m.layers.remove(i).name);
-            m.set_group(id, None);
-        }
-    }
+    let names: Vec<String> = ids.iter().filter_map(|id| m.layer(*id).map(|l| l.name.clone())).collect();
+    // The tile layers drawn over them and any empty-group outline anchors keep their place.
+    m.remove_layers(&ids);
     let next = m.layers.get(at.min(m.layers.len().saturating_sub(1))).map(|l| l.id);
     s.set_layer_selection(next.into_iter().collect(), next);
     follow_removal(s, &names);

@@ -512,9 +512,13 @@ fn add_groups(s: &mut Session, project: &qgis::Project, came_in: &[CameIn], repo
         }
     }
     // Parents come before the groups in them, so no link should be dropped; said if one is.
-    let dropped = m.tidy_groups();
-    if dropped > 0 {
-        report.approximated("", format!("groups whose place in another couldn't be kept ({dropped}), put at the top level"));
+    let tidy = m.tidy_groups();
+    if tidy.parents > 0 {
+        report.approximated("", format!("groups whose place in another couldn't be kept ({}), put at the top level", tidy.parents));
+    }
+    if tidy.anchors > 0 {
+        report
+            .approximated("", format!("empty groups with an invalid position anchor ({}), moved to the end of their level", tidy.anchors));
     }
     for (name, group, faded) in outside {
         let opacity = if faded { " and the opacity of a group drawn as one holding it" } else { "" };

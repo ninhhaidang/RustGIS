@@ -3232,6 +3232,11 @@ pub struct LayerGroup {
     /// The group this one is in (#836); `None` at the top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u32>,
+    /// For an empty group, the id of the sibling (layer or group) at its level it sits directly
+    /// above (#4065); `None` places it at the end of its level. Always `None` while the group
+    /// holds layers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u32>,
 }
 
 impl LayerGroup {
@@ -3246,6 +3251,7 @@ impl LayerGroup {
             max_scale: None,
             children: Vec::new(),
             parent: None,
+            before: None,
         }
     }
 
@@ -3266,6 +3272,154 @@ pub enum Outline {
     Layer(u32),
     /// A layer group, by id.
     Group(u32),
+}
+
+impl Outline {
+    /// The layer or group id of this outline item.
+    pub fn id(self) -> u32 {
+        match self {
+            Outline::Layer(id) | Outline::Group(id) => id,
+        }
+    }
+}
+
+/// Counts of invalid group references repaired by [`Map::tidy_groups`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupTidy {
+    /// Invalid parent links removed (moved to the top level).
+    pub parents: usize,
+    /// Invalid `before` anchors removed on empty groups (moved to the end of their level).
+    pub anchors: usize,
+}
+
+/// Outline state captured before a mutation so [`Map::reconcile_group_anchors`] can keep emptied
+/// groups in place and advance anchors whose target left the level (#4065).
+struct GroupOutlineSnapshot {
+    /// For each group id: whether it held at least one layer before the mutation.
+    non_empty: std::collections::HashSet<u32>,
+    /// The outline of each level that had at least one group before the mutation.
+    outlines: std::collections::HashMap<Option<u32>, Vec<Outline>>,
+}
+
+/// Where a layer (or non-empty group) joining an anchored empty group lands in `Map::layers`.
+enum AnchorPos {
+    /// The moving item itself was the anchor: keep its current layer index.
+    KeepFrom,
+    /// Insert immediately before this existing layer id.
+    BeforeLayer(u32),
+    /// The anchor chain ended at a trailing unanchored empty group at this parent level (`None`:
+    /// top level), so place at the end of that level rather than keeping the source index.
+    EndOfLevel(Option<u32>),
+}
+
+/// Inserts empty groups anchored via `before` ahead of their target siblings in O(n) time,
+/// preserving storage order among groups sharing a target and falling back to the end for
+/// missing targets or cycles (#4065).
+fn place_anchored_groups(base: Vec<Outline>, anchored: Vec<(u32, u32)>) -> Vec<Outline> {
+    use std::collections::{HashMap, HashSet};
+    if anchored.is_empty() {
+        return base;
+    }
+    let mut by_target: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(gid, target) in &anchored {
+        by_target.entry(target).or_default().push(gid);
+    }
+    let mut out = Vec::with_capacity(base.len() + anchored.len());
+    let mut emitted: HashSet<u32> = HashSet::with_capacity(anchored.len());
+    let mut stack: Vec<(Outline, bool)> = Vec::new();
+    for item in base {
+        stack.push((item, false));
+        while let Some((cur, ready)) = stack.pop() {
+            if ready {
+                out.push(cur);
+                continue;
+            }
+            stack.push((cur, true));
+            if let Some(deps) = by_target.get(&cur.id()) {
+                for &gid in deps.iter().rev() {
+                    if emitted.insert(gid) {
+                        stack.push((Outline::Group(gid), false));
+                    }
+                }
+            }
+        }
+    }
+    for (gid, _) in anchored {
+        if !emitted.contains(&gid) {
+            out.push(Outline::Group(gid));
+        }
+    }
+    out
+}
+
+/// Reorders the slots in `groups` occupied by empty groups matching `rank` so ties in `before`
+/// preserve their prior outline order instead of falling back to arbitrary storage order (#4065).
+fn reorder_groups_by_rank<K: Ord>(groups: &mut [LayerGroup], rank: &std::collections::HashMap<u32, K>) {
+    let slots: Vec<usize> = groups.iter().enumerate().filter(|(_, g)| rank.contains_key(&g.id)).map(|(i, _)| i).collect();
+    if slots.len() <= 1 {
+        return;
+    }
+    let mut order: Vec<usize> = slots.clone();
+    order.sort_by(|&a, &b| {
+        let ka = groups.get(a).and_then(|g| rank.get(&g.id));
+        let kb = groups.get(b).and_then(|g| rank.get(&g.id));
+        ka.cmp(&kb)
+    });
+    if order == slots {
+        return;
+    }
+    let cloned: Vec<LayerGroup> = order.iter().filter_map(|&i| groups.get(i).cloned()).collect();
+    for (slot, group) in slots.into_iter().zip(cloned) {
+        if let Some(dest) = groups.get_mut(slot) {
+            *dest = group;
+        }
+    }
+}
+
+/// Clears the cycle-closing `before` anchor on each cycle among `groups`'s empty-group anchors,
+/// leaving groups that only lead into a cycle intact (#4065). Follows only same-parent
+/// group-to-group edges so a layer anchor whose id matches a group in another parent cannot form a
+/// false loop. Runs in O(groups) time and returns how many anchors were cleared.
+pub fn break_group_anchor_cycles(groups: &mut [LayerGroup]) -> usize {
+    use std::collections::{HashMap, HashSet};
+    let parent_of: HashMap<u32, Option<u32>> = groups.iter().map(|g| (g.id, g.parent)).collect();
+    let before_map: HashMap<u32, Option<u32>> =
+        groups.iter().map(|g| (g.id, g.before.filter(|t| parent_of.get(t).copied() == Some(g.parent)))).collect();
+    let mut done: HashSet<u32> = HashSet::with_capacity(groups.len());
+    let mut cut: HashSet<u32> = HashSet::new();
+    for g in groups.iter() {
+        let Some(first) = before_map.get(&g.id).copied().flatten() else { continue };
+        if done.contains(&g.id) {
+            continue;
+        }
+        let mut in_path: HashSet<u32> = HashSet::from([g.id]);
+        let mut prev = g.id;
+        let mut next = Some(first);
+        while let Some(target) = next {
+            if done.contains(&target) {
+                break;
+            }
+            if !in_path.insert(target) {
+                // `prev` closes the cycle: clear its anchor so groups leading into the loop keep theirs.
+                cut.insert(prev);
+                break;
+            }
+            prev = target;
+            next = before_map.get(&target).copied().flatten();
+        }
+        done.extend(in_path);
+    }
+    if cut.is_empty() {
+        return 0;
+    }
+    let mut cleared = 0;
+    for g in groups.iter_mut() {
+        if cut.contains(&g.id) && g.before.is_some() {
+            g.before = None;
+            cleared += 1;
+        }
+    }
+    cleared
 }
 
 /// An entry in the drawing order of all a map's layers ([`Map::stack`]), by index.
@@ -3645,23 +3799,39 @@ impl Map {
     /// in its parent when it has one); returns its id. A parent that's missing, or with no room
     /// for another level, is dropped.
     pub fn add_group(&mut self, mut group: LayerGroup) -> u32 {
+        let has_children = !group.children.is_empty();
+        let snap = has_children.then(|| self.snapshot_group_outlines());
         group.id = self.next_id();
         let id = group.id;
         if group.parent.is_some_and(|p| self.group(p).is_none() || self.group_depth(p) >= MAX_GROUP_DEPTH) {
             group.parent = None;
         }
-        self.settle_tiles();
-        for g in &mut self.groups {
-            g.children.retain(|c| !group.children.contains(c));
-        }
-        let mut inside = vec![id];
-        inside.extend(self.chain_ids(group.parent));
-        for c in &group.children {
-            self.lift_out(&[*c], &inside);
+        let parent = group.parent;
+        if has_children {
+            group.before = None;
+            self.settle_tiles();
+            for g in &mut self.groups {
+                g.children.retain(|c| !group.children.contains(c));
+            }
+            let mut inside = vec![id];
+            inside.extend(self.chain_ids(group.parent));
+            for c in &group.children {
+                self.lift_out(&[*c], &inside);
+            }
+        } else if let Some(target) = group.before {
+            let valid = target != id
+                && (self.layer_index(target).is_some_and(|_| self.group_of(target).map(|g| g.id) == parent)
+                    || self.group(target).is_some_and(|tg| tg.parent == parent));
+            if !valid {
+                group.before = None;
+            }
         }
         self.groups.push(group);
-        self.gather_chain(id);
-        self.settle_tiles();
+        if let Some(snap) = snap {
+            self.gather_chain(id);
+            self.reconcile_group_anchors(&snap, Some((parent, id)));
+            self.settle_tiles();
+        }
         id
     }
 
@@ -3783,10 +3953,11 @@ impl Map {
     }
 
     /// The layers and groups directly in `parent` (`None`: the top level), as the Layers pane
-    /// lists them: in drawing order, top first, then the groups with no layers.
+    /// lists them: in drawing order, top first, with empty groups at their `before` anchor (or at
+    /// the end of their level when unanchored or anchored to a missing sibling).
     pub fn outline(&self, parent: Option<u32>) -> Vec<Outline> {
         let chains = self.layer_chains();
-        let mut out: Vec<Outline> = Vec::new();
+        let mut base: Vec<Outline> = Vec::new();
         let mut seen: std::collections::HashSet<Outline> = std::collections::HashSet::new();
         for l in &self.layers {
             let chain = chains.get(&l.id).map_or(&[][..], Vec::as_slice);
@@ -3802,10 +3973,11 @@ impl Map {
                 },
             };
             if seen.insert(item) {
-                out.push(item);
+                base.push(item);
             }
         }
         let tops = self.chains();
+        let mut anchored: Vec<(u32, u32)> = Vec::new();
         for g in &self.groups {
             // At the top level, a group whose chain ends at it (a missing parent leaves it there).
             let here = match parent {
@@ -3813,10 +3985,319 @@ impl Map {
                 Some(p) => g.parent == Some(p) && g.id != p,
             };
             if here && seen.insert(Outline::Group(g.id)) {
-                out.push(Outline::Group(g.id));
+                match g.before {
+                    Some(target) => anchored.push((g.id, target)),
+                    None => base.push(Outline::Group(g.id)),
+                }
             }
         }
-        out
+        place_anchored_groups(base, anchored)
+    }
+
+    /// The direct outline item id at `parent` that holds `layer` (the layer itself or its
+    /// ancestor group directly in `parent`).
+    fn outline_item_of(&self, layer: u32, parent: Option<u32>) -> Option<u32> {
+        let chain = self.groups_of(layer);
+        match parent {
+            None => Some(chain.last().map_or(layer, |g| g.id)),
+            Some(p) => match chain.iter().position(|g| g.id == p) {
+                Some(0) => Some(layer),
+                Some(k) => chain.get(k - 1).map(|g| g.id),
+                None => None,
+            },
+        }
+    }
+
+    /// Captures group emptiness and per-level outlines in one pass over layers and groups for
+    /// [`Map::reconcile_group_anchors`].
+    fn snapshot_group_outlines(&self) -> GroupOutlineSnapshot {
+        use std::collections::{HashMap, HashSet};
+        if self.groups.is_empty() {
+            return GroupOutlineSnapshot { non_empty: HashSet::new(), outlines: HashMap::new() };
+        }
+        let chains = self.layer_chains();
+        let tops = self.chains();
+        let mut non_empty: HashSet<u32> = HashSet::new();
+        for chain in chains.values() {
+            non_empty.extend(chain.iter().copied());
+        }
+        let ids: HashSet<u32> = self.groups.iter().map(|g| g.id).collect();
+        let mut levels: HashSet<Option<u32>> = HashSet::new();
+        for g in &self.groups {
+            levels.insert(g.parent.filter(|p| *p != g.id && ids.contains(p)));
+        }
+        let mut bases: HashMap<Option<u32>, Vec<Outline>> = HashMap::with_capacity(levels.len());
+        let mut seen_by_level: HashMap<Option<u32>, HashSet<Outline>> = HashMap::with_capacity(levels.len());
+        for l in &self.layers {
+            let chain = chains.get(&l.id).map_or(&[][..], Vec::as_slice);
+            if levels.contains(&None) {
+                let item = chain.last().map_or(Outline::Layer(l.id), |g| Outline::Group(*g));
+                if seen_by_level.entry(None).or_default().insert(item) {
+                    bases.entry(None).or_default().push(item);
+                }
+            }
+            for (k, &p) in chain.iter().enumerate() {
+                if levels.contains(&Some(p)) {
+                    let item = if k == 0 {
+                        Outline::Layer(l.id)
+                    } else if let Some(&child) = chain.get(k - 1) {
+                        Outline::Group(child)
+                    } else {
+                        continue;
+                    };
+                    if seen_by_level.entry(Some(p)).or_default().insert(item) {
+                        bases.entry(Some(p)).or_default().push(item);
+                    }
+                }
+            }
+        }
+        let mut anchored_by_level: HashMap<Option<u32>, Vec<(u32, u32)>> = HashMap::new();
+        for g in &self.groups {
+            let level = if tops.get(&g.id).and_then(|c| c.last()) == Some(&g.id) {
+                None
+            } else {
+                g.parent.filter(|p| *p != g.id && ids.contains(p))
+            };
+            if !levels.contains(&level) {
+                continue;
+            }
+            if seen_by_level.entry(level).or_default().insert(Outline::Group(g.id)) {
+                match g.before {
+                    Some(target) => anchored_by_level.entry(level).or_default().push((g.id, target)),
+                    None => bases.entry(level).or_default().push(Outline::Group(g.id)),
+                }
+            }
+        }
+        let mut outlines: HashMap<Option<u32>, Vec<Outline>> = HashMap::with_capacity(levels.len());
+        for level in levels {
+            let base = bases.remove(&level).unwrap_or_default();
+            let anchored = anchored_by_level.remove(&level).unwrap_or_default();
+            outlines.insert(level, place_anchored_groups(base, anchored));
+        }
+        GroupOutlineSnapshot { non_empty, outlines }
+    }
+
+    /// Where layers `moving` joining an empty group `group` should land in `self.layers` to
+    /// preserve `group`'s (or its outermost empty ancestor's) `before` anchor.
+    fn anchor_target_layer(&self, group: u32, moving: &[u32]) -> Option<AnchorPos> {
+        let mut top = group;
+        for id in self.chain_ids(Some(group)) {
+            if self.group_layers(id).is_empty() {
+                top = id;
+            } else {
+                break;
+            }
+        }
+        let top_group = self.group(top)?;
+        let top_parent = top_group.parent;
+        let mut next = top_group.before;
+        let mut seen = std::collections::HashSet::from([top]);
+        while let Some(target) = next {
+            if !seen.insert(target) {
+                return None;
+            }
+            if moving.contains(&target) {
+                return Some(AnchorPos::KeepFrom);
+            }
+            if self.layer_index(target).is_some() {
+                return Some(AnchorPos::BeforeLayer(target));
+            }
+            let tg = self.group(target)?;
+            let members = self.group_layers(target);
+            if !members.is_empty() {
+                if members.iter().all(|id| moving.contains(id)) {
+                    return Some(AnchorPos::KeepFrom);
+                }
+                return members.into_iter().find(|id| !moving.contains(id)).map(AnchorPos::BeforeLayer);
+            }
+            match tg.before {
+                Some(b) => next = Some(b),
+                None => return Some(AnchorPos::EndOfLevel(top_parent)),
+            }
+        }
+        None
+    }
+
+    /// Updates every group's `before` anchor after a mutation that may have emptied groups,
+    /// populated groups, or moved/removed items at a level (#4065).
+    ///
+    /// `moved`: `Some((level, item_id))` when `item_id` (a layer or group) was moved or added
+    /// directly at `level`, so a group at `level` that just became empty right above `item_id`
+    /// anchors to `item_id`. For example, outdenting `Lakes` from `G1 > [Cities, G2 > [Lakes]]`
+    /// moves `Lakes` directly into `G1` right where `G2` sat (just before whatever followed `G2`),
+    /// so `G2` anchors to `Lakes` and the outline stays `[Cities, G2, Lakes]`.
+    fn reconcile_group_anchors(&mut self, snap: &GroupOutlineSnapshot, moved: Option<(Option<u32>, u32)>) {
+        use std::collections::{HashMap, HashSet};
+        if self.groups.is_empty() {
+            return;
+        }
+        let chains = self.layer_chains();
+        let mut non_empty: HashSet<u32> = HashSet::new();
+        for chain in chains.values() {
+            non_empty.extend(chain.iter().copied());
+        }
+        let ids: HashSet<u32> = self.groups.iter().map(|g| g.id).collect();
+        let level_of_group = |g: &LayerGroup| g.parent.filter(|p| *p != g.id && ids.contains(p));
+        let mut direct_at: HashMap<Option<u32>, HashSet<u32>> = HashMap::new();
+        for l in &self.layers {
+            let level = chains.get(&l.id).and_then(|c| c.first().copied());
+            direct_at.entry(level).or_default().insert(l.id);
+        }
+        for g in &self.groups {
+            let level = level_of_group(g);
+            direct_at.entry(level).or_default().insert(g.id);
+        }
+        let non_empty_outline = |level: Option<u32>| -> Vec<u32> {
+            let mut out = Vec::new();
+            let mut seen = HashSet::new();
+            for l in &self.layers {
+                let chain = chains.get(&l.id).map_or(&[][..], Vec::as_slice);
+                let id = match level {
+                    None => chain.last().copied().unwrap_or(l.id),
+                    Some(p) => match chain.iter().position(|g| *g == p) {
+                        Some(0) => l.id,
+                        Some(k) => match chain.get(k - 1) {
+                            Some(g) => *g,
+                            None => continue,
+                        },
+                        None => continue,
+                    },
+                };
+                if seen.insert(id) {
+                    out.push(id);
+                }
+            }
+            out
+        };
+        let mut ne_cache: HashMap<Option<u32>, Vec<u32>> = HashMap::new();
+        let orig_before: Vec<Option<u32>> = self.groups.iter().map(|g| g.before).collect();
+        let mut updates: Vec<(usize, Option<u32>)> = Vec::new();
+        let mut populated_anchors: Vec<(Option<u32>, u32, u32)> = Vec::new();
+        let mut changed_levels: HashSet<Option<u32>> = HashSet::new();
+        for (idx, g) in self.groups.iter().enumerate() {
+            let level = level_of_group(g);
+            if non_empty.contains(&g.id) {
+                if let Some(old_target) = g.before {
+                    if !snap.non_empty.contains(&g.id) {
+                        populated_anchors.push((level, g.id, old_target));
+                    }
+                    updates.push((idx, None));
+                }
+                continue;
+            }
+            let at_level = direct_at.get(&level);
+            let is_here = |id: u32| id != g.id && at_level.is_some_and(|s| s.contains(&id));
+            if snap.non_empty.contains(&g.id) {
+                let old_list = snap.outlines.get(&level).map_or(&[][..], Vec::as_slice);
+                let pos = old_list.iter().position(|item| *item == Outline::Group(g.id));
+                let next_sibling =
+                    pos.and_then(|p| old_list.get(p + 1..)).and_then(|rest| rest.iter().map(|item| item.id()).find(|id| is_here(*id)));
+                let anchored_to_moved = if let Some((moved_level, moved_id)) = moved
+                    && moved_level == level
+                    && is_here(moved_id)
+                {
+                    let ne_list = ne_cache.entry(level).or_insert_with(|| non_empty_outline(level));
+                    let next_ne = pos
+                        .and_then(|p| old_list.get(p + 1..))
+                        .and_then(|rest| rest.iter().map(|item| item.id()).find(|id| *id != moved_id && ne_list.contains(id)));
+                    ne_list.iter().position(|id| *id == moved_id).is_some_and(|mp| ne_list.get(mp + 1).copied() == next_ne)
+                } else {
+                    false
+                };
+                let new_before = if anchored_to_moved { moved.map(|(_, id)| id) } else { next_sibling };
+                if g.before != new_before {
+                    changed_levels.insert(level);
+                }
+                updates.push((idx, new_before));
+            } else if let Some(target) = g.before
+                && !is_here(target)
+            {
+                let old_list = snap.outlines.get(&level).map_or(&[][..], Vec::as_slice);
+                let next_sibling = old_list
+                    .iter()
+                    .position(|item| item.id() == target)
+                    .and_then(|p| old_list.get(p + 1..))
+                    .and_then(|rest| rest.iter().map(|item| item.id()).find(|id| is_here(*id)));
+                if g.before != next_sibling {
+                    changed_levels.insert(level);
+                }
+                updates.push((idx, next_sibling));
+            }
+        }
+        // When an anchored empty group receives its first layer at its anchor's position, keep
+        // still-empty siblings that shared that anchor and preceded it above it rather than below.
+        for (level, gid, old_target) in populated_anchors {
+            let old_list = snap.outlines.get(&level).map_or(&[][..], Vec::as_slice);
+            let Some(g_pos) = old_list.iter().position(|item| *item == Outline::Group(gid)) else { continue };
+            let ne_list = ne_cache.entry(level).or_insert_with(|| non_empty_outline(level));
+            let next_ne =
+                old_list.get(g_pos + 1..).and_then(|rest| rest.iter().map(|item| item.id()).find(|id| *id != gid && ne_list.contains(id)));
+            let landed_at_anchor = ne_list.iter().position(|id| *id == gid).is_some_and(|gp| ne_list.get(gp + 1).copied() == next_ne);
+            if !landed_at_anchor {
+                continue;
+            }
+            for (idx, g) in self.groups.iter().enumerate() {
+                if non_empty.contains(&g.id) || g.id == gid || level_of_group(g) != level {
+                    continue;
+                }
+                if orig_before.get(idx).copied().flatten() == Some(old_target)
+                    && old_list.iter().position(|item| *item == Outline::Group(g.id)).is_some_and(|pos| pos < g_pos)
+                {
+                    updates.push((idx, Some(gid)));
+                    changed_levels.insert(level);
+                }
+            }
+        }
+        for (idx, before) in updates {
+            if let Some(g) = self.groups.get_mut(idx) {
+                g.before = before;
+            }
+        }
+        // Preserve prior outline order among surviving empty groups at any level whose anchors
+        // changed, so two groups that end up sharing a target do not swap into storage order.
+        for level in changed_levels {
+            let Some(old_list) = snap.outlines.get(&level) else { continue };
+            let rank: HashMap<u32, usize> = old_list
+                .iter()
+                .enumerate()
+                .filter_map(|(pos, item)| match *item {
+                    Outline::Group(id)
+                        if !non_empty.contains(&id) && self.groups.iter().any(|g| g.id == id && level_of_group(g) == level) =>
+                    {
+                        Some((id, pos))
+                    }
+                    _ => None,
+                })
+                .collect();
+            reorder_groups_by_rank(&mut self.groups, &rank);
+        }
+    }
+
+    /// Removes the layers `ids` from the map and from any group holding them, keeping web tile
+    /// layers and empty-group outline anchors in place (#4065).
+    pub fn remove_layers(&mut self, ids: &[u32]) {
+        if ids.is_empty() {
+            return;
+        }
+        let snap = self.snapshot_group_outlines();
+        self.release_tiles(ids);
+        self.layers.retain(|l| !ids.contains(&l.id));
+        for g in &mut self.groups {
+            g.children.retain(|c| !ids.contains(c));
+        }
+        self.reconcile_group_anchors(&snap, None);
+        self.settle_tiles();
+    }
+
+    /// Removes the layer groups `ids` from the map, advancing any empty-group anchor that named
+    /// one of them (#4065).
+    pub fn remove_groups(&mut self, ids: &[u32]) {
+        if ids.is_empty() {
+            return;
+        }
+        let snap = self.snapshot_group_outlines();
+        self.groups.retain(|g| !ids.contains(&g.id));
+        self.reconcile_group_anchors(&snap, None);
     }
 
     /// Whether a layer is shown: its own box ticked, and every group's it is in.
@@ -3901,13 +4382,25 @@ impl Map {
         if group.is_some() && self.group_of(layer).map(|g| g.id) == group {
             return;
         }
-        if let Some(gid) = group
-            && let Some(before) = self.nearest_end(gid, &[layer])
-        {
-            // (Checked: the layer and the group exist, and `before` is one of its layers.)
-            let _ = self.place_layer(layer, group, before);
-            return;
+        if let Some(gid) = group {
+            if let Some(before) = self.nearest_end(gid, &[layer]) {
+                // (Checked: the layer and the group exist, and `before` is one of its layers.)
+                let _ = self.place_layer(layer, group, before);
+                return;
+            }
+            if self.layer_index(layer).is_some()
+                && self.group(gid).is_some()
+                && self.group_layers(gid).is_empty()
+                && self.anchor_target_layer(gid, &[layer]).is_some()
+            {
+                let _ = self.place_layer(layer, group, None);
+                return;
+            }
         }
+        let old_group = self.group_of(layer).map(|g| g.id);
+        let snap = (!self.groups.is_empty()
+            && (old_group.is_some_and(|og| Some(og) != group) || self.groups.iter().any(|g| g.before.is_some())))
+        .then(|| self.snapshot_group_outlines());
         self.settle_tiles();
         for g in &mut self.groups {
             g.children.retain(|c| *c != layer);
@@ -3919,6 +4412,9 @@ impl Map {
         {
             g.children.push(layer);
             self.gather_chain(gid);
+        }
+        if let Some(snap) = snap {
+            self.reconcile_group_anchors(&snap, Some((group, layer)));
         }
         self.settle_tiles();
     }
@@ -3973,6 +4469,16 @@ impl Map {
                 return Err("the layer to go before isn't in the group".into());
             }
         }
+        let old_group = self.group_of(layer).map(|g| g.id);
+        let snap = (!self.groups.is_empty()
+            && (old_group.is_some_and(|og| Some(og) != group) || self.groups.iter().any(|g| g.before.is_some())))
+        .then(|| self.snapshot_group_outlines());
+        let empty_anchor = before
+            .is_none()
+            .then_some(group)
+            .flatten()
+            .filter(|g| self.group_layers(*g).is_empty())
+            .and_then(|g| self.anchor_target_layer(g, &[layer]));
         let inside = self.chain_ids(group);
         let places = self.pin_tile_places();
         self.release_tiles(&[layer]);
@@ -3983,9 +4489,14 @@ impl Map {
         let l = self.layers.remove(from);
         let mut at = match (before, group) {
             (Some(b), _) => self.layer_index(b).unwrap_or(self.layers.len()),
-            // Below the group's lowest layer; in a group with none, at the end of the nearest one
-            // holding it that has some, or where it was.
-            (None, Some(_)) => self.end_of(&inside).unwrap_or(from.min(self.layers.len())),
+            // Below the group's lowest layer; in a group with none, at its anchor if set, else at
+            // the end of the nearest one holding it that has some, or where it was.
+            (None, Some(_)) => match empty_anchor {
+                Some(AnchorPos::KeepFrom) => from.min(self.layers.len()),
+                Some(AnchorPos::BeforeLayer(tid)) => self.layer_index(tid).unwrap_or(self.layers.len()),
+                Some(AnchorPos::EndOfLevel(None)) => self.layers.len(),
+                Some(AnchorPos::EndOfLevel(Some(_))) | None => self.end_of(&inside).unwrap_or(from.min(self.layers.len())),
+            },
             (None, None) => self.layers.len(),
         };
         while at > 0 && self.splits(at, &inside) {
@@ -3995,6 +4506,9 @@ impl Map {
         self.layers.insert(at, l);
         if let Some(g) = group.and_then(|g| self.groups.iter_mut().find(|x| x.id == g)) {
             g.children.push(layer);
+        }
+        if let Some(snap) = snap {
+            self.reconcile_group_anchors(&snap, Some((group, layer)));
         }
         // (Back where it was taken from: nothing moved.)
         self.keep_tiles_if_unmoved(at == from, places);
@@ -4082,18 +4596,30 @@ impl Map {
                 return Err("the layer to go before isn't in the group".into());
             }
         }
+        let snap = self.snapshot_group_outlines();
         if members.is_empty() {
-            // Nothing to place: a group with no layers lists at the end of its level, in the
-            // order of the map's groups; at the end (`before` none), after the others there.
+            // An empty group keeps `before` as its outline anchor (the direct sibling at `parent`
+            // holding `before`), or clears it at the end of `parent` after the other empty groups.
+            let anchor = before.and_then(|b| self.outline_item_of(b, parent));
             self.set_parent_of(group, parent);
+            if let Some(g) = self.groups.iter_mut().find(|g| g.id == group) {
+                g.before = anchor;
+            }
             if before.is_none()
                 && let Some(i) = self.groups.iter().position(|g| g.id == group)
             {
                 let g = self.groups.remove(i);
                 self.groups.push(g);
             }
+            self.reconcile_group_anchors(&snap, None);
             return Ok(());
         }
+        let empty_anchor = before
+            .is_none()
+            .then_some(parent)
+            .flatten()
+            .filter(|p| self.group_layers(*p).is_empty())
+            .and_then(|p| self.anchor_target_layer(p, &members));
         let places = self.pin_tile_places();
         let run: Vec<usize> = self.layers.iter().enumerate().filter(|(_, l)| members.contains(&l.id)).map(|(i, _)| i).collect();
         let start = run.first().copied().filter(|s| run.iter().enumerate().all(|(k, i)| *i == s + k));
@@ -4104,7 +4630,14 @@ impl Map {
         self.layers = rest;
         let mut at = match (before, parent) {
             (Some(b), _) => self.layer_index(b).unwrap_or(self.layers.len()),
-            (None, Some(_)) => self.end_of(&inside).unwrap_or_else(|| run.first().copied().unwrap_or(self.layers.len())),
+            (None, Some(_)) => match empty_anchor {
+                Some(AnchorPos::KeepFrom) => run.first().copied().unwrap_or(self.layers.len()),
+                Some(AnchorPos::BeforeLayer(tid)) => self.layer_index(tid).unwrap_or(self.layers.len()),
+                Some(AnchorPos::EndOfLevel(None)) => self.layers.len(),
+                Some(AnchorPos::EndOfLevel(Some(_))) | None => {
+                    self.end_of(&inside).unwrap_or_else(|| run.first().copied().unwrap_or(self.layers.len()))
+                }
+            },
             (None, None) => self.layers.len(),
         };
         at = at.min(self.layers.len());
@@ -4114,6 +4647,7 @@ impl Map {
         let tail = self.layers.split_off(at);
         self.layers.extend(moving);
         self.layers.extend(tail);
+        self.reconcile_group_anchors(&snap, Some((parent, group)));
         self.keep_tiles_if_unmoved(start == Some(at), places);
         self.settle_tiles();
         Ok(())
@@ -4128,18 +4662,28 @@ impl Map {
             return Ok(());
         }
         let members = self.group_layers(group);
-        if let Some(p) = parent
-            && let Some(before) = self.nearest_end(p, &members)
-        {
-            return self.place_group(group, parent, before);
+        if let Some(p) = parent {
+            if let Some(before) = self.nearest_end(p, &members) {
+                return self.place_group(group, parent, before);
+            }
+            if !members.is_empty() && self.group_layers(p).is_empty() && self.anchor_target_layer(p, &members).is_some() {
+                return self.place_group(group, parent, None);
+            }
         }
+        let snap = self.snapshot_group_outlines();
         self.settle_tiles();
         self.set_parent_of(group, parent);
+        if members.is_empty()
+            && let Some(g) = self.groups.iter_mut().find(|g| g.id == group)
+        {
+            g.before = None;
+        }
         let inside = self.chain_ids(parent);
         self.lift_out(&members, &inside);
         if let Some(p) = parent {
             self.gather_chain(p);
         }
+        self.reconcile_group_anchors(&snap, (!members.is_empty()).then_some((parent, group)));
         self.settle_tiles();
         Ok(())
     }
@@ -4148,6 +4692,13 @@ impl Map {
     pub fn ungroup(&mut self, group: u32) -> Result<(), String> {
         let g = self.group(group).ok_or("no such group")?;
         let (parent, children) = (g.parent.filter(|p| *p != group), g.children.clone());
+        let old_parent_outline = self.outline(parent);
+        let old_inner_outline = self.outline(Some(group));
+        let g_pos = old_parent_outline.iter().position(|item| *item == Outline::Group(group));
+        let after_g = g_pos.and_then(|pos| old_parent_outline.get(pos + 1)).map(|item| item.id());
+        let replacement = old_inner_outline.first().map(|item| item.id()).or(after_g);
+        let empty_subs: std::collections::HashSet<u32> =
+            self.groups.iter().filter(|x| x.parent == Some(group) && self.group_layers(x.id).is_empty()).map(|x| x.id).collect();
         // The tile layers over the group stay over its layers, where they were.
         self.settle_tiles();
         for x in &mut self.groups {
@@ -4156,9 +4707,33 @@ impl Map {
             }
             if x.parent == Some(group) {
                 x.parent = parent;
+                if empty_subs.contains(&x.id) && x.before.is_none() {
+                    x.before = after_g;
+                }
+            } else if x.before == Some(group) {
+                x.before = replacement;
             }
         }
         self.groups.retain(|x| x.id != group);
+        let mut rank: std::collections::HashMap<u32, (usize, usize)> = std::collections::HashMap::new();
+        for (pos, item) in old_parent_outline.iter().enumerate() {
+            if let Outline::Group(id) = *item
+                && id != group
+                && self.groups.iter().any(|x| x.id == id && x.parent == parent)
+                && self.group_layers(id).is_empty()
+            {
+                rank.insert(id, (pos, 0));
+            }
+        }
+        let base_pos = g_pos.unwrap_or(usize::MAX);
+        for (pos, item) in old_inner_outline.iter().enumerate() {
+            if let Outline::Group(id) = *item
+                && empty_subs.contains(&id)
+            {
+                rank.insert(id, (base_pos, pos + 1));
+            }
+        }
+        reorder_groups_by_rank(&mut self.groups, &rank);
         Ok(())
     }
 
@@ -4220,15 +4795,16 @@ impl Map {
 
     /// Makes a project file's groups whole (#836): a parent that is the group itself, missing,
     /// in a loop or past [`MAX_GROUP_DEPTH`] levels is dropped (the group goes to the top
-    /// level), and each group's layers are gathered together, the outermost groups first.
-    /// Returns the number of invalid parent links removed.
-    pub fn tidy_groups(&mut self) -> usize {
-        let mut removed = 0;
+    /// level), each group's layers are gathered together (the outermost groups first), `before` is
+    /// cleared on groups holding layers, and invalid or cyclic `before` anchors on empty groups
+    /// are dropped (#4065). Returns the counts of invalid parents and anchors removed.
+    pub fn tidy_groups(&mut self) -> GroupTidy {
+        let mut parents = 0;
         let ids: std::collections::HashSet<u32> = self.groups.iter().map(|g| g.id).collect();
         for g in &mut self.groups {
             if g.parent.is_some_and(|p| p == g.id || !ids.contains(&p)) {
                 g.parent = None;
-                removed += 1;
+                parents += 1;
             }
         }
         let mut parent: std::collections::HashMap<u32, Option<u32>> = self.groups.iter().map(|g| (g.id, g.parent)).collect();
@@ -4238,7 +4814,7 @@ impl Map {
             while let Some(p) = next {
                 if seen.contains(&p) || seen.len() >= MAX_GROUP_DEPTH {
                     g.parent = None;
-                    removed += 1;
+                    parents += 1;
                     parent.insert(g.id, None);
                     break;
                 }
@@ -4251,7 +4827,36 @@ impl Map {
         for (_, id) in order {
             self.gather_group(id);
         }
-        removed
+        let chains = self.layer_chains();
+        let mut non_empty: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        for chain in chains.values() {
+            non_empty.extend(chain.iter().copied());
+        }
+        let mut layers_at: std::collections::HashMap<Option<u32>, std::collections::HashSet<u32>> = std::collections::HashMap::new();
+        for l in &self.layers {
+            let level = chains.get(&l.id).and_then(|c| c.first().copied());
+            layers_at.entry(level).or_default().insert(l.id);
+        }
+        let mut groups_at: std::collections::HashMap<Option<u32>, std::collections::HashSet<u32>> = std::collections::HashMap::new();
+        for g in &self.groups {
+            groups_at.entry(g.parent).or_default().insert(g.id);
+        }
+        let mut anchors = 0;
+        for g in &mut self.groups {
+            if non_empty.contains(&g.id) {
+                g.before = None;
+            } else if let Some(target) = g.before {
+                let is_layer = layers_at.get(&g.parent).is_some_and(|s| s.contains(&target));
+                let is_group = target != g.id && groups_at.get(&g.parent).is_some_and(|s| s.contains(&target));
+                // Must name exactly one sibling at this level (neither missing nor ambiguous).
+                if is_layer == is_group {
+                    g.before = None;
+                    anchors += 1;
+                }
+            }
+        }
+        anchors += break_group_anchor_cycles(&mut self.groups);
+        GroupTidy { parents, anchors }
     }
 
     /// The map's layers as they stand (their ids in order, and the next id), cheap to take before
@@ -8458,5 +9063,205 @@ mod tests {
         let pieces = layer.extent_pieces(|_, bounds| Ok(Some(Request { extent: Some(bounds), ..Request::all() }))).unwrap();
         remote::forget_file(url);
         assert!(pieces.is_none(), "remote sources must not enter piecewise preparation");
+    }
+
+    #[test]
+    fn empty_group_outline_and_anchor_maintenance() {
+        let mut m = Map::new("Map");
+        let l3 = m.add_dataset(Dataset::new("L3", GeometryType::Point, vec![]));
+        let l2 = m.add_dataset(Dataset::new("L2", GeometryType::Point, vec![]));
+        let l1 = m.add_dataset(Dataset::new("L1", GeometryType::Point, vec![]));
+        // Layers are [l1, l2, l3] top to bottom.
+        let mut g1 = LayerGroup::new("G1");
+        g1.children = vec![l1];
+        let g1_id = m.add_group(g1);
+        let mut g2 = LayerGroup::new("G2");
+        g2.children = vec![l2];
+        g2.parent = Some(g1_id);
+        let g2_id = m.add_group(g2);
+        assert_eq!(m.outline(Some(g1_id)), vec![Outline::Layer(l1), Outline::Group(g2_id)]);
+
+        // Outdenting l2 out of g2 into g1 leaves g2 anchored before l2.
+        m.place_layer(l2, Some(g1_id), None).unwrap();
+        assert_eq!(m.group(g2_id).unwrap().before, Some(l2));
+        assert_eq!(m.outline(Some(g1_id)), vec![Outline::Layer(l1), Outline::Group(g2_id), Outline::Layer(l2)]);
+
+        // Deleting l2 drops g2's anchor (no sibling follows l2 in g1).
+        m.remove_layers(&[l2]);
+        assert_eq!(m.group(g2_id).unwrap().before, None);
+        assert_eq!(m.outline(Some(g1_id)), vec![Outline::Layer(l1), Outline::Group(g2_id)]);
+
+        // Placing empty g2 before l1 via place_group sets g2.before = Some(l1); before None clears it.
+        m.place_group(g2_id, Some(g1_id), Some(l1)).unwrap();
+        assert_eq!(m.group(g2_id).unwrap().before, Some(l1));
+        assert_eq!(m.outline(Some(g1_id)), vec![Outline::Group(g2_id), Outline::Layer(l1)]);
+        m.place_group(g2_id, Some(g1_id), None).unwrap();
+        assert_eq!(m.group(g2_id).unwrap().before, None);
+        assert_eq!(m.outline(Some(g1_id)), vec![Outline::Layer(l1), Outline::Group(g2_id)]);
+
+        // Adding a layer into an anchored empty group clears its anchor.
+        m.place_group(g2_id, Some(g1_id), Some(l1)).unwrap();
+        assert_eq!(m.group(g2_id).unwrap().before, Some(l1));
+        m.place_layer(l3, Some(g2_id), None).unwrap();
+        assert_eq!(m.group(g2_id).unwrap().before, None);
+        assert_eq!(m.outline(Some(g1_id)), vec![Outline::Group(g2_id), Outline::Layer(l1)]);
+    }
+
+    #[test]
+    fn tidy_groups_clears_invalid_and_non_empty_anchors() {
+        let mut m = Map::new("Map");
+        let l2 = m.add_dataset(Dataset::new("L2", GeometryType::Point, vec![]));
+        let l1 = m.add_dataset(Dataset::new("L1", GeometryType::Point, vec![]));
+        // Non-empty group with a bogus `before` (cleared silently; layers define its position).
+        let mut g_full = LayerGroup::new("Full");
+        g_full.children = vec![l1];
+        let g_full_id = m.add_group(g_full);
+        // Empty group with valid anchor `l2`.
+        let g_valid_id = m.add_group(LayerGroup::new("Valid"));
+        // Empty group with missing anchor id.
+        let g_missing_id = m.add_group(LayerGroup::new("Missing"));
+        // A tail leading into a 2-cycle (`Tail -> CycA -> CycB -> CycA`): breaking the cycle cuts
+        // only the closing edge (`CycB`), leaving `Tail -> CycA -> CycB` valid.
+        let g_tail = m.add_group(LayerGroup::new("Tail"));
+        let g_cyc_a = m.add_group(LayerGroup::new("CycA"));
+        let g_cyc_b = m.add_group(LayerGroup::new("CycB"));
+        for g in &mut m.groups {
+            if g.id == g_full_id || g.id == g_valid_id {
+                g.before = Some(l2);
+            } else if g.id == g_missing_id {
+                g.before = Some(999_999);
+            } else if g.id == g_tail {
+                g.before = Some(g_cyc_a);
+            } else if g.id == g_cyc_a {
+                g.before = Some(g_cyc_b);
+            } else if g.id == g_cyc_b {
+                g.before = Some(g_cyc_a);
+            }
+        }
+        // Before tidying, `outline` still terminates cleanly and falls back to the end for bad anchors.
+        let before_tidy = m.outline(None);
+        assert_eq!(before_tidy.len(), 7);
+        let tidy = m.tidy_groups();
+        assert_eq!(tidy.parents, 0);
+        assert_eq!(tidy.anchors, 2, "missing anchor + one broken cycle edge");
+        assert_eq!(m.group(g_full_id).unwrap().before, None);
+        assert_eq!(m.group(g_valid_id).unwrap().before, Some(l2));
+        assert_eq!(m.group(g_missing_id).unwrap().before, None);
+        assert_eq!(m.group(g_tail).unwrap().before, Some(g_cyc_a));
+        assert_eq!(m.group(g_cyc_a).unwrap().before, Some(g_cyc_b));
+        assert_eq!(m.group(g_cyc_b).unwrap().before, None);
+    }
+
+    #[test]
+    fn set_group_and_set_group_parent_honour_empty_group_anchor() {
+        // `[G, B, C]` where empty `G` is anchored before `B`: moving `C` into `G` via `set_group`
+        // keeps `G` ahead of `B` (`[G, B]`).
+        let mut m = Map::new("Map");
+        let c = m.add_dataset(Dataset::new("C", GeometryType::Point, vec![]));
+        let b = m.add_dataset(Dataset::new("B", GeometryType::Point, vec![]));
+        let g = m.add_group(LayerGroup::new("G"));
+        m.place_group(g, None, Some(b)).unwrap();
+        assert_eq!(m.outline(None), vec![Outline::Group(g), Outline::Layer(b), Outline::Layer(c)]);
+
+        m.set_group(c, Some(g));
+        assert_eq!(m.group(g).unwrap().before, None);
+        assert_eq!(m.outline(None), vec![Outline::Group(g), Outline::Layer(b)]);
+
+        // Same for `set_group_parent` moving a populated group `Sub` into an anchored empty `G2`.
+        let mut m2 = Map::new("Map");
+        let c2 = m2.add_dataset(Dataset::new("C", GeometryType::Point, vec![]));
+        let b2 = m2.add_dataset(Dataset::new("B", GeometryType::Point, vec![]));
+        let mut sub = LayerGroup::new("Sub");
+        sub.children = vec![c2];
+        let sub_id = m2.add_group(sub);
+        let g2 = m2.add_group(LayerGroup::new("G2"));
+        m2.place_group(g2, None, Some(b2)).unwrap();
+        assert_eq!(m2.outline(None), vec![Outline::Group(g2), Outline::Layer(b2), Outline::Group(sub_id)]);
+
+        m2.set_group_parent(sub_id, Some(g2)).unwrap();
+        assert_eq!(m2.group(g2).unwrap().before, None);
+        assert_eq!(m2.outline(None), vec![Outline::Group(g2), Outline::Layer(b2)]);
+    }
+
+    #[test]
+    fn remove_groups_and_ungroup_preserve_sibling_order() {
+        // Storage order `[A, D, B]` with `A.before = B`, `D.before = T`, `B.before = T`:
+        // outline is `[D, A, B, T]`. Removing or ungrouping `B` must yield `[D, A, T]`, not `[A, D, T]`.
+        for dissolve in [false, true] {
+            let mut m = Map::new("Map");
+            let t = m.add_dataset(Dataset::new("T", GeometryType::Point, vec![]));
+            let a = m.add_group(LayerGroup::new("A"));
+            let d = m.add_group(LayerGroup::new("D"));
+            let b = m.add_group(LayerGroup::new("B"));
+            for g in &mut m.groups {
+                if g.id == a {
+                    g.before = Some(b);
+                } else if g.id == d || g.id == b {
+                    g.before = Some(t);
+                }
+            }
+            assert_eq!(m.outline(None), vec![Outline::Group(d), Outline::Group(a), Outline::Group(b), Outline::Layer(t)]);
+            if dissolve {
+                m.ungroup(b).unwrap();
+            } else {
+                m.remove_groups(&[b]);
+            }
+            assert_eq!(m.outline(None), vec![Outline::Group(d), Outline::Group(a), Outline::Layer(t)], "dissolve={dissolve}");
+        }
+
+        // Dissolving a group holding an empty subgroup promotes the subgroup in place.
+        let mut m = Map::new("Map");
+        let t = m.add_dataset(Dataset::new("T", GeometryType::Point, vec![]));
+        let a = m.add_group(LayerGroup::new("A"));
+        let b = m.add_group(LayerGroup::new("B"));
+        let mut e = LayerGroup::new("E");
+        e.parent = Some(b);
+        let e_id = m.add_group(e);
+        for g in &mut m.groups {
+            if g.id == a {
+                g.before = Some(b);
+            } else if g.id == b {
+                g.before = Some(t);
+            }
+        }
+        assert_eq!(m.outline(None), vec![Outline::Group(a), Outline::Group(b), Outline::Layer(t)]);
+        m.ungroup(b).unwrap();
+        assert_eq!(m.outline(None), vec![Outline::Group(a), Outline::Group(e_id), Outline::Layer(t)]);
+    }
+
+    #[test]
+    fn trailing_empty_anchor_and_shared_anchor_preceding_siblings() {
+        // 1. `[C, B, G, H]` where `G` anchors to trailing unanchored empty `H`: moving `C` into
+        // `G` puts `G` at the end of the level (`[B, G, H]`), not back above `B`.
+        let mut m = Map::new("Map");
+        let b = m.add_dataset(Dataset::new("B", GeometryType::Point, vec![]));
+        let c = m.add_dataset(Dataset::new("C", GeometryType::Point, vec![]));
+        let g = m.add_group(LayerGroup::new("G"));
+        let h = m.add_group(LayerGroup::new("H"));
+        m.groups.iter_mut().find(|x| x.id == g).unwrap().before = Some(h);
+        assert_eq!(m.outline(None), vec![Outline::Layer(c), Outline::Layer(b), Outline::Group(g), Outline::Group(h)]);
+        m.set_group(c, Some(g));
+        assert_eq!(m.outline(None), vec![Outline::Layer(b), Outline::Group(g), Outline::Group(h)]);
+
+        // 2. `[A, G, B, T, C]` where `A`, `G`, `B` all anchor to `T`: moving `C` into `G` keeps
+        // `A` above `G` and `B` between `G` and `T` (`[A, G, B, T]`).
+        let mut m2 = Map::new("Map");
+        let c2 = m2.add_dataset(Dataset::new("C", GeometryType::Point, vec![]));
+        let t2 = m2.add_dataset(Dataset::new("T", GeometryType::Point, vec![]));
+        let a2 = m2.add_group(LayerGroup::new("A"));
+        let g2 = m2.add_group(LayerGroup::new("G"));
+        let b2 = m2.add_group(LayerGroup::new("B"));
+        for x in &mut m2.groups {
+            x.before = Some(t2);
+        }
+        assert_eq!(
+            m2.outline(None),
+            vec![Outline::Group(a2), Outline::Group(g2), Outline::Group(b2), Outline::Layer(t2), Outline::Layer(c2)]
+        );
+        m2.set_group(c2, Some(g2));
+        assert_eq!(m2.group(a2).unwrap().before, Some(g2));
+        assert_eq!(m2.group(g2).unwrap().before, None);
+        assert_eq!(m2.group(b2).unwrap().before, Some(t2));
+        assert_eq!(m2.outline(None), vec![Outline::Group(a2), Outline::Group(g2), Outline::Group(b2), Outline::Layer(t2)]);
     }
 }

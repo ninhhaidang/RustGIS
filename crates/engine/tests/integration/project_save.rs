@@ -571,3 +571,34 @@ fn project_output_refuses_to_manufacture_source_edits() -> Result<(), String> {
     std::fs::remove_file(path).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// Saving and reopening a project with an emptied subgroup keeps its anchored position in the
+/// outline and writes the `empty-group-order` capability (#4065).
+#[test]
+fn saved_project_preserves_empty_group_outline_order() -> Result<(), String> {
+    let mut s = Session::new(Project::default());
+    s.run("project.sample", &Value::Null)?;
+    s.run("group.add", &json!({"name": "G1", "layers": ["Cities"]}))?;
+    s.run("group.add", &json!({"name": "G2", "layers": ["Lakes"]}))?;
+    s.run("group.setParent", &json!({"group": "G2", "parent": "G1", "before": null}))?;
+    s.run("layer.outdent", &json!({"layer": "Lakes"}))?;
+    let path = std::env::temp_dir().join(format!("rustgis-4065-save-{}.rgis", std::process::id()));
+    let path_str = path.to_string_lossy().to_string();
+    s.run("project.saveAs", &json!({"path": path_str}))?;
+    let saved = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let saved_v: Value = serde_json::from_str(&saved).map_err(|e| e.to_string())?;
+    assert!(saved_v["requires"].as_array().is_some_and(|r| r.iter().any(|v| v == "empty-group-order")));
+    let mut reopened = Session::new(Project::default());
+    reopened.run("project.open", &json!({"path": path_str}))?;
+    let m = reopened.map();
+    let g1 = m.groups.iter().find(|g| g.name == "G1").ok_or("no G1")?.id;
+    let g2 = m.groups.iter().find(|g| g.name == "G2").ok_or("no G2")?.id;
+    let cities = m.layer_by_name("Cities").ok_or("no Cities")?.id;
+    let lakes = m.layer_by_name("Lakes").ok_or("no Lakes")?.id;
+    assert_eq!(
+        m.outline(Some(g1)),
+        vec![rustgis_map::Outline::Layer(cities), rustgis_map::Outline::Group(g2), rustgis_map::Outline::Layer(lakes)]
+    );
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}

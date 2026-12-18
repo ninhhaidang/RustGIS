@@ -1464,7 +1464,8 @@
           "layout-element-shadow",
           "layout-ellipse-shadow",
           "keyframe-turn",
-          "shaded-relief-z-scaling"
+          "shaded-relief-z-scaling",
+          "empty-group-order"
         ],
         "type": "string"
       },
@@ -1690,7 +1691,8 @@
     "layout-element-shadow",
     "layout-ellipse-shadow",
     "keyframe-turn",
-    "shaded-relief-z-scaling"
+    "shaded-relief-z-scaling",
+    "empty-group-order"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

@@ -185,6 +185,12 @@ A layer file holding a group (#2870) lists `groups` and `layers` in place of the
 requires `layer-group`, so a reader of one layer refuses it by that name rather than as damaged.
 Add Layer File, Add Data and a drop place it as Paste Layers places a copied group.
 
+Projects, map files and group layer files with an empty layer group anchored above a sibling in
+the outline (`before` on a `LayerGroup`, #4065) require `empty-group-order`, so an older reader
+refuses them instead of moving the empty group to the end of its level and saving the file again
+without the anchor. Groups that hold layers, and unanchored empty groups (`before` omitted),
+require nothing.
+
 Projects, model files and web tools that save a percent-slope function require `slope-percent`:
 an older reader must refuse them rather than run the saved function in degrees. Project
 requirements also cover executable task steps, replayable history and notebook command cells.

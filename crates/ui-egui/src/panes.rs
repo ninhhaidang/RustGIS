@@ -983,45 +983,51 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         listed_tiles += 1;
                     }
                 };
-                // A layer group lists at its topmost layer (its layers, its subgroups' too, are
-                // kept together), a group in another inside that one; while filtering, when its
-                // name, a group's above it or one of its layers' or subgroups' names matches
-                // (judged once per group, not once per layer).
-                let mut listed: HashMap<u32, bool> = HashMap::new();
-                for layer in &layers {
-                    let tiles_before = tile_rows.len();
-                    tiles_at(app, ui, Some(layer.id), &mut tile_rows);
-                    let above = tile_rows.get(tiles_before..).and_then(|r| r.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b)));
-                    let rows_before = rows.len();
-                    let top = app.session.map().groups_of(layer.id).last().map(|g| g.id);
-                    if let Some(group) = groups.iter().find(|g| g.children.iter().any(|c| c.layer == layer.id)) {
-                        if shows(&layer.name) && shown.insert(group.id) {
-                            service_group_row(app, ui, group, &layers, scale, t);
+                // Top-level outline (#836, #4065): layers, layer groups (at their topmost layer,
+                // or at their `before` anchor when empty), service groups at their first layer,
+                // and web tile layers over the layer or group they draw over.
+                let top_outline = app.session.map().outline(None);
+                for item in top_outline {
+                    match item {
+                        Outline::Layer(id) => {
+                            let Some(layer) = layers.iter().find(|l| l.id == id) else { continue };
+                            let tiles_before = tile_rows.len();
+                            tiles_at(app, ui, Some(layer.id), &mut tile_rows);
+                            let above = tile_rows.get(tiles_before..).and_then(|r| r.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b)));
+                            let rows_before = rows.len();
+                            if let Some(group) = groups.iter().find(|g| g.children.iter().any(|c| c.layer == layer.id)) {
+                                if shows(&layer.name) && shown.insert(group.id) {
+                                    service_group_row(app, ui, group, &layers, scale, t);
+                                }
+                            } else if shows(&layer.name) {
+                                let rect = layer_row(app, ui, layer, scale, reorder, t);
+                                rows.push(DropRow { id: layer.id, rect, group: None, header: false });
+                            }
+                            if let Some(above) = above.filter(|_| rows.len() > rows_before) {
+                                blocks.push((rows_before, above));
+                            }
                         }
-                    } else if let Some(group) = top.and_then(|g| layer_groups.iter().find(|x| x.id == g)) {
-                        let listed = *listed.entry(group.id).or_insert_with(|| group_listed(app.session.map(), group.id, &shows));
-                        if listed && shown.insert(group.id) {
-                            layer_group_row(app, ui, group, &layers, scale, reorder, &mut rows, 1, t);
+                        Outline::Group(gid) => {
+                            let Some(group) = layer_groups.iter().find(|x| x.id == gid) else { continue };
+                            let top_layer = app.session.map().group_layers(gid).first().copied();
+                            let tiles_before = tile_rows.len();
+                            if let Some(lid) = top_layer {
+                                tiles_at(app, ui, Some(lid), &mut tile_rows);
+                            }
+                            let above = tile_rows.get(tiles_before..).and_then(|r| r.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b)));
+                            let rows_before = rows.len();
+                            if group_listed(app.session.map(), group.id, &shows) && shown.insert(group.id) {
+                                layer_group_row(app, ui, group, &layers, scale, reorder, &mut rows, 1, t);
+                            }
+                            if let Some(above) = above.filter(|_| rows.len() > rows_before) {
+                                blocks.push((rows_before, above));
+                            }
                         }
-                    } else if shows(&layer.name) {
-                        let rect = layer_row(app, ui, layer, scale, reorder, t);
-                        rows.push(DropRow { id: layer.id, rect, group: None, header: false });
-                    }
-                    if let Some(above) = above.filter(|_| rows.len() > rows_before) {
-                        blocks.push((rows_before, above));
                     }
                 }
                 for group in &groups {
                     if (!filtering || (group.children.is_empty() && shows(&group.name))) && shown.insert(group.id) {
                         service_group_row(app, ui, group, &layers, scale, t);
-                    }
-                }
-                // Top-level groups with no layers yet, at the bottom (one in another lists at
-                // the end of that one).
-                for group in &layer_groups {
-                    let top = app.session.map().group_chain(group.id).last().map(|g| g.id) == Some(group.id);
-                    if top && group_listed(app.session.map(), group.id, &shows) && shown.insert(group.id) {
-                        layer_group_row(app, ui, group, &layers, scale, reorder, &mut rows, 1, t);
                     }
                 }
                 // Those under all the map's layers, over the basemap.

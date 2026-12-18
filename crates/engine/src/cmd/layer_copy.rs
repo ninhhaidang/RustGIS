@@ -273,8 +273,10 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
     let mut groups = groups;
     groups.sort_by_key(|g| depths.get(&g.id).copied().unwrap_or(0));
     let mut new_groups: HashMap<u32, u32> = HashMap::new();
+    let mut old_befores: Vec<(u32, Option<u32>)> = Vec::new();
     for mut g in groups {
         let old = g.id;
+        let old_before = g.before.take();
         g.children = g.children.iter().filter_map(|c| new_ids.get(c).copied()).collect();
         let (name, cut) = unique_group_name(m, &g.name);
         g.name = name;
@@ -286,6 +288,7 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
         let gid = m.add_group(g);
         new_groups.insert(old, gid);
         group_ids.push(gid);
+        old_befores.push((gid, old_before));
     }
     // Adding a group gathers its layers before its subgroups exist, which can reorder them: the
     // copied order is put back, then each group (outermost first) gathered again, as a clipboard or
@@ -294,6 +297,31 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
     for g in &group_ids {
         m.gather_group(*g);
     }
+    // Remap empty groups' `before` anchors once every pasted layer and group has its new id; drop
+    // any anchor that wasn't copied, isn't uniquely a sibling at the same level, or forms a cycle (#4065).
+    let mut remapped_anchors: Vec<(u32, u32)> = Vec::new();
+    for (gid, old_before) in old_befores {
+        let Some(old_target) = old_before else { continue };
+        if !m.group_layers(gid).is_empty() {
+            continue;
+        }
+        let parent = m.group(gid).and_then(|g| g.parent);
+        let layer_target = new_ids.get(&old_target).copied().filter(|&id| m.group_of(id).map(|g| g.id) == parent);
+        let group_target =
+            new_groups.get(&old_target).copied().filter(|&id| id != gid && m.group(id).is_some_and(|tg| tg.parent == parent));
+        match (layer_target, group_target) {
+            (Some(target), None) | (None, Some(target)) => remapped_anchors.push((gid, target)),
+            _ => {}
+        }
+    }
+    for (gid, target) in remapped_anchors {
+        if let Some(g) = m.groups.iter_mut().find(|g| g.id == gid) {
+            g.before = Some(target);
+        }
+    }
+    // Group files already reported cycles via `tidy_group_file_anchors`, and live maps stay
+    // acyclic, so this break is defensive.
+    let _ = rustgis_map::break_group_anchor_cycles(&mut m.groups);
     let map = m.name.clone();
     if mi == s.project.active_map
         && let Some(first) = pasted.first()
@@ -342,6 +370,19 @@ pub(crate) fn copy_selection(input: &impl super::InputSource, p: &Value) -> Resu
     let m = s.map();
     ids.sort_by_key(|id| m.layer_index(*id));
     ids.dedup();
+    // Preserve source outline order among equal-depth groups so pasted siblings sharing a `before`
+    // anchor keep their source order regardless of selection order (#4065).
+    let mut outline_pos: HashMap<(Option<u32>, u32), usize> = HashMap::new();
+    for g in &groups {
+        if !outline_pos.contains_key(&(g.parent, g.id)) {
+            for (pos, item) in m.outline(g.parent).into_iter().enumerate() {
+                if let rustgis_map::Outline::Group(id) = item {
+                    outline_pos.insert((g.parent, id), pos);
+                }
+            }
+        }
+    }
+    groups.sort_by_key(|g| (m.group_depth(g.id), outline_pos.get(&(g.parent, g.id)).copied().unwrap_or(usize::MAX)));
     Ok((ids, groups))
 }
 
@@ -350,7 +391,7 @@ fn copy_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inpu
     let s = input;
     let (ids, groups) = copy_selection(input, p)?;
     let mut inputs = super::Inputs::layers(ids.iter().filter_map(|id| s.map().layer(*id)).map(|l| (s.map(), l)));
-    inputs.state = json!(groups.iter().map(|g| (g.id, g.parent, &g.children)).collect::<Vec<_>>());
+    inputs.state = json!(groups.iter().map(|g| (g.id, g.parent, &g.children, g.before)).collect::<Vec<_>>());
     Ok(inputs)
 }
 /// Binds detached clipboard incarnations, destination and existing mask dependencies without rebinding ids.
@@ -365,7 +406,7 @@ fn paste_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inp
     });
     let mut inputs = super::Inputs::layers(masks.map(|l| (map, l)));
     inputs.maps.push(map.instance_id());
-    inputs.state = json!({"group":group,"clipboard":clip.layers.iter().map(|l|(l.instance_id(),&l.name,&l.mask,&l.raster_mask,crate::policy::input_source(l))).collect::<Vec<_>>(),"groups":clip.groups.iter().map(|g|(g.id,g.parent,&g.children)).collect::<Vec<_>>()});
+    inputs.state = json!({"group":group,"clipboard":clip.layers.iter().map(|l|(l.instance_id(),&l.name,&l.mask,&l.raster_mask,crate::policy::input_source(l))).collect::<Vec<_>>(),"groups":clip.groups.iter().map(|g|(g.id,g.parent,&g.children,g.before)).collect::<Vec<_>>()});
     Ok(inputs)
 }
 

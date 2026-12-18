@@ -425,9 +425,9 @@ fn same_dataset(a: &Dataset, b: &Dataset) -> bool {
 }
 
 /// Whether two layer groups apply alike to their layers: whether the Layers pane shows a group
-/// open doesn't change the map.
+/// open or where an empty group sits in the outline doesn't change the map.
 fn same_group(a: &crate::LayerGroup, b: &crate::LayerGroup) -> bool {
-    let crate::LayerGroup { id, name, visible, expanded: _, transparency, min_scale, max_scale, children, parent } = a;
+    let crate::LayerGroup { id, name, visible, expanded: _, transparency, min_scale, max_scale, children, parent, before: _ } = a;
     *id == b.id
         && *name == b.name
         && *visible == b.visible
@@ -750,12 +750,17 @@ mod tests {
             max_scale: None,
             children: Vec::new(),
             parent: None,
+            before: None,
         });
         let grouped = MapLook::of(&map);
         if let Some(g) = map.groups.first_mut() {
             g.expanded = false;
         }
         assert!(grouped.same(&MapLook::of(&map)), "a group shown closed in the Layers pane draws the same");
+        if let Some(g) = map.groups.first_mut() {
+            g.before = Some(99);
+        }
+        assert!(grouped.same(&MapLook::of(&map)), "an empty group's outline anchor draws the same");
         if let Some(g) = map.groups.first_mut() {
             g.visible = false;
         }

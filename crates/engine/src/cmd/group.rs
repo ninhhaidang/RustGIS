@@ -293,7 +293,7 @@ fn remove(s: &mut Session, p: &Value) -> CmdResult {
     let mut gone = s.map().subgroups(id);
     gone.push(id);
     crate::cmd::layer::drop_layers(s, &layers);
-    s.map_mut().groups.retain(|g| !gone.contains(&g.id));
+    s.map_mut().remove_groups(&gone);
     if s.active_layer.is_some_and(|a| layers.contains(&a)) {
         s.active_layer = s.map().layers.first().map(|l| l.id);
     }
