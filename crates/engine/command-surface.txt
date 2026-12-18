@@ -239,7 +239,7 @@ layer.copyPath layer?
 layer.copySymbology layer?
 layer.credit layer? credit
 layer.defineProjection layer? crs
-layer.definitionQuery layer? where
+layer.definitionQuery layer? table? where
 layer.diagram layer? kind fields size? startAngle? labels? background? outline?
 layer.diagramInfo layer?
 layer.displayFilters layer? filters

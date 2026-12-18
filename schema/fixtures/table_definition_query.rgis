@@ -1,0 +1,23 @@
+{
+  "format": 2,
+  "requires": ["table-definition-query"],
+  "name": "Standalone table definition query",
+  "maps": [],
+  "active_map": 0,
+  "tables": [
+    {
+      "id": 1,
+      "name": "Stations",
+      "geometry_type": "None",
+      "fields": [
+        {"name": "name", "ty": "Text"},
+        {"name": "MEAN_v", "ty": "Double"}
+      ],
+      "features": [
+        {"id": 1, "geometry": null, "attrs": [{"Text": "A"}, {"Float": 3.0}]},
+        {"id": 2, "geometry": null, "attrs": [{"Text": "B"}, {"Float": 8.0}]}
+      ],
+      "definition_query": "MEAN_v > 5"
+    }
+  ]
+}

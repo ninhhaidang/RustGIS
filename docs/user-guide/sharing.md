@@ -91,7 +91,7 @@ To export a standalone table, such as a Summary Statistics result, right-click i
 choose **Export Table…**, or run **Export Table** from Command Search and pick the table. The dialog offers
 the formats above that can hold it: for a table without geometry, CSV, GeoJSON, GeoPackage and GeoParquet
 (no GeoPackage in the web app, which downloads the file). Scripts and the command line use
-`share.exportTable`.
+`share.exportTable`, which applies the table's definition query and reports how many rows it leaves out.
 
 The browser can't write to a folder, so in the web app a command given a `path` (from the Script
 pane, the Assistant or a plugin) downloads the file under the name the path ends in, once the

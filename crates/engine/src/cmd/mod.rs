@@ -599,8 +599,8 @@ pub(crate) fn need_feature_layer(s: &Session) -> Option<&'static str> {
     }
 }
 
-/// A feature (vector) layer is active, or the command is given a standalone table as its `layer` (it
-/// refuses it, saying why: [`table_given_as_layer`]).
+/// A feature (vector) layer is active, or the command names a standalone table (by `"table"` or
+/// as `"layer"`: [`table_given_as_layer`]).
 pub(crate) fn need_feature_layer_or_table(s: &Session) -> Option<&'static str> {
     if s.condition_table.is_some() { None } else { need_feature_layer(s) }
 }

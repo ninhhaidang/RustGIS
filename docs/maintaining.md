@@ -420,6 +420,14 @@ dBASE text require `dbf-encoding`. Older readers refuse the project before they 
 setting or read a linked Shapefile with a different decoder. An override on a command whose
 source names a format that ignores it adds no requirement.
 
+Projects with a non-empty definition query on a standalone table (`definition_query` on a table in
+`tables`, #4075) require `table-definition-query`, so an older reader refuses them instead of
+opening the table without the query and saving it again without. Saved `layer.definitionQuery`
+commands with a non-null `"table"` (including inside tasks, notebooks, models and `script.run`)
+require it too, so an older reader refuses them instead of ignoring `"table"` and querying the
+active layer. A project whose tables and saved commands use neither omits the field and requires
+nothing for it.
+
 Projects with a layout table whose columns are chosen (`fields` on a table element), whose text
 isn't 8 points (`text_size`) or whose header is off (`header`) require `layout-table-look`, so an
 older reader refuses them instead of drawing the whole table and saving it again without (#3409).

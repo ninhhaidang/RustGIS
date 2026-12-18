@@ -245,7 +245,11 @@ pub const CAPABILITIES: &[&str] = &[
     KEYFRAME_TURN,
     "shaded-relief-z-scaling",
     EMPTY_GROUP_ORDER,
+    TABLE_DEFINITION_QUERY,
 ];
+/// A standalone table with a definition query (`Table::definition_query`, #4075): an older reader
+/// would open the table without it and save the project again without the query.
+pub(crate) const TABLE_DEFINITION_QUERY: &str = "table-definition-query";
 /// An animation keyframe keeping the view's bearing or pitch (`Keyframe::bearing`,
 /// `Keyframe::pitch`, #4497), north-up and untilted too: an older reader would play and export it
 /// at the camera's own bearing and pitch, and save the project without them, so that it would
@@ -758,6 +762,11 @@ pub struct Table {
     pub id: u32,
     #[serde(flatten)]
     pub dataset: Dataset,
+    /// SQL where clause filtering the table's rows for tools and exports, as a layer's does.
+    /// Omitted when `None`, so projects without table definition queries save byte for byte as
+    /// before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_query: Option<String>,
     /// Runtime identity of these contents; snapshots retain it, wholesale replacements renew it.
     #[serde(skip)]
     instance_id: u64,
@@ -778,12 +787,47 @@ fn next_table_instance() -> u64 {
 impl Table {
     /// Wraps a dataset under its project-local id with a fresh, unsaved runtime identity.
     pub fn new(id: u32, dataset: Dataset) -> Self {
-        Self { id, dataset, instance_id: next_table_instance(), selection: Vec::new() }
+        Self { id, dataset, definition_query: None, instance_id: next_table_instance(), selection: Vec::new() }
     }
 
     /// Identifies these live contents across ordinary edits and undo snapshots, but not replacement.
     pub fn instance_id(&self) -> u64 {
         self.instance_id
+    }
+
+    /// Resolves which rows of `dataset` a consumer reads under `policy`, mirroring
+    /// [`rustgis_map::Layer::resolve_rows`]: `Policy::All` reads every row, `Policy::Query`
+    /// applies `definition_query` alone, and `Policy::SelectionAndQuery` intersects `selection`
+    /// (when non-empty) with `definition_query`. An unreadable query leaves rows unfiltered and
+    /// retains its parser error in `query_error` so callers can report it as a loss.
+    pub fn resolve_rows(&self, dataset: &Dataset, policy: rustgis_map::rows::Policy) -> rustgis_map::rows::Resolved {
+        use rustgis_map::rows::{Policy, Resolved, Rows};
+        if policy == Policy::All {
+            return Resolved { rows: Rows::All, query_error: None };
+        }
+        let current = (policy == Policy::SelectionAndQuery && !self.selection.is_empty()).then(|| self.selection.clone());
+        let query = match rustgis_data::rows::Query::compile(self.definition_query.as_deref(), dataset) {
+            Ok(query) if query.is_filtered() => query,
+            other => return Resolved { rows: current.map_or(Rows::All, Rows::Subset), query_error: other.err() },
+        };
+        let env = rustgis_data::query::Env::default();
+        let kept = |row: &usize| *row >= dataset.features.len() || query.matches(dataset, *row, &env);
+        let rows = match current {
+            Some(rows) => Rows::Subset(rows.into_iter().filter(kept).collect()),
+            None => {
+                // Allocate indices only once the query excludes a row, keeping the all-matching
+                // path implicit as `Layer::resolve_rows` does.
+                let first_hidden = (0..dataset.features.len()).find(|row| !kept(row));
+                if let Some(first_hidden) = first_hidden {
+                    let mut rows: Vec<usize> = (0..first_hidden).collect();
+                    rows.extend((first_hidden + 1..dataset.features.len()).filter(kept));
+                    Rows::Subset(rows)
+                } else {
+                    Rows::All
+                }
+            }
+        };
+        Resolved { rows, query_error: None }
     }
 }
 
@@ -817,6 +861,9 @@ struct TableFile {
     /// The vertical system of its heights (`Dataset::crs_block`).
     #[serde(default)]
     crs_block: Option<rustgis_data::crs_block::CrsBlock>,
+    /// SQL where clause filtering the table's rows for tools and exports (`Table::definition_query`).
+    #[serde(default)]
+    definition_query: Option<String>,
 }
 
 impl From<TableFile> for Table {
@@ -835,9 +882,11 @@ impl From<TableFile> for Table {
             zm_dropped,
             held_in,
             crs_block,
+            definition_query,
         } = t;
         Table {
             id,
+            definition_query: definition_query.filter(|q| !q.trim().is_empty()),
             instance_id: next_table_instance(),
             selection: Vec::new(),
             dataset: Dataset {
@@ -3783,7 +3832,7 @@ impl Durable for Project {
 impl Durable for Table {
     /// Offers classified whole fields once, before any live mutation.
     fn prepare(&self, p: &mut Prepare<'_>) {
-        let Self { id: _, dataset, instance_id: _, selection: _ } = self;
+        let Self { id: _, dataset, definition_query: _, instance_id: _, selection: _ } = self;
         let Dataset {
             name: _,
             geometry_type: _,

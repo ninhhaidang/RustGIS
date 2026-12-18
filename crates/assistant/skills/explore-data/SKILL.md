@@ -19,7 +19,7 @@ description: Find out what's in a layer and answer questions from its data — f
   `fields` for the rows, `pivot` for the field whose values become columns, `value`, and a `statistic` such as `MEAN`
   or `COUNT` when several records share a row and column. Read its table with `read_features`.
 - **Showing the answer on the map:** `select.byAttributes` with the same `where`, then `select.zoomTo`. A lasting
-  filter is `layer.definitionQuery`; tell the user, because it hides the other features until it's cleared.
+  filter is `layer.definitionQuery` (works on standalone tables too, with `table` or `layer`); tell the user, because it hides the other features or rows until it's cleared.
 - **Spatial questions** ("within 50 km of", "inside"): use the `selectByLocation` tool, or `buffer` and then
   `clip`.
 

@@ -846,12 +846,18 @@ pub fn commands() -> Vec<C> {
         .when(need_feature_layer)
         .params(r##"{"layer"?, "class"?: name (none: the Default class, by whatever name it has), "size"?: number, "color"?: "#RRGGBB"|"#RRGGBBAA", "halo"?: bool, "haloColor"?: "#RRGGBB"|"#RRGGBBAA"|"" (""/null: white or dark, whichever stands out from the text), "haloWidth"?: points 0-10|null (null: the thin halo), "spacing"?: points between letters (-5 to 50), "stretch"?: share of a line's room, 0.1 to 1: a label placed curved with "fit": "auto" spreads its letters over it when the line has room to spare (null: 0.6); any other curved label (along a line, a polygon's centre line or a guide line) is letter-spaced to cover it, within spacing's range (null: its spacing), "bold"?: bool, "italic"?: bool, "font"?: installed family name (labels.fonts lists them; "" is the label font), "background"?: false|null (none) | true (white, a thin dark outline) | {"fill"?: "#RRGGBB"|"#RRGGBBAA"|"" ("": none), "stroke"?: colour|"" (the outline; "": none), "strokeWidth"?: points 0-10, "padding"?: [across, up and down] points 0-50, "radius"?: corner radius in points 0-50} (a rectangle behind the text; what isn't given is kept, or the default's), "wrapChar"?: text (a line break wherever it occurs, left out; a space puts each word on its own line; "" for none), "wrapLength"?: characters (a longest line, broken between words; 0 for none; at most 500), "lineAlign"?: "left"|"center"|"right" (how a label's lines line up)}"##),
         C::new("layer.definitionQuery", "Definition Query", "Data › Definition Query", |s, p| {
-            // A standalone table has nowhere in the project file to keep a query yet: said
-            // instead of "no such layer", with what does the same for its rows.
-            if super::table_given_as_layer(s, p).is_some() {
-                return Err("a standalone table can't take a definition query: the project file has nowhere to keep one for it. Select its rows with select.byAttributes (\"table\": name or id) instead: Summary Statistics, XY Table To Point and the other tools that take the table read only the selected rows".into());
-            }
             let q = ps(p, "where").map(str::trim).unwrap_or("").to_string();
+            let query = (!q.is_empty()).then_some(q.clone());
+            if let Some(table_idx) = table_for_definition_query(s, p)? {
+                if !q.is_empty()
+                    && let Some(t) = s.project.tables.get(table_idx)
+                {
+                    rustgis_data::query::parse_with_diagnostics(&q, &t.dataset)?;
+                }
+                let t = s.project.tables.get_mut(table_idx).ok_or("no such table")?;
+                t.definition_query = query;
+                return Ok(Value::Null);
+            }
             let id = s.layer_id(p)?;
             if !q.is_empty()
                 && let Some(l) = s.map().layer(id)
@@ -892,11 +898,11 @@ pub fn commands() -> Vec<C> {
                 };
                 s.notify(notice, false);
             }
-            with(s, p, |l| l.definition_query = if q.is_empty() { None } else { Some(q.clone()) })
+            with(s, p, |l| l.definition_query = query.clone())
         }).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
         .when(need_feature_layer_or_table)
-        .params(r#"{"layer"?, "where": sql (empty to clear)}"#),
+        .params(r#"{"layer"?: name|id (a layer, else a standalone table of that name), "table"?: name|id (a standalone table, instead of a layer), "where": sql (empty to clear)}"#),
         C::new("table.open", "Attribute Table", "Data › Table", |s, p| {
             s.table_layer = Some(s.layer_id(p)?);
             Ok(Value::Null)
@@ -943,6 +949,19 @@ impl Session {
             None => Ok(None),
         }
     }
+}
+
+/// The standalone table `layer.definitionQuery` acts on, as its position among `s.project.tables`:
+/// `"table"` (name or id), or a `"layer"` string that names no layer of the map but names a table
+/// (layers take precedence). Refuses when both `"layer"` and `"table"` are given.
+fn table_for_definition_query(s: &Session, p: &Value) -> Result<Option<usize>, String> {
+    if p.get("table").is_some_and(|t| !t.is_null()) {
+        if p.get("layer").is_some_and(|l| !l.is_null()) {
+            return Err("give a layer or a standalone table (\"table\"), not both".into());
+        }
+        return s.table_index(p).map(Some);
+    }
+    Ok(super::table_given_as_layer(s, p))
 }
 
 /// Polygon styling also applies to the polygon features of a mixed layer.

@@ -69,6 +69,11 @@ impl Project {
         if !required.contains(&super::DBF_ENCODING) && self.tables.iter().any(|t| t.dataset.dbf_encoding.is_some()) {
             required.push(super::DBF_ENCODING);
         }
+        if !required.contains(&super::TABLE_DEFINITION_QUERY)
+            && self.tables.iter().any(|t| t.definition_query.as_deref().is_some_and(|q| !q.trim().is_empty()))
+        {
+            required.push(super::TABLE_DEFINITION_QUERY);
+        }
         if self.coordinate_system.is_some() {
             required.push(super::PROJECT_CRS);
         }
@@ -637,7 +642,18 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("raster-classify-manual", command_classes_raster_by_hand),
     ("layout-element-shadow", command_shadows_element),
     ("layout-ellipse-shadow", command_shadows_ellipse),
+    (super::TABLE_DEFINITION_QUERY, command_sets_table_definition_query),
 ];
+
+/// A saved `layer.definitionQuery` targeting a standalone table via `"table"` (#4075): an older
+/// reader ignores `"table"` and applies the query to the active layer instead.
+fn command_sets_table_definition_query(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.definitionQuery" => params.get("table").is_some_and(|t| !t.is_null()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_table_definition_query)),
+        _ => false,
+    }
+}
 
 /// An older reader ignores an ASCII import's explicit system. An extensionless/unknown URL can
 /// serve an ASCII grid, so a saved URL import with a CRS needs support unless its format is known.
@@ -3680,7 +3696,7 @@ fn project_any_saved_crs(project: &Project, pred: impl Fn(rustgis_data::raster::
             crs.is_some_and(pred)
         })
         || tables.iter().any(|t| {
-            let super::Table { id: _, dataset, instance_id: _, selection: _ } = t;
+            let super::Table { id: _, dataset, definition_query: _, instance_id: _, selection: _ } = t;
             dataset.any_saved_crs(pred)
         })
         || maps.iter().any(|m| m.any_saved_crs(pred))
@@ -5530,6 +5546,12 @@ mod tests {
                 "raster.reliefPreset",
                 json!({"preset": "Mine", "settings": {"zScaling": "adjusted"}}),
             ),
+            // Definition query on a standalone table (#4075): targeting "table" requires the
+            // capability; a layer query or null "table" does not.
+            (&["table-definition-query"], "layer.definitionQuery", json!({"table": 1, "where": "v > 5"})),
+            (&["table-definition-query"], "layer.definitionQuery", json!({"table": "Stats", "where": ""})),
+            (&[], "layer.definitionQuery", json!({"layer": "Cities", "where": "pop > 1"})),
+            (&[], "layer.definitionQuery", json!({"table": null, "where": "pop > 1"})),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (capability, id, params) in samples {

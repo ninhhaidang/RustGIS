@@ -70,7 +70,7 @@ pub fn commands() -> Vec<C> {
         C::new("share.exportTable", "Export Table", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportTable")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .export("Export Table", table_work)
         .params(
-            r#"{"table": name|id (a standalone table), "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the table's name)", "sort"?: [{"field": name, "descending"?: false}], "limit"?: "nonnegative integer: keep the first N rows after sorting"}"#,
+            r#"{"table": name|id (a standalone table), "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the table's name)", "sort"?: [{"field": name, "descending"?: false}], "limit"?: "nonnegative integer: keep the first N rows after sorting"} Applies the table's definition query and reports how many rows it leaves out."#,
         )
         .view(),
     ]
@@ -1181,37 +1181,60 @@ pub(crate) fn write_layer(
     })
 }
 
+/// The export's query notice: a coded loss (`AssumedNoQuery`) when the definition query could not
+/// be read and was skipped, or plain text when it intentionally left out rows.
+pub(crate) struct QueryExportNote {
+    text: crate::notice_text::NoticeText,
+    loss: Option<rustgis_data::loss::LossCode>,
+}
+
+impl QueryExportNote {
+    pub(crate) fn english(&self) -> String {
+        self.text.english()
+    }
+}
+
 /// Reports a definition query's exclusions or parse error after a download is offered.
 pub fn notify_export_query(s: &mut Session, path: &str, layer: &str, report: &rustgis_data::export::QueryReport) {
     notify_written_query(s, query_export_note(path, layer, report));
 }
 
+/// Emits an export's query notice with its loss code (when the query failed to read).
+pub(crate) fn notify_query_note(s: &mut Session, note: Option<QueryExportNote>) {
+    if let Some(note) = note {
+        match note.loss {
+            Some(code) => s.notify_loss(code, note.text),
+            None => s.notify_text(note.text, false),
+        }
+    }
+}
+
 /// Retains a completed export's query notice even if a later command rolls back the session.
-pub(crate) fn notify_written_query(s: &mut Session, note: Option<crate::notice_text::NoticeText>) {
+pub(crate) fn notify_written_query(s: &mut Session, note: Option<QueryExportNote>) {
     if let Some(note) = note {
         let mark = s.notice_mark();
-        s.notify_text(note, false);
+        notify_query_note(s, Some(note));
         s.retain_written_notices(mark);
     }
 }
 
 /// The export's query notice, also included if delivery of a completed write is refused.
-pub(crate) fn query_export_note(
-    path: &str,
-    layer: &str,
-    report: &rustgis_data::export::QueryReport,
-) -> Option<crate::notice_text::NoticeText> {
+pub(crate) fn query_export_note(path: &str, layer: &str, report: &rustgis_data::export::QueryReport) -> Option<QueryExportNote> {
     if let Some(error) = &report.parse_error {
-        return Some(NoticeText::format(
-            "{path}: the definition query on {layer} could not be read ({error}) and was skipped during export",
-            [("path", path.to_string().into()), ("layer", layer.to_string().into()), ("error", error.clone().into())],
-        ));
+        return Some(QueryExportNote {
+            text: NoticeText::format(
+                "{path}: the definition query on {layer} could not be read ({error}) and was skipped during export",
+                [("path", path.to_string().into()), ("layer", layer.to_string().into()), ("error", error.clone().into())],
+            ),
+            loss: Some(rustgis_data::loss::LossCode::AssumedNoQuery),
+        });
     }
-    (report.filtered > 0).then(|| {
-        NoticeText::format(
+    (report.filtered > 0).then(|| QueryExportNote {
+        text: NoticeText::format(
             "{path}: the definition query on {layer} left out {count} of the source features",
             [("path", path.to_string().into()), ("layer", layer.to_string().into()), ("count", report.filtered.to_string().into())],
-        )
+        ),
+        loss: None,
     })
 }
 

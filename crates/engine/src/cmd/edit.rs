@@ -1432,13 +1432,10 @@ fn convert_field(s: &mut Session, p: &Json) -> CmdResult {
     let pivot = p.get("pivotYear").map(|v| v.as_i64().ok_or("pivotYear must be an integer")).transpose()?;
     let reader = rustgis_data::date_format::DateFormat::new(format, pivot)?;
     let (name, Dates { converted, nulled, rounded, examples }) = match t {
-        Target::Table(_) => {
+        Target::Table(i) => {
+            let table = s.project.tables.get(i).ok_or("no such table")?;
+            let name = check_table_dates(table, fi, ty)?;
             let ds = data_mut(s, t)?;
-            let field = ds.fields.get(fi).ok_or("no such field")?;
-            let name = field.name.clone();
-            if field.ty != FieldType::Text {
-                return Err(format!("'{name}' is a {} field: only a text field converts to dates", field.ty.label()));
-            }
             (name, to_dates(ds, fi, ty, &reader)?)
         }
         Target::Layer(id) => convert_layer_field(s, id, fi, ty, &reader)?,
@@ -1551,6 +1548,36 @@ fn check_layer_dates(s: &Session, id: u32, fi: usize, ty: FieldType) -> Result<S
     Ok(name)
 }
 
+/// Checks whether converting field `fi` of a standalone table to `ty` is allowed and keeps its
+/// definition query readable, matching [`check_layer_dates`].
+fn check_table_dates(table: &crate::project::Table, fi: usize, ty: FieldType) -> Result<String, String> {
+    let field = table.dataset.fields.get(fi).ok_or("no such field")?;
+    let name = field.name.clone();
+    if field.ty != FieldType::Text {
+        return Err(format!("'{name}' is a {} field: only a text field converts to dates", field.ty.label()));
+    }
+    let mut schema = rustgis_data::Dataset::new(table.dataset.name.clone(), table.dataset.geometry_type, table.dataset.fields.clone());
+    if let Some(f) = schema.fields.get_mut(fi) {
+        f.ty = ty;
+    }
+    let reads =
+        |q: &str| rustgis_data::query::parse_fields(q, &table.dataset).is_err() || rustgis_data::query::parse_fields(q, &schema).is_ok();
+    if let Some(q) = table.definition_query.as_deref().filter(|q| !reads(q)) {
+        return Err(format!("the definition query ({q}) wouldn't read '{name}' as dates: change or clear it first"));
+    }
+    Ok(name)
+}
+
+/// Refuses deleting field `fi` of a standalone table while its definition query reads it.
+fn check_table_delete_field(table: &crate::project::Table, fi: usize) -> Result<(), String> {
+    let name = table.dataset.fields.get(fi).map(|f| f.name.as_str()).unwrap_or_default();
+    let needs = |q: &str| rustgis_data::query::parse_fields(q, &table.dataset).is_ok_and(|e| rustgis_data::query::reads_field(&e, fi));
+    if let Some(q) = table.definition_query.as_deref().filter(|q| needs(q)) {
+        return Err(format!("the definition query ({q}) uses '{name}': change or clear it first"));
+    }
+    Ok(())
+}
+
 /// What turning a text field into dates did ([`to_dates`]).
 struct Dates {
     /// Values that became dates.
@@ -1644,8 +1671,8 @@ fn field_alias(s: &mut Session, p: &Json) -> CmdResult {
 /// by feature, labels and their expressions by feature, the data design, diagrams, the
 /// extrusion's height and base, the marker rotation, a heat map's weight), or refuses while the
 /// definition query, a display filter or the time slider reads it.
-/// A standalone table's field just goes: nothing refers to it. Its rows are changed on the
-/// desktop worker ([`table_ahead`]), with progress and Cancel.
+/// A standalone table's field is removed unless the table's definition query reads it. Its rows
+/// are changed on the desktop worker ([`table_ahead`]), with progress and Cancel.
 fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     if let Some(result) = land_table_edit(s, p, "edit.deleteField") {
         return result;
@@ -1653,6 +1680,10 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     let t = write_target(s, p)?;
     let fi = field_of(s, t, ps(p, "field").ok_or("field is required")?)?;
     let Target::Layer(id) = t else {
+        if let Target::Table(i) = t {
+            let table = s.project.tables.get(i).ok_or("no such table")?;
+            check_table_delete_field(table, fi)?;
+        }
         let ds = data_mut(s, t)?;
         if fi < ds.fields.len() {
             ds.fields.remove(fi);
@@ -2374,6 +2405,15 @@ fn land_table_edit(s: &mut Session, p: &Json, command: &str) -> Option<CmdResult
             return Err("the table changed while it was edited: run the edit again".into());
         }
         let (output, answer, notices) = ahead.result?;
+        // Recheck against the live table's definition query in case one was set while the worker ran.
+        if command == "edit.deleteField" {
+            let fi = field_in(&table.dataset.fields, ps(p, "field").ok_or("field is required")?)?.ok_or("no such field")?;
+            check_table_delete_field(table, fi)?;
+        } else if command == "edit.convertField" {
+            let fi = field_in(&table.dataset.fields, ps(p, "field").ok_or("field is required")?)?.ok_or("no such field")?;
+            let ty = output.fields.get(fi).ok_or("no field")?.ty;
+            check_table_dates(table, fi, ty)?;
+        }
         let old_len = ahead.input.features.len();
         (table.dataset.fields, table.dataset.features) = (output.fields, output.features);
         // Rows that went take their place in the selection with them, as when the call runs live.

@@ -2865,8 +2865,8 @@ impl Session {
         params: &Value,
     ) -> (std::thread::Result<Option<&'static str>>, Option<u32>) {
         let table = self.named_table(spec, params);
-        // Definition Query refuses a table named as its `layer` in its own words (a table has
-        // nowhere to keep one), so its condition lets that name through, even with no feature layer.
+        // Definition Query also accepts a standalone table named as its `layer`, so its condition
+        // lets that name through even with no feature layer.
         self.condition_table = table.or_else(|| {
             if spec.id != "layer.definitionQuery" {
                 return None;

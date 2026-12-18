@@ -1977,8 +1977,13 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         "tileLayers": super::tiles::list(s, true),
         "tables": s.project.tables.iter().filter(|t| named(&t.name)).map(|t| {
             let mut v = json!({"id": t.id, "name": t.name, "rows": t.features.len(), "fields": field_list(&t.fields)});
-            if let (false, Some(o)) = (fields, v.as_object_mut()) {
-                o.remove("fields");
+            if let Some(o) = v.as_object_mut() {
+                if !fields {
+                    o.remove("fields");
+                }
+                if let Some(q) = t.definition_query.as_deref().filter(|q| !q.trim().is_empty()) {
+                    o.insert("definitionQuery".into(), json!(q));
+                }
             }
             v
         }).collect::<Vec<_>>(),

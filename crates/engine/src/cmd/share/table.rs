@@ -151,7 +151,9 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
     let path = ps(p, "path").ok_or("path is required")?.to_string();
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let gpkg = super::gpkg_table(p, &ext)?;
-    let mut ds = s.project.tables.get(s.table_index(p)?).ok_or("no such table")?.dataset.clone();
+    let table = s.project.tables.get(s.table_index(p)?).ok_or("no such table")?;
+    let ds = table.dataset.clone();
+    let query = table.definition_query.clone();
     let (sort, limit) = options(&ds, p)?;
     let download = s.download_room()?;
     // The browser downloads the file: nothing is written over a source.
@@ -161,6 +163,9 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
         super::refuse_own_source(s, &path, &gpkg, download.is_some(), &own)?;
     }
     Ok(Box::new(move || {
+        let mut whole = std::borrow::Cow::Owned(ds);
+        let query_report = rustgis_data::export::filter_dataset(&mut whole, query.as_deref()).map_err(|e| e.to_string())?;
+        let mut ds = whole.into_owned();
         let omitted = ordered(&mut ds, &sort, limit)?;
         let default = ds.name.clone();
         let null_numbers = rustgis_data::export::numbers_written_as_null(&ds.features, &ds.fields, &ext);
@@ -201,6 +206,7 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
                 [("path", path.clone().into()), ("count", omitted.to_string().into())],
             )
         });
+        let query_note = super::query_export_note(&path, &default, &query_report);
         let mut refused_notes =
             table.iter().flat_map(|t| super::table_write_notes(&path, &gpkg, &default, t)).map(|note| note.english()).collect::<Vec<_>>();
         let declaration_note = super::declaration_change_note(&path, None, &declaration_changes);
@@ -208,10 +214,16 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
         if let Some(note) = super::null_numbers_note(&path, null_numbers) {
             refused_notes.push(note.english());
         }
+        if let Some(note) = &query_note {
+            refused_notes.push(note.english());
+        }
         if let Some(note) = &omitted_note {
             refused_notes.push(note.english());
         }
-        let answer = json!({"path": path});
+        let mut answer = json!({"path": path, "filtered": query_report.filtered});
+        if let Some(error) = &query_report.parse_error {
+            answer["queryError"] = json!(error);
+        }
         let written_path = Some(path.clone());
         Ok(Wrote {
             answer,
@@ -221,6 +233,7 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
             written_path,
             download: held,
             then: Some(Box::new(move |s, out| {
+                super::notify_written_query(s, query_note);
                 if let Some(note) = omitted_note {
                     let mark = s.notice_mark();
                     s.notify_text(note, false);
