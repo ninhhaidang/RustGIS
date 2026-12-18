@@ -20,7 +20,7 @@ use crate::render::rustgis_tiles::{address::Reach, cache};
 use crate::{CmdResult, CommandSpec as C, Session};
 
 #[path = "service_group.rs"]
-mod group;
+pub(crate) mod group;
 
 /// The total feature response bytes accepted by a grouped import or refresh.
 pub const MAX_GROUP_BYTES: usize = 64 << 20;

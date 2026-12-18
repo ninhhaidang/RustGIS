@@ -525,7 +525,7 @@ drawn without it.
 repels, for a label with a line; opening a project whose label class holds a callout line setting that is
 not two field names; deleting `FROM_X` or `FROM_Y` from an annotation; or applying a style or
 pasting symbology onto a layer without the annotation fields (repairing a data source without them,
-or with them as text, is refused instead). Refreshing a service, replacing a GeoPackage table's
+or with them as text, is refused instead). Refreshing a service, discarding edits on a PostGIS layer (`pg.discardEdits`), replacing a GeoPackage table's
 contents, opening a project, importing maps or adding a layer file whose layer lacks the fields
 keeps the setting and says so: the labels are drawn without a line, and the lines come back when
 the fields do. So does turning labels on (`labels.enable`, `labels.field`, or `labels.by` when the class has a
@@ -538,7 +538,7 @@ latitude, or draw the line yourself; for a saved setting, convert the layer's la
 
 A label class's priority, which orders its labels where they compete, was removed: a field it reads was deleted, or a style or symbology with it was put on a layer that doesn't have its fields or where it gives no number; or it is kept but can give labels no number: its fields are gone or hold dates when a project is opened, labels are turned on or the layer's source gives other fields, or a refreshed service gives text in them. Labels it gives no number come after any it gives one.
 
-**Where you see it:** deleting a field (`edit.deleteField`) that a label class's priority reads; or applying a saved style (`style.apply`) or pasting symbology onto a layer that can't rank by its priority (with the copied labels on, a paste whose priority doesn't read there is refused instead). Opening a project, importing maps or adding a layer file whose layer lacks the priority's field keeps the priority and says so, as do turning labels on, refreshing a service, replacing a GeoPackage table's contents, and reading a source that gives dates in what was a text field: it ranks again when the field gives numbers again.
+**Where you see it:** deleting a field (`edit.deleteField`) that a label class's priority reads; or applying a saved style (`style.apply`) or pasting symbology onto a layer that can't rank by its priority (with the copied labels on, a paste whose priority doesn't read there is refused instead). Opening a project, importing maps or adding a layer file whose layer lacks the priority's field keeps the priority and says so, as do turning labels on, refreshing a service, discarding edits on a PostGIS layer (`pg.discardEdits`), replacing a GeoPackage table's contents, and reading a source that gives dates in what was a text field: it ranks again when the field gives numbers again.
 
 **What to do:** Set the label class's priority field again, in the Labeling pane or with labels.placement, to a field of the layer.
 
@@ -1051,7 +1051,7 @@ A DXF entity was placed using a fallback extrusion direction because the supplie
 
 A layer's definition query could not be read, so RustGIS ignored it and read the layer as if it had no query.
 
-**Where you see it:** a chart in the Infographics pane (Chart a Layer), Table Statistics, geoprocessing tools, Validate Topology, Route, Neighborhood, Simulate Points and the AlphaEarth similarity's reference layer, when a layer's saved query names a field it no longer has or does not parse.
+**Where you see it:** a chart in the Infographics pane (Chart a Layer), Table Statistics, geoprocessing tools, Validate Topology, Route, Neighborhood, Simulate Points, the AlphaEarth similarity's reference layer and discarding edits on a PostGIS layer (`pg.discardEdits`), when a layer's saved query names a field it no longer has or does not parse.
 
 **What to do:** Fix or clear the layer's definition query (Data › Definition Query).
 

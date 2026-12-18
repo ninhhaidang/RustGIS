@@ -190,8 +190,115 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
     }
 }
 
+/// Whether two field lists have the same column names and types in the same order.
+#[cfg(not(target_arch = "wasm32"))]
+fn same_schema(was: &[rustgis_data::Field], now: &[rustgis_data::Field]) -> bool {
+    was.len() == now.len() && was.iter().zip(now).all(|(a, b)| a.name == b.name && a.ty == b.ty)
+}
+
+/// Notices for label settings and filters on `layer` that no longer read after its schema changed
+/// from `old_fields` to `layer.dataset.fields` (each prefixed with `layer.name`). Returns nothing
+/// when the schema is unchanged, and never mutates the layer or fails the reload.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn schema_change_notes(
+    layer: &rustgis_map::Layer,
+    old_fields: &[rustgis_data::Field],
+    partial: bool,
+) -> Vec<rustgis_data::loss::Note> {
+    use rustgis_data::loss::{LossCode, Note};
+    if same_schema(old_fields, &layer.dataset.fields) {
+        return Vec::new();
+    }
+    let mut notes = Vec::new();
+    let label_losses = super::service::group::reloaded_label_losses(layer, Some(old_fields), partial);
+    if label_losses.lost_by > 0 {
+        notes.push(Note::plain(format!(
+            "{} label expression(s) don't read against the reloaded fields and are kept but left out when drawing",
+            label_losses.lost_by
+        )));
+    }
+    if layer.labels.enabled {
+        let missing_fields = layer
+            .labels
+            .in_order()
+            .filter(|c| {
+                !c.field.is_empty()
+                    && layer.dataset.field_index(&c.field).is_none()
+                    && !rustgis_map::symbology::labels_by_text(c, &layer.dataset)
+            })
+            .count();
+        if missing_fields > 0 {
+            notes.push(Note::plain(format!(
+                "{missing_fields} label class(es) label a field the layer doesn't have now, so their labels aren't drawn until the fields return"
+            )));
+        }
+        let unread_label_filters = layer
+            .labels
+            .in_order()
+            .filter(|c| {
+                c.where_.as_deref().is_some_and(|w| !w.trim().is_empty() && rustgis_data::query::parse_fields(w, &layer.dataset).is_err())
+            })
+            .count();
+        if unread_label_filters > 0 {
+            notes.push(Note::plain(format!(
+                "{unread_label_filters} label class(es) have a filter that doesn't read on the reloaded fields, so those classes label no features until it does"
+            )));
+        }
+        if label_losses.callout_lines > 0 {
+            notes.push(Note::loss(
+                LossCode::DroppedCalloutLine,
+                format!(
+                    "{} label class(es) have callout lines that start at fields the layer doesn't give now, so their labels are drawn without a line until the fields return",
+                    label_losses.callout_lines
+                ),
+            ));
+        }
+        if label_losses.priorities > 0 {
+            notes.push(Note::loss(
+                LossCode::DroppedLabelPriority,
+                format!(
+                    "the priority of {} label class(es) doesn't read on the reloaded fields, or gives no number, so their labels are placed as without one until it does",
+                    label_losses.priorities
+                ),
+            ));
+        }
+        if label_losses.priorities_unchecked > 0 {
+            notes.push(Note::plain(format!(
+                "the priority of {} label class(es) gives no number for the features read to check it, so it may rank none; a layer this large isn't read whole for this",
+                label_losses.priorities_unchecked
+            )));
+        }
+        if label_losses.priorities_turned_text > 0 {
+            notes.push(Note::plain(format!(
+                "{} label class(es) have a priority by a field that holds text now, so labels whose text is no number may lose their rank; give a numeric field or an expression of one",
+                label_losses.priorities_turned_text
+            )));
+        }
+    }
+    if let Err(e) = rustgis_data::rows::Query::compile(layer.definition_query.as_deref(), &layer.dataset) {
+        notes.push(Note::loss(LossCode::AssumedNoQuery, format!("its definition query can't be read, so it isn't applied: {e}")));
+    }
+    let mut bad_filters = 0usize;
+    let mut first_filter_err = None;
+    for filter in &layer.display_filters {
+        if let Err(e) = rustgis_data::query::parse_fields(&filter.where_, &layer.dataset) {
+            bad_filters += 1;
+            if first_filter_err.is_none() {
+                first_filter_err = Some(e);
+            }
+        }
+    }
+    if let Some(e) = first_filter_err {
+        notes.push(Note::plain(format!(
+            "{bad_filters} display filter(s) can't be read on the reloaded fields, so they aren't applied: {e}"
+        )));
+    }
+    notes.into_iter().map(|note| note.prefixed(&layer.name)).collect()
+}
+
 /// `pg.discardEdits`: loads a layer's rows again as they are in its PostGIS table, saying how
-/// many values weren't dates RustGIS holds.
+/// many values weren't dates RustGIS holds and what label settings or filters a changed schema
+/// left unreadable.
 fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(target_arch = "wasm32")]
     {
@@ -212,14 +319,17 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
             .map_err(|e| format!("{label}: {e} (connect again: Home › Add Data › Database…, Load for editing)"))?;
         let t = postgis::find_table(&conn, &edit.origin.table).map_err(err)?;
         let src = postgis::PostgisSource::open(conn, t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
-        let limit = if edit.limit == 0 { postgis::MAX_EDITABLE } else { edit.limit };
+        let limit = if edit.limit == 0 { postgis::MAX_EDITABLE } else { edit.limit.clamp(1, postgis::MAX_EDITABLE) };
         let editable = src.read_editable(edit.condition.as_deref(), limit).map_err(err)?;
         let read: std::collections::HashMap<u64, i64> = editable.versions.iter().copied().collect();
         let n = editable.features.len();
         let unread = rustgis_data::source::unread_dates_note(&src.info().fields, &editable.unread_dates);
         let parts = rustgis_data::source::part_kept_note(editable.part_kept);
+        // `read_editable` runs `count(*)` and `LIMIT {limit}` in one snapshot; comparing against
+        // `limit` (not `features.len()`) avoids treating skipped undecodable geometries as a cut.
+        let partial = editable.matched > limit as u64;
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-        l.dataset.fields = src.info().fields.clone();
+        let old_fields = std::mem::replace(&mut l.dataset.fields, src.info().fields.clone());
         l.dataset.features = editable.features.into();
         // Read again as the table holds it now, which a layer a project saved before RustGIS
         // kept a table's own coordinates takes too.
@@ -231,12 +341,16 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
             pg.versions = baseline;
             pg.writable = editable.writable;
         }
+        let schema_notes = schema_change_notes(l, &old_fields, partial);
         s.notify(format!("{name}: edits discarded; {n} rows loaded again from {}", edit.origin.table), false);
         if let Some(note) = unread {
             s.say(note.prefixed(&name));
         }
         if let Some(note) = parts {
             s.say(note.map_text(|note| format!("{name}: {note}; {}", super::gpkg::PARTS_KEPT)));
+        }
+        for note in schema_notes {
+            s.say(note);
         }
         Ok(json!({"features": n, "matched": editable.matched}))
     }

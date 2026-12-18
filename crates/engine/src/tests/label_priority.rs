@@ -415,3 +415,183 @@ fn a_service_refresh_codes_a_priority_that_ranks_nothing_now() {
         assert_eq!(left_out, others, "{:?}", said(&s, mark));
     }
 }
+
+/// `pg.discardEdits` checks the reloaded layer when its PostGIS table schema changed: dropped or
+/// retyped columns report lost label priorities, callout lines, label fields/expressions/filters,
+/// definition queries and display filters prefixed with the layer name, without mutating the layer;
+/// an unchanged schema produces no notices (#4878).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pg_discard_schema_change_reports_lost_labels_and_filters() {
+    use rustgis_data::{Field, FieldType, GeometryType, Value as Data};
+    use rustgis_map::effects::DisplayFilter;
+    use rustgis_map::{LabelClass, Layer};
+
+    let old_fields = vec![
+        Field::new("id", FieldType::Integer),
+        Field::new("name", FieldType::Text),
+        Field::new("rank", FieldType::Integer),
+        Field::new("score", FieldType::Integer),
+        Field::new("when_col", FieldType::Integer),
+        Field::new("from_x", FieldType::Double),
+        Field::new("from_y", FieldType::Double),
+    ];
+    let mut ds = rustgis_data::Dataset::new("Parcels", GeometryType::Point, old_fields.clone());
+    ds.push(
+        None,
+        vec![Data::Int(1), Data::Text("A".into()), Data::Int(5), Data::Int(42), Data::Int(2026), Data::Float(1.0), Data::Float(2.0)],
+    );
+    let mut layer = Layer::new(1, ds);
+    layer.labels.enabled = true;
+    layer.labels.default.field = "name".into();
+    layer.labels.default.priority = Some("rank".into());
+    layer.labels.default.callout = Some(60.0);
+    layer.labels.default.callout_from = Some(["from_x".into(), "from_y".into()]);
+    layer.labels.default.by.size = Some("rank / 2".into());
+    layer.labels.default.where_ = Some("rank > 0".into());
+    let mut by_score = LabelClass::default_for(&layer.dataset);
+    by_score.name = "Scored".into();
+    by_score.field = "id".into();
+    by_score.priority = Some("score".into());
+    let mut by_date = LabelClass::default_for(&layer.dataset);
+    by_date.name = "Dated".into();
+    by_date.field = "id".into();
+    by_date.priority = Some("when_col".into());
+    layer.labels.classes = vec![by_score, by_date];
+    layer.definition_query = Some("rank > 0".into());
+    layer.display_filters = vec![DisplayFilter { name: "High".into(), min_scale: None, max_scale: None, where_: "rank > 1".into() }];
+
+    // Clean reload with unchanged fields: no notices.
+    assert!(crate::cmd::pg::schema_change_notes(&layer, &old_fields, false).is_empty());
+
+    // Added column only: everything still reads, so no notices.
+    let mut added = old_fields.clone();
+    added.push(Field::new("extra", FieldType::Text));
+    layer.dataset.fields = added;
+    assert!(crate::cmd::pg::schema_change_notes(&layer, &old_fields, false).is_empty());
+
+    // Dropped columns (`name`, `rank`, `from_x`), `score` turned to text (numeric text "42"),
+    // `when_col` turned to date.
+    let new_fields = vec![
+        Field::new("id", FieldType::Integer),
+        Field::new("score", FieldType::Text),
+        Field::new("when_col", FieldType::Date),
+        Field::new("from_y", FieldType::Double),
+    ];
+    let mut reloaded = rustgis_data::Dataset::new("Parcels", GeometryType::Point, new_fields);
+    reloaded.push(None, vec![Data::Int(1), Data::Text("42".into()), Data::parse("2026-01-02", FieldType::Date), Data::Float(2.0)]);
+    layer.dataset = reloaded;
+
+    let notes = crate::cmd::pg::schema_change_notes(&layer, &old_fields, false);
+    assert!(notes.iter().all(|n| n.text.starts_with("Parcels: ")), "all prefixed: {notes:?}");
+    let has_code = |code: LossCode| notes.iter().filter(|n| n.loss == Some(code)).map(|n| n.text.as_str()).collect::<Vec<_>>();
+    let plain = notes.iter().filter(|n| n.loss.is_none()).map(|n| n.text.as_str()).collect::<Vec<_>>();
+
+    // Dropped column (`rank`) + column turned to date (`when_col`) -> 2 classes in DroppedLabelPriority.
+    let prio = has_code(LossCode::DroppedLabelPriority);
+    assert_eq!(prio.len(), 1, "{notes:?}");
+    assert!(prio[0].contains("2 label class(es)"), "{prio:?}");
+
+    // Dropped callout field (`from_x`) -> DroppedCalloutLine.
+    assert_eq!(has_code(LossCode::DroppedCalloutLine).len(), 1, "{notes:?}");
+
+    // Definition query on dropped column -> AssumedNoQuery.
+    let query = has_code(LossCode::AssumedNoQuery);
+    assert_eq!(query.len(), 1, "{notes:?}");
+    assert!(query[0].contains("definition query can't be read"), "{query:?}");
+
+    // Plain notices: priority on field turned to text, label `by` expression, missing label field,
+    // label class filter, and display filter.
+    assert!(plain.iter().any(|t| t.contains("holds text now") && t.contains("1 label class(es)")), "{plain:?}");
+    assert!(plain.iter().any(|t| t.contains("1 label expression(s) don't read")), "{plain:?}");
+    assert!(plain.iter().any(|t| t.contains("1 label class(es) label a field the layer doesn't have now")), "{plain:?}");
+    assert!(plain.iter().any(|t| t.contains("1 label class(es) have a filter that doesn't read")), "{plain:?}");
+    assert!(plain.iter().any(|t| t.contains("1 display filter(s) can't be read")), "{plain:?}");
+
+    // Never mutates layer settings.
+    assert_eq!(layer.labels.default.priority.as_deref(), Some("rank"));
+    assert!(layer.labels.default.callout_from.is_some());
+    assert_eq!(layer.definition_query.as_deref(), Some("rank > 0"));
+    assert_eq!(layer.display_filters.len(), 1);
+}
+
+/// A column turned from numeric to text with non-numeric rows reports `DroppedLabelPriority`
+/// without duplicating the plain "holds text now" notice; on a partial reload (row limit hit) or
+/// with labels turned off, the checks match `service.refresh` and `refresh_replaced_source`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pg_discard_schema_change_text_priority_and_labels_off() {
+    use rustgis_data::{Field, FieldType, GeometryType, Value as Data};
+    use rustgis_map::Layer;
+
+    let old_fields = vec![Field::new("id", FieldType::Integer), Field::new("score", FieldType::Integer)];
+    let mut ds = rustgis_data::Dataset::new(
+        "Sites",
+        GeometryType::Point,
+        vec![Field::new("id", FieldType::Integer), Field::new("score", FieldType::Text)],
+    );
+    ds.push(None, vec![Data::Int(1), Data::Text("n/a".into())]);
+    let mut layer = Layer::new(1, ds);
+    layer.labels.enabled = true;
+    layer.labels.default.field = "id".into();
+    layer.labels.default.priority = Some("score".into());
+    layer.definition_query = Some("missing > 0".into());
+
+    // Full reload with non-numeric text: DroppedLabelPriority, no duplicate "holds text now".
+    let full = crate::cmd::pg::schema_change_notes(&layer, &old_fields, false);
+    assert_eq!(full.iter().filter(|n| n.loss == Some(LossCode::DroppedLabelPriority)).count(), 1, "{full:?}");
+    assert!(full.iter().all(|n| !n.text.contains("holds text now")), "no duplicate: {full:?}");
+    assert_eq!(full.iter().filter(|n| n.loss == Some(LossCode::AssumedNoQuery)).count(), 1, "{full:?}");
+
+    // Partial reload: values aren't judged as DroppedLabelPriority, plain "holds text now" says it.
+    let partial = crate::cmd::pg::schema_change_notes(&layer, &old_fields, true);
+    assert!(partial.iter().all(|n| n.loss != Some(LossCode::DroppedLabelPriority)), "{partial:?}");
+    assert_eq!(partial.iter().filter(|n| n.loss.is_none() && n.text.contains("holds text now")).count(), 1, "{partial:?}");
+
+    // Labels off: no label notices, definition query still reported.
+    layer.labels.enabled = false;
+    let off = crate::cmd::pg::schema_change_notes(&layer, &old_fields, false);
+    assert!(off.iter().all(|n| !n.text.contains("priority") && !n.text.contains("label")), "{off:?}");
+    assert_eq!(off.iter().filter(|n| n.loss == Some(LossCode::AssumedNoQuery)).count(), 1, "{off:?}");
+}
+
+/// On a complete non-empty reload, a conditional priority referencing a column that turned to Date
+/// is judged against the real rows so it is not flagged as lost when real rows take a numeric
+/// branch; on an empty or partial reload, the type check still catches a date-typed priority.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pg_discard_schema_change_conditional_date_priority_judges_real_rows() {
+    use rustgis_data::{Field, FieldType, GeometryType, Value as Data};
+    use rustgis_map::Layer;
+
+    let old_fields =
+        vec![Field::new("flag", FieldType::Integer), Field::new("when_col", FieldType::Integer), Field::new("score", FieldType::Integer)];
+    let new_fields =
+        vec![Field::new("flag", FieldType::Integer), Field::new("when_col", FieldType::Date), Field::new("score", FieldType::Integer)];
+    let mut ds = rustgis_data::Dataset::new("Events", GeometryType::Point, new_fields.clone());
+    ds.push(None, vec![Data::Int(0), Data::parse("2026-01-02", FieldType::Date), Data::Int(42)]);
+    let mut layer = Layer::new(1, ds);
+    layer.labels.enabled = true;
+    layer.labels.default.field = "score".into();
+    layer.labels.default.priority = Some("if(flag = 1, when_col, score)".into());
+
+    // Real row has flag = 0 -> evaluates to score (42), so the priority still ranks.
+    let full = crate::cmd::pg::schema_change_notes(&layer, &old_fields, false);
+    assert!(full.iter().all(|n| n.loss != Some(LossCode::DroppedLabelPriority)), "{full:?}");
+
+    // Bare Date field whose loaded rows are all null still reports DroppedLabelPriority.
+    let mut null_dates = rustgis_data::Dataset::new("Events", GeometryType::Point, new_fields.clone());
+    null_dates.push(None, vec![Data::Int(0), Data::Null, Data::Int(42)]);
+    layer.dataset = null_dates;
+    layer.labels.default.priority = Some("when_col".into());
+    let all_null = crate::cmd::pg::schema_change_notes(&layer, &old_fields, false);
+    assert_eq!(all_null.iter().filter(|n| n.loss == Some(LossCode::DroppedLabelPriority)).count(), 1, "{all_null:?}");
+
+    // Empty reload with a plain Date priority still catches it via the type check.
+    layer.dataset = rustgis_data::Dataset::new("Events", GeometryType::Point, new_fields);
+    layer.labels.default.priority = Some("when_col".into());
+    let empty = crate::cmd::pg::schema_change_notes(&layer, &old_fields, false);
+    assert_eq!(empty.iter().filter(|n| n.loss == Some(LossCode::DroppedLabelPriority)).count(), 1, "{empty:?}");
+    let partial = crate::cmd::pg::schema_change_notes(&layer, &old_fields, true);
+    assert_eq!(partial.iter().filter(|n| n.loss == Some(LossCode::DroppedLabelPriority)).count(), 1, "{partial:?}");
+}
