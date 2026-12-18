@@ -2539,8 +2539,8 @@ fn calculate_field(s: &mut Session, p: &Json) -> CmdResult {
     }
     let t = write_target(s, p)?;
     let field = ps(p, "field").ok_or_else(|| super::required_parameter(p, "field", "field is required (text)"))?;
-    let fi =
-        field_in(&data(s, t)?.fields, field)?.ok_or_else(|| format!("no field named '{field}'; use Add Field (edit.addField) first"))?;
+    let fi = field_in(&data(s, t)?.fields, field)?
+        .ok_or_else(|| ErrorCode::FieldNotFound.message(format!("no field named '{field}'; use Add Field (edit.addField) first")))?;
     let expr = ps(p, "expression")
         .map(str::trim)
         .filter(|e| !e.is_empty())
@@ -3249,11 +3249,13 @@ mod tests {
     /// Calculate Field never adds fields: layer and table callers get the same next step.
     #[test]
     fn missing_calculation_field_points_to_add_field() {
-        for table in [false, true] {
+        use crate::cmd::reads::{read_ahead, read_land};
+        let mut errors = Vec::new();
+        for route in ["layer", "table", "prepared table"] {
             let mut s = Session::new(crate::Project::default());
             let mut ds = Dataset::new("calc", GeometryType::None, vec![Field::new("n", FieldType::Double)]);
             ds.push(None, vec![Value::Float(7.0)]);
-            let target = if table {
+            let target = if route != "layer" {
                 json!({"table": s.project.add_table(ds)})
             } else {
                 let id = s.map_mut().add_dataset(ds);
@@ -3263,8 +3265,21 @@ mod tests {
             let mut p = target.clone();
             p["field"] = json!("T2");
             p["expression"] = json!("n * 2");
-            let error = s.run("edit.calculateField", &p).unwrap_err();
-            assert_eq!(error, "no field named 'T2'; use Add Field (edit.addField) first");
+            let invoke = |s: &mut Session, p: &Json| -> CmdResult {
+                if route == "prepared table" {
+                    let ahead = read_ahead(s, "edit.calculateField", p)?;
+                    assert!(ahead.reads());
+                    read_land(s, ahead.run(&rustgis_analysis::control::Control::stoppable())?)
+                } else {
+                    s.run("edit.calculateField", p)
+                }
+            };
+            let before = serde_json::to_value(&s.project).unwrap();
+            let history = (s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>());
+            let error = invoke(&mut s, &p).unwrap_err();
+            errors.push(error);
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "{route}");
+            assert_eq!((s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>()), history, "{route}");
             let t = super::target(&s, &target).unwrap();
             assert!(data(&s, t).unwrap().field_index("T2").is_none());
             assert_eq!(data(&s, t).unwrap().value(0, 0), &Value::Float(7.0));
@@ -3272,10 +3287,11 @@ mod tests {
             add["name"] = json!("T2");
             add["type"] = json!("double");
             s.run("edit.addField", &add).unwrap();
-            s.run("edit.calculateField", &p).unwrap();
+            invoke(&mut s, &p).unwrap();
             let ds = data(&s, t).unwrap();
             assert_eq!(ds.value(0, ds.field_index("T2").unwrap()), &Value::Float(14.0));
         }
+        assert_eq!(errors, vec!["[error.field-not-found] no field named 'T2'; use Add Field (edit.addField) first".to_string(); 3]);
     }
 
     /// An edit by field name picks the field named exactly so, else the only one named so but
