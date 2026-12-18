@@ -627,6 +627,14 @@ fn pages_past_the_layouts_an_import_makes_are_said() {
     assert_eq!(p.layouts.len(), layout::MAX_LAYOUTS);
     assert!(said(&report, "pages past the 200 layouts an import makes (a page a layout) (25)"), "{:?}", report.notes);
     assert!(said(&report, "its print layouts past the 200 layouts an import makes (a page a layout) (1)"), "{:?}", report.notes);
+    // Both are coded losses past a limit (#4599).
+    let codes: Vec<_> = report.notes.iter().filter(|n| n.text.contains("layouts an import makes")).map(|n| n.loss).collect();
+    assert_eq!(
+        codes,
+        [Some(rustgis_data::loss::LossCode::DroppedOverLimit), Some(rustgis_data::loss::LossCode::DroppedOverLimit)],
+        "{:?}",
+        report.notes
+    );
 }
 
 /// The project's title written out on pages without a map stops at what an import writes out of

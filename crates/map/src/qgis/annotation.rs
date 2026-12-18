@@ -40,14 +40,23 @@ pub struct Annotation {
 /// The items of an annotation layer's `<items>`, bottom first. Notes go to `report` under
 /// `layer`.
 pub(super) fn read(node: Node, dir: &str, layer: &str, report: &mut Report) -> Vec<Annotation> {
+    read_capped(node, dir, layer, MAX_ITEMS, report)
+}
+
+fn read_capped(node: Node, dir: &str, layer: &str, max_items: usize, report: &mut Report) -> Vec<Annotation> {
     let Some(items) = child(node, "items") else { return Vec::new() };
     let all: Vec<Node> = items.children().filter(|c| c.has_tag_name("item")).collect();
-    if all.len() > MAX_ITEMS {
-        report.skipped(layer, format!("{} annotations past the first {MAX_ITEMS}", all.len() - MAX_ITEMS));
+    if all.len() > max_items {
+        report.lost(
+            layer,
+            NoteKind::Skipped,
+            LossCode::DroppedOverLimit,
+            format!("{} annotations past the first {max_items}", all.len() - max_items),
+        );
     }
     let mut read = Reading::default();
     let mut drawn: Vec<(f64, Vec<Annotation>)> = Vec::new();
-    for item in all.into_iter().take(MAX_ITEMS) {
+    for item in all.into_iter().take(max_items) {
         if item.attribute("enabled") == Some("0") {
             read.off += 1;
             continue;
@@ -735,4 +744,25 @@ fn middle(parts: &[Vec<Coord>]) -> Option<Coord> {
         gone += d;
     }
     part.first().copied().filter(|c| c.x.is_finite() && c.y.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Annotations past the cap are left out as a coded `dropped.over-limit` loss; an annotation
+    /// layer within the cap says nothing of it (#4599).
+    #[test]
+    fn annotations_past_the_cap_are_a_coded_loss() {
+        let run = |n: usize, cap: usize| {
+            let items = r#"<item type="marker" x="1" y="2"/>"#.repeat(n);
+            let xml = format!("<maplayer><items>{items}</items></maplayer>");
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let mut report = Report::default();
+            let kept = read_capped(doc.root_element(), "", "Annotations", cap, &mut report);
+            (kept.len(), report.notes.into_iter().map(|n| (n.text, n.loss)).collect::<Vec<_>>())
+        };
+        assert_eq!(run(3, 2), (2, vec![("1 annotations past the first 2".to_string(), Some(LossCode::DroppedOverLimit))]));
+        assert_eq!(run(2, 2), (2, vec![]));
+    }
 }

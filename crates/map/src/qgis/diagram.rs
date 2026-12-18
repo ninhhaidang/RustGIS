@@ -114,7 +114,12 @@ pub(super) fn read(
         return None;
     }
     if categories.len() > MAX_CATEGORIES {
-        report.skipped(layer, format!("{} diagram categories past the first {MAX_CATEGORIES}", categories.len() - MAX_CATEGORIES));
+        report.lost(
+            layer,
+            super::NoteKind::Skipped,
+            rustgis_data::loss::LossCode::DroppedOverLimit,
+            format!("{} diagram categories past the first {MAX_CATEGORIES}", categories.len() - MAX_CATEGORIES),
+        );
         categories.truncate(MAX_CATEGORIES);
     }
 

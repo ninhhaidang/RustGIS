@@ -392,7 +392,12 @@ pub fn read_layouts(
     // Those read for no room and those not read, together.
     let past = tally.layouts_past + all.len().saturating_sub(MAX_LAYOUTS);
     if past > 0 {
-        report.skipped("", format!("its print layouts past the {MAX_LAYOUTS} layouts an import makes (a page a layout) ({past})"));
+        report.lost(
+            "",
+            NoteKind::Skipped,
+            LossCode::DroppedOverLimit,
+            format!("its print layouts past the {MAX_LAYOUTS} layouts an import makes (a page a layout) ({past})"),
+        );
     }
     if !names.is_empty() {
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1531,7 +1536,6 @@ impl Tally {
             (self.pages_left, &format!("pages past the first {MAX_PAGES} of a layout, or whose size doesn't read")),
             (self.off_pages, "items on those pages"),
             (self.over, &format!("elements past the {MAX_ELEMENTS} a layout keeps")),
-            (self.pages_past, &format!("pages past the {MAX_LAYOUTS} layouts an import makes (a page a layout)")),
             (
                 self.titles_left,
                 &format!(
@@ -1570,6 +1574,11 @@ impl Tally {
                 "attribute tables adding frames as their rows need them, showing what their first frame holds",
             ),
             (self.table_rows, LossCode::DroppedFeature, "attribute tables' rows past the 500 RustGIS's table lists"),
+            (
+                self.pages_past,
+                LossCode::DroppedOverLimit,
+                &format!("pages past the {MAX_LAYOUTS} layouts an import makes (a page a layout)"),
+            ),
             (
                 self.table_columns,
                 LossCode::DroppedColumn,

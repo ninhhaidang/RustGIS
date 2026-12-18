@@ -55,7 +55,11 @@ fn a_style_file_with_malformed_label_settings_says_them() {
             assert_eq!(lines.len(), 1, "bare {bare}, {line}: {:?}", said(&s, mark));
             assert!(lines[0].contains("1 callout line setting(s) that didn't read dropped while opening the style file"), "{}", lines[0]);
             let weights = "1 label weight(s) not a whole number from 0 to 10 adjusted while opening the style file";
-            assert!(said(&s, mark).iter().any(|n| n.contains(weights)), "bare {bare}, {weight}: {:?}", said(&s, mark));
+            assert!(
+                coded(&s, mark, LossCode::ChangedRepaired).iter().any(|n| n.contains(weights)),
+                "bare {bare}, {weight}: {:?}",
+                said(&s, mark)
+            );
             // The style is still added, its malformed settings read as the reader takes them.
             let style = s.project.styles.iter().find(|t| t.name == "Towns").unwrap();
             assert!(style.labels.default.callout_from.is_none());
@@ -211,14 +215,18 @@ fn a_list_form_class_with_moved_labels_does_not_hide_a_dropped_move_in_another_c
     assert_eq!(kept.labels.classes.len(), 1);
     assert_eq!(kept.labels.classes[0].moved.len(), 1, "the list-form class kept its moved label");
     assert!(kept.labels.default.moved.is_empty(), "Default's out-of-range moved label was dropped");
-    let notes = said(&s, mark);
+    let notes = coded(&s, mark, LossCode::ChangedRepaired);
     assert!(
         notes
             .iter()
             .any(|n| n.contains("1 invalid, duplicate or excess moved-label entry/setting(s) ignored while opening the style file")),
-        "{notes:?}"
+        "{:?}",
+        said(&s, mark)
     );
-    assert!(notes.iter().any(|n| n.contains("1 label class(es) written as a list, their settings past the name not checked")), "{notes:?}");
+    // Settings left unchecked aren't a loss: a plain notice.
+    let unchecked = "1 label class(es) written as a list, their settings past the name not checked";
+    assert!(said(&s, mark).iter().any(|n| n.contains(unchecked)), "{:?}", said(&s, mark));
+    assert!(!notes.iter().any(|n| n.contains(unchecked)), "{notes:?}");
 }
 
 /// A duplicate list-form class that the reader drops is not counted in the unchecked-list notice.

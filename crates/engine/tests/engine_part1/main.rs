@@ -6098,6 +6098,11 @@ fn opening_says_which_label_classes_it_cut_or_dropped() {
         let s = new_session(Project::from_json(&v.to_string()).unwrap());
         s.notices.iter().filter(|n| n.text.contains("label class")).map(|n| n.text.clone()).collect::<Vec<_>>()
     };
+    // Each notice's loss code, by a part of its text (#4599).
+    let code = |v: &Value, part: &str| {
+        let s = new_session(Project::from_json(&v.to_string()).unwrap());
+        s.notices.iter().find(|n| n.text.contains(part)).and_then(|n| n.loss())
+    };
     let clean: Value = serde_json::from_str(&text).unwrap();
     assert!(said(&clean).is_empty(), "{:?}", said(&clean));
     let mut damaged = clean.clone();
@@ -6116,6 +6121,8 @@ fn opening_says_which_label_classes_it_cut_or_dropped() {
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes.iter().any(|n| n.contains("1 label class name(s) longer than 100 characters cut")), "{notes:?}");
     assert!(notes.iter().any(|n| n.contains("1 label class(es) with no name, or the name of an earlier class")), "{notes:?}");
+    assert_eq!(code(&damaged, "longer than 100 characters cut"), Some(rustgis_data::loss::LossCode::ChangedCut));
+    assert_eq!(code(&damaged, "with no name, or the name of an earlier class"), Some(rustgis_data::loss::LossCode::ChangedRepaired));
     let classes =
         damaged["maps"][0]["layers"].as_array_mut().unwrap().iter_mut().find(|l| l["name"] == "Cities").unwrap()["labels"]["classes"]
             .as_array_mut()
@@ -6129,6 +6136,7 @@ fn opening_says_which_label_classes_it_cut_or_dropped() {
     }
     let notes = said(&damaged);
     assert!(notes.iter().any(|n| n.contains("3 label class(es) past the 64 a layer holds dropped")), "{notes:?}");
+    assert_eq!(code(&damaged, "past the 64 a layer holds"), Some(rustgis_data::loss::LossCode::DroppedOverLimit));
 }
 
 /// Opening a project says how many label expressions it dropped for length: a reader keeps none
@@ -6282,6 +6290,10 @@ fn opening_a_project_says_when_a_line_label_distance_is_adjusted() {
         notes[0].ends_with("2 label distance(s) from the line out of range or not a number adjusted while opening the project"),
         "{notes:?}"
     );
+    // A value changed to one RustGIS uses is `changed.repaired` (#4599).
+    let s = new_session(Project::from_json(&damaged.to_string()).unwrap());
+    let coded: Vec<_> = s.notices.iter().filter(|n| n.text.contains("label distance(s) from the line")).map(|n| n.loss()).collect();
+    assert_eq!(coded, [Some(rustgis_data::loss::LossCode::ChangedRepaired)]);
 }
 
 /// A point label class tries the other places round its point when told to (#1011): alone it keeps

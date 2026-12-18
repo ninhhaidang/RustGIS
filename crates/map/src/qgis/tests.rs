@@ -4040,6 +4040,9 @@ fn diagrams_carry_over_as_pie_diagrams() {
     ] {
         assert!(said(&report, part), "{part}: {:?}", report.notes);
     }
+    // The categories past the cap are a coded loss (#4599).
+    let past = report.notes.iter().find(|n| n.text.contains("diagram categories past")).and_then(|n| n.loss);
+    assert_eq!(past, Some(rustgis_data::loss::LossCode::DroppedOverLimit), "{:?}", report.notes);
     // Switched off: none, and nothing to say.
     let (d, report) = style(&qml(r##"<DiagramCategory enabled="0"><attribute field="a" color="#ff0000"/></DiagramCategory>"##, ""));
     assert!(d.is_none() && report.notes.is_empty(), "{:?}", report.notes);
@@ -6747,4 +6750,48 @@ fn inverted_polygon_and_merged_feature_renderers_fill_outside_and_merge() {
     assert!(s.heat.is_some(), "{:?}", report.notes);
     let said = texts(&report);
     assert!(said.iter().any(|t| t == "its merged feature renderer, around a heat map renderer: the heat map drawn without it"), "{said:?}");
+}
+
+/// Label rules past the first 64 a QGIS style holds are left out as a coded loss, so `--strict`,
+/// Python and MCP see it; a style within the cap says nothing of it (#4599).
+#[test]
+fn label_rules_past_the_cap_are_a_coded_loss() {
+    let qml = |n: usize| {
+        let rules: String = (0..n)
+            .map(|i| format!(r#"<rule key="r{i}" filter="&quot;kind&quot; = 'k{i}'" description="Rule {i}"><settings><text-style fieldName="name" fontSize="9"/></settings></rule>"#))
+            .collect();
+        format!(
+            r#"<qgis version="3.40.0" labelsEnabled="1"><labeling type="rule-based"><rules key="root">{rules}</rules></labeling></qgis>"#
+        )
+    };
+    let past = |n: usize| {
+        let mut report = Report::default();
+        read_style(&qml(n), "points", &mut report).unwrap();
+        report.notes.iter().filter(|n| n.text.contains("label rules past")).map(|n| (n.text.clone(), n.loss)).collect::<Vec<_>>()
+    };
+    assert_eq!(past(65), [("label rules past the first 64".to_string(), Some(rustgis_data::loss::LossCode::DroppedOverLimit))]);
+    assert_eq!(past(64), []);
+    // Rules past the 256 read or nested more than 32 deep are also coded `dropped.over-limit`;
+    // within 32 deep gives none.
+    let nested = |depth: usize| {
+        let deep = format!(
+            r#"{}<rule key="leaf"><settings><text-style fieldName="name" fontSize="9"/></settings></rule>{}"#,
+            r#"<rule key="n">"#.repeat(depth),
+            "</rule>".repeat(depth),
+        );
+        let xml = format!(
+            r#"<qgis version="3.40.0" labelsEnabled="1"><labeling type="rule-based"><rules key="root">{deep}</rules></labeling></qgis>"#
+        );
+        let mut report = Report::default();
+        read_style(&xml, "points", &mut report).unwrap();
+        report.notes.iter().filter(|n| n.text.contains("nested more than 32 deep")).map(|n| (n.text.clone(), n.loss)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        nested(33),
+        [(
+            "1 of its label rules, past the 256 RustGIS reads or nested more than 32 deep".to_string(),
+            Some(rustgis_data::loss::LossCode::DroppedOverLimit),
+        )]
+    );
+    assert_eq!(nested(32), []);
 }
