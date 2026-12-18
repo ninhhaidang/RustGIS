@@ -372,6 +372,9 @@ pub struct Toast {
     pub details_open: bool,
     /// Its entry in Messages › History, which **Show in Messages** opens.
     pub record: Option<u64>,
+    /// What is known of the failure it says, when it is a command's own error: what it left, and
+    /// what its fix, if it has one, is bound to.
+    pub failed: Option<rustgis_engine::data::cmd_error::Failed>,
     pub error: bool,
     /// When it came, or was last hovered (it stays while the pointer is on it).
     pub at: f64,

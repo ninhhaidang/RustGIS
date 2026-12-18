@@ -764,6 +764,9 @@ pub struct Notice {
     record: Option<u64>,
     /// The top-level command whose run said it, as the history's record names it.
     command: Option<String>,
+    /// What is known of the failure it says, when it is a command's own error
+    /// ([`Session::run_detailed`]).
+    failed: Option<rustgis_data::cmd_error::Failed>,
 }
 
 impl Notice {
@@ -781,6 +784,12 @@ impl Notice {
     /// The id of the top-level command whose run said it, if a command did.
     pub fn command(&self) -> Option<&str> {
         self.command.as_deref()
+    }
+
+    /// What is known of the failure it says, when it is the error a command run through
+    /// [`Session::run_detailed`] returned: what it left and what it was about.
+    pub fn failed(&self) -> Option<&rustgis_data::cmd_error::Failed> {
+        self.failed.as_ref()
     }
 
     /// This read failure has its own cue in the Needs attention badge. Keep the notice for History
@@ -4778,6 +4787,7 @@ impl Session {
                 reliefs: Vec::new(),
                 record: None,
                 command: None,
+                failed: None,
             });
             return;
         }
@@ -4798,6 +4808,7 @@ impl Session {
             reliefs: Vec::new(),
             record: Some(record),
             command,
+            failed: None,
         });
         self.notices_given += 1;
         if let Some(code) = loss {

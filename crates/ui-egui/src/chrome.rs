@@ -2620,16 +2620,22 @@ fn toast_new_notices(app: &mut RustGisApp, now: f64) {
         .map(|n| {
             let brief = notice_brief(app, n);
             let code = brief.as_ref().and_then(|_| rustgis_engine::data::error::ErrorCode::from_message(&n.text));
+            // A command's own failure says what failed, by command and layer, over its cause.
+            let failed = n.failed().filter(|_| !phone).cloned();
+            let heading = failed
+                .as_ref()
+                .zip(n.command())
+                .map(|(failed, command)| crate::i18n::display(&crate::diagnosticlog::failure_heading(&app.session, command, failed)));
             let (title, text, details) = match brief {
                 // The phone has no Messages pane to lead to: its toast keeps the original itself.
                 Some((title, cause)) if !phone || code.is_some() => (
-                    title.filter(|_| !phone).map(|title| crate::i18n::display(&title)),
+                    heading.or_else(|| title.filter(|_| !phone).map(|title| crate::i18n::display(&title))),
                     crate::i18n::display(&cause),
                     Some(if code.is_some() { n.text.clone() } else { notice_logical(n) }),
                 ),
                 _ => (None, notice_text(n), None),
             };
-            Toast { text, title, code, details, details_open: false, record: n.record(), error: n.error, at: now, id: 0 }
+            Toast { text, title, code, details, details_open: false, record: n.record(), failed, error: n.error, at: now, id: 0 }
         })
         .collect();
     for mut toast in new {
@@ -2640,26 +2646,49 @@ fn toast_new_notices(app: &mut RustGisApp, now: f64) {
     app.map.notices_seen = app.session.notice_mark();
 }
 
-/// The desktop's and browser's toast: the command that said it and the cause in plain words, at
-/// most two lines, with the whole notice on hover. True when **Show in Messages** was clicked.
-fn toast_brief(ui: &mut Ui, toast: &Toast, t: &Tokens) -> bool {
+/// What was clicked on a toast.
+#[derive(Default)]
+struct ToastClicks {
+    /// **Show in Messages**.
+    show: bool,
+    /// The failure's fix.
+    fix: bool,
+}
+
+/// The desktop's and browser's toast: what failed (the command that said it), the cause in plain
+/// words, at most two lines, with the whole notice on hover, then what a failed command left when
+/// that is known, and its fix, when it has one, beside **Show in Messages**.
+fn toast_brief(ui: &mut Ui, toast: &Toast, fix: Option<&crate::diagnosticlog::Fix>, t: &Tokens) -> ToastClicks {
     ui.horizontal(|ui| {
         toast_mark(ui, toast, t);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if let Some(title) = &toast.title {
-                ui.add(egui::Label::new(egui::RichText::new(title).size(12.5).strong().color(t.text)).truncate());
+                // A sentence that names the command and its layer: on two lines in a narrow window
+                // rather than cut before the layer.
+                let format = egui::TextFormat::simple(egui::FontId::proportional(12.5), t.text);
+                let mut job = egui::text::LayoutJob::single_section(title.clone(), format);
+                job.wrap.max_rows = 2;
+                job.wrap.overflow_character = Some('…');
+                ui.add(egui::Label::new(job).wrap());
             }
             let Some(details) = &toast.details else {
                 ui.add(egui::Label::new(egui::RichText::new(toast.text.as_str()).size(12.0)).wrap().selectable(true));
-                return toast.error && show_in_messages(ui, toast);
+                return ToastClicks { show: toast.error && show_in_messages(ui, toast), fix: false };
             };
             let format = egui::TextFormat::simple(egui::FontId::proportional(12.0), t.text);
             let mut job = egui::text::LayoutJob::single_section(toast.text.clone(), format);
             job.wrap.max_rows = 2;
             job.wrap.overflow_character = Some('…');
             ui.add(egui::Label::new(job).wrap()).on_hover_text(crate::i18n::shaped(details));
+            if let Some(outcome) = toast.failed.as_ref().and_then(|failed| crate::diagnosticlog::outcome_line(failed.outcome)) {
+                ui.label(egui::RichText::new(outcome).size(11.5).color(t.text_dim));
+            }
             ui.horizontal_wrapped(|ui| {
+                // Each kept whole: one that doesn't fit beside the one before moves to the next line,
+                // rather than breaking in two or widening the toast over the pane beside the map.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                let fix = fix.is_some_and(|fix| crate::diagnosticlog::fix_button(ui, fix));
                 let show = show_in_messages(ui, toast);
                 // History keeps the start of a message this long; the toast still has all of it.
                 if details.len() > rustgis_engine::data::diagnostics::MAX_MESSAGE_BYTES
@@ -2670,7 +2699,7 @@ fn toast_brief(ui: &mut Ui, toast: &Toast, t: &Tokens) -> bool {
                 {
                     ui.ctx().copy_text(details.clone());
                 }
-                show
+                ToastClicks { show, fix }
             })
             .inner
         })
@@ -2749,7 +2778,10 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
     let width = 340.0_f32.min((right - left - 40.0).max(200.0));
     let mut y = over_map.or(map.map(|map| map.max.y + 8.0)).unwrap_or(screen.max.y).max(screen.min.y + 84.0) - 40.0;
     let mut show_record = None;
+    let mut fixed = None;
     for (i, toast) in app.map.toasts.iter_mut().rev().take(KEPT_OPEN).enumerate() {
+        // Looked for as it is drawn: it shows only while it still applies.
+        let fix = toast.failed.as_ref().and_then(|failed| crate::diagnosticlog::fix(&app.session, toast.code, failed));
         // Keyed by the notice, not the slot, so a selection stays with its text as toasts come and go.
         let id = egui::Id::unique(("toast", toast.id));
         // Its height when last drawn (a one-line toast's before it is measured): an older one that
@@ -2780,8 +2812,12 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
                             .max_height((y - screen.min.y - 24.0).max(48.0))
                             .show(ui, |ui| {
                                 if has_messages {
-                                    if toast_brief(ui, toast, &t) {
+                                    let clicked = toast_brief(ui, toast, fix.as_ref(), &t);
+                                    if clicked.show {
                                         show_record = toast.record;
+                                    }
+                                    if clicked.fix {
+                                        fixed = fix.clone().map(|fix| (toast.id, fix));
                                     }
                                 } else {
                                     details_open = toast_with_details(ui, toast, &t);
@@ -2806,6 +2842,11 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     if let Some(record) = show_record {
         crate::diagnosticlog::show_record(app, record);
+    }
+    // Done with once its fix runs; a failure of the fix is said as any command's is.
+    if let Some((id, fix)) = fixed {
+        app.map.toasts.retain(|toast| toast.id != id);
+        let _ = app.run(fix.command, fix.params);
     }
 }
 
@@ -3092,6 +3133,100 @@ mod tests {
         app.ui.command_search = Some(String::new());
         assert!(takes_one(&app), "open: ⌘1 runs the first row");
         assert_ne!(app.shortcuts_fingerprint(), closed, "the web app rebuilds its keys when the palette opens");
+    }
+
+    /// A command's own failure says what failed and what it left, and offers the fix its code has,
+    /// bound to the layer it was run on; a failure with nothing known says neither.
+    #[test]
+    fn a_failed_command_says_what_it_left_and_offers_its_fix() {
+        use rustgis_engine::data::cmd_error::Outcome;
+        let mut app = RustGisApp::with_sample();
+        let cities = app.session.map().layer_by_name("Cities").map(|layer| layer.id);
+        app.run("select.byAttributes", json!({"layer": "Cities", "where": "nofield > 3"})).unwrap_err();
+        app.run("bookmark.go", json!({"name": "Nowhere"})).unwrap_err();
+        toast_new_notices(&mut app, 0.0);
+        let [field, uncoded] = &app.map.toasts[..] else { panic!("two toasts") };
+        assert_eq!(field.title.as_deref(), Some("Couldn't run Select By Attributes on Cities."));
+        assert_eq!(field.failed.as_ref().map(|failed| failed.outcome), Some(Outcome::Unchanged));
+        let fix = field.failed.as_ref().and_then(|failed| crate::diagnosticlog::fix(&app.session, field.code, failed));
+        assert_eq!(fix.map(|fix| (fix.command, fix.params)), Some(("table.open", json!({"layer": cities}))));
+        assert_eq!(uncoded.title.as_deref(), Some("Couldn't run Go To Bookmark."));
+        let failed = uncoded.failed.as_ref().unwrap();
+        assert_eq!((uncoded.code, crate::diagnosticlog::outcome_line(failed.outcome)), (None, None));
+        assert_eq!(crate::diagnosticlog::fix(&app.session, uncoded.code, failed), None);
+    }
+
+    /// Fixes stay bound to the map, layer incarnation and project state that failed: switching maps
+    /// suppresses Turn On Editing, layer-specific NothingSelected opens Select By Attributes on that
+    /// layer, Undo + slot reuse suppresses the old layer's fix, and saving or switching projects
+    /// suppresses Save As….
+    #[test]
+    fn failure_fixes_stay_bound_to_the_failed_map_and_layer_incarnation() {
+        use rustgis_engine::data::error::ErrorCode;
+        let mut app = RustGisApp::with_sample();
+
+        // 1. EditingDisabled is bound to the map where it failed.
+        let first_map = app.session.map().name.clone();
+        app.run("edit.enable", json!({"on": false})).unwrap();
+        app.run("edit.addPoint", json!({"x": 0.0, "y": 0.0})).unwrap_err();
+        let editing_failed = app.session.notices.iter().rev().find(|n| n.error).and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(
+            crate::diagnosticlog::fix(&app.session, Some(ErrorCode::EditingDisabled), &editing_failed).map(|f| f.command),
+            Some("edit.enable")
+        );
+        app.run("map.new", json!({"name": "Other"})).unwrap();
+        app.run("edit.enable", json!({"on": false})).unwrap();
+        assert_eq!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::EditingDisabled), &editing_failed), None);
+        app.run("map.activate", json!({"name": first_map})).unwrap();
+
+        // 2. Layer-specific NothingSelected binds Select By Attributes to the failed layer.
+        let cities = app.session.map().layer_by_name("Cities").unwrap().id;
+        app.run("select.all", json!({"layer": "Rivers"})).unwrap();
+        app.run("layer.select", json!({"layer": "Rivers"})).unwrap();
+        app.run("select.layerFromSelection", json!({"layer": "Cities"})).unwrap_err();
+        let nothing_failed = app.session.notices.iter().rev().find(|n| n.error).and_then(|n| n.failed()).cloned().unwrap();
+        let sba = crate::diagnosticlog::fix(&app.session, Some(ErrorCode::NothingSelected), &nothing_failed).unwrap();
+        assert_eq!((sba.command, &sba.params), ("ui.dialog", &json!({"name": "selectByAttributes", "layer": cities})));
+        app.run(sba.command, sba.params).unwrap();
+        assert_eq!(app.dialogs.open, Some("selectByAttributes"));
+        assert_eq!(app.dialogs.layer, "Cities");
+        // Withheld once the failed layer has a selection, or when another layer shares its name.
+        app.run("select.all", json!({"layer": "Cities"})).unwrap();
+        assert_eq!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::NothingSelected), &nothing_failed), None);
+        app.run("select.clear", json!({"layer": "Cities"})).unwrap();
+        assert!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::NothingSelected), &nothing_failed).is_some());
+        let dup_geojson = r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{}}]}"#;
+        app.run("layer.addDataText", json!({"fileName": "dup.geojson", "text": dup_geojson})).unwrap();
+        app.run("layer.rename", json!({"layer": "dup", "name": "cities"})).unwrap();
+        assert_eq!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::NothingSelected), &nothing_failed), None);
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+
+        // 3. Reusing a layer id slot after Undo does not match the replacement incarnation.
+        let geojson = r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{"a":1}}]}"#;
+        app.run("layer.addDataText", json!({"fileName": "first.geojson", "text": geojson})).unwrap();
+        let slot_id = app.session.map().layer_by_name("first").unwrap().id;
+        app.run("select.byAttributes", json!({"layer": slot_id, "where": "missing > 1"})).unwrap_err();
+        let field_failed = app.session.notices.iter().rev().find(|n| n.error).and_then(|n| n.failed()).cloned().unwrap();
+        assert!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::FieldNotFound), &field_failed).is_some());
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("layer.addDataText", json!({"fileName": "second.geojson", "text": geojson})).unwrap();
+        let replacement = app.session.map().layer_by_name("second").unwrap();
+        assert_eq!(replacement.id, slot_id, "Undo restored the slot id");
+        assert_eq!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::FieldNotFound), &field_failed), None);
+
+        // 4. Save As… stays while the same project has no path, and disappears once saved or replaced.
+        app.run("project.save", json!({})).unwrap_err();
+        let save_failed = app.session.notices.iter().rev().find(|n| n.error).and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(
+            crate::diagnosticlog::fix(&app.session, Some(ErrorCode::ProjectPathRequired), &save_failed).map(|f| f.command),
+            Some("ui.saveAs")
+        );
+        app.session.path = Some(std::path::PathBuf::from("/tmp/saved.rgisx"));
+        assert_eq!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::ProjectPathRequired), &save_failed), None);
+        app.session.path = None;
+        app.run("project.new", json!({})).unwrap();
+        assert_eq!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::ProjectPathRequired), &save_failed), None);
     }
 
     /// Command Search's Definition Query opens the Layer Properties pane on its Query tab (#1803),
