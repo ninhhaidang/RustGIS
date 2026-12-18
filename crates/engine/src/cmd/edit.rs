@@ -1406,6 +1406,20 @@ fn add_field(s: &mut Session, p: &Json) -> CmdResult {
 /// ignoring case), or a definition query or display filter would stop reading with it. Layer and table conversions run on the desktop worker
 /// ([`table_ahead`]), with progress and Cancel; a layer read in place is refused as every
 /// `edit.*` command is. The shared rows' first copy cannot be interrupted.
+/// Parses the target date type of `edit.convertField` for both direct execution and background
+/// preparation, distinguishing missing, non-text, and unsupported type values.
+fn parse_convert_field_type(p: &Json) -> Result<FieldType, String> {
+    let raw = match p.get("type") {
+        None => return Err(ErrorCode::MissingParameter.message("type is required")),
+        Some(value) => value.as_str().ok_or_else(|| ErrorCode::InvalidParameter.message("type must be text: date or datetime"))?,
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "date" => Ok(FieldType::Date),
+        "datetime" | "date-time" | "timestamp" => Ok(FieldType::DateTime),
+        other => Err(ErrorCode::InvalidParameter.message(format!("'{other}' isn't a type a field converts to: date or datetime"))),
+    }
+}
+
 fn convert_field(s: &mut Session, p: &Json) -> CmdResult {
     // A prepared result has one concrete type: do not consume it while probing another type.
     let landed = match target(s, p)? {
@@ -1417,14 +1431,7 @@ fn convert_field(s: &mut Session, p: &Json) -> CmdResult {
     }
     let t = write_target(s, p)?;
     let fi = field_of(s, t, ps(p, "field").ok_or("field is required")?)?;
-    let ty = match ps(p, "type").ok_or("type is required")?.to_ascii_lowercase().as_str() {
-        "date" => FieldType::Date,
-        "datetime" | "date-time" | "timestamp" => FieldType::DateTime,
-        other => {
-            return Err(rustgis_data::error::ErrorCode::InvalidParameter
-                .message(format!("'{other}' isn't a type a field converts to: date or datetime")));
-        }
-    };
+    let ty = parse_convert_field_type(p)?;
     let format = match p.get("format") {
         None => "iso",
         Some(v) => v.as_str().ok_or("format must be a string")?,
@@ -2327,11 +2334,7 @@ fn layer_schema_ahead(s: &Session, command: &str, p: &Json) -> Result<super::rea
     let layer = s.map().layer(id).ok_or("no layer")?;
     if command == "edit.convertField" {
         let fi = field_of(s, Target::Layer(id), ps(p, "field").ok_or("field is required")?)?;
-        let ty = match ps(p, "type").unwrap_or("").to_ascii_lowercase().as_str() {
-            "date" => FieldType::Date,
-            "datetime" | "date-time" | "timestamp" => FieldType::DateTime,
-            _ => return Err("type must be date or datetime".into()),
-        };
+        let ty = parse_convert_field_type(p)?;
         check_layer_dates(s, id, fi, ty)?;
     }
     let (command, name, handler) = table_edit(command).ok_or("not a field edit")?;

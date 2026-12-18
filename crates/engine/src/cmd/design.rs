@@ -2465,7 +2465,8 @@ pub(super) fn traverse_geometry(s: &Session, p: &Json) -> Result<(u32, Geometry)
 /// the first so named ignoring case, so a name with case twins is refused. Every design command
 /// finds its fields through this (#1955).
 fn design_field(ds: &rustgis_data::Dataset, name: &str, what: &'static str) -> Result<usize, String> {
-    super::edit::kept_field(ds, name, what)?.ok_or_else(|| format!("no field named '{name}'"))
+    super::edit::kept_field(ds, name, what)?
+        .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{name}'")))
 }
 
 fn domain(s: &mut Session, p: &Json) -> CmdResult {
@@ -2474,7 +2475,10 @@ fn domain(s: &mut Session, p: &Json) -> CmdResult {
     let l = s.map().layer(id).ok_or("no such layer")?;
     if b(p, "clear").unwrap_or(false) {
         // Clearing takes off whatever domain the name reads, twins or not.
-        let fi = l.dataset.field_index(field).ok_or_else(|| format!("no field named '{field}'"))?;
+        let fi = l
+            .dataset
+            .field_index(field)
+            .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{field}'")))?;
         let fname = l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no field")?;
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
         l.design.domains.retain(|d| !d.field.eq_ignore_ascii_case(&fname));

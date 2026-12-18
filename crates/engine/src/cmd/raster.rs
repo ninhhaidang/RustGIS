@@ -1469,7 +1469,7 @@ pub fn read_download_shared_page(
     if raster::grads::is_descriptor_name(name) {
         return read_grads_pack(name, &bytes).and_then(|r| written_grads(name, r)).map(|(r, tiff)| DownloadRead::Written(r, tiff));
     }
-    raster::read_shared_page_with_crs(name, bytes, page, place, crs).map(DownloadRead::Page).map_err(|e| format!("{name}: {e}"))
+    raster::read_shared_page_with_crs(name, bytes, page, place, crs).map(DownloadRead::Page).map_err(|e| e.with_context(name))
 }
 
 /// A GrADS descriptor named `name` and the data file fetched beside it ([`raster::grads::pack`]),
@@ -1526,7 +1526,7 @@ pub(crate) fn read_shared_pdf(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: 
     let picture = |lost: rustgis_data::loss::Notes, r: Option<Raster>| -> Result<DownloadRead, String> {
         let mut r = match r {
             Some(r) => r,
-            None => raster::read_shared_page(name, bytes.clone(), page, true).map_err(|e| format!("{name}: {e}"))?,
+            None => raster::read_shared_page(name, bytes.clone(), page, true).map_err(|e| e.with_context(name))?,
         };
         r.lost.extend(lost);
         Ok(DownloadRead::Page(r))
@@ -1623,9 +1623,9 @@ pub(crate) fn read_raster(path: &str, page: Option<&str>, scan: bool, scaled: bo
             if let Some(refusal @ (AdmissionRefusal::OverviewRead(_) | AdmissionRefusal::PreviewGrid(_))) = refusal
                 && !matches!(error, rustgis_data::DataError::Cancelled)
             {
-                return Err(format!("{path}: {error}\n{}", refusal.message().english()));
+                return Err(format!("{}\n{}", error.with_context(path), refusal.message().english()));
             }
-            Err(format!("{path}: {error}"))
+            Err(error.with_context(path))
         }
     }
 }
@@ -1889,7 +1889,7 @@ fn add_jpeg2000_bytes(s: &mut Session, p: &Value, name: &str, bytes: Vec<u8>, zo
     let c = raster::gdal::convert_jpeg2000(bytes, crs, MAX_UPLOAD_BYTES as u64).map_err(|e| format!("{name}: {e}"))?;
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
     let file_name = format!("{stem}.tif");
-    let mut r = raster::read_bytes(&file_name, &c.tif).map_err(|e| format!("{name}: {e}"))?;
+    let mut r = raster::read_bytes(&file_name, &c.tif).map_err(|e| e.with_context(name))?;
     let scaled = super::layer::scaled(p);
     rustgis_map::raster::physical_units(&mut r, scaled);
     // The GeoTIFF GDAL made names the WGS 84 it assumed, as if the file had.
@@ -2022,7 +2022,7 @@ pub(crate) fn add_bytes_ahead(p: &Value) -> Option<super::reads::ReadWork> {
             use base64::Engine;
             let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| format!("data: {e}"))?;
             drop(data);
-            let raster = raster::read_ascii_bytes(&name, &bytes, crs.as_deref()).map_err(|e| format!("{name}: {e}"))?;
+            let raster = raster::read_ascii_bytes(&name, &bytes, crs.as_deref()).map_err(|e| e.with_context(&name))?;
             Ok((bytes, raster))
         }));
     }
@@ -2127,7 +2127,7 @@ pub(crate) fn add_text_ahead(p: &Value) -> Option<super::reads::ReadWork> {
     let key = ascii_text_key(&name, crs.as_deref());
     Some(super::reads::ahead("Add Data", key, move || -> AsciiBytes {
         let bytes = text.into_bytes();
-        let raster = raster::read_ascii_bytes(&name, &bytes, crs.as_deref()).map_err(|e| format!("{name}: {e}"))?;
+        let raster = raster::read_ascii_bytes(&name, &bytes, crs.as_deref()).map_err(|e| e.with_context(&name))?;
         Ok((bytes, raster))
     }))
 }
@@ -2330,10 +2330,10 @@ pub(crate) fn add_named_bytes_read(
                 Some(asked) => {
                     let stem = std::path::Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
                     rustgis_data::raster::geotiff::read_asked_in(std::io::Cursor::new(bytes.as_slice()), stem, asked)
-                        .map_err(|e| format!("{name}: {e}"))?
+                        .map_err(|e| e.with_context(&name))?
                 }
                 None => raster::read_shared_page_with_crs(&name, bytes.clone(), page.as_deref(), !scan, crs)
-                    .map_err(|e| format!("{name}: {e}"))?,
+                    .map_err(|e| e.with_context(&name))?,
             },
         };
         r.lost.extend(ignored);

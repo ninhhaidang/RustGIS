@@ -34,10 +34,13 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
     if ds.geometry_type != GeometryType::Polyline {
         return Err(format!("{tool} searches a line layer; '{}' holds no lines", ds.name));
     }
-    let cost_field = match s(p, "costField").trim() {
-        "" => None,
-        name => Some(ds.field_index(name).ok_or_else(|| format!("'{}' has no field named '{name}'", ds.name))?),
-    };
+    let cost_field =
+        match s(p, "costField").trim() {
+            "" => None,
+            name => Some(ds.field_index(name).ok_or_else(|| {
+                rustgis_data::error::ErrorCode::FieldNotFound.message(format!("'{}' has no field named '{name}'", ds.name))
+            })?),
+        };
     let unit_m = to_metres(1.0, s(p, "units"))?;
     let snap_m = match p.get("snapDistance").filter(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty())) {
         None => SNAP_M,

@@ -3258,7 +3258,7 @@ pub(crate) fn mosaic_rasters_work(s: &Session, p: &Value) -> Result<super::workf
             let r = match input? {
                 MosaicInput::Layer(r) => r,
                 MosaicInput::File(n) => {
-                    let r = raster::read_path(std::path::Path::new(&n)).map_err(|e| format!("{n}: {e}"))?;
+                    let r = raster::read_path(std::path::Path::new(&n)).map_err(|e| e.with_context(&n))?;
                     lost.extend(r.lost.iter().map(|l| (n.clone(), l.clone())));
                     Arc::new(r)
                 }

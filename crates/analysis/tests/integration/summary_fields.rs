@@ -332,7 +332,7 @@ fn dissolve_refuses_bad_statistics() {
     let bad = |statistics: Json| error("dissolve", &layers, json!({"input": "parcels", "field": "zone", "statistics": statistics}));
     assert_eq!(bad(json!([{"field": "owner", "statistic": "SUM"}])), "SUM needs a numeric field ('owner' is not)");
     assert_eq!(bad(json!([{"field": "owner", "statistic": "MEDIAN"}])), "MEDIAN needs a numeric field ('owner' is not)");
-    assert_eq!(bad(json!([{"field": "nope", "statistic": "SUM"}])), "no field named 'nope'");
+    assert_eq!(bad(json!([{"field": "nope", "statistic": "SUM"}])), "[error.field-not-found] no field named 'nope'");
     assert!(bad(json!([{"field": "pop", "statistic": "TOTAL"}])).starts_with("the statistic for 'pop' must be one of COUNT, SUM"));
     assert_eq!(bad(json!([{"field": "pop", "statistic": "SUM"}, {"field": "POP", "statistic": "sum"}])), "SUM of 'POP' is listed twice");
     assert!(bad(json!({"field": "pop", "statistic": "SUM"})).starts_with("Statistics must be a list"));
@@ -553,7 +553,7 @@ fn summarize_within_refuses_bad_statistics_and_clashing_names() {
     assert_eq!(err("counted", json!([{"field": "val", "statistic": "SUM"}])), "the output would have two fields named 'SUM_val'");
     // A statistic is named for the points' field, never for the polygons' fields: the zones have
     // no `val`, and their `name` isn't a field of the points.
-    assert_eq!(err("zones", json!([{"field": "name", "statistic": "COUNT"}])), "no field named 'name'");
+    assert_eq!(err("zones", json!([{"field": "name", "statistic": "COUNT"}])), "[error.field-not-found] no field named 'name'");
     assert_eq!(err("zones", json!([{"field": "label", "statistic": "MEAN"}])), "MEAN needs a numeric field ('label' is not)");
     assert!(err("zones", json!([{"field": "val", "statistic": "P100"}])).starts_with("the statistic for 'val' must be one of"));
     assert_eq!(

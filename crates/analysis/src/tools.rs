@@ -2108,7 +2108,7 @@ fn keep_source_crs(out: &mut Dataset, ds: &Dataset, overlay: &Dataset) {
 /// If multiple fields in `ds.fields` match `name` case-insensitively, returns an error
 /// detailing the collision rather than silently selecting an arbitrary field.
 pub fn find_field_case_insensitive(ds: &Dataset, name: &str) -> Result<usize, String> {
-    ds.find_field(name)?.ok_or_else(|| format!("no field named '{name}'"))
+    ds.find_field(name)?.ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{name}'")))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -7942,7 +7942,10 @@ fn kernel_density_tool(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String>
     let field_name = s(p, "field").trim();
     let fi = if !field_name.is_empty() {
         let idx = find_field_case_insensitive(ds, field_name)?;
-        let f = ds.fields.get(idx).ok_or_else(|| format!("no field named '{field_name}'"))?;
+        let f = ds
+            .fields
+            .get(idx)
+            .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{field_name}'")))?;
         if !f.ty.is_numeric() {
             return Err(format!("field '{field_name}' must be numeric (is {})", f.ty.label()));
         }
@@ -23115,7 +23118,7 @@ mod tests {
             refused(serde_json::json!({"fields": ["k"], "merge": [{"field": "Pop", "rule": "sum"}]})),
             "the merge rule for 'pop' needs 'pop' in Fields to Add (`fields`)"
         );
-        assert_eq!(refused(serde_json::json!({"fields": ["k", "zzz"]})), "no field named 'zzz'");
+        assert_eq!(refused(serde_json::json!({"fields": ["k", "zzz"]})), "[error.field-not-found] no field named 'zzz'");
         assert_eq!(refused(serde_json::json!({"fields": ["k", "K"]})), "join field 'K' is listed twice");
         assert_eq!(refused(serde_json::json!({"fields": false})), "Join field must be a field name or a list of them");
         assert_eq!(refused(serde_json::json!({"fields": ["k", 3]})), "Join fields must be field names");

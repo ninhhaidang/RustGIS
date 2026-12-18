@@ -2300,7 +2300,7 @@ fn read_path_placing(path: &Path, world: bool, crs: Option<&str>) -> Result<Rast
             // Converted once to a GeoTIFF in the cache; the layer still names this file.
             return read_converted(path, &gdal::convert(path, None, None)?);
         }
-        other => return Err(DataError::Unsupported(format!(".{other}"))),
+        other => return Err(DataError::NoReader(format!(".{other}"))),
     };
     // `apply_pam` takes the no-data of the bands the raster has, which the decoder may not have
     // left out of the rounded count: it left out the sidecar's no-data for all bands. When the two
@@ -3236,7 +3236,7 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<Raster> {
         "hgt" => hgt::read(file_name, bytes),
         e if ELEVATION_EXTENSIONS.contains(&e) => dted::read(file_name, bytes),
         "ctl" => Err(DataError::Format(grads::NEEDS_ITS_DATA.into())),
-        other => Err(DataError::Unsupported(format!(".{other}"))),
+        other => Err(DataError::NoReader(format!(".{other}"))),
     }
 }
 

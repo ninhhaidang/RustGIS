@@ -292,6 +292,72 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn remaining_field_raster_and_convert_field_codes() {
+        struct RemoveOnDrop(std::path::PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let unknown = RemoveOnDrop(std::env::temp_dir().join(format!("rustgis-unsupported-raster-{}.xyzzy", std::process::id())));
+        std::fs::write(&unknown.0, "x").unwrap();
+
+        let direct_read = crate::cmd::raster::read_raster_as(unknown.0.to_str().unwrap(), None, false, false, None).err().unwrap();
+        assert_eq!(ErrorCode::from_message(&direct_read), Some(ErrorCode::UnsupportedFormat), "{direct_read}");
+        let bytes_err = rustgis_data::raster::read_bytes("unknown.xyzzy", b"x").unwrap_err();
+        assert_eq!(ErrorCode::from_message(&bytes_err.with_context("unknown.xyzzy")), Some(ErrorCode::UnsupportedFormat));
+
+        let missing_tif = std::env::temp_dir().join("rustgis-no-such-folder").join("tile.tif");
+        let cases = [
+            ("stac.addMosaic", json!({"path": &unknown.0}), ErrorCode::UnsupportedFormat),
+            ("raster.mosaic", json!({"inputs": [&missing_tif, &missing_tif]}), ErrorCode::FileNotFound),
+            ("edit.convertField", json!({"layer": "Cities", "field": "name"}), ErrorCode::MissingParameter),
+            ("edit.convertField", json!({"layer": "Cities", "field": "name", "type": 5}), ErrorCode::InvalidParameter),
+            ("data.domain", json!({"layer": "Cities", "field": "nofield", "min": 0, "max": 5}), ErrorCode::FieldNotFound),
+            ("data.domain", json!({"layer": "Cities", "field": "nofield", "clear": true}), ErrorCode::FieldNotFound),
+            (
+                "gp.run",
+                json!({"tool": "kernelDensity", "params": {"input": "Cities", "crs": "EPSG:3857", "field": "nofield"}}),
+                ErrorCode::FieldNotFound,
+            ),
+            (
+                "gp.run",
+                json!({"tool": "serviceArea", "params": {"network": "Rivers", "facilities": "Cities", "costField": "nofield", "breaks": "1000"}}),
+                ErrorCode::FieldNotFound,
+            ),
+            (
+                "analysis.route",
+                json!({"layer": "Rivers", "from": [0.0, 0.0], "to": [1.0, 1.0], "costField": "nofield"}),
+                ErrorCode::FieldNotFound,
+            ),
+        ];
+        for (id, params, code) in cases {
+            let mut s = Session::new(sample::world_project());
+            let failed = s.run_detailed(id, &params).unwrap_err();
+            assert_eq!(failed.code(), Some(code), "{id}: {failed}");
+            if id == "edit.convertField" && params.get("type") == Some(&json!(5)) {
+                assert!(failed.message().contains("type must be text"), "{failed}");
+            }
+        }
+
+        // Background preparation for edit.convertField returns the same coded type errors.
+        for (params, code, expected) in [
+            (json!({"layer": "Cities", "field": "name"}), ErrorCode::MissingParameter, "type is required"),
+            (json!({"layer": "Cities", "field": "name", "type": 5}), ErrorCode::InvalidParameter, "type must be text"),
+            (json!({"layer": "Cities", "field": "name", "type": "blob"}), ErrorCode::InvalidParameter, "isn't a type"),
+        ] {
+            let mut s = Session::new(sample::world_project());
+            let err = match crate::cmd::reads::read_ahead(&mut s, "edit.convertField", &params) {
+                Ok(_) => panic!("expected read_ahead error for {params}"),
+                Err(e) => e,
+            };
+            assert_eq!(ErrorCode::from_message(&err), Some(code), "{params}: {err}");
+            assert!(err.contains(expected), "{params}: {err}");
+        }
+    }
+
     #[test]
     fn a_failed_script_is_taken_back_whole() {
         let mut s = Session::new(sample::world_project());

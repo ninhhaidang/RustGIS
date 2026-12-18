@@ -47,8 +47,8 @@ pub(crate) fn mosaic_work(_: &Session, p: &Value) -> Result<Work, String> {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         // Absolute, as a raster file's path is kept, so a project saved elsewhere finds the list.
         let path = std::path::absolute(&path).map(|p| p.display().to_string()).unwrap_or(path);
-        let mut raster = rustgis_data::raster::read_path_with(std::path::Path::new(&path), asset.as_deref(), None)
-            .map_err(|e| format!("{path}: {e}"))?;
+        let mut raster =
+            rustgis_data::raster::read_path_with(std::path::Path::new(&path), asset.as_deref(), None).map_err(|e| e.with_context(&path))?;
         if let Some(name) = name {
             raster.name = name;
         }
