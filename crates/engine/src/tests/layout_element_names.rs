@@ -223,3 +223,57 @@ fn a_name_with_spaces_from_a_file_addresses_its_own_element() {
     s.run("layout.removeElement", &json!({"element": " A "})).unwrap();
     assert_eq!(names(&s), ["A"]);
 }
+
+/// Layout selection keeps missing layouts, an unchosen layout and malformed selectors distinct.
+#[test]
+fn layout_selection_reports_the_cause_without_changing_the_project() {
+    use rustgis_data::error::ErrorCode;
+    let mut s = Session::new(Project::default());
+    let mut codes = Vec::new();
+    for count in 0..=2 {
+        if count > 0 {
+            s.run("layout.new", &json!({"name": if count == 1 { "Atlas" } else { "Inset" }, "template": "blank"})).unwrap();
+        }
+        s.run("layout.close", &json!({})).unwrap();
+        let mut cases = vec![
+            (json!({"layout": "Missing"}), "error.layout-not-found", "no layout 'Missing'"),
+            (json!({"layout": "0"}), "error.layout-not-found", "no layout '0'"),
+            (json!({"layout": 9}), "error.layout-not-found", "no layout 9"),
+            (json!({"layout": false}), "error.invalid-parameter", "layout must be a layout's name or index"),
+            (json!({"layout": -1}), "error.invalid-parameter", "layout must be a layout's name or index"),
+            (json!({"layout": 0.5}), "error.invalid-parameter", "layout must be a layout's name or index"),
+        ];
+        if count != 1 {
+            cases.extend([
+                (json!({}), "error.no-active-layout", "open a layout first"),
+                (json!({"layout": null}), "error.no-active-layout", "open a layout first"),
+            ]);
+        }
+        for (params, code, detail) in cases {
+            for command in ["layout.activate", "layout.page"] {
+                let before = serde_json::to_value(&s.project).unwrap();
+                let history = (s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>());
+                let why = s.run(command, &params).unwrap_err();
+                assert!(why.ends_with(detail), "{command}: {why}");
+                codes.push((ErrorCode::from_message(&why).map(|c| c.spec().id), code));
+                assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+                assert_eq!((s.undo_labels().collect::<Vec<_>>(), s.redo_labels().collect::<Vec<_>>()), history);
+                assert_eq!(s.active_layout, None);
+            }
+        }
+        if count > 0 {
+            // A single layout is still the fallback; names ignore case and numbers are indices.
+            for params in [json!({"layout": "aTlAs"}), json!({"layout": 0})] {
+                assert_eq!(s.run("layout.activate", &params).unwrap()["layout"], 0);
+                s.run("layout.close", &json!({})).unwrap();
+            }
+            if count == 1 {
+                for params in [json!({}), json!({"layout": null})] {
+                    assert_eq!(s.run("layout.activate", &params).unwrap()["layout"], 0);
+                    s.run("layout.close", &json!({})).unwrap();
+                }
+            }
+        }
+    }
+    assert!(codes.iter().all(|(actual, expected)| *actual == Some(*expected)), "{codes:?}");
+}

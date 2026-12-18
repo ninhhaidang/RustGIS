@@ -89,6 +89,16 @@ error_codes! {
         "The requested standalone table is not in the current project.",
         "Check the table name or id in the current project. Reopen the source or choose an existing table.",
     ),
+    LayoutNotFound => (
+        "error.layout-not-found",
+        "The requested layout is not in the current project.",
+        "Check the layout name or index. Open an existing layout or create one before retrying.",
+    ),
+    NoActiveLayout => (
+        "error.no-active-layout",
+        "The command needs a layout, but none is open and there is no single layout to use.",
+        "Open or create a layout, or supply an existing layout name or index.",
+    ),
     MissingProgram => (
         "error.missing-program",
         "A required external program or its launch dependency could not be found when starting it.",

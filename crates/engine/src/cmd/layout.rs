@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use rustgis_data::error::ErrorCode;
 use rustgis_geom::{Coord, Extent};
 use rustgis_map::layout::{
     Anchor, Arrange, ArrowStyle, Background, CHART_BAR, CHART_BARS, CHART_OUTLINE, COLORBAR_TEXT_PT, ChartForm, ChartOrder, ChartOutline,
@@ -553,17 +554,24 @@ fn index(input: &impl super::InputSource, p: &Value) -> Result<usize, String> {
     match p.get("layout") {
         None | Some(Value::Null) => {}
         Some(Value::String(n)) => {
-            return ls.iter().position(|l| l.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no layout '{n}'"));
+            return ls
+                .iter()
+                .position(|l| l.name.eq_ignore_ascii_case(n))
+                .ok_or_else(|| ErrorCode::LayoutNotFound.message(format!("no layout '{n}'")));
         }
         Some(_) => {
-            let i = super::uint(p, "layout").ok_or("layout must be a layout's name or index")?;
-            return usize::try_from(i).ok().filter(|i| *i < ls.len()).ok_or_else(|| format!("no layout {i}"));
+            let i =
+                super::uint(p, "layout").ok_or_else(|| ErrorCode::InvalidParameter.message("layout must be a layout's name or index"))?;
+            return usize::try_from(i)
+                .ok()
+                .filter(|i| *i < ls.len())
+                .ok_or_else(|| ErrorCode::LayoutNotFound.message(format!("no layout {i}")));
         }
     }
     s.active_layout
         .filter(|i| *i < ls.len())
         .or(if ls.len() == 1 { Some(0) } else { None })
-        .ok_or_else(|| "open a layout first".to_string())
+        .ok_or_else(|| ErrorCode::NoActiveLayout.message("open a layout first"))
 }
 
 /// Parameters where `name` names the layout (Open, Delete and Rename Layout) as `layout`.
