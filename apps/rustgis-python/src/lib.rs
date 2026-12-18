@@ -343,7 +343,7 @@ impl Engine {
                     }
                     None => None,
                 };
-                ds.push(g, r.values().cloned().collect());
+                ds.push(g, r.values().map(|v| v.to_value()).collect());
             }
             let text = rustgis_engine::data::io::to_geojson(&ds).to_string();
             // The selected rows lack what the layer's do: said of the layer, whose system and body

@@ -84,7 +84,7 @@ pub use date::{Date, DateTime};
 pub use geometry::{Geometry, GeometryType, Measure, VertexId, ambiguous_area_message, pole_loop_count, pole_loop_message};
 pub use row_access::{RowRef, RowsIter, SavedValues, Values};
 pub use rustgis_geom::{Coord, Extent};
-pub use value::{Field, FieldType, Value};
+pub use value::{Field, FieldType, Value, ValueRef};
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -1676,7 +1676,7 @@ impl Dataset {
     }
 
     /// Value of `field` for feature `row` (Null when out of range).
-    pub fn value(&self, row: usize, field: usize) -> &Value {
+    pub fn value(&self, row: usize, field: usize) -> ValueRef<'_> {
         self.features.value(row, field)
     }
 
@@ -1965,7 +1965,7 @@ impl Dataset {
         for (restored_row, (i, stored)) in restored.into_iter().enumerate() {
             stop_when_asked(restored_row)?;
             for (k, field) in results.fields.iter().enumerate().take(width) {
-                let v = self.field_index(&field.name).and_then(|j| stored.values().nth(j)).cloned().unwrap_or(Value::Null);
+                let v = self.field_index(&field.name).and_then(|j| stored.values().nth(j)).map_or(Value::Null, ValueRef::to_value);
                 results.features.set_value(i, k, v);
             }
         }
@@ -2069,7 +2069,7 @@ impl Dataset {
     pub fn numeric_range(&self, field: usize, rows: &[bool]) -> Option<(f64, f64)> {
         let mut r: Option<(f64, f64)> = None;
         for f in self.kept_features(rows) {
-            if let Some(v) = f.get(field).and_then(Value::as_f64) {
+            if let Some(v) = f.get(field).and_then(ValueRef::as_f64) {
                 r = Some(match r {
                     Some((a, b)) => (a.min(v), b.max(v)),
                     None => (v, v),

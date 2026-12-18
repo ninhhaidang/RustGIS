@@ -3271,7 +3271,7 @@ mod tests {
 
     fn number(ds: &Dataset, row: usize, field: &str) -> f64 {
         match ds.value(row, ds.field_index(field).unwrap()) {
-            Value::Float(v) => *v,
+            rustgis_data::ValueRef::Float(v) => v,
             v => panic!("{field}: {v:?}"),
         }
     }

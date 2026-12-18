@@ -7,7 +7,7 @@
 //! first ([`gate`]).
 
 use rustgis_engine::data::cmd_error::CmdError;
-use rustgis_engine::data::{Value as Attr, progress, query, value::cmp_number};
+use rustgis_engine::data::{Value as Attr, ValueRef as AttrRef, progress, query, value::cmp_number};
 use rustgis_engine::policy::{Call, Outcome, Permit, Scope};
 use rustgis_engine::{Session, analysis, project};
 use serde_json::{Value, json};
@@ -1497,7 +1497,7 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
         if let Some((ref order, descending)) = ordering {
             let key = match order {
                 ReadOrder::Field(fi) => sort_key(ds.features.value(r, *fi)),
-                ReadOrder::Expression(alias, expr) => sort_key(&computed_value(alias, expr, ds, r, &env)?),
+                ReadOrder::Expression(alias, expr) => sort_key(computed_value(alias, expr, ds, r, &env)?.view()),
             };
             ranked.push((r, key));
             if ranked.len() == 2 * limit {
@@ -1548,7 +1548,7 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
             if !expressions.is_empty() {
                 let computed = expressions
                     .iter()
-                    .map(|(alias, expr)| Ok(((*alias).to_string(), attr_json(&computed_value(alias, expr, ds, r, &env)?))))
+                    .map(|(alias, expr)| Ok(((*alias).to_string(), attr_json(computed_value(alias, expr, ds, r, &env)?.view()))))
                     .collect::<Result<serde_json::Map<_, _>, String>>()?;
                 o.insert("_computed".into(), Value::Object(computed));
             }
@@ -1589,10 +1589,10 @@ fn computed_value(
 
 type ReadSortKey = (u8, Attr, i64, String);
 
-fn sort_key(value: &Attr) -> ReadSortKey {
+fn sort_key(value: AttrRef<'_>) -> ReadSortKey {
     match value {
-        Attr::Null => (2, Attr::Int(0), 0, String::new()),
-        Attr::Int(i) => (0, Attr::Int(*i), 0, String::new()),
+        AttrRef::Null => (2, Attr::Int(0), 0, String::new()),
+        AttrRef::Int(i) => (0, Attr::Int(i), 0, String::new()),
         v => match (v.as_f64(), v.temporal_key()) {
             (Some(x), _) => (0, Attr::Float(x), 0, String::new()),
             (None, Some(k)) => (0, Attr::Int(0), k, String::new()),
@@ -1612,14 +1612,14 @@ fn trim_ranked(rows: &mut Vec<(usize, ReadSortKey)>, descending: bool, limit: us
     rows.truncate(limit);
 }
 
-fn attr_json(value: &Attr) -> Value {
+fn attr_json(value: AttrRef<'_>) -> Value {
     match value {
-        Attr::Null => Value::Null,
-        Attr::Int(i) => json!(i),
-        Attr::Float(x) => json!(x),
-        Attr::Bool(b) => json!(b),
-        Attr::Text(t) => json!(public_attribute_text(t)),
-        d @ (Attr::Date(_) | Attr::DateTime(_)) => json!(d.to_string()),
+        AttrRef::Null => Value::Null,
+        AttrRef::Int(i) => json!(i),
+        AttrRef::Float(x) => json!(x),
+        AttrRef::Bool(b) => json!(b),
+        AttrRef::Text(t) => json!(public_attribute_text(t)),
+        d @ (AttrRef::Date(_) | AttrRef::DateTime(_)) => json!(d.to_string()),
     }
 }
 

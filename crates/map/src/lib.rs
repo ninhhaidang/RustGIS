@@ -7959,7 +7959,7 @@ mod tests {
             let mut kept = Dataset::new("weeks", GeometryType::Point, fields.to_vec());
             for r in (0..ds.features.len()).filter(|&r| rustgis_data::query::eval(query, &ds, r)) {
                 let f = ds.features.row(r)?;
-                kept.push(f.geometry().cloned(), vec![f.value(0).clone()]);
+                kept.push(f.geometry().cloned(), vec![f.value(0).to_value()]);
             }
             let bytes = rustgis_data::source::fgb::write(&kept).ok()?;
             let source = Applies(rustgis_data::source::open_bytes("kept.fgb", bytes, None).ok()?, self.1);

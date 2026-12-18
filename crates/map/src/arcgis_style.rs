@@ -238,8 +238,8 @@ fn unique(layer: &mut Layer, r: &Value, g: GeometryType, pictures: &mut Pictures
             // They draw nothing, so a layer whose values it doesn't list would show nothing
             // unsaid (its legend leaves a hidden <all other values> out, #207).
             let ds = &layer.dataset;
-            let printed = |v: &rustgis_data::Value| match v {
-                rustgis_data::Value::Text(t) => t.clone(),
+            let printed = |v: rustgis_data::ValueRef<'_>| match v {
+                rustgis_data::ValueRef::Text(t) => t.to_owned(),
                 v => v.to_string(),
             };
             if (0..ds.features.len()).any(|row| !seen.contains_key(&printed(ds.value(row, fi)))) {

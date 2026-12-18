@@ -423,7 +423,7 @@ pub(super) fn service_area(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Str
         crate::control::check()?;
         let Some(f) = ds.features.row(row) else { continue };
         reached.insert(facility);
-        let mut attrs: Vec<Value> = (0..ds.fields.len()).map(|i| f.value(i).clone()).collect();
+        let mut attrs: Vec<Value> = (0..ds.fields.len()).map(|i| f.value(i).to_value()).collect();
         let fid = facilities.get(facility).map_or(Value::Null, |(id, _)| Value::Int(id.cast_signed()));
         let from = if band == 0 { 0.0 } else { breaks.get(band - 1).copied().unwrap_or(0.0) };
         attrs.extend([fid, Value::Float(from), Value::Float(breaks.get(band).copied().unwrap_or(0.0))]);

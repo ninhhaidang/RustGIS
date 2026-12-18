@@ -6,7 +6,7 @@
 //! Row positions stay dense: removing a row moves the rows after it up.
 
 use crate::columns::{Part, Rows};
-use crate::{Feature, Features, Geometry, Table, Value};
+use crate::{Feature, Features, Geometry, Table, Value, ValueRef};
 use std::sync::Arc;
 
 /// One row of a layer, read where it is stored: its id, geometry and values.
@@ -68,17 +68,22 @@ impl<'a> RowRef<'a> {
 
     /// The value of field `field`, or Null where the row has none.
     #[inline]
-    pub fn value(self, field: usize) -> &'a Value {
-        match self.at {
-            At::Row(f) => f.attrs.get(field),
-            At::Part(p, i) => p.cols.get(field).and_then(|c| c.get(i)),
-        }
-        .unwrap_or(&Value::Null)
+    pub fn value(self, field: usize) -> ValueRef<'a> {
+        self.get(field).unwrap_or(ValueRef::Null)
     }
 
     /// The value of field `field`, or `None` past the row's last field.
     #[inline]
-    pub fn get(self, field: usize) -> Option<&'a Value> {
+    pub fn get(self, field: usize) -> Option<ValueRef<'a>> {
+        self.stored_value(field).map(Value::view)
+    }
+
+    /// The [`Value`] field `field` is stored as, or `None` past the row's last field: for the
+    /// expression evaluator, which hands field values on as `Cow<Value>` without copying their
+    /// text, and for the memory estimates of a whole-layer read and of a split into layers, which
+    /// count text capacity. Everything else reads [`RowRef::value`].
+    #[inline]
+    pub(crate) fn stored_value(self, field: usize) -> Option<&'a Value> {
         match self.at {
             At::Row(f) => f.attrs.get(field),
             At::Part(p, i) => p.cols.get(field).and_then(|c| c.get(i)),
@@ -139,7 +144,7 @@ impl serde::Serialize for SavedValues<'_> {
         let values = self.0.values();
         let mut seq = s.serialize_seq(Some(values.len()))?;
         for v in values {
-            seq.serialize_element(v)?;
+            seq.serialize_element(&v)?;
         }
         seq.end()
     }
@@ -155,13 +160,13 @@ pub enum Values<'a> {
 }
 
 impl<'a> Iterator for Values<'a> {
-    type Item = &'a Value;
+    type Item = ValueRef<'a>;
 
     #[inline]
-    fn next(&mut self) -> Option<&'a Value> {
+    fn next(&mut self) -> Option<ValueRef<'a>> {
         match self {
-            Values::Row(it) => it.next(),
-            Values::Part(it, i) => it.next().map(|c| c.get(*i).unwrap_or(&Value::Null)),
+            Values::Row(it) => it.next().map(Value::view),
+            Values::Part(it, i) => it.next().map(|c| c.get(*i).map_or(ValueRef::Null, Value::view)),
         }
     }
 
@@ -173,10 +178,10 @@ impl<'a> Iterator for Values<'a> {
         (n, Some(n))
     }
 
-    fn nth(&mut self, n: usize) -> Option<&'a Value> {
+    fn nth(&mut self, n: usize) -> Option<ValueRef<'a>> {
         match self {
-            Values::Row(it) => it.nth(n),
-            Values::Part(it, i) => it.nth(n).map(|c| c.get(*i).unwrap_or(&Value::Null)),
+            Values::Row(it) => it.nth(n).map(Value::view),
+            Values::Part(it, i) => it.nth(n).map(|c| c.get(*i).map_or(ValueRef::Null, Value::view)),
         }
     }
 }
@@ -184,8 +189,8 @@ impl<'a> Iterator for Values<'a> {
 impl DoubleEndedIterator for Values<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         match self {
-            Values::Row(it) => it.next_back(),
-            Values::Part(it, i) => it.next_back().map(|c| c.get(*i).unwrap_or(&Value::Null)),
+            Values::Row(it) => it.next_back().map(Value::view),
+            Values::Part(it, i) => it.next_back().map(|c| c.get(*i).map_or(ValueRef::Null, Value::view)),
         }
     }
 }
@@ -253,8 +258,8 @@ impl Features {
     /// The value of field `field` in row `row`, or Null where there is none: a cell read without
     /// going through the row.
     #[inline]
-    pub fn value(&self, row: usize, field: usize) -> &Value {
-        self.row(row).map_or(&Value::Null, |r| r.value(field))
+    pub fn value(&self, row: usize, field: usize) -> ValueRef<'_> {
+        self.row(row).map_or(ValueRef::Null, |r| r.value(field))
     }
 
     /// The geometry of row `row`, if the row exists and has one.
@@ -265,7 +270,7 @@ impl Features {
 
     /// Field `field`'s value in every row, in order (Null where a row has none): what a whole-column
     /// read (a statistic, a renderer's classes) gets without visiting other fields.
-    pub fn column(&self, field: usize) -> impl ExactSizeIterator<Item = &Value> + DoubleEndedIterator + Clone + '_ {
+    pub fn column(&self, field: usize) -> impl ExactSizeIterator<Item = ValueRef<'_>> + DoubleEndedIterator + Clone + '_ {
         self.rows().map(move |r| r.value(field))
     }
 
@@ -461,7 +466,7 @@ impl Features {
             step(chunk.len())?;
             for row in chunk.iter().filter_map(|&r| self.row(r)) {
                 id = id.saturating_add(1);
-                batch.push(Feature::new(id, row.geometry().cloned(), row.values().cloned().collect()));
+                batch.push(Feature::new(id, row.geometry().cloned(), row.values().map(ValueRef::to_value).collect()));
                 if batch.len() == crate::columns::PART {
                     out.extend_rows(std::mem::take(&mut batch));
                 }
@@ -717,7 +722,7 @@ mod tests {
     #[test]
     fn a_subset_keeps_the_order_it_is_given_and_numbers_its_rows() {
         let ds = layer();
-        let names = |f: &Features| f.rows().map(|r| (r.id(), r.value(0).clone())).collect::<Vec<_>>();
+        let names = |f: &Features| f.rows().map(|r| (r.id(), r.value(0).to_value())).collect::<Vec<_>>();
         let t = |s: &str| Value::Text(s.into());
         assert_eq!(names(&ds.features.subset_all(&[0, 2])), [(1, t("a")), (2, t("c"))]);
         // Out of order, as a selection made by clicking can be, and with a row past the last.
@@ -734,7 +739,7 @@ mod tests {
         // A step's error stops either way of copying.
         assert!(many.subset(&reversed, |_| Err(())).is_err());
         assert!(many.subset(&[0, 1], |_| Err(())).is_err());
-        assert!(back.rows().enumerate().all(|(i, r)| r.id() == i as u64 + 1 && r.value(0) == &Value::Int((n - 1 - i) as i64)));
+        assert!(back.rows().enumerate().all(|(i, r)| r.id() == i as u64 + 1 && r.value(0) == Value::Int((n - 1 - i) as i64)));
         // The full part keeps its few distinct values encoded.
         assert!(back.table.parts().first().and_then(|p| p.cols.get(1)).is_some_and(|c| c.is_encoded()));
         // A row added afterwards takes the next id.
@@ -760,13 +765,13 @@ mod tests {
             subset.set_value(2, 0, Value::Int(-2));
         });
         assert!(fired);
-        assert_eq!((source.value(2, 0), other.value(2, 0)), (&Value::Int(2), &Value::Int(2)));
+        assert_eq!((source.value(2, 0), other.value(2, 0)), (crate::ValueRef::Int(2), crate::ValueRef::Int(2)));
         let ((), fired) = crate::before_rows_copy(Box::new(|| {}), || {
             source.set_value(0, 0, Value::Int(-1));
             source.set_geometry(1, None);
         });
         assert!(fired);
-        assert_eq!((other.value(0, 0), other.geometry(1)), (&Value::Int(0), point(1.0).as_ref()));
+        assert_eq!((other.value(0, 0), other.geometry(1)), (crate::ValueRef::Int(0), point(1.0).as_ref()));
     }
 
     #[test]
@@ -853,9 +858,9 @@ mod tests {
         // Rows are stored with a value per column, a short one padded with Null already.
         let mut short = Features::from(vec![Feature::new(1, None, vec![Value::Int(1)]), Feature::new(2, None, vec![])]);
         assert_eq!(short.fit_values(1), 0);
-        assert_eq!(short.column(0).cloned().collect::<Vec<_>>(), [Value::Int(1), Value::Null]);
+        assert_eq!(short.column(0).map(|v| v.to_value()).collect::<Vec<_>>(), [Value::Int(1), Value::Null]);
         assert_eq!(short.fit_values(2), 2);
-        assert_eq!(short.column(1).cloned().collect::<Vec<_>>(), [Value::Null, Value::Null]);
+        assert_eq!(short.column(1).map(|v| v.to_value()).collect::<Vec<_>>(), [Value::Null, Value::Null]);
         assert_eq!(copy.fit_values(1), 3);
         assert_eq!(copy.row(0).map(|r| r.values().len()), Some(1));
         assert_eq!(copy.value(0, 0), &Value::Text("a".into()));
@@ -873,7 +878,7 @@ mod tests {
         assert_eq!(copy.value(1, 0), &Value::Text("b".into()));
         let mut whole = ds.features.clone();
         assert_eq!(whole.try_remove_column(0, || Ok::<(), ()>(())), Ok(()));
-        assert_eq!(whole.column(0).cloned().collect::<Vec<_>>(), [Value::Int(1), Value::Int(2), Value::Null]);
+        assert_eq!(whole.column(0).map(|v| v.to_value()).collect::<Vec<_>>(), [Value::Int(1), Value::Int(2), Value::Null]);
     }
 
     #[test]
@@ -895,14 +900,14 @@ mod tests {
             assert_eq!(row.to_feature(), ds.features[r]);
             assert_eq!(row.id(), ds.features[r].id);
             assert_eq!(row.geometry(), f.geometry(r));
-            assert_eq!(row.values().cloned().collect::<Vec<_>>(), ds.features[r].attrs);
+            assert_eq!(row.values().map(|v| v.to_value()).collect::<Vec<_>>(), ds.features[r].attrs);
         }
         assert_eq!(f.value(1, 1), &Value::Int(2));
         // Padded by `push`, so the short row reads Null; past the end is Null too.
         assert_eq!(f.value(2, 1), &Value::Null);
-        assert_eq!((f.value(9, 0), f.value(0, 9)), (&Value::Null, &Value::Null));
+        assert_eq!((f.value(9, 0), f.value(0, 9)), (crate::ValueRef::Null, crate::ValueRef::Null));
         assert!(f.row(3).is_none() && f.geometry(1).is_none());
-        assert_eq!(f.column(0).map(Value::to_string).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(f.column(0).map(|v| v.to_string()).collect::<Vec<_>>(), ["a", "b", "c"]);
         assert_eq!(f.rows().rev().map(|r| r.id()).collect::<Vec<_>>(), [3, 2, 1]);
         assert_eq!(f.to_rows(), ds.features.to_vec());
     }
@@ -923,7 +928,7 @@ mod tests {
 
         assert_eq!(copy.set_value(0, 1, Value::Int(10)), Some(Value::Int(1)));
         assert!(!copy.shares(&ds.features));
-        assert_eq!((ds.features.value(0, 1), copy.value(0, 1)), (&Value::Int(1), &Value::Int(10)));
+        assert_eq!((ds.features.value(0, 1), copy.value(0, 1)), (crate::ValueRef::Int(1), crate::ValueRef::Int(10)));
         assert_eq!(copy.set_geometry(1, ds.features.geometry(0).cloned()), Some(None));
         assert_eq!(copy.geometry(1), ds.features.geometry(0));
     }
@@ -957,11 +962,14 @@ mod tests {
     fn columns_change_in_every_row() {
         let mut ds = layer();
         assert_eq!(ds.ensure_field("flag", FieldType::Boolean), 2);
-        assert_eq!(ds.features.column(2).cloned().collect::<Vec<_>>(), [Value::Null, Value::Null, Value::Null]);
+        assert_eq!(ds.features.column(2).map(|v| v.to_value()).collect::<Vec<_>>(), [Value::Null, Value::Null, Value::Null]);
         let old = ds.features.replace_column(1, vec![Value::Int(7), Value::Int(8), Value::Int(9)]);
         assert_eq!(old, Ok(vec![Value::Int(1), Value::Int(2), Value::Null]));
         ds.features.remove_column(0);
-        assert_eq!(ds.features.row(2).map(|r| r.values().cloned().collect::<Vec<_>>()), Some(vec![Value::Int(9), Value::Null]));
+        assert_eq!(
+            ds.features.row(2).map(|r| r.values().map(|v| v.to_value()).collect::<Vec<_>>()),
+            Some(vec![Value::Int(9), Value::Null])
+        );
     }
 
     /// Adding or removing a column copies nothing shared, so it never frees older Undo steps; a
@@ -991,7 +999,7 @@ mod tests {
         // Rows of its own take the column in place.
         let mut own: Features = ds.features.to_rows().into();
         own.add_column(Value::Int(0));
-        assert!(own.rows().all(|r| r.value(2) == &Value::Int(0)));
+        assert!(own.rows().all(|r| r.value(2) == Value::Int(0)));
         // Shared rows take the new column beside their columns, which stay shared.
         copy.add_column(Value::Int(0));
         assert!(!copy.shares(&ds.features));

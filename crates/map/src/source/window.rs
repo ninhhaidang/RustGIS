@@ -878,7 +878,7 @@ mod tests {
             settle(&mut map, &extent);
             let layer = map.layer_mut(id).unwrap();
             let rows = &layer.dataset.features;
-            let row = (0..rows.len()).find(|&r| rows.value(r, 0) == &Value::Int(1)).unwrap();
+            let row = (0..rows.len()).find(|&r| rows.value(r, 0) == Value::Int(1)).unwrap();
             layer.selection.push(row);
             layer.definition_query = Some("week = 1".into());
             settle(&mut map, &extent);
@@ -888,7 +888,7 @@ mod tests {
             assert_eq!((layer.selection.is_empty(), said), (numbered, numbered), "numbered: {numbered}");
             // A second clearing, after the first notice was taken, is said again.
             let rows = &layer.dataset.features;
-            if let Some(row) = (0..rows.len()).find(|&r| rows.value(r, 0) == &Value::Int(1)) {
+            if let Some(row) = (0..rows.len()).find(|&r| rows.value(r, 0) == Value::Int(1)) {
                 layer.selection.push(row);
             }
             layer.definition_query = Some("week >= 1".into());

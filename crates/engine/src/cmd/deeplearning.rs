@@ -255,7 +255,7 @@ fn training_polygons(ds: &rustgis_data::Dataset, fi: usize) -> Result<(Vec<Strin
     for ft in ds.features.rows() {
         let Some(Geometry::Polygon(polys)) = ft.geometry() else { continue };
         let v = ft.value(fi);
-        if matches!(v, rustgis_data::Value::Null) || v.to_string().trim().is_empty() {
+        if matches!(v, rustgis_data::ValueRef::Null) || v.to_string().trim().is_empty() {
             continue;
         }
         let key = v.to_string();

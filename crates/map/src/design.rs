@@ -2,7 +2,7 @@
 //! contingent values), an edit archive, feature templates, and the map's relationships, snapping,
 //! topology rules and edit settings. The engine enforces them on every edit.
 
-use rustgis_data::{Feature, Value};
+use rustgis_data::{Feature, Value, ValueRef};
 use serde::{Deserialize, Serialize};
 
 /// The values a field may take.
@@ -22,17 +22,19 @@ pub struct Domain {
 
 impl Domain {
     /// Whether a value is allowed (empty values always are).
-    pub fn allows(&self, v: &Value) -> bool {
+    pub fn allows<'a>(&self, v: impl Into<ValueRef<'a>>) -> bool {
+        let v = v.into();
         if v.is_null() {
             return true;
         }
         match &self.kind {
-            DomainKind::Coded(codes) => codes.iter().any(|(c, _)| c == v || c.to_string() == v.to_string()),
+            DomainKind::Coded(codes) => codes.iter().any(|(c, _)| *c == v || c.to_string() == v.to_string()),
             DomainKind::Range { min, max } => v.as_f64().is_some_and(|x| x >= *min && x <= *max),
         }
     }
     /// The description of a coded value.
-    pub fn describe(&self, v: &Value) -> Option<&str> {
+    pub fn describe<'a>(&self, v: impl Into<ValueRef<'a>>) -> Option<&str> {
+        let v = v.into();
         match &self.kind {
             DomainKind::Coded(codes) => codes.iter().find(|(c, _)| c.to_string() == v.to_string()).map(|(_, d)| d.as_str()),
             DomainKind::Range { .. } => None,

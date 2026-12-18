@@ -1998,7 +1998,7 @@ impl Renderer {
                 // Text compares as it is; other values as they print.
                 let printed;
                 let v = match ds.value(row, fi) {
-                    rustgis_data::Value::Text(t) => t.as_str(),
+                    rustgis_data::ValueRef::Text(t) => t,
                     v => {
                         printed = v.to_string();
                         printed.as_str()

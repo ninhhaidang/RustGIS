@@ -251,7 +251,7 @@ mod tests {
     fn float(ds: &Dataset, row: usize, field: &str) -> f64 {
         let i = ds.fields.iter().position(|f| f.name == field).unwrap();
         match ds.value(row, i) {
-            Value::Float(v) => *v,
+            rustgis_data::ValueRef::Float(v) => v,
             v => panic!("{field}: {v:?}"),
         }
     }

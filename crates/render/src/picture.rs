@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::Canvas;
 use crate::vector::Pixels;
 use base64::Engine;
-use rustgis_data::{Dataset, Value};
+use rustgis_data::Dataset;
 use rustgis_map::Picture;
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
@@ -563,7 +563,7 @@ fn decode_bytes(bytes: &[u8], side: u32) -> Option<(Pixmap, f32)> {
 
 /// Draws row `row`'s picture into the pixel rectangle (x0, y0)–(x1, y1).
 pub fn draw(pm: &mut Canvas, ds: &Dataset, row: usize, (x0, y0, x1, y1): (f32, f32, f32, f32), opacity: f32) {
-    let Some(Value::Text(b64)) = ds.field_index("image").map(|fi| ds.value(row, fi)) else { return };
+    let Some(rustgis_data::ValueRef::Text(b64)) = ds.field_index("image").map(|fi| ds.value(row, fi)) else { return };
     let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e5 || h > 1e5 {
         return;

@@ -1189,7 +1189,7 @@ fn same_on(a: rustgis_data::RowRef<'_>, b: rustgis_data::RowRef<'_>, map: &[Opti
     a.geometry() == b.geometry()
         && a.values().enumerate().all(|(i, v)| match map.get(i).copied().flatten() {
             Some(j) => b.value(j) == v,
-            None => !strict || *v == rustgis_data::Value::Null,
+            None => !strict || v == rustgis_data::Value::Null,
         })
 }
 
@@ -1333,7 +1333,7 @@ pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, p
                     b.geometry() != x.geometry()
                         || to_source.iter().enumerate().any(|(i, j)| {
                             j.is_some_and(|j| {
-                                to_base.get(i).copied().flatten().map_or(&rustgis_data::Value::Null, |k| b.value(k)) != x.value(j)
+                                to_base.get(i).copied().flatten().map_or(rustgis_data::ValueRef::Null, |k| b.value(k)) != x.value(j)
                             })
                         })
                 })
@@ -1385,10 +1385,11 @@ pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, p
                 let keep = !had.contains(&x.id()) || now_ids.contains(&x.id());
                 // Deleted offline but changed in the source meanwhile, a value in a field only the
                 // source has included.
-                if !keep && (changed_at_home(x) || source_only.iter().any(|&j| *x.value(j) != rustgis_data::Value::Null)) {
+                if !keep && (changed_at_home(x) || source_only.iter().any(|&j| x.value(j) != rustgis_data::Value::Null)) {
                     conflicts.push(tag(&lname, x.id()));
                     // The map's feature lost: every value it held, and its shape.
-                    let values = home_fields.iter().zip(x.values()).filter(|(_, v)| !v.is_null()).map(|(f, v)| (f.name.clone(), v.clone()));
+                    let values =
+                        home_fields.iter().zip(x.values()).filter(|(_, v)| !v.is_null()).map(|(f, v)| (f.name.clone(), v.to_value()));
                     lost.push(conflict(
                         package,
                         sl_id,
@@ -1431,7 +1432,7 @@ pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, p
                                     .enumerate()
                                     .filter_map(|(i, j)| j.map(|j| (j, f.value(i))))
                                     .filter(|(j, new)| x.value(*j) != *new)
-                                    .filter_map(|(j, _)| sl.dataset.fields.get(j).map(|h| (h.name.clone(), x.value(j).clone())))
+                                    .filter_map(|(j, _)| sl.dataset.fields.get(j).map(|h| (h.name.clone(), x.value(j).to_value())))
                                     .collect();
                                 let shape = (x.geometry() != f.geometry()).then(|| x.geometry().cloned());
                                 lost.push(conflict(package, sl_id, &lname, fid, ConflictKind::Replaced, values, shape));
@@ -1439,7 +1440,7 @@ pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, p
                             sl.dataset.features.set_geometry(r, f.geometry().cloned());
                             for (i, j) in to_source.iter().enumerate() {
                                 if let Some(j) = *j {
-                                    sl.dataset.features.set_value(r, j, f.value(i).clone());
+                                    sl.dataset.features.set_value(r, j, f.value(i).to_value());
                                 }
                             }
                             written.insert(fid);
@@ -1460,9 +1461,9 @@ pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, p
                                 .enumerate()
                                 .filter(|(i, (_, v))| {
                                     let old = was.and_then(|b| to_base.get(*i).copied().flatten().map(|k| b.value(k)));
-                                    old.unwrap_or(&rustgis_data::Value::Null) != *v
+                                    old.unwrap_or(rustgis_data::ValueRef::Null) != *v
                                 })
-                                .map(|(_, (h, v))| (h.name.clone(), v.clone()))
+                                .map(|(_, (h, v))| (h.name.clone(), v.to_value()))
                                 .collect();
                             let shape = was.is_none_or(|b| b.geometry() != f.geometry()).then(|| f.geometry().cloned());
                             lost.push(conflict(package, sl_id, &lname, fid, ConflictKind::Dropped, values, shape));
@@ -1479,7 +1480,7 @@ pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, p
                     let mut attrs = vec![rustgis_data::Value::Null; sl.dataset.fields.len()];
                     for (i, j) in to_source.iter().enumerate() {
                         if let Some(cell) = j.and_then(|j| attrs.get_mut(j)) {
-                            *cell = f.value(i).clone();
+                            *cell = f.value(i).to_value();
                         }
                     }
                     at.insert(id, sl.dataset.features.len());

@@ -3349,7 +3349,7 @@ mod tests {
         assert!(rep.messages.iter().any(|m| m.contains("1 3DSOLID")), "{:?}", rep.messages);
         // The missing block and the block inserting itself are left out, counted.
         assert_eq!(rep.skipped, 2, "{:?}", rep.messages);
-        let col = |ds: &Dataset, f: &str, i: usize| ds.value(i, ds.field_index(f).unwrap()).clone();
+        let col = |ds: &Dataset, f: &str, i: usize| ds.value(i, ds.field_index(f).unwrap()).to_value();
         // Tree points: the block's base point (1, 1) placed at the insert, then 10 along the
         // insert's x axis (rotated 90°) for the second column.
         let trees: Vec<Coord> = points
@@ -4243,7 +4243,7 @@ mod tests {
             assert_eq!(ds.geometry_type, GeometryType::Polygon);
             assert_eq!(ds.features.len(), 1);
             if tilted {
-                let Value::Float(z) = ds.value(0, 8) else { panic!("hatch elevation") };
+                let crate::ValueRef::Float(z) = ds.value(0, 8) else { panic!("hatch elevation") };
                 assert!((z - 0.1 / 2.0_f64.sqrt()).abs() < 1e-14);
             } else {
                 assert_eq!(ds.value(0, 8), &Value::Float(0.1));

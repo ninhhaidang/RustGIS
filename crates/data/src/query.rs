@@ -2232,7 +2232,7 @@ impl<'a> Eval<'a> {
     fn field_value(&self, i: usize) -> &'a Value {
         match self.feature {
             Some(feature) => feature.attrs.get(i).unwrap_or(&Value::Null),
-            None => self.ds.value(self.row, i),
+            None => self.ds.features.row(self.row).and_then(|r| r.stored_value(i)).unwrap_or(&Value::Null),
         }
     }
 

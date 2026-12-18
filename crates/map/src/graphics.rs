@@ -48,7 +48,7 @@ pub fn dataset(name: &str) -> Dataset {
 
 fn text<'a>(ds: &'a Dataset, row: usize, field: &str) -> Option<&'a str> {
     match ds.field_index(field).map(|fi| ds.value(row, fi)) {
-        Some(Value::Text(t)) => Some(t.as_str()),
+        Some(rustgis_data::ValueRef::Text(t)) => Some(t),
         _ => None,
     }
 }

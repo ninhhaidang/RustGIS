@@ -518,7 +518,7 @@ fn rows(ds: &Dataset, key: &str) -> std::collections::BTreeMap<String, Vec<(Stri
     let k = ds.field_index(key).unwrap_or_else(|| panic!("{}: no field '{key}'", ds.name));
     (0..ds.features.len())
         .map(|r| {
-            let fields = ds.fields.iter().enumerate().map(|(i, f)| (f.name.clone(), ds.value(r, i).clone())).collect();
+            let fields = ds.fields.iter().enumerate().map(|(i, f)| (f.name.clone(), ds.value(r, i).to_value())).collect();
             (ds.value(r, k).to_string(), fields)
         })
         .collect()
@@ -599,7 +599,7 @@ fn join_overlay_summarise_map_save_reopen_and_share() {
     let (id, value) = (zoned.field_index("parcel_id").unwrap(), zoned.field_index("value_usd").unwrap());
     let split = (0..zoned.features.len()).filter(|&r| zoned.value(r, id).to_string() == "00103").collect::<Vec<_>>();
     assert_eq!(split.len(), 2, "the overlay splits 00103");
-    assert!(split.iter().all(|&r| zoned.value(r, value) == &Field::Null), "00103 has no assessment");
+    assert!(split.iter().all(|&r| zoned.value(r, value) == Field::Null), "00103 has no assessment");
 
     let png = dir.path("map.png");
     s.run("share.exportMap", &json!({"path": png, "width": 320, "height": 200})).unwrap();
@@ -623,7 +623,8 @@ fn join_overlay_summarise_map_save_reopen_and_share() {
     reopened.run("share.exportLayer", &json!({"layer": "zoned", "path": gpkg})).unwrap();
     let (back, _) = io::read_path(&gpkg).unwrap();
     assert_eq!(check_values(&back), 13, "values survive the GeoPackage");
-    let ids = |ds: &Dataset| (0..ds.features.len()).map(|r| ds.value(r, ds.field_index("parcel_id").unwrap()).clone()).collect::<Vec<_>>();
+    let ids =
+        |ds: &Dataset| (0..ds.features.len()).map(|r| ds.value(r, ds.field_index("parcel_id").unwrap()).to_value()).collect::<Vec<_>>();
     assert_eq!(ids(&back), ids(&zoned), "parcel ids, leading zeros included");
     let area =
         |ds: &Dataset| -> f64 { (0..ds.features.len()).filter_map(|r| ds.value(r, ds.field_index("area_km2").unwrap()).as_f64()).sum() };

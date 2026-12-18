@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use geo::{Area, BooleanOps, CoordsIter, Euclidean, HausdorffDistance, Length, MultiLineString, MultiPolygon};
 use rustgis_analysis::convert::{to_multiline, to_multipolygon};
 use rustgis_analysis::{Inputs, Output};
-use rustgis_data::{Dataset, Geometry, Value};
+use rustgis_data::{Dataset, Geometry, ValueRef};
 use serde_json::Value as Json;
 
 /// Polygons may differ by this fraction of their area (0.1 ppm: 160 m² of a 40 km square).
@@ -57,8 +57,8 @@ impl Inputs for Layers {
 fn text(ds: &Dataset, row: usize, field: &str) -> Option<String> {
     let fi = ds.field_index(field)?;
     match ds.value(row, fi) {
-        Value::Null => None,
-        Value::Text(t) => Some(t.clone()),
+        ValueRef::Null => None,
+        ValueRef::Text(t) => Some(t.to_string()),
         v => Some(v.to_string()),
     }
 }

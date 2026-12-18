@@ -539,7 +539,7 @@ pub fn numbers_written_as_null<'a>(rows: impl IntoIterator<Item = crate::RowRef<
             v.is_non_finite()
                 || (ext == "gpkg"
                     && field.ty.is_numeric()
-                    && matches!(v, Value::Text(t) if Value::parse_source(t, field.ty).is_non_finite()))
+                    && matches!(v, crate::ValueRef::Text(t) if Value::parse_source(t, field.ty).is_non_finite()))
         })
         .count()
 }

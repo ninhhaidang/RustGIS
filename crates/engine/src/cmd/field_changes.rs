@@ -24,7 +24,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use rustgis_data::raster::Crs;
-use rustgis_data::{Geometry, RowRef, Value};
+use rustgis_data::{Geometry, RowRef, Value, ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -235,7 +235,7 @@ impl Serialize for Print<'_> {
         impl Serialize for Values<'_> {
             fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
                 let Print { row, fields, .. } = self.0;
-                s.collect_seq(fields.iter().map(|j| j.map_or(&Value::Null, |j| row.value(j))))
+                s.collect_seq(fields.iter().map(|j| j.map_or(ValueRef::Null, |j| row.value(j))))
             }
         }
         use serde::ser::SerializeStruct;
@@ -888,7 +888,7 @@ pub(crate) fn apply(s: &mut Session, ai: usize, edited: &rustgis_map::Map, chang
             }
         }
         let field_value =
-            |row: usize, field: &str| theirs.field_index(field).map_or(&Value::Null, |i| theirs.features.value(row, i)).clone();
+            |row: usize, field: &str| theirs.field_index(field).map_or(ValueRef::Null, |i| theirs.features.value(row, i)).to_value();
         let mut written = HashSet::new();
         let lost = |kind, id, values, shape| -> Result<_, String> {
             Ok(super::workspace::conflict(&changes.package, lc.layer, &name, id, kind, values, kept_shape(id, shape)?))
@@ -913,10 +913,10 @@ pub(crate) fn apply(s: &mut Session, ai: usize, edited: &rustgis_map::Map, chang
                 let Some(j) = sl.dataset.field_index(field) else { continue };
                 let new = field_value(p, field);
                 let now = sl.dataset.features.value(r, j);
-                if now != &new {
+                if now != new {
                     // Changed at home too: home's value is replaced, and kept as the one that lost.
                     if now != was {
-                        values.push((field.clone(), now.clone()));
+                        values.push((field.clone(), now.to_value()));
                     }
                     sl.dataset.features.set_value(r, j, new);
                     changed = true;
@@ -983,7 +983,7 @@ pub(crate) fn apply(s: &mut Session, ai: usize, edited: &rustgis_map::Map, chang
             let mut attrs = vec![Value::Null; sl.dataset.fields.len()];
             for (f, v) in theirs.fields.iter().zip(row.values()) {
                 if let Some(cell) = sl.dataset.field_index(&f.name).and_then(|j| attrs.get_mut(j)) {
-                    *cell = v.clone();
+                    *cell = v.to_value();
                 }
             }
             sl.dataset.features.push_parts(own, row.geometry().cloned(), attrs);
@@ -1123,7 +1123,7 @@ pub(crate) fn photos_named(
         let ids: HashSet<u64> = lc.added.iter().copied().chain(photo_edits).collect();
         for row in l.dataset.features.rows().filter(|r| ids.contains(&r.id())) {
             for fi in &fis {
-                if let Value::Text(text) = row.value(*fi) {
+                if let ValueRef::Text(text) = row.value(*fi) {
                     named.extend(entries(text));
                 }
             }

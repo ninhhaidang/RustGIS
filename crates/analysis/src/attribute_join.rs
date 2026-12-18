@@ -4,7 +4,7 @@
 //! Conforms to RustGIS zero-panic architecture: bounded allocations, typed error handling,
 //! preservation of target ordering, schema preservation, and deterministic collision handling.
 
-use rustgis_data::{Dataset, Field, FieldType, Value};
+use rustgis_data::{Dataset, Field, FieldType, Value, ValueRef};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -48,22 +48,23 @@ impl JoinKey {
     /// Extracts a comparable [`JoinKey`] from a [`Value`].
     /// Returns `None` for null or non-finite floating-point numbers (NaN, infinity),
     /// ensuring that `NULL` never matches `NULL` and `NaN` never matches `NaN`.
-    pub fn from_value(v: &Value) -> Option<Self> {
+    pub fn from_value<'a>(v: impl Into<ValueRef<'a>>) -> Option<Self> {
+        let v = v.into();
         match v {
-            Value::Null => None,
-            Value::Int(i) => Some(JoinKey::Int(*i)),
-            Value::Text(s) => Some(JoinKey::Text(s.clone())),
-            Value::Bool(b) => Some(JoinKey::Bool(*b)),
+            ValueRef::Null => None,
+            ValueRef::Int(i) => Some(JoinKey::Int(i)),
+            ValueRef::Text(s) => Some(JoinKey::Text(s.to_owned())),
+            ValueRef::Bool(b) => Some(JoinKey::Bool(b)),
             // Dates match as their ISO text, so a date key also matches the same text.
-            Value::Date(_) | Value::DateTime(_) => Some(JoinKey::Text(v.to_string())),
-            Value::Float(f) => {
+            ValueRef::Date(_) | ValueRef::DateTime(_) => Some(JoinKey::Text(v.to_string())),
+            ValueRef::Float(f) => {
                 if !f.is_finite() {
                     return None;
                 }
                 // Normalize whole-number floats to Int so that 10.0 and 10 match across numeric types
-                if f.fract() == 0.0 && *f >= (i64::MIN as f64) && *f < (i64::MAX as f64) {
-                    let as_int = *f as i64;
-                    if (as_int as f64) == *f {
+                if f.fract() == 0.0 && f >= (i64::MIN as f64) && f < (i64::MAX as f64) {
+                    let as_int = f as i64;
+                    if (as_int as f64) == f {
                         return Some(JoinKey::Int(as_int));
                     }
                 }
@@ -74,7 +75,8 @@ impl JoinKey {
 
     /// Extracts a [`JoinKey`] for the given comparison: under [`KeyComparison::NumberAsText`] a
     /// whole number is written out in full (`47157000100`, `-5`), so it equals the same digits as text.
-    pub(crate) fn from_value_compared(v: &Value, comparison: KeyComparison) -> Option<Self> {
+    pub(crate) fn from_value_compared<'a>(v: impl Into<ValueRef<'a>>, comparison: KeyComparison) -> Option<Self> {
+        let v = v.into();
         match (comparison, Self::from_value(v)?) {
             (KeyComparison::NumberAsText, JoinKey::Int(i)) => Some(JoinKey::Text(i.to_string())),
             (KeyComparison::Instant, _) => v.temporal_key().map(JoinKey::Instant),
@@ -373,7 +375,7 @@ fn without_leading_zeros(s: &str) -> Option<&str> {
 }
 
 /// A key value as the user wrote it: text quoted, numbers bare ([`written_key`]).
-fn written(v: &Value) -> String {
+fn written(v: ValueRef<'_>) -> String {
     JoinKey::from_value(v).as_ref().map(written_key).unwrap_or_default()
 }
 
@@ -388,8 +390,8 @@ fn written_key(key: &JoinKey) -> String {
 
 /// A key value as a note lists it: the text itself (cut by [`sample_key`] past
 /// [`SAMPLE_KEY_CHARS`]), a number written out, "" for no key.
-fn key_label(v: &Value) -> String {
-    if let Value::Text(text) = v {
+fn key_label(v: ValueRef<'_>) -> String {
+    if let ValueRef::Text(text) = v {
         return sample_key(text);
     }
     match JoinKey::from_value(v) {
@@ -595,7 +597,7 @@ pub(crate) fn join_field_prepared(
     if comparison == KeyComparison::NumberAsText {
         for (s_idx, s_feat) in source.features.rows().enumerate() {
             crate::control::check()?;
-            if let Value::Text(text) = s_feat.value(source_key_idx)
+            if let ValueRef::Text(text) = s_feat.value(source_key_idx)
                 && let Some(digits) = without_leading_zeros(text)
             {
                 zero_padded_sources.entry(digits.to_string()).or_insert(s_idx);
@@ -663,10 +665,10 @@ pub(crate) fn join_field_prepared(
             if unmatched_target_keys.len() < KEY_LIST_CAP {
                 unmatched_target_keys.push(key_label(t_val));
             }
-            if let (Value::Text(text), Some(JoinKey::Text(_))) = (t_val, &t_key) {
+            if let (ValueRef::Text(text), Some(JoinKey::Text(_))) = (t_val, &t_key) {
                 let key = loose(text);
                 if let Some(rows) = unmatched_target_loose.get_mut(&key) {
-                    let known = rows.iter().any(|&r| matches!(target.features.value(r, target_key_idx), Value::Text(s) if s == text));
+                    let known = rows.iter().any(|&r| matches!(target.features.value(r, target_key_idx), ValueRef::Text(s) if s == text));
                     if known {
                         // The same key again: already held.
                     } else if rows.len() < SAME_LOOSE_CAP {
@@ -683,7 +685,7 @@ pub(crate) fn join_field_prepared(
             }
         }
         for (column, &src_field_idx) in joined.iter_mut().zip(&transfer_indices) {
-            column.push(s_feat.map(|f| f.value(src_field_idx)).cloned().unwrap_or(Value::Null));
+            column.push(s_feat.map(|f| f.value(src_field_idx)).map_or(Value::Null, ValueRef::to_value));
         }
         crate::control::advance(1);
     }
@@ -712,20 +714,20 @@ pub(crate) fn join_field_prepared(
         if unmatched_join_keys.len() < KEY_LIST_CAP {
             unmatched_join_keys.push(key_label(val));
         }
-        if let Value::Text(text) = val
+        if let ValueRef::Text(text) = val
             && !unmatched_target_loose.is_empty()
             && let Some(rows) = unmatched_target_loose.get(&loose(text))
-            && !near_miss_seen.contains(text.as_str())
+            && !near_miss_seen.contains(text)
         {
             // The set of join keys already compared is bounded like the target lookup.
             if near_miss_seen.len() >= LOOSE_KEYS_CAP {
                 near_miss_join_unexamined += 1;
                 continue;
             }
-            near_miss_seen.insert(text.as_str());
+            near_miss_seen.insert(text);
             let before = near_misses;
             for &t_idx in rows {
-                if let Value::Text(target_key) = target.features.value(t_idx, target_key_idx)
+                if let ValueRef::Text(target_key) = target.features.value(t_idx, target_key_idx)
                     && target_key != text
                 {
                     near_misses += 1;
@@ -1876,10 +1878,10 @@ mod tests {
     #[test]
     fn sample_keys_are_bounded() {
         let long = format!("{}A", " ".repeat(1 << 20));
-        let kept = key_label(&Value::Text(long));
+        let kept = key_label(ValueRef::Text(&long));
         assert!(kept.ends_with(&format!("… ({} characters)", (1 << 20) + 1)), "{}", kept.len());
         assert!(kept.chars().count() < SAMPLE_KEY_CHARS + 40);
-        assert_eq!(key_label(&Value::Text("Delta".into())), "Delta");
+        assert_eq!(key_label(ValueRef::Text("Delta")), "Delta");
         assert_eq!(sample_key(&"é".repeat(SAMPLE_KEY_CHARS)), "é".repeat(SAMPLE_KEY_CHARS));
     }
 

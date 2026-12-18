@@ -88,13 +88,14 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
             not_lines += 1;
             continue;
         }
-        let value = fi.map_or(&Value::Null, |fi| ds.value(r, fi));
+        let value = fi.map_or(rustgis_data::ValueRef::Null, |fi| ds.value(r, fi));
         // A NaN equals no value, so each one stays a group of its own; −0 is 0, as it compares.
         let part = crate::stats::equal_key(value);
         match part.as_ref().and_then(|k| index.get(k)).and_then(|&g| groups.get_mut(g)) {
             Some(g) => g.1.push(r),
             None => {
-                let key_bytes = std::mem::size_of::<(Value, Vec<usize>)>() + if let Value::Text(t) = value { t.len() } else { 0 };
+                let key_bytes =
+                    std::mem::size_of::<(Value, Vec<usize>)>() + if let rustgis_data::ValueRef::Text(t) = value { t.len() } else { 0 };
                 retained_bytes = retained_bytes.saturating_add(key_bytes);
                 if retained_bytes > budget {
                     return Err(memory_budget_error(retained_bytes, budget));
@@ -102,7 +103,7 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
                 if let Some(k) = part {
                     index.insert(k, groups.len());
                 }
-                groups.push((value.clone(), vec![r]));
+                groups.push((value.to_value(), vec![r]));
             }
         }
     }
@@ -867,7 +868,7 @@ mod tests {
         let (west, east) = (vec![vec![(0.0, 60.0), (40.0, 60.0)]], vec![vec![(40.0, 60.0), (80.0, 60.0)]]);
         let km = |order: &[Vec<Vec<(f64, f64)>>]| {
             let (out, _) = dissolved(&lines(order), serde_json::json!({"input": "l", "field": "grp"}));
-            out.value(0, 2).clone()
+            out.value(0, 2).to_value()
         };
         let long_first = km(&[long.clone(), west.clone(), east.clone()]);
         assert!(matches!(long_first, Value::Float(v) if v > 4_000.0), "{long_first:?}");

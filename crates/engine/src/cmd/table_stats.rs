@@ -24,7 +24,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use rustgis_data::loss::{LossCode, Note};
-use rustgis_data::{Dataset, Value as Cell};
+use rustgis_data::{Dataset, ValueRef};
 use serde_json::{Value, json};
 
 use super::{b, ps};
@@ -240,8 +240,8 @@ fn covered(ds: &Dataset, selected: &[usize]) -> Vec<usize> {
     rows
 }
 
-fn is_empty_text(v: &Cell) -> bool {
-    matches!(v, Cell::Text(t) if t.trim().is_empty())
+fn is_empty_text(v: ValueRef<'_>) -> bool {
+    matches!(v, ValueRef::Text(t) if t.trim().is_empty())
 }
 
 /// What a request asks for, checked against the layer: which layer and column, over which rows.
@@ -337,9 +337,9 @@ fn gather(ds: &Dataset, t: &Target) -> Result<Done, String> {
                 continue;
             }
             match ds.value(r, fi) {
-                Cell::Null => n.nulls += 1,
+                ValueRef::Null => n.nulls += 1,
                 v if is_empty_text(v) => n.nulls += 1,
-                Cell::Int(w) => n.add_whole(*w),
+                ValueRef::Int(w) => n.add_whole(w),
                 v => match v.as_f64() {
                     Some(x) => n.add_float(x),
                     None => n.skipped += 1,
@@ -442,7 +442,7 @@ fn gather(ds: &Dataset, t: &Target) -> Result<Done, String> {
             }
             t2.count += 1;
             let text: Cow<str> = match v {
-                Cell::Text(x) => Cow::Borrowed(x.as_str()),
+                ValueRef::Text(x) => Cow::Borrowed(x),
                 other => Cow::Owned(other.to_file_text()),
             };
             if !t2.capped && !t2.distinct.contains(text.as_ref()) {

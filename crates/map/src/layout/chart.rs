@@ -596,10 +596,10 @@ pub(super) struct ValueIndex {
 
 impl ValueIndex {
     /// The number of `value`, a new one for a value not seen before.
-    pub(super) fn slot(&mut self, value: &rustgis_data::Value) -> usize {
+    pub(super) fn slot(&mut self, value: rustgis_data::ValueRef<'_>) -> usize {
         match (value, GroupKey::of(value)) {
-            (rustgis_data::Value::Null, _) => self.named(None),
-            (rustgis_data::Value::Text(t), _) => self.named(Some(t)),
+            (rustgis_data::ValueRef::Null, _) => self.named(None),
+            (rustgis_data::ValueRef::Text(t), _) => self.named(Some(t)),
             (v, Some(key)) => match self.by_value.get(&key) {
                 Some(at) => *at,
                 None => {
@@ -764,11 +764,11 @@ pub(super) enum GroupKey {
 
 impl GroupKey {
     /// `v`'s key; none for a text, a date or no value, looked up by name.
-    pub(super) fn of(v: &rustgis_data::Value) -> Option<GroupKey> {
+    pub(super) fn of(v: rustgis_data::ValueRef<'_>) -> Option<GroupKey> {
         match v {
-            rustgis_data::Value::Int(i) => Some(GroupKey::Whole(*i)),
-            rustgis_data::Value::Float(f) => Some(GroupKey::Bits(f.to_bits())),
-            rustgis_data::Value::Bool(b) => Some(GroupKey::Bool(*b)),
+            rustgis_data::ValueRef::Int(i) => Some(GroupKey::Whole(i)),
+            rustgis_data::ValueRef::Float(f) => Some(GroupKey::Bits(f.to_bits())),
+            rustgis_data::ValueRef::Bool(b) => Some(GroupKey::Bool(b)),
             _ => None,
         }
     }

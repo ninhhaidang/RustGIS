@@ -164,7 +164,7 @@ fn run_with_room(
 /// a row, the texts, and the geometry, held twice (the layer's copy and the map's projected one for
 /// drawing), each allocation with its overhead.
 pub(super) fn row_bytes<'a>(
-    attrs: impl IntoIterator<Item = &'a Value>,
+    attrs: impl IntoIterator<Item = rustgis_data::ValueRef<'a>>,
     width: usize,
     out_width: usize,
     texts: &[&str],
@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(out.features.len(), 1);
         // The row with its copied text, the codes and the detail, and the geometry twice: its five
         // coordinates and three lists, each with an allocation's overhead.
-        let row = point_bytes(&inp.0.features[0].attrs, 3);
+        let row = point_bytes(inp.0.features[0].attrs.iter().map(Value::view), 3);
         let added = ("self_intersection".len() + "exterior ring of part 1 crosses itself".len()) as u64 + 2 * ALLOCATION_OVERHEAD;
         let geometry = rustgis_data::source::chunk_memory::geometry_bytes(inp.0.features[0].geometry.as_ref().unwrap()) as u64
             + 3 * ALLOCATION_OVERHEAD;

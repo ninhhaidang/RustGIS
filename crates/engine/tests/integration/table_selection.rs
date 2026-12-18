@@ -25,7 +25,7 @@ fn selected_names(s: &Session, name: &str) -> Result<Vec<String>, String> {
     Ok(t.selection
         .iter()
         .map(|&r| match t.value(r, col) {
-            V::Text(text) => text.to_string(),
+            rustgis_data::ValueRef::Text(text) => text.to_string(),
             other => format!("{other:?}"),
         })
         .collect())
@@ -35,7 +35,7 @@ fn selected_names(s: &Session, name: &str) -> Result<Vec<String>, String> {
 fn latest_sum(s: &Session) -> Result<V, String> {
     let t = s.project.tables.last().ok_or("no table")?;
     let col = t.field_index("SUM_MEAN_v").ok_or("no SUM_MEAN_v field")?;
-    Ok(t.value(0, col).clone())
+    Ok(t.value(0, col).to_value())
 }
 
 #[test]

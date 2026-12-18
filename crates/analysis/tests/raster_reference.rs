@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use rustgis_analysis::rasterops::{self, NODATA, ZoneStats};
 use rustgis_analysis::{Inputs, Output, RasterInput};
 use rustgis_data::raster::Raster;
-use rustgis_data::{Dataset, Geometry, Value};
+use rustgis_data::{Dataset, Geometry, ValueRef};
 use serde_json::Value as Json;
 
 /// The raster reference corpus directory (`crates/analysis/tests/reference/raster`).
@@ -100,8 +100,8 @@ fn check_zonal(case: &Json, raster: &Raster, tolerance: f64) -> Vec<String> {
         let id = zones
             .field_index("id")
             .and_then(|fi| match zones.value(row, fi) {
-                Value::Text(s) => Some(s.clone()),
-                Value::Null => None,
+                ValueRef::Text(s) => Some(s.to_string()),
+                ValueRef::Null => None,
                 v => Some(v.to_string()),
             })
             .unwrap_or_else(|| format!("row_{row}"));
@@ -156,7 +156,7 @@ fn check_zonal(case: &Json, raster: &Raster, tolerance: f64) -> Vec<String> {
                     let id = out_ds
                         .field_index("id")
                         .and_then(|fi| match out_ds.value(row, fi) {
-                            Value::Text(s) => Some(s.clone()),
+                            ValueRef::Text(s) => Some(s.to_string()),
                             _ => None,
                         })
                         .unwrap_or_else(|| format!("row_{row}"));
@@ -168,7 +168,7 @@ fn check_zonal(case: &Json, raster: &Raster, tolerance: f64) -> Vec<String> {
                         problems.push(format!("zonalStats {id}: zone appears more than once in the output"));
                     }
                     let count_val = out_ds.field_index("z_count").and_then(|fi| match out_ds.value(row, fi) {
-                        Value::Int(n) => Some(*n as usize),
+                        ValueRef::Int(n) => Some(n as usize),
                         _ => None,
                     });
                     if count_val != Some(direct.count) {

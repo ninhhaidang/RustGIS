@@ -334,7 +334,7 @@ fn numbers_that_are_not_finite_never_make_a_project_unopenable() -> Result<(), S
     // CSV inference deliberately keeps a mixed NaN/numeric column as lossless text.
     let mif = "Version 300\nCoordSys Earth Projection 1, 104\nColumns 1\n level Float\nData\nPoint 0 0\nPoint 1 1\n";
     let (dataset, _) = rustgis_engine::data::mapinfo::read(mif, Some("NaN\n1.5\n"), "Imported").map_err(|e| e.to_string())?;
-    assert!(matches!(dataset.value(0, 0), V::Float(f) if f.is_nan()));
+    assert!(matches!(dataset.value(0, 0), rustgis_data::ValueRef::Float(f) if f.is_nan()));
     s.map_mut().add_dataset(dataset);
     let (_, report) = s.project.saved_text(None)?;
     assert_eq!(

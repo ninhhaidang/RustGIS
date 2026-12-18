@@ -358,7 +358,7 @@ fn a_standalone_table_is_edited_with_the_edit_commands() {
     let table = |s: &Session| s.project.tables[0].dataset.clone();
     let cell = |s: &Session, row: usize, field: &str| {
         let t = table(s);
-        t.value(row, t.field_index(field).unwrap()).clone()
+        t.value(row, t.field_index(field).unwrap()).to_value()
     };
     let depth = s.undo_depth();
     let mark = s.notice_mark();
@@ -410,7 +410,7 @@ fn a_standalone_table_is_edited_with_the_edit_commands() {
     // Fields named alike but for case: a key gives the one it names exactly and no other, and a
     // second key reaching a field already given is said.
     s.run("layer.addDataText", &json!({"fileName": "twins.csv", "text": "id,Name,name\n1,a,b\n"})).unwrap();
-    let twin = |s: &Session, f: usize| s.project.tables[1].dataset.value(1, f).clone();
+    let twin = |s: &Session, f: usize| s.project.tables[1].dataset.value(1, f).to_value();
     let mark = s.notice_mark();
     s.run("edit.addFeature", &json!({"table": "twins", "attributes": {"name": "lower"}})).unwrap();
     assert_eq!((twin(&s, 1), twin(&s, 2)), (rustgis_data::Value::Null, rustgis_data::Value::Text("lower".into())));
@@ -871,7 +871,7 @@ fn simulation_respects_selected_polygons_and_the_definition_query() {
             let result = s.run("analysis.simulate", &params).unwrap();
             assert_eq!(result["points"], expected.len() * 2, "query={query:?}, field_count={field_count}");
             let output = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-            let origins: Vec<_> = (0..output.dataset.features.len()).map(|row| output.dataset.value(row, 0).clone()).collect();
+            let origins: Vec<_> = (0..output.dataset.features.len()).map(|row| output.dataset.value(row, 0).to_value()).collect();
             let expected_origins: Vec<_> = expected.iter().flat_map(|row| [Cell::Int(*row), Cell::Int(*row)]).collect();
             assert_eq!(origins, expected_origins);
             let notices = s.notices_since(mark);
@@ -1204,7 +1204,7 @@ fn yes_no_text_that_isnt_yes_or_no_is_refused_or_said_never_read_as_no() {
     s.run("edit.addField", &json!({"layer": "Cities", "name": "flag", "type": "boolean"})).unwrap();
     let cell = |s: &Session, row: usize| {
         let ds = &s.map().layer_by_name("Cities").unwrap().dataset;
-        ds.value(row, ds.field_index("flag").unwrap()).clone()
+        ds.value(row, ds.field_index("flag").unwrap()).to_value()
     };
     // The yes/no words go in, and a whole number is yes when it isn't 0; anything else is refused.
     for (value, held) in [(json!(" No "), false), (json!("t"), true), (json!(2), true), (json!(0), false)] {
@@ -1302,7 +1302,10 @@ fn a_default_its_field_cant_hold_as_given_is_refused_when_set() {
     assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()), "{:?}", s.notices_since(mark));
     let ds = &s.map().layer_by_name("Cities").unwrap().dataset;
     let row = row as usize;
-    assert_eq!((ds.value(row, ds.field_index("n").unwrap()), ds.value(row, ds.field_index("flag").unwrap())), (&V::Int(2), &V::Bool(true)));
+    assert_eq!(
+        (ds.value(row, ds.field_index("n").unwrap()), ds.value(row, ds.field_index("flag").unwrap())),
+        (rustgis_data::ValueRef::Int(2), rustgis_data::ValueRef::Bool(true))
+    );
     assert_eq!(ds.value(row, ds.field_index("note").unwrap()), &V::Text("0.1234567".into()), "in full, not to six places");
     s.run("edit.undo", &Value::Null).unwrap();
     s.run("edit.setValue", &json!({"layer": "Cities", "row": 0, "field": "note", "value": 0.1234567})).unwrap();
@@ -1343,8 +1346,10 @@ fn a_default_its_field_cant_hold_as_given_is_refused_when_set() {
             .as_u64()
             .unwrap();
         let ds = &s.map().layer_by_name("Cities").unwrap().dataset;
-        let held =
-            (ds.value(row as usize, ds.field_index("n").unwrap()).clone(), ds.value(row as usize, ds.field_index("flag").unwrap()).clone());
+        let held = (
+            ds.value(row as usize, ds.field_index("n").unwrap()).to_value(),
+            ds.value(row as usize, ds.field_index("flag").unwrap()).to_value(),
+        );
         let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss().is_some()).map(|n| (n.text.clone(), n.loss())).collect();
         s.run("edit.undo", &Value::Null).unwrap();
         (held, said)
@@ -1558,10 +1563,10 @@ fn date_fields_work_from_adding_to_saving() {
     let (a, b) = (ds(&s), ds(&t));
     let founded = b.field_index("founded").unwrap();
     assert_eq!(b.fields[founded].ty, rustgis_data::FieldType::Date);
-    assert!(matches!(b.value(1, founded), V::Date(d) if d.to_string() == "1999-12-31"));
+    assert!(matches!(b.value(1, founded), rustgis_data::ValueRef::Date(d) if d.to_string() == "1999-12-31"));
     assert_eq!(
-        (0..a.features.len()).map(|r| a.value(r, seen).clone()).collect::<Vec<_>>(),
-        (0..b.features.len()).map(|r| b.value(r, seen).clone()).collect::<Vec<_>>()
+        (0..a.features.len()).map(|r| a.value(r, seen).to_value()).collect::<Vec<_>>(),
+        (0..b.features.len()).map(|r| b.value(r, seen).to_value()).collect::<Vec<_>>()
     );
 }
 
@@ -1582,7 +1587,7 @@ fn text_fields_convert_to_dates() {
     let column = |s: &Session, field: &str| {
         let ds = &s.map().layer_by_name("Cities").unwrap().dataset;
         let k = ds.field_index(field).unwrap();
-        (ds.fields[k].ty, (0..4).map(|r| ds.value(r, k).clone()).collect::<Vec<_>>())
+        (ds.fields[k].ty, (0..4).map(|r| ds.value(r, k).to_value()).collect::<Vec<_>>())
     };
     let before = column(&s, "founded");
     let mark = s.notice_mark();
@@ -2982,7 +2987,7 @@ fn qgis_annotation_layers_import_as_graphics_layers() {
     assert!((c.x - 8.73).abs() < 0.02 && (c.y - 47.5).abs() < 0.02, "{c:?}");
     // The picture, read from its file and fitted to its 2:1 aspect.
     let pic = (0..ds.features.len()).find(|r| rustgis_map::graphics::kind(ds, *r) == "picture").unwrap();
-    let image = ds.field_index("image").map(|fi| ds.value(pic, fi).clone());
+    let image = ds.field_index("image").map(|fi| ds.value(pic, fi).to_value());
     assert!(matches!(image, Some(rustgis_data::Value::Text(t)) if !t.is_empty()));
     let e = ds.features[pic].geometry.as_ref().unwrap().extent();
     let ratio = (e.max_x - e.min_x) * (47.5f64).to_radians().cos() / (e.max_y - e.min_y);
@@ -4870,12 +4875,12 @@ fn tissot_indicatrix_reports_the_maps_own_distortion() {
         let col = |n: &str| ds.fields.iter().position(|f| f.name == n).unwrap();
         let row = (0..ds.features.len())
             .find(|&r| {
-                ds.value(r, col("lat")) == &rustgis_data::Value::Float(lat) && ds.value(r, col("lon")) == &rustgis_data::Value::Float(0.0)
+                ds.value(r, col("lat")) == rustgis_data::Value::Float(lat) && ds.value(r, col("lon")) == rustgis_data::Value::Float(0.0)
             })
             .unwrap();
         match ds.value(row, col(name)) {
-            rustgis_data::Value::Float(v) => json!(v),
-            rustgis_data::Value::Text(t) => json!(t),
+            rustgis_data::ValueRef::Float(v) => json!(v),
+            rustgis_data::ValueRef::Text(t) => json!(t),
             v => panic!("{name}: {v:?}"),
         }
     };
@@ -11443,7 +11448,7 @@ fn data_design_rules_hold_on_every_edit() {
     let row = r["row"].as_u64().unwrap() as usize;
     let lanes = |s: &Session, row: usize| {
         let l = s.map().layer_by_name("Roads").unwrap();
-        l.dataset.value(row, l.dataset.field_index("lanes").unwrap()).clone()
+        l.dataset.value(row, l.dataset.field_index("lanes").unwrap()).to_value()
     };
     assert_eq!(lanes(&s, row).as_f64(), Some(4.0));
     // Attribute rules: a calculation and a constraint.

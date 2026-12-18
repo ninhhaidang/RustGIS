@@ -1,7 +1,7 @@
 //! The menu a right-click on a row of the attribute table opens.
 
 use egui::{Response, Ui};
-use rustgis_engine::data::Value;
+use rustgis_engine::data::ValueRef;
 use serde_json::json;
 
 use super::ViewKey;
@@ -99,9 +99,9 @@ fn greyed(ui: &mut Ui, label: &str, why: &str) {
 
 /// A cell's value as Copy Value copies it: what the table shows, but a number in full, where the
 /// table rounds it to six decimals.
-fn cell_text(value: &Value) -> String {
+fn cell_text(value: ValueRef<'_>) -> String {
     match value {
-        Value::Float(number) => number.to_string(),
+        ValueRef::Float(number) => number.to_string(),
         shown => shown.to_string(),
     }
 }
@@ -280,10 +280,10 @@ mod tests {
     /// Copy Value copies a number in full, not rounded to the six decimals the table shows.
     #[test]
     fn copy_value_keeps_a_numbers_decimals() {
-        assert_eq!(cell_text(&Value::Float(1.234_567_89)), "1.23456789");
-        assert_eq!(cell_text(&Value::Float(0.000_000_1)), "0.0000001");
-        assert_eq!(cell_text(&Value::Float(42.0)), "42");
-        assert_eq!(cell_text(&Value::Text("Alpha".into())), "Alpha");
-        assert_eq!(cell_text(&Value::Null), "<Null>");
+        assert_eq!(cell_text(ValueRef::Float(1.234_567_89)), "1.23456789");
+        assert_eq!(cell_text(ValueRef::Float(0.000_000_1)), "0.0000001");
+        assert_eq!(cell_text(ValueRef::Float(42.0)), "42");
+        assert_eq!(cell_text(ValueRef::Text("Alpha")), "Alpha");
+        assert_eq!(cell_text(ValueRef::Null), "<Null>");
     }
 }

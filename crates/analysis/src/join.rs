@@ -9,7 +9,7 @@
 //! them. In a run in a projected system's own plane ([`crate::convert::Plane::Own`], #2032 C2e-3),
 //! they are found there and measured straight, in the system's unit times its length.
 
-use rustgis_data::{Coord, Dataset, FieldType, Geometry, Value};
+use rustgis_data::{Coord, Dataset, FieldType, Geometry, Value, ValueRef};
 use rustgis_geom::{Aeqd, Extent, WGS84_MIN_RADIUS_M, geodesic_interpolate, wgs84_distance_m, wgs84_ring_perimeter_area_m2, wgs84_step_m};
 use serde_json::Value as Json;
 
@@ -325,21 +325,22 @@ impl Merge {
     /// compare whole numbers exactly, past 2^53 too, where their decimals
     /// can be equal; a `mean` of whole numbers is worked out from their exact sum, and said to be
     /// rounded when it is a whole number a decimal can't hold.
-    pub fn apply(&self, ty: FieldType, values: &[&Value]) -> (Value, Lost) {
-        let present = || values.iter().copied().filter(|v| !matches!(v, Value::Null));
-        let numbers: Vec<f64> = present().filter_map(Value::as_f64).collect();
+    pub fn apply<'v, V: Into<ValueRef<'v>> + Copy>(&self, ty: FieldType, values: &[V]) -> (Value, Lost) {
+        let view = |v: &V| -> ValueRef<'v> { (*v).into() };
+        let present = || values.iter().map(view).filter(|v| !v.is_null());
+        let numbers: Vec<f64> = present().filter_map(ValueRef::as_f64).collect();
         // The numbers no decimal holds, which `numbers` leaves out.
-        let unread = present().filter(|v| is_number(v)).count().saturating_sub(numbers.len());
+        let unread = present().filter(|v| is_number(*v)).count().saturating_sub(numbers.len());
         let mut lost = Lost::default();
         let value = match self.rule {
-            Rule::First => values.first().map(|v| (*v).clone()).unwrap_or(Value::Null),
-            Rule::Last => values.last().map(|v| (*v).clone()).unwrap_or(Value::Null),
+            Rule::First => values.first().map_or(Value::Null, |v| view(v).to_value()),
+            Rule::Last => values.last().map_or(Value::Null, |v| view(v).to_value()),
             Rule::Count => Value::Int(i64::try_from(present().count()).unwrap_or(i64::MAX)),
-            Rule::Join => Value::Text(present().map(ToString::to_string).collect::<Vec<_>>().join(&self.delimiter)),
+            Rule::Join => Value::Text(present().map(|v| v.to_string()).collect::<Vec<_>>().join(&self.delimiter)),
             Rule::Sum if ty == FieldType::Integer => {
                 // A number that isn't a whole number within the 64-bit range can't be added to the
                 // field's sum: it is left out, and counted. Text that isn't a number is no value.
-                let numeric = || present().filter(|v| is_number(v));
+                let numeric = || present().filter(|v| is_number(*v));
                 let ints: Vec<i64> = numeric().filter_map(whole_number).collect();
                 lost.left_out = numeric().count().saturating_sub(ints.len());
                 // The exact total, checked once: a running total may pass the range and come back.
@@ -384,7 +385,7 @@ impl Merge {
             }
             Rule::Min | Rule::Max => {
                 // Numbers by value, exactly, text by its characters.
-                let cmp = |a: &Value, b: &Value| match (number(a), number(b)) {
+                let cmp = |a: ValueRef<'_>, b: ValueRef<'_>| match (number(a), number(b)) {
                     (Some(x), Some(y)) if ty.is_numeric() => crate::stats::cmp_number(&x, &y),
                     _ => a.to_string().cmp(&b.to_string()),
                 };
@@ -395,14 +396,14 @@ impl Merge {
                 let candidates = present().filter(|v| !ty.is_numeric() || v.as_f64().is_some());
                 let best = if self.rule == Rule::Max {
                     // The first of equal values, as `min_by` keeps.
-                    candidates.fold(None, |best: Option<&Value>, v| match best {
+                    candidates.fold(None, |best: Option<ValueRef<'_>>, v| match best {
                         Some(b) if cmp(v, b).is_le() => Some(b),
                         _ => Some(v),
                     })
                 } else {
-                    candidates.min_by(|a, b| cmp(a, b))
+                    candidates.min_by(|a, b| cmp(*a, *b))
                 };
-                best.cloned().unwrap_or(Value::Null)
+                best.map_or(Value::Null, ValueRef::to_value)
             }
         };
         (value, lost)
@@ -425,12 +426,12 @@ pub struct Lost {
 /// A value as the whole number it holds exactly: an integer, true or false, a decimal with no
 /// fraction within the i64 range, or text written as one in any form a number is ("12", "12.0",
 /// "1.2e1"), read from its digits. A number past the i64 range isn't one.
-fn whole_number(v: &Value) -> Option<i64> {
+fn whole_number(v: ValueRef<'_>) -> Option<i64> {
     // 2^63: i64::MIN is exactly a float; i64::MAX rounds up to 2^63, which is out of range.
     const TWO_63: f64 = 9_223_372_036_854_775_808.0;
     match v {
-        Value::Int(i) => Some(*i),
-        Value::Text(t) => crate::stats::text_i64(t),
+        ValueRef::Int(i) => Some(i),
+        ValueRef::Text(t) => crate::stats::text_i64(t),
         _ => v.as_f64().filter(|f| f.fract() == 0.0 && (-TWO_63..TWO_63).contains(f)).map(|f| f as i64),
     }
 }
@@ -438,20 +439,20 @@ fn whole_number(v: &Value) -> Option<i64> {
 /// Whether a value is a number: one a decimal holds, an infinite decimal, or text written as a
 /// number too large for any ("1e309"). Not a number (NaN), and text that isn't one, "inf" included,
 /// aren't.
-fn is_number(v: &Value) -> bool {
+fn is_number(v: ValueRef<'_>) -> bool {
     v.as_f64().is_some()
-        || matches!(v, Value::Float(f) if f.is_infinite())
-        || matches!(v, Value::Text(t) if t.bytes().any(|b| b.is_ascii_digit()) && t.trim().parse::<f64>().is_ok_and(f64::is_infinite))
+        || matches!(v, ValueRef::Float(f) if f.is_infinite())
+        || matches!(v, ValueRef::Text(t) if t.bytes().any(|b| b.is_ascii_digit()) && t.trim().parse::<f64>().is_ok_and(f64::is_infinite))
 }
 
 /// A value as a number to compare exactly: a whole number as an integer (text written as one too,
 /// read from its digits), any other number as a decimal. None for a value that isn't a number.
-fn number(v: &Value) -> Option<Value> {
+fn number(v: ValueRef<'_>) -> Option<Value> {
     match v {
-        Value::Int(_) | Value::Float(_) => Some(v.clone()),
-        Value::Bool(b) => Some(Value::Int(i64::from(*b))),
-        Value::Text(t) => crate::stats::text_i64(t).map(Value::Int).or_else(|| v.as_f64().map(Value::Float)),
-        Value::Null | Value::Date(_) | Value::DateTime(_) => None,
+        ValueRef::Int(_) | ValueRef::Float(_) => Some(v.to_value()),
+        ValueRef::Bool(b) => Some(Value::Int(i64::from(b))),
+        ValueRef::Text(t) => crate::stats::text_i64(t).map(Value::Int).or_else(|| v.as_f64().map(Value::Float)),
+        ValueRef::Null | ValueRef::Date(_) | ValueRef::DateTime(_) => None,
     }
 }
 
@@ -568,7 +569,7 @@ mod tests {
             let layers = Layers(HashMap::from([("t".to_string(), target), ("zones".to_string(), zones)]));
             let r = crate::run("spatialJoin", &layers, &serde_json::json!({"target": "t", "join": "zones", "match": "Largest overlap"}));
             let Ok(crate::ToolResult { output: Output::Layer(ds), .. }) = r else { panic!("a layer") };
-            ds.field_index("join_zone").map(|i| ds.value(0, i).clone())
+            ds.field_index("join_zone").map(|i| ds.value(0, i).to_value())
         };
         let north = Some(Value::Text("north".into()));
 

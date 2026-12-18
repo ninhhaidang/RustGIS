@@ -2,7 +2,7 @@
 //! several in one feature, clean shapes, selections, attributes and CRS, field-name collisions,
 //! non-finite coordinates, the work bound, and input read by the real readers.
 use rustgis_analysis::{Inputs, Output, ToolResult};
-use rustgis_data::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value};
+use rustgis_data::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value, ValueRef};
 use serde_json::json;
 
 struct Layer {
@@ -52,7 +52,7 @@ fn dataset(r: &ToolResult) -> &Dataset {
 }
 fn text(ds: &Dataset, row: usize, field: &str) -> String {
     match ds.value(row, ds.field_index(field).unwrap()) {
-        Value::Text(t) => t.clone(),
+        ValueRef::Text(t) => t.to_string(),
         v => panic!("{field} is {v:?}"),
     }
 }

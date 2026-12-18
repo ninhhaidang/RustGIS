@@ -20,7 +20,7 @@ pub use table::{OVER_BUDGET, ParquetTable, TABLE_FORMAT};
 use super::remote::{self, Remote};
 use super::{Batch, FeatureSource, Reproject, Request, Sampler, SourceInfo, clamp_limit};
 use crate::raster::Crs;
-use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, wkb};
+use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, ValueRef, wkb};
 use bytes::Bytes;
 use parquet::basic::{ConvertedType, Encoding, LogicalType, Type as Physical};
 use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
@@ -3458,21 +3458,21 @@ pub(crate) fn projjson_refusal(crs: Crs) -> String {
 
 /// An Integer column's value, `None` for one it can't hold: a whole float fits; a fraction, a
 /// float out of range or text that isn't a whole number would lose its value.
-fn int_cell(value: &Value) -> Option<i64> {
+fn int_cell(value: ValueRef<'_>) -> Option<i64> {
     match value {
-        Value::Int(x) => Some(*x),
-        Value::Bool(b) => Some(i64::from(*b)),
-        Value::Float(x) if x.fract() == 0.0 && x.abs() < 9.0e18 => Some(*x as i64),
-        Value::Text(s) => s.trim().parse().ok(),
+        ValueRef::Int(x) => Some(x),
+        ValueRef::Bool(b) => Some(i64::from(b)),
+        ValueRef::Float(x) if x.fract() == 0.0 && x.abs() < 9.0e18 => Some(x as i64),
+        ValueRef::Text(s) => s.trim().parse().ok(),
         _ => None,
     }
 }
 
 /// A Boolean column's value, `None` for one it can't hold (text, a float).
-fn bool_cell(value: &Value) -> Option<bool> {
+fn bool_cell(value: ValueRef<'_>) -> Option<bool> {
     match value {
-        Value::Bool(b) => Some(*b),
-        Value::Int(x) => Some(*x != 0),
+        ValueRef::Bool(b) => Some(b),
+        ValueRef::Int(x) => Some(x != 0),
         _ => None,
     }
 }
@@ -3533,28 +3533,28 @@ impl DateLayout {
 }
 
 /// Values accepted by a native timestamp column; a Date is its unzoned midnight.
-fn datetime_cell(v: &Value) -> Option<crate::DateTime> {
+fn datetime_cell(v: ValueRef<'_>) -> Option<crate::DateTime> {
     match v {
-        Value::DateTime(t) => Some(*t),
-        Value::Date(d) => Some(crate::DateTime::from_date(*d)),
-        Value::Text(s) => crate::DateTime::parse(s),
+        ValueRef::DateTime(t) => Some(t),
+        ValueRef::Date(d) => Some(crate::DateTime::from_date(d)),
+        ValueRef::Text(s) => crate::DateTime::parse(s),
         _ => None,
     }
 }
 
 /// Values accepted by a native date column, without dropping a time or a zone.
-fn date_cell(v: &Value) -> Option<crate::Date> {
+fn date_cell(v: ValueRef<'_>) -> Option<crate::Date> {
     match v {
-        Value::Date(d) => Some(*d),
-        Value::DateTime(t) if t.is_date() => Some(t.date()),
-        Value::Text(s) => crate::DateTime::parse(s).filter(|t| t.is_date()).map(|t| t.date()),
+        ValueRef::Date(d) => Some(d),
+        ValueRef::DateTime(t) if t.is_date() => Some(t.date()),
+        ValueRef::Text(s) => crate::DateTime::parse(s).filter(|t| t.is_date()).map(|t| t.date()),
         _ => None,
     }
 }
 
 /// Whether the GeoParquet writer writes `value` as null in a column of type `ty` although it
 /// isn't null (in a Double column: text that isn't a number, NaN or an infinity).
-fn unfit(ty: FieldType, value: &Value) -> bool {
+fn unfit(ty: FieldType, value: ValueRef<'_>) -> bool {
     !value.is_null()
         && match ty {
             FieldType::Integer => int_cell(value).is_none(),
@@ -3899,7 +3899,7 @@ impl GroupWriter<'_> {
                             v.len()
                         }
                         FieldType::Double => {
-                            let (v, d) = levels(cells(rows, i, &mut values).map(Value::as_f64));
+                            let (v, d) = levels(cells(rows, i, &mut values).map(ValueRef::as_f64));
                             c.typed::<DoubleType>().write_batch(&v, Some(&d), None)?;
                             v.len()
                         }
@@ -3920,9 +3920,9 @@ impl GroupWriter<'_> {
                         }
                         FieldType::Text | FieldType::DateTime => {
                             let (v, d) = levels(cells(rows, i, &mut values).map(|v| match v {
-                                Value::Null => None,
+                                ValueRef::Null => None,
                                 v if unfit(f.ty, v) => None,
-                                Value::Text(s) => Some(ByteArray::from(s.as_bytes().to_vec())),
+                                ValueRef::Text(s) => Some(ByteArray::from(s.as_bytes().to_vec())),
                                 v => Some(ByteArray::from(v.to_string().into_bytes())),
                             }));
                             c.typed::<ByteArrayType>().write_batch(&v, Some(&d), None)?;
@@ -3967,12 +3967,12 @@ impl GroupWriter<'_> {
 
 /// The value of the field at `i` of each of `rows` (null for a row without one), counting in
 /// `values` those that aren't null.
-fn cells<'r>(rows: &'r [Feature], i: usize, values: &'r mut usize) -> impl Iterator<Item = &'r Value> + 'r {
+fn cells<'r>(rows: &'r [Feature], i: usize, values: &'r mut usize) -> impl Iterator<Item = ValueRef<'r>> + 'r {
     static NULL: Value = Value::Null;
     rows.iter().map(move |r| {
         let v = r.attrs.get(i).unwrap_or(&NULL);
         *values += usize::from(!v.is_null());
-        v
+        v.view()
     })
 }
 

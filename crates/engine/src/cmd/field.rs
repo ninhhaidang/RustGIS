@@ -466,7 +466,7 @@ fn build_package(
         for (l, fi) in map.layers.iter().filter(|l| copied.contains(&l.id)).flat_map(|l| photos_fields(l).map(move |fi| (l, fi))) {
             for value in l.dataset.features.column(fi) {
                 progress::check().map_err(|e| e.to_string())?;
-                if let rustgis_data::Value::Text(t) = value {
+                if let rustgis_data::ValueRef::Text(t) = value {
                     named += t.split(';').filter(|p| !p.trim().is_empty()).count();
                 }
             }
@@ -956,7 +956,7 @@ fn rewrite_photos_until(
         for fi in fields {
             for row in 0..features.len() {
                 go_on()?;
-                let rustgis_data::Value::Text(held) = features.value(row, fi) else { continue };
+                let rustgis_data::ValueRef::Text(held) = features.value(row, fi) else { continue };
                 if let Some(out) = rewrite_paths(held, &mut rewrite) {
                     let _ = features.set_value(row, fi, rustgis_data::Value::Text(out));
                 }
@@ -1069,7 +1069,7 @@ fn collect_photos(map: &rustgis_map::Map, budget: &mut u64, most_entries: usize)
         for value in l.dataset.features.column(fi) {
             // Reading a field's paths can look at the disk (a path with a `;` in it).
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let rustgis_data::Value::Text(held) = value else { continue };
+            let rustgis_data::ValueRef::Text(held) = value else { continue };
             for r in photo_paths(held) {
                 let Some(path) = held.get(r) else { continue };
                 if let Some(name) = path.strip_prefix(&format!("{PHOTOS}/")) {
@@ -1169,7 +1169,7 @@ fn take_photos(map: &mut rustgis_map::Map, budget: &mut u64, package: &str, most
     let mut taken = std::collections::HashSet::new();
     for (l, fi) in map.layers.iter().filter(|l| !l.is_raster()).flat_map(|l| photos_fields(l).map(move |fi| (l, fi))) {
         for value in l.dataset.features.column(fi) {
-            let rustgis_data::Value::Text(held) = value else { continue };
+            let rustgis_data::ValueRef::Text(held) = value else { continue };
             for name in held.split(';').filter_map(|p| p.trim().strip_prefix(&format!("{PHOTOS}/"))) {
                 taken.insert(name.to_ascii_lowercase());
             }
@@ -1623,7 +1623,7 @@ pub(crate) fn bring_back(s: &mut Session, p: &Value) -> Result<Value, String> {
         let prefix = format!("{PHOTOS}/");
         for (layer, field) in edited.layers.iter().filter(|l| !l.is_raster()).flat_map(|l| photos_fields(l).map(move |fi| (l, fi))) {
             for value in layer.dataset.features.column(field) {
-                let rustgis_data::Value::Text(text) = value else { continue };
+                let rustgis_data::ValueRef::Text(text) = value else { continue };
                 for span in photo_paths(text) {
                     if let Some(name) = text.get(span).and_then(|path| path.strip_prefix(&prefix)) {
                         unused.remove(name);

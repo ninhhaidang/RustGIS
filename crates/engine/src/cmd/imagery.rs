@@ -864,7 +864,7 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
                     continue;
                 };
                 let v = match field {
-                    Some((i, _)) => ds.value(row, i).clone(),
+                    Some((i, _)) => ds.value(row, i).to_value(),
                     None => rustgis_data::Value::Float(value),
                 };
                 burns.push((parts, v));

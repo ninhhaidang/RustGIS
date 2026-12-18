@@ -394,7 +394,7 @@ fn streamed_export_counts_query_omissions_across_chunks() {
     assert_eq!((exported.written, exported.query.filtered, exported.left_out), (3, ds.features.len() - 3, 0));
     let written = read_back(&path);
     let count_field = written.field_index("count").unwrap();
-    let counts = (0..written.features.len()).map(|row| written.value(row, count_field).clone()).collect::<Vec<_>>();
+    let counts = (0..written.features.len()).map(|row| written.value(row, count_field).to_value()).collect::<Vec<_>>();
     assert_eq!(counts, [Value::Int(4), Value::Int(5), Value::Int(6)]);
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -424,8 +424,8 @@ fn geojson_reports_the_same_renames_for_whole_and_chunked_exports() {
             let back = read_back(&path);
             assert_eq!(back.fields[0].name, "v");
             assert_eq!(back.fields[1].name, if duplicate { "v_1" } else { "V" });
-            assert_eq!((back.value(0, 0), back.value(0, 1)), (&Value::Int(3), &Value::Int(4)));
-            assert_eq!((back.value(1, 0), back.value(1, 1)), (&Value::Int(5), &Value::Int(6)));
+            assert_eq!((back.value(0, 0), back.value(0, 1)), (crate::ValueRef::Int(3), crate::ValueRef::Int(4)));
+            assert_eq!((back.value(1, 0), back.value(1, 1)), (crate::ValueRef::Int(5), crate::ValueRef::Int(6)));
         }
     }
 }

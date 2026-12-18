@@ -848,7 +848,7 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
 /// A record's value as report text (nulls blank).
 fn cell(ds: &rustgis_data::Dataset, row: usize, fi: Option<usize>) -> String {
     match fi.map(|fi| ds.value(row, fi)) {
-        None | Some(rustgis_data::Value::Null) => String::new(),
+        None | Some(rustgis_data::ValueRef::Null) => String::new(),
         Some(v) => v.to_string(),
     }
 }
@@ -945,9 +945,9 @@ fn blocks(s: &Session, i: usize, out: &mut Vec<Block>, seen: &mut Vec<usize>, de
     }
     let key = |row: usize, fi: Option<usize>| -> Key {
         let v = fi.map(|fi| ds.value(row, fi));
-        match v.and_then(rustgis_data::Value::as_f64) {
+        match v.and_then(rustgis_data::ValueRef::as_f64) {
             Some(x) => Key::Num(x),
-            None => Key::Text(v.map(ToString::to_string).unwrap_or_default()),
+            None => Key::Text(v.map(|v| v.to_string()).unwrap_or_default()),
         }
     };
     let cmp = |a: &Key, b: &Key| match (a, b) {

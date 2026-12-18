@@ -7096,7 +7096,7 @@ fn postgis_dates_live() {
     let text = |s: &Session, row: usize, k: usize| s.map().layer(id).unwrap().dataset.value(row, k).to_string();
     let (one, two) = (row_of(&s, 1), row_of(&s, 2));
     assert_eq!([text(&s, one, 1), text(&s, one, 2), text(&s, one, 3)], ["2026-03-05", "2026-03-05T14:30:00.250", "2026-03-05T12:30:00Z"]);
-    assert!((1..4).all(|k| s.map().layer(id).unwrap().dataset.value(two, k) == &V::Null));
+    assert!((1..4).all(|k| s.map().layer(id).unwrap().dataset.value(two, k) == V::Null));
     // Read live (as a layer drawn from the table), the same, with the same count.
     {
         use rustgis_data::source::{FeatureSource, Request, postgis};
@@ -9676,7 +9676,7 @@ fn calculate_field_bulk_edit_keeps_validation_archive_and_undo() {
     let values = |s: &Session| {
         let ds = &s.map().layer_by_name("calc").unwrap().dataset;
         let n = ds.field_index("n").unwrap();
-        [0, 1, 2].map(|r| ds.value(r, n).clone())
+        [0, 1, 2].map(|r| ds.value(r, n).to_value())
     };
     let before = values(&s);
     assert!(s.run("edit.calculateField", &params("n + 2")).unwrap_err().contains("domain"));
@@ -9727,7 +9727,7 @@ fn calculate_field_checks_the_fields_its_calculation_rules_write() {
     let values = |s: &Session| {
         let ds = &s.map().layer_by_name("calc").unwrap().dataset;
         let (n, m) = (ds.field_index("n").unwrap(), ds.field_index("m").unwrap());
-        [0, 1, 2].map(|r| (ds.value(r, n).clone(), ds.value(r, m).clone()))
+        [0, 1, 2].map(|r| (ds.value(r, n).to_value(), ds.value(r, m).to_value()))
     };
     let before = values(&s);
     s.run("select.rows", &json!({"layer": "calc", "rows": [0, 1]})).unwrap();
@@ -9978,7 +9978,7 @@ fn calculate_field_preview_shows_what_a_calculation_rule_leaves_in_the_field() {
                 s.run("select.rows", &json!({"layer": "calc", "rows": [row]})).unwrap();
                 s.run("edit.calculateField", &json!({"layer": "calc", "field": "n", "expression": expression})).unwrap();
                 let l = s.map().layer_by_name("calc").unwrap();
-                l.dataset.value(row, n).clone()
+                l.dataset.value(row, n).to_value()
             })
             .collect();
         (previewed.into_iter().map(|p| (p.value, p.lost)).collect(), ran)
@@ -10058,7 +10058,7 @@ fn calculate_field_keeps_decimals_and_says_what_whole_numbers_cut() {
         let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         let ds = &s.map().layer_by_name("calc").unwrap().dataset;
         let fi = ds.field_index(field).unwrap();
-        (notices, (0..3).map(|r| ds.value(r, fi).clone()).collect::<Vec<V>>())
+        (notices, (0..3).map(|r| ds.value(r, fi).to_value()).collect::<Vec<V>>())
     }
     let none: Vec<String> = Vec::new();
     // Decimals as they are: a third, a billionth, and one past what six places times a million hold.
@@ -10139,7 +10139,7 @@ fn calculate_field_keeps_decimals_and_says_what_whole_numbers_cut() {
         s.run("edit.setValue", &json!({"layer": "calc", "row": 1, "field": "y", "value": y})).map(|_| ())?;
         let ds = &s.map().layer_by_name("calc").unwrap().dataset;
         let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
-        Ok::<_, String>((notices, ds.value(1, ds.field_index("i").unwrap()).clone()))
+        Ok::<_, String>((notices, ds.value(1, ds.field_index("i").unwrap()).to_value()))
     };
     let rule_cut = "Attribute rule Seventh: 'i' holds whole numbers, so 1 result lost its fraction".to_string();
     assert_eq!(edit(&mut s, 15), Ok((vec![rule_cut], V::Int(2))));
@@ -10148,7 +10148,7 @@ fn calculate_field_keeps_decimals_and_says_what_whole_numbers_cut() {
     s.run("data.attributeRule", &rule).unwrap();
     let d = |s: &Session| {
         let ds = &s.map().layer_by_name("calc").unwrap().dataset;
-        ds.value(1, ds.field_index("d").unwrap()).clone()
+        ds.value(1, ds.field_index("d").unwrap()).to_value()
     };
     edit(&mut s, 22).unwrap();
     assert_eq!(d(&s), V::Float(22.0 / 3.0), "a decimal rule's result as it is");
@@ -10213,7 +10213,10 @@ fn a_text_fields_codes_past_those_listed_are_all_in_its_table() {
     assert_eq!(v["classes"][255], json!({"code": 256, "value": "u255"}));
     let name = v["classTable"].as_str().unwrap();
     let table = s.project.tables.iter().find(|t| t.name == name).expect("the codes' table");
-    assert_eq!((table.features.len(), table.value(256, 0), table.value(256, 1)), (257, &V::Int(257), &V::Text("u256".into())));
+    assert_eq!(
+        (table.features.len(), table.value(256, 0), table.value(256, 1)),
+        (257, rustgis_data::ValueRef::Int(257), rustgis_data::ValueRef::Text("u256"))
+    );
     assert!(!matches!(
         s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().style.renderer,
         rustgis_map::RasterRenderer::UniqueValues { .. }

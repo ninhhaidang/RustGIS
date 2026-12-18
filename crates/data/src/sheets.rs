@@ -957,7 +957,7 @@ mod tests {
             assert_eq!(ds.fields[0].ty, FieldType::DateTime, "day {day}");
             assert!(report.messages.is_empty() && report.rounded_dates.is_none(), "day {day}: {report:?}");
             let micros = |row: usize| match ds.value(row, 0) {
-                Value::DateTime(t) => t.micros(),
+                crate::ValueRef::DateTime(t) => t.micros(),
                 v => panic!("day {day}, row {row}: {v:?}"),
             };
             for minute in 0..1440 {

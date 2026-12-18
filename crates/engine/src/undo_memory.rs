@@ -1684,14 +1684,14 @@ mod tests {
                 let added = features(&s, table);
                 assert_eq!(added.width(), 2);
                 assert_eq!(added.value(0, 1), &Value::Null);
-                assert!(std::ptr::eq(added.value(0, 0), before.value(0, 0)));
+                assert!(std::ptr::eq(added.value(0, 0).as_str().unwrap(), before.value(0, 0).as_str().unwrap()));
                 s.run("edit.undo", &json!({})).unwrap();
                 assert!(features(&s, table).shares(&before));
                 s.run("edit.redo", &json!({})).unwrap();
                 target["field"] = json!("added");
                 s.run("edit.deleteField", &target).unwrap();
                 assert_eq!(features(&s, table).width(), 1);
-                assert!(std::ptr::eq(features(&s, table).value(0, 0), before.value(0, 0)));
+                assert!(std::ptr::eq(features(&s, table).value(0, 0).as_str().unwrap(), before.value(0, 0).as_str().unwrap()));
                 s.run("edit.undo", &json!({})).unwrap();
                 assert_eq!(features(&s, table).width(), 2);
             }
@@ -1773,7 +1773,7 @@ mod tests {
 
         let features = &s.map().layers[0].dataset.features;
         assert_eq!(features.value(0, field), &Value::Float(2.5));
-        assert!(std::ptr::eq(features.value(0, 0), before.value(0, 0)));
+        assert!(std::ptr::eq(features.value(0, 0).as_str().unwrap(), before.value(0, 0).as_str().unwrap()));
         s.run("edit.undo", &json!({})).unwrap();
         assert!(s.map().layers[0].dataset.features.shares(&before));
         s.run("edit.redo", &json!({})).unwrap();

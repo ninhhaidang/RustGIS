@@ -598,7 +598,7 @@ pub fn require_series_index(layer: &Layer) -> Result<(), IncompleteSeriesIndex<'
 pub fn series_page_name(layer: &Layer, fi: Option<usize>, row: usize) -> String {
     fi.map(|i| layer.dataset.value(row, i))
         .filter(|v| !v.is_null())
-        .map(ToString::to_string)
+        .map(|v| v.to_string())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| (row + 1).to_string())
 }

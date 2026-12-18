@@ -18,7 +18,7 @@ use std::mem::size_of;
 use geo::{Coord as GC, LineString, Polygon, Rect, Validation};
 use rustgis_data::capped::Limit;
 use rustgis_data::overlay::Overlay as _;
-use rustgis_data::{Coord, Dataset, FieldType, Geometry, Value};
+use rustgis_data::{Coord, Dataset, FieldType, Geometry, ValueRef};
 
 use crate::{mvt, pmtiles};
 
@@ -104,7 +104,7 @@ pub fn export_within(
             continue;
         };
         let prop_size = dataset.fields.iter().zip(feature.values()).try_fold(0usize, |n, (field, value)| {
-            let text = if let Value::Text(s) = value { s.len() } else { 16 };
+            let text = if let ValueRef::Text(s) = value { s.len() } else { 16 };
             n.checked_add(field.name.len()).and_then(|n| n.checked_add(text)).and_then(|n| n.checked_add(128)).ok_or(MEMORY_ERROR)
         })?;
         let property_reserve = product(prop_size, 8)?;
@@ -314,20 +314,20 @@ fn input_size(ds: &Dataset) -> Result<usize, String> {
     product(b.used, 2)
 }
 
-fn properties<'a>(ds: &Dataset, attrs: impl Iterator<Item = &'a Value>) -> Result<Vec<(String, mvt::Value)>, String> {
+fn properties<'a>(ds: &Dataset, attrs: impl Iterator<Item = ValueRef<'a>>) -> Result<Vec<(String, mvt::Value)>, String> {
     let mut out = Vec::new();
     for (field, value) in ds.fields.iter().zip(attrs) {
         let value = match value {
-            Value::Null => continue,
-            Value::Int(i) if i.unsigned_abs() > (1u64 << 53) => {
+            ValueRef::Null => continue,
+            ValueRef::Int(i) if i.unsigned_abs() > (1u64 << 53) => {
                 return Err(format!("field '{}' contains an integer outside the exact ±2^53 range", field.name));
             }
-            Value::Int(i) => mvt::Value::Number(*i as f64),
-            Value::Float(f) if !f.is_finite() => return Err(format!("field '{}' contains a non-finite number", field.name)),
-            Value::Float(f) => mvt::Value::Number(*f),
-            Value::Text(s) => mvt::Value::String(s.clone()),
-            Value::Bool(b) => mvt::Value::Bool(*b),
-            Value::Date(_) | Value::DateTime(_) => mvt::Value::String(value.to_string()),
+            ValueRef::Int(i) => mvt::Value::Number(i as f64),
+            ValueRef::Float(f) if !f.is_finite() => return Err(format!("field '{}' contains a non-finite number", field.name)),
+            ValueRef::Float(f) => mvt::Value::Number(f),
+            ValueRef::Text(s) => mvt::Value::String(s.to_owned()),
+            ValueRef::Bool(b) => mvt::Value::Bool(b),
+            ValueRef::Date(_) | ValueRef::DateTime(_) => mvt::Value::String(value.to_string()),
         };
         out.push((field.name.clone(), value));
     }
@@ -655,7 +655,7 @@ fn clip_segment(a: GC<f64>, b: GC<f64>, r: [f64; 4]) -> Option<(GC<f64>, GC<f64>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgis_data::{Feature, Field, GeometryType};
+    use rustgis_data::{Feature, Field, GeometryType, Value};
 
     fn dataset(geometry: Geometry) -> Dataset {
         let mut ds = Dataset::new("Deterministic export", geometry.kind(), vec![]);

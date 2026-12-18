@@ -388,7 +388,7 @@ pub(super) fn encode_dbf_record(
                     if let Some(loss) = losses.dbf.get_mut(k) {
                         loss.text += usize::from(text.len() > 254);
                     }
-                    if let (Some(loss), Value::Text(s)) = (losses.text.get_mut(k), value) {
+                    if let (Some(loss), crate::ValueRef::Text(s)) = (losses.text.get_mut(k), value) {
                         count_dbf_text_loss(s, loss);
                     }
                 }
@@ -496,10 +496,10 @@ fn put_whole(cell: &mut [u8], x: f64, decimals: usize) -> bool {
 
 /// Writes a number into its cell: the values [`super::dbf_number`] gives, as `dbase` writes them,
 /// or, in a float column, in exponent notation where only that holds it.
-fn put_number(to: &mut [u8], value: &Value, cell: &DbfCell, encoding: Option<&DynEncoding>) -> Result<Held> {
+fn put_number(to: &mut [u8], value: crate::ValueRef<'_>, cell: &DbfCell, encoding: Option<&DynEncoding>) -> Result<Held> {
     let d = cell.decimals;
     // A whole number past 2^53 would be held only rounded.
-    let exact = !matches!(value, Value::Int(i) if i.unsigned_abs() > MAX_EXACT_INT);
+    let exact = !matches!(value, crate::ValueRef::Int(i) if i.unsigned_abs() > MAX_EXACT_INT);
     let Some(x) = value.as_f64().filter(|_| exact) else { return Ok(Held::Empty) };
     if encoding.is_none() && !cell.float && x.fract() == 0.0 && x.abs() <= MAX_EXACT_INT as f64 {
         return Ok(if put_whole(to, x, d) { Held::Exact } else { Held::Empty });
@@ -538,7 +538,7 @@ fn fixed(buffer: &mut [u8; 256], x: f64, decimals: usize) -> Option<&str> {
 }
 
 /// Counts what a new numeric column `width` wide with `decimals` decimals loses of `value`.
-pub(super) fn count_dbf_number_loss(value: &Value, ty: FieldType, decimals: usize, width: usize, loss: &mut DbfLosses) {
+pub(super) fn count_dbf_number_loss(value: crate::ValueRef<'_>, ty: FieldType, decimals: usize, width: usize, loss: &mut DbfLosses) {
     let mut to = [0u8; 255];
     let cell = DbfCell { ty, float: false, decimals, at: 0..width };
     // Without a code page there is nothing to encode, so nothing fails.

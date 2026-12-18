@@ -449,13 +449,13 @@ fn world_samples_are_copies_of_the_one_built() {
     let (a, b) = (first.maps.first().unwrap(), second.maps.first().unwrap());
     assert_ne!(a.instance_id(), b.instance_id());
     assert!(a.layers.iter().zip(&b.layers).all(|(x, y)| x.instance_id() != y.instance_id()));
-    let built = cities(&second).value(0, 0).clone();
+    let built = cities(&second).value(0, 0).to_value();
     let changed = rustgis_data::Value::Text("changed".into());
     let layer = first.maps.first_mut().and_then(|m| m.layers.iter_mut().find(|l| l.name == "Cities")).unwrap();
     assert!(layer.dataset.features.set_value(0, 0, changed.clone()).is_some());
-    assert_eq!(*cities(&first).value(0, 0), changed);
-    assert_eq!(*cities(&second).value(0, 0), built, "a sample copied before the change keeps the built value");
-    assert_eq!(*cities(&sample::world_project()).value(0, 0), built);
+    assert_eq!(cities(&first).value(0, 0), changed);
+    assert_eq!(cities(&second).value(0, 0), built, "a sample copied before the change keeps the built value");
+    assert_eq!(cities(&sample::world_project()).value(0, 0), built);
 }
 
 #[test]
@@ -2714,7 +2714,7 @@ fn label_expressions_say_what_they_lose() {
         l.labels.default.by.angle = Some("30".into());
         let a = s.run("labels.convert", &json!({"layer": id})).unwrap()["layer"].as_u64().unwrap() as u32;
         let a = &s.map().layer(a).unwrap().dataset;
-        let got = a.field_index("ANGLE").map(|fi| (0..a.features.len()).map(|r| a.value(r, fi).clone()).collect::<Vec<_>>());
+        let got = a.field_index("ANGLE").map(|fi| (0..a.features.len()).map(|r| a.value(r, fi).to_value()).collect::<Vec<_>>());
         assert_eq!(got, angles);
     }
 }
@@ -8395,7 +8395,7 @@ fn symbology_classes_follow_the_definition_query() {
     let shown = |s: &Session, field: &str| -> Vec<rustgis_data::Value> {
         let l = s.map().layer_by_name("Countries").unwrap();
         let fi = l.dataset.field_index(field).unwrap();
-        l.visible_rows().iter().enumerate().filter(|(_, v)| **v).map(|(r, _)| l.dataset.value(r, fi).clone()).collect()
+        l.visible_rows().iter().enumerate().filter(|(_, v)| **v).map(|(r, _)| l.dataset.value(r, fi).to_value()).collect()
     };
     // The top class ends at the largest country drawn, not at China (#236).
     s.run("layer.symbology", &json!({"layer": "Countries", "type": "graduated", "field": "pop_est", "classes": 5})).unwrap();
@@ -13814,7 +13814,7 @@ fn workspace_links_thumbnails_animation_profiles_offline_and_cache() {
         if v >= 0 {
             features.set_value(r, pi, rustgis_data::Value::Int(v));
         }
-        features.value(r, pi).clone()
+        features.value(r, pi).to_value()
     };
     set_france(&mut s, 12_345);
     let mark = s.notice_mark();
@@ -13839,7 +13839,7 @@ fn workspace_links_thumbnails_animation_profiles_offline_and_cache() {
         if let Some(v) = v {
             features.set_value(r, pi, rustgis_data::Value::Int(v));
         }
-        (features.row(r).unwrap().id(), features.value(r, pi).clone())
+        (features.row(r).unwrap().id(), features.value(r, pi).to_value())
     };
     paris(&mut s, "Paris (offline)", Some(2));
     let (id, _) = paris(&mut s, "World", Some(3));
@@ -21503,7 +21503,7 @@ fn add_data_copies_read_ahead() {
                 let n = l.dataset.fields.iter().position(|f| f.name == "n");
                 (
                     l.name.clone(),
-                    n.map_or_else(Vec::new, |n| (0..l.dataset.features.len()).map(|r| l.dataset.features.value(r, n).clone()).collect()),
+                    n.map_or_else(Vec::new, |n| (0..l.dataset.features.len()).map(|r| l.dataset.features.value(r, n).to_value()).collect()),
                 )
             })
             .collect();
@@ -36398,11 +36398,11 @@ fn geopackage_saved_defaults_and_trigger_values_become_baseline() {
     let row_of = |s: &Session, key: u64| s.map().layer_by_name("R").unwrap().dataset.features.iter().position(|f| f.id == key).unwrap();
     let lanes_of = |s: &Session, key: u64| {
         let dataset = &s.map().layer_by_name("R").unwrap().dataset;
-        dataset.value(row_of(s, key), dataset.field_index("lanes").unwrap()).clone()
+        dataset.value(row_of(s, key), dataset.field_index("lanes").unwrap()).to_value()
     };
     let name_of = |s: &Session, key: u64| {
         let dataset = &s.map().layer_by_name("R").unwrap().dataset;
-        dataset.value(row_of(s, key), dataset.field_index("name").unwrap()).clone()
+        dataset.value(row_of(s, key), dataset.field_index("name").unwrap()).to_value()
     };
     let geometry_of = |s: &Session, key: u64| s.map().layer_by_name("R").unwrap().dataset.features[row_of(s, key)].geometry.clone();
     let stored_lanes = |key: u64| -> i64 { db.query_row("SELECT lanes FROM roads WHERE fid = ?1", [key as i64], |r| r.get(0)).unwrap() };
@@ -41305,7 +41305,10 @@ fn polygons_burned_onto_a_chosen_grid() {
     assert_eq!((at(&r, 4.5, 4.5), at(&r, 6.5, 6.5), at(&r, 9.5, 9.5)), (Some(1.0), Some(1.0), Some(1.0)), "the later polygon wins");
     assert_eq!(at(&r, 9.5, 0.5), None, "no polygon there");
     let table = s.project.tables.iter().find(|t| t.name == "soils raster classes").expect("the codes' table");
-    assert_eq!((table.features.len(), table.value(1, 0), table.value(1, 1)), (2, &V::Int(2), &V::Text("Latossolo".into())));
+    assert_eq!(
+        (table.features.len(), table.value(1, 0), table.value(1, 1)),
+        (2, rustgis_data::ValueRef::Int(2), rustgis_data::ValueRef::Text("Latossolo"))
+    );
     assert!(matches!(
         s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().style.renderer,
         rustgis_map::RasterRenderer::UniqueValues { .. }
@@ -46685,7 +46688,7 @@ fn native_script_replays_similar_and_topology_before_the_following_line() {
     let made = answer["ran"][3]["result"]["layer"].as_u64().unwrap() as u32;
     let rows = &s.map().layer(made).unwrap().dataset;
     assert_eq!(rows.features.len(), 2);
-    assert_eq!((rows.value(0, 0), rows.value(1, 0)), (&rustgis_data::Value::Int(0), &rustgis_data::Value::Int(2)));
+    assert_eq!((rows.value(0, 0), rows.value(1, 0)), (rustgis_data::ValueRef::Int(0), rustgis_data::ValueRef::Int(2)));
     assert_eq!(s.undo_depth(), depth + 1);
     assert!(s.read_ahead.is_none() && s.tools_ahead.is_none());
     s.run("edit.undo", &Value::Null).unwrap();

@@ -238,6 +238,7 @@ pub(super) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
 mod tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::data::Value as V;
 
     /// A read-in-place view is a sample, never evidence for the whole-column preview.
     #[test]

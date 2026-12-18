@@ -316,7 +316,7 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> CmdResult {
     let l = s.map().layer(proposal.layer).ok_or("no layer")?;
     polygon(l.dataset.features.geometry(proposal.row).ok_or("missing polygon")?)?;
     s.constructions.room()?;
-    let attributes: Vec<_> = l.dataset.features.row(proposal.row).ok_or("no feature")?.values().cloned().collect();
+    let attributes: Vec<_> = l.dataset.features.row(proposal.row).ok_or("no feature")?.values().map(|v| v.to_value()).collect();
     proposal.shape.built()?.replace(s, proposal.layer, proposal.row)?;
     if s.map()
         .layer(proposal.layer)

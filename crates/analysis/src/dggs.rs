@@ -1365,7 +1365,7 @@ mod tests {
         let one = One(points(&[(-55.72, -12.55, 1.0)]), None);
         let d = layer(grid(&one, &serde_json::json!({"resolution": 9, "area": "Input Layer", "input": "pts"})).unwrap());
         let here = a5::u64_to_hex(a5::lonlat_to_cell(a5::LonLat::new(-55.72, -12.55), 9).unwrap());
-        assert!((0..d.features.len()).any(|r| d.value(r, 0) == &Value::Text(here.clone())), "{here}");
+        assert!((0..d.features.len()).any(|r| d.value(r, 0) == Value::Text(here.clone())), "{here}");
         let row = One(points(&[(-56.0, -12.55, 1.0), (-55.0, -12.55, 1.0)]), None);
         assert!(
             !layer(grid(&row, &serde_json::json!({"resolution": 9, "area": "Input Layer", "input": "pts"})).unwrap()).features.is_empty()
@@ -1429,7 +1429,7 @@ mod tests {
         let d = layer(grid(&One(across, None), &serde_json::json!({"resolution": 3, "area": "Input Layer", "input": "pts"})).unwrap());
         let at = |lon: f64| a5::u64_to_hex(a5::lonlat_to_cell(a5::LonLat::new(lon, 5.0), 3).unwrap());
         for lon in [175.0, -175.0] {
-            assert!((0..d.features.len()).any(|r| d.value(r, 0) == &Value::Text(at(lon))), "{lon}");
+            assert!((0..d.features.len()).any(|r| d.value(r, 0) == Value::Text(at(lon))), "{lon}");
         }
         assert!(grid(&inp, &serde_json::json!({"area": "Mars"})).unwrap_err().contains("Map Extent, Input Layer or World"));
         for bad in [serde_json::json!({"resolution": 31}), serde_json::json!({"resolution": 2.5}), serde_json::json!({"resolution": -1})] {
@@ -1509,7 +1509,7 @@ mod tests {
         let area = d.value(row, 2).as_f64().unwrap();
         assert!((d.value(row, 4).as_f64().unwrap() - 3.0 / area).abs() < 1e-9);
         assert_eq!((d.value(row, 5).as_f64(), d.value(row, 6).as_f64()), (Some(4.0), Some(2.0)));
-        let Value::Text(id) = d.value(row, 0) else { panic!("a hex id") };
+        let rustgis_data::ValueRef::Text(id) = d.value(row, 0) else { panic!("a hex id") };
         assert_eq!(a5::hex_to_u64(id).ok(), a5::lonlat_to_cell(a5::LonLat::new(-55.72, -12.55), 12).ok());
         // A multipoint's value counts once in its cell, however many of its points are there.
         let mut multi = points(&[(-55.72, -12.55, 1.0)]);
@@ -1653,8 +1653,8 @@ mod tests {
             for (x, y, _) in pts {
                 let c = Coord::new(x, y);
                 let row = (0..by.features.len()).find(|r| holds(&by, *r, c)).unwrap_or_else(|| panic!("{system}: {x},{y} in no cell"));
-                let id = by.value(row, 0).clone();
-                assert!((0..d.features.len()).any(|r| d.value(r, 0) == &id), "{system}: {id:?} not in the grid");
+                let id = by.value(row, 0).to_value();
+                assert!((0..d.features.len()).any(|r| d.value(r, 0) == id), "{system}: {id:?} not in the grid");
             }
         }
     }

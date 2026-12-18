@@ -483,7 +483,7 @@ pub fn row_hash(f: RowRef<'_>) -> u64 {
         return FNV_OFFSET;
     }
     for (index, value) in f.values().enumerate() {
-        if let rustgis_data::Value::Float(number) = value
+        if let rustgis_data::ValueRef::Float(number) = value
             && !number.is_finite()
         {
             h.bytes(b"\xffnon-finite:");

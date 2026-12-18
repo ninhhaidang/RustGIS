@@ -148,7 +148,7 @@ fn polar_polygons_apart_are_apart() {
     // The closest one is 1° of latitude away near 88°S: 111.69 km on the WGS 84 meridian, not 0.
     let joined =
         run(&m, "spatialJoin", serde_json::json!({"target": "upper", "join": "lower", "match": "Closest", "distanceField": "gap"}));
-    let gap = joined.field_index("gap").map(|i| joined.value(0, i).clone());
+    let gap = joined.field_index("gap").map(|i| joined.value(0, i).to_value());
     let km = match gap {
         Some(Value::Float(v)) => v,
         other => panic!("gap: {other:?}"),
@@ -661,7 +661,7 @@ fn a_point_at_a_pole_is_found_through_each_index() {
     assert_eq!(part.features.len(), 4);
     let joined = run(&m, "spatialJoin", serde_json::json!({"target": "pts", "join": "polys", "match": "Have their center in"}));
     let count = joined.field_index("join_count").unwrap();
-    let found: Vec<usize> = (0..24).filter(|r| joined.value(*r, count) == &Value::Int(1)).collect();
+    let found: Vec<usize> = (0..24).filter(|r| joined.value(*r, count) == Value::Int(1)).collect();
     assert_eq!(found, [0, 1, 2, 3]);
 }
 
@@ -698,7 +698,7 @@ fn a_point_at_a_pole_meets_what_reaches_it_and_lies_in_what_surrounds_it() {
     assert_eq!(part.features.len(), 4);
     let joined = run(&m, "spatialJoin", serde_json::json!({"target": "pts", "join": "wedge", "match": "Have their center in"}));
     let count = joined.field_index("join_count").unwrap();
-    let counts: Vec<&Value> = (0..5).map(|r| joined.value(r, count)).collect();
+    let counts: Vec<rustgis_data::ValueRef> = (0..5).map(|r| joined.value(r, count)).collect();
     assert_eq!(counts, [&Value::Int(1), &Value::Int(1), &Value::Int(1), &Value::Int(0), &Value::Int(1)]);
     let uncovered = |by: &Dataset| -> Vec<usize> {
         rustgis_analysis::topology::not_covered(&pts, &[0, 1, 2, 3, 4], by).errors.iter().flat_map(|e| e.rows.clone()).collect()

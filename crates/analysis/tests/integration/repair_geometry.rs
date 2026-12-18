@@ -5,7 +5,7 @@
 //! Shapefile readers, today's result where another rule for what is inside would differ, and the
 //! PostGIS manual's ST_MakeValid examples. Every repaired geometry passes Check Geometry.
 use rustgis_analysis::{Inputs, Output, ToolResult};
-use rustgis_data::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value};
+use rustgis_data::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value, ValueRef};
 use serde_json::json;
 
 struct Layer {
@@ -55,7 +55,7 @@ fn dataset(r: &ToolResult) -> &Dataset {
 }
 fn text(ds: &Dataset, row: usize, field: &str) -> String {
     match ds.value(row, ds.field_index(field).unwrap()) {
-        Value::Text(t) => t.clone(),
+        ValueRef::Text(t) => t.to_string(),
         v => panic!("{field} is {v:?}"),
     }
 }

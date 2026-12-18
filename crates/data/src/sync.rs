@@ -162,9 +162,9 @@ fn hashes(ds: &crate::Dataset, lonlat: bool, native: bool, order: Option<&[usize
         h.0 = (h.0 ^ 0xff).wrapping_mul(0x0100_0000_01b3);
     }
     /// The rows' values past their geometry: a number that isn't finite by its bits.
-    fn non_finite<'a>(h: &mut Fnv, attrs: impl Iterator<Item = &'a crate::Value>) {
+    fn non_finite<'a>(h: &mut Fnv, attrs: impl Iterator<Item = crate::ValueRef<'a>>) {
         for (index, value) in attrs.enumerate() {
-            if let crate::Value::Float(number) = value
+            if let crate::ValueRef::Float(number) = value
                 && !number.is_finite()
             {
                 put(h, &("non-finite", index, number.to_bits()));

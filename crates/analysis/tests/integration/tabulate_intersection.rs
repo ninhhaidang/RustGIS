@@ -93,7 +93,7 @@ fn calculated_area_km2(g: Option<Geometry>) -> f64 {
     let Output::Update { dataset, .. } = rustgis_analysis::run("calculateGeometry", &l, &json!({"input": "one"})).unwrap().output else {
         panic!("expected an update")
     };
-    let area = dataset.field_index("area_km2").map(|i| dataset.value(0, i).clone());
+    let area = dataset.field_index("area_km2").map(|i| dataset.value(0, i).to_value());
     area.and_then(|v| v.as_f64()).map(|a| (a * 1000.0).round() / 1000.0).unwrap()
 }
 

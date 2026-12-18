@@ -3,7 +3,7 @@
 //! date a map shows); everything is UTC.
 
 use crate::date::{civil_from_days, days_from_civil, days_in_month};
-use crate::value::Value;
+use crate::value::ValueRef;
 
 /// The years an instant may fall in: far past any data, small enough that day counts can't
 /// overflow.
@@ -137,19 +137,19 @@ pub enum Kind {
 /// What kind of time a value is, if it reads as one: numbers from 1e11 are milliseconds since
 /// 1970 and from 1e8 seconds; whole numbers from 1000 to 9999 are years; text is a date, as are
 /// dates and date-times.
-pub fn kind_of(v: &Value) -> Option<Kind> {
-    match v {
-        Value::Date(_) | Value::DateTime(_) => Some(Kind::Text),
-        Value::Int(i) => number_kind(*i as f64),
-        Value::Float(x) => number_kind(*x),
-        Value::Text(s) => {
+pub fn kind_of<'a>(v: impl Into<ValueRef<'a>>) -> Option<Kind> {
+    match v.into() {
+        ValueRef::Date(_) | ValueRef::DateTime(_) => Some(Kind::Text),
+        ValueRef::Int(i) => number_kind(i as f64),
+        ValueRef::Float(x) => number_kind(x),
+        ValueRef::Text(s) => {
             let t = s.trim();
             match plain_number(t) {
                 Some(x) => number_kind(x),
                 None => parse_text(t).map(|_| Kind::Text),
             }
         }
-        Value::Null | Value::Bool(_) => None,
+        ValueRef::Null | ValueRef::Bool(_) => None,
     }
 }
 
@@ -173,15 +173,16 @@ fn number_kind(x: f64) -> Option<Kind> {
 
 /// The instant a value names, read as `kind` (`None` for a value that isn't one). Dates and
 /// date-times name theirs whatever the kind, a time without a zone read as UTC.
-pub fn instant(v: &Value, kind: Kind) -> Option<f64> {
+pub fn instant<'a>(v: impl Into<ValueRef<'a>>, kind: Kind) -> Option<f64> {
+    let v = v.into();
     if let Some(us) = v.temporal_key() {
         return Some(us as f64 / 1000.0);
     }
     let x = match v {
-        Value::Int(i) => Some(*i as f64),
-        Value::Float(x) => Some(*x),
-        Value::Text(s) => plain_number(s.trim()),
-        Value::Null | Value::Bool(_) | Value::Date(_) | Value::DateTime(_) => return None,
+        ValueRef::Int(i) => Some(i as f64),
+        ValueRef::Float(x) => Some(x),
+        ValueRef::Text(s) => plain_number(s.trim()),
+        ValueRef::Null | ValueRef::Bool(_) | ValueRef::Date(_) | ValueRef::DateTime(_) => return None,
     };
     let t = match (kind, x) {
         // Epoch times only as the field's were recognised (1900 to 2100, at their scale): a stray
@@ -207,12 +208,12 @@ const LIMIT_MS: f64 = 3.0e16;
 
 /// The kind most of a field's values read as, and the share of the non-empty values that do
 /// (looking at up to `sample` rows).
-pub fn detect<'a>(values: impl Iterator<Item = &'a Value>, sample: usize) -> Option<(Kind, f64)> {
+pub fn detect<'a, V: Into<ValueRef<'a>>>(values: impl Iterator<Item = V>, sample: usize) -> Option<(Kind, f64)> {
     const KINDS: [Kind; 4] = [Kind::EpochMs, Kind::EpochS, Kind::Year, Kind::Text];
     let mut counts = [0usize; KINDS.len()];
     let count = |counts: &[usize], k: Kind| KINDS.iter().position(|x| *x == k).and_then(|i| counts.get(i)).copied().unwrap_or(0);
     let mut seen = 0usize;
-    for v in values.filter(|v| !matches!(v, Value::Null) && !text(v).is_some_and(|s| s.trim().is_empty())).take(sample) {
+    for v in values.map(Into::into).filter(|v| !v.is_null() && !text(*v).is_some_and(|s| s.trim().is_empty())).take(sample) {
         seen += 1;
         if let Some(c) = kind_of(v).and_then(|k| KINDS.iter().position(|x| *x == k)).and_then(|i| counts.get_mut(i)) {
             *c += 1;
@@ -238,9 +239,9 @@ fn plain_number(s: &str) -> Option<f64> {
 }
 
 /// A text value's text.
-fn text(v: &Value) -> Option<&str> {
+fn text(v: ValueRef<'_>) -> Option<&str> {
     match v {
-        Value::Text(s) => Some(s.trim()),
+        ValueRef::Text(s) => Some(s.trim()),
         _ => None,
     }
 }
@@ -451,6 +452,7 @@ impl Civil {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Value;
 
     fn d(s: &str) -> f64 {
         parse_text(s).unwrap_or(f64::NAN)

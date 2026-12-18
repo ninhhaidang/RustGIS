@@ -3,7 +3,7 @@
 //! Corrections. Every feature edit goes through [`apply`], which enforces the layer's design.
 
 use rustgis_data::value::PastClasses;
-use rustgis_data::{Feature, FieldType, Geometry, GeometryType, RowRef, Value};
+use rustgis_data::{Feature, FieldType, Geometry, GeometryType, RowRef, Value, ValueRef};
 use rustgis_geom::{
     Aeqd, Coord, MAX_LAT, POLE_TOLERANCE, SphericalMean, haversine_m, lonlat_to_merc, lonlat_to_plane, merc_to_lonlat, plane_to_lonlat,
 };
@@ -402,7 +402,7 @@ fn apply_core<B: AsPrior>(
                                     ruled
                                         .iter()
                                         .filter(|fi| **fi != field)
-                                        .map(|&fi| (fi, Cow::Owned(l.dataset.features.value(r, fi).clone()))),
+                                        .map(|&fi| (fi, Cow::Owned(l.dataset.features.value(r, fi).to_value()))),
                                 )
                                 .collect(),
                         ),
@@ -660,7 +660,7 @@ pub(crate) fn refusal(
         }
     }
     for c in &design.contingent {
-        let vals: Vec<&Value> = c.fields.iter().map(|f| ds.field_index(f).map(|fi| ds.value(r, fi)).unwrap_or(&Value::Null)).collect();
+        let vals: Vec<ValueRef> = c.fields.iter().map(|f| ds.field_index(f).map(|fi| ds.value(r, fi)).unwrap_or(ValueRef::Null)).collect();
         let any_touched = c.fields.iter().any(|f| ds.field_index(f).is_some_and(touched));
         if !any_touched || vals.iter().all(|v| v.is_null()) {
             continue;
@@ -1996,7 +1996,7 @@ fn explode(s: &mut Session, _: &Json) -> CmdResult {
             changes.push(Change { before: Some(f.clone()), row: Some(r) });
         }
         for g in it {
-            l.dataset.push(Some(g), f.as_row().values().cloned().collect());
+            l.dataset.push(Some(g), f.as_row().values().map(|v| v.to_value()).collect());
             let nr = l.dataset.features.len() - 1;
             new_rows.push(nr);
             changes.push(Change { before: None, row: Some(nr) });
@@ -2162,7 +2162,7 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
         let (a, b) =
             (l.dataset.edit_from_lonlat(Geometry::Line(a_parts), &held)?, l.dataset.edit_from_lonlat(Geometry::Line(b_parts), &held)?);
         let before = f.to_feature();
-        let attrs = f.values().cloned().collect();
+        let attrs = f.values().map(|v| v.to_value()).collect();
         l.dataset.features.set_geometry(r, Some(a));
         changes.push(Change { before: Some(before), row: Some(r) });
         l.dataset.push(Some(b), attrs);
@@ -2262,7 +2262,7 @@ fn split_own(s: &mut Session, id: u32, grid: OwnGrid, at: Coord) -> CmdResult {
         b_parts.extend(parts.iter().skip(pi + 1).cloned());
         let Some(f) = l.dataset.features.row(r) else { continue };
         let before = f.to_feature();
-        let attrs = f.values().cloned().collect();
+        let attrs = f.values().map(|v| v.to_value()).collect();
         l.dataset.features.set_geometry(r, Some(Geometry::Line(a_parts)));
         l.dataset.push(Some(Geometry::Line(b_parts)), attrs);
         changes.push(Change { before: Some(before), row: Some(r) });
@@ -2640,7 +2640,7 @@ fn drawn_past(ds: &rustgis_data::Dataset, renderer: &rustgis_map::Renderer, fiel
         .enumerate()
         .filter(|(r, f)| rows.get(*r).copied().unwrap_or(true) && f.geometry().is_some())
         // (Each value's text as `Dataset::unique_values` writes it, a missing one empty.)
-        .filter(|(_, f)| !classes.contains(f.values().nth(fi).map(Value::to_string).unwrap_or_default().as_str()))
+        .filter(|(_, f)| !classes.contains(f.values().nth(fi).map(|v| v.to_string()).unwrap_or_default().as_str()))
         .count()
 }
 

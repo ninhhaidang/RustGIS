@@ -96,7 +96,7 @@ pub fn commands() -> Vec<C> {
             ds.crs_block = l.dataset.crs_block.clone();
             for r in &l.selection {
                 if let Some(f) = l.dataset.features.row(*r) {
-                    ds.push(f.geometry().cloned(), f.values().cloned().collect());
+                    ds.push(f.geometry().cloned(), f.values().map(|v| v.to_value()).collect());
                 }
             }
             let nid = super::layer::add_dataset(s, ds);

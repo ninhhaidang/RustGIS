@@ -31,7 +31,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
 use rustgis_analysis::convert::to_multipolygon;
 use rustgis_analysis::{Inputs, Output, OutputLayer};
-use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value};
+use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value, ValueRef};
 use serde_json::{Value as Json, json};
 
 /// Areas may differ by this fraction of the case's whole input area (0.1 ppm, as the reference
@@ -263,7 +263,7 @@ fn area(g: Option<&Geometry>) -> f64 {
 /// A field's value as text, `""` for a missing field or null.
 fn text(ds: &Dataset, row: usize, field: &str) -> String {
     match ds.field_index(field).map(|fi| ds.value(row, fi)) {
-        Some(Value::Text(t)) => t.clone(),
+        Some(ValueRef::Text(t)) => t.to_string(),
         _ => String::new(),
     }
 }

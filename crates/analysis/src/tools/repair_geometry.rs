@@ -466,8 +466,11 @@ mod tests {
         // has none.
         let closed = Geometry::Polygon(vec![vec![ring(&[(0., 0.), (2., 0.), (2., 2.), (0., 2.), (0., 0.)])]]);
         let geometry = rustgis_data::source::chunk_memory::geometry_bytes(&closed) as u64 + 3 * ALLOCATION_OVERHEAD;
-        let first = point_bytes(&inp.0.features[0].attrs, 2) + "ring_not_closed".len() as u64 + ALLOCATION_OVERHEAD + 2 * geometry;
-        let second = point_bytes(&inp.0.features[1].attrs, 2) + "null_geometry".len() as u64 + ALLOCATION_OVERHEAD;
+        let first = point_bytes(inp.0.features[0].attrs.iter().map(Value::view), 2)
+            + "ring_not_closed".len() as u64
+            + ALLOCATION_OVERHEAD
+            + 2 * geometry;
+        let second = point_bytes(inp.0.features[1].attrs.iter().map(Value::view), 2) + "null_geometry".len() as u64 + ALLOCATION_OVERHEAD;
         assert_eq!(asked.get(), first + second);
         let e = run_with_room(&inp, &p, &|_| false, |g, rule| repair::repair_by(g, rule, &|_| true)).err().unwrap();
         assert_eq!(e, "Repair Geometry: the 2 features would need about 3 MiB, more than the browser can give now: select fewer features");

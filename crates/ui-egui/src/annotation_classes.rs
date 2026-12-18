@@ -229,7 +229,7 @@ pub(crate) fn assign(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
     let [row] = l.selection.as_slice() else { return Err(tl!("Select exactly one annotation to change its class.").into()) };
     let fi = l.dataset.fields.iter().position(|f| f.name == name).ok_or_else(|| tl!("Choose a class field first.").to_string())?;
     let feature = l.dataset.features.row(*row).ok_or_else(|| tl!("The selected annotation is no longer available.").to_string())?;
-    if feature.value(fi) == &rustgis_engine::data::Value::Text(value.clone()) && styled(app, &name, &value) {
+    if feature.value(fi) == rustgis_engine::data::Value::Text(value.clone()) && styled(app, &name, &value) {
         return Ok(());
     }
     app.run("edit.setValue", json!({"layer":l.id,"row":row,"field":name,"value":value,"classStyle":true})).map(|_| ())

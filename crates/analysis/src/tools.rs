@@ -19,7 +19,7 @@ use geo::{
 use rustgis_data::loss::Note;
 use rustgis_data::overlay::{Overlay as _, union_all};
 use rustgis_data::raster::{Crs, Transformer};
-use rustgis_data::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Measure, Value};
+use rustgis_data::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Measure, Value, ValueRef};
 use rustgis_geom::Extent;
 use serde_json::Value as Json;
 use std::borrow::Cow;
@@ -2226,7 +2226,7 @@ fn buffer_rows(
                 let requested = f.values().take(fields).fold(
                     rustgis_data::source::chunk_memory::geometry_bytes(&geometry)
                         .saturating_add(fields.saturating_mul(std::mem::size_of::<Value>())),
-                    |n, v| n.saturating_add(if let Value::Text(text) = v { text.len() } else { 0 }),
+                    |n, v| n.saturating_add(if let ValueRef::Text(text) = v { text.len() } else { 0 }),
                 );
                 storage.charge(requested)?;
                 let mut attrs = Vec::new();
@@ -3709,7 +3709,7 @@ fn clip_on_with_budget(
                 let (Some(f), Some((c, sliver, overlaid))) = (ds.features.row(r), c) else { continue };
                 slivers += usize::from(sliver);
                 rounded += usize::from(overlaid);
-                let attrs: Vec<Value> = f.values().cloned().collect();
+                let attrs: Vec<Value> = f.values().map(|v| v.to_value()).collect();
                 if let Some(budget) = budget.as_deref_mut() {
                     budget.check_before_push(out, &c, &attrs)?;
                 }
@@ -3797,7 +3797,7 @@ fn erase_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
         let Some(f) = ds.features.row(r) else { continue };
         if let Some(Some((rest, overlaid))) = rest {
             rounded += usize::from(overlaid);
-            out.push_next(Some(rest), f.values().cloned().collect());
+            out.push_next(Some(rest), f.values().map(|v| v.to_value()).collect());
         }
     }
     let n = out.features.len();
@@ -3961,7 +3961,7 @@ fn overlay_schema(ds: &Dataset, ov: &Dataset, name: String, g: GeometryType) -> 
 fn overlay_row(ds: &Dataset, a: Option<rustgis_data::RowRef<'_>>, ov: &Dataset, b: Option<rustgis_data::RowRef<'_>>) -> Vec<Value> {
     let mut row = Vec::with_capacity(ds.fields.len() + ov.fields.len());
     for (values, n) in [(a, ds.fields.len()), (b, ov.fields.len())] {
-        row.extend((0..n).map(|i| values.map(|v| v.value(i).clone()).unwrap_or(Value::Null)));
+        row.extend((0..n).map(|i| values.map(|v| v.value(i).to_value()).unwrap_or(Value::Null)));
     }
     row
 }
@@ -4354,42 +4354,43 @@ fn symmetrical_difference(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Stri
 /// beyond an integer field's range, or not finite, becomes empty. Text becomes a Boolean as typing
 /// it would ([`Value::yes_no`]): text that isn't one of its words is empty (so is the text `2`),
 /// and a number, not text, that is whole is yes when it isn't 0.
-fn converted(v: &Value, ty: FieldType) -> Value {
+fn converted<'a>(v: impl Into<ValueRef<'a>>, ty: FieldType) -> Value {
+    let v = v.into();
     match (v, ty) {
-        (Value::Int(_), FieldType::Integer)
-        | (Value::Float(_), FieldType::Double)
-        | (Value::Text(_), FieldType::Text)
-        | (Value::Bool(_), FieldType::Boolean)
-        | (Value::Date(_), FieldType::Date)
-        | (Value::DateTime(_), FieldType::DateTime) => v.clone(),
-        (Value::Null, _) => Value::Null,
+        (ValueRef::Int(_), FieldType::Integer)
+        | (ValueRef::Float(_), FieldType::Double)
+        | (ValueRef::Text(_), FieldType::Text)
+        | (ValueRef::Bool(_), FieldType::Boolean)
+        | (ValueRef::Date(_), FieldType::Date)
+        | (ValueRef::DateTime(_), FieldType::DateTime) => v.to_value(),
+        (ValueRef::Null, _) => Value::Null,
         // A date-time into a date field is the day it shows, as Calculate Field puts it.
-        (Value::DateTime(t), FieldType::Date) => Value::Date(t.date()),
+        (ValueRef::DateTime(t), FieldType::Date) => Value::Date(t.date()),
         // A date is no number or yes/no: null, and counted, rather than read as one.
-        (Value::Date(_) | Value::DateTime(_), FieldType::Integer | FieldType::Double | FieldType::Boolean) => Value::Null,
-        (Value::Int(i), FieldType::Double) => Value::Float(*i as f64),
+        (ValueRef::Date(_) | ValueRef::DateTime(_), FieldType::Integer | FieldType::Double | FieldType::Boolean) => Value::Null,
+        (ValueRef::Int(i), FieldType::Double) => Value::Float(i as f64),
         // In range, truncated; out of range (or not a number), empty rather than clamped. i64's
         // bounds as f64 are exactly -2⁶³ and 2⁶³.
-        (Value::Float(f), FieldType::Integer) if (i64::MIN as f64..i64::MAX as f64).contains(&f.trunc()) => Value::Int(f.trunc() as i64),
-        (Value::Float(_), FieldType::Integer) => Value::Null,
-        (Value::Float(f), FieldType::Text) => Value::Text(f.to_string()),
-        (Value::Bool(b), FieldType::Integer) => Value::Int(i64::from(*b)),
+        (ValueRef::Float(f), FieldType::Integer) if (i64::MIN as f64..i64::MAX as f64).contains(&f.trunc()) => Value::Int(f.trunc() as i64),
+        (ValueRef::Float(_), FieldType::Integer) => Value::Null,
+        (ValueRef::Float(f), FieldType::Text) => Value::Text(f.to_string()),
+        (ValueRef::Bool(b), FieldType::Integer) => Value::Int(i64::from(b)),
         // A whole number is yes when it isn't 0, as a shapefile writes it.
-        (Value::Int(i), FieldType::Boolean) => Value::Bool(*i != 0),
-        (Value::Float(f), FieldType::Boolean) if f.fract() == 0.0 => Value::Bool(*f != 0.0),
+        (ValueRef::Int(i), FieldType::Boolean) => Value::Bool(i != 0),
+        (ValueRef::Float(f), FieldType::Boolean) if f.fract() == 0.0 => Value::Bool(f != 0.0),
         // A fraction is no yes/no value: null, not the text it's shown as (`0.0000001` shows `0`).
-        (Value::Float(_), FieldType::Boolean) => Value::Null,
-        (Value::Bool(b), FieldType::Double) => Value::Float(if *b { 1.0 } else { 0.0 }),
+        (ValueRef::Float(_), FieldType::Boolean) => Value::Null,
+        (ValueRef::Bool(b), FieldType::Double) => Value::Float(if b { 1.0 } else { 0.0 }),
         // Text that reads as an integer is one; text that reads as another number goes as that
         // float would, so one out of range (or not a number) is empty, not clamped.
-        (Value::Text(t), FieldType::Integer) => match t.trim().parse::<i64>() {
+        (ValueRef::Text(t), FieldType::Integer) => match t.trim().parse::<i64>() {
             Ok(i) => Value::Int(i),
-            Err(_) => t.trim().parse::<f64>().map_or(Value::Null, |f| converted(&Value::Float(f), ty)),
+            Err(_) => t.trim().parse::<f64>().map_or(Value::Null, |f| converted(ValueRef::Float(f), ty)),
         },
         // Text that reads as a finite number goes into a Double field; "NaN", "inf" or "1e400" is
         // empty, as it is in an integer field.
-        (Value::Text(t), FieldType::Double) => t.trim().parse::<f64>().ok().filter(|f| f.is_finite()).map_or(Value::Null, Value::Float),
-        (Value::Text(t), _) => Value::parse(t, ty),
+        (ValueRef::Text(t), FieldType::Double) => t.trim().parse::<f64>().ok().filter(|f| f.is_finite()).map_or(Value::Null, Value::Float),
+        (ValueRef::Text(t), _) => Value::parse(t, ty),
         (v, _) => Value::parse(&v.to_string(), ty),
     }
 }
@@ -4440,10 +4441,10 @@ fn update_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolR
     for (r, rest) in input_rows.into_iter().zip(rests) {
         let Some(f) = ds.features.row(r) else { continue };
         match rest {
-            None => out.push_next(None, f.values().cloned().collect()),
+            None => out.push_next(None, f.values().map(|v| v.to_value()).collect()),
             Some(Some((rest, overlaid))) => {
                 cut_as_overlaid += usize::from(overlaid);
-                out.push_next(Some(rest), f.values().cloned().collect());
+                out.push_next(Some(rest), f.values().map(|v| v.to_value()).collect());
             }
             Some(None) => {}
         }
@@ -4542,16 +4543,16 @@ struct Unfit {
 
 impl Unfit {
     /// Counts what converting `v` to `c` in a `ty` field lost.
-    fn add(&mut self, v: &Value, c: &Value, ty: FieldType) {
+    fn add(&mut self, v: ValueRef<'_>, c: &Value, ty: FieldType) {
         // Empty or `<null>` text asks for null: no loss.
         self.nulls += usize::from(c.is_null() && !v.asks_null());
-        self.days += usize::from(matches!(v, Value::DateTime(t) if ty == FieldType::Date && !t.is_date()));
+        self.days += usize::from(matches!(v, ValueRef::DateTime(t) if ty == FieldType::Date && !t.is_date()));
         // Text is read from its digits, which a decimal can round away: `2.0000000000000001` has a
         // fraction, `2.000` hasn't.
         let fraction = matches!(c, Value::Int(_))
             && match v {
-                Value::Float(f) => f.fract() != 0.0,
-                Value::Text(t) => Value::text_has_fraction(t),
+                ValueRef::Float(f) => f.fract() != 0.0,
+                ValueRef::Text(t) => Value::text_has_fraction(t),
                 _ => false,
             };
         self.fractions += usize::from(fraction);
@@ -4639,7 +4640,7 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
         let Some(f) = sp.features.row(z.row) else { continue };
         let value = field.and_then(|i| f.values().nth(i)).filter(|v| !v.is_null());
         // -0 is 0, in the key and the name alike.
-        let value = value.map(|v| if let Value::Float(f) = v { Value::Float(f + 0.0) } else { v.clone() });
+        let value = value.map(|v| if let ValueRef::Float(f) = v { Value::Float(f + 0.0) } else { v.to_value() });
         let named = value.map(|v| (split_key(&v), split_name(&v.to_string()))).filter(|(_, name)| !name.is_empty());
         let (key, name) = match named {
             Some((key, name)) => ((true, key), name),
@@ -4846,7 +4847,7 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
                 if let Some(r) = rounded.get_mut(li) {
                     *r |= overlaid;
                 }
-                out.push_next(Some(c), f.values().cloned().collect());
+                out.push_next(Some(c), f.values().map(|v| v.to_value()).collect());
             }
             Ok(())
         };
@@ -4942,7 +4943,7 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             not_polygons += 1;
             continue;
         };
-        let value = fi.map_or(&Value::Null, |fi| ds.value(r, fi));
+        let value = fi.map_or(ValueRef::Null, |fi| ds.value(r, fi));
         // A NaN equals no value, so each one stays a group of its own; −0 is 0, as it compares.
         let part = crate::stats::equal_key(value);
         match part.as_ref().and_then(|k| index.get(k)).and_then(|&g| groups.get_mut(g)) {
@@ -4954,7 +4955,7 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
                 if let Some(k) = part {
                     index.insert(k, groups.len());
                 }
-                groups.push((value.clone(), vec![mp], vec![r]));
+                groups.push((value.to_value(), vec![mp], vec![r]));
             }
         }
     }
@@ -5112,7 +5113,7 @@ fn convex_hull(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             gaps += passed;
             poles += past;
             match hull.and_then(|hull| shape(hull, &mut flat)) {
-                Some(g) => out.push(Some(g), f.values().cloned().collect()),
+                Some(g) => out.push(Some(g), f.values().map(|v| v.to_value()).collect()),
                 None => skipped += 1,
             }
         }
@@ -5253,7 +5254,7 @@ fn feature_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         points
     };
     for (f, point) in features.iter().zip(points) {
-        out.push(point, f.values().cloned().collect());
+        out.push(point, f.values().map(|v| v.to_value()).collect());
     }
     let n = out.features.len();
     result(out, format!("Feature To Point: {n} points"))
@@ -5270,11 +5271,11 @@ const ALLOCATION_OVERHEAD: u64 = 16;
 /// The memory a point a tool writes takes once drawn, copying `own` into `width` attributes: the
 /// row, its values, its copy of `own`'s text, each allocation's overhead, and the map's cache of a
 /// drawn feature (its projected geometry and extent).
-fn point_bytes<'a>(own: impl IntoIterator<Item = &'a Value>, width: usize) -> u64 {
+fn point_bytes<'a>(own: impl IntoIterator<Item = ValueRef<'a>>, width: usize) -> u64 {
     let u = |x: usize| u64::try_from(x).unwrap_or(u64::MAX);
     let (mut text, mut allocations) = (0u64, 1u64);
     for v in own {
-        if let Value::Text(t) = v
+        if let ValueRef::Text(t) = v
             && !t.is_empty()
         {
             text += u(t.len());
@@ -5361,22 +5362,25 @@ fn check_room(tool: &str, n: usize, need: u64, advice: &str, has_room: impl FnOn
 
 /// A copy of `v` whose allocation (a text's) fails into an error rather than aborting the process.
 /// The variants are listed, so one that owns memory can't be added without deciding how.
-pub(crate) fn try_clone_value(v: &Value) -> Result<Value, TryReserveError> {
+pub(crate) fn try_clone_value<'a>(v: impl Into<ValueRef<'a>>) -> Result<Value, TryReserveError> {
+    let v = v.into();
     Ok(match v {
-        Value::Text(t) => {
+        ValueRef::Text(t) => {
             let mut s = String::new();
             s.try_reserve_exact(t.len())?;
             s.push_str(t);
             Value::Text(s)
         }
-        Value::Null | Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Date(_) | Value::DateTime(_) => v.clone(),
+        ValueRef::Null | ValueRef::Int(_) | ValueRef::Float(_) | ValueRef::Bool(_) | ValueRef::Date(_) | ValueRef::DateTime(_) => {
+            v.to_value()
+        }
     })
 }
 
 /// A point's attributes: its feature's `own` (padded to `kept`), then `extra`, each allocation
 /// fallible.
 fn point_row<'a, const N: usize>(
-    own: impl IntoIterator<Item = &'a Value>,
+    own: impl IntoIterator<Item = ValueRef<'a>>,
     kept: usize,
     extra: [Value; N],
 ) -> Result<Vec<Value>, TryReserveError> {
@@ -5434,7 +5438,7 @@ impl PointList {
     fn push<'a, const N: usize>(
         &mut self,
         c: Coord,
-        own: impl IntoIterator<Item = &'a Value>,
+        own: impl IntoIterator<Item = ValueRef<'a>>,
         kept: usize,
         extra: [Value; N],
     ) -> ControlFlow<()> {
@@ -6057,11 +6061,11 @@ fn points_along_lines(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
 /// or (when it has no point) a single decimal comma, as spreadsheets in many languages do. A comma
 /// never separates thousands: `1,234` is 1.234 (refusing it would refuse `1234,567` too), and
 /// `1,234.5` is not a number.
-fn coordinate(v: &Value) -> Option<f64> {
-    let n = match v {
-        Value::Int(i) => *i as f64,
-        Value::Float(f) => *f,
-        Value::Text(t) => {
+fn coordinate<'a>(v: impl Into<ValueRef<'a>>) -> Option<f64> {
+    let n = match v.into() {
+        ValueRef::Int(i) => i as f64,
+        ValueRef::Float(f) => f,
+        ValueRef::Text(t) => {
             let t = t.trim();
             match t.parse::<f64>() {
                 Ok(n) => n,
@@ -6069,7 +6073,7 @@ fn coordinate(v: &Value) -> Option<f64> {
                 Err(_) => return None,
             }
         }
-        Value::Null | Value::Bool(_) | Value::Date(_) | Value::DateTime(_) => return None,
+        ValueRef::Null | ValueRef::Bool(_) | ValueRef::Date(_) | ValueRef::DateTime(_) => return None,
     };
     n.is_finite().then_some(n)
 }
@@ -6141,7 +6145,7 @@ fn xy_table_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             .filter(|&c| to.to_lonlat_unnoted(c).is_some_and(|l| l.is_finite() && l.x.abs() <= 180.0 && l.y.abs() <= max_lat));
         placed += usize::from(pt.is_some());
         // A row without a usable position stays in the layer's table, without a point.
-        out.push_next(pt.map(Geometry::Point), f.values().cloned().collect());
+        out.push_next(pt.map(Geometry::Point), f.values().map(|v| v.to_value()).collect());
     }
     // Its points are held in their own system, which exports use by default (#2032 C2e-5).
     if crs != Crs::LonLat {
@@ -6608,7 +6612,7 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
         before += count;
         notes.add(&said);
         after += geometry.coord_count();
-        out.push(Some(geometry), f.values().cloned().collect());
+        out.push(Some(geometry), f.values().map(|v| v.to_value()).collect());
     }
     let mut messages = vec![format!("Simplify: {before} → {after} vertices")];
     let mut losses: Vec<rustgis_data::loss::LossMessage> = Vec::new();
@@ -8557,7 +8561,7 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
                     for (req_i, req) in requests.iter().enumerate() {
                         let value = pts.value(r, req.field);
                         // A whole number a decimal can't hold exactly (compared widened, as i64::MAX rounds up).
-                        let past_2_53 = matches!(value, Value::Int(i) if (*i as f64) as i128 != i128::from(*i));
+                        let past_2_53 = matches!(value, ValueRef::Int(i) if (i as f64) as i128 != i128::from(i));
                         if let Some(slot) = weighted_sum_slots.get(req_i).and_then(|s| *s) {
                             // A part that couldn't be measured is left out, as the loss says.
                             if measure_ok
@@ -8746,7 +8750,7 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
             let Some(f) = polys.features.row(row) else { continue };
             let mut attrs: Vec<Value> = Vec::new();
             attrs.try_reserve_exact(width).map_err(|e| format!("Summarize Within: not enough memory for output rows: {e}"))?;
-            attrs.extend(f.values().cloned());
+            attrs.extend(f.values().map(|v| v.to_value()));
             attrs.resize(base_fields.max(width), Value::Null);
             if let Some(slot) = attrs.get_mut(count_field_idx) {
                 *slot = Value::Int(c);
@@ -10032,7 +10036,7 @@ fn pivot_table(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
                         cell_key.join(", ")
                     ));
                 }
-                None => ds.value(r, value).clone(),
+                None => ds.value(r, value).to_value(),
                 Some(st) => {
                     let records: Vec<usize> = cell.iter().map(|&(_, r)| r).collect();
                     let column = stats::column(ds, &records, value, false);
@@ -11456,7 +11460,7 @@ fn near_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRes
     for (&r, hit) in targets.iter().zip(hits) {
         let Some(f) = ds.features.row(r) else { continue };
         total += 1;
-        let mut attrs: Vec<Value> = (0..ds.fields.len()).map(|i| f.value(i).clone()).collect();
+        let mut attrs: Vec<Value> = (0..ds.fields.len()).map(|i| f.value(i).to_value()).collect();
         match hit {
             Some((fid, d, at)) => {
                 found += 1;
@@ -11743,7 +11747,7 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
             let mut push_row = |count: i64, joined: Option<Vec<Value>>, metres: Option<f64>| {
                 let mut attrs = Vec::with_capacity(out.fields.len());
                 for i in 0..target_fields_len {
-                    attrs.push(tf.value(i).clone());
+                    attrs.push(tf.value(i).to_value());
                 }
                 attrs.push(Value::Int(count));
                 match joined {
@@ -11757,7 +11761,7 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
                 written_features += 1;
             };
             let values_of =
-                |jr: usize| -> Vec<Value> { join_field_indices.iter().map(|&ji| join.features.value(jr, ji).clone()).collect() };
+                |jr: usize| -> Vec<Value> { join_field_indices.iter().map(|&ji| join.features.value(jr, ji).to_value()).collect() };
 
             if m_count == 0 {
                 if keep_all {
@@ -11777,7 +11781,7 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
                 let Some(&(first, d)) = matches.first() else { continue };
                 let mut values = values_of(first);
                 for (k, m) in merges.iter().enumerate() {
-                    let column: Vec<&Value> = matches.iter().map(|(jr, _)| join.features.value(*jr, m.field)).collect();
+                    let column: Vec<ValueRef<'_>> = matches.iter().map(|(jr, _)| join.features.value(*jr, m.field)).collect();
                     let ty = join.fields.get(m.field).map_or(FieldType::Text, |f| f.ty);
                     let (merged, lost) = m.apply(ty, &column);
                     if let Some(slot) = join_field_indices.iter().position(|&ji| ji == m.field).and_then(|k| values.get_mut(k)) {
@@ -12094,7 +12098,7 @@ fn zonal_stats_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<
             }
         }
 
-        let mut attrs: Vec<Value> = f.values().cloned().collect();
+        let mut attrs: Vec<Value> = f.values().map(|v| v.to_value()).collect();
         attrs.resize(poly_ds.fields.len(), Value::Null);
         for (b_idx, _, stat, _, _) in &out_fields {
             let b_stats = stats_by_band.get(*b_idx);
@@ -13450,7 +13454,7 @@ mod tests {
         assert_eq!(run("count").unwrap_err(), "the output would have two fields named 'count'");
         let out = layer(run("length_km").unwrap());
         assert_eq!(out.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["length_km", "count"]);
-        assert_eq!((out.value(0, 0), out.value(0, 1)), (&Value::Int(9), &Value::Int(2)));
+        assert_eq!((out.value(0, 0), out.value(0, 1)), (ValueRef::Int(9), ValueRef::Int(2)));
     }
 
     /// Dissolve says how many features it left out for having no polygon: a point and a line in a
@@ -13816,7 +13820,7 @@ mod tests {
             ("table".to_string(), table),
         ]));
         // A point's [orig_fid, vertex_part, vertex_part_ring, vertex_part_index].
-        let place = |v: &Dataset, row: usize| VERTEX_FIELDS.map(|f| v.value(row, v.field_index(f).unwrap()).clone());
+        let place = |v: &Dataset, row: usize| VERTEX_FIELDS.map(|f| v.value(row, v.field_index(f).unwrap()).to_value());
         let ints = |a: [i64; 4]| a.map(Value::Int);
 
         let r = crate::run("featureVerticesToPoints", &m, &serde_json::json!({"input": "polys"})).unwrap();
@@ -13883,10 +13887,10 @@ mod tests {
         let own = [Value::Text("abc".into()), Value::Int(1)];
         // A point with no attributes is the base: its fixed part and the row's allocation. On top
         // of it, each of the 6 values, the text (3 B) and its allocation (16 B).
-        let base = point_bytes(&[], 0);
-        assert_eq!(point_bytes(&own, 6), base + u64::try_from(6 * size_of::<Value>() + 3 + 16).unwrap());
+        let base = point_bytes([], 0);
+        assert_eq!(point_bytes(own.iter().map(Value::view), 6), base + u64::try_from(6 * size_of::<Value>() + 3 + 16).unwrap());
         // An empty text allocates nothing, so it costs what a null does.
-        assert_eq!(point_bytes(&[Value::Text(String::new())], 6), point_bytes(&[Value::Null], 6));
+        assert_eq!(point_bytes([ValueRef::Text("")], 6), point_bytes([ValueRef::Null], 6));
         // Every vertex is counted; the memory only when asked, for the attributes copied.
         let c = Coord::new;
         let line = Geometry::Line(vec![vec![c(0.0, 0.0), c(1.0, 1.0), c(2.0, 2.0)]]);
@@ -13895,9 +13899,15 @@ mod tests {
         let a = Feature { id: 1, geometry: Some(line), attrs };
         let b = Feature { id: 2, geometry: None, attrs: vec![] };
         assert_eq!(size_output_points([a.as_row(), b.as_row()], 2, 6, false, u64::MAX, vertex_count), (3, None));
-        assert_eq!(size_output_points([a.as_row(), b.as_row()], 2, 6, true, u64::MAX, vertex_count), (3, Some(3 * point_bytes(&own, 6))));
+        assert_eq!(
+            size_output_points([a.as_row(), b.as_row()], 2, 6, true, u64::MAX, vertex_count),
+            (3, Some(3 * point_bytes(own.iter().map(Value::view), 6)))
+        );
         // Over the limit after the first feature, the second isn't counted.
-        assert_eq!(size_output_points([a.as_row(), a.as_row()], 2, 6, true, 1, vertex_count), (3, Some(3 * point_bytes(&own, 6))));
+        assert_eq!(
+            size_output_points([a.as_row(), a.as_row()], 2, 6, true, 1, vertex_count),
+            (3, Some(3 * point_bytes(own.iter().map(Value::view), 6)))
+        );
         // Refused when the memory isn't there, saying what the points would need.
         assert!(check_room("Tool", 3, 1 << 20, "", |_| true).is_ok());
         let e = check_room("Tool", 3, (1 << 20) + 1, "use fewer", |need| need < 1 << 20).unwrap_err();
@@ -13922,7 +13932,7 @@ mod tests {
     /// A point's place, and its `distance` and `angle`.
     fn place(v: &Dataset, row: usize) -> (Coord, f64, f64) {
         let float = |field: &str| match v.value(row, v.field_index(field).unwrap()) {
-            Value::Float(x) => *x,
+            ValueRef::Float(x) => x,
             other => panic!("{field}: {other:?}"),
         };
         match &v.features[row].geometry {
@@ -14243,7 +14253,7 @@ mod tests {
         // Feature `fid`'s points: where, and how far along.
         let of = |v: &Dataset, fid: i64| -> Vec<(Coord, f64)> {
             let at = v.field_index("orig_fid").unwrap();
-            (0..v.features.len()).filter(|&k| *v.value(k, at) == Value::Int(fid)).map(|k| (place(v, k).0, place(v, k).1)).collect()
+            (0..v.features.len()).filter(|&k| v.value(k, at) == Value::Int(fid)).map(|k| (place(v, k).0, place(v, k).1)).collect()
         };
         let first = of(&along(&m, serde_json::json!({"input": "lines", "distance": 2.0 * leg, "units": "Meters"})), 1);
         assert!(first.len() == 2 && first[1].0 == a && (first[1].1 - 2.0 * leg).abs() < 1e-6, "{first:?}");
@@ -14963,7 +14973,7 @@ mod tests {
             .unwrap();
             let messages = said(&r);
             let out = layer(r);
-            ((0..out.features.len()).map(|i| (out.value(i, 0).clone(), out.value(i, 1).clone())).collect::<Vec<_>>(), messages)
+            ((0..out.features.len()).map(|i| (out.value(i, 0).to_value(), out.value(i, 1).to_value())).collect::<Vec<_>>(), messages)
         };
         let (expected, said) = measured(lonlat);
         assert_eq!(said.len(), 1, "{said:?}");
@@ -18259,7 +18269,7 @@ mod tests {
             let p = serde_json::json!({"polygons": polygons, "points": points});
             let r = count_points(&m, &p).unwrap();
             let Output::Layer(out) = &r.output else { panic!("a layer") };
-            let counts: Vec<_> = (0..out.features.len()).map(|row| out.features.value(row, out.fields.len() - 1).clone()).collect();
+            let counts: Vec<_> = (0..out.features.len()).map(|row| out.features.value(row, out.fields.len() - 1).to_value()).collect();
             (r.messages, r.losses.iter().map(|l| (l.code, l.text.clone())).collect::<Vec<_>>(), counts)
         };
         let none_counted = vec!["Summarize Within: 0 points counted".to_string()];
@@ -18322,7 +18332,7 @@ mod tests {
         let Output::Layer(out) = r.output else { panic!("a layer") };
         let column = |name: &str| {
             let i = out.fields.iter().position(|f| f.name == name).unwrap();
-            (0..out.features.len()).map(|row| out.features.value(row, i).clone()).collect::<Vec<_>>()
+            (0..out.features.len()).map(|row| out.features.value(row, i).to_value()).collect::<Vec<_>>()
         };
         assert_eq!(column("point_count"), [Value::Int(1), Value::Int(1)]);
         assert_eq!(column("SUM_capacity"), [Value::Float(10.0), Value::Float(5.0)]);
@@ -18424,7 +18434,7 @@ mod tests {
         let fi = out.field_index("point_count").unwrap();
         let counts: Vec<i64> = (0..out.features.len())
             .map(|r| match out.value(r, fi) {
-                Value::Int(n) => *n,
+                ValueRef::Int(n) => n,
                 v => panic!("{v:?}"),
             })
             .collect();
@@ -18496,7 +18506,7 @@ mod tests {
         );
         let col = |ds: &Dataset, name: &str| {
             let i = ds.field_index(name).unwrap();
-            (0..ds.features.len()).map(|row| ds.value(row, i).clone()).collect::<Vec<_>>()
+            (0..ds.features.len()).map(|row| ds.value(row, i).to_value()).collect::<Vec<_>>()
         };
         assert_eq!(col(&out, "polygon_count"), [Value::Int(2), Value::Int(1), Value::Int(0)]);
         let areas: Vec<f64> = col(&out, "area_km2").into_iter().map(|v| v.as_f64().unwrap()).collect();
@@ -18610,7 +18620,7 @@ mod tests {
         assert_eq!(names, ["name", "line_count", "length_km", "SUM_lanes", "MEAN_lanes", "MAX_lanes"]);
         let col = |ds: &Dataset, name: &str| {
             let i = ds.field_index(name).unwrap();
-            (0..ds.features.len()).map(|row| ds.value(row, i).clone()).collect::<Vec<_>>()
+            (0..ds.features.len()).map(|row| ds.value(row, i).to_value()).collect::<Vec<_>>()
         };
         assert_eq!(col(&out, "line_count"), [Value::Int(1), Value::Int(2), Value::Int(0)]);
         let lengths: Vec<f64> = col(&out, "length_km").into_iter().map(|v| v.as_f64().unwrap()).collect();
@@ -18735,7 +18745,7 @@ mod tests {
 
         let col = |ds: &Dataset, name: &str| {
             let i = ds.field_index(name).unwrap();
-            (0..ds.features.len()).map(|row| ds.value(row, i).clone()).collect::<Vec<_>>()
+            (0..ds.features.len()).map(|row| ds.value(row, i).to_value()).collect::<Vec<_>>()
         };
 
         // Clean first run: count only -> `point_count` added, no rename notice, no losses.
@@ -18825,7 +18835,7 @@ mod tests {
         let mut map = issue_4226_map().0;
         let col = |ds: &Dataset, name: &str| {
             let i = ds.field_index(name).unwrap();
-            (0..ds.features.len()).map(|row| ds.value(row, i).clone()).collect::<Vec<_>>()
+            (0..ds.features.len()).map(|row| ds.value(row, i).to_value()).collect::<Vec<_>>()
         };
 
         // Chained polygons: polygon_count_2 and area_km2_2.
@@ -19033,7 +19043,7 @@ mod tests {
         };
         let first = |r: ToolResult, field: &str| {
             let ds = layer(r);
-            ds.value(0, ds.field_index(field).unwrap()).clone()
+            ds.value(0, ds.field_index(field).unwrap()).to_value()
         };
 
         // Overlaps count once for each feature.
@@ -22764,7 +22774,7 @@ mod tests {
             let joined = layer(crate::run("spatialJoin", &m, &jp).unwrap());
             let jc = joined.field_index("join_count").unwrap();
             let join_hits: Vec<usize> =
-                (0..joined.features.len()).filter(|&r| matches!(joined.value(r, jc), Value::Int(n) if *n > 0)).collect();
+                (0..joined.features.len()).filter(|&r| matches!(joined.value(r, jc), ValueRef::Int(n) if n > 0)).collect();
             assert_eq!(select(sp), join_hits, "relationship {rel} diverged from Spatial Join");
         }
         let joined_dist = layer(
@@ -22777,7 +22787,7 @@ mod tests {
         );
         let jc = joined_dist.field_index("join_count").unwrap();
         let join_dist_hits: Vec<usize> =
-            (0..joined_dist.features.len()).filter(|&r| matches!(joined_dist.value(r, jc), Value::Int(n) if *n > 0)).collect();
+            (0..joined_dist.features.len()).filter(|&r| matches!(joined_dist.value(r, jc), ValueRef::Int(n) if n > 0)).collect();
         assert_eq!(
             select(serde_json::json!({
                 "input": "pts",
@@ -22905,7 +22915,7 @@ mod tests {
         let jc = ds1.field_index("join_count").unwrap();
         let jk = ds1.field_index("join_k").unwrap();
         assert_eq!(ds1.value(0, jc), &Value::Int(2));
-        assert!(matches!(ds1.value(0, jk), Value::Text(_)));
+        assert!(matches!(ds1.value(0, jk), ValueRef::Text(_)));
         assert_eq!(ds1.value(1, jc), &Value::Int(1));
         assert_eq!(ds1.value(1, jk), &Value::Text("a".into()));
         assert_eq!(ds1.value(2, jc), &Value::Int(0));
@@ -23059,7 +23069,7 @@ mod tests {
     /// A text attribute of a joined row.
     fn text_at(ds: &Dataset, row: usize, field: &str) -> Option<String> {
         match ds.value(row, ds.field_index(field)?) {
-            Value::Text(t) => Some(t.clone()),
+            ValueRef::Text(t) => Some(t.to_owned()),
             _ => None,
         }
     }
@@ -23093,10 +23103,10 @@ mod tests {
         let ds = run(serde_json::json!({"fields": ["POP", "k"], "prefix": ""})).unwrap();
         assert_eq!(names(&ds), ["name", "k", "join_count", "pop", "k_2"]);
         assert_eq!(ds.features.len(), 3);
-        assert_eq!((ds.value(1, 3), ds.value(1, 4)), (&Value::Int(10), &Value::Text("a".into())));
+        assert_eq!((ds.value(1, 3), ds.value(1, 4)), (ValueRef::Int(10), ValueRef::Text("a")));
         // An unmatched target gets one empty value per listed field.
         assert_eq!(ds.features.row(2).map(|f| f.values().len()), Some(5));
-        assert_eq!((ds.value(2, 2), ds.value(2, 3), ds.value(2, 4)), (&Value::Int(0), &Value::Null, &Value::Null));
+        assert_eq!((ds.value(2, 2), ds.value(2, 3), ds.value(2, 4)), (ValueRef::Int(0), ValueRef::Null, ValueRef::Null));
 
         // One field's name, as text with spaces around it.
         let ds = run(serde_json::json!({"fields": " label "})).unwrap();
@@ -23125,8 +23135,8 @@ mod tests {
             run(serde_json::json!({"fields": ["pop", "k"], "merge": [{"field": "pop", "rule": "sum"}, {"field": "k", "rule": "count"}]}))
                 .unwrap();
         assert_eq!(names(&ds), ["name", "k", "join_count", "join_pop", "join_k"]);
-        assert_eq!((ds.value(0, 3), ds.value(0, 4)), (&Value::Int(15), &Value::Int(2)));
-        assert_eq!((ds.value(2, 3), ds.value(2, 4)), (&Value::Null, &Value::Int(0)));
+        assert_eq!((ds.value(0, 3), ds.value(0, 4)), (ValueRef::Int(15), ValueRef::Int(2)));
+        assert_eq!((ds.value(2, 3), ds.value(2, 4)), (ValueRef::Null, ValueRef::Int(0)));
 
         // A merge rule on a field left out of the list, and bad lists, are refused.
         let refused = |extra: serde_json::Value| run(extra).err().unwrap_or_default();
@@ -23158,7 +23168,7 @@ mod tests {
                 assert_eq!(most.value(row, count), &Value::Int(1));
             }
             // Touching shares no area, so it isn't an overlap; nor is being outside.
-            assert_eq!((most.value(3, count), most.value(4, count)), (&Value::Int(0), &Value::Int(0)));
+            assert_eq!((most.value(3, count), most.value(4, count)), (ValueRef::Int(0), ValueRef::Int(0)));
             assert_eq!(zone(&most, 3), None);
             // A line goes with the zone holding most of its length: 0.2 of 0.3 lies in A for the
             // first road, 0.3 of 0.4 in B for the second.
@@ -23297,10 +23307,10 @@ mod tests {
         );
         for (row, (x, y)) in spots.iter().enumerate() {
             let (best, within) = brute(*x, *y);
-            assert_eq!(Some(closest.value(row, closest.field_index("join_i").unwrap()).clone()), best, "probe {row}");
+            assert_eq!(Some(closest.value(row, closest.field_index("join_i").unwrap()).to_value()), best, "probe {row}");
             let mut found: Vec<Value> = (0..wide.features.len())
                 .filter(|r| wide.features[*r].geometry == m3.0["probes"].features[row].geometry)
-                .map(|r| wide.value(r, wide.field_index("join_i").unwrap()).clone())
+                .map(|r| wide.value(r, wide.field_index("join_i").unwrap()).to_value())
                 .filter(|v| *v != Value::Null)
                 .collect();
             let mut expected = within;
@@ -23393,7 +23403,7 @@ mod tests {
     /// The column of an output field, by name.
     fn column(ds: &Dataset, name: &str) -> Vec<Value> {
         let i = ds.field_index(name).unwrap_or_else(|| panic!("no field {name}"));
-        (0..ds.features.len()).map(|r| ds.value(r, i).clone()).collect()
+        (0..ds.features.len()).map(|r| ds.value(r, i).to_value()).collect()
     }
 
     /// A field alone, as calls made before the statistics list did, still gives its six statistics
@@ -23474,7 +23484,7 @@ mod tests {
         assert_eq!(names, ["zone", "district", "FREQUENCY", "MEDIAN_value", "P90_value", "MODE_owner", "CONCATENATE_owner", "NULLS_owner"]);
         assert_eq!(out.fields.get(5).map(|f| f.ty), Some(FieldType::Text));
         let r1 = [Value::Text("R".into()), Value::Int(1), Value::Int(2), Value::Float(400.0), Value::Float(480.0)];
-        let row = |r: usize| (0..out.fields.len()).map(|i| out.value(r, i).clone()).collect::<Vec<_>>();
+        let row = |r: usize| (0..out.fields.len()).map(|i| out.value(r, i).to_value()).collect::<Vec<_>>();
         assert_eq!(out.features.len(), 4);
         assert_eq!(row(2)[..5], r1[..]);
         assert_eq!(row(2)[5..], [Value::Text("Ali".into()), Value::Text("Ali/Ali".into()), Value::Int(0)]);
@@ -23881,7 +23891,7 @@ mod tests {
             crate::run("spatialJoin", &m, &serde_json::json!({"target": "districts", "join": "permits", "merge": merge}))
         };
         let ok = |merge: serde_json::Value| layer(run(merge).unwrap_or_else(|e| panic!("{e}")));
-        let at = |ds: &Dataset, f: &str| ds.value(0, ds.field_index(f).unwrap()).clone();
+        let at = |ds: &Dataset, f: &str| ds.value(0, ds.field_index(f).unwrap()).to_value();
         let ty = |ds: &Dataset, f: &str| ds.fields[ds.field_index(f).unwrap()].ty;
 
         let a = ok(serde_json::json!([

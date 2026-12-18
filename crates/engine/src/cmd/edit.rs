@@ -3,7 +3,7 @@
 
 use rustgis_data::error::ErrorCode;
 use rustgis_data::loss::LossCode;
-use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value, ValueRef};
 use serde_json::{Value as Json, json};
 
 use super::{need_layer_or_table, ps};
@@ -1320,8 +1320,8 @@ fn set_value(s: &mut Session, p: &Json) -> CmdResult {
     super::design::apply(s, id, vec![super::design::Change { before: Some(before), row: Some(row) }])?;
     if class_style {
         let l = s.map_mut().layer_mut(id).ok_or("no layer")?;
-        let Value::Text(value) = l.dataset.value(row, fi) else { return Err("a class needs a non-empty text value".into()) };
-        let value = value.clone();
+        let ValueRef::Text(value) = l.dataset.value(row, fi) else { return Err("a class needs a non-empty text value".into()) };
+        let value = value.to_string();
         // The command transaction rolls back both the cell and styling if either refuses.
         super::layer::ensure_unique_class(l, &field, &value)?;
     }
@@ -1613,7 +1613,7 @@ fn to_dates(ds: &mut Dataset, fi: usize, ty: FieldType, reader: &rustgis_data::d
         };
         let (date, cut) = match v {
             v if v.asks_null() => (Value::Null, false),
-            Value::Text(t) => reader.parse(t, ty),
+            ValueRef::Text(t) => reader.parse(t, ty),
             other => reader.parse(&other.to_string(), ty),
         };
         if date.is_null() && !v.asks_null() {
@@ -2552,7 +2552,7 @@ fn calculation_scratch(ds: &Dataset, text: &str, below: u64) -> rustgis_data::Re
             if i.is_multiple_of(1024) {
                 rustgis_data::progress::check()?;
             }
-            if !matches!(value, Value::Null | Value::Int(_) | Value::Float(_)) {
+            if !matches!(value, rustgis_data::ValueRef::Null | rustgis_data::ValueRef::Int(_) | rustgis_data::ValueRef::Float(_)) {
                 return Ok(None);
             }
         }
@@ -2729,7 +2729,7 @@ pub fn preview_calculation(
         let (cuts, _) = super::design::calculation_rules(d, &mut one, metadata, &[0], row);
         let written = cuts.iter().rfind(|(_, name, ..)| ds.field_index(name) == Some(field)).map(|(.., losses, _)| losses.previewed());
         let refusal = super::design::refusal(d, &one, constraints, 0, Some(&super::design::Was::Row(before.as_row())), row);
-        Some((written.map(|lost| (one.value(0, field).clone(), lost)), refusal))
+        Some((written.map(|lost| (one.value(0, field).to_value(), lost)), refusal))
     };
     Ok(rows
         .iter()
@@ -2880,7 +2880,7 @@ impl Calc {
             match t {
                 Term::Num(n) => Value::Float(*n),
                 Term::Text(s) => Value::Text(s.clone()),
-                Term::Field(i) => ds.value(r, *i).clone(),
+                Term::Field(i) => ds.value(r, *i).to_value(),
             }
         };
         // A number result: past the largest number a value holds, it is null, and says why.
@@ -3590,7 +3590,7 @@ mod tests {
         let p = json!({"layer": id, "field": "x", "property": "x", "unit": "deg", "scope": "all", "overwrite": true});
         s.run("edit.calculateGeometry", &p).unwrap();
         let ds = &s.map().layer(id).unwrap().dataset;
-        assert_eq!((ds.value(0, 2), ds.value(0, 3)), (&Value::Float(0.0), &Value::Float(3.0)));
+        assert_eq!((ds.value(0, 2), ds.value(0, 3)), (rustgis_data::ValueRef::Float(0.0), rustgis_data::ValueRef::Float(3.0)));
         // A domain on either twin, by any case, is refused, and nothing changes.
         for field in ["X", "x", "NAME"] {
             let error = s.run("data.domain", &json!({"layer": id, "field": field, "min": 0, "max": 5})).unwrap_err();

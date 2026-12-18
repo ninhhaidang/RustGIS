@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use super::{Arith, FuncSpec, Kw, Lexed, Open, Parser, Probe, Tok, lex_first, lex_spans};
 use crate::value::ClassText;
-use crate::{Dataset, Value};
+use crate::{Dataset, ValueRef};
 
 /// Where the cursor is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,16 +256,16 @@ pub fn field_values(ds: &Dataset, field: usize, most: usize) -> FieldValues {
         let Some(f) = ds.features.row(position) else { continue };
         read += 1;
         let Some(v) = f.get(field) else { continue };
-        if matches!(v, Value::Text(t) if t.chars().nth(VALUE_CHARS).is_some() || t.chars().any(char::is_control)) {
+        if matches!(v, ValueRef::Text(t) if t.chars().nth(VALUE_CHARS).is_some() || t.chars().any(char::is_control)) {
             left_out += 1;
             continue;
         }
         let written = literal(v);
         let unlisted = match v {
             // A float is written in full (`1e300` as 301 digits): too long to list, as a text is.
-            Value::Float(x) => x.is_infinite() || written.as_ref().is_some_and(|w| w.len() > VALUE_CHARS),
+            ValueRef::Float(x) => x.is_infinite() || written.as_ref().is_some_and(|w| w.len() > VALUE_CHARS),
             // 9e15 or more, which the lexer would read as a float.
-            Value::Int(_) => written.is_none(),
+            ValueRef::Int(_) => written.is_none(),
             _ => false,
         };
         if unlisted {
@@ -290,15 +290,16 @@ pub fn field_values(ds: &Dataset, field: usize, most: usize) -> FieldValues {
 /// doubled, as the lexer reads it), true or false as `TRUE` or `FALSE`. None for what is no
 /// literal: null, a number that isn't finite, and a whole number of 9e15 or more, which the lexer reads as a
 /// float (`query::num`), so that it would pick no feature, or its neighbour's.
-pub fn literal(v: &Value) -> Option<String> {
+pub fn literal<'a>(v: impl Into<ValueRef<'a>>) -> Option<String> {
+    let v = v.into();
     match v {
-        Value::Int(i) if i.unsigned_abs() < 9_000_000_000_000_000 => Some(i.to_string()),
+        ValueRef::Int(i) if i.unsigned_abs() < 9_000_000_000_000_000 => Some(i.to_string()),
         // `-0` is `0`, the one value.
-        Value::Float(x) if x.is_finite() => Some(if *x == 0.0 { 0.0 } else { *x }.to_string()),
-        Value::Text(t) => Some(format!("'{}'", t.replace('\'', "''"))),
-        Value::Date(_) | Value::DateTime(_) => Some(format!("'{v}'")),
-        Value::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.to_string()),
-        Value::Int(_) | Value::Float(_) | Value::Null => None,
+        ValueRef::Float(x) if x.is_finite() => Some(if x == 0.0 { 0.0 } else { x }.to_string()),
+        ValueRef::Text(t) => Some(format!("'{}'", t.replace('\'', "''"))),
+        ValueRef::Date(_) | ValueRef::DateTime(_) => Some(format!("'{v}'")),
+        ValueRef::Bool(b) => Some(if b { "TRUE" } else { "FALSE" }.to_string()),
+        ValueRef::Int(_) | ValueRef::Float(_) | ValueRef::Null => None,
     }
 }
 
@@ -306,7 +307,7 @@ pub fn literal(v: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use crate::query::Func;
-    use crate::{Field, FieldType, GeometryType};
+    use crate::{Field, FieldType, GeometryType, Value};
 
     fn ds() -> Dataset {
         Dataset::new(

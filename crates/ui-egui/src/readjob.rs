@@ -2572,7 +2572,7 @@ mod tests {
             let mut kept = Dataset::new("db", self.0.info().geometry_type, fields.to_vec());
             for r in (0..all.features.len()).filter(|&r| rustgis_engine::data::query::eval(query, &all, r)) {
                 let f = all.features.row(r)?;
-                kept.push(f.geometry().cloned(), (0..fields.len()).map(|i| f.value(i).clone()).collect());
+                kept.push(f.geometry().cloned(), (0..fields.len()).map(|i| f.value(i).to_value()).collect());
             }
             let kept = source::open_bytes("kept.fgb", source::fgb::write(&kept).ok()?, None).ok()?;
             Some(source::Narrowed { source: Box::new(Database(kept)), applied: source::Applied::Exactly })

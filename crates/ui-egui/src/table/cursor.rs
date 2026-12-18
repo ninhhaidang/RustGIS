@@ -4,7 +4,7 @@
 use std::sync::Weak;
 
 use egui::{Context, Key, Rangef, Stroke, StrokeKind, Ui};
-use rustgis_engine::data::{Dataset, Value};
+use rustgis_engine::data::{Dataset, ValueRef};
 
 use super::{CellEdit, ViewKey, tag};
 use crate::RustGisApp;
@@ -119,7 +119,7 @@ impl Shown<'_> {
             commits.push((e.fid, e.col, e.text, e.was));
         }
         let value = self.ds.value(row, field);
-        let text = if matches!(value, Value::Null) { String::new() } else { value.to_string() };
+        let text = if matches!(value, ValueRef::Null) { String::new() } else { value.to_string() };
         *editing = Some(CellEdit::new(self.view, fid, field, text, fields, self.table_instance));
         true
     }

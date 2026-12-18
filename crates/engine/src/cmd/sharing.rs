@@ -1435,8 +1435,8 @@ fn locator(
                         }
                         Place::None => false,
                     }) && fis.iter().any(|&fi| match ds.value(*i, fi) {
-                        rustgis_data::Value::Null => false,
-                        rustgis_data::Value::Text(text) => !text.trim().is_empty(),
+                        rustgis_data::ValueRef::Null => false,
+                        rustgis_data::ValueRef::Text(text) => !text.trim().is_empty(),
                         _ => true,
                     })
                 })
@@ -1458,7 +1458,7 @@ fn locator(
         taken += 1;
         for &fi in &fis {
             let t = match ds.value(row, fi) {
-                rustgis_data::Value::Null => continue,
+                rustgis_data::ValueRef::Null => continue,
                 v => v.to_string(),
             };
             if !t.trim().is_empty() {
@@ -1968,7 +1968,7 @@ fn link_chart(s: &Session, rel: Option<&str>, page: &mut dyn std::io::Write) -> 
         // Null or empty keys relate nothing.
         let key_of = |ds: &rustgis_data::Dataset, row: usize, f: usize| -> Option<String> {
             let v = ds.value(row, f);
-            if matches!(v, rustgis_data::Value::Null) {
+            if matches!(v, rustgis_data::ValueRef::Null) {
                 return None;
             }
             Some(v.to_string()).filter(|k| !k.is_empty())

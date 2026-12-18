@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 pub(crate) use rustgis_data::value::cmp_number;
 use rustgis_data::value::cmp_values;
-use rustgis_data::{Dataset, FieldType, Value};
+use rustgis_data::{Dataset, FieldType, Value, ValueRef};
 use serde_json::Value as Json;
 
 /// A statistic of a field's values within a group.
@@ -203,21 +203,22 @@ pub(crate) enum KeyPart<'a> {
 /// The key under which `v` is equal to the values `==` finds equal to it (−0 to 0), or `None`
 /// for a NaN, which `==` finds equal to no value: each one is a group of its own (Dissolve's).
 /// [`group_rows`] groups every NaN together instead, with [`key_part`].
-pub(crate) fn equal_key(v: &Value) -> Option<KeyPart<'_>> {
-    (!matches!(v, Value::Float(f) if f.is_nan())).then(|| key_part(v))
+pub(crate) fn equal_key<'a>(v: impl Into<ValueRef<'a>>) -> Option<KeyPart<'a>> {
+    let v = v.into();
+    (!matches!(v, ValueRef::Float(f) if f.is_nan())).then(|| key_part(v))
 }
 
 /// A value's group key.
-pub(crate) fn key_part(v: &Value) -> KeyPart<'_> {
-    match v {
-        Value::Null => KeyPart::Null,
-        Value::Int(i) => KeyPart::Int(*i),
-        Value::Float(f) if f.is_nan() => KeyPart::Float(f64::NAN.to_bits()),
-        Value::Float(f) => KeyPart::Float(if *f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() }),
-        Value::Text(t) => KeyPart::Text(t),
-        Value::Bool(b) => KeyPart::Bool(*b),
-        Value::Date(d) => KeyPart::Date(*d),
-        Value::DateTime(t) => KeyPart::DateTime(t.sort_key()),
+pub(crate) fn key_part<'a>(v: impl Into<ValueRef<'a>>) -> KeyPart<'a> {
+    match v.into() {
+        ValueRef::Null => KeyPart::Null,
+        ValueRef::Int(i) => KeyPart::Int(i),
+        ValueRef::Float(f) if f.is_nan() => KeyPart::Float(f64::NAN.to_bits()),
+        ValueRef::Float(f) => KeyPart::Float(if f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() }),
+        ValueRef::Text(t) => KeyPart::Text(t),
+        ValueRef::Bool(b) => KeyPart::Bool(b),
+        ValueRef::Date(d) => KeyPart::Date(d),
+        ValueRef::DateTime(t) => KeyPart::DateTime(t.sort_key()),
     }
 }
 
@@ -237,9 +238,9 @@ pub fn group_rows(ds: &Dataset, rows: &[usize], keys: &[usize]) -> Vec<Group> {
                 let key: Vec<Value> = keys
                     .iter()
                     .map(|&k| match ds.value(r, k) {
-                        Value::Float(f) if f.is_nan() => Value::Float(f64::NAN),
-                        Value::Float(f) => Value::Float(f + 0.0),
-                        v => v.clone(),
+                        ValueRef::Float(f) if f.is_nan() => Value::Float(f64::NAN),
+                        ValueRef::Float(f) => Value::Float(f + 0.0),
+                        v => v.to_value(),
                     })
                     .collect();
                 groups.push(Group { key, rows: Vec::new() });
@@ -338,7 +339,7 @@ impl Column {
         }
         let exact = self.exact.get_or_init(|| {
             let mut e: Vec<Value> = v.iter().zip(&self.whole).map(|(x, w)| w.map_or(Value::Float(*x), Value::Int)).collect();
-            e.sort_by(cmp_number);
+            e.sort_by(|a, b| cmp_number(a, b));
             e
         });
         Some(exact)
@@ -397,8 +398,8 @@ fn read_column<E>(
                     // (asking for a whole number), whether or not the decimal holds it: the
                     // statistics of it aren't checked.
                     whole.push(match v {
-                        Value::Int(i) => Some(*i),
-                        Value::Text(t) => {
+                        ValueRef::Int(i) => Some(i),
+                        ValueRef::Text(t) => {
                             let written = whole_text(t);
                             let exact = written.as_ref().and_then(WholeText::to_i64);
                             if exact.is_none() && written.is_some_and(|w| w.plain) {
@@ -427,11 +428,11 @@ fn read_column<E>(
                 check()?;
             }
             match ds.value(r, field) {
-                Value::Null => nulls += 1,
+                ValueRef::Null => nulls += 1,
                 v => {
                     out.push(v.to_string());
                     if v.temporal_key().is_some() {
-                        dates.push(v.clone());
+                        dates.push(v.to_value());
                     }
                 }
             }
@@ -562,7 +563,7 @@ pub(crate) fn checked_compute(stat: Stat, column: &Column, separator: &str) -> R
             }
             exact.push(whole.map_or(Value::Float(*value), Value::Int));
         }
-        let _ = column.exact.set(checked_sorted(&exact, cmp_number)?);
+        let _ = column.exact.set(checked_sorted(&exact, |a, b| cmp_number(a, b))?);
     }
     let sorted_needed = !matches!(stat, Stat::Unique | Stat::Mode | Stat::Minority) || column.exact.get().is_none();
     if ordered && sorted_needed && column.sorted.get().is_none() {
@@ -720,7 +721,7 @@ pub fn rounded(stat: Stat, column: &Column, value: &Value) -> bool {
                 // One pass, compared exactly, as [`Column::exact`] would sort them.
                 Stat::Min | Stat::Max => {
                     let exact = numbers.iter().zip(&column.whole).map(|(n, w)| w.map_or(Value::Float(*n), Value::Int));
-                    if stat == Stat::Min { exact.min_by(cmp_number) } else { exact.max_by(cmp_number) }
+                    if stat == Stat::Min { exact.min_by(|a, b| cmp_number(a, b)) } else { exact.max_by(|a, b| cmp_number(a, b)) }
                 }
                 // MODE and MINORITY have sorted the column already.
                 _ => column.exact().and_then(|e| pick_run_by(e, stat == Stat::Mode, |a, b| cmp_number(a, b).is_eq())).cloned(),

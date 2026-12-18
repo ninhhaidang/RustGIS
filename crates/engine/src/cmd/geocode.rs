@@ -251,7 +251,7 @@ fn geocode(s: &mut Session, p: &Value) -> CmdResult {
     let (mut matched, mut unmatched) = (0usize, 0usize);
     for (i, (feat, address)) in src.features.rows().zip(&rows).enumerate() {
         let place = if address.is_empty() { None } else { found.get(address).and_then(Option::as_ref) };
-        let mut attrs: Vec<_> = feat.values().cloned().collect();
+        let mut attrs: Vec<_> = feat.values().map(|v| v.to_value()).collect();
         attrs.resize(src.fields.len(), Attr::Null);
         attrs.push(place.map(|pl| Attr::Text(pl.name.clone())).unwrap_or(Attr::Null));
         attrs.push(Attr::Text(if place.is_some() { "matched" } else { "unmatched" }.into()));

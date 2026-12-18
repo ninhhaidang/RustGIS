@@ -11,7 +11,7 @@ use std::sync::Weak;
 use egui::{Sense, Stroke, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 use rustgis_engine::data::value::cmp_values;
-use rustgis_engine::data::{Dataset, Field, Value as V};
+use rustgis_engine::data::{Dataset, Field, ValueRef};
 use serde_json::{Value, json};
 
 use crate::theme::{Tokens, semibold};
@@ -1160,10 +1160,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                             } else {
                                 let v = ds.value(r, c);
                                 // A picture (a photo's thumbnail) is named, not spelled out.
-                                let picture = matches!(v, V::Text(s) if crate::mapview::is_picture(s));
+                                let picture = matches!(v, ValueRef::Text(s) if crate::mapview::is_picture(s));
                                 let shown = if picture { tl!("picture").to_string() } else { v.to_string() };
                                 let txt = egui::RichText::new(shown).size(11.5);
-                                let txt = if matches!(v, V::Null) || picture { txt.color(t.text_disabled).italics() } else { txt };
+                                let txt = if matches!(v, ValueRef::Null) || picture { txt.color(t.text_disabled).italics() } else { txt };
                                 let resp = ui.add(egui::Label::new(txt).sense(Sense::click()).truncate());
                                 if resp.double_clicked() {
                                     by_other_name |= !table.open_editor((r, oid, c), &mut app.table.editing, &mut commits, cancel);
@@ -1591,6 +1591,7 @@ mod window_tests;
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+    use rustgis_engine::data::Value as V;
 
     /// The docked table keeps its row order across frames, then refreshes when a view option
     /// changes or an edit reaches the dataset through the session.
@@ -1726,8 +1727,8 @@ mod tests {
         app.session.table_layer = Some(id);
         app.run("tool.set", json!({"tool": "select"})).unwrap();
         let ds = &app.session.map().layer(id).unwrap().dataset;
-        let col = (0..ds.fields.len()).find(|&c| matches!(ds.value(0, c), V::Text(_))).expect("a text field");
-        let num = (0..ds.fields.len()).find(|&c| matches!(ds.value(0, c), V::Int(_) | V::Float(_))).expect("a number field");
+        let col = (0..ds.fields.len()).find(|&c| matches!(ds.value(0, c), ValueRef::Text(_))).expect("a text field");
+        let num = (0..ds.fields.len()).find(|&c| matches!(ds.value(0, c), ValueRef::Int(_) | ValueRef::Float(_))).expect("a number field");
         let fid: Vec<u64> = ds.features.iter().map(|f| f.id).collect();
         let key = ViewKey::Layer(app.session.map().layer(id).unwrap().instance_id());
         let value = |app: &RustGisApp, row: usize| app.session.map().layer(id).unwrap().dataset.value(row, col).to_string();
@@ -1842,7 +1843,7 @@ mod tests {
         );
         h.run_steps(2);
         let names = |app: &RustGisApp, layer: u32| -> Vec<String> {
-            app.session.map().layer(layer).unwrap().dataset.features.column(0).map(ToString::to_string).collect()
+            app.session.map().layer(layer).unwrap().dataset.features.column(0).map(|v| v.to_string()).collect()
         };
         let selected = |app: &RustGisApp, layer: u32| app.session.map().layer(layer).unwrap().selection.clone();
 
@@ -3168,7 +3169,7 @@ mod tests {
         let id = app.session.map().layers.first().map(|l| l.id).unwrap();
         app.session.table_layer = Some(id);
         let ds = &app.session.map().layer(id).unwrap().dataset;
-        let text = |c: usize| (0..ds.features.len()).all(|r| matches!(ds.value(r, c), V::Text(_)));
+        let text = |c: usize| (0..ds.features.len()).all(|r| matches!(ds.value(r, c), ValueRef::Text(_)));
         let col = (1..ds.fields.len()).find(|&c| text(c)).expect("a text field");
         let value = |app: &RustGisApp, c: usize| app.session.map().layer(id).unwrap().dataset.value(0, c).to_string();
         let before: Vec<String> = (0..ds.fields.len()).map(|c| value(&app, c)).collect();

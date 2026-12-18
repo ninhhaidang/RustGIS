@@ -193,7 +193,7 @@ pub(crate) fn write_kml_rows<'a>(
         let Some(g) = f.geometry.as_deref() else { continue };
         let name = name_field.map_or_else(|| f.id.to_string().into(), |fi| f.value(fi).file_text());
         let description = match description.map(|fi| f.value(fi)) {
-            Some(crate::Value::Text(text)) => Some(text),
+            Some(crate::ValueRef::Text(text)) => Some(text),
             _ => None,
         };
         let data = || ds.fields.iter().zip(f.values()).filter(|(_, v)| !v.is_null());
@@ -203,7 +203,7 @@ pub(crate) fn write_kml_rows<'a>(
         }
         for (fd, v) in data() {
             // Only text can hold what XML can't.
-            if let crate::Value::Text(text) = v {
+            if let crate::ValueRef::Text(text) = v {
                 check_xml(text, "KML", || {
                     if fd.name == "description" && fd.ty == crate::FieldType::Text {
                         feature_place(&ds.name, f.id, "description")
@@ -984,12 +984,12 @@ mod tests {
     fn wkt_csv_formula_guard_matches_csv() {
         for guarded in ["=SUM(A1)", "@cmd", "\t=1", "\r+1", "+Inf", "-NaN", "+0123", "-007", "+1234567890123456", "-1234567890123456"] {
             let value = Value::Text(guarded.into());
-            let (guard, text) = crate::io::csv_cell(&value);
+            let (guard, text) = crate::io::csv_cell(value.view());
             assert_eq!(format!("{guard}{text}"), format!("'{guarded}"), "{guarded:?}");
         }
         for plain in ["-12.5", "+42", "-0.5", "Paris"] {
             let value = Value::Text(plain.into());
-            let (guard, text) = crate::io::csv_cell(&value);
+            let (guard, text) = crate::io::csv_cell(value.view());
             assert_eq!(format!("{guard}{text}"), plain, "{plain:?}");
         }
         // Formula-like headers (`=1+1`, `=HYPERLINK(...)`, `+0123`) are apostrophe-guarded on

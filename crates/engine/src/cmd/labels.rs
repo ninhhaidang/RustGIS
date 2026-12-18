@@ -1481,7 +1481,7 @@ fn moved_label(s: &Session, p: &Value, feature: u64) -> (Option<String>, Option<
             .and_then(|c| ds.fields.iter().position(|f| f.name == c.field))
             .map(|fi| ds.features.value(row, fi))
             .filter(|v| !v.is_null())
-            .map(ToString::to_string),
+            .map(|v| v.to_string()),
     };
     let env = rustgis_data::query::Env::default();
     // A definition query that doesn't read draws every feature (`Layer::query_rows`).

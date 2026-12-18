@@ -305,7 +305,7 @@ fn chart_bars_take_their_features_colours() {
     let by_name = |row: usize| Some(Rgba::rgb(row as u8, 0, 0));
     let region = ds.field_index("region").unwrap();
     let by_region = |row: usize| match ds.value(row, region) {
-        rustgis_data::Value::Text(t) if t == "N" => Some(Rgba::rgb(1, 0, 0)),
+        rustgis_data::ValueRef::Text("N") => Some(Rgba::rgb(1, 0, 0)),
         _ => Some(Rgba::rgb(2, 0, 0)),
     };
     let one = chart(serde_json::json!({"field": "people", "classes": true}));
@@ -540,8 +540,8 @@ fn stacked_bars_colour_their_key_by_classes() {
     let ki = ds.field_index("kind").unwrap();
     let (red, blue, green) = (Rgba::rgb(200, 0, 0), Rgba::rgb(0, 0, 200), Rgba::rgb(0, 200, 0));
     let by_kind = |row: usize| match ds.value(row, ki) {
-        rustgis_data::Value::Text(t) if t == "x" => Some(red),
-        rustgis_data::Value::Text(_) => Some(blue),
+        rustgis_data::ValueRef::Text("x") => Some(red),
+        rustgis_data::ValueRef::Text(_) => Some(blue),
         _ => Some(green),
     };
     let d = kind.chart_data_with(&ds, None, Some(&by_kind)).unwrap();

@@ -135,7 +135,7 @@ fn two_field_parts(first: &[u8], second: &[u8], ldid: u8, cpg: Option<&[u8]>) ->
 
 /// The `name` column of a read of [`two_field_parts`].
 fn names(ds: &Dataset) -> Vec<Value> {
-    (0..ds.features.len()).map(|row| ds.value(row, 0).clone()).collect()
+    (0..ds.features.len()).map(|row| ds.value(row, 0).to_value()).collect()
 }
 
 /// Text in a code page the file doesn't name (Big5 here) is read as UTF-8: the bytes that aren't
@@ -435,7 +435,7 @@ fn a_named_pipe_at_the_cpg_is_reported_without_waiting_on_it() {
         .spawn(move || {
             let (ds, report) = io::read_path(&path).unwrap();
             let src = open_shp(&path, "places").unwrap();
-            let _ = done.send((ds.value(0, 0).clone(), report.messages, src.info().notes.clone()));
+            let _ = done.send((ds.value(0, 0).to_value(), report.messages, src.info().notes.clone()));
         })
         .unwrap();
     // A read that opened the pipe would never finish: the deadline makes that a failure, not a hang.

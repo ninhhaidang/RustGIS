@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use rustgis_data::source::{Batch, Request, parquet::Vectors};
-use rustgis_data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, RowRef, Value};
+use rustgis_data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, RowRef, Value, ValueRef};
 use rustgis_geom::{Coord, Extent};
 use serde_json::{Value as Json, json};
 
@@ -284,12 +284,12 @@ fn year_of(t: i64) -> i32 {
 
 /// The year of an index row, from its `datetime`: a timestamp column, read as date-times since
 /// native dates (#1894), and before them as a number since 1970 or as text.
-fn aef_year(v: &Value) -> Option<i32> {
+fn aef_year(v: ValueRef<'_>) -> Option<i32> {
     match v {
-        Value::DateTime(t) => i32::try_from(t.date().ymd().0).ok(),
-        Value::Date(d) => i32::try_from(d.ymd().0).ok(),
-        Value::Int(t) => Some(year_of(*t)),
-        Value::Text(t) => t.get(..4).and_then(|y| y.parse().ok()),
+        ValueRef::DateTime(t) => i32::try_from(t.date().ymd().0).ok(),
+        ValueRef::Date(d) => i32::try_from(d.ymd().0).ok(),
+        ValueRef::Int(t) => Some(year_of(t)),
+        ValueRef::Text(t) => t.get(..4).and_then(|y| y.parse().ok()),
         _ => None,
     }
 }
@@ -1153,8 +1153,8 @@ mod tests {
         batch.complete = true;
         batch.features.clear();
         assert_eq!(found(&fields, &batch, 2024, bbox), Ok((Vec::new(), true).into()));
-        assert_eq!(aef_year(&Value::Date(rustgis_data::Date::from_ymd(2024, 1, 1).unwrap())), Some(2024));
-        assert_eq!(aef_year(&Value::Text("2024-01-01T00:00:00Z".into())), Some(2024));
+        assert_eq!(aef_year(ValueRef::Date(rustgis_data::Date::from_ymd(2024, 1, 1).unwrap())), Some(2024));
+        assert_eq!(aef_year(ValueRef::Text("2024-01-01T00:00:00Z")), Some(2024));
     }
 
     #[test]

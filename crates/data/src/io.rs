@@ -13,7 +13,7 @@ use crate::columns::{CellBytes, ReadBuilder};
 use crate::formats::{CrsSupport, by_extension};
 use crate::memory::allocation_block;
 use crate::raster::{Crs, planetary};
-use crate::{Coord, DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value};
+use crate::{Coord, DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value, ValueRef};
 
 pub use crate::dbf::{CPG_SPELLINGS, DBF_SPELLINGS};
 
@@ -1020,7 +1020,7 @@ impl<'a> Row<'a> {
     }
 
     /// Its value in field `field`, or Null where it has none.
-    pub(crate) fn value(&self, field: usize) -> &'a Value {
+    pub(crate) fn value(&self, field: usize) -> ValueRef<'a> {
         self.row.value(field)
     }
 
@@ -4488,19 +4488,19 @@ impl Serialize for Properties<'_> {
 }
 
 /// An attribute value as a GeoJSON property: what [`Value::to_json`] gives, its text not copied.
-struct Property<'a>(&'a Value);
+struct Property<'a>(ValueRef<'a>);
 
 impl Serialize for Property<'_> {
     /// A date or date-time is written as its text.
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         match self.0 {
-            Value::Null => s.serialize_unit(),
-            Value::Int(i) => s.serialize_i64(*i),
+            ValueRef::Null => s.serialize_unit(),
+            ValueRef::Int(i) => s.serialize_i64(i),
             // JSON writes a number that isn't finite as null.
-            Value::Float(f) => s.serialize_f64(*f),
-            Value::Text(t) => s.serialize_str(t),
-            Value::Bool(b) => s.serialize_bool(*b),
-            v @ (Value::Date(_) | Value::DateTime(_)) => s.collect_str(v),
+            ValueRef::Float(f) => s.serialize_f64(f),
+            ValueRef::Text(t) => s.serialize_str(t),
+            ValueRef::Bool(b) => s.serialize_bool(b),
+            v @ (ValueRef::Date(_) | ValueRef::DateTime(_)) => s.collect_str(&v),
         }
     }
 }
@@ -6448,7 +6448,7 @@ pub(crate) fn type_text_columns_keeping(ds: &mut Dataset, keep: impl Fn(usize, &
             continue;
         }
         let ty = text_type(ds.features.rows().filter_map(|f| match f.get(i) {
-            Some(Value::Text(t)) => Some(t.as_str()),
+            Some(ValueRef::Text(t)) => Some(t),
             _ => None,
         }));
         if ty == FieldType::Text {
@@ -6512,9 +6512,9 @@ pub(crate) fn csv_needs_guard(text: &str) -> bool {
 
 /// What goes before a cell's file text, an apostrophe when the spreadsheet guard applies, and
 /// that text.
-pub(crate) fn csv_cell(v: &Value) -> (&'static str, Cow<'_, str>) {
+pub(crate) fn csv_cell(v: ValueRef<'_>) -> (&'static str, Cow<'_, str>) {
     let guard = match v {
-        Value::Text(t) if csv_needs_guard(t) => "'",
+        ValueRef::Text(t) if csv_needs_guard(t) => "'",
         _ => "",
     };
     (guard, v.file_text())
@@ -7723,10 +7723,9 @@ fn retained_cost(ds: &Dataset) -> usize {
     let fields = ds.fields.iter().fold(0usize, |sum, f| sum.saturating_add(std::mem::size_of::<Field>()).saturating_add(f.name.capacity()));
     ds.features.rows().fold(fields.saturating_mul(2), |sum, f| {
         let coords = f.geometry().map_or(0, |g| g.coord_count().saturating_mul(std::mem::size_of::<crate::Coord>()));
-        let row = f.values().fold(
-            std::mem::size_of::<crate::Feature>()
-                .saturating_add(coords)
-                .saturating_add(f.values().len().saturating_mul(std::mem::size_of::<Value>())),
+        let width = f.values().len();
+        let row = (0..width).filter_map(|i| f.stored_value(i)).fold(
+            std::mem::size_of::<crate::Feature>().saturating_add(coords).saturating_add(width.saturating_mul(std::mem::size_of::<Value>())),
             |row, value| {
                 row.saturating_add(match value {
                     Value::Text(s) => s.capacity(),
@@ -8431,10 +8430,10 @@ fn integral_numeric_to_integer(ds: &mut Dataset, decimals: &[u8]) {
             continue;
         }
         let whole = ds.features.rows().all(|f| match f.get(fi) {
-            Some(Value::Float(v)) => v.fract() == 0.0 && v.abs() < LIMIT,
+            Some(ValueRef::Float(v)) => v.fract() == 0.0 && v.abs() < LIMIT,
             _ => true,
         });
-        let any = ds.features.rows().any(|f| matches!(f.get(fi), Some(Value::Float(_))));
+        let any = ds.features.rows().any(|f| matches!(f.get(fi), Some(ValueRef::Float(_))));
         if !whole || !any {
             continue;
         }
@@ -8629,12 +8628,13 @@ pub fn dates_as_text_note(fields: &[Field], target: &str) -> Option<String> {
 /// Counts, for each field, the date-times at an offset other than UTC's (`+02:00`), which a
 /// GeoPackage holds in UTC: the moment is kept, the offset it was shown at isn't.
 pub fn offset_dates<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field]) -> Vec<usize> {
-    let offset = |v: &Value| matches!(v, Value::DateTime(t) if t.offset().is_some_and(|o| o != 0));
+    let offset = |v: ValueRef<'_>| matches!(v, ValueRef::DateTime(t) if t.offset().is_some_and(|o| o != 0));
     let mut counts = vec![0usize; fields.len()];
     for f in features {
         for ((n, field), v) in counts.iter_mut().zip(fields).zip(f.values()) {
             // Text in a date field that reads as a date is written as that date (as a read takes it).
-            let text = matches!(v, Value::Text(t) if field.ty.is_temporal() && offset(&Value::parse_stored_counted(t, field.ty).0));
+            let text =
+                matches!(v, ValueRef::Text(t) if field.ty.is_temporal() && offset(Value::parse_stored_counted(t, field.ty).0.view()));
             if offset(v) || text {
                 *n += 1;
             }
@@ -8646,17 +8646,17 @@ pub fn offset_dates<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, f
 /// Whether a value written to a date field of type `ty` has digits past the millisecond, which a
 /// GeoPackage's DATETIME doesn't keep (text that reads as a date-time counts as that, digits past
 /// the microsecond included).
-pub(crate) fn past_millisecond(v: &Value, ty: FieldType) -> bool {
+pub(crate) fn past_millisecond(v: ValueRef<'_>, ty: FieldType) -> bool {
     // A moment in a date field is written as it is, and reads as null ([`text_in_dates`] counts
     // it); in any other field a date-time is written to the millisecond.
     if ty == FieldType::Date {
         return false;
     }
-    let fine = |v: &Value| matches!(v, Value::DateTime(t) if t.micros().rem_euclid(1000) != 0);
+    let fine = |v: ValueRef<'_>| matches!(v, ValueRef::DateTime(t) if t.micros().rem_euclid(1000) != 0);
     fine(v)
-        || matches!(v, Value::Text(t) if ty.is_temporal() && {
+        || matches!(v, ValueRef::Text(t) if ty.is_temporal() && {
             let (d, cut) = Value::parse_stored_counted(t, ty);
-            cut || fine(&d)
+            cut || fine(d.view())
         })
 }
 
@@ -8742,9 +8742,9 @@ pub fn text_in_dates<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, 
     let mut counts = vec![0usize; fields.len()];
     for f in features {
         for ((n, field), v) in counts.iter_mut().zip(fields).zip(f.values()) {
-            let text = matches!(v, Value::Text(t) if !v.asks_null() && Value::parse_stored_counted(t, field.ty).0.is_null());
-            let moment = field.ty == FieldType::Date && matches!(v, Value::DateTime(t) if !t.is_date());
-            let other = matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_));
+            let text = matches!(v, ValueRef::Text(t) if !v.asks_null() && Value::parse_stored_counted(t, field.ty).0.is_null());
+            let moment = field.ty == FieldType::Date && matches!(v, ValueRef::DateTime(t) if !t.is_date());
+            let other = matches!(v, ValueRef::Int(_) | ValueRef::Float(_) | ValueRef::Bool(_));
             if field.ty.is_temporal() && (text || moment || other) {
                 *n += 1;
             }
@@ -9017,7 +9017,7 @@ fn shapefile_decimals(ds: &Dataset, check: fn() -> Result<()>) -> Result<Vec<usi
             continue;
         }
         for (k, max) in &mut maxima {
-            if let Some(v) = row.values().nth(*k).and_then(Value::as_f64).filter(|v| v.is_finite()) {
+            if let Some(v) = row.values().nth(*k).and_then(ValueRef::as_f64).filter(|v| v.is_finite()) {
                 *max = max.max(v.abs());
             }
         }
@@ -9039,11 +9039,11 @@ fn dbf_decimals(max: f64) -> usize {
 /// The number a `.dbf` numeric field of type `ty` with `d` decimals holds for `v`: none for a
 /// value that isn't a number, or one rejected by the selected column's `width` and precision.
 /// Rejected numbers are left empty rather than cut short.
-fn dbf_number(v: &Value, ty: FieldType, d: usize, width: usize) -> Option<f64> {
+fn dbf_number(v: ValueRef<'_>, ty: FieldType, d: usize, width: usize) -> Option<f64> {
     let x = v.as_f64().filter(|x| {
         // A whole number past 2^53 would be held only rounded (dBase's decimal text goes through
         // f64), and one too small for the field's decimals would read 0.
-        let exact = !(matches!(v, Value::Int(i) if i.unsigned_abs() > 1 << 53)
+        let exact = !(matches!(v, ValueRef::Int(i) if i.unsigned_abs() > 1 << 53)
             || ty == FieldType::Double && *x != 0.0 && x.abs() < 0.5 * 10f64.powi(-(d as i32)));
         exact && format!("{x:.d$}").len() <= width
     })?;
@@ -9056,8 +9056,8 @@ fn dbf_number(v: &Value, ty: FieldType, d: usize, width: usize) -> Option<f64> {
 /// `None` when the fixed-point text holds it, when the exponent text doesn't fit or doesn't read
 /// back as `v`, or when `v` is a whole number (`Value::Int`) past 2^53, which it would hold only
 /// rounded.
-fn dbf_float_exponent(v: &Value, ty: FieldType, d: usize, width: usize) -> Option<String> {
-    if matches!(v, Value::Int(i) if i.unsigned_abs() > 1 << 53) {
+fn dbf_float_exponent(v: ValueRef<'_>, ty: FieldType, d: usize, width: usize) -> Option<String> {
+    if matches!(v, ValueRef::Int(i) if i.unsigned_abs() > 1 << 53) {
         return None;
     }
     let x = v.as_f64().filter(|x| matches!(ty, FieldType::Double | FieldType::Integer) && x.is_finite())?;
@@ -9075,11 +9075,11 @@ fn dbf_float_exponent(v: &Value, ty: FieldType, d: usize, width: usize) -> Optio
 
 /// The day a `.dbf` date field holds for `v`: a date, a date-time at midnight without a zone, or
 /// text that is one. Anything else is left empty.
-fn dbf_date(v: &Value) -> Option<crate::date::Date> {
+fn dbf_date(v: ValueRef<'_>) -> Option<crate::date::Date> {
     match v {
-        Value::Date(d) => Some(*d),
-        Value::DateTime(t) if t.is_date() => Some(t.date()),
-        Value::Text(t) => match Value::parse_stored(t, FieldType::Date) {
+        ValueRef::Date(d) => Some(d),
+        ValueRef::DateTime(t) if t.is_date() => Some(t.date()),
+        ValueRef::Text(t) => match Value::parse_stored(t, FieldType::Date) {
             Value::Date(d) => Some(d),
             _ => None,
         },
@@ -9088,10 +9088,10 @@ fn dbf_date(v: &Value) -> Option<crate::date::Date> {
 }
 
 /// The Boolean values the dBase writer accepts; an incompatible value is left empty.
-fn dbf_boolean(value: &Value) -> Option<bool> {
+fn dbf_boolean(value: ValueRef<'_>) -> Option<bool> {
     match value {
-        Value::Bool(b) => Some(*b),
-        Value::Int(i) => Some(*i != 0),
+        ValueRef::Bool(b) => Some(b),
+        ValueRef::Int(i) => Some(i != 0),
         _ => None,
     }
 }
@@ -9159,7 +9159,7 @@ impl CsvLosses {
     /// Adds `feature`'s losses, its point written where `place` puts it.
     fn count(&mut self, feature: &Row<'_>, gt: GeometryType, place: &dyn Fn(Coord) -> Option<Coord>) {
         for (count, value) in self.guarded.iter_mut().zip(feature.values()) {
-            *count += usize::from(matches!(value, Value::Text(text) if csv_needs_guard(text)));
+            *count += usize::from(matches!(value, ValueRef::Text(text) if csv_needs_guard(text)));
         }
         let geometry = feature.geometry.as_deref();
         let point = if self.points { geometry.and_then(Geometry::label_point) } else { None };
@@ -9468,7 +9468,7 @@ impl TextLosses {
                         column.add(text);
                     }
                 }
-                let Value::Text(s) = v else { continue };
+                let ValueRef::Text(s) = v else { continue };
                 // A value is counted once, however many copies of it are written (a KML name
                 // field's extended data, a GPX multipoint's waypoints): by its first copy, the
                 // name, whose loss is never less than the extended data's.
@@ -9477,7 +9477,6 @@ impl TextLosses {
                         shapefile_encode::count_dbf_text_loss(s, loss);
                         continue;
                     }
-                    let s = s.as_str();
                     let trimmed = s.trim();
                     let count = match read {
                         TextRead::Cell if s.is_empty() => &mut loss.blank,
@@ -10184,7 +10183,7 @@ fn kept_column(ds: &Dataset, k: usize, name: &str, style: &DbfStyle, new: Spec) 
     let kept = Spec { ty, len: was.len, decimals: was.decimals };
     let encoding = style.encoding.decoder();
     // Bytes of a value's text in the file's code page.
-    let encoded_len = |v: &Value| {
+    let encoded_len = |v: ValueRef<'_>| {
         use shapefile::dbase::encoding::Encoding;
         let text = v.to_string();
         encoding.encode(&text).map_or(text.len(), |b| b.len())
@@ -12783,7 +12782,7 @@ mod tests {
         assert!(rep.messages.iter().any(|m| m.contains("UTF-16") && m.contains("replacement")), "{:?}", rep.messages);
         // A UTF-8 byte-order mark before a Latin-1 byte doesn't end up in the first header.
         let (ds, _) = read_bytes("t.csv", b"\xef\xbb\xbfnome;n\nS\xe3o;1\n").unwrap();
-        assert_eq!((ds.fields[0].name.as_str(), ds.value(0, 0)), ("nome", &Value::Text("São".into())));
+        assert_eq!((ds.fields[0].name.as_str(), ds.value(0, 0)), ("nome", crate::ValueRef::Text("São")));
         // UTF-8 says nothing; binary data named .csv is refused.
         assert!(read_bytes("t.csv", "nome,n\nJosé,1\n".as_bytes()).unwrap().1.messages.is_empty());
         assert!(read_bytes("t.csv", b"a,b\n\x00\xff\x01,2\n").is_err());
@@ -13441,7 +13440,7 @@ mod tests {
         assert_eq!(layers.len(), 1);
         let back = &layers[0].dataset;
         assert_eq!(back.features.len(), 1);
-        assert_eq!(back.field_index("note").map(|i| back.value(0, i).clone()), Some(Value::Null));
+        assert_eq!(back.field_index("note").map(|i| back.value(0, i).to_value()), Some(Value::Null));
         // GPX doesn't write the empty multipoint (said as left out); the other two it skips.
         assert_eq!(text_notes(&ds, "gpx"), [unread("2 features are")]);
         let (bytes, _) = write_bytes(&ds, "gpx").unwrap();
@@ -13523,7 +13522,7 @@ mod tests {
         let csv = "name,lon,lat,affected\nA,0.5,0.5,\"12,345\"\nB,2.5,0.5,\"1,234,567\"\nC,4.5,0.5,900\n";
         let (ds, report) = read_csv(csv, "points").unwrap();
         assert_eq!(ds.fields[3].ty, FieldType::Integer);
-        let column: Vec<_> = (0..3).map(|r| ds.value(r, 3).clone()).collect();
+        let column: Vec<_> = (0..3).map(|r| ds.value(r, 3).to_value()).collect();
         assert_eq!(column, [Value::Int(12345), Value::Int(1234567), Value::Int(900)]);
         assert_eq!(grouped_notes(&report), ["'affected': read as numbers, ',' taken as thousands separator (3 values)"]);
         assert!(report.messages.iter().all(|n| n.loss.is_none()));
@@ -13534,7 +13533,7 @@ mod tests {
         let csv = "id,n\na,\"1.234.567\"\nb,\"12,5\"\nc,7\n";
         let (ds, report) = read_csv(csv, "t").unwrap();
         assert_eq!(ds.fields[1].ty, FieldType::Double);
-        let column: Vec<_> = (0..3).map(|r| ds.value(r, 1).clone()).collect();
+        let column: Vec<_> = (0..3).map(|r| ds.value(r, 1).to_value()).collect();
         assert_eq!(column, [Value::Float(1234567.0), Value::Float(12.5), Value::Float(7.0)]);
         assert_eq!(grouped_notes(&report), ["'n': read as numbers, '.' taken as thousands separator (3 values)"]);
     }
@@ -13544,7 +13543,7 @@ mod tests {
         let csv = "id,n\na,\"-1,234,567\"\nb,\n c ,\" +2,000.5 \"\nd,<Null>\n";
         let (ds, report) = read_csv(csv, "t").unwrap();
         assert_eq!(ds.fields[1].ty, FieldType::Double);
-        let column: Vec<_> = (0..4).map(|r| ds.value(r, 1).clone()).collect();
+        let column: Vec<_> = (0..4).map(|r| ds.value(r, 1).to_value()).collect();
         assert_eq!(column, [Value::Float(-1234567.0), Value::Null, Value::Float(2000.5), Value::Null]);
         assert!(
             grouped_notes(&report).contains(&"'n': read as numbers, ',' taken as thousands separator (2 values)"),
@@ -13589,11 +13588,11 @@ mod tests {
     fn csv_reads_a_column_by_the_grouping_its_other_values_rule_out() {
         let (ds, report) = read_csv("id,n\na,\"1,234\"\nb,\"1.5\"\n", "t").unwrap();
         assert_eq!(ds.fields[1].ty, FieldType::Double);
-        assert_eq!((ds.value(0, 1), ds.value(1, 1)), (&Value::Float(1234.0), &Value::Float(1.5)));
+        assert_eq!((ds.value(0, 1), ds.value(1, 1)), (crate::ValueRef::Float(1234.0), crate::ValueRef::Float(1.5)));
         assert_eq!(grouped_notes(&report), ["'n': read as numbers, ',' taken as thousands separator (2 values)"]);
         // The mirror: `12,5` can only be a decimal comma, so `1,234` is 1.234.
         let (ds, _) = read_csv("id,n\na,\"1,234\"\nb,\"12,5\"\n", "t").unwrap();
-        assert_eq!((ds.value(0, 1), ds.value(1, 1)), (&Value::Float(1.234), &Value::Float(12.5)));
+        assert_eq!((ds.value(0, 1), ds.value(1, 1)), (crate::ValueRef::Float(1.234), crate::ValueRef::Float(12.5)));
     }
 
     /// Dotted codes are not thousands separators unless the column also has a decimal comma.
@@ -13641,7 +13640,7 @@ mod tests {
     fn csv_reads_grouped_columns_by_position_among_other_columns() {
         let csv = "a,t,b,u,c\n\"1,234,567\",x,\"2,500.5\",y,3\n\"8,000,000\",z,,w,\"4,000,000\"\n";
         let (ds, report) = read_csv(csv, "t").unwrap();
-        let row = |r: usize| (0..5).map(|c| ds.value(r, c).clone()).collect::<Vec<_>>();
+        let row = |r: usize| (0..5).map(|c| ds.value(r, c).to_value()).collect::<Vec<_>>();
         let text = |s: &str| Value::Text(s.into());
         assert_eq!(row(0), [Value::Int(1234567), text("x"), Value::Float(2500.5), text("y"), Value::Int(3)]);
         assert_eq!(row(1), [Value::Int(8000000), text("z"), Value::Null, text("w"), Value::Int(4000000)]);
@@ -14150,7 +14149,7 @@ mod tests {
         assert_eq!(ds.value(1, 4), &Value::Float(1e300));
         // A number written to 17 digits, as `%.17g` writes 0.1, is a Double.
         let (ds, _) = read_csv("v\n0.10000000000000001\n2.5\n", "t").unwrap();
-        assert_eq!((ds.fields[0].ty, ds.value(0, 0)), (FieldType::Double, &Value::Float(0.1)));
+        assert_eq!((ds.fields[0].ty, ds.value(0, 0)), (FieldType::Double, crate::ValueRef::Float(0.1)));
         // So is one written out exactly, however many digits that takes.
         assert!(double_holds("0.00000000023283064365386962890625") && !double_holds(&"1".repeat(800)));
         // A whole number past i64 with trailing zeros is held only if exactly.
@@ -14333,7 +14332,7 @@ mod tests {
         let mut bytes = std::fs::read(&dbf).unwrap();
         bytes[1..4].copy_from_slice(&[0, 0, 0]);
         std::fs::write(&dbf, &bytes).unwrap();
-        let names = |ds: &Dataset| (0..ds.features.len()).map(|r| ds.value(r, 0).clone()).collect::<Vec<_>>();
+        let names = |ds: &Dataset| (0..ds.features.len()).map(|r| ds.value(r, 0).to_value()).collect::<Vec<_>>();
         let rows = vec![Value::Text("a".into()), Value::Text("b".into())];
         let (ds, rep) = read_path(&shp).unwrap();
         assert_eq!(names(&ds), rows);
@@ -14795,12 +14794,12 @@ mod tests {
         assert_eq!(ds.features.len(), crate::columns::PART + 1);
         assert_eq!(ds.fields.iter().map(|f| f.ty).collect::<Vec<_>>(), [FieldType::Text, FieldType::Double, FieldType::Text]);
         let first = ds.features.row(0).unwrap();
-        assert_eq!(first.get(0), Some(&Value::Text("12".into())));
-        assert_eq!(first.get(1), Some(&Value::Float(1.0)));
+        assert_eq!(first.get(0), Some(crate::ValueRef::Text("12")));
+        assert_eq!(first.get(1), Some(crate::ValueRef::Float(1.0)));
         let last = ds.features.row(crate::columns::PART).unwrap();
         assert_eq!(last.id(), (crate::columns::PART + 1) as u64);
-        assert_eq!(last.get(0), Some(&Value::Text("008".into())));
-        assert_eq!(last.get(2), Some(&Value::Null));
+        assert_eq!(last.get(0), Some(crate::ValueRef::Text("008")));
+        assert_eq!(last.get(2), Some(crate::ValueRef::Null));
         assert_eq!(last.geometry(), Some(&Geometry::Point(Coord::new(2.0, 3.0))));
         assert!(report.messages.iter().any(|note| {
             note.loss == Some(crate::loss::LossCode::DroppedExtraAttributes)

@@ -2481,7 +2481,7 @@ fn writes_points_lines_kmz_and_zipped_shapefiles() {
     ids.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), vec![Value::Int(1 << 52)]);
     crate::io::write_path(&ids, &d.join("ids.shp")).unwrap();
     let (back, _) = crate::io::read_path(&d.join("ids.shp")).unwrap();
-    assert_eq!((back.value(0, 0), back.value(1, 0)), (&Value::Null, &Value::Int(1 << 52)));
+    assert_eq!((back.value(0, 0), back.value(1, 0)), (crate::ValueRef::Null, crate::ValueRef::Int(1 << 52)));
     // An upper-case .SHP keeps its name, so the path given is the file written.
     crate::io::write_path(&ids, &d.join("Upper.SHP")).unwrap();
     assert!(crate::io::read_path(&d.join("Upper.SHP")).is_ok());

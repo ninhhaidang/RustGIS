@@ -3,7 +3,7 @@
 use rustgis_analysis::control::Control;
 use rustgis_analysis::{Inputs, Output, RasterInput, ToolResult};
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
-use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Value};
+use rustgis_data::{Coord, Dataset, Geometry, GeometryType, ValueRef};
 use serde_json::{Value as Json, json};
 
 struct Held(Raster);
@@ -39,7 +39,7 @@ fn dataset(r: &ToolResult) -> &Dataset {
 
 fn float(ds: &Dataset, row: usize, field: &str) -> f64 {
     match ds.value(row, ds.field_index(field).unwrap()) {
-        Value::Float(v) => *v,
+        ValueRef::Float(v) => v,
         v => panic!("{field}: {v:?}"),
     }
 }

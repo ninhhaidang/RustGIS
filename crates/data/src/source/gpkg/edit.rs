@@ -339,7 +339,7 @@ impl EditTable {
                 let same_nan = matches!((&previous, attr), (Value::Float(a), Value::Float(b)) if a.is_nan() && b.is_nan());
                 if previous != *attr && !same_nan {
                     sets.push(format!("{} = ?", quote(columns.get(c).ok_or_else(|| self.shape_error())?)));
-                    args.push(sql_value(attr, field.ty));
+                    args.push(sql_value(attr.view(), field.ty));
                     count_utc(&mut utc_dates, &mut fine_dates, i, attr, field.ty);
                 }
             }
@@ -436,7 +436,7 @@ impl EditTable {
                 if *attr != Value::Null {
                     let field = fields.get(i).ok_or_else(|| self.shape_error())?;
                     names.push(quote(columns.get(c).ok_or_else(|| self.shape_error())?));
-                    args.push(sql_value(attr, field.ty));
+                    args.push(sql_value(attr.view(), field.ty));
                     count_utc(&mut utc_dates, &mut fine_dates, i, attr, field.ty);
                 }
             }
@@ -789,7 +789,7 @@ impl FeatureWrites {
 /// Counts `attr` in field `i` when it is a date-time at an offset other than UTC's, which the
 /// save writes in UTC, and when it has digits past the millisecond, which it writes rounded.
 fn count_utc(counts: &mut [usize], fine: &mut [usize], i: usize, attr: &Value, ty: crate::FieldType) {
-    if crate::io::past_millisecond(attr, ty)
+    if crate::io::past_millisecond(attr.view(), ty)
         && let Some(n) = fine.get_mut(i)
     {
         *n += 1;

@@ -4475,8 +4475,7 @@ fn first_value(features: &[Box<RawValue>]) -> Option<serde_json::Value> {
 /// again may be cut shorter by the limit).
 fn first_mark(page: &crate::esripbf::Page) -> Option<serde_json::Value> {
     let f = page.dataset.features.row(0)?;
-    let id =
-        page.object_id_field.and_then(|i| f.get(i)).filter(|id| **id != crate::Value::Null).and_then(|id| serde_json::to_value(id).ok());
+    let id = page.object_id_field.and_then(|i| f.get(i)).filter(|id| !id.is_null()).and_then(|id| serde_json::to_value(id).ok());
     id.or_else(|| Some(serde_json::Value::String(format!("{:016x}", page.fingerprint))))
 }
 

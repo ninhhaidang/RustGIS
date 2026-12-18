@@ -71,28 +71,287 @@ pub enum Value {
 }
 
 impl Serialize for Value {
+    /// As [`ValueRef`]'s: a number that isn't finite is written as null in human-readable output.
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.view().serialize(s)
+    }
+}
+
+/// A value read where it is stored: a number, yes/no or date copied, text borrowed. What a layer's
+/// rows hand out ([`crate::Features::value`], [`crate::RowRef::value`],
+/// [`crate::Features::column`]), so reading a cell never copies its text. It compares, shows and
+/// reads as a number as the [`Value`] it views does; [`ValueRef::to_value`] (or `Value::from`)
+/// makes an owned copy for a caller that keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ValueRef<'a> {
+    #[default]
+    Null,
+    Int(i64),
+    Float(f64),
+    Text(&'a str),
+    Bool(bool),
+    Date(Date),
+    DateTime(DateTime),
+}
+
+impl<'a> From<&'a Value> for ValueRef<'a> {
+    #[inline]
+    fn from(v: &'a Value) -> ValueRef<'a> {
+        v.view()
+    }
+}
+
+impl<'a> From<&&'a Value> for ValueRef<'a> {
+    #[inline]
+    fn from(v: &&'a Value) -> ValueRef<'a> {
+        v.view()
+    }
+}
+
+impl<'a> From<&ValueRef<'a>> for ValueRef<'a> {
+    #[inline]
+    fn from(v: &ValueRef<'a>) -> ValueRef<'a> {
+        *v
+    }
+}
+
+impl From<ValueRef<'_>> for Value {
+    #[inline]
+    fn from(v: ValueRef<'_>) -> Value {
+        v.to_value()
+    }
+}
+
+impl PartialEq<Value> for ValueRef<'_> {
+    #[inline]
+    fn eq(&self, other: &Value) -> bool {
+        *self == other.view()
+    }
+}
+
+impl PartialEq<&Value> for ValueRef<'_> {
+    #[inline]
+    fn eq(&self, other: &&Value) -> bool {
+        *self == other.view()
+    }
+}
+
+impl PartialEq<ValueRef<'_>> for Value {
+    #[inline]
+    fn eq(&self, other: &ValueRef<'_>) -> bool {
+        self.view() == *other
+    }
+}
+
+impl PartialEq<ValueRef<'_>> for &Value {
+    #[inline]
+    fn eq(&self, other: &ValueRef<'_>) -> bool {
+        self.view() == *other
+    }
+}
+
+impl Serialize for ValueRef<'_> {
     /// As its variant, except that a number that isn't finite (NaN, infinity), which JSON can't
     /// write, is written as null: JSON writes it as `null` in its place, which a number can't be
     /// read from, so the file holding it wouldn't open. Saving says how many
     /// ([`crate::Dataset::unsaved_numbers`]).
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            ValueRef::Float(f) if !f.is_finite() && s.is_human_readable() => s.serialize_unit_variant("Value", 0, "Null"),
+            ValueRef::Null => s.serialize_unit_variant("Value", 0, "Null"),
+            ValueRef::Int(i) => s.serialize_newtype_variant("Value", 1, "Int", &i),
+            ValueRef::Float(f) => s.serialize_newtype_variant("Value", 2, "Float", &f),
+            ValueRef::Text(t) => s.serialize_newtype_variant("Value", 3, "Text", t),
+            ValueRef::Bool(b) => s.serialize_newtype_variant("Value", 4, "Bool", &b),
+            ValueRef::Date(d) => s.serialize_newtype_variant("Value", 5, "Date", &d),
+            ValueRef::DateTime(t) => s.serialize_newtype_variant("Value", 6, "DateTime", &t),
+        }
+    }
+}
+
+impl<'a> ValueRef<'a> {
+    /// An owned copy, for a caller that keeps the value.
+    #[inline]
+    pub fn to_value(self) -> Value {
         match self {
-            Value::Float(f) if !f.is_finite() && s.is_human_readable() => s.serialize_unit_variant("Value", 0, "Null"),
-            Value::Null => s.serialize_unit_variant("Value", 0, "Null"),
-            Value::Int(i) => s.serialize_newtype_variant("Value", 1, "Int", i),
-            Value::Float(f) => s.serialize_newtype_variant("Value", 2, "Float", f),
-            Value::Text(t) => s.serialize_newtype_variant("Value", 3, "Text", t),
-            Value::Bool(b) => s.serialize_newtype_variant("Value", 4, "Bool", b),
-            Value::Date(d) => s.serialize_newtype_variant("Value", 5, "Date", d),
-            Value::DateTime(t) => s.serialize_newtype_variant("Value", 6, "DateTime", t),
+            ValueRef::Null => Value::Null,
+            ValueRef::Int(i) => Value::Int(i),
+            ValueRef::Float(f) => Value::Float(f),
+            ValueRef::Text(t) => Value::Text(t.to_owned()),
+            ValueRef::Bool(b) => Value::Bool(b),
+            ValueRef::Date(d) => Value::Date(d),
+            ValueRef::DateTime(t) => Value::DateTime(t),
+        }
+    }
+
+    /// The text of a text value.
+    #[inline]
+    pub fn as_str(self) -> Option<&'a str> {
+        match self {
+            ValueRef::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Whether human-readable output must substitute Null for this numeric value.
+    #[inline]
+    pub fn is_non_finite(self) -> bool {
+        matches!(self, ValueRef::Float(value) if !value.is_finite())
+    }
+
+    pub fn as_f64(self) -> Option<f64> {
+        match self {
+            ValueRef::Int(i) => Some(i as f64),
+            ValueRef::Float(f) if f.is_finite() => Some(f),
+            ValueRef::Bool(b) => Some(if b { 1.0 } else { 0.0 }),
+            ValueRef::Text(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn is_null(self) -> bool {
+        matches!(self, ValueRef::Null)
+    }
+
+    /// The value as a file writes it in text: a number in full, as the shortest text that reads
+    /// back as the same number, and nothing for null. [`Display`](std::fmt::Display) is for
+    /// showing a value, and rounds numbers to 6 decimals.
+    pub fn to_file_text(self) -> String {
+        match self {
+            ValueRef::Null => String::new(),
+            ValueRef::Float(f) => f.to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    /// [`to_file_text`](ValueRef::to_file_text), a text value's own text borrowed rather than
+    /// copied.
+    pub fn file_text(self) -> Cow<'a, str> {
+        match self {
+            ValueRef::Text(t) => Cow::Borrowed(t),
+            other => Cow::Owned(other.to_file_text()),
+        }
+    }
+
+    /// The value as it is shown ([`Display`](std::fmt::Display)), a text value's own text
+    /// borrowed rather than copied.
+    pub fn shown_text(self) -> Cow<'a, str> {
+        match self {
+            ValueRef::Text(t) => Cow::Borrowed(t),
+            other => Cow::Owned(other.to_string()),
+        }
+    }
+
+    /// How a date or date-time compares: microseconds since 1970, a date at its midnight and a
+    /// time without a zone as if it were UTC. `None` for other values.
+    #[inline]
+    pub fn temporal_key(self) -> Option<i64> {
+        match self {
+            ValueRef::Date(d) => Some(d.sort_key()),
+            ValueRef::DateTime(t) => Some(t.sort_key()),
+            _ => None,
+        }
+    }
+
+    /// The comparison keys of two values when one is a date or date-time and the other is one
+    /// too, or text that reads as one (`'2026-01-01'`, `'2026-01-01T12:00Z'`): how
+    /// `issued >= '2026-01-01'` compares dates. `None` otherwise, so text that isn't a full date
+    /// (`'2026'`, `''`) compares as text.
+    pub fn temporal_keys(self, other: ValueRef<'_>) -> Option<(i64, i64)> {
+        fn key(v: ValueRef<'_>) -> Option<i64> {
+            match v {
+                ValueRef::Text(s) => DateTime::parse(s).map(DateTime::sort_key),
+                v => v.temporal_key(),
+            }
+        }
+        if self.temporal_key().is_none() && other.temporal_key().is_none() {
+            return None;
+        }
+        Some((key(self)?, key(other)?))
+    }
+
+    pub fn to_json(self) -> serde_json::Value {
+        match self {
+            ValueRef::Null => serde_json::Value::Null,
+            ValueRef::Int(i) => i.into(),
+            ValueRef::Float(f) => serde_json::Number::from_f64(f).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
+            ValueRef::Text(s) => s.into(),
+            ValueRef::Bool(b) => b.into(),
+            ValueRef::Date(_) | ValueRef::DateTime(_) => self.to_string().into(),
+        }
+    }
+
+    /// Whether it asks for null: null itself, or text that is empty or `<null>`, as
+    /// [`Value::parse`] and the table take it. Such a value becoming null is no loss, so
+    /// nothing reports or refuses it.
+    pub fn asks_null(self) -> bool {
+        match self {
+            ValueRef::Null => true,
+            ValueRef::Text(t) => t.trim().is_empty() || t.trim().eq_ignore_ascii_case("<null>"),
+            _ => false,
+        }
+    }
+
+    /// Whether this value, put in a decimal (Double) field, comes out rounded: a whole number past
+    /// 2^53, written as digits (with or without `.0`) and held only exactly, or a number written as
+    /// text with more significant digits than a decimal holds ([`double_holds`](crate::io::double_holds)):
+    /// `9007199254740993.0` and `12345678901234567000.0` are; `0.1`, `1e3` and
+    /// `1.2345678901234567e19`, which says only its 17 digits, aren't.
+    pub fn rounds_as_double(self) -> bool {
+        match self {
+            // i128 holds both exactly.
+            ValueRef::Int(i) => (i as f64) as i128 != i128::from(i),
+            ValueRef::Text(t) => {
+                let t = t.trim();
+                if !t.parse::<f64>().is_ok_and(f64::is_finite) {
+                    return false;
+                }
+                // A whole number written with a decimal point (`12345678901234567000.0`) is held
+                // only exactly, as one written without it is.
+                match t.split_once('.') {
+                    Some((whole, zeros)) if whole.bytes().any(|b| b.is_ascii_digit()) && zeros.bytes().all(|b| b == b'0') => {
+                        !crate::io::double_holds(whole)
+                    }
+                    _ => !crate::io::double_holds(t),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The yes/no value this value is, as a yes/no field holds it: a yes/no as it is, a whole
+    /// number yes unless it is 0, text one of the [`yes_no`](Value::yes_no) words; anything else
+    /// (`0.5`, `maybe`, a date, null) is neither.
+    pub fn as_yes_no(self) -> Option<bool> {
+        match self {
+            ValueRef::Bool(b) => Some(b),
+            ValueRef::Int(i) => Some(i != 0),
+            ValueRef::Float(f) if f.is_finite() && f.fract() == 0.0 => Some(f != 0.0),
+            ValueRef::Text(t) => Value::yes_no(t),
+            _ => None,
         }
     }
 }
 
 impl Value {
+    /// The value viewed as [`ValueRef`], its text borrowed: the methods below read it so.
+    #[inline]
+    pub fn view(&self) -> ValueRef<'_> {
+        match self {
+            Value::Null => ValueRef::Null,
+            Value::Int(i) => ValueRef::Int(*i),
+            Value::Float(f) => ValueRef::Float(*f),
+            Value::Text(t) => ValueRef::Text(t),
+            Value::Bool(b) => ValueRef::Bool(*b),
+            Value::Date(d) => ValueRef::Date(*d),
+            Value::DateTime(t) => ValueRef::DateTime(*t),
+        }
+    }
+
     /// Whether human-readable output must substitute Null for this numeric value.
     pub fn is_non_finite(&self) -> bool {
-        matches!(self, Value::Float(value) if !value.is_finite())
+        self.view().is_non_finite()
     }
 
     /// Parses a typed numeric source field without truncating or clamping its numbers. Integer
@@ -109,66 +368,24 @@ impl Value {
         Self::parse(text, ty)
     }
 
+    /// As [`ValueRef::as_f64`].
     pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            Value::Int(i) => Some(*i as f64),
-            Value::Float(f) if f.is_finite() => Some(*f),
-            Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-            Value::Text(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
-            _ => None,
-        }
+        self.view().as_f64()
     }
     pub fn is_null(&self) -> bool {
         matches!(self, Value::Null)
     }
-    /// The value as a file writes it in text: a number in full, as the shortest text that reads
-    /// back as the same number, and nothing for null. [`Display`](std::fmt::Display) is for
-    /// showing a value, and rounds numbers to 6 decimals.
+    /// As [`ValueRef::to_file_text`].
     pub fn to_file_text(&self) -> String {
-        match self {
-            Value::Null => String::new(),
-            Value::Float(f) => f.to_string(),
-            other => other.to_string(),
-        }
+        self.view().to_file_text()
     }
-    /// [`to_file_text`](Value::to_file_text), a text value's own text borrowed rather than
-    /// copied.
-    pub(crate) fn file_text(&self) -> Cow<'_, str> {
-        match self {
-            Value::Text(t) => Cow::Borrowed(t),
-            other => Cow::Owned(other.to_file_text()),
-        }
-    }
-    /// The value as it is shown ([`Display`](std::fmt::Display)), a text value's own text
-    /// borrowed rather than copied.
-    pub(crate) fn shown_text(&self) -> Cow<'_, str> {
-        match self {
-            Value::Text(t) => Cow::Borrowed(t),
-            other => Cow::Owned(other.to_string()),
-        }
-    }
-    /// How a date or date-time compares: microseconds since 1970, a date at its midnight and a
-    /// time without a zone as if it were UTC. `None` for other values.
+    /// As [`ValueRef::temporal_key`].
     pub fn temporal_key(&self) -> Option<i64> {
-        match self {
-            Value::Date(d) => Some(d.sort_key()),
-            Value::DateTime(t) => Some(t.sort_key()),
-            _ => None,
-        }
+        self.view().temporal_key()
     }
-    /// The comparison keys of two values when one is a date or date-time and the other is one
-    /// too, or text that reads as one (`'2026-01-01'`, `'2026-01-01T12:00Z'`): how
-    /// `issued >= '2026-01-01'` compares dates. `None` otherwise, so text that isn't a full date
-    /// (`'2026'`, `''`) compares as text.
+    /// As [`ValueRef::temporal_keys`].
     pub fn temporal_keys(&self, other: &Value) -> Option<(i64, i64)> {
-        let key = |v: &Value| match v {
-            Value::Text(s) => DateTime::parse(s).map(DateTime::sort_key),
-            v => v.temporal_key(),
-        };
-        if self.temporal_key().is_none() && other.temporal_key().is_none() {
-            return None;
-        }
-        Some((key(self)?, key(other)?))
+        self.view().temporal_keys(other.view())
     }
     /// Converts a JSON value to an attribute value.
     pub fn from_json(v: &serde_json::Value) -> Value {
@@ -183,25 +400,13 @@ impl Value {
             other => Value::Text(other.to_string()),
         }
     }
+    /// As [`ValueRef::to_json`].
     pub fn to_json(&self) -> serde_json::Value {
-        match self {
-            Value::Null => serde_json::Value::Null,
-            Value::Int(i) => (*i).into(),
-            Value::Float(f) => serde_json::Number::from_f64(*f).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
-            Value::Text(s) => s.clone().into(),
-            Value::Bool(b) => (*b).into(),
-            Value::Date(_) | Value::DateTime(_) => self.to_string().into(),
-        }
+        self.view().to_json()
     }
-    /// Whether it asks for null: null itself, or text that is empty or `<null>`, as
-    /// [`parse`](Value::parse) and the table take it. Such a value becoming null is no loss, so
-    /// nothing reports or refuses it.
+    /// As [`ValueRef::asks_null`].
     pub fn asks_null(&self) -> bool {
-        match self {
-            Value::Null => true,
-            Value::Text(t) => t.trim().is_empty() || t.trim().eq_ignore_ascii_case("<null>"),
-            _ => false,
-        }
+        self.view().asks_null()
     }
     /// [`parse`](Value::parse), for dates held as text in a file or a text field: a date field also
     /// takes a midnight without a zone (`2026-03-05T00:00:00`), which says only its day.
@@ -247,31 +452,9 @@ impl Value {
         }
     }
 
-    /// Whether this value, put in a decimal (Double) field, comes out rounded: a whole number past
-    /// 2^53, written as digits (with or without `.0`) and held only exactly, or a number written as
-    /// text with more significant digits than a decimal holds ([`double_holds`](crate::io::double_holds)):
-    /// `9007199254740993.0` and `12345678901234567000.0` are; `0.1`, `1e3` and
-    /// `1.2345678901234567e19`, which says only its 17 digits, aren't.
+    /// As [`ValueRef::rounds_as_double`].
     pub fn rounds_as_double(&self) -> bool {
-        match self {
-            // i128 holds both exactly.
-            Value::Int(i) => (*i as f64) as i128 != i128::from(*i),
-            Value::Text(t) => {
-                let t = t.trim();
-                if !t.parse::<f64>().is_ok_and(f64::is_finite) {
-                    return false;
-                }
-                // A whole number written with a decimal point (`12345678901234567000.0`) is held
-                // only exactly, as one written without it is.
-                match t.split_once('.') {
-                    Some((whole, zeros)) if whole.bytes().any(|b| b.is_ascii_digit()) && zeros.bytes().all(|b| b == b'0') => {
-                        !crate::io::double_holds(whole)
-                    }
-                    _ => !crate::io::double_holds(t),
-                }
-            }
-            _ => false,
-        }
+        self.view().rounds_as_double()
     }
 
     /// Whether a number written as text has a fraction, read from its digits (not from the
@@ -300,17 +483,9 @@ impl Value {
         }
     }
 
-    /// The yes/no value this value is, as a yes/no field holds it: a yes/no as it is, a whole
-    /// number yes unless it is 0, text one of the [`yes_no`](Value::yes_no) words; anything else
-    /// (`0.5`, `maybe`, a date, null) is neither.
+    /// As [`ValueRef::as_yes_no`].
     pub fn as_yes_no(&self) -> Option<bool> {
-        match self {
-            Value::Bool(b) => Some(*b),
-            Value::Int(i) => Some(*i != 0),
-            Value::Float(f) if f.is_finite() && f.fract() == 0.0 => Some(*f != 0.0),
-            Value::Text(t) => Value::yes_no(t),
-            _ => None,
-        }
+        self.view().as_yes_no()
     }
 
     /// The yes/no value text says, ignoring case and spaces around it: `true`, `t`, `yes`, `y` and
@@ -352,58 +527,71 @@ impl Value {
 
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Value::Null => write!(f, "<Null>"),
-            Value::Int(i) => write!(f, "{i}"),
-            Value::Float(v) => {
+        self.view().fmt(f)
+    }
+}
+
+impl std::fmt::Display for ValueRef<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            ValueRef::Null => write!(f, "<Null>"),
+            ValueRef::Int(i) => write!(f, "{i}"),
+            ValueRef::Float(v) => {
                 if v.fract() == 0.0 && v.abs() < 1e15 {
                     write!(f, "{v:.0}")
                 } else {
                     write!(f, "{}", (v * 1e6).round() / 1e6)
                 }
             }
-            Value::Text(s) => write!(f, "{s}"),
-            Value::Bool(b) => write!(f, "{}", if *b { "True" } else { "False" }),
-            Value::Date(d) => write!(f, "{d}"),
-            Value::DateTime(t) => write!(f, "{t}"),
+            ValueRef::Text(s) => write!(f, "{s}"),
+            ValueRef::Bool(b) => write!(f, "{}", if b { "True" } else { "False" }),
+            ValueRef::Date(d) => write!(f, "{d}"),
+            ValueRef::DateTime(t) => write!(f, "{t}"),
         }
     }
 }
 
 impl PartialOrd for Value {
+    /// As [`ValueRef`]'s order.
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.view().partial_cmp(&other.view())
+    }
+}
+
+impl PartialOrd for ValueRef<'_> {
     /// Dates by instant (also against date text), numbers as numbers, nulls first, then text
     /// ignoring case. Two date-times at one instant with different offsets are `Equal` here but
     /// not `==`, which compares what is stored (see [`DateTime`]).
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         use std::cmp::Ordering;
-        if let Some((a, b)) = self.temporal_keys(other) {
+        if let Some((a, b)) = self.temporal_keys(*other) {
             return Some(a.cmp(&b));
         }
         // Whole numbers order exactly: through f64, neighbours above 2^53 would tie. A whole
         // number against any other number is exact too, so equal values stay transitive and a
         // sort by this order stays total.
-        if let (Value::Int(a), Value::Int(b)) = (self, other) {
-            return Some(a.cmp(b));
+        if let (ValueRef::Int(a), ValueRef::Int(b)) = (*self, *other) {
+            return Some(a.cmp(&b));
         }
         match (self.as_f64(), other.as_f64()) {
-            (Some(a), Some(b)) if !matches!(self, Value::Text(_)) || !matches!(other, Value::Text(_)) => match (self, other) {
+            (Some(a), Some(b)) if !matches!(self, ValueRef::Text(_)) || !matches!(other, ValueRef::Text(_)) => match (*self, *other) {
                 // Whole-number text against a whole number reads as the integer it spells.
-                (Value::Int(i), Value::Text(t)) => match t.trim().parse::<i64>() {
+                (ValueRef::Int(i), ValueRef::Text(t)) => match t.trim().parse::<i64>() {
                     Ok(j) => Some(i.cmp(&j)),
-                    Err(_) => int_cmp_f64(*i, b),
+                    Err(_) => int_cmp_f64(i, b),
                 },
-                (Value::Text(t), Value::Int(i)) => match t.trim().parse::<i64>() {
-                    Ok(j) => Some(j.cmp(i)),
-                    Err(_) => int_cmp_f64(*i, a).map(Ordering::reverse),
+                (ValueRef::Text(t), ValueRef::Int(i)) => match t.trim().parse::<i64>() {
+                    Ok(j) => Some(j.cmp(&i)),
+                    Err(_) => int_cmp_f64(i, a).map(Ordering::reverse),
                 },
-                (Value::Int(i), _) => int_cmp_f64(*i, b),
-                (_, Value::Int(i)) => int_cmp_f64(*i, a).map(Ordering::reverse),
+                (ValueRef::Int(i), _) => int_cmp_f64(i, b),
+                (_, ValueRef::Int(i)) => int_cmp_f64(i, a).map(Ordering::reverse),
                 _ => a.partial_cmp(&b),
             },
-            _ => match (self, other) {
-                (Value::Null, Value::Null) => Some(Ordering::Equal),
-                (Value::Null, _) => Some(Ordering::Less),
-                (_, Value::Null) => Some(Ordering::Greater),
+            _ => match (*self, *other) {
+                (ValueRef::Null, ValueRef::Null) => Some(Ordering::Equal),
+                (ValueRef::Null, _) => Some(Ordering::Less),
+                (_, ValueRef::Null) => Some(Ordering::Greater),
                 // Each letter folded on its own (`fold_case`), as `cmp_values` and text `=` do.
                 _ => {
                     let (a, b) = (self.to_string(), other.to_string());
@@ -451,47 +639,55 @@ pub fn fold_case(c: char) -> impl Iterator<Item = char> {
 /// order, whatever mix of kinds a field holds (text that reads as a number is still text), so an
 /// order made with it never depends on how the values came. [`PartialOrd`] isn't one: it reads
 /// text as a number beside a number, and compares a number that isn't finite as its text.
-pub fn cmp_values(x: &Value, y: &Value) -> std::cmp::Ordering {
+pub fn cmp_values<'a, 'b>(x: impl Into<ValueRef<'a>>, y: impl Into<ValueRef<'b>>) -> std::cmp::Ordering {
+    cmp_value_refs(x.into(), y.into())
+}
+
+fn cmp_value_refs(x: ValueRef<'_>, y: ValueRef<'_>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     /// A number's kind, the tie-break between equal values: true/false, then whole, then decimal.
-    fn kind(v: &Value) -> u8 {
+    fn kind(v: ValueRef<'_>) -> u8 {
         match v {
-            Value::Bool(_) => 0,
-            Value::Int(_) => 1,
+            ValueRef::Bool(_) => 0,
+            ValueRef::Int(_) => 1,
             _ => 2,
         }
     }
-    let rank = |v: &Value| match v {
-        Value::Null => 0,
-        Value::Date(_) | Value::DateTime(_) => 2,
-        Value::Text(_) => 3,
+    let rank = |v: ValueRef<'_>| match v {
+        ValueRef::Null => 0,
+        ValueRef::Date(_) | ValueRef::DateTime(_) => 2,
+        ValueRef::Text(_) => 3,
         _ => 1,
     };
     rank(x).cmp(&rank(y)).then_with(|| match (x, y) {
         // Equal values tie without building their texts: a column often repeats its dates.
-        (Value::Date(_) | Value::DateTime(_), _) => {
+        (ValueRef::Date(_) | ValueRef::DateTime(_), _) => {
             x.temporal_key().cmp(&y.temporal_key()).then_with(|| if x == y { Ordering::Equal } else { x.to_string().cmp(&y.to_string()) })
         }
-        (Value::Text(a), Value::Text(b)) => a.chars().flat_map(fold_case).cmp(b.chars().flat_map(fold_case)).then_with(|| a.cmp(b)),
-        (Value::Null, Value::Null) => Ordering::Equal,
-        _ => cmp_number(x, y).then_with(|| kind(x).cmp(&kind(y))),
+        (ValueRef::Text(a), ValueRef::Text(b)) => a.chars().flat_map(fold_case).cmp(b.chars().flat_map(fold_case)).then_with(|| a.cmp(b)),
+        (ValueRef::Null, ValueRef::Null) => Ordering::Equal,
+        _ => cmp_number_refs(x, y).then_with(|| kind(x).cmp(&kind(y))),
     })
 }
 
 /// Orders two numbers (true and false as 1 and 0) by value, exactly: a whole number against a
 /// decimal without rounding it to f64. Every NaN is one value, above all others; −0 is 0.
-pub fn cmp_number(x: &Value, y: &Value) -> std::cmp::Ordering {
+pub fn cmp_number<'a, 'b>(x: impl Into<ValueRef<'a>>, y: impl Into<ValueRef<'b>>) -> std::cmp::Ordering {
+    cmp_number_refs(x.into(), y.into())
+}
+
+fn cmp_number_refs(x: ValueRef<'_>, y: ValueRef<'_>) -> std::cmp::Ordering {
     /// A number as a whole number or a decimal.
     enum N {
         I(i64),
         F(f64),
     }
-    let n = |v: &Value| match v {
-        Value::Bool(b) => N::I(i64::from(*b)),
-        Value::Int(i) => N::I(*i),
-        Value::Float(f) if f.is_nan() => N::F(f64::NAN),
-        Value::Float(f) => N::F(f + 0.0),
-        Value::Null | Value::Text(_) | Value::Date(_) | Value::DateTime(_) => N::F(f64::NAN),
+    let n = |v: ValueRef<'_>| match v {
+        ValueRef::Bool(b) => N::I(i64::from(b)),
+        ValueRef::Int(i) => N::I(i),
+        ValueRef::Float(f) if f.is_nan() => N::F(f64::NAN),
+        ValueRef::Float(f) => N::F(f + 0.0),
+        ValueRef::Null | ValueRef::Text(_) | ValueRef::Date(_) | ValueRef::DateTime(_) => N::F(f64::NAN),
     };
     match (n(x), n(y)) {
         (N::I(a), N::I(b)) => a.cmp(&b),

@@ -18,7 +18,7 @@ use super::{
 use crate::raster::Crs;
 use crate::source::chunk_memory::geometry_bytes;
 use crate::source::parquet::on_threads;
-use crate::{DataError, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Result, RowRef, Value};
+use crate::{DataError, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Result, RowRef};
 
 /// Records encoded before they are written, on every thread together (a larger row alone): far
 /// within [`crate::memory::thread_scratch`], whatever the threads.
@@ -45,7 +45,11 @@ struct Measured {
 impl Measured {
     fn new(fields: &[Field]) -> Self {
         let of = |wanted: &[FieldType]| fields.iter().enumerate().filter(|(_, f)| wanted.contains(&f.ty)).map(|(k, _)| k).collect();
-        Self { text: of(&[FieldType::Text, FieldType::DateTime]), doubles: of(&[FieldType::Double]), null: Value::Null.shown_text().len() }
+        Self {
+            text: of(&[FieldType::Text, FieldType::DateTime]),
+            doubles: of(&[FieldType::Double]),
+            null: crate::ValueRef::Null.shown_text().len(),
+        }
     }
 }
 
@@ -67,7 +71,7 @@ impl Sizing {
         // Match the resident writer: text widths see every row, decimal places only written ones.
         for &k in &measured.text {
             let length = match row.value(k) {
-                Value::Null => measured.null,
+                crate::ValueRef::Null => measured.null,
                 value => value.shown_text().len(),
             };
             if let Some(width) = self.widths.get_mut(k) {
@@ -429,7 +433,7 @@ pub(crate) fn write_dataset(ds: &Dataset, path: &Path, crs: Crs, leaving_out: bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Coord;
+    use crate::{Coord, Value};
 
     /// A layer's `.shp`, `.shx` and `.dbf` as the `shapefile` and `dbase` crates write them, from
     /// the shapes and values a Shapefile keeps.
