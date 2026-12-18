@@ -89,7 +89,7 @@ def test_an_error_says_its_code_its_layer_and_what_it_left(sample):
     cities = next(l["id"] for l in sample.layers() if l["name"] == "Cities")
     with pytest.raises(rustgis.RustGISError) as failed:
         sample.run("layer.rename", layer="Cities", name="")
-    assert failed.value.code is None
+    assert failed.value.code == "error.missing-parameter"
     assert failed.value.subject == {"kind": "layer", "id": cities}
     assert failed.value.outcome == "unchanged"
 
