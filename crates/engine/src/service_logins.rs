@@ -871,9 +871,9 @@ pub(crate) fn release_held(s: &mut Session, token: &std::sync::Arc<()>) {
 /// Logins opened for a command that ended without landing (cancelled, refused, failed) end again,
 /// unless another command still running holds them: what it opened leaves nothing behind.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn reclaim_held(s: &mut Session) {
+pub(crate) fn reclaim_held(s: &mut Session) -> bool {
     if s.web_logins.held.iter().all(|(t, _)| std::sync::Arc::strong_count(t) > 1) {
-        return;
+        return false;
     }
     let (ended, running): (Vec<_>, Vec<_>) =
         std::mem::take(&mut s.web_logins.held).into_iter().partition(|(t, _)| std::sync::Arc::strong_count(t) == 1);
@@ -893,6 +893,7 @@ pub(crate) fn reclaim_held(s: &mut Session) {
     if cleared {
         clear_cache();
     }
+    cleared
 }
 
 /// `id`'s login is no import's to end: opened, ended or used here by something else.

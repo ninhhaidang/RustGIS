@@ -1,10 +1,15 @@
 """Type stubs for the native RustGIS module."""
 
-from typing import List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 __version__: str
 
-class RustGISError(Exception): ...
+class RustGISError(Exception):
+    """A RustGIS command or file operation failed."""
+
+    code: Optional[str]
+    subject: Optional[Dict[str, Union[str, int]]]
+    outcome: Optional[str]
 
 class Engine:
     def __init__(self, use_saved_secrets: bool = False) -> None: ...

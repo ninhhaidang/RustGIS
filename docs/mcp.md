@@ -389,7 +389,13 @@ give them in full: other file parameters (a mosaic's `inputs`, a tool's `output`
 resolve, and used as given: `sourcecoop.list`'s `path` (a prefix in the bucket),
 `gp.setGeolibre`'s `path` (a program) and a plugin command's parameters.
 An “ignores” notice says which keys the command reads, if any. After a successful call,
-check the result and apply any remaining changes, passing the keys it reads. After a failure,
+check the result and apply any remaining changes, passing the keys it reads. A failed call also
+returns `structuredContent` with its `message` and, when they are known, its `code` (an
+[error code](user-guide/error-codes.md)), its `subject` (`{"kind": "layer", "id": 3}`, the one layer
+of the active map the call names) and its `outcome`: `unchanged` (the project is as it was, and the
+command reaches nothing else) or `projectUnchanged` (the project is as it was; a file, service or
+setting the command reaches may not be). For a `run` that fails as its
+script runs it is the JSON of the answer, whose message is `error`, with the same parts in it. Without an `outcome`,
 check the project state before retrying. Successful JSON tool results use the default
 [tool-output budget](user-guide/assistant.md#tool-output-limits): an estimated 10,000 tokens
 per result. Read large documentation results in sections or continue with `next_offset`.

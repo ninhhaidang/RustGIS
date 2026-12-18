@@ -9,6 +9,7 @@ pub mod capped;
 pub mod citygml;
 pub mod cityjson;
 mod citymodel;
+pub mod cmd_error;
 pub mod color;
 mod columns;
 pub mod crs_block;

@@ -210,8 +210,8 @@ mod tests {
         let scope = Scope::agent(AgentAccess::Full, false, "mcp", None, std::sync::Arc::new(Live));
         let call = Call::command(id, p.clone());
         match s.review(&scope, &call) {
-            Outcome::NeedsApproval(permit) => s.run_permitted(scope, permit.allow(), &call),
-            Outcome::Allowed => s.run_scoped(scope, &call),
+            Outcome::NeedsApproval(permit) => s.run_permitted(scope, permit.allow(), &call).map_err(String::from),
+            Outcome::Allowed => s.run_scoped(scope, &call).map_err(String::from),
             Outcome::Refused(e) => panic!("{id} refused: {e}"),
         }
     }

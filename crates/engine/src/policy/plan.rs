@@ -369,7 +369,7 @@ impl PartialEq for OpenGuard {
 }
 /// An in-memory layer incarnation qualified by its owning map; numeric ids repeat across maps.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct LayerKey {
+pub(crate) struct LayerKey {
     pub map: u64,
     pub id: u32,
     pub instance: u64,
@@ -409,6 +409,18 @@ impl Node {
             Op::Plugin(c, _) => &c.id,
             Op::Tool(pin) => pin.spec().id,
             Op::Adapter(what) => what,
+        }
+    }
+    /// The one layer it is run on, when it names one and nothing else.
+    pub(super) fn only_layer(&self) -> Option<LayerKey> {
+        // Bound from a `layer` the command ignores.
+        if matches!(&self.op, Op::Command(spec) if spec.inputs.is_none() && !crate::failure::reads_layer(spec)) {
+            return None;
+        }
+        match self.targets.as_slice() {
+            [Target::Layer { key, .. }] => Some(*key),
+            [Target::LayerInMap { map, id, instance, .. }] => Some(LayerKey { map: *map, id: *id, instance: *instance }),
+            _ => None,
         }
     }
     /// Rejects a withdrawn load or reloaded schema before a new stage begins.
@@ -676,7 +688,9 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|(line, id, p)| {
                 let mut node = self.command(&id, &p, depth + 1).map_err(|error| match error {
-                    PlanError::Refused(why) => PlanError::Refused(format!("line {line} ({id}): {why}")),
+                    PlanError::Refused(why) => {
+                        PlanError::Refused(rustgis_data::error::ErrorCode::with_context(&why, format!("line {line} ({id})")))
+                    }
                     PlanError::TooLarge => error,
                 })?;
                 node.line = Some(line);

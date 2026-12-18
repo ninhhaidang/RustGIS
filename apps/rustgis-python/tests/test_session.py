@@ -79,6 +79,25 @@ def test_errors_raise_rustgis_error(sample):
         sample.layer("No such layer").to_geojson()
 
 
+def test_an_error_says_its_code_its_layer_and_what_it_left(sample):
+    with pytest.raises(rustgis.RustGISError) as failed:
+        sample.run("layer.rename", layer="No such layer", name="x")
+    assert failed.value.code == "error.layer-not-found"
+    assert failed.value.subject is None
+    assert failed.value.outcome == "unchanged"
+
+    cities = next(l["id"] for l in sample.layers() if l["name"] == "Cities")
+    with pytest.raises(rustgis.RustGISError) as failed:
+        sample.run("layer.rename", layer="Cities", name="")
+    assert failed.value.code is None
+    assert failed.value.subject == {"kind": "layer", "id": cities}
+    assert failed.value.outcome == "unchanged"
+
+    # One raised without a command has the attributes too.
+    plain = rustgis.RustGISError("x")
+    assert (plain.code, plain.subject, plain.outcome) == (None, None, None)
+
+
 def test_parameters_must_be_json(sample):
     with pytest.raises(ValueError, match="finite"):
         sample.run("map.setScale", scale=float("nan"))

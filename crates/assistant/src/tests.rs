@@ -27,7 +27,7 @@ fn run_tool_call_with_budget(s: &mut Session, call: &ToolCall, tokens: usize) ->
         },
         None => None,
     };
-    tools::run_with_budget(s, call, tokens, scope, permit)
+    tools::run_with_budget(s, call, tokens, scope, permit).map_err(String::from)
 }
 
 fn sample() -> Session {
@@ -1580,6 +1580,74 @@ fn rpc(server: &mcp::Server, s: &mut Session, method: &str, params: Value) -> Va
 fn call_tool(server: &mcp::Server, s: &mut Session, name: &str, args: Value) -> (bool, String) {
     let r = rpc(server, s, "tools/call", json!({"name": name, "arguments": args}));
     (r["isError"] == true, r["content"][0]["text"].as_str().unwrap_or("").to_string())
+}
+
+#[test]
+fn mcp_failures_say_their_code_layer_and_outcome() {
+    let (server, mut s) = (mcp::Server::default(), sample());
+    let id = s.map().layer_by_name("Cities").unwrap().id;
+    let mut call = |name: &str, args: Value| rpc(&server, &mut s, "tools/call", json!({"name": name, "arguments": args}));
+    let r = call("run_command", json!({"command": "layer.rename", "params": {"layer": "Cities", "name": ""}}));
+    assert_eq!(r["isError"], true);
+    assert_eq!(
+        r["structuredContent"],
+        json!({"message": r["content"][0]["text"], "subject": {"kind": "layer", "id": id}, "outcome": "unchanged"})
+    );
+    let r = call("run_command", json!({"command": "layer.rename", "params": {"layer": "Nowhere", "name": "x"}}));
+    assert_eq!(r["structuredContent"]["code"], "error.layer-not-found");
+    // A script's failure is JSON already: the same parts are in it.
+    let r = call("run", json!({"script": "layer.rename {\"layer\":\"Nowhere\",\"name\":\"x\"}"}));
+    let text: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, r["structuredContent"]);
+    assert_eq!((&text["success"], &text["code"], &text["outcome"]), (&json!(false), &json!("error.layer-not-found"), &json!("unchanged")));
+    // Refused as the script is planned, its code still found; and kept when the error is cut.
+    let r = call("run", json!({"script": "not.a.command {}"}));
+    assert_eq!(r["structuredContent"]["code"], "error.unknown-command");
+    let r = call("view_map", json!({"layout": "Nowhere"}));
+    assert_eq!(r["structuredContent"]["message"], r["content"][0]["text"]);
+    // A call that works has none.
+    assert!(call("list_layers", json!({})).get("structuredContent").is_none());
+}
+
+/// A failed script's details give way to the answer: a budget too small for both keeps the answer
+/// as it would be without them, never less.
+#[test]
+fn a_failed_scripts_details_never_cut_its_answer() {
+    use rustgis_engine::policy::{AgentAccess, Scope};
+    let mut s = sample();
+    let plain =
+        ToolCall { id: "r".into(), name: "run".into(), args: json!({"script": "layer.rename {\"layer\":\"Nowhere\",\"name\":\"x\"}"}) };
+    // A script with a retained loss too: `lossesTrimmed` alone is not an answer marker, so tight
+    // budgets keep `success`/`truncated`/`lossesTrimmed` at the full budget instead of dropping them.
+    const WMS: &str = r#"<WMS_Capabilities version="1.3.0" xmlns="http://www.opengis.net/wms" xmlns:xlink="http://www.w3.org/1999/xlink">
+<Service><Title>Test WMS</Title></Service>
+<Capability><Request><GetMap><Format>image/png</Format><DCPType><HTTP><Get><OnlineResource xlink:href="https://maps.example.com/wms?"/></Get></HTTP></DCPType></GetMap></Request>
+<Layer><CRS>EPSG:3857</CRS><Layer><Name>roads</Name><Title>Roads</Title>
+<Style><Name>default</Name><LegendURL><Format>image/png</Format><OnlineResource xlink:href="LEGEND"/></LegendURL></Style></Layer></Layer></Capability></WMS_Capabilities>"#;
+    let long = format!("https://maps.example.com/legends/{}.png", "a".repeat(5000));
+    let lossy = json!({"url": "https://maps.example.com/wms", "layer": "roads", "text": WMS.replace("LEGEND", &long)});
+    let with_loss = ToolCall {
+        id: "r-loss".into(),
+        name: "run".into(),
+        args: json!({"script": format!("service.add {lossy}\nproject.rename {{\"name\":\"\"}}")}),
+    };
+    let scope = Scope::agent(AgentAccess::Full, true, "budget-test", None, std::sync::Arc::new(tools::Live::default()));
+    for (call, expect_loss) in [(plain, false), (with_loss, true)] {
+        // The smallest budgets hold nothing of any answer; once one holds some, every larger one does.
+        let mut held = false;
+        let mut saw_loss_trimmed = false;
+        for tokens in 1..=120 {
+            let text = tools::run_with_budget(&mut s, &call, tokens, scope.clone(), None).unwrap_err();
+            assert!(text.len() <= tools::output_bytes(tokens), "{tokens}: {text}");
+            let parsed: Value = serde_json::from_str(&text).unwrap();
+            let empty = ["success", "error", "truncated"].iter().all(|key| parsed.get(key).is_none());
+            assert!(!(held && empty), "{tokens}: the details took the room of the answer: {text}");
+            held |= !empty;
+            saw_loss_trimmed |= parsed.get("lossesTrimmed") == Some(&json!(true));
+        }
+        assert!(held);
+        assert_eq!(saw_loss_trimmed, expect_loss);
+    }
 }
 
 #[test]

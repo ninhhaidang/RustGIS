@@ -5,7 +5,7 @@ use super::{
     plan::{CallKind, LayerKey, Op, Plan, Target},
     scope::{Continuation, Kind, Narrow},
 };
-use crate::{CmdResult, CommandSpec, Session};
+use crate::{CmdResult, CommandSpec, RunResult, Session};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -613,37 +613,37 @@ impl Session {
         }
     }
     /// Consumes one displayed approval after checking its queued request identity.
-    pub fn run_permitted(&mut self, scope: Scope, permit: Permit, call: &Call) -> CmdResult {
+    pub fn run_permitted(&mut self, scope: Scope, permit: Permit, call: &Call) -> RunResult {
         if permit.request != call.request {
             return Err("this approval belongs to another request".into());
         }
         self.run_plan(scope, permit.plan, call)
     }
     /// Reuses consent only when the entire current operation equals the remembered plan.
-    pub fn run_remembered(&mut self, scope: Scope, remembered: &Remembered, call: &Call) -> CmdResult {
+    pub fn run_remembered(&mut self, scope: Scope, remembered: &Remembered, call: &Call) -> RunResult {
         if remembered.plan.decision(self, &scope)? != Decision::Remember {
             return Err("this operation needs a new approval".into());
         }
         self.run_plan(scope, remembered.plan.clone(), call)
     }
     /// Replans before any effect and consumes ordered frozen nodes during execution.
-    fn run_plan(&mut self, scope: Scope, plan: Arc<Plan>, call: &Call) -> CmdResult {
+    fn run_plan(&mut self, scope: Scope, plan: Arc<Plan>, call: &Call) -> RunResult {
         self.run_plan_with(scope, plan, call, |s| s.run_call(call))
     }
     /// Shared exact-plan entry for command execution and one-use adapter capture.
-    fn run_plan_with<T>(
+    fn run_plan_with<T, E: From<String>>(
         &mut self,
         scope: Scope,
         plan: Arc<Plan>,
         call: &Call,
-        f: impl FnOnce(&mut Session) -> Result<T, String>,
-    ) -> Result<T, String> {
+        f: impl FnOnce(&mut Session) -> Result<T, E>,
+    ) -> Result<T, E> {
         if !self.policy.scopes.is_empty() || self.policy.cursor.is_some() {
-            return Err("an approval cannot widen a nested scope".into());
+            return Err("an approval cannot widen a nested scope".to_string().into());
         }
-        let current = self.plan(&scope, call)?;
+        let current = self.plan(&scope, call).map_err(String::from)?;
         if *plan != current {
-            return Err("changed since you approved it; ask again".into());
+            return Err("changed since you approved it; ask again".to_string().into());
         }
         // Recheck live denial at use, without turning the approval into another policy setting.
         plan.decision(self, &scope)?;
@@ -696,13 +696,21 @@ impl Session {
         self.resume(&completion.0, f)
     }
     /// Executes a call already admitted by its ingress scope; Ask at dispatch still refuses.
-    pub fn run_scoped(&mut self, scope: Scope, call: &Call) -> CmdResult {
+    pub fn run_scoped(&mut self, scope: Scope, call: &Call) -> RunResult {
         self.with_scope(scope, |s| s.run_call(call))?
     }
     /// Dispatches command, script or adapter vehicles without promoting their ingress.
-    fn run_call(&mut self, call: &Call) -> CmdResult {
+    fn run_call(&mut self, call: &Call) -> RunResult {
         match &call.kind {
-            CallKind::Command { id, params } => self.run(id, params),
+            CallKind::Command { id, params } => self.run_detailed(id, params),
+            // Neither is a registered command: what it reaches is its lines' to declare.
+            _ => self.run_attempt("", &Value::Null, |s| s.run_vehicle(call)),
+        }
+    }
+    /// Runs a script or adapter, the vehicles that aren't commands themselves.
+    fn run_vehicle(&mut self, call: &Call) -> CmdResult {
+        match &call.kind {
+            CallKind::Command { .. } => Err("a command runs by its id".into()),
             CallKind::Script(script) => {
                 // The MCP vehicle is not the reserved script.run command; its lines use the seam.
                 let node = self.call_node(&self.scope(), call)?;
@@ -921,6 +929,19 @@ impl Session {
     }
     /// Keeps the admitted node, synchronous request predicate and open guard through nested execution; restores them on panic.
     fn with_node<T>(&mut self, node: Arc<Node>, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
+        // The command run, or the tool `gp.run` runs, names it; not a step of a script or a task
+        // (a command run by another is deeper than the first).
+        let names = self.depth <= 1
+            && match self.policy.nodes.as_slice() {
+                [] => true,
+                [run] => run.id() == "gp.run" && matches!(node.op, Op::Tool(_)),
+                _ => false,
+            };
+        if names {
+            self.attempt.layer = node.only_layer();
+        }
+        self.attempt.began = true;
+        self.attempt.reach = self.attempt.reach.union(node.effects);
         let before_layers = self.project.maps.iter().flat_map(|m| m.layers.iter().map(move |l| LayerKey::of(m, l))).collect::<Vec<_>>();
         let before_tables = self.project.tables.iter().map(|t| t.id).collect::<Vec<_>>();
         let continuation = (!matches!(self.scope().kind, Kind::User)).then(|| self.continuation_for(node.clone())).transpose()?;

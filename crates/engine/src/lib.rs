@@ -15,6 +15,7 @@ mod construction;
 pub mod cooperative;
 pub mod durable;
 pub mod extensions;
+mod failure;
 pub mod geometry_calc;
 pub mod grids;
 pub mod image_grid;
@@ -93,7 +94,10 @@ pub const READ_BUDGET_KEY: &str = "whole_read_budget";
 /// The prefix for this version's whole-read cap preference.
 pub const READ_BUDGET_VERSION: &str = "v1:";
 
+/// What a command's handler returns.
 pub type CmdResult = Result<Value, String>;
+/// [`CmdResult`] with an error that says what is known of the failure ([`Session::run_detailed`]).
+pub type RunResult = Result<Value, rustgis_data::cmd_error::CmdError>;
 
 /// A download that landed read already: its layer, and what reading it skipped or noticed.
 pub(crate) type LandedRead = Box<(rustgis_data::Dataset, rustgis_data::ReadReport)>;
@@ -1377,6 +1381,8 @@ pub struct Session {
     /// Each command has its own: [`Session::guarded`] clears it on entry and puts the enclosing
     /// command's back on exit.
     request_only: bool,
+    /// What the outermost command has done so far ([`failure`]).
+    attempt: failure::Attempt,
     /// What the commands run as steps of the transaction running now did ([`Session::shared_step`]):
     /// the one account scripts, tasks and plugins decide their undo step from.
     pub(crate) shared_steps: StepTally,
@@ -1941,6 +1947,7 @@ impl Session {
             #[cfg(test)]
             download_cap: None,
             request_only: false,
+            attempt: Default::default(),
             shared_steps: StepTally::default(),
             leave_downloads: false,
             cubes_with_callbacks: cfg!(target_arch = "wasm32"),
@@ -2409,6 +2416,7 @@ impl Session {
             // Native sessions without a drawing loop recover their own failed overviews.
             // Named callers and sealed completions do not initiate unrelated maintenance.
             if native_maintenance && s.read_in_place_again() {
+                s.attempt.disturbed = true;
                 let settled = s.wait_in_place_reads();
                 return result.and_then(|value| settled.map(|()| value));
             }
@@ -3077,14 +3085,20 @@ impl Session {
         if self.depth > 0 {
             return;
         }
+        // A login a finished import held, ended here: the command that runs now didn't, but a
+        // failure of it can't say nothing outside the project changed.
         #[cfg(not(target_arch = "wasm32"))]
-        service_logins::reclaim_held(self);
+        if service_logins::reclaim_held(self) {
+            self.attempt.reach = self.attempt.reach.with(policy::Effect::Network);
+        }
         if self.rooms.is_empty() {
             return;
         }
         let (ended, running): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.rooms).into_iter().partition(|(slot, ..)| std::sync::Arc::strong_count(slot) == 1);
         self.rooms = running;
+        // History handed back is no part of what the command did, so its failure claims nothing.
+        self.attempt.disturbed |= !ended.is_empty();
         let mut restored = false;
         for (slot, stamp, count, name) in ended.into_iter().rev() {
             let aside = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -3374,6 +3388,9 @@ impl Session {
             _ => {}
         }
         self.request_only = outer_request_only;
+        if self.depth == 0 {
+            self.attempt.rolled_back = res.is_err() && mutates;
+        }
         if res.is_err() {
             self.restore_url_request_checkpoint(requests);
             // The summaries it started stop: those before it are kept, and nothing waits for the others.
@@ -4213,6 +4230,9 @@ impl Session {
                     coming.push(name);
                 }
             }
+            if !coming.is_empty() {
+                self.attempt.reach = self.attempt.reach.with(policy::Effect::Network);
+            }
             let tail = if !self.offers_grid_downloads {
                 String::new()
             } else if crate::grids::enabled() && !coming.is_empty() {
@@ -5043,6 +5063,8 @@ impl Session {
 
     /// Restores the newest Undo snapshot, keeping the outgoing project's allocations for Redo.
     pub(crate) fn undo(&mut self) -> bool {
+        // A step moved inside a command that fails is somewhere else in the history after it.
+        self.attempt.disturbed = true;
         self.merged = None;
         let Some((p, saved, label, actor, state, mut files, trust, constructions, _)) = self.undo.pop() else { return false };
         let (open, was) = (self.open_layout_name(), self.active_layout);
@@ -5090,6 +5112,8 @@ impl Session {
 
     /// Restores the nearest Redo snapshot, keeping the outgoing project's allocations for Undo.
     pub(crate) fn redo(&mut self) -> bool {
+        // A step moved inside a command that fails is somewhere else in the history after it.
+        self.attempt.disturbed = true;
         self.merged = None;
         let Some((p, saved, label, actor, state, mut files, trust, constructions, _)) = self.redo.pop() else { return false };
         let (open, was) = (self.open_layout_name(), self.active_layout);

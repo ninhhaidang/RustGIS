@@ -125,7 +125,7 @@ fn approve_then_swap(s: &mut Session, scope: Scope, swap: &Swap, call: &Call) ->
     let before = s.map().layers.len();
     let Outcome::NeedsApproval(approved) = s.review(&scope, call) else { panic!("{} doesn't ask", swap.file.display()) };
     swap.swap();
-    (s.run_permitted(scope, approved.allow(), call), s.map().layers.len() - before)
+    (s.run_permitted(scope, approved.allow(), call).map_err(String::from), s.map().layers.len() - before)
 }
 
 /// A session saved in a project folder, and a swap whose folder is `folder` (`/`-separated) under
@@ -385,7 +385,7 @@ fn open_guard_refuses_a_file_swapped_before_a_remembered_approval_covers_the_cal
     let Outcome::NeedsApproval(mut again) = s.review(&assistant(AssistantAccess::Ask), &call) else { panic!("a file asks at Ask access") };
     assert!(again.adopt_remembered(&remembered), "the remembered approval covers the same call");
     let before = s.map().layers.len();
-    let ran = s.run_permitted(assistant(AssistantAccess::Ask), again.allow(), &call);
+    let ran = s.run_permitted(assistant(AssistantAccess::Ask), again.allow(), &call).map_err(String::from);
     refused(&swap, (ran, s.map().layers.len() - before), YOURSELF);
 }
 
@@ -402,7 +402,7 @@ fn open_guard_refuses_a_file_swapped_before_a_remembered_approval_runs() {
     let remembered = first.remember().expect("a file's approval can be remembered at Ask access");
     swap.swap();
     let before = s.map().layers.len();
-    let ran = s.run_remembered(assistant(AssistantAccess::Ask), &remembered, &call);
+    let ran = s.run_remembered(assistant(AssistantAccess::Ask), &remembered, &call).map_err(String::from);
     refused(&swap, (ran, s.map().layers.len() - before), YOURSELF);
 }
 
@@ -663,7 +663,7 @@ fn in_place_refused(test: &str, folder: Option<&str>, scope: Scope, yourself: &s
         Some(folder) => in_project(test, folder),
         None => (world(), Swap::fresh(test, "roads.geojson", GEOJSON.as_bytes())),
     };
-    let added = s.run_scoped(scope, &in_place(&swap));
+    let added = s.run_scoped(scope, &in_place(&swap)).map_err(String::from);
     refused_later(&swap, read_again_swapped(&mut s, added, &swap), yourself);
 }
 
@@ -749,7 +749,7 @@ fn open_guard_refuses_a_file_read_in_place_and_swapped_after_the_users_approval(
     let (mut s, swap) = in_project("later-approved", "outside");
     let scope = assistant(AssistantAccess::ProjectFolder);
     let Outcome::NeedsApproval(approved) = s.review(&scope, &in_place(&swap)) else { panic!("a file outside the folder asks") };
-    let added = s.run_permitted(scope, approved.allow(), &in_place(&swap));
+    let added = s.run_permitted(scope, approved.allow(), &in_place(&swap)).map_err(String::from);
     refused_later(&swap, read_again_swapped(&mut s, added, &swap), YOURSELF);
 }
 
@@ -1006,7 +1006,11 @@ fn refused_now(swap: &Swap, said: &str) -> bool {
 /// them, as RustGIS can't list the files they read: `by_user` runs those as the user, or an agent
 /// the user approved, does, under the guard the layer kept all the same.
 fn later_error(s: &mut Session, command: &str, p: Value, by_user: bool) -> String {
-    let ran = if by_user { s.run(command, &p) } else { s.run_scoped(assistant(AssistantAccess::Full), &Call::command(command, p)) };
+    let ran = if by_user {
+        s.run(command, &p)
+    } else {
+        s.run_scoped(assistant(AssistantAccess::Full), &Call::command(command, p)).map_err(String::from)
+    };
     match ran {
         Ok(v) => format!("ran: {v}"),
         Err(e) => e,

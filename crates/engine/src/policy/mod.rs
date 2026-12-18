@@ -24,7 +24,7 @@ pub(crate) use effects::PLACE_KEYS;
 pub use effects::{Effect, Effects};
 pub use handler::Handler;
 pub use plan::{Call, Review, ReviewDetail};
-pub(crate) use plan::{Node, PluginPin, ToolPin};
+pub(crate) use plan::{LayerKey, Node, PluginPin, ToolPin};
 pub(crate) use provenance::Trust;
 pub use scope::{AgentAccess, AssistantAccess, Deferred, Outcome, Pending, Permit, Principal, Remembered, Revocation, Scope};
 pub(crate) use scope::{Continuation, Narrow};

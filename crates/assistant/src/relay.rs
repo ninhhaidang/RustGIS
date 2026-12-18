@@ -782,7 +782,7 @@ impl Relay {
             })?
         }))
         .unwrap_or_else(|_| Err("the snapshot failed unexpectedly".into()));
-        let result = answer.unwrap_or_else(|e| serde_json::json!({"content": [{"type": "text", "text": e}], "isError": true}));
+        let result = answer.unwrap_or_else(|e: String| crate::mcp::failed(&e.into(), false));
         let reply = serde_json::json!({"jsonrpc": "2.0", "id": shot.id, "result": result}).to_string();
         if let Some(a) = action(&req.line, Some(&reply)) {
             *lock(&self.owner.last) = Some(a);
@@ -1060,9 +1060,7 @@ impl Relay {
                 let completion = match completion {
                     Ok(c) => c,
                     Err(e) => {
-                        let answer =
-                            serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":e}],"isError":true}})
-                                .to_string();
+                        let answer = serde_json::json!({"jsonrpc":"2.0","id":id,"result":crate::mcp::failed(&e.into(), false)}).to_string();
                         let _ = req.reply.send(Some(answer));
                         ran += 1;
                         continue;

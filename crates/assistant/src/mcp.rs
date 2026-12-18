@@ -12,6 +12,7 @@
 //! network use left is drawing web tile layers that the project the user opened already has.
 
 use rustgis_engine::Session;
+use rustgis_engine::data::cmd_error::CmdError;
 use rustgis_engine::policy::{AgentAccess, AssistantAccess, Effects, Permit, Scope};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -245,11 +246,24 @@ impl ArchiveBatch {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn archive_reply(id: Value, result: Result<String, String>) -> Value {
-    let (text, failed) = match result {
-        Ok(text) => (text, false),
-        Err(error) => (error, true),
+    let result = match result {
+        Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        Err(error) => failed(&error.into(), false),
     };
-    json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":text}],"isError":failed}})
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+/// A failed call's result: the error as text, and its parts for a program. A script's error is JSON
+/// already: they go beside what it holds.
+pub(crate) fn failed(error: &CmdError, script_answer: bool) -> Value {
+    let parts = match serde_json::from_str(error) {
+        Ok(Value::Object(mut answer)) if script_answer => {
+            answer.extend(error.details());
+            answer.into()
+        }
+        _ => error.to_json(),
+    };
+    json!({"content": [{"type": "text", "text": error.message()}], "isError": true, "structuredContent": parts})
 }
 
 impl Server {
@@ -400,7 +414,6 @@ impl Server {
 
     /// Runs a tool; failures are results the model reads (`isError`), not protocol errors.
     fn call_tool(&self, s: &mut Session, name: &str, args: Value, scope: Scope, permit: Option<Permit>, request: &str) -> Value {
-        let text = |t: String, is_error: bool| json!({"content": [{"type": "text", "text": t}], "isError": is_error});
         let call = ToolCall { id: request.into(), name: name.into(), args: args.clone() };
         let result = match name {
             "view_map" => {
@@ -412,7 +425,7 @@ impl Server {
                         ],
                         "isError": false,
                     }),
-                    Err(e) => text(e, true),
+                    Err(e) => failed(&e.into(), false),
                 };
             }
             "snapshot" => {
@@ -421,13 +434,13 @@ impl Server {
                     let owned = s.defer(scope.clone(), &engine, permit)?;
                     s.finish_deferred(owned, |s| self.snapshot(s, &args, &scope))?
                 })();
-                return admitted.unwrap_or_else(|e| text(e, true));
+                return admitted.unwrap_or_else(|e: String| failed(&e.into(), false));
             }
             _ => tools::run(s, &call, scope, permit),
         };
         match result {
-            Ok(t) => text(t, false),
-            Err(e) => text(e, true),
+            Ok(t) => json!({"content": [{"type": "text", "text": t}], "isError": false}),
+            Err(e) => failed(&e, name == "run"),
         }
     }
 

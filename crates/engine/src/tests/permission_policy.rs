@@ -3174,14 +3174,14 @@ fn permission_policy_full_access_save_over_another_file_asks() {
     let absent = Call::command("project.saveAs", json!({"path": dir.join("nobody")}));
     let below = |s: &mut Session, call: &Call| s.run_scoped(standalone_ask.clone(), call).unwrap_err();
     let (there, not_there) = (below(&mut s, &bare), below(&mut s, &absent));
-    assert_eq!(there.replace("someone-else", "nobody"), not_there);
+    assert_eq!(there.replace("someone-else", "nobody"), not_there.message());
     assert!(there.contains(below_full) && !there.contains("exists"), "{there}");
     // A caller that may not save at all is refused as such, with no setting that runs it, and
     // learns nothing about the file either.
     let refuse = Scope::agent(AgentAccess::Refuse, false, "stdio-refuse", None, Arc::new(Live(AtomicBool::new(true))));
     for scope in [Scope::peer(), refuse] {
         let (there, not_there) = (s.run_scoped(scope.clone(), &bare).unwrap_err(), s.run_scoped(scope, &absent).unwrap_err());
-        assert_eq!(there.replace("someone-else", "nobody"), not_there);
+        assert_eq!(there.replace("someone-else", "nobody"), not_there.message());
         assert!(!there.contains("exists") && !there.contains("asks you first") && !there.contains("Full access runs it"), "{there}");
     }
     // A save with nowhere to go gives the save's own reason, naming the command that has one, and
@@ -3315,7 +3315,7 @@ fn permission_policy_full_access_refusal_names_a_protected_file() {
         s.run_scoped(outside_agent(AssistantAccess::Full), &call).unwrap_err()
     };
     let (found, missing) = (add(&mut s, "there.geojson"), add(&mut s, "absent.geojson"));
-    assert_eq!(found.replace("there", "absent"), missing);
+    assert_eq!(found.replace("there", "absent"), missing.message());
     assert!(found.contains("there.geojson is in, or links into, RustGIS's own settings"), "{found}");
     assert_eq!(std::fs::read_to_string(&there).unwrap(), "{}");
 }
@@ -3738,7 +3738,7 @@ fn permission_policy_relative_paths_are_checked_beside_the_project() {
         standalone(AssistantAccess::Ask),
     ] {
         assert!(matches!(unsaved.review(&scope, &call), Outcome::Refused(ref e) if e == refusal));
-        assert_eq!(unsaved.run_scoped(scope, &call).unwrap_err(), refusal);
+        assert_eq!(unsaved.run_scoped(scope, &call).unwrap_err().message(), refusal);
     }
     // An import's `dir`, the folder its data is read from, is held to the same rule.
     let import = Call::command("project.importQgis", json!({"path": temp_path("never-read-3390.qgs"), "dir": "data"}));
@@ -3747,7 +3747,7 @@ fn permission_policy_relative_paths_are_checked_beside_the_project() {
     // Saving is how it gets a folder, so a relative save is told to give the full path.
     let save = Call::command("project.saveAs", json!({"path": "rel-3390.rgis"}));
     let error = unsaved.run_scoped(standalone(AssistantAccess::Full), &save).unwrap_err();
-    assert_eq!(error, "rel-3390.rgis is relative and the project isn't saved yet: give the full path to save it to.");
+    assert_eq!(error.message(), "rel-3390.rgis is relative and the project isn't saved yet: give the full path to save it to.");
     assert!(unsaved.path.is_none() && !std::path::Path::new("rel-3390.rgis").exists());
     // A task an agent runs is held to the agent, so its step's relative path is refused too.
     let step = json!({"title": "Step", "command": "share.exportLayer", "params": {"layer": "Cities", "path": "rel-3390.geojson"}});
