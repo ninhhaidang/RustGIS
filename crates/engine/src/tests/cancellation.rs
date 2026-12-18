@@ -489,6 +489,21 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // The whole layer, with no rows to mark: it looks at Cancel as it tallies them.
     read(&s, "info.chart", &json!({"layer": "Cities", "group": "adm0name"}));
     read(&s, "data.similar", &json!({"layer": "Cities", "row": 0, "fields": ["pop_max"], "count": 2}));
+    // Network routing builds the graph and searches off the UI thread, checking Cancel throughout.
+    let river_ends = s
+        .map()
+        .layer_by_name("Rivers")
+        .and_then(|l| l.dataset.features.geometry(0))
+        .and_then(|g| match g {
+            rustgis_data::Geometry::Line(parts) => parts.first().and_then(|pts| Some((*pts.first()?, *pts.last()?))),
+            _ => None,
+        })
+        .unwrap();
+    read(
+        &s,
+        "analysis.route",
+        &json!({"layer": "Rivers", "from": [river_ends.0.x, river_ends.0.y], "to": [river_ends.1.x, river_ends.1.y]}),
+    );
     // The topology worker evaluates the primary query before its geometric check.
     {
         let id = s.map().layer_by_name("Cities").unwrap().id;

@@ -5286,6 +5286,7 @@ name = "rustgis-analysis"
 version = "0.11.0"
 dependencies = [
  "a5",
+ "foldhash 0.2.0",
  "geo",
  "h3o",
  "log",

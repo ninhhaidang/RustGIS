@@ -153,6 +153,7 @@ enum Completion {
     Arrived(crate::Slot<Landed>),
     ShapeConversion(Option<u64>),
     WorkflowSimilar(u64),
+    WorkflowRoute(u64),
     WorkflowSight(u64),
     WorkflowGeoref(u64),
     ImageGrid(u64),
@@ -167,6 +168,7 @@ impl Completion {
             }
             Self::ShapeConversion(request) => crate::shapeconvert::landed(app, request, result),
             Self::WorkflowSimilar(request) => crate::analysispane::similar_ran(app, request, result),
+            Self::WorkflowRoute(request) => crate::analysispane::route_ran(app, request, result),
             Self::WorkflowSight(request) => crate::analysispane::sight_ran(app, request, result),
             Self::WorkflowGeoref(request) => crate::analysispane::georef_ran(app, request, result),
             Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
@@ -224,6 +226,11 @@ pub(crate) fn run_shape_conversion(app: &mut RustGisApp, p: Value) -> Result<Val
 /// Gives the final ranking to the pane request that asked for it, rather than its queue receipt.
 pub(crate) fn run_workflow_similar(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
     run_presented(app, "data.similar", p, Some(Completion::WorkflowSimilar(request)), None, None)
+}
+
+/// Gives a computed route to the Network section request that asked for it.
+pub(crate) fn run_workflow_route(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
+    run_presented(app, "analysis.route", p, Some(Completion::WorkflowRoute(request)), None, None)
 }
 
 /// Gives a line of sight to the pane request that asked for it.
@@ -318,6 +325,7 @@ fn run_presented(
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
                 | "analysis.lineOfSight"
+                | "analysis.route"
                 | "style.importQgis"
                 | "raster.georeference"
         )
@@ -459,7 +467,7 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
     };
     let params = params.clone();
     let archive = matches!(command, "map.reloadTiles" | "map.repairTiles").then(|| reads::archive_target(&app.session, &params)).flatten();
-    let layer = matches!(command, "table.statistics" | "info.chart" | "data.similar" | "layer.sizeBy")
+    let layer = matches!(command, "table.statistics" | "info.chart" | "data.similar" | "layer.sizeBy" | "analysis.route")
         .then(|| app.session.layer_id(&params).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))
         .flatten();
     let what =
@@ -561,6 +569,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "table.statistics") => tl_raw!("Column Statistics"),
         (true, "info.chart") => tl_raw!("Chart a Layer"),
         (true, "data.similar") => tl_raw!("Find Similar"),
+        (true, "analysis.route") => tl_raw!("Network Analysis"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
         (true, "layer.zoomTo") => tl_raw!("Zoom To Layer"),
         (true, "map.zoomFull") => tl_raw!("Full Extent"),
@@ -974,8 +983,14 @@ pub fn land(app: &mut RustGisApp) -> bool {
                         }
                     }
                     // The engine consumes the original owner before the callback sees its result.
+                    let rev = app.session.revision;
                     let _ = complete_here(app, job.asked, p, done);
-                    app.map.invalidate();
+                    // A command that changed the project moved `session.revision`, which the map
+                    // view redraws off the UI thread with the last frame standing in (#4863);
+                    // `invalidate()` would drop that frame and draw the whole map here.
+                    if app.session.revision == rev {
+                        app.map.invalidate();
+                    }
                 }
             }
         }
@@ -986,8 +1001,12 @@ pub fn land(app: &mut RustGisApp) -> bool {
         match placed(app, &asked) {
             // A failure is said by the command.
             Ok(p) => {
+                let rev = app.session.revision;
                 let _ = start(app, asked, p);
-                app.map.invalidate();
+                // A read now under way has changed nothing yet; it redraws when it lands.
+                if app.session.revision == rev && app.reads.job.is_none() {
+                    app.map.invalidate();
+                }
             }
             Err(why) => leave(app, &mut left, &asked, why),
         }
@@ -3631,6 +3650,89 @@ mod tests {
             assert!(app.run("data.similar", p).unwrap_err().contains("background worker could not start"));
             assert_eq!(app.session.map().layer(id).unwrap().selection, before);
         }
+    }
+
+    /// UI and direct relay routing requests run off the window thread, handle queued back-to-back
+    /// requests safely, and refuse when the background worker cannot start.
+    #[test]
+    fn routing_uses_the_read_queue_for_ui_and_relay_and_handles_concurrent_requests() {
+        use rustgis_engine::data::{Dataset, Geometry, GeometryType};
+        use rustgis_engine::geom::Coord;
+        use std::io::{BufRead, BufReader};
+        for relay_call in [false, true] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![]);
+            ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.1, 0.0)]])), vec![]);
+            let id = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+            let before = app.session.map().layers.len();
+            app.reads_off_frame = true;
+            let p1 = json!({"layer": id, "from": [0.0, 0.0], "to": [0.05, 0.0], "snapDistance": 100.0, "name": "R1"});
+            let p2 = json!({"layer": id, "from": [0.05, 0.0], "to": [0.1, 0.0], "snapDistance": 100.0, "name": "R2"});
+            let relay = if relay_call {
+                let (relay, grant, client, ahead) = paused_relay(&mut app, relay_command(1, "analysis.route", p1.clone()));
+                admitted(&mut app, ahead, relay.clone());
+                Some((relay, grant, client))
+            } else {
+                assert_eq!(app.run("analysis.route", p1.clone()).unwrap()["started"], "Network Analysis");
+                // Starting a second route while the first runs queues safely.
+                let second = app.run("analysis.route", p2).unwrap();
+                assert!(second["waiting"].is_u64() || second["started"].is_string(), "{second}");
+                None
+            };
+            assert_eq!(app.session.map().layers.len(), before, "route must not land synchronously");
+            let undo_before = app.session.undo_depth();
+            landed(&mut app, 60);
+            if let Some((relay, _grant, client)) = relay {
+                assert_eq!(app.session.map().layers.len(), before + 1);
+                assert_eq!(app.session.undo_depth(), undo_before + 1);
+                let mut text = String::new();
+                BufReader::new(client).read_line(&mut text).unwrap();
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(answer["result"]["isError"], false, "{answer}");
+                assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("lengthKm"));
+                relay.stop();
+            } else {
+                assert_eq!(app.session.map().layers.len(), before + 2, "both queued routes land cleanly");
+                assert_eq!(app.session.undo_depth(), undo_before + 2);
+                app.run("edit.undo", json!({})).unwrap();
+                assert_eq!(app.session.map().layers.len(), before + 1);
+            }
+            app.reads.fail_spawn = true;
+            let count = app.session.map().layers.len();
+            assert!(app.run("analysis.route", p1).unwrap_err().contains("background worker could not start"));
+            assert_eq!(app.session.map().layers.len(), count);
+        }
+        // Landing a mutating route read preserves the cached map key so mapview redraws off-thread
+        // on the next frame rather than forcing a synchronous redraw on the UI thread (#4801).
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![]);
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.1, 0.0)]])), vec![]);
+        let id = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+        app.reads_off_frame = true;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(640.0, 480.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        assert!(!h.state().map.drawing(), "initial map frame is settled before routing");
+        let p = json!({"layer": id, "from": [0.0, 0.0], "to": [0.1, 0.0], "snapDistance": 100.0, "name": "R_ui"});
+        assert_eq!(h.state_mut().run("analysis.route", p).unwrap()["started"], "Network Analysis");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while busy(h.state()) {
+            assert!(std::time::Instant::now() < end, "route never landed");
+            land(h.state_mut());
+            if !busy(h.state()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: wait for background route worker
+        }
+        assert!(h.state().session.map().layer_by_name("R_ui").is_some());
+        h.step();
+        assert!(h.state().map.drawing(), "landing a route triggers an off-thread map redraw");
     }
 
     /// Topology's worker is used by both UI and scoped relay paths, with no inline spawn fallback.

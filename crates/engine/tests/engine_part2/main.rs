@@ -13775,6 +13775,144 @@ fn similar_prepared_results_require_current_inputs() {
     }
 }
 
+/// `analysis.route` prepares off the window thread, lands one Undo step, refuses stale results
+/// after data/query/map/project changes, leaves nothing behind on Cancel, and replays in scripts.
+#[test]
+fn route_read_ahead_lands_once_rejects_stale_and_supports_scripts() {
+    use rustgis_analysis::control::Control;
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    use rustgis_engine::cmd::reads::{read_ahead, read_land};
+    use rustgis_geom::Coord;
+
+    let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("cost", FieldType::Double)]);
+    ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.05, 0.0), Coord::new(0.1, 0.0)]])), vec![V::Float(1.0)]);
+    ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.05, 0.05), Coord::new(0.1, 0.0)]])), vec![V::Float(2.0)]);
+
+    let mut s = new_session(Project::default());
+    let id = rustgis_engine::cmd::layer::add_dataset(&mut s, ds);
+    let p = json!({"layer": id, "from": [0.0, 0.0], "to": [0.1, 0.0], "costField": "cost", "snapDistance": 100.0});
+    let expected = {
+        let mut direct = new_session(s.project.clone());
+        direct.run("analysis.route", &p).unwrap()
+    };
+
+    let layers_before = s.map().layers.len();
+    let read = read_ahead(&mut s, "analysis.route", &p).unwrap();
+    assert!(read.reads());
+    let control = Control::stoppable();
+    let done = read.run(&control).unwrap();
+    assert_eq!(s.map().layers.len(), layers_before, "worker must not mutate session");
+    let landed = read_land(&mut s, done).unwrap();
+    assert_eq!(landed["lengthKm"], expected["lengthKm"]);
+    assert_eq!(landed["cost"], expected["cost"]);
+    assert_eq!(landed["segments"], expected["segments"]);
+    assert_eq!(s.map().layers.len(), layers_before + 1);
+    assert!(s.can_undo());
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.map().layers.len(), layers_before, "one Undo step removes the route layer");
+
+    // Stale mutations while worker ran must reject without adding any layer or Undo step.
+    let base_project = s.project.clone();
+    for change in 0..5 {
+        let mut changed = new_session(base_project.clone());
+        let before = changed.map().layers.len();
+        let done = read_ahead(&mut changed, "analysis.route", &p).unwrap().run(&Control::stoppable()).unwrap();
+        match change {
+            0 => changed.map_mut().layer_mut(id).unwrap().definition_query = Some("cost > 1.5".into()),
+            1 => drop(changed.map_mut().layer_mut(id).unwrap().dataset.features.set_value(0, 0, V::Float(5.0))),
+            2 => drop(
+                changed
+                    .map_mut()
+                    .layer_mut(id)
+                    .unwrap()
+                    .dataset
+                    .features
+                    .set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.1, 0.0)]]))),
+            ),
+            3 => {
+                changed.map_mut().layers.retain(|l| l.id != id);
+            }
+            _ => {
+                changed.project = Project::default();
+            }
+        }
+        let err = read_land(&mut changed, done).unwrap_err();
+        let expected_err = match change {
+            0..=2 => "changed",
+            3 => "no layer",
+            _ => "project",
+        };
+        assert!(err.contains(expected_err), "change {change}: expected '{expected_err}', got: {err}");
+        assert_eq!(
+            changed.map().layers.len(),
+            if change == 3 {
+                before - 1
+            } else if change == 4 {
+                0
+            } else {
+                before
+            }
+        );
+        assert!(!changed.can_undo(), "rejected stale route must leave no Undo step (change {change})");
+    }
+
+    // Invalid costField is refused at read_ahead admission rather than deferred to landing.
+    let bad = json!({"layer": id, "from": [0.0, 0.0], "to": [0.1, 0.0], "costField": "no_such_field"});
+    assert!(read_ahead(&mut s, "analysis.route", &bad).err().is_some_and(|e| e.contains("no field")));
+
+    // Changing the project CRS invalidates a route on a WGS 84 layer (whose effective output CRS
+    // changes), while leaving a route on a projected layer valid (source CRS determines output).
+    {
+        let mut crs_changed = new_session(base_project.clone());
+        let done = read_ahead(&mut crs_changed, "analysis.route", &p).unwrap().run(&Control::stoppable()).unwrap();
+        crs_changed.project.coordinate_system = Some(rustgis_data::raster::Crs::WebMercator);
+        let err = read_land(&mut crs_changed, done).unwrap_err();
+        assert!(err.contains("changed"), "project CRS change should reject stale WGS 84 route: {err}");
+        assert!(!crs_changed.can_undo());
+    }
+    {
+        let utm = rustgis_data::raster::Crs::from_epsg(32616).unwrap();
+        let mut proj_ds = Dataset::new("utm_roads", GeometryType::Polyline, vec![]);
+        proj_ds.push(Some(Geometry::Line(vec![vec![Coord::new(-90.0, 35.0), Coord::new(-89.99, 35.0)]])), vec![]);
+        proj_ds.hold_as(utm, Some(utm)).unwrap();
+        let mut proj_s = new_session(Project::default());
+        let pid = rustgis_engine::cmd::layer::add_dataset(&mut proj_s, proj_ds);
+        let pp = json!({"layer": pid, "from": [-90.0, 35.0], "to": [-89.99, 35.0], "snapDistance": 100.0});
+        let done = read_ahead(&mut proj_s, "analysis.route", &pp).unwrap().run(&Control::stoppable()).unwrap();
+        proj_s.project.coordinate_system = Some(rustgis_data::raster::Crs::WebMercator);
+        let landed = read_land(&mut proj_s, done).unwrap();
+        assert!(landed["lengthKm"].as_f64().is_some());
+    }
+
+    // Cancel leaves nothing behind and allows an immediate retry.
+    let cancelled = read_ahead(&mut s, "analysis.route", &p).unwrap();
+    assert!(cancelled.run(&Control::cancelled_once_started()).err().is_some_and(|e| e.contains("cancelled")));
+    assert_eq!(s.map().layers.len(), layers_before);
+    let retry = read_ahead(&mut s, "analysis.route", &p).unwrap().run(&Control::stoppable()).unwrap();
+    assert_eq!(read_land(&mut s, retry).unwrap()["lengthKm"], expected["lengthKm"]);
+
+    // Scripts containing analysis.route prepare on a copy and replay cleanly, including a second
+    // route that consumes the first route's output layer even when an unrelated layer shifts IDs.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut script_s = new_session(base_project);
+        let leg1 = json!({"layer": id, "from": [0.0, 0.0], "to": [0.1, 0.0], "costField": "cost", "snapDistance": 100.0, "name": "Leg1"});
+        let leg2 = json!({"layer": "Leg1", "from": [0.0, 0.0], "to": [0.05, 0.0], "snapDistance": 100.0, "name": "Leg2"});
+        let script = json!({"script": format!("analysis.route {leg1}\nanalysis.route {leg2}")});
+        let ahead = read_ahead(&mut script_s, "script.run", &script).unwrap();
+        assert!(ahead.reads(), "script with analysis.route should prepare on a copy");
+        let done = ahead.run(&Control::stoppable()).unwrap();
+        assert_eq!(script_s.map().layers.len(), layers_before);
+        // An unrelated layer added while the script ran shifts Leg1's numeric layer ID at replay.
+        let extra = Dataset::new("unrelated", GeometryType::Point, vec![]);
+        rustgis_engine::cmd::layer::add_dataset(&mut script_s, extra);
+        read_land(&mut script_s, done).unwrap();
+        assert_eq!(script_s.map().layers.len(), layers_before + 3);
+        assert!(script_s.map().layer_by_name("Leg1").is_some());
+        assert!(script_s.map().layer_by_name("Leg2").is_some());
+    }
+}
+
 /// An unusable reference is an error before selection or success notices are applied.
 #[test]
 fn similar_invalid_reference_is_refused_without_selecting() {

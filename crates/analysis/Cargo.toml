@@ -18,6 +18,7 @@ s2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+foldhash = "0.2"
 unicode-normalization = "0.1"
 
 [features]

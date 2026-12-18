@@ -67,6 +67,11 @@ pub struct Workflow {
     similar_request: Option<SimilarRequest>,
     #[cfg(not(target_arch = "wasm32"))]
     similar_next: u64,
+    /// Only this request may replace the Network section's pending result.
+    #[cfg(not(target_arch = "wasm32"))]
+    route_request: Option<RouteRequest>,
+    #[cfg(not(target_arch = "wasm32"))]
+    route_next: u64,
     /// The Line Of Sight section's latest run: only its answer may be shown there.
     #[cfg(not(target_arch = "wasm32"))]
     sight_request: u64,
@@ -202,6 +207,78 @@ pub(crate) fn similar_ran(app: &mut RustGisApp, request: u64, landed: crate::Lan
     match landed {
         crate::Landed::Ran(r) => show(app, r),
         crate::Landed::NotRun(why) => show(app, Err(why)),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct RouteRequest {
+    id: u64,
+    opened: u64,
+    map: u64,
+    layer: String,
+    instance: Option<u64>,
+    cost_field: String,
+}
+
+/// A pane/input change relinquishes ownership of a pending route display. The read still completes
+/// or rejects through its ordinary command, without overwriting another section or a newer request.
+pub(crate) fn forget_route(workflow: &mut Workflow) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        workflow.route_request = None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = workflow;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_route(app: &mut RustGisApp, params: Value) {
+    app.workflow.route_next = app.workflow.route_next.wrapping_add(1);
+    let id = app.workflow.route_next;
+    app.workflow.route_request = Some(RouteRequest {
+        id,
+        opened: app.session.opened,
+        map: app.session.map().instance_id(),
+        layer: app.workflow.layer.clone(),
+        instance: app.session.map().layer_by_name(&app.workflow.layer).map(|l| l.instance_id()),
+        cost_field: app.workflow.field.clone(),
+    });
+    (app.workflow.result, app.workflow.error) = (None, None);
+    // Success here is only an admission receipt. Completion owns success and every failure.
+    let _ = crate::readjob::run_workflow_route(app, params, id);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Delivers a landed route to the Network section when it still owns the pane.
+/// Adding the route layer already bumped `session.revision`, so the map view redraws off the UI
+/// thread without calling `invalidate()`.
+pub(crate) fn route_ran(app: &mut RustGisApp, request: u64, landed: crate::Landed) {
+    if !app.workflow.route_request.as_ref().is_some_and(|r| r.id == request) {
+        return;
+    }
+    let Some(asked) = app.workflow.route_request.take() else { return };
+    if app.workflow.section != "network"
+        || app.workflow.layer != asked.layer
+        || app.workflow.field != asked.cost_field
+        || app.session.opened != asked.opened
+        || app.session.map().instance_id() != asked.map
+        || app.session.map().layer_by_name(&asked.layer).map(|l| l.instance_id()) != asked.instance
+    {
+        return;
+    }
+    let r = match landed {
+        crate::Landed::Ran(r) => r,
+        crate::Landed::NotRun(why) => Err(why),
+    };
+    match r {
+        Ok(v) => {
+            app.workflow.result = Some(v);
+            app.workflow.error = None;
+        }
+        Err(e) => {
+            app.workflow.error = Some(e);
+            app.workflow.result = None;
+        }
     }
 }
 
@@ -1270,6 +1347,7 @@ fn settle_section(app: &mut RustGisApp) {
             app.workflow.pick = None;
         }
         forget_similar(&mut app.workflow);
+        forget_route(&mut app.workflow);
         app.workflow.section = "rasterFunctions";
     }
 }
@@ -1287,8 +1365,10 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             for (id, title) in SECTIONS.iter().filter(|s| section_shown(&app.session, s.0)) {
                 if ui.selectable_label(app.workflow.section == *id, tl!(*title)).clicked()
                     && (app.workflow.section != "similar" || *id != "similar")
+                    && (app.workflow.section != "network" || *id != "network")
                 {
                     forget_similar(&mut app.workflow);
+                    forget_route(&mut app.workflow);
                     app.workflow.section = id;
                     app.workflow.result = None;
                     app.workflow.error = None;
@@ -1329,8 +1409,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     };
     if !inputs.contains(&w.layer) {
         let layer = inputs.first().cloned().unwrap_or_default();
-        if w.section == "similar" && w.layer != layer {
+        if (w.section == "similar" || w.section == "network") && w.layer != layer {
             forget_similar(w);
+            forget_route(w);
             (w.result, w.error) = (None, None);
         }
         w.layer = layer;
@@ -1627,14 +1708,24 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         }
         "network" => {
             heading(ui, "Shortest route over a line network");
+            let before = app.workflow.layer.clone();
             combo(ui, "wf_n", "Layer", &mut app.workflow.layer, &lines);
+            if app.workflow.layer != before {
+                forget_route(&mut app.workflow);
+                (app.workflow.result, app.workflow.error) = (None, None);
+            }
             let cost_fields = fields_of(&app.workflow.layer, true);
+            let cost_before = app.workflow.field.clone();
             ui.horizontal(|ui| {
                 ui.label(tl!("Cost"));
                 let mut options = vec![String::new()];
                 options.extend(cost_fields);
                 combo(ui, "wf_nc", "Cost", &mut app.workflow.field, &options);
             });
+            if app.workflow.field != cost_before {
+                forget_route(&mut app.workflow);
+                (app.workflow.result, app.workflow.error) = (None, None);
+            }
             pick_button(app, ui, "route", 2, "Click the start, then the end");
             if let Some(p) = picked(app, "route")
                 && let (Some(a), Some(b)) = (p.first(), p.get(1))
@@ -1643,7 +1734,17 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 if !app.workflow.field.is_empty() {
                     params["costField"] = json!(app.workflow.field);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                start_route(app, params);
+                #[cfg(target_arch = "wasm32")]
                 run(app, "analysis.route", params);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if app.workflow.route_request.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tl!("Running…"));
+                });
             }
         }
         "neighborhood" => {

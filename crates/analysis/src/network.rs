@@ -2,6 +2,7 @@
 //! attribute similarity and neighbourhood summaries.
 
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use rustgis_data::{Dataset, Geometry};
@@ -39,23 +40,168 @@ fn key(c: Coord) -> (i64, i64) {
     ((c.x * 1e7).round() as i64, (c.y * 1e7).round() as i64)
 }
 
-type Edge = (usize, f64, f64, usize); // (to, cost, length, row)
-type Segment = (usize, usize, f64, usize); // (from, to, weight, row)
+type Edge = (usize, f64, f64, usize); // (to, cost, length, row) — used by ExtraGraph overlay
+
+/// One directed edge in the flat CSR adjacency array (16 bytes).
+#[derive(Clone, Copy, Debug)]
+struct AdjEdge {
+    to: u32,
+    seg: u32,
+    cost: f64,
+}
+
+/// One undirected segment of the network (24 bytes); row id and weight live in `Network::lines`.
+#[derive(Clone, Copy, Debug)]
+struct Segment {
+    a: u32,
+    b: u32,
+    line: u32,
+    len: f64,
+}
+
+/// Vertex ids by key, with a fast hash seeded at random for each build.
+type NodeIds = HashMap<(i64, i64), u32, foldhash::fast::RandomState>;
 
 /// The same geographic point can have distinct graph keys at the dateline or a pole.
 pub(crate) fn collapsed(a: Coord, b: Coord) -> bool {
     a.y == b.y && (a.y.abs() == 90.0 || (a.x - b.x) % 360.0 == 0.0)
 }
 
-/// Immutable topology: snapped route ends belong only to each query's working copy.
+/// Immutable topology in compact CSR layout: snapped route ends belong only to each query's
+/// working overlay.
 struct Network {
     nodes: Vec<Coord>,
-    adj: Vec<Vec<Edge>>,
+    /// CSR row offsets into `adj_edges`, length `nodes.len() + 1`.
+    adj_offsets: Vec<u32>,
+    /// Flat directed edges grouped by source node in source segment order.
+    adj_edges: Vec<AdjEdge>,
     segs: Vec<Segment>,
+    /// `(dataset_row, weight)` for each line that contributed at least one segment.
+    lines: Vec<(usize, f64)>,
     skipped_segments: usize,
     /// Lines whose cost times a segment's length is past the largest number: closed, as a
     /// search would never take an edge of infinite cost.
     overflowing: usize,
+}
+
+const MAX_SEGMENTS: usize = 10_000_000;
+const MAX_NODES: usize = 5_000_000;
+const BUILD_CHUNK_ROWS: usize = 4096;
+const BUILD_BATCH_ROWS: usize = 64;
+const BUILD_PARALLEL_MIN_ROWS: usize = 256;
+const PREPARED_SEG_FLUSH: usize = 1024;
+const PREPARED_ROW_INIT_CAP: usize = 4096;
+
+/// One row's validated, lon/lat-converted segments with WGS 84 geodesic lengths, built on a worker
+/// thread and folded into the graph in exact source order.
+struct PreparedRow {
+    row: usize,
+    weight: f64,
+    skipped: usize,
+    overflowed: bool,
+    segs: Vec<(Coord, Coord, f64)>,
+}
+
+/// Estimates how many segments `row` can contribute before coordinate conversion, checking Cancel
+/// across multi-part geometries so planning stops promptly on hostile inputs.
+fn row_segment_estimate(ds: &Dataset, row: usize, pace: &mut crate::control::Pace) -> Result<usize, String> {
+    let Some(Geometry::Line(parts)) = ds.features.geometry(row) else { return Ok(0) };
+    let mut total = 0usize;
+    for part in parts {
+        if pace.stop(4096) {
+            return Err(crate::control::Cancelled.into());
+        }
+        total = total.saturating_add(part.len().saturating_sub(1));
+    }
+    Ok(total)
+}
+
+/// Maximum prepared segments held in flight for one parallel chunk, bounded by thread scratch.
+fn chunk_segment_budget() -> usize {
+    let seg_bytes = size_of::<(Coord, Coord, f64)>().max(1);
+    (rustgis_data::memory::thread_scratch() / 4 / seg_bytes).clamp(65_536, 262_144)
+}
+
+/// Converts and measures one batch of rows without touching shared graph state. Stops early once
+/// the shared running segment count across the chunk passes `max_segments` so hostile polylines
+/// cannot retain unbounded prepared memory before the fold cap runs.
+fn prepare_batch(
+    ds: &Dataset,
+    to: &rustgis_data::raster::Reprojection,
+    batch: &[usize],
+    cost_field: Option<usize>,
+    shared_segs: &AtomicUsize,
+    max_segments: usize,
+) -> Result<Vec<PreparedRow>, String> {
+    let mut out = Vec::with_capacity(batch.len());
+    let mut pace = crate::control::Pace::default();
+    let mut unflushed = 0usize;
+    for &r in batch {
+        crate::control::check()?;
+        if shared_segs.load(Ordering::Relaxed) > max_segments {
+            break;
+        }
+        let Some(line @ Geometry::Line(held)) = ds.features.geometry(r) else { continue };
+        let weight = match cost_field.map(|fi| ds.value(r, fi).as_f64()) {
+            Some(Some(w)) if w.is_finite() && w > 0.0 => w,
+            Some(Some(_)) => continue,
+            _ => 1.0,
+        };
+        let Some(line) = Dataset::converted_to_lonlat(to, line) else {
+            let skipped = held.iter().map(|part| part.len().saturating_sub(1)).sum::<usize>();
+            if skipped > 0 {
+                out.push(PreparedRow { row: r, weight, skipped, overflowed: false, segs: Vec::new() });
+            }
+            continue;
+        };
+        let Geometry::Line(parts) = &*line else { continue };
+        if cost_overflows(parts, weight, &mut pace)? {
+            out.push(PreparedRow { row: r, weight, skipped: 0, overflowed: true, segs: Vec::new() });
+            continue;
+        }
+        let approx: usize = parts.iter().map(|p| p.len().saturating_sub(1)).sum();
+        let remaining = max_segments.saturating_sub(shared_segs.load(Ordering::Relaxed)).saturating_add(1);
+        let mut segs = Vec::with_capacity(approx.min(remaining).min(PREPARED_ROW_INIT_CAP));
+        let mut skipped = 0usize;
+        let mut hit_cap = false;
+        'parts: for part in parts {
+            for w in part.windows(2) {
+                if pace.stop(4096) {
+                    return Err(crate::control::Cancelled.into());
+                }
+                let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
+                if !a.is_finite() || !b.is_finite() || a.y.abs() > 90.0 || b.y.abs() > 90.0 {
+                    skipped += 1;
+                    continue;
+                }
+                let len = wgs84_distance_m(*a, *b);
+                segs.push((*a, *b, len));
+                unflushed += 1;
+                if unflushed >= PREPARED_SEG_FLUSH {
+                    let total = shared_segs.fetch_add(unflushed, Ordering::Relaxed).saturating_add(unflushed);
+                    unflushed = 0;
+                    if total > max_segments {
+                        hit_cap = true;
+                        break 'parts;
+                    }
+                }
+            }
+        }
+        if unflushed > 0 {
+            let total = shared_segs.fetch_add(unflushed, Ordering::Relaxed).saturating_add(unflushed);
+            unflushed = 0;
+            if total > max_segments {
+                hit_cap = true;
+            }
+        }
+        if !segs.is_empty() || skipped > 0 {
+            out.push(PreparedRow { row: r, weight, skipped, overflowed: false, segs });
+        }
+        if hit_cap {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Whether a segment of a line in `parts` costs no finite number at `weight` a metre. Segments
@@ -85,48 +231,127 @@ fn cost_overflows(parts: &[Vec<Coord>], weight: f64, pace: &mut crate::control::
 }
 
 impl Network {
+    #[inline]
+    fn adj_of(&self, u: usize) -> &[AdjEdge] {
+        let (Some(&start), Some(&end)) = (self.adj_offsets.get(u), self.adj_offsets.get(u + 1)) else {
+            return &[];
+        };
+        self.adj_edges.get(start as usize..end as usize).unwrap_or(&[])
+    }
+
+    #[inline]
+    fn line_info(&self, seg: &Segment) -> (usize, f64) {
+        self.lines.get(seg.line as usize).copied().unwrap_or((0, 1.0))
+    }
+
     /// Builds edges in source order, preserving shortest-path tie breaking and arithmetic. In
     /// longitude/latitude: a layer held in another system has each line given there as it is read
     /// (no copy of the layer); the segments of one with a place that has none there are left out,
     /// counted as segments with invalid coordinates.
+    ///
+    /// Above [`BUILD_PARALLEL_MIN_ROWS`], coordinate conversion and WGS 84 geodesic lengths run
+    /// in bounded row chunks across `rustgis_data::threads` workers and fold in exact source order
+    /// into a flat CSR adjacency array (bit-identical to single-threaded construction).
     fn build(ds: &Dataset, rows: &[usize], cost_field: Option<usize>) -> Result<Self, String> {
+        let threads = crate::parallel::threads_for(rows.len(), BUILD_PARALLEL_MIN_ROWS);
+        Self::build_on(ds, rows, cost_field, threads)
+    }
+
+    fn build_on(ds: &Dataset, rows: &[usize], cost_field: Option<usize>, threads: usize) -> Result<Self, String> {
+        Self::build_with_limits(ds, rows, cost_field, threads, MAX_SEGMENTS, chunk_segment_budget())
+    }
+
+    fn build_with_limits(
+        ds: &Dataset,
+        rows: &[usize],
+        cost_field: Option<usize>,
+        threads: usize,
+        max_segments: usize,
+        chunk_seg_budget: usize,
+    ) -> Result<Self, String> {
         let to = ds.lonlat_conversion()?;
         let route_error = |reason, skipped, overflowing| route_error(ds, reason, skipped, overflowing);
-        let mut skipped_segments = 0;
-        let mut overflowing = 0;
-        let mut ids: HashMap<(i64, i64), usize> = HashMap::new();
+        let mut skipped_segments = 0usize;
+        let mut overflowing = 0usize;
+        let mut ids: NodeIds = NodeIds::default();
         let mut nodes: Vec<Coord> = Vec::new();
-        let mut adj: Vec<Vec<Edge>> = Vec::new();
+        let mut deg: Vec<u32> = Vec::new();
         let mut segs: Vec<Segment> = Vec::new();
-        let node = |c: Coord, ids: &mut HashMap<(i64, i64), usize>, nodes: &mut Vec<Coord>, adj: &mut Vec<Vec<Edge>>| {
-            *ids.entry(key(c)).or_insert_with(|| {
+        let mut lines: Vec<(usize, f64)> = Vec::new();
+        let mut prev_node: Option<((i64, i64), u32)> = None;
+
+        let intern = |c: Coord, k: (i64, i64), ids: &mut NodeIds, nodes: &mut Vec<Coord>, deg: &mut Vec<u32>| -> u32 {
+            *ids.entry(k).or_insert_with(|| {
+                let id = nodes.len() as u32;
                 nodes.push(c);
-                adj.push(Vec::new());
-                nodes.len() - 1
+                deg.push(0);
+                id
             })
         };
+
+        let push_seg = |a: Coord,
+                        b: Coord,
+                        len: f64,
+                        line_idx: u32,
+                        skipped: usize,
+                        over: usize,
+                        ids: &mut NodeIds,
+                        nodes: &mut Vec<Coord>,
+                        deg: &mut Vec<u32>,
+                        segs: &mut Vec<Segment>,
+                        prev: &mut Option<((i64, i64), u32)>|
+         -> Result<(), String> {
+            let ka = key(a);
+            let ia = match *prev {
+                Some((pk, pid)) if pk == ka => pid,
+                _ => intern(a, ka, ids, nodes, deg),
+            };
+            let kb = key(b);
+            let ib = if kb == ka { ia } else { intern(b, kb, ids, nodes, deg) };
+            *prev = Some((kb, ib));
+            if let Some(d) = deg.get_mut(ia as usize) {
+                *d = d.saturating_add(1);
+            }
+            if let Some(d) = deg.get_mut(ib as usize) {
+                *d = d.saturating_add(1);
+            }
+            segs.push(Segment { a: ia, b: ib, line: line_idx, len });
+            if segs.len() > max_segments || nodes.len() > MAX_NODES {
+                return Err(route_error("the network is too large".into(), skipped, over));
+            }
+            Ok(())
+        };
+
         let mut pace = crate::control::Pace::default();
-        crate::control::begin(rows.len());
-        for (i, r) in rows.iter().enumerate() {
-            crate::control::check()?;
-            crate::control::reached(i);
-            let Some(line @ Geometry::Line(held)) = ds.features.geometry(*r) else { continue };
+        let fold_row_serial = |r: usize,
+                               skipped_segments: &mut usize,
+                               overflowing: &mut usize,
+                               ids: &mut NodeIds,
+                               nodes: &mut Vec<Coord>,
+                               deg: &mut Vec<u32>,
+                               segs: &mut Vec<Segment>,
+                               lines: &mut Vec<(usize, f64)>,
+                               prev_node: &mut Option<((i64, i64), u32)>,
+                               pace: &mut crate::control::Pace|
+         -> Result<(), String> {
+            let Some(line @ Geometry::Line(held)) = ds.features.geometry(r) else { return Ok(()) };
             // A cost multiplies each edge's length; no value means 1, and zero or less closes the
             // line (impassable).
-            let weight = match cost_field.map(|fi| ds.value(*r, fi).as_f64()) {
+            let weight = match cost_field.map(|fi| ds.value(r, fi).as_f64()) {
                 Some(Some(w)) if w.is_finite() && w > 0.0 => w,
-                Some(Some(_)) => continue,
+                Some(Some(_)) => return Ok(()),
                 _ => 1.0,
             };
             let Some(line) = Dataset::converted_to_lonlat(&to, line) else {
-                skipped_segments += held.iter().map(|part| part.len().saturating_sub(1)).sum::<usize>();
-                continue;
+                *skipped_segments += held.iter().map(|part| part.len().saturating_sub(1)).sum::<usize>();
+                return Ok(());
             };
-            let Geometry::Line(parts) = &*line else { continue };
-            if cost_overflows(parts, weight, &mut pace)? {
-                overflowing += 1;
-                continue;
+            let Geometry::Line(parts) = &*line else { return Ok(()) };
+            if cost_overflows(parts, weight, pace)? {
+                *overflowing += 1;
+                return Ok(());
             }
+            let mut line_idx: Option<u32> = None;
             for part in parts {
                 for w in part.windows(2) {
                     if pace.stop(4096) {
@@ -136,40 +361,227 @@ impl Network {
                     // Non-finite coordinates cast to ordinary integer keys (NaN becomes zero).
                     // Keep unroutable segments out before they can corrupt a valid shared node.
                     if !a.is_finite() || !b.is_finite() || a.y.abs() > 90.0 || b.y.abs() > 90.0 {
-                        skipped_segments += 1;
+                        *skipped_segments += 1;
                         continue;
                     }
-                    let (ia, ib) = (node(*a, &mut ids, &mut nodes, &mut adj), node(*b, &mut ids, &mut nodes, &mut adj));
+                    let idx = match line_idx {
+                        Some(idx) => idx,
+                        None => {
+                            let idx = u32::try_from(lines.len())
+                                .map_err(|_| route_error("the network is too large".into(), *skipped_segments, *overflowing))?;
+                            lines.push((r, weight));
+                            line_idx = Some(idx);
+                            idx
+                        }
+                    };
                     let len = wgs84_distance_m(*a, *b);
-                    if let Some(v) = adj.get_mut(ia) {
-                        v.push((ib, len * weight, len, *r));
-                    }
-                    if let Some(v) = adj.get_mut(ib) {
-                        v.push((ia, len * weight, len, *r));
-                    }
-                    segs.push((ia, ib, weight, *r));
-                    // Checked per segment, so one huge feature can't grow the network unbounded.
-                    if segs.len() > 10_000_000 || nodes.len() > 5_000_000 {
-                        return Err(route_error("the network is too large".into(), skipped_segments, overflowing));
-                    }
+                    push_seg(*a, *b, len, idx, *skipped_segments, *overflowing, ids, nodes, deg, segs, prev_node)?;
                 }
             }
-        }
+            Ok(())
+        };
+
+        // Reserve the final quarter of build progress for CSR construction so progress never hits
+        // 100% before interning and CSR edge layout finish.
+        let (csr_base, csr_steps) = if threads <= 1 {
+            let csr_steps = (rows.len() / 4).max(1);
+            crate::control::begin(rows.len().saturating_add(csr_steps));
+            for (i, &r) in rows.iter().enumerate() {
+                crate::control::check()?;
+                crate::control::reached(i);
+                fold_row_serial(
+                    r,
+                    &mut skipped_segments,
+                    &mut overflowing,
+                    &mut ids,
+                    &mut nodes,
+                    &mut deg,
+                    &mut segs,
+                    &mut lines,
+                    &mut prev_node,
+                    &mut pace,
+                )?;
+            }
+            crate::control::reached(rows.len());
+            (rows.len(), csr_steps)
+        } else {
+            // Parallel chunked build: each chunk is bounded by both row count and estimated
+            // segment bytes (within thread scratch), converts and measures on worker threads, and
+            // folds in exact source order. Any single row larger than the chunk budget folds
+            // directly without buffering prepared segments.
+            let budget = chunk_seg_budget.max(1);
+            let mut chunks: Vec<(usize, usize, bool)> = Vec::new();
+            let mut total_batches = 0usize;
+            let mut pos = 0usize;
+            while pos < rows.len() {
+                if pace.stop(4096) {
+                    return Err(crate::control::Cancelled.into());
+                }
+                let first_segs = match rows.get(pos) {
+                    Some(&r) => row_segment_estimate(ds, r, &mut pace)?,
+                    None => 0,
+                };
+                if first_segs > budget {
+                    chunks.push((pos, pos + 1, false));
+                    total_batches += 1;
+                    pos += 1;
+                    continue;
+                }
+                let start = pos;
+                let mut est = first_segs;
+                pos += 1;
+                while pos < rows.len() && pos - start < BUILD_CHUNK_ROWS {
+                    if pace.stop(4096) {
+                        return Err(crate::control::Cancelled.into());
+                    }
+                    let next_segs = match rows.get(pos) {
+                        Some(&r) => row_segment_estimate(ds, r, &mut pace)?,
+                        None => 0,
+                    };
+                    if est.saturating_add(next_segs) > budget {
+                        break;
+                    }
+                    est = est.saturating_add(next_segs);
+                    pos += 1;
+                }
+                let batches = (pos - start).div_ceil(BUILD_BATCH_ROWS);
+                chunks.push((start, pos, true));
+                total_batches += batches;
+            }
+            let fold_total = total_batches.saturating_mul(2);
+            let csr_steps = (total_batches / 4).max(1);
+            crate::control::begin(fold_total.saturating_add(csr_steps));
+            for (start, end, parallel) in chunks {
+                crate::control::check()?;
+                let Some(chunk) = rows.get(start..end) else { continue };
+                if !parallel {
+                    if let Some(&r) = chunk.first() {
+                        fold_row_serial(
+                            r,
+                            &mut skipped_segments,
+                            &mut overflowing,
+                            &mut ids,
+                            &mut nodes,
+                            &mut deg,
+                            &mut segs,
+                            &mut lines,
+                            &mut prev_node,
+                            &mut pace,
+                        )?;
+                    }
+                    crate::control::advance(2);
+                    continue;
+                }
+                let batches: Vec<&[usize]> = chunk.chunks(BUILD_BATCH_ROWS).collect();
+                let shared_segs = AtomicUsize::new(segs.len());
+                let workers = threads.min(batches.len());
+                let prepared = crate::parallel::try_map_each_on(
+                    &batches,
+                    workers,
+                    || (),
+                    |_, _, batch| prepare_batch(ds, &to, batch, cost_field, &shared_segs, max_segments),
+                )?;
+                for batch_rows in prepared {
+                    for pr in batch_rows {
+                        skipped_segments += pr.skipped;
+                        if pr.overflowed {
+                            overflowing += 1;
+                            continue;
+                        }
+                        if pr.segs.is_empty() {
+                            continue;
+                        }
+                        let idx = u32::try_from(lines.len())
+                            .map_err(|_| route_error("the network is too large".into(), skipped_segments, overflowing))?;
+                        lines.push((pr.row, pr.weight));
+                        for (a, b, len) in pr.segs {
+                            if pace.stop(4096) {
+                                return Err(crate::control::Cancelled.into());
+                            }
+                            push_seg(
+                                a,
+                                b,
+                                len,
+                                idx,
+                                skipped_segments,
+                                overflowing,
+                                &mut ids,
+                                &mut nodes,
+                                &mut deg,
+                                &mut segs,
+                                &mut prev_node,
+                            )?;
+                        }
+                    }
+                    crate::control::advance(1);
+                }
+            }
+            (fold_total, csr_steps)
+        };
+
         if segs.is_empty() && skipped_segments > 0 {
             return Err(route_error("no usable network remains".into(), skipped_segments, overflowing));
         }
+
+        // Release the vertex hash map before allocating the flat CSR edge array to keep peak RAM low.
+        drop(ids);
+        nodes.shrink_to_fit();
+        segs.shrink_to_fit();
+        lines.shrink_to_fit();
+
+        let mut adj_offsets: Vec<u32> = Vec::with_capacity(nodes.len().saturating_add(1));
+        let mut cursor: Vec<u32> = Vec::with_capacity(nodes.len());
+        let mut total_edges: u32 = 0;
+        for &d in &deg {
+            adj_offsets.push(total_edges);
+            cursor.push(total_edges);
+            total_edges =
+                total_edges.checked_add(d).ok_or_else(|| route_error("the network is too large".into(), skipped_segments, overflowing))?;
+        }
+        adj_offsets.push(total_edges);
+        drop(deg);
+
+        let mut adj_edges = vec![AdjEdge { to: 0, seg: 0, cost: 0.0 }; total_edges as usize];
+        let seg_total = segs.len().max(1);
+        for (si, seg) in segs.iter().enumerate() {
+            if pace.stop(4096) {
+                return Err(crate::control::Cancelled.into());
+            }
+            if si & 4095 == 0 {
+                let csr_done = si.saturating_mul(csr_steps) / seg_total;
+                crate::control::reached(csr_base.saturating_add(csr_done));
+            }
+            let si_u32 = si as u32;
+            let weight = lines.get(seg.line as usize).map_or(1.0, |&(_, w)| w);
+            let cost = seg.len * weight;
+            if let Some(pos) = cursor.get_mut(seg.a as usize) {
+                let idx = *pos as usize;
+                *pos = pos.saturating_add(1);
+                if let Some(slot) = adj_edges.get_mut(idx) {
+                    *slot = AdjEdge { to: seg.b, seg: si_u32, cost };
+                }
+            }
+            if let Some(pos) = cursor.get_mut(seg.b as usize) {
+                let idx = *pos as usize;
+                *pos = pos.saturating_add(1);
+                if let Some(slot) = adj_edges.get_mut(idx) {
+                    *slot = AdjEdge { to: seg.a, seg: si_u32, cost };
+                }
+            }
+        }
         crate::control::finish();
-        Ok(Self { nodes, adj, segs, skipped_segments, overflowing })
+        Ok(Self { nodes, adj_offsets, adj_edges, segs, lines, skipped_segments, overflowing })
     }
 
-    /// Heap storage retained by the cache, including spare capacity in every adjacency list.
+    /// Heap storage retained by the cache.
     fn bytes(&self) -> usize {
         size_of::<Network>()
             .saturating_add(2 * size_of::<usize>())
             .saturating_add(self.nodes.capacity().saturating_mul(size_of::<Coord>()))
-            .saturating_add(self.adj.capacity().saturating_mul(size_of::<Vec<Edge>>()))
+            .saturating_add(self.adj_offsets.capacity().saturating_mul(size_of::<u32>()))
+            .saturating_add(self.adj_edges.capacity().saturating_mul(size_of::<AdjEdge>()))
             .saturating_add(self.segs.capacity().saturating_mul(size_of::<Segment>()))
-            .saturating_add(self.adj.iter().fold(0usize, |n, edges| n.saturating_add(edges.capacity().saturating_mul(size_of::<Edge>()))))
+            .saturating_add(self.lines.capacity().saturating_mul(size_of::<(usize, f64)>()))
     }
 }
 
@@ -325,19 +737,23 @@ fn nearest_segment(
     crate::control::check()?;
     let window = within.and_then(|m| snap_window(p, m));
     let k = p.y.to_radians().cos().max(0.01);
-    let mut stopped = false;
-    let mut pace = crate::control::Pace::default();
-    let nearest = segs
-        .iter()
-        .enumerate()
-        .take_while(|_| {
-            stopped = pace.stop(4096);
-            !stopped
-        })
-        .filter_map(|(i, (a, b, _, _))| {
-            let (a, b) = (*nodes.get(*a)?, *nodes.get(*b)?);
+    let mut best: Option<(usize, f64, Coord, f64)> = None;
+    for (chunk_idx, chunk) in segs.chunks(4096).enumerate() {
+        if chunk_idx > 0 {
+            crate::control::check()?;
+        }
+        let base = chunk_idx * 4096;
+        for (offset, seg) in chunk.iter().enumerate() {
+            let (Some(&a), Some(&b)) = (nodes.get(seg.a as usize), nodes.get(seg.b as usize)) else { continue };
+            // Latitude never wraps around ±180°, so testing y first skips almost every segment
+            // before computing longitude wrapping or rounding.
+            if let Some([_, _, y0, y1]) = window
+                && (a.y.max(b.y) < y0 || a.y.min(b.y) > y1)
+            {
+                continue;
+            }
             if skip_collapsed && collapsed(a, b) {
-                return None;
+                continue;
             }
             // A segment runs the short way, as it is measured: an end stored across ±180° from the
             // other is moved by a whole turn beside it. Unchanged within 180° of each other.
@@ -346,11 +762,12 @@ fn nearest_segment(
             // The whole turns between the point and the segment's middle: none within 180° of it,
             // so only a segment near the antimeridian (or stored past ±180°) sees the point moved
             // to its side, for the window test as for the projection.
-            let turn = 360.0 * ((0.5 * (a.x + b.x) - p.x) / 360.0).round();
-            if let Some([x0, x1, y0, y1]) = window
-                && (a.x.max(b.x) - turn < x0 || a.x.min(b.x) - turn > x1 || a.y.max(b.y) < y0 || a.y.min(b.y) > y1)
+            let mid_diff = 0.5 * (a.x + b.x) - p.x;
+            let turn = if mid_diff.abs() < 180.0 { 0.0 } else { 360.0 * (mid_diff / 360.0).round() };
+            if let Some([x0, x1, _, _]) = window
+                && (a.x.max(b.x) - turn < x0 || a.x.min(b.x) - turn > x1)
             {
-                return None;
+                continue;
             }
             let px = p.x + turn;
             let (dx, dy) = ((b.x - a.x) * k, b.y - a.y);
@@ -360,9 +777,7 @@ fn nearest_segment(
             // Written within −180° to 180°, as a line's vertices are; unchanged when it is.
             let x = if (-180.0..=180.0).contains(&x) { x } else { (x + 180.0).rem_euclid(360.0) - 180.0 };
             let q = Coord::new(x, a.y + t * (b.y - a.y));
-            Some((i, t, q, haversine_m(q, p)))
-        })
-        .fold(None, |best: Option<(usize, f64, Coord, f64)>, (i, t, q, sphere)| {
+            let sphere = haversine_m(q, p);
             // The minimum WGS 84 radius gives a lower bound, so a farther spherical
             // candidate cannot be discarded merely because the two metrics rank it differently.
             let lower = if (-90.0..=90.0).contains(&p.y) && (-90.0..=90.0).contains(&q.y) {
@@ -370,16 +785,16 @@ fn nearest_segment(
             } else {
                 0.0 // The inverse solver clamps latitudes; the spherical bound would not apply.
             };
-            if best.as_ref().is_some_and(|b| lower > b.3) {
-                return best;
+            if best.as_ref().is_some_and(|cur| lower > cur.3) {
+                continue;
             }
             let distance = wgs84_distance_m(q, p);
-            if distance.is_finite() && best.as_ref().is_none_or(|b| distance < b.3) { Some((i, t, q, distance)) } else { best }
-        });
-    if stopped {
-        return Err(crate::control::Cancelled.into());
+            if distance.is_finite() && best.as_ref().is_none_or(|cur| distance < cur.3) {
+                best = Some((base + offset, t, q, distance));
+            }
+        }
     }
-    Ok(nearest)
+    Ok(best)
 }
 
 /// The longitudes and latitudes `[west, east, south, north]` holding every place within `m`
@@ -468,6 +883,65 @@ impl ExtraGraph {
     }
 }
 
+/// Paged per-node search state (4,096 nodes per page), allocated on first touch so a short route
+/// over a state-scale network does not allocate or zero tens of megabytes of unused nodes.
+const PAGE_BITS: usize = 12;
+const PAGE_SIZE: usize = 1 << PAGE_BITS;
+const PAGE_MASK: usize = PAGE_SIZE - 1;
+const NO_PARENT: u32 = u32::MAX;
+
+struct PagedSearchState {
+    dist: Vec<Option<Box<[f64; PAGE_SIZE]>>>,
+    prev: Vec<Option<Box<[(u32, u32); PAGE_SIZE]>>>,
+}
+
+impl PagedSearchState {
+    fn new(n: usize) -> Self {
+        let pages = n.div_ceil(PAGE_SIZE);
+        Self { dist: vec![None; pages], prev: vec![None; pages] }
+    }
+
+    #[inline]
+    fn dist(&self, node: usize) -> f64 {
+        self.dist
+            .get(node >> PAGE_BITS)
+            .and_then(Option::as_deref)
+            .and_then(|page| page.get(node & PAGE_MASK))
+            .copied()
+            .unwrap_or(f64::INFINITY)
+    }
+
+    #[inline]
+    fn set_dist(&mut self, node: usize, value: f64) {
+        if let Some(slot) = self.dist.get_mut(node >> PAGE_BITS) {
+            let page = slot.get_or_insert_with(|| Box::new([f64::INFINITY; PAGE_SIZE]));
+            if let Some(cell) = page.get_mut(node & PAGE_MASK) {
+                *cell = value;
+            }
+        }
+    }
+
+    #[inline]
+    fn set_prev(&mut self, node: usize, parent: u32, edge_ref: u32) {
+        if let Some(slot) = self.prev.get_mut(node >> PAGE_BITS) {
+            let page = slot.get_or_insert_with(|| Box::new([(NO_PARENT, 0); PAGE_SIZE]));
+            if let Some(cell) = page.get_mut(node & PAGE_MASK) {
+                *cell = (parent, edge_ref);
+            }
+        }
+    }
+
+    #[inline]
+    fn prev(&self, node: usize) -> Option<(u32, u32)> {
+        self.prev
+            .get(node >> PAGE_BITS)
+            .and_then(Option::as_deref)
+            .and_then(|page| page.get(node & PAGE_MASK))
+            .copied()
+            .filter(|&(parent, _)| parent != NO_PARENT)
+    }
+}
+
 /// Searches the shared graph directly with a tiny overlay for snapped endpoints, so endpoint
 /// attachments never leak across calls and the node and adjacency vectors are never cloned.
 fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) -> Result<Route, String> {
@@ -487,7 +961,9 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
         if d > snap_m {
             return Err(too_far());
         }
-        let &(a, b, weight, row) = segs.get(si).ok_or_else(|| route_error("the layer has no lines".into(), skipped_segments))?;
+        let seg = segs.get(si).ok_or_else(|| route_error("the layer has no lines".into(), skipped_segments))?;
+        let (row, weight) = graph.line_info(seg);
+        let (a, b) = (seg.a as usize, seg.b as usize);
         if t <= 0.0 {
             return Ok((a, si, t));
         }
@@ -506,36 +982,40 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
     let (t, t_seg, t_t) = attach(to)?;
     // Both ends on one segment: they're joined directly along it.
     if s_seg == t_seg && s != t && (0.0..=1.0).contains(&s_t) && (0.0..=1.0).contains(&t_t) {
-        let (Some(&(_, _, weight, row)), Some(a), Some(b)) = (segs.get(s_seg), extra.coord(graph, s), extra.coord(graph, t)) else {
+        let (Some(seg), Some(a), Some(b)) = (segs.get(s_seg), extra.coord(graph, s), extra.coord(graph, t)) else {
             return Err(route_error("the layer has no lines".into(), skipped_segments));
         };
+        let (row, weight) = graph.line_info(seg);
         let len = wgs84_distance_m(a, b);
         extra.push_edge(s, (t, len * weight, len, row));
         extra.push_edge(t, (s, len * weight, len, row));
     }
     let n = extra.total_nodes();
-    let mut dist = vec![f64::INFINITY; n];
-    let mut prev: Vec<Option<(usize, f64, usize)>> = vec![None; n];
+    let base_segs = segs.len() as u32;
+    let mut state = PagedSearchState::new(n);
+    // The same heap, pushed in the same order, as before the graph was flattened: equal-cost
+    // routes break their ties exactly as they did.
     let mut heap = BinaryHeap::new();
     let mut summed_past = false;
-    if let Some(d) = dist.get_mut(s) {
-        *d = 0.0;
-    }
+    state.set_dist(s, 0.0);
     heap.push(State(0.0, s));
     crate::control::begin(n);
-    let mut visited = 0;
+    crate::control::check()?;
+    let mut visited = 0usize;
     let mut pace = crate::control::Pace::default();
     while let Some(State(d, u)) = heap.pop() {
-        crate::control::check()?;
         visited += 1;
-        crate::control::reached(visited);
+        if visited & 1023 == 0 {
+            crate::control::check()?;
+            crate::control::reached(visited);
+        }
         if u == t {
             break;
         }
-        if d > dist.get(u).copied().unwrap_or(f64::INFINITY) {
+        if d > state.dist(u) {
             continue;
         }
-        let mut relax = |(v, c, len, row): Edge| -> Result<(), String> {
+        let mut relax = |v: usize, c: f64, edge_ref: u32| -> Result<(), String> {
             if pace.stop(4096) {
                 return Err(crate::control::Cancelled.into());
             }
@@ -543,29 +1023,25 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
             // Each edge's cost is finite, but a path's sum of them can pass the largest number:
             // never taken, and said if the route then has none.
             summed_past |= c.is_finite() && !nd.is_finite();
-            if nd < dist.get(v).copied().unwrap_or(f64::INFINITY) {
-                if let Some(x) = dist.get_mut(v) {
-                    *x = nd;
-                }
-                if let Some(x) = prev.get_mut(v) {
-                    *x = Some((u, len, row));
-                }
+            if nd < state.dist(v) {
+                state.set_dist(v, nd);
+                state.set_prev(v, u as u32, edge_ref);
                 heap.push(State(nd, v));
             }
             Ok(())
         };
-        for &edge in graph.adj.get(u).map(Vec::as_slice).unwrap_or(&[]) {
-            relax(edge)?;
+        for edge in graph.adj_of(u) {
+            relax(edge.to as usize, edge.cost, edge.seg)?;
         }
         if extra.has_edges(u) {
-            for &(src, edge) in extra.edges() {
+            for (ei, &(src, (v, c, _, _))) in extra.edges().iter().enumerate() {
                 if src == u {
-                    relax(edge)?;
+                    relax(v, c, base_segs.saturating_add(ei as u32))?;
                 }
             }
         }
     }
-    let cost = dist.get(t).copied().unwrap_or(f64::INFINITY);
+    let cost = state.dist(t);
     if !cost.is_finite() {
         // A sum past the largest number seen anywhere in the search may or may not be on the
         // way to the target: both are said.
@@ -581,14 +1057,25 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
     let mut used = Vec::new();
     let mut at = t;
     path.push(extra.coord(graph, t).unwrap_or(to));
-    while let Some(Some((p, len, row))) = prev.get(at) {
-        crate::control::check()?;
-        path.push(extra.coord(graph, *p).unwrap_or(from));
-        length += len;
-        if used.last() != Some(row) {
-            used.push(*row);
+    let mut step_pace = crate::control::Pace::default();
+    while let Some((p_u32, edge_ref)) = state.prev(at) {
+        if step_pace.stop(4096) {
+            return Err(crate::control::Cancelled.into());
         }
-        at = *p;
+        let p = p_u32 as usize;
+        let (len, row) = if edge_ref < base_segs {
+            if let Some(seg) = segs.get(edge_ref as usize) { (seg.len, graph.line_info(seg).0) } else { (0.0, 0) }
+        } else if let Some(&(_, (_, _, len, row))) = extra.edges().get((edge_ref - base_segs) as usize) {
+            (len, row)
+        } else {
+            (0.0, 0)
+        };
+        path.push(extra.coord(graph, p).unwrap_or(from));
+        length += len;
+        if used.last() != Some(&row) {
+            used.push(row);
+        }
+        at = p;
     }
     path.reverse();
     used.reverse();
@@ -654,7 +1141,9 @@ impl Graph {
 
     /// Segment `i`, in the order the lines and their vertices were read; None past the last.
     pub(crate) fn segment(&self, i: usize) -> Option<SegmentInfo> {
-        let &(a, b, weight, row) = self.0.segs.get(i)?;
+        let seg = self.0.segs.get(i)?;
+        let (a, b) = (seg.a as usize, seg.b as usize);
+        let (row, weight) = self.0.line_info(seg);
         Some(SegmentInfo { a, b, from: *self.0.nodes.get(a)?, to: *self.0.nodes.get(b)?, weight, row })
     }
 
@@ -677,15 +1166,21 @@ impl Graph {
     /// Where a search from `p` starts: both ends of its segment, at the cost and length of the
     /// way along it, labelled `source`. None for a place not on this graph, so it reaches nothing.
     pub(crate) fn starts(&self, p: &Placed, source: usize) -> Vec<Start> {
-        let Some(&(a, b, w, _)) = self.0.segs.get(p.seg) else { return Vec::new() };
-        vec![Start { node: a, cost: p.to_a * w, length: p.to_a, source }, Start { node: b, cost: p.to_b * w, length: p.to_b, source }]
+        let Some(seg) = self.0.segs.get(p.seg) else { return Vec::new() };
+        let (_, w) = self.0.line_info(seg);
+        vec![
+            Start { node: seg.a as usize, cost: p.to_a * w, length: p.to_a, source },
+            Start { node: seg.b as usize, cost: p.to_b * w, length: p.to_b, source },
+        ]
     }
 
     /// The cheapest way to `to` found by `search`, as (cost, length): through either end of its
     /// segment, or straight along it from `from` when both lie on the same segment. Infinite when
     /// the search didn't reach it.
     pub(crate) fn reach(&self, search: &Search, from: &Placed, to: &Placed) -> (f64, f64) {
-        let Some(&(a, b, w, _)) = self.0.segs.get(to.seg) else { return (f64::INFINITY, f64::INFINITY) };
+        let Some(seg) = self.0.segs.get(to.seg) else { return (f64::INFINITY, f64::INFINITY) };
+        let (_, w) = self.0.line_info(seg);
+        let (a, b) = (seg.a as usize, seg.b as usize);
         let mut best = (f64::INFINITY, f64::INFINITY);
         for (node, along) in [(a, to.to_a), (b, to.to_b)] {
             let cost = search.cost(node) + along * w;
@@ -801,9 +1296,8 @@ impl Search {
         for s in starts {
             self.improve(s.node, s.cost, s.length, s.source);
         }
-        let adj = &graph.0.adj;
         if progress {
-            crate::control::begin(adj.len());
+            crate::control::begin(graph.0.nodes.len());
         }
         let mut visited = 0;
         let mut pace = crate::control::Pace::default();
@@ -828,8 +1322,9 @@ impl Search {
                 break;
             }
             let (length, source) = (self.length(u), self.source.get(u).copied().unwrap_or(usize::MAX));
-            for &(v, c, len, _) in adj.get(u).map(Vec::as_slice).unwrap_or(&[]) {
-                self.improve(v, d + c, length + len, source);
+            for edge in graph.0.adj_of(u) {
+                let len = graph.0.segs.get(edge.seg as usize).map_or(0.0, |s| s.len);
+                self.improve(edge.to as usize, d + edge.cost, length + len, source);
             }
         }
         if progress {
@@ -1835,7 +2330,7 @@ mod tests {
         ds.features.set_value(0, 1, Value::Float(3.0));
         let edited = network_for(&cache, &ds, &[0], Some(1)).unwrap();
         assert!(!Arc::ptr_eq(&other, &edited));
-        assert_eq!(edited.adj[0][0].1.to_bits(), (edited.adj[0][0].2 * 3.0).to_bits());
+        assert_eq!(edited.adj_of(0)[0].cost.to_bits(), (edited.segs[edited.adj_of(0)[0].seg as usize].len * 3.0).to_bits());
         ds.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.18, 0.0)]])));
         let moved = network_for(&cache, &ds, &[0], Some(1)).unwrap();
         assert!(!Arc::ptr_eq(&edited, &moved));
@@ -2230,5 +2725,117 @@ mod tests {
         let v2v = shortest_route_with(&cache, &ds, &[0], Coord::new(0.0, 0.0), Coord::new(0.1, 0.0), None, 50.0).unwrap();
         let expected_v2v = wgs84_distance_m(Coord::new(0.0, 0.0), Coord::new(0.1, 0.0));
         assert!((v2v.length_m - expected_v2v).abs() < 1e-6 && v2v.path.len() == 2, "{v2v:?}");
+    }
+
+    #[test]
+    fn parallel_network_build_matches_single_threaded_bit_for_bit() {
+        // Above BUILD_PARALLEL_MIN_ROWS (256) so multi-threaded chunked build runs.
+        let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("cost", FieldType::Double)]);
+        for i in 0..320usize {
+            let x = -90.0 + (i % 20) as f64 * 0.005;
+            let y = 35.0 + (i / 20) as f64 * 0.005;
+            let geom = if i == 17 {
+                // Invalid coordinate segment to verify skipped_segments parity.
+                Geometry::Line(vec![vec![Coord::new(x, y), Coord::new(f64::NAN, y)]])
+            } else {
+                Geometry::Line(vec![vec![Coord::new(x, y), Coord::new(x + 0.005, y), Coord::new(x + 0.005, y + 0.005)]])
+            };
+            let weight = if i == 42 {
+                1e306 // overflows segment cost
+            } else if i % 3 == 0 {
+                0.75
+            } else {
+                1.5
+            };
+            ds.push(Some(geom), vec![Value::Float(weight)]);
+        }
+        let rows: Vec<usize> = (0..ds.features.len()).collect();
+        let one = Network::build_on(&ds, &rows, Some(0), 1).unwrap();
+        let four = Network::build_on(&ds, &rows, Some(0), 4).unwrap();
+
+        assert_eq!(one.nodes.len(), four.nodes.len());
+        assert!(one.nodes.iter().zip(&four.nodes).all(|(a, b)| a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits()));
+        assert_eq!(one.adj_offsets, four.adj_offsets);
+        assert_eq!(one.adj_edges.len(), four.adj_edges.len());
+        assert!(
+            one.adj_edges.iter().zip(&four.adj_edges).all(|(a, b)| a.to == b.to && a.seg == b.seg && a.cost.to_bits() == b.cost.to_bits())
+        );
+        assert_eq!(one.segs.len(), four.segs.len());
+        assert!(
+            one.segs
+                .iter()
+                .zip(&four.segs)
+                .all(|(a, b)| a.a == b.a && a.b == b.b && a.line == b.line && a.len.to_bits() == b.len.to_bits())
+        );
+        assert_eq!(one.lines.len(), four.lines.len());
+        assert_eq!((one.skipped_segments, one.overflowing), (four.skipped_segments, four.overflowing));
+        assert_eq!(one.skipped_segments, 1);
+        assert_eq!(one.overflowing, 1);
+    }
+
+    #[test]
+    fn route_breaks_exact_ties_in_source_order_and_never_caches_cancelled_build() {
+        let mut ds = Dataset::new("diamond", GeometryType::Polyline, vec![]);
+        // Exact north/south symmetric diamond around the equator: row 0 north, row 1 south.
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.01, 0.01), Coord::new(0.02, 0.0)]])), vec![]);
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.01, -0.01), Coord::new(0.02, 0.0)]])), vec![]);
+
+        let cache = Mutex::new(None);
+        for look in 1..=3u64 {
+            let control = crate::control::Control::cancelled_at_look(look);
+            let res = crate::run_under("Route", &control, || {
+                shortest_route_with(&cache, &ds, &[0, 1], Coord::new(0.0, 0.0), Coord::new(0.02, 0.0), None, 50.0)
+            });
+            assert!(res.is_err(), "look {look} should cancel: {res:?}");
+            assert!(cache.lock().unwrap().is_none(), "cancelled build must never publish a cached graph (look {look})");
+        }
+        let r_forward = shortest_route_with(&cache, &ds, &[0, 1], Coord::new(0.0, 0.0), Coord::new(0.02, 0.0), None, 50.0).unwrap();
+        assert_eq!(r_forward.rows, vec![0], "source-order tie break chooses row 0 first");
+        assert!(cache.lock().unwrap().is_some(), "completed build populates cache");
+
+        let r_reversed = shortest_route_with(&cache, &ds, &[1, 0], Coord::new(0.0, 0.0), Coord::new(0.02, 0.0), None, 50.0).unwrap();
+        assert_eq!(r_reversed.rows, vec![1], "reversed source order chooses row 1 first");
+        assert_eq!(r_forward.cost.to_bits(), r_reversed.cost.to_bits());
+        assert_eq!(r_forward.length_m.to_bits(), r_reversed.length_m.to_bits());
+    }
+
+    #[test]
+    fn parallel_build_bounds_chunk_memory_and_refuses_hostile_polylines_like_serial() {
+        // 300 rows of 200-segment polylines (60,000 segments total), plus one 5,000-segment row
+        // larger than a small chunk budget to exercise both bounded chunk splitting and direct
+        // folding of single giant rows.
+        let mut ds = Dataset::new("hostile", GeometryType::Polyline, vec![]);
+        for i in 0..300usize {
+            let y = 35.0 + (i as f64) * 0.001;
+            let n_segs = if i == 100 { 5_000 } else { 200 };
+            let pts: Vec<Coord> = (0..=n_segs).map(|k| Coord::new(-90.0 + (k as f64) * 0.0001, y)).collect();
+            ds.push(Some(Geometry::Line(vec![pts])), vec![]);
+        }
+        let rows: Vec<usize> = (0..ds.features.len()).collect();
+
+        // When the limit is below total segments, both serial and parallel refuse with the same error.
+        let limit = 10_000;
+        let serial_err = Network::build_with_limits(&ds, &rows, None, 1, limit, 4_000).err().unwrap();
+        let parallel_err = Network::build_with_limits(&ds, &rows, None, 4, limit, 4_000).err().unwrap();
+        assert!(serial_err.contains("too large"), "{serial_err}");
+        assert!(parallel_err.contains("too large"), "{parallel_err}");
+
+        // Shared segment counter stops batch preparation before preparing all 64 batches in a chunk.
+        let to = ds.lonlat_conversion().unwrap();
+        let shared = AtomicUsize::new(0);
+        let prepared = prepare_batch(&ds, &to, &rows[..64], None, &shared, limit).unwrap();
+        let prepared_segs: usize = prepared.iter().map(|r| r.segs.len()).sum();
+        assert!(prepared_segs <= limit + PREPARED_SEG_FLUSH, "prepared {prepared_segs} segments past limit {limit}");
+
+        // Right at the exact segment total, multi-chunk parallel build matches serial bit-for-bit.
+        let total_segs = 299 * 200 + 5_000;
+        let one = Network::build_with_limits(&ds, &rows, None, 1, total_segs, 4_000).unwrap();
+        let four = Network::build_with_limits(&ds, &rows, None, 4, total_segs, 4_000).unwrap();
+        assert_eq!(one.segs.len(), total_segs);
+        assert_eq!(one.adj_offsets, four.adj_offsets);
+        assert_eq!(one.segs.len(), four.segs.len());
+        assert!(
+            one.adj_edges.iter().zip(&four.adj_edges).all(|(a, b)| a.to == b.to && a.seg == b.seg && a.cost.to_bits() == b.cost.to_bits())
+        );
     }
 }

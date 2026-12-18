@@ -945,18 +945,33 @@ pub(crate) enum RanAhead {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// A read-only command's prepared result, replayed by its ordinary admitted handler.
+/// A read-only or layer-creating command's prepared result, replayed by its ordinary admitted handler.
 pub(crate) struct ScriptRead {
     command: &'static str,
     params: Value,
     value: Box<dyn std::any::Any + Send>,
+    /// Worker-created `(map, layer id, instance)` identities installed by this read during recording.
+    created_layers: Vec<(u64, u32, u64)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Keeps a typed worker result in prefix order for the live command's authorized replay.
 pub(crate) fn record_read<T: Send + 'static>(s: &mut Session, command: &'static str, params: &Value, value: T) {
+    record_read_with_layers(s, command, params, value, Vec::new());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Keeps a typed worker result and any worker-created layer identities it installed during
+/// recording, so later script steps can bind to the replayed layer over its shared row storage.
+pub(crate) fn record_read_with_layers<T: Send + 'static>(
+    s: &mut Session,
+    command: &'static str,
+    params: &Value,
+    value: T,
+    created_layers: Vec<(u64, u32, u64)>,
+) {
     if let Some(Ahead::Recording(ran)) = &mut s.tools_ahead {
-        ran.push(RanAhead::Read(ScriptRead { command, params: params.clone(), value: Box::new(value) }));
+        ran.push(RanAhead::Read(ScriptRead { command, params: params.clone(), value: Box::new(value), created_layers }));
     }
 }
 
@@ -964,7 +979,7 @@ pub(crate) fn record_read<T: Send + 'static>(s: &mut Session, command: &'static 
 /// A replayed read must consume its recorded result, never recompute after a mismatch.
 /// Past the recorded prefix, return no result so the caller's normal execution guard applies.
 pub(crate) fn take_read<T: 'static>(s: &mut Session, command: &str, params: &Value) -> Result<Option<T>, String> {
-    let Some(Ahead::Taking(ran, _)) = &mut s.tools_ahead else { return Ok(None) };
+    let Some(Ahead::Taking(ran, _, _)) = &mut s.tools_ahead else { return Ok(None) };
     let mismatch = || "the script's prepared read changed: run the script again".to_string();
     let Some(next) = ran.pop_front() else { return Ok(None) };
     let RanAhead::Read(next) = next else { return Err(mismatch()) };
@@ -978,7 +993,35 @@ pub(crate) fn take_read<T: 'static>(s: &mut Session, command: &str, params: &Val
 /// Whether this typed replay created the worker's layer identity. Callers must still compare
 /// map, row storage and metadata with the live output; this never authorizes an existing layer.
 pub(super) fn replay_created_layer(s: &Session, map: u64, layer: u32, instance: u64) -> bool {
-    matches!(&s.tools_ahead, Some(Ahead::Taking(_, created)) if created.contains(&(map, layer, instance)))
+    matches!(&s.tools_ahead, Some(Ahead::Taking(_, created, _)) if created.contains(&(map, layer, instance)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Records the live `(layer_id, instance)` allocated when a replayed read installs a layer created
+/// on the worker copy, so follow-up script steps match even when unrelated layers shifted IDs.
+pub(super) fn bind_replayed_layer(s: &mut Session, map: u64, worker_layer: u32, worker_instance: u64, live_layer: u32, live_instance: u64) {
+    if let Some(Ahead::Taking(_, _, bindings)) = &mut s.tools_ahead {
+        bindings.insert((map, worker_layer, worker_instance), (live_layer, live_instance));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Whether a live `(live_layer, live_instance)` matches a worker-created layer identity during
+/// script replay: exact live binding when a replayed read installed it, or same layer id for
+/// worker-created tool outputs. Existing layers never match here.
+pub(super) fn replayed_layer_matches(
+    s: &Session,
+    map: u64,
+    worker_layer: u32,
+    worker_instance: u64,
+    live_layer: u32,
+    live_instance: u64,
+) -> bool {
+    let Some(Ahead::Taking(_, created, bindings)) = &s.tools_ahead else { return false };
+    if let Some(&(bound_layer, bound_instance)) = bindings.get(&(map, worker_layer, worker_instance)) {
+        return bound_layer == live_layer && bound_instance == live_instance;
+    }
+    worker_layer == live_layer && created.contains(&(map, worker_layer, worker_instance))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -986,7 +1029,11 @@ pub(super) fn replay_created_layer(s: &Session, map: u64, layer: u32, instance: 
 /// here.
 pub(crate) enum Ahead {
     Recording(Vec<RanAhead>),
-    Taking(std::collections::VecDeque<RanAhead>, std::collections::HashSet<(u64, u32, u64)>),
+    Taking(
+        std::collections::VecDeque<RanAhead>,
+        std::collections::HashSet<(u64, u32, u64)>,
+        std::collections::HashMap<(u64, u32, u64), (u32, u64)>,
+    ),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1054,7 +1101,7 @@ pub(crate) fn taking<T>(s: &mut Session, ran: RanAheads, run: impl FnOnce(&mut S
     if ran.selection_admission.is_some() {
         s.selection_admission = ran.selection_admission;
     }
-    s.tools_ahead = Some(Ahead::Taking(ran.tools.into(), ran.created_layers));
+    s.tools_ahead = Some(Ahead::Taking(ran.tools.into(), ran.created_layers, std::collections::HashMap::new()));
     s.files_ahead = Some(FilesAhead::Taking(ran.files.into()));
     s.grids_ahead = Some(crate::image_grid::Ahead::taking(ran.grids));
     s.zones_ahead = Some(super::imagery::ZonesAhead::Taking(ran.zones.into()));
@@ -1080,8 +1127,13 @@ pub(crate) fn ran_ahead(s: &mut Session) -> RanAheads {
     // Their worker identities must survive until live replay reaches those steps too.
     let created_layers = tools
         .iter()
-        .filter_map(|ran| if let RanAhead::Tool(tool) = ran { Some(tool) } else { None })
-        .flat_map(|tool| tool.grid_outputs.iter().map(|layer| (tool.read.map.instance_id(), layer.id, layer.instance_id())))
+        .flat_map(|ran| match ran {
+            RanAhead::Tool(tool) => {
+                tool.grid_outputs.iter().map(|layer| (tool.read.map.instance_id(), layer.id, layer.instance_id())).collect::<Vec<_>>()
+            }
+            RanAhead::Read(read) => read.created_layers.clone(),
+            RanAhead::Table(_) => Vec::new(),
+        })
         .collect();
     let files = match s.files_ahead.take() {
         Some(FilesAhead::Recording(read)) => read,
@@ -1127,7 +1179,7 @@ fn read_batch_file(s: &mut Session, path: &std::path::Path) -> Result<(Dataset, 
 /// The next tool run ahead, if it is this one on the same inputs: its result, the streamed rows
 /// it read whole and how long it took. Any other drops the rest, which came after it.
 fn take_ahead(s: &mut Session, pin: &crate::policy::ToolPin, params: &Value) -> Option<Box<ToolAhead>> {
-    let Some(Ahead::Taking(ran, _)) = &mut s.tools_ahead else {
+    let Some(Ahead::Taking(ran, _, _)) = &mut s.tools_ahead else {
         crate::image_grid::invalidate_script_grids(s);
         return None;
     };
