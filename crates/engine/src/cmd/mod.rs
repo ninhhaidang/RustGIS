@@ -193,6 +193,12 @@ pub(crate) fn required_parameter(p: &Value, key: &str, detail: &str) -> String {
     code.message(detail)
 }
 
+/// Preserves a [`rustgis_data::DataError`]'s typed code at the front of a plain command error.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn data_error_message(e: &rustgis_data::DataError) -> String {
+    e.code().map_or_else(|| e.to_string(), |code| code.message(e))
+}
+
 /// Parse a user-supplied CRS and report an explicit WKT compatibility choice, or a shift its WKT
 /// gives that isn't applied.
 pub(crate) fn parse_crs(s: &mut Session, text: &str) -> Result<rustgis_data::raster::Crs, String> {

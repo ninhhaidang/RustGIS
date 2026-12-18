@@ -3862,7 +3862,7 @@ fn a_carried_login_binds_its_own_origin_and_says_why_it_cannot() {
     let mut s = session(None);
     let id = new(&mut s, json!({"kind":"stac","address":format!("{origin}/stac"),"auth":"header","keyName":"X-Key"}));
     assert!(web::carried(&s, &id).err().unwrap().contains("log in first"), "no login is open yet");
-    s.run("connection.login", &json!({"id":id,"apiKey":"RGSYNTH_carried_4662"})).unwrap();
+    s.run("connection.login", &json!({"id":id,"apiKey":"fixture"})).unwrap();
     let carried = web::carried(&s, &id).unwrap().unwrap();
     let plain = format!("{origin}/a/b.tif");
     let bound = carried.bind(&plain).unwrap();

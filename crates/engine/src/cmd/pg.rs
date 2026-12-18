@@ -114,12 +114,12 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             return Err(format!("{name}: not a PostgreSQL connection"));
         };
         let label = Database::Postgres(dsn.clone()).short();
-        let err = |e: rustgis_data::DataError| format!("{label}: {e}");
+        let err = |e: rustgis_data::DataError| e.with_context(&label);
         // The user's own credentials (PGPASSWORD, the password file) go only to the database
         // they connected to this session, never to one a project file names.
         let ask = s.postgis.as_deref() == Some(dsn.as_str());
         let conn = postgis::connect_writable(&dsn, ask)
-            .map_err(|e| format!("{label}: {e} (connect again: Home › Add Data › Database…, Load for editing)"))?;
+            .map_err(|e| format!("{} (connect again: Home › Add Data › Database…, Load for editing)", e.with_context(&label)))?;
         let t = postgis::find_table(&conn, &table).map_err(err)?;
         let src = postgis::PostgisSource::open(conn, t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
         let rows = changes.insert_rows.clone();
@@ -313,10 +313,10 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
             return Err(format!("{name}: not a PostgreSQL connection"));
         };
         let label = Database::Postgres(dsn.clone()).short();
-        let err = |e: rustgis_data::DataError| format!("{label}: {e}");
+        let err = |e: rustgis_data::DataError| e.with_context(&label);
         let ask = s.postgis.as_deref() == Some(dsn.as_str());
         let conn = postgis::connect(&dsn, ask)
-            .map_err(|e| format!("{label}: {e} (connect again: Home › Add Data › Database…, Load for editing)"))?;
+            .map_err(|e| format!("{} (connect again: Home › Add Data › Database…, Load for editing)", e.with_context(&label)))?;
         let t = postgis::find_table(&conn, &edit.origin.table).map_err(err)?;
         let src = postgis::PostgisSource::open(conn, t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
         let limit = if edit.limit == 0 { postgis::MAX_EDITABLE } else { edit.limit.clamp(1, postgis::MAX_EDITABLE) };
@@ -440,9 +440,9 @@ fn connect(s: &mut Session, p: &Value) -> CmdResult {
         let dsn = connection_param(p)?;
         let db = Database::Postgres(dsn.clone());
         let label = db.short();
-        let conn = postgis::connect(&dsn, true).map_err(|e| format!("{label}: {e}"))?;
+        let conn = postgis::connect(&dsn, true).map_err(|e| e.with_context(&label))?;
         // Listing the tables checks the database has PostGIS.
-        let tables = postgis::tables(&conn).map_err(|e| format!("{label}: {e}"))?;
+        let tables = postgis::tables(&conn).map_err(|e| e.with_context(&label))?;
         s.postgis = Some(dsn);
         s.notify(format!("Connected to {label}: {} tables with geometry", tables.len()), false);
         Ok(json!({"connected": true, "connection": db.label(), "database": label, "tables": tables.len()}))
@@ -460,8 +460,8 @@ fn tables(s: &mut Session, p: &Value) -> CmdResult {
         use rustgis_data::source::{duckdb::Database, postgis};
         let dsn = s.postgis.clone().ok_or_else(|| rustgis_data::error::ErrorCode::DatabaseNotConnected.message(NOT_CONNECTED))?;
         let label = Database::Postgres(dsn.clone()).short();
-        let conn = postgis::connect(&dsn, true).map_err(|e| format!("{label}: {e}"))?;
-        let all = postgis::tables(&conn).map_err(|e| format!("{label}: {e}"))?;
+        let conn = postgis::connect(&dsn, true).map_err(|e| e.with_context(&label))?;
+        let all = postgis::tables(&conn).map_err(|e| e.with_context(&label))?;
         let schema = ps(p, "schema").map(str::trim).filter(|v| !v.is_empty());
         let listed: Vec<Value> = all
             .iter()
@@ -491,7 +491,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
         let name = ps(p, "table").map(str::trim).filter(|t| !t.is_empty()).ok_or("table is required")?;
         let db = Database::Postgres(dsn.clone());
         let label = db.short();
-        let err = |e: rustgis_data::DataError| format!("{label}: {e}");
+        let err = |e: rustgis_data::DataError| e.with_context(&label);
         let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
         let condition = ps(p, "where");
         let limit = f(p, "limit").map_or(postgis::MAX_EDITABLE, |n| n.clamp(1.0, postgis::MAX_EDITABLE as f64) as usize);

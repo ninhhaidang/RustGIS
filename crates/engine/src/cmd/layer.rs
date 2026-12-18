@@ -6254,7 +6254,7 @@ fn add_tables(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Dat
             }
             // A table that fails doesn't stop the others.
             Err(e) if !single => {
-                s.notify(format!("{path}: {}: {e}", t.label()), true);
+                s.notify(e.with_context(format!("{path}: {}", t.label())), true);
                 continue;
             }
             Err(e) => return Err(err(e)),
@@ -6807,13 +6807,21 @@ fn land_live(
                 // The only one: its failure is the command's, carrying what the add left.
                 return Err(with_left(e, &said));
             }
-            s.notify(format!("{label}: {}: {e}", t.label()), true);
+            s.notify(rustgis_data::error::ErrorCode::with_context(&e, format!("{label}: {}", t.label())), true);
+            Ok(())
+        };
+        let fail_data = |s: &mut Session, e: &rustgis_data::DataError| -> Result<(), String> {
+            if single {
+                // The only one: its failure is the command's, carrying what the add left.
+                return Err(with_left(super::data_error_message(e), &said));
+            }
+            s.notify(e.with_context(format!("{label}: {}", t.label())), true);
             Ok(())
         };
         let families = match families {
             Ok(f) => f,
             Err(e) => {
-                fail(s, e.to_string())?;
+                fail_data(s, &e)?;
                 continue;
             }
         };
@@ -6825,7 +6833,7 @@ fn land_live(
                 Ok(src) => src,
                 Err(e) => {
                     failed = true;
-                    fail(s, e.to_string())?;
+                    fail_data(s, &e)?;
                     continue;
                 }
             };
@@ -6933,7 +6941,7 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 out.clone()
             }
-            None => duckdb::run(&duckdb::Query { sql, database: database.as_ref(), crs }).map_err(|e| e.to_string())?,
+            None => duckdb::run(&duckdb::Query { sql, database: database.as_ref(), crs }).map_err(|e| super::data_error_message(&e))?,
         };
         let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Query");
         let origin = |family| rustgis_map::source::DuckdbOrigin {

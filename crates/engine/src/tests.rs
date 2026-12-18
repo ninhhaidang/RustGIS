@@ -49105,6 +49105,145 @@ fn database_login_codes_reach_saved_connection_commands() {
     assert_eq!(ErrorCode::from_message(&browse), Some(ErrorCode::SourceAccessDenied), "{browse}");
 }
 
+/// Public editing commands keep a proven refused login, without changing the failed run's state.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn database_login_codes_reach_postgis_commands() {
+    if isolate_process_test("tests::database_login_codes_reach_postgis_commands") {
+        return;
+    }
+    use rustgis_data::{error::ErrorCode, source::duckdb::Database};
+    use rustgis_map::source::{PostgisEdit, PostgisOrigin};
+    // `HeldPostgres::starting(0, true)` closes the first connection without an answer so the
+    // initial `pg.connect` exercises an uncoded transport failure before login refusals below.
+    let server = HeldPostgres::starting(0, true);
+    let address = server.dsn();
+    let Database::Postgres(dsn) = Database::parse(&address) else { panic!("PostgreSQL fixture") };
+    let mut s = world();
+    let before = serde_json::to_value(&s.project).unwrap();
+    let ordinary = s.run("pg.connect", &json!({"connection":address,"password":"fixture-first"})).unwrap_err();
+    assert_eq!(ErrorCode::from_message(&ordinary), None, "{ordinary}");
+    assert!(ordinary.starts_with("held: "), "{ordinary}");
+    assert!(s.postgis.is_none());
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    s.postgis = Some(dsn.clone());
+    let layer = &mut s.map_mut().layers[0];
+    let name = layer.name.clone();
+    layer.postgis = Some(PostgisEdit {
+        origin: PostgisOrigin { database: address.clone(), table: "roads".into(), family: None, crs: None },
+        key: "id".into(),
+        srid: 4326,
+        writable: true,
+        condition: None,
+        limit: 0,
+        versions: Default::default(),
+    });
+    let before = serde_json::to_value(&s.project).unwrap();
+    let history = (s.undo.len(), s.redo.len(), s.dirty());
+    let mut codes = Vec::new();
+    for (command, params) in [
+        ("pg.connect", json!({"connection":address,"password":"fixture-retry"})),
+        ("pg.tables", json!({})),
+        ("pg.addLayer", json!({"table":"roads"})),
+        ("pg.saveEdits", json!({"layer":name})),
+        ("pg.discardEdits", json!({"layer":name})),
+    ] {
+        let notices = s.notices.len();
+        let error = s.run(command, &params).unwrap_err();
+        codes.push((command, ErrorCode::from_message(&error)));
+        assert!(error.contains("held: password authentication failed"), "{command}: {error}");
+        assert!(!error.contains("fixture-"), "{command}: {error}");
+        if matches!(command, "pg.saveEdits" | "pg.discardEdits") {
+            assert!(error.ends_with("(connect again: Home › Add Data › Database…, Load for editing)"), "{error}");
+        }
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "{command}");
+        assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), history, "{command}");
+        assert_eq!(s.notices.len(), notices + 1, "{command}");
+        assert!(s.notices.last().is_some_and(|n| n.error && n.text == error), "{command}");
+        assert_eq!(s.postgis.as_deref(), Some(dsn.as_str()));
+    }
+    assert_eq!(*server.passwords.lock().unwrap(), vec!["fixture-retry"; 5]);
+    assert!(codes.iter().all(|(_, code)| *code == Some(ErrorCode::SourceAccessDenied)), "{codes:?}");
+}
+
+/// A typed cache failure survives the SQL adapters; ordinary validation and Cancel stay plain.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[test]
+fn sql_commands_keep_typed_io_errors() {
+    use rustgis_data::{error::ErrorCode, source::duckdb};
+    use std::os::unix::fs::PermissionsExt;
+    let serial = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let cache = std::env::temp_dir().join(format!("rustgis-sql-errors-{}-{serial}", std::process::id()));
+    if isolate_process_test_with("tests::sql_commands_keep_typed_io_errors", &[("RUSTGIS_DUCKDB_CACHE", &cache)]) {
+        return;
+    }
+    if !duckdb::test_runs().unwrap() {
+        return;
+    }
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let cache = duckdb::cache_dir().unwrap();
+    std::fs::create_dir(&cache).unwrap();
+    let _cleanup = Cleanup(cache.clone());
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(cache.join("permission-probe"), b"").is_ok() {
+        assert!(
+            std::env::var_os("RUSTGIS_REQUIRE_DUCKDB").is_none_or(|v| v.is_empty()),
+            "RUSTGIS_REQUIRE_DUCKDB is set, but this runner can write to a mode-0500 directory"
+        );
+        eprintln!("skipping read-only cache case: this runner can write to a mode-0500 directory");
+        return;
+    }
+    let mut s = world();
+    let before = serde_json::to_value(&s.project).unwrap();
+    let history = (s.undo.len(), s.redo.len(), s.dirty());
+    let notices = s.notices.len();
+    let query = s.run("sql.query", &json!({"sql":"SELECT 1"})).unwrap_err();
+    let add_sql = s.run("layer.addSql", &json!({"sql":"SELECT 1"})).unwrap_err();
+    let schema = s.run("sql.schema", &json!({"database":"postgres:host=localhost dbname=held"})).unwrap_err();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let invalid = s.run("sql.query", &json!({"sql":" "})).unwrap_err();
+    let add_invalid = s.run("layer.addSql", &json!({"sql":" "})).unwrap_err();
+    let missing = s.run("sql.schema", &json!({"database":cache.join("missing.duckdb")})).unwrap_err();
+    let cancelled = {
+        let control = rustgis_analysis::control::Control::new();
+        control.cancel();
+        let _control = rustgis_data::progress::install(Some(control));
+        s.run("sql.query", &json!({"sql":"SELECT 1"})).unwrap_err()
+    };
+    let add_cancelled = {
+        let control = rustgis_analysis::control::Control::new();
+        control.cancel();
+        let _control = rustgis_data::progress::install(Some(control));
+        s.run("layer.addSql", &json!({"sql":"SELECT 1"})).unwrap_err()
+    };
+    assert_eq!(
+        (ErrorCode::from_message(&query), ErrorCode::from_message(&add_sql), ErrorCode::from_message(&schema)),
+        (Some(ErrorCode::PermissionDenied), Some(ErrorCode::PermissionDenied), Some(ErrorCode::PermissionDenied)),
+        "query: {query}; add_sql: {add_sql}; schema: {schema}"
+    );
+    assert!(schema.contains("held: "), "{schema}");
+    assert_eq!(invalid, "the query is empty");
+    assert_eq!(add_invalid, "the query is empty");
+    assert_eq!(ErrorCode::from_message(&missing), None, "{missing}");
+    assert_eq!(missing, format!("missing: {}: no such database", cache.join("missing.duckdb").display()));
+    assert_eq!(cancelled, "cancelled");
+    assert_eq!(add_cancelled, "cancelled");
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), history);
+    assert_eq!(s.notices.len(), notices + 8);
+    for (notice, error) in
+        s.notices[notices..].iter().zip([query, add_sql, schema, invalid, add_invalid, missing, cancelled, add_cancelled])
+    {
+        assert!(notice.error && notice.text == error, "{notice:?}");
+    }
+}
+
 /// A window opens a project's database layers off the frame: the open returns with them waiting,
 /// a database that refuses the login is asked once for all its layers, and once they land they
 /// say what a project opened in place says.
