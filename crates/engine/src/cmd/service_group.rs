@@ -486,6 +486,8 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     // Label expressions a refresh left unreadable, said once each layer is read; and the layers
     // whose classes no longer read, drawn with a single symbol.
     let mut notes = Vec::new();
+    let mut dropped_queries: Vec<(String, String)> = Vec::new();
+    let mut dropped_filters: Vec<(String, usize, String)> = Vec::new();
     let mut singled = Vec::new();
     let mut size_cleared = Vec::new();
     let mut heat_cleared = Vec::new();
@@ -589,10 +591,25 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                 // Named with its layer, for one notice for the refresh.
                 relabelled.extend(moved_classes.into_iter().map(|(class, named, now)| (format!("{name} \u{203a} {class}"), named, now)));
             }
-            if layer.definition_query.as_deref().is_some_and(|q| rustgis_data::query::parse_fields(q, &layer.dataset).is_err()) {
+            if let Some(e) = layer.definition_query.as_deref().and_then(|q| rustgis_data::query::parse_fields(q, &layer.dataset).err()) {
+                dropped_queries.push((name.clone(), e));
                 layer.definition_query = None;
             }
-            layer.display_filters.retain(|f| rustgis_data::query::parse_fields(&f.where_, &layer.dataset).is_ok());
+            let mut bad_filters = 0usize;
+            let mut first_filter_err = None;
+            layer.display_filters.retain(|f| match rustgis_data::query::parse_fields(&f.where_, &layer.dataset) {
+                Ok(_) => true,
+                Err(e) => {
+                    bad_filters += 1;
+                    if first_filter_err.is_none() {
+                        first_filter_err = Some(e);
+                    }
+                    false
+                }
+            });
+            if let Some(e) = first_filter_err {
+                dropped_filters.push((name.clone(), bad_filters, e));
+            }
             area_notes.push(layer.id);
             layer.touch_geometry();
             child.layer = layer.id;
@@ -616,6 +633,63 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     }
     if moved > 0 {
         s.notify(format!("{moved} saved label move(s) reset in refreshed service layers"), false);
+    }
+    match dropped_queries.as_slice() {
+        [] => {}
+        [(layer, e)] => {
+            let text = crate::notice_text::NoticeText::format(
+                "{layer}: its definition query can't be read on the reloaded fields, so it was removed: {error}",
+                [("layer", layer.clone().into()), ("error", e.clone().into())],
+            );
+            s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, text);
+        }
+        several => {
+            let items = several
+                .iter()
+                .map(|(layer, e)| {
+                    crate::notice_text::NoticeText::format(
+                        "{layer}: {error}",
+                        [("layer", layer.clone().into()), ("error", e.clone().into())],
+                    )
+                })
+                .collect();
+            let text = crate::notice_text::NoticeText::format(
+                "{count} refreshed service layers had definition queries that can't be read on the reloaded fields, so they were removed: {layers}",
+                [("count", several.len().to_string().into()), ("layers", crate::notice_text::NoticeText::list_capped(items))],
+            );
+            s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, text);
+        }
+    }
+    match dropped_filters.as_slice() {
+        [] => {}
+        [(layer, count, e)] => {
+            let text = crate::notice_text::NoticeText::format(
+                "{layer}: {count} display filter(s) can't be read on the reloaded fields, so they were removed: {error}",
+                [("layer", layer.clone().into()), ("count", count.to_string().into()), ("error", e.clone().into())],
+            );
+            s.notify_loss(rustgis_data::loss::LossCode::DroppedDisplayFilter, text);
+        }
+        several => {
+            let total: usize = several.iter().map(|(_, n, _)| *n).sum();
+            let items = several
+                .iter()
+                .map(|(layer, count, e)| {
+                    crate::notice_text::NoticeText::format(
+                        "{layer} ({count}): {error}",
+                        [("layer", layer.clone().into()), ("count", count.to_string().into()), ("error", e.clone().into())],
+                    )
+                })
+                .collect();
+            let text = crate::notice_text::NoticeText::format(
+                "{total} display filter(s) across {layers_count} refreshed service layers can't be read on the reloaded fields, so they were removed: {layers}",
+                [
+                    ("total", total.to_string().into()),
+                    ("layers_count", several.len().to_string().into()),
+                    ("layers", crate::notice_text::NoticeText::list_capped(items)),
+                ],
+            );
+            s.notify_loss(rustgis_data::loss::LossCode::DroppedDisplayFilter, text);
+        }
     }
     if let Some(note) = crate::cmd::design::display_area_messages(area_notes.into_iter().filter_map(|id| s.map().layer(id))) {
         s.notify(note, false);
