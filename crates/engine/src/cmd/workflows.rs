@@ -2884,6 +2884,9 @@ fn load_band_math_extras(
     }
     for layer in &plan.extras {
         let read = layer.input.read()?;
+        if read.overview.is_some() {
+            return Err(full_resolution_error(&layer.input.layer_name, BAND_MATH_FULL_RES_REASON));
+        }
         let same = rasterops::same_grid(&read, src);
         loaded.push((
             ResampledSource::Layer(layer.input.layer),
@@ -3021,6 +3024,29 @@ fn collect_extra_bands<'a>(src: &'a Raster, plan: Option<&'a BandMathPlan>, stor
     out
 }
 
+const BAND_MATH_FULL_RES_REASON: &str = "band math reading other layers";
+const RESAMPLE_TARGET_FULL_RES_REASON: &str = "resampling onto another layer";
+const CHAIN_FULL_RES_REASON: &str = "a chain that reads another layer or resamples onto one";
+
+/// Error message when `layer_name` cannot be read whole at its full resolution for `needed_by`.
+fn full_resolution_error(layer_name: &str, needed_by: &str) -> String {
+    format!("{layer_name}: too large to read whole at its full size, which {needed_by} needs: clip it to a smaller extent first")
+}
+
+/// Refuses `layer` when it cannot be read whole at its full size: either a local file too large to
+/// read whole (`in_blocks::plan_read`) or a non-local layer holding an overview (such as a remote
+/// COG opened in place).
+fn require_full_resolution(layer: &Input, needed_by: &str) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let too_large = super::in_blocks::plan_read(layer).is_some();
+    #[cfg(target_arch = "wasm32")]
+    let too_large = false;
+    if too_large || (!layer.reads_local_file() && layer.held().overview.is_some()) {
+        return Err(full_resolution_error(&layer.layer_name, needed_by));
+    }
+    Ok(())
+}
+
 /// What a raster function reads of the session, and the work that applies it.
 fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
     let bound_targets = s.bound_chain_targets();
@@ -3032,14 +3058,21 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         terrain_method(p)?;
     }
     let bm_plan = band_math_plan(s, p, BandMathPrimary::Layer { src: &src, legacy_held: None }, &[], 0, false, bound_targets.as_ref())?;
-    // Band math that reads other layers reads its layer whole, never a block at a time: a file
-    // too large for that is refused rather than read from an overview, on a coarser grid.
-    #[cfg(not(target_arch = "wasm32"))]
-    if bm_plan.as_ref().is_some_and(|plan| !plan.extras.is_empty()) && super::in_blocks::plan_read(&src).is_some() {
-        return Err(format!(
-            "{}: too large to read whole at its full size, which band math reading other layers needs: clip it to a smaller extent first",
-            src.layer_name
-        ));
+    // Band math that reads other layers (and resampling onto a target layer) reads every
+    // referenced layer whole at full size, never a block at a time or from an overview: refuse any
+    // layer too large to read whole or holding a non-local overview (such as a remote COG opened
+    // in place).
+    let has_extras = bm_plan.as_ref().is_some_and(|plan| !plan.extras.is_empty());
+    if let Some(plan) = &bm_plan
+        && !plan.extras.is_empty()
+    {
+        require_full_resolution(&src, BAND_MATH_FULL_RES_REASON)?;
+        for extra in &plan.extras {
+            require_full_resolution(&extra.input, BAND_MATH_FULL_RES_REASON)?;
+        }
+    }
+    if let Some(t) = &target {
+        require_full_resolution(t, RESAMPLE_TARGET_FULL_RES_REASON)?;
     }
     let name = out_name(p, format!("{}_{}", src.layer_name, ps(p, "function").unwrap_or("")))?;
     let defaults = s.raster_defaults.clone();
@@ -3075,17 +3108,25 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         }));
     }
     Ok(Box::new(move || {
-        let src = src.read()?;
-        let target = read_target(target.as_ref())?;
+        let src_read = src.read()?;
+        if has_extras && src_read.overview.is_some() {
+            return Err(full_resolution_error(&src.layer_name, BAND_MATH_FULL_RES_REASON));
+        }
+        let target_read = read_target(target.as_ref())?;
+        if let (Some(target_input), Some(read)) = (&target, &target_read)
+            && read.overview.is_some()
+        {
+            return Err(full_resolution_error(&target_input.layer_name, RESAMPLE_TARGET_FULL_RES_REASON));
+        }
         let mut remaps = Remaps::default();
         let storage = match &bm_plan {
-            Some(plan) => load_band_math_extras(&src, plan, &[], 0, rustgis_data::raster::max_samples(), &mut remaps)?,
+            Some(plan) => load_band_math_extras(&src_read, plan, &[], 0, rustgis_data::raster::max_samples(), &mut remaps)?,
             None => Vec::new(),
         };
-        let extras = collect_extra_bands(&src, bm_plan.as_ref(), &storage);
-        let pixels = apply_function(&src, &p, target.as_deref(), &extras, &mut remaps, None, None)?;
+        let extras = collect_extra_bands(&src_read, bm_plan.as_ref(), &storage);
+        let pixels = apply_function(&src_read, &p, target_read.as_deref(), &extras, &mut remaps, None, None)?;
         // Only a resample takes another raster's grid.
-        let raster = derive_function(target.as_deref().unwrap_or(&src), &name, &p, pixels)?;
+        let raster = derive_function(target_read.as_deref().unwrap_or(&src_read), &name, &p, pixels)?;
         let made = made_then(raster, None, Some(remaps.then()))?;
         Ok(if is_hillshade(&p) { hillshade_look(made, &defaults) } else { made })
     }))
@@ -3685,16 +3726,7 @@ pub(crate) fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String
     let full_res = multi_input || (uses_chain_features && planned.iter().any(|st| st.target.is_some()));
     if full_res {
         for layer in chain_layers.iter().chain(planned.iter().filter_map(|st| st.target.as_ref())) {
-            #[cfg(not(target_arch = "wasm32"))]
-            let too_large = super::in_blocks::plan_read(layer).is_some();
-            #[cfg(target_arch = "wasm32")]
-            let too_large = false;
-            if too_large || (!layer.reads_local_file() && layer.held().overview.is_some()) {
-                return Err(format!(
-                    "{}: too large to read whole at its full size, which a chain that reads another layer or resamples onto one needs: clip it to a smaller extent first",
-                    layer.layer_name
-                ));
-            }
+            require_full_resolution(layer, CHAIN_FULL_RES_REASON)?;
         }
     }
     // A file too large to read whole at its full size: a block at a time (#2865), with the cells
@@ -3760,10 +3792,7 @@ pub(crate) fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String
         for layer in &chain_layers {
             let read = layer.read()?;
             if full_res && read.overview.is_some() {
-                return Err(format!(
-                    "{}: too large to read whole at its full size, which a chain that reads another layer or resamples onto one needs: clip it to a smaller extent first",
-                    layer.layer_name
-                ));
+                return Err(full_resolution_error(&layer.layer_name, CHAIN_FULL_RES_REASON));
             }
             loaded_layers.push(read);
         }
@@ -3776,10 +3805,10 @@ pub(crate) fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String
                 && target.as_ref().is_some_and(|r| r.overview.is_some())
             {
                 return Err(format!(
-                    "step {} ({}): {}: too large to read whole at its full size, which a chain that reads another layer or resamples onto one needs: clip it to a smaller extent first",
+                    "step {} ({}): {}",
                     i + 1,
                     st.func,
-                    target_input.layer_name
+                    full_resolution_error(&target_input.layer_name, CHAIN_FULL_RES_REASON)
                 ));
             }
             loaded_targets.push(target);
