@@ -87,11 +87,11 @@ pub fn commands() -> Vec<C> {
         C::new("raster.function", "Raster Functions", "Analyze › Raster", raster_function).inputs(function_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Raster Functions", function_work)
             .params(
-            r#"{"layer": raster name|id, "function": "slope"|"aspect"|"hillshade"|"ndvi"|"bandMath"|"remap"|"threshold"|"resample", "units"?: "degrees"|"percent" (slope only; default degrees; percent is 100 × tan(angle in radians)), "band"?: 1-based, "expression"?: "(b4-b3)/(b4+b3)" (bandMath's own raster calculator, not the field expression language: bands, functions, comparisons, con/setnull/isnull/nodata, 'layer', 'layer'.b2), "resampling"?: "nearest"|"bilinear"|"cubic"|"average"|"mode" (bandMath: how other layers on a different grid or coordinate system are resampled onto layer's grid; default nearest for integer rasters, bilinear otherwise), "ranges"?: [[lo, hi, value]] (lo inclusive, hi exclusive; [21, 22, 1] maps integer class 21 to 1), "value"?: number, "keep"?: bool (remap: keep unmatched cells), "nir"?, "red"?: band numbers (ndvi; default 4 and 3), "azimuth"?, "altitude"?, "zFactor"?, "target"?: raster (resample onto its grid), "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#,
+            r#"{"layer": raster name|id, "function": "slope"|"aspect"|"hillshade"|"ndvi"|"bandMath"|"remap"|"threshold"|"resample", "units"?: "degrees"|"percent" (slope only; default degrees; percent is 100 × tan(angle in radians)), "method"?: "planar"|"ground" (slope, aspect, hillshade; default planar; ground scales each row's cell size by the Mercator ground scale at its row centre on Mercator DEMs), "band"?: 1-based, "expression"?: "(b4-b3)/(b4+b3)" (bandMath's own raster calculator, not the field expression language: bands, functions, comparisons, con/setnull/isnull/nodata, 'layer', 'layer'.b2), "resampling"?: "nearest"|"bilinear"|"cubic"|"average"|"mode" (bandMath: how other layers on a different grid or coordinate system are resampled onto layer's grid; default nearest for integer rasters, bilinear otherwise), "ranges"?: [[lo, hi, value]] (lo inclusive, hi exclusive; [21, 22, 1] maps integer class 21 to 1), "value"?: number, "keep"?: bool (remap: keep unmatched cells), "nir"?, "red"?: band numbers (ndvi; default 4 and 3), "azimuth"?, "altitude"?, "zFactor"?, "target"?: raster (resample onto its grid), "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#,
         ),
         C::new("raster.functionChain", "Function Editor", "Analyze › Raster", function_chain).inputs(chain_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Function Editor", function_chain_work)
-            .params(r#"{"layer": raster name|id, "steps": [{"function", "id"?: step output name (unique in chain), "input"?: earlier step id|raster name|id (default: previous step's output, or layer for step 1), … (as raster.function; slope units: "degrees" (default) or "percent"; bandMath quoted names resolve to earlier step ids before raster layers)}], "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#),
+            .params(r#"{"layer": raster name|id, "steps": [{"function", "id"?: step output name (unique in chain), "input"?: earlier step id|raster name|id (default: previous step's output, or layer for step 1), … (as raster.function; slope units: "degrees" (default) or "percent"; terrain method: "planar" (default) or "ground"; bandMath quoted names resolve to earlier step ids before raster layers)}], "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#),
         C::new("analysis.suitability", "Suitability Modeler", "Analyze › Workflows", suitability).inputs(suitability_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Suitability Modeler", suitability_work)
             .params(
@@ -968,6 +968,12 @@ struct Remaps {
     /// Each terrain step on a Mercator raster ([`mercator_cell_scale`]), with how many steps were
     /// the same; one notice says them all.
     cell_scale: Vec<(CellScale, usize)>,
+    /// Each terrain step on a Mercator raster run with `"method": "ground"` (cells measured on the
+    /// ground row by row); one plain notice says them all.
+    ground_measured: Vec<(GroundStep, usize)>,
+    /// Each terrain step run with `"method": "ground"` on a non-Mercator raster (ignored; planar
+    /// used); one plain notice says them all.
+    ground_ignored: Vec<(GroundStep, usize)>,
     empty: Vec<(String, f64, f64)>,
     emptied: Option<String>,
     /// Each raster whose cells came out past the range of 32-bit floats, with how many, and
@@ -1022,6 +1028,8 @@ impl Remaps {
             }
         }
         let cell_scale = cell_scale_note(&self.cell_scale);
+        notes.extend(ground_measured_note(&self.ground_measured));
+        notes.extend(ground_ignored_note(&self.ground_ignored));
         // One notice for every distinct raster resampled, naming each with its method(s).
         // When two distinct retained target grids share a display name, disambiguate with their layer id.
         let mut target_ids_by_name: std::collections::HashMap<String, Vec<u32>> = std::collections::HashMap::new();
@@ -1146,6 +1154,88 @@ fn cell_scale_note(steps: &[(CellScale, usize)]) -> Option<String> {
         if total == 1 { "" } else { "s" },
         items.join("; ")
     ))
+}
+
+/// One terrain step that ran with `"method": "ground"`.
+#[derive(Clone, PartialEq, Eq)]
+struct GroundStep {
+    raster: String,
+    crs: String,
+    function: String,
+    /// Latitude or latitude span as text (`38.5° N`, or `30.0° N–60.0° N`), empty when not Mercator.
+    place: String,
+    /// Whether the Mercator raster's native first axis is north/south (`+axis=neu`), so scaling
+    /// runs column by column instead of row by row.
+    north_first: bool,
+}
+
+fn format_lat(lat: f64) -> String {
+    format!("{:.1}° {}", lat.abs(), if lat < 0.0 { "S" } else { "N" })
+}
+
+fn mercator_ground_step(r: &Raster, function: &str, ground: Option<&rustgis_geom::Extent>) -> GroundStep {
+    let ext = ground.copied().unwrap_or_else(|| r.extent());
+    let lo = format_lat(ext.min_y);
+    let hi = format_lat(ext.max_y);
+    let place = if lo == hi { lo } else { format!("{lo}–{hi}") };
+    GroundStep { raster: r.name.clone(), crs: r.crs.label(), function: function.to_string(), place, north_first: r.mercator_north_first() }
+}
+
+/// One plain notice for every Mercator terrain step measured on the ground along its northing axis.
+fn ground_measured_note(steps: &[(GroundStep, usize)]) -> Option<String> {
+    if steps.is_empty() {
+        return None;
+    }
+    let total: usize = steps.iter().map(|(_, n)| *n).sum();
+    let all_north_first = steps.iter().all(|(g, _)| g.north_first);
+    let any_north_first = steps.iter().any(|(g, _)| g.north_first);
+    let how = if all_north_first {
+        "column by column"
+    } else if any_north_first {
+        "by latitude"
+    } else {
+        "row by row"
+    };
+    let items: Vec<String> = steps
+        .iter()
+        .map(|(g, _)| {
+            let axis = if g.north_first { "column" } else { "row" };
+            format!("{} ({}): {} scaled by {axis} latitude ({})", g.raster, g.function, g.crs, g.place)
+        })
+        .collect();
+    Some(format!(
+        "{} terrain step{} measured a Mercator elevation model's cells on the ground {how}: {}",
+        total,
+        if total == 1 { "" } else { "s" },
+        items.join("; ")
+    ))
+}
+
+/// One plain notice for every non-Mercator terrain step that asked for `"method": "ground"`.
+fn ground_ignored_note(steps: &[(GroundStep, usize)]) -> Option<String> {
+    if steps.is_empty() {
+        return None;
+    }
+    let total: usize = steps.iter().map(|(_, n)| *n).sum();
+    let items: Vec<String> =
+        steps.iter().map(|(g, _)| format!("{} ({}): {} kept the default planar cell size", g.raster, g.function, g.crs)).collect();
+    Some(format!(
+        "{} terrain step{} requested method \"ground\", which only applies to Mercator DEMs: {}",
+        total,
+        if total == 1 { "" } else { "s" },
+        items.join("; ")
+    ))
+}
+
+/// Parses the optional terrain `"method"` parameter (`"planar"` default, or `"ground"`).
+fn terrain_method(p: &Value) -> Result<rasterops::TerrainMethod, String> {
+    match p.get("method") {
+        None | Some(Value::Null) => Ok(rasterops::TerrainMethod::Planar),
+        Some(Value::String(m)) => {
+            rasterops::TerrainMethod::named(m).ok_or_else(|| format!("method must be \"planar\" or \"ground\", not \"{m}\""))
+        }
+        Some(other) => Err(format!("method must be \"planar\" or \"ground\", not {other}")),
+    }
 }
 
 /// Says `notes` when the result is added.
@@ -2329,21 +2419,49 @@ fn apply_function(
         _ => None,
     };
     if let Some(terrain) = terrain {
+        let method = terrain_method(p)?;
         let (core, at_most) = core.unwrap_or(([0, 0, r.width as usize, r.height as usize], false));
         let zf = if function == "aspect" { 1.0 } else { zf };
-        let (pixels, mut edges, overflow) = rasterops::terrain_reported(r, band, zf, ground, Some(core), terrain)?;
+        let (pixels, mut edges, overflow) = rasterops::terrain_reported(r, band, zf, ground, Some(core), method, terrain)?;
         if overflow > 0 && ground.is_none() {
             return Err(format!("{overflow} {}", rasterops::PERCENT_OVERFLOW));
         }
         edges.at_most = at_most;
         remaps.terrain.push((format!("{} ({function})", r.name), edges));
-        if function != "aspect"
-            && let Some(note) = mercator_cell_scale(r, function, zf, ground)
-        {
-            // Every step counts, also one the same as an earlier step of the chain.
-            match remaps.cell_scale.iter_mut().find(|(c, _)| *c == note) {
-                Some((_, n)) => *n = n.saturating_add(1),
-                None => remaps.cell_scale.push((note, 1)),
+        match method {
+            rasterops::TerrainMethod::Planar => {
+                if function != "aspect"
+                    && let Some(note) = mercator_cell_scale(r, function, zf, ground)
+                {
+                    // Every step counts, also one the same as an earlier step of the chain.
+                    match remaps.cell_scale.iter_mut().find(|(c, _)| *c == note) {
+                        Some((_, n)) => *n = n.saturating_add(1),
+                        None => remaps.cell_scale.push((note, 1)),
+                    }
+                }
+            }
+            rasterops::TerrainMethod::Ground => {
+                if r.crs.is_mercator() {
+                    if function != "aspect" {
+                        let note = mercator_ground_step(r, function, ground);
+                        match remaps.ground_measured.iter_mut().find(|(c, _)| *c == note) {
+                            Some((_, n)) => *n = n.saturating_add(1),
+                            None => remaps.ground_measured.push((note, 1)),
+                        }
+                    }
+                } else {
+                    let note = GroundStep {
+                        raster: r.name.clone(),
+                        crs: r.crs.label(),
+                        function: function.to_string(),
+                        place: String::new(),
+                        north_first: false,
+                    };
+                    match remaps.ground_ignored.iter_mut().find(|(c, _)| *c == note) {
+                        Some((_, n)) => *n = n.saturating_add(1),
+                        None => remaps.ground_ignored.push((note, 1)),
+                    }
+                }
             }
         }
         return Ok(pixels);
@@ -2905,6 +3023,9 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
     let src = raster_of(s, primary_name)?;
     check_bound_chain_target(s, bound_targets.as_ref(), primary_name, src.layer)?;
     let target = resample_target(s, p)?;
+    if matches!(ps(p, "function"), Some("slope" | "aspect" | "hillshade")) {
+        terrain_method(p)?;
+    }
     let bm_plan = band_math_plan(s, p, BandMathPrimary::Layer { src: &src, legacy_held: None }, &[], 0, false, bound_targets.as_ref())?;
     // Band math that reads other layers reads its layer whole, never a block at a time: a file
     // too large for that is refused rather than read from an overview, on a coarser grid.
@@ -3047,6 +3168,8 @@ struct BlockRemaps {
     /// Their Mercator steps ([`Remaps::cell_scale`]), the same in every block: the most steps
     /// any block ran of each, not the sum.
     cell_scale: Vec<(CellScale, usize)>,
+    ground_measured: Vec<(GroundStep, usize)>,
+    ground_ignored: Vec<(GroundStep, usize)>,
     /// The ranges that match nothing, as every block so far found them; `None` before the first.
     empty: Option<Vec<(String, f64, f64)>>,
     /// Whether every block so far was left with no value, and the raster it was said of.
@@ -3063,6 +3186,18 @@ impl BlockRemaps {
             match self.cell_scale.iter_mut().find(|(c, _)| *c == note) {
                 Some((_, total)) => *total = (*total).max(n),
                 None => self.cell_scale.push((note, n)),
+            }
+        }
+        for (note, n) in r.ground_measured {
+            match self.ground_measured.iter_mut().find(|(c, _)| *c == note) {
+                Some((_, total)) => *total = (*total).max(n),
+                None => self.ground_measured.push((note, n)),
+            }
+        }
+        for (note, n) in r.ground_ignored {
+            match self.ground_ignored.iter_mut().find(|(c, _)| *c == note) {
+                Some((_, total)) => *total = (*total).max(n),
+                None => self.ground_ignored.push((note, n)),
             }
         }
         for (i, (name, edges)) in r.terrain.into_iter().enumerate() {
@@ -3103,6 +3238,8 @@ impl BlockRemaps {
         Remaps {
             terrain: self.terrain,
             cell_scale: self.cell_scale,
+            ground_measured: self.ground_measured,
+            ground_ignored: self.ground_ignored,
             empty: self.empty.unwrap_or_default(),
             emptied: self.emptied.flatten(),
             past_f32: self.past_f32,
@@ -3480,6 +3617,9 @@ pub(crate) fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String
             Some(_) => return Err(format!("step {} ({f}): input is a layer's name or id", i + 1)),
         };
         let target = resample_target(s, st).map_err(|e| ErrorCode::with_context(&e, format!("step {} ({f})", i + 1)))?;
+        if matches!(f.as_str(), "slope" | "aspect" | "hillshade") {
+            terrain_method(st).map_err(|e| ErrorCode::with_context(&e, format!("step {} ({f})", i + 1)))?;
+        }
         if let Some(t) = &target {
             check_bound_chain_target(s, bound_targets.as_ref(), &t.layer_name, t.layer)
                 .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({f})", i + 1)))?;
@@ -4212,7 +4352,7 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             }
         };
         // In degrees, points degrees can't hold are refused (#4136), saying what else was left out.
-        rustgis_analysis::points_held_in_degrees(crs, &pts, &layer_name).map_err(&left_out)?;
+        rustgis_analysis::points_held_in_degrees(crs, &pts, &layer_name).map_err(left_out)?;
         // The environment's extent cut at Web Mercator's limit is said with the surface's own
         // notes, such as rows left out past a pole, as it is added (#4592); one wholly past it is
         // refused before the surface is made.

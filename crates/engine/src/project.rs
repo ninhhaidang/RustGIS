@@ -96,6 +96,7 @@ pub const CAPABILITIES: &[&str] = &[
     "tile-style-file",
     "field-origin",
     "slope-percent",
+    "terrain-method",
     "shaded-relief-light",
     "table-export-order",
     "tabulate-intersection-unit",

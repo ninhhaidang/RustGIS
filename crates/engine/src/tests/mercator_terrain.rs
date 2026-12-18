@@ -213,3 +213,321 @@ fn a_fitting_zfactor_past_the_range_is_not_offered() {
     assert_eq!(found.len(), 1, "{notes:?}");
     assert!(!found[0].contains("set zFactor") && found[0].contains("project the DEM") && found[0].contains("too steep"), "{}", found[0]);
 }
+
+/// Runs `cmd` with `params` on `dem` and returns `(output pixels, notices)`.
+fn run_pixels_and_notes(dem: Raster, cmd: &str, params: serde_json::Value, out_name: &str) -> (Vec<f32>, Vec<(String, Option<LossCode>)>) {
+    let mut s = Session::new(Project::default());
+    let name = dem.name.clone();
+    s.map_mut().add_raster(&name, rustgis_map::raster::RasterLayer::from_path(dem, "dem.tif"));
+    let mark = s.notice_mark();
+    s.run(cmd, &params).unwrap();
+    let notes = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
+    let pixels = s.map().layer_by_name(out_name).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data.clone();
+    (pixels, notes)
+}
+
+#[test]
+fn ground_method_measures_true_slope_at_60n_and_planar_matches_default() {
+    // 21 × 21 Web Mercator DEM centred at 60° N, 30 m stored cells (~15 m ground cells).
+    // Plane rising east with true ground gradient 1.0 (true slope = 45°):
+    // Δz per column = 30.0 * cos(60°) * 1.0 = 15.0 m.
+    let to = Crs::LonLat.to(Crs::WebMercator).unwrap();
+    let centre = to.point(rustgis_data::Coord::new(0.0, 60.0)).unwrap();
+    let (w, h) = (21u32, 21u32);
+    let cell = 30.0f64;
+    let dz_per_col = cell * 60.0f64.to_radians().cos();
+    let gt = GeoTransform {
+        origin_x: centre.x - f64::from(w) * cell * 0.5,
+        origin_y: centre.y + f64::from(h) * cell * 0.5,
+        pixel_width: cell,
+        pixel_height: -cell,
+    };
+    let cells: Vec<f32> = (0..w * h).map(|i| ((i % w) as f64 * dz_per_col) as f32).collect();
+    let raster = Raster::new("dem60", w, h, vec![cells], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+
+    let (default_px, default_notes) =
+        run_pixels_and_notes(raster.clone(), "raster.function", json!({"layer": "dem60", "function": "slope", "name": "out"}), "out");
+    let (planar_px, planar_notes) = run_pixels_and_notes(
+        raster.clone(),
+        "raster.function",
+        json!({"layer": "dem60", "function": "slope", "method": "planar", "name": "out"}),
+        "out",
+    );
+    let (ground_px, ground_notes) = run_pixels_and_notes(
+        raster.clone(),
+        "raster.function",
+        json!({"layer": "dem60", "function": "slope", "method": "ground", "name": "out"}),
+        "out",
+    );
+
+    // Planar explicit output is byte-identical to default, and carries the Part 1 loss notice.
+    assert_eq!(default_px.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), planar_px.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    assert_eq!(default_notes, planar_notes);
+    assert_eq!(cell_scale_notes(&planar_notes).len(), 1, "{planar_notes:?}");
+
+    // Interior centre cell: planar ≈ atan(0.5) ≈ 26.565°, ground ≈ atan(1.0) = 45.0°.
+    let mid = (10 * w + 10) as usize;
+    let expected_planar = 0.5f64.atan().to_degrees() as f32;
+    assert!((planar_px[mid] - expected_planar).abs() < 0.05, "planar={} expected={expected_planar}", planar_px[mid]);
+    assert!((ground_px[mid] - 45.0).abs() < 0.05, "ground={} expected=45.0", ground_px[mid]);
+
+    // Ground emits no ApproximatedCellScale loss and emits a plain row-by-row notice.
+    assert!(cell_scale_notes(&ground_notes).is_empty(), "{ground_notes:?}");
+    let plain: Vec<_> = ground_notes
+        .iter()
+        .filter(|(t, loss)| loss.is_none() && t.contains("measured a Mercator elevation model's cells on the ground row by row"))
+        .collect();
+    assert_eq!(plain.len(), 1, "{ground_notes:?}");
+    assert!(plain[0].0.contains("dem60 (slope)") && plain[0].0.contains("EPSG:3857"), "{}", plain[0].0);
+
+    // Percent slope and hillshade also honour ground scaling.
+    let (pct_px, pct_notes) = run_pixels_and_notes(
+        raster.clone(),
+        "raster.function",
+        json!({"layer": "dem60", "function": "slope", "units": "percent", "method": "ground", "name": "out"}),
+        "out",
+    );
+    assert!((pct_px[mid] - 100.0).abs() < 0.2, "percent={}", pct_px[mid]);
+    assert!(cell_scale_notes(&pct_notes).is_empty(), "{pct_notes:?}");
+
+    let (hs_planar, _) = run_pixels_and_notes(
+        raster.clone(),
+        "raster.function",
+        json!({"layer": "dem60", "function": "hillshade", "azimuth": 90.0, "altitude": 45.0, "name": "out"}),
+        "out",
+    );
+    let (hs_ground, hs_notes) = run_pixels_and_notes(
+        raster,
+        "raster.function",
+        json!({"layer": "dem60", "function": "hillshade", "azimuth": 90.0, "altitude": 45.0, "method": "ground", "name": "out"}),
+        "out",
+    );
+    assert_ne!(hs_planar[mid], hs_ground[mid], "hillshade should differ between planar and ground at 60° N");
+    assert!(cell_scale_notes(&hs_notes).is_empty(), "{hs_notes:?}");
+    assert!(hs_notes.iter().any(|(t, l)| l.is_none() && t.contains("on the ground row by row")), "{hs_notes:?}");
+}
+
+#[test]
+fn ground_method_scales_rows_differently_across_latitudes() {
+    // Web Mercator DEM spanning 30° N to 60° N with uniform stored gradient (500 m per cell).
+    let to = Crs::LonLat.to(Crs::WebMercator).unwrap();
+    let south = to.point(rustgis_data::Coord::new(0.0, 30.0)).unwrap();
+    let north = to.point(rustgis_data::Coord::new(0.0, 60.0)).unwrap();
+    let (w, h) = (9u32, 31u32);
+    let cell_y = (north.y - south.y) / f64::from(h);
+    let cell_x = cell_y;
+    let gt = GeoTransform { origin_x: -cell_x * 4.5, origin_y: north.y, pixel_width: cell_x, pixel_height: -cell_y };
+    // Stored east gradient = 0.2 (rise = 0.2 * cell_x per column).
+    let stored_grad = 0.2f64;
+    let cells: Vec<f32> = (0..w * h).map(|i| ((i % w) as f64 * cell_x * stored_grad) as f32).collect();
+    let raster = Raster::new("span", w, h, vec![cells], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+
+    let (planar_px, _) =
+        run_pixels_and_notes(raster.clone(), "raster.function", json!({"layer": "span", "function": "slope", "name": "out"}), "out");
+    let (ground_px, ground_notes) = run_pixels_and_notes(
+        raster.clone(),
+        "raster.function",
+        json!({"layer": "span", "function": "slope", "method": "ground", "name": "out"}),
+        "out",
+    );
+
+    let north_row = 2usize;
+    let mid_row = 15usize;
+    let south_row = 28usize;
+    let col = 4usize;
+
+    // Planar gives the same slope at every interior row.
+    assert!((planar_px[north_row * w as usize + col] - planar_px[south_row * w as usize + col]).abs() < 1e-4);
+
+    // Ground gives steeper slope further north, matching atan(stored_grad / cos(row_lat)).
+    let s_north = ground_px[north_row * w as usize + col];
+    let s_mid = ground_px[mid_row * w as usize + col];
+    let s_south = ground_px[south_row * w as usize + col];
+    assert!(s_north > s_mid && s_mid > s_south, "north={s_north} mid={s_mid} south={s_south}");
+
+    for row in [north_row, mid_row, south_row] {
+        let world = raster.transform.to_world(f64::from(w) * 0.5, row as f64 + 0.5);
+        let lat = raster.transformer().to_lonlat(world).unwrap().y;
+        let expected = (stored_grad / lat.to_radians().cos()).atan().to_degrees() as f32;
+        let got = ground_px[row * w as usize + col];
+        assert!((got - expected).abs() < 0.05, "row {row} (lat {lat:.1}°): got={got} expected={expected}");
+    }
+    assert!(ground_notes.iter().any(|(t, l)| l.is_none() && t.contains("on the ground row by row")), "{ground_notes:?}");
+}
+
+#[test]
+fn ground_method_on_non_mercator_matches_planar_with_notice() {
+    // Projected non-Mercator (UTM 10N) and geographic (WGS 84) DEMs.
+    let utm = dem(
+        "dem_utm",
+        Crs::Epsg(32610),
+        GeoTransform { origin_x: 540_000.0, origin_y: 4_260_000.0, pixel_width: 30.0, pixel_height: -30.0 },
+    );
+    let geo = dem("dem_geo", Crs::LonLat, GeoTransform { origin_x: -123.0, origin_y: 38.5, pixel_width: 0.0003, pixel_height: -0.0003 });
+
+    for raster in [utm, geo] {
+        let name = raster.name.clone();
+        let (planar_px, _) =
+            run_pixels_and_notes(raster.clone(), "raster.function", json!({"layer": name, "function": "slope", "name": "out"}), "out");
+        let (ground_px, ground_notes) = run_pixels_and_notes(
+            raster,
+            "raster.function",
+            json!({"layer": name, "function": "slope", "method": "ground", "name": "out"}),
+            "out",
+        );
+        assert_eq!(planar_px.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), ground_px.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        assert!(cell_scale_notes(&ground_notes).is_empty(), "{name}: {ground_notes:?}");
+        let plain: Vec<_> = ground_notes.iter().filter(|(t, loss)| loss.is_none() && t.contains("only applies to Mercator DEMs")).collect();
+        assert_eq!(plain.len(), 1, "{name}: {ground_notes:?}");
+    }
+}
+
+#[test]
+fn invalid_terrain_method_is_refused() {
+    let mut s = Session::new(Project::default());
+    s.map_mut().add_raster("dem3857", rustgis_map::raster::RasterLayer::from_path(mercator(), "dem.tif"));
+
+    for function in ["slope", "aspect", "hillshade"] {
+        for bad in [json!("geodesic"), json!(42), json!(true)] {
+            let err =
+                s.run("raster.function", &json!({"layer": "dem3857", "function": function, "method": bad, "name": "out"})).unwrap_err();
+            assert!(err.contains("planar") && err.contains("ground"), "{function} {bad}: {err}");
+        }
+    }
+
+    let err = s
+        .run("raster.functionChain", &json!({"layer": "dem3857", "steps": [{"function": "slope", "method": "bogus"}], "name": "out"}))
+        .unwrap_err();
+    assert!(err.contains("planar") && err.contains("ground"), "chain: {err}");
+}
+
+#[test]
+fn function_chain_terrain_steps_honour_method() {
+    let to = Crs::LonLat.to(Crs::WebMercator).unwrap();
+    let centre = to.point(rustgis_data::Coord::new(0.0, 60.0)).unwrap();
+    let (w, h) = (21u32, 21u32);
+    let cell = 30.0f64;
+    let dz_per_col = cell * 60.0f64.to_radians().cos();
+    let gt = GeoTransform {
+        origin_x: centre.x - f64::from(w) * cell * 0.5,
+        origin_y: centre.y + f64::from(h) * cell * 0.5,
+        pixel_width: cell,
+        pixel_height: -cell,
+    };
+    let cells: Vec<f32> = (0..w * h).map(|i| ((i % w) as f64 * dz_per_col) as f32).collect();
+    let raster = Raster::new("dem60", w, h, vec![cells], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+
+    let (fn_px, _) = run_pixels_and_notes(
+        raster.clone(),
+        "raster.function",
+        json!({"layer": "dem60", "function": "slope", "method": "ground", "name": "out"}),
+        "out",
+    );
+    let (chain_px, chain_notes) = run_pixels_and_notes(
+        raster.clone(),
+        "raster.functionChain",
+        json!({"layer": "dem60", "steps": [{"function": "slope", "method": "ground"}], "name": "out"}),
+        "out",
+    );
+    assert_eq!(fn_px.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), chain_px.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    assert!(cell_scale_notes(&chain_notes).is_empty(), "{chain_notes:?}");
+    assert!(chain_notes.iter().any(|(t, l)| l.is_none() && t.contains("on the ground row by row")), "{chain_notes:?}");
+
+    // Two ground terrain steps in a chain produce one plain notice naming both.
+    let (_, two_notes) = run_pixels_and_notes(
+        raster,
+        "raster.functionChain",
+        json!({"layer": "dem60", "steps": [{"function": "slope", "method": "ground"}, {"function": "hillshade", "method": "ground"}], "name": "out"}),
+        "out",
+    );
+    assert!(cell_scale_notes(&two_notes).is_empty(), "{two_notes:?}");
+    let plain: Vec<_> =
+        two_notes.iter().filter(|(t, l)| l.is_none() && t.contains("2 terrain steps") && t.contains("on the ground row by row")).collect();
+    assert_eq!(plain.len(), 1, "{two_notes:?}");
+    assert!(plain[0].0.contains("(slope)") && plain[0].0.contains("(hillshade)"), "{}", plain[0].0);
+}
+
+#[test]
+fn ground_method_handles_world_mercator_north_first_axes_and_refuses_pole_rows() {
+    // World Mercator (EPSG:3395) at 60° N: ground method recovers true slope.
+    let to_3395 = Crs::LonLat.to(Crs::Epsg(3395)).unwrap();
+    let centre = to_3395.point(rustgis_data::Coord::new(0.0, 60.0)).unwrap();
+    let (w, h) = (15u32, 15u32);
+    let cell = 30.0f64;
+    let dz_per_col = cell * Crs::Epsg(3395).mercator_ground_scale(60.0).unwrap();
+    let gt = GeoTransform {
+        origin_x: centre.x - f64::from(w) * cell * 0.5,
+        origin_y: centre.y + f64::from(h) * cell * 0.5,
+        pixel_width: cell,
+        pixel_height: -cell,
+    };
+    let cells: Vec<f32> = (0..w * h).map(|i| ((i % w) as f64 * dz_per_col) as f32).collect();
+    let world_merc = Raster::new("dem3395", w, h, vec![cells], gt, Crs::Epsg(3395), None, ColorHint::Gray, "Float32").unwrap();
+    let (wm_px, wm_notes) = run_pixels_and_notes(
+        world_merc,
+        "raster.function",
+        json!({"layer": "dem3395", "function": "slope", "method": "ground", "name": "out"}),
+        "out",
+    );
+    let mid = (7 * w + 7) as usize;
+    assert!((wm_px[mid] - 45.0).abs() < 0.05, "EPSG:3395 ground={}", wm_px[mid]);
+    assert!(cell_scale_notes(&wm_notes).is_empty(), "{wm_notes:?}");
+
+    // Custom north-first Mercator (`+axis=neu`): native x is northing, so columns span 30° N..60° N.
+    let neu_crs = Crs::parse("+proj=merc +datum=WGS84 +axis=neu +units=m +no_defs").unwrap();
+    let to_neu = Crs::LonLat.to(neu_crs).unwrap();
+    let south = to_neu.point(rustgis_data::Coord::new(0.0, 30.0)).unwrap();
+    let north = to_neu.point(rustgis_data::Coord::new(0.0, 60.0)).unwrap();
+    let (nw, nh) = (31u32, 9u32);
+    let cell_x = (north.x - south.x) / f64::from(nw);
+    let cell_y = cell_x;
+    let neu_gt = GeoTransform { origin_x: south.x, origin_y: cell_y * 4.5, pixel_width: cell_x, pixel_height: -cell_y };
+    let stored_grad = 0.2f64;
+    // Uniform stored gradient along rows (easting) so each column's slope depends on that column's latitude.
+    let neu_cells: Vec<f32> = (0..nw * nh).map(|i| ((i / nw) as f64 * cell_y * stored_grad) as f32).collect();
+    let neu_raster = Raster::new("dem_neu", nw, nh, vec![neu_cells], neu_gt, neu_crs, None, ColorHint::Gray, "Float32").unwrap();
+    let (neu_px, neu_notes) = run_pixels_and_notes(
+        neu_raster.clone(),
+        "raster.function",
+        json!({"layer": "dem_neu", "function": "slope", "method": "ground", "name": "out"}),
+        "out",
+    );
+    assert!(
+        neu_notes.iter().any(|(t, l)| l.is_none() && t.contains("column by column") && t.contains("scaled by column latitude")),
+        "{neu_notes:?}"
+    );
+    let row = 4usize;
+    let s_south = neu_px[row * nw as usize + 2];
+    let s_mid = neu_px[row * nw as usize + 15];
+    let s_north = neu_px[row * nw as usize + 28];
+    assert!(s_north > s_mid && s_mid > s_south, "neu north={s_north} mid={s_mid} south={s_south}");
+    for col in [2usize, 15, 28] {
+        let world = neu_raster.transform.to_world(col as f64 + 0.5, f64::from(nh) * 0.5);
+        let lat = neu_raster.transformer().to_lonlat(world).unwrap().y;
+        let expected = (stored_grad / lat.to_radians().cos()).atan().to_degrees() as f32;
+        let got = neu_px[row * nw as usize + col];
+        assert!((got - expected).abs() < 0.05, "neu col {col} (lat {lat:.1}°): got={got} expected={expected}");
+    }
+
+    // Aspect is unchanged by uniform Mercator cell scaling, so ground matches planar and emits no
+    // ground-measured notice.
+    let (asp_planar, _) =
+        run_pixels_and_notes(mercator(), "raster.function", json!({"layer": "dem3857", "function": "aspect", "name": "out"}), "out");
+    let (asp_ground, asp_notes) = run_pixels_and_notes(
+        mercator(),
+        "raster.function",
+        json!({"layer": "dem3857", "function": "aspect", "method": "ground", "name": "out"}),
+        "out",
+    );
+    assert_eq!(asp_planar.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), asp_ground.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    assert!(asp_notes.iter().all(|(t, _)| !t.contains("on the ground")), "{asp_notes:?}");
+
+    // Extreme Web Mercator northing where a row's inverse projection rounds to 90°: ground refuses
+    // rather than silently falling back to planar while claiming row-by-row ground scaling.
+    let extreme_gt = GeoTransform { origin_x: 0.0, origin_y: 1.0e9, pixel_width: 1000.0, pixel_height: -2.0e8 };
+    let extreme = Raster::new("pole", 5, 6, vec![vec![10.0; 30]], extreme_gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+    let mut s = Session::new(Project::default());
+    s.map_mut().add_raster("pole", rustgis_map::raster::RasterLayer::from_path(extreme, "pole.tif"));
+    let err = s.run("raster.function", &json!({"layer": "pole", "function": "slope", "method": "ground", "name": "out"})).unwrap_err();
+    assert!(err.contains("Mercator ground scale") && err.contains("planar"), "extreme northing error: {err}");
+}

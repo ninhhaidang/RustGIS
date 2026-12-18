@@ -820,6 +820,13 @@ impl Crs {
         (at_origin.is_finite() && at_origin > 0.0).then_some(cos / at_origin)
     }
 
+    /// Whether this coordinate system is a Mercator projection (`WebMercator`, World Mercator
+    /// `EPSG:3395` / `ESRI:54004`, or a custom `+proj=merc` / `+proj=webmerc` with a valid
+    /// positive scale).
+    pub fn is_mercator(self) -> bool {
+        self.mercator_ground_scale(0.0).is_some()
+    }
+
     /// Whether its coordinates are geocentric (X, Y and Z from the Earth's centre), not a map's.
     pub fn is_geocentric(self) -> bool {
         match self {

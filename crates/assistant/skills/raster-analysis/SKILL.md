@@ -39,7 +39,7 @@ Based on the RustGIS user guide, Analysis › Imagery (`read_doc` `{"page": "use
      counted. With no cell left the command is refused.
    - `raster.function` `{"layer": L, "function": "slope", "units": "degrees"}`: `slope`, `aspect` and `hillshade` of
      an elevation raster, in the unit of its cell size: metres on a geographic one (`zFactor` converts, 0.3048 for feet),
-     and slopes come out too low on a Web Mercator one, so project that first; `bandMath` takes
+     and slopes come out too low on a Web Mercator one unless `"method": "ground"` is passed (or the DEM is projected first); `bandMath` takes
      `"expression": "(b4-b3)/(b4+b3)"` over one raster's bands; `remap` and `threshold` make classes.
 4. **By zone.** `gp.zonalStats` `{"raster": R, "polygons": Z, "stats": ["mean", "count"], "output": N}` adds a copy of the
    polygons with a field per statistic (`stats` defaults to mean, min, max, sum, count and stddev; `bands` to band 1).

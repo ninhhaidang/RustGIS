@@ -188,6 +188,9 @@ Add Layer File, Add Data and a drop place it as Paste Layers places a copied gro
 Projects, model files and web tools that save a percent-slope function require `slope-percent`:
 an older reader must refuse them rather than run the saved function in degrees. Project
 requirements also cover executable task steps, replayable history and notebook command cells.
+The same saved containers require `terrain-method` for `raster.function` or `raster.functionChain`
+terrain steps (`slope`, `aspect`, `hillshade`) with `"method": "ground"`, so older readers refuse
+instead of running them as planar; omitted `method` and `"planar"` require nothing extra.
 The same saved containers require `tabulate-intersection-unit` for Tabulate Intersection
 with a non-default `areaUnit`, so older readers refuse instead of silently using km².
 Omitted units and explicit `km2` require nothing extra; omitted zone fields need no

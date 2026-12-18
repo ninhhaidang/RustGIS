@@ -46,6 +46,8 @@ pub struct Workflow {
     pub function: String,
     /// Slope output is degrees unless the user chooses percent rise.
     pub slope_percent: bool,
+    /// Terrain functions (`slope`, `aspect`, `hillshade`) measure Mercator cells on the ground row by row.
+    pub terrain_ground: bool,
     pub chain: Vec<String>,
     pub format: String,
     /// The Georeference pane's transformation, one of [`GEOREF_CHOICES`]' labels (empty: the default).
@@ -1060,6 +1062,9 @@ fn function_step(w: &Workflow) -> Result<Value, String> {
     if w.function == "slope" {
         step["units"] = json!(if w.slope_percent { "percent" } else { "degrees" });
     }
+    if matches!(w.function.as_str(), "slope" | "aspect" | "hillshade") && w.terrain_ground {
+        step["method"] = json!("ground");
+    }
     Ok(step)
 }
 
@@ -1363,6 +1368,19 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut app.workflow.slope_percent, false, tl!("Degrees (0–90)"));
                             ui.selectable_value(&mut app.workflow.slope_percent, true, tl!("Percent"));
+                        })
+                        .response
+                        .labelled_by(label.id);
+                });
+            }
+            if matches!(app.workflow.function.as_str(), "slope" | "aspect" | "hillshade") {
+                ui.horizontal(|ui| {
+                    let label = ui.label(tl!("Method"));
+                    egui::ComboBox::from_id_salt("wf_terrain_method")
+                        .selected_text(if app.workflow.terrain_ground { tl!("Ground") } else { tl!("Planar") })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut app.workflow.terrain_ground, false, tl!("Planar"));
+                            ui.selectable_value(&mut app.workflow.terrain_ground, true, tl!("Ground"));
                         })
                         .response
                         .labelled_by(label.id);
