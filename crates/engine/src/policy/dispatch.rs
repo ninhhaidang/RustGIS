@@ -414,11 +414,16 @@ impl Session {
         if self.depth > 0 || !self.policy.nodes.is_empty() || self.policy.cursor.is_some() {
             return Err("background exports can only start before handler dispatch".into());
         }
-        let op = self.authorize(command, params)?;
-        let node = op.node.clone();
+        let mut op = self.authorize(command, params)?;
         // Prepared outside a command: what it couldn't read as true or false is said here (#1600).
         let source = self.registry.get(command).map(|spec| spec.id);
-        self.with_unread_bools(source, |s| s.with_node(node, |s| crate::cmd::exports::export_start_raw(s, op)))
+        self.with_unread_bools(source, |s| {
+            if let CommandOp::Registered { spec, params } = &op.op {
+                s.open_export(spec, params, &mut op.node)?;
+            }
+            let node = op.node.clone();
+            s.with_node(node, |s| crate::cmd::exports::export_start_raw(s, op))
+        })
     }
     /// Exports own their input snapshot. Native delivery may report it after a layer/map switch;
     /// restricted delivery still binds the original live map and source identities.
@@ -1241,7 +1246,16 @@ impl Session {
                     .and_then(|ran| ran.selection_admission.as_ref().map(|a| a.0));
                 #[cfg(target_arch = "wasm32")]
                 let selection_epoch = None;
+                let mut node = node;
                 let run = |s: &mut Session| {
+                    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.open_export(&spec, &params, &mut node)))
+                        .unwrap_or_else(|payload| {
+                            let incident = rustgis_data::incident::caught(payload.as_ref());
+                            Err(rustgis_data::incident::message(spec.label, spec.mutates, &incident.id))
+                        })
+                    {
+                        return Err(crate::durable::generated_text(&e));
+                    }
                     s.with_node(node, |s| {
                         let editor = s.trust_editor(spec.id, &params);
                         let add = |s: &mut Session| {
@@ -1498,6 +1512,25 @@ impl Session {
     pub(crate) fn continuation(&self) -> Result<Continuation, String> {
         let node = self.policy.nodes.last().cloned().ok_or("late work needs an authorized initiating operation")?;
         self.continuation_for(node)
+    }
+    /// Runs an export's `opens` step (opening a saved login) after admission and before
+    /// `with_node` installs the execution continuation and request predicate. Only if `opens`
+    /// actually changed this session's web-login identity is the node's web runtime snapshot
+    /// refreshed (preserving non-web admission snapshots).
+    fn open_export(&mut self, spec: &crate::CommandSpec, params: &Value, node: &mut Arc<Node>) -> Result<(), String> {
+        let crate::OffTheWindow::Export { opens: Some(opens), .. } = spec.off_the_window else { return Ok(()) };
+        self.continuation_for(node.clone())?.check()?;
+        let before = crate::render::rustgis_tiles::logins::account_identity(self.web_logins.session_id())?;
+        opens(self, params)?;
+        let after = crate::render::rustgis_tiles::logins::account_identity(self.web_logins.session_id())?;
+        if after != before {
+            let mut updated = (**node).clone();
+            if let Some(auth) = &updated.auth {
+                updated.auth = Some(Arc::new(auth.with_current_web(self)?));
+            }
+            *node = Arc::new(updated);
+        }
+        Ok(())
     }
     /// Retains the admitted token-generation authority without its password. Canonicalizing the
     /// already-resolved connection selector keeps name-based calls bound to the same login identity.

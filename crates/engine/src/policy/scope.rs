@@ -30,6 +30,16 @@ impl RuntimeAccounts {
     pub(super) fn restored_since(&self) -> bool {
         self.arcgis.is_current() && self.copernicus.is_current() && self.web.is_current() && self.earthdata.restored_since()
     }
+    /// Refreshes only this session's web login snapshot after an export's `opens` step activated
+    /// a remembered login; every other store stays bound to admission.
+    pub(super) fn with_current_web(&self, s: &crate::Session) -> Result<Self, String> {
+        Ok(Self {
+            arcgis: self.arcgis.clone(),
+            earthdata: self.earthdata.clone(),
+            copernicus: self.copernicus.clone(),
+            web: crate::render::rustgis_tiles::logins::account_identity(s.web_logins.session_id())?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

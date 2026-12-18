@@ -127,12 +127,16 @@ about 9 MB a second). On macOS and Linux, each file is created readable by you a
 inherits the folder's access rules). If the app is closed in the middle of one, its unfinished file
 stays in the folder under a name that starts with a dot and ends in `.tmp`: delete it. An item on a
 private network that has no address of its own can't be ticked. The files are saved, not added to
-the map: add them with **Add Data**.
+the map: add them with **Add Data**. When a saved connection is picked for the API, its login is
+sent for the items and files at the connection's own address, and for no other address.
 
 From the command line or Python it is `stac.download`, with `items` (as `stac.search` returns
 them, or `{"url": …}`), an optional `asset` key and a `folder`. Add `"list": "mosaic.json"` and it
 also saves a STAC ItemCollection beside the files, one item for each file it saved, which the next
-section reads. A file of that name that isn't a list is never replaced.
+section reads. A file of that name that isn't a list is never replaced. `connection` is a saved
+connection's id: its login is sent to the items and files at that connection's address and to no
+other, and none is sent when it is left out. It can't be given with `anonymous`, and a connection
+whose login isn't open and can't be read is refused before anything is fetched.
 
 ### Adding downloaded tiles as one mosaic
 

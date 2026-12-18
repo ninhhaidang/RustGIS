@@ -3850,3 +3850,39 @@ fn queued_download_keeps_text_flags_as_booleans() {
     let request = s.take_url_requests().pop().unwrap();
     assert_eq!(request.params()["anonymous"], true);
 }
+
+/// `Carried::bind` (what a thread without the session carries of a login) binds an address at the
+/// connection's origin, leaves another origin's and an already bound address alone, and refuses an
+/// address at its origin that can't carry it. An ended login is said to be ended, not blamed on
+/// the address.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_carried_login_binds_its_own_origin_and_says_why_it_cannot() {
+    let origin = "https://carried4662.example.org";
+    let mut s = session(None);
+    let id = new(&mut s, json!({"kind":"stac","address":format!("{origin}/stac"),"auth":"header","keyName":"X-Key"}));
+    assert!(web::carried(&s, &id).err().unwrap().contains("log in first"), "no login is open yet");
+    s.run("connection.login", &json!({"id":id,"apiKey":"RGSYNTH_carried_4662"})).unwrap();
+    let carried = web::carried(&s, &id).unwrap().unwrap();
+    let plain = format!("{origin}/a/b.tif");
+    let bound = carried.bind(&plain).unwrap();
+    assert!(bound.starts_with(rustgis_data::login_address::PREFIX), "{bound}");
+    assert_eq!(header(&bound).map(|(name, _)| name), Some("X-Key".to_string()));
+    // Another origin gets nothing, and what is bound already is left as it is.
+    for same in ["https://elsewhere4662.example.org/a.tif", "s3://bucket/a.tif", bound.as_str()] {
+        assert_eq!(carried.bind(same).unwrap(), same);
+    }
+    // At the origin but unable to carry it: said so.
+    for bad in [format!("{origin}/my file.tif"), format!("{origin}/a\\b.tif"), format!("{origin}/a\nb.tif")] {
+        let why = carried.bind(&bad).unwrap_err();
+        assert!(why.contains("can't carry the connection's login"), "{bad:?}: {why}");
+    }
+    // A login that ended after it was taken fails the next address with its own sentence.
+    s.run("connection.logout", &json!({"id":id})).unwrap();
+    let why = carried.bind(&plain).unwrap_err();
+    assert!(why.contains("no longer active") && !why.contains("can't carry"), "{why}");
+    // A connection with nothing to log in with carries nothing; one that doesn't exist is refused.
+    let open = new(&mut s, json!({"kind":"stac","address":format!("{origin}/open"),"auth":"none"}));
+    assert!(web::carried(&s, &open).unwrap().is_none());
+    assert_eq!(web::carried(&s, "nope").err().as_deref(), Some(web::NO_SUCH_CONNECTION));
+}

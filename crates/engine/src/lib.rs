@@ -108,7 +108,7 @@ pub(crate) enum OffTheWindow {
     None,
     TableEdit { name: &'static str, handler: cmd::edit::TableHandler, read: Option<cmd::reads::ReadSpec> },
     Read(cmd::reads::ReadSpec),
-    Export { name: &'static str, start: cmd::exports::Start },
+    Export { name: &'static str, start: cmd::exports::Start, opens: Option<cmd::exports::Opens> },
     Raster { name: &'static str, start: cmd::workflows::Start },
 }
 
@@ -237,7 +237,17 @@ impl CommandSpec {
     }
     /// An export's progress label and the preparation function that captures its inputs.
     pub(crate) const fn export(mut self, name: &'static str, start: cmd::exports::Start) -> Self {
-        self.off_the_window = OffTheWindow::Export { name, start };
+        self.off_the_window = OffTheWindow::Export { name, start, opens: None };
+        self
+    }
+    /// What an export opens in the session before its preparation function reads it (a saved login
+    /// is read, as a request to it reads it): it needs the session to change, which `start` can't.
+    /// It runs where the export starts, on the command's own run and where the app starts it.
+    pub(crate) const fn opens(mut self, opens: cmd::exports::Opens) -> Self {
+        debug_assert!(matches!(self.off_the_window, OffTheWindow::Export { .. }), "opens follows export");
+        if let OffTheWindow::Export { name, start, .. } = self.off_the_window {
+            self.off_the_window = OffTheWindow::Export { name, start, opens: Some(opens) };
+        }
         self
     }
     /// A raster command's progress label and the preparation function that captures its inputs.

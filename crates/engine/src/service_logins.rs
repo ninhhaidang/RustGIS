@@ -649,11 +649,7 @@ pub fn logged_out(s: &Session, c: &Connection) -> bool {
 pub(crate) fn bind_logged_in(s: &Session, connection: &str, url: &str) -> Result<String, String> {
     let Some(c) = s.connections.connections.iter().find(|c| c.id == connection && is_service(c)) else { return Ok(url.to_string()) };
     let Some(origin) = login_origin(c) else { return Ok(url.to_string()) };
-    // At the origin by its text too: an address that doesn't parse (a space in it) still names it.
-    let named = url.get(..origin.len()).is_some_and(|start| start.eq_ignore_ascii_case(&origin))
-        && url.get(origin.len()..).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
-    let at_origin = named || logins::origin(url).as_deref() == Some(origin.as_str());
-    if !at_origin || rustgis_data::login_address::is_wrapper(url) {
+    if !names_origin(&origin, url) || rustgis_data::login_address::is_wrapper(url) {
         return Ok(url.to_string());
     }
     // Even a public connection can gain a login later. A plugin must not leave a legend for
@@ -675,12 +671,65 @@ pub(crate) fn bind_logged_in(s: &Session, connection: &str, url: &str) -> Result
         return Ok(url.to_string());
     }
     let Some(active) = s.web_logins.active.get(&c.id) else { return Ok(url.to_string()) };
-    logins::bind(&active.binding, url).map_err(|_| {
+    logins::bind(&active.binding, url).map_err(|e| bind_error(url, e))
+}
+
+/// Whether `url` is at `origin`. By its text too: an address that doesn't parse (a space in it)
+/// still names it.
+fn names_origin(origin: &str, url: &str) -> bool {
+    let named = url.get(..origin.len()).is_some_and(|start| start.eq_ignore_ascii_case(origin))
+        && url.get(origin.len()..).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
+    named || logins::origin(url).as_deref() == Some(origin)
+}
+
+/// Why `logins::bind` refused `url`, which is at the login's origin by its text: the address can't
+/// carry a login (it has no readable origin), or the login itself is no longer usable (ended,
+/// replaced, an expired ArcGIS token), which its own sentence says.
+fn bind_error(url: &str, e: &str) -> String {
+    if e == rustgis_data::login_address::BAD || e == logins::NOT_COVERED {
         crate::sources::message_with_address(
             url,
             "this address can't carry the connection's login (it has a space, a control character or a backslash)",
         )
-    })
+    } else {
+        e.to_string()
+    }
+}
+
+/// A logged-in connection's login as a thread without the session carries it: the origin it goes
+/// to and its request binding, which holds no secret and ends with the login (a request bound to
+/// it then fails). See [`carried`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct Carried {
+    origin: String,
+    binding: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Carried {
+    /// `url` bound to the login when it is a plain address at the connection's origin; any other
+    /// address (another origin, one already bound) comes back unchanged. An address at the origin
+    /// that can't carry the login is refused, never read without it.
+    pub(crate) fn bind(&self, url: &str) -> Result<String, String> {
+        if !names_origin(&self.origin, url) || rustgis_data::login_address::is_wrapper(url) {
+            return Ok(url.to_string());
+        }
+        logins::bind(&self.binding, url).map_err(|e| bind_error(url, e))
+    }
+}
+
+/// The login of the saved web-service connection `connection` (its id), once it is open here (a
+/// request to it opens a saved one): `None` for a connection with no login to send.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn carried(s: &Session, connection: &str) -> Result<Option<Carried>, String> {
+    let c = s.connections.connections.iter().find(|c| c.id == connection && is_service(c)).ok_or(NO_SUCH_CONNECTION)?;
+    if c.auth.is_empty() {
+        return Ok(None);
+    }
+    let login = s.web_logins.active.get(&c.id).filter(|_| logged_in(s, c));
+    let (Some(origin), Some(login)) = (login_origin(c), login) else { return Err(format!("{}: log in first (connection.login)", c.name)) };
+    Ok(Some(Carried { origin, binding: login.binding.clone() }))
 }
 
 /// Whether `secret` is an ArcGIS token of `c` that is past its expiry (or expires on a clock that

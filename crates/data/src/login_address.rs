@@ -50,7 +50,9 @@ fn raw_origin(url: &str) -> Option<String> {
     }
 }
 pub const PREFIX: &str = "rustgis-login:";
-const BAD: &str = "not a bound service login address";
+/// What [`parse`] and [`bind`] say of an address that can't be bound to a login: a space, a
+/// control character, a backslash, user information or a malformed origin.
+pub const BAD: &str = "not a bound service login address";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundLogin<'a> {

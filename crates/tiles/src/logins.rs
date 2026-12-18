@@ -325,6 +325,10 @@ fn live(entry: &Entry, now: Option<i64>) -> Result<(), &'static str> {
 
 pub use rustgis_data::login_address::inner;
 
+/// What binding or applying a login says of an address its origin does not cover, such as one
+/// that has no readable origin.
+pub const NOT_COVERED: &str = "The service login does not cover this address.";
+
 const REVOKED: &str = "The service login is no longer active. Sign in to this connection again.";
 
 /// Binds a same-origin address to a live login generation.
@@ -338,7 +342,7 @@ fn bind_at(binding: &str, url: &str, now: Option<i64>) -> Result<String, &'stati
     live(entry, now)?;
     let url = inner(url);
     if origin(url).as_deref() != Some(entry.origin.as_str()) {
-        return Err("The service login does not cover this address.");
+        return Err(NOT_COVERED);
     }
     rustgis_data::login_address::bind(binding, &entry.origin, url)
 }
@@ -358,7 +362,7 @@ fn check_at(address: &str, now: Option<i64>) -> Result<(), &'static str> {
     let entry = entries.get(b.binding).ok_or(REVOKED)?;
     live(entry, now)?;
     if entry.origin != b.origin || origin(b.url).as_deref() != Some(b.origin) {
-        return Err("The service login does not cover this address.");
+        return Err(NOT_COVERED);
     }
     Ok(())
 }
@@ -389,7 +393,7 @@ fn apply_at(address: &str, now: Option<i64>) -> Result<Option<Applied>, &'static
     let entry = entries.get(b.binding).ok_or(REVOKED)?;
     live(entry, now)?;
     if entry.origin != b.origin || origin(b.url).as_deref() != Some(b.origin) {
-        return Err("The service login does not cover this address.");
+        return Err(NOT_COVERED);
     }
     let applied = match &entry.method {
         Method::Header(name) => {

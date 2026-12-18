@@ -80,9 +80,15 @@ pub(crate) type Work = Box<dyn FnOnce() -> Result<Wrote, String> + Send>;
 /// What an export reads of the session, and the work that writes its file.
 pub(crate) type Start = fn(&Session, &Value) -> Result<Work, String>;
 
+/// What an export changes in the session before [`Start`] reads it, such as opening a saved login.
+/// Runs synchronously on the caller's thread after admission and before `with_node` installs the
+/// continuation and request predicate, so only a web-login identity change made by this step
+/// updates the node's web runtime snapshot.
+pub(crate) type Opens = fn(&mut Session, &Value) -> Result<(), String>;
+
 fn background_export(command: &str) -> Option<(&'static str, &'static str, Start)> {
     let spec = super::spec(command)?;
-    let OffTheWindow::Export { name, start } = spec.off_the_window else { return None };
+    let OffTheWindow::Export { name, start, .. } = spec.off_the_window else { return None };
     Some((spec.id, name, start))
 }
 
